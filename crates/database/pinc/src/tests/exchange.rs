@@ -1,6 +1,6 @@
 //! Peer exchange: peers of a peer connect to each other.
 
-use super::{connect, hub_with, loopback, run, seed, TestNode, IO_TIMEOUT};
+use super::{connect, hub_with, loopback, run, TestNode, IO_TIMEOUT};
 use crate::PincEndpointConfig;
 use p2p::transport::P2PTransport;
 
@@ -33,7 +33,7 @@ fn two_peers_of_one_node_connect_before_their_records_are_signed() {
     run(async {
         let ticket = hub_with(false).await;
         let on_hub = || {
-            let mut config = PincEndpointConfig::new(seed(), loopback());
+            let mut config = PincEndpointConfig::new(super::seeds(), loopback());
             config.max_connections = 8;
             config.hubs = vec![ticket.clone()];
             TestNode::with_config(config)

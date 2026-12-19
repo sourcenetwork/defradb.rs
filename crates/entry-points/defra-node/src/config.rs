@@ -405,13 +405,16 @@ impl SyncTuning {
 #[non_exhaustive]
 pub enum PeerKeySource {
     /// In the file at [`PincConfig::secret_key_path`], created there when
-    /// absent. With no path the key is new on every start.
+    /// absent: 64 bytes holding the Ed25519 and ML-DSA-65 seeds, or a legacy
+    /// 32-byte Ed25519 seed upgraded once with an independent ML-DSA-65 seed.
+    /// With no path both seeds are new on every start.
     #[default]
     File,
     /// In the node's store, or in the application keyring
-    /// ([`NodeConfig::peer_keyring`]). Here `secret_key_path` only names a
-    /// key file from before the node kept its key in the store: it is
-    /// imported when the store has none and never written.
+    /// ([`NodeConfig::peer_keyring`]), both seed halves together. Here
+    /// `secret_key_path` only names an Ed25519 key file from before the node
+    /// kept its key in the store: it is imported when the store has none and
+    /// never written.
     Store,
 }
 

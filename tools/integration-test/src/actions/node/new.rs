@@ -532,9 +532,13 @@ impl Op for NewNode {
                 .map(|hub| hub.as_str().to_owned())
                 .collect(),
             pinc_hub_ca: self.pinc_hub_ca.as_ref().map(|ca| ca.as_str().into()),
-            peer_key: self
-                .peer_key_seed
-                .map(|seed| crate::scenario::identity::peer_key_seed(seed.into())),
+            peer_key: self.peer_key_seed.map(|seed| {
+                let seed = seed.into();
+                (
+                    crate::scenario::identity::peer_key_seed(seed),
+                    crate::scenario::identity::peer_ml_dsa_seed(seed),
+                )
+            }),
             go_datastore: self.go_datastore,
             admission: self.admission.as_deref().cloned(),
             replay_pacing: self.replay_pacing.clone(),

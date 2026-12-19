@@ -1,22 +1,22 @@
 //! A closed hub admits only its members: a member's join is confirmed, and
 //! a node it does not list learns that the hub refused it.
 
-use super::{loopback, run, seed, TestNode};
-use crate::{spawn_hub, HubConfig, PincAllowlistConfig, PincEndpointConfig};
+use super::{loopback, run, seeds, TestNode};
+use crate::{spawn_hub, HubConfig, PeerSeeds, PincAllowlistConfig, PincEndpointConfig};
 use p2p::topics::DefraTopic;
 use p2p::transport::P2PTransport;
 
-/// The endpoint's peer id derived from its persisted seed.
-fn peer_id(seed: &[u8; 32]) -> String {
-    crate::identity::PincIdentity::from_ed_seed(seed)
+/// The endpoint's peer id derived from its persisted seeds.
+fn peer_id(seeds: &PeerSeeds) -> String {
+    crate::identity::PincIdentity::from_seeds(seeds)
         .unwrap()
         .peer_id()
         .to_string()
 }
 
-/// A node with `seed` naming only `hub`.
-async fn node_on(hub: &str, seed: zeroize::Zeroizing<[u8; 32]>) -> TestNode {
-    let mut config = PincEndpointConfig::new(seed, loopback());
+/// A node with `seeds` naming only `hub`.
+async fn node_on(hub: &str, seeds: PeerSeeds) -> TestNode {
+    let mut config = PincEndpointConfig::new(seeds, loopback());
     config.hubs = vec![hub.to_owned()];
     config.max_connections = 8;
     TestNode::with_config(config).await
@@ -25,8 +25,8 @@ async fn node_on(hub: &str, seed: zeroize::Zeroizing<[u8; 32]>) -> TestNode {
 #[test]
 fn a_closed_hub_confirms_its_members_join_and_a_node_it_refuses_hears_why_its_join_failed() {
     run(async {
-        let (member_seed, stranger_seed) = (seed(), seed());
-        let mut config = HubConfig::new(seed(), loopback());
+        let (member_seed, stranger_seed) = (seeds(), seeds());
+        let mut config = HubConfig::new(seeds(), loopback());
         config.members =
             PincAllowlistConfig::Explicit([peer_id(&member_seed)].into_iter().collect());
         let (hub, _, task) = spawn_hub(config, edge::testing::edge()).await.unwrap();

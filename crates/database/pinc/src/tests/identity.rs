@@ -5,16 +5,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures::FutureExt as _;
-use zeroize::Zeroizing;
-
-use super::{connect, loopback, run, seed, signed_request, TestNode, IO_TIMEOUT};
+use super::{connect, loopback, run, seeds, signed_request, TestNode, IO_TIMEOUT};
 use crate::command::Command;
 use crate::fetch_stats::FetchStats;
 use crate::services;
 use crate::topics::PublishCounters;
 use crate::transport::IDENTITY_DEADLINE;
-use crate::{PincEndpointConfig, PincPeerIdentityResolver, PincTransport};
+use crate::{PeerSeeds, PincEndpointConfig, PincPeerIdentityResolver, PincTransport};
+use futures::FutureExt as _;
 use p2p::access::ReplicatorRegistry;
 use p2p::message::{IdentityResponse, PushLogReply};
 use p2p::peer_identity::PeerIdentityResolver as _;
@@ -25,9 +23,9 @@ use p2p::transport::{P2PTransport, PeerId, TransportEvent};
 #[test]
 fn the_peer_id_is_the_tagged_hybrid_node_id_and_signatures_verify() {
     run(async {
-        let seed = seed();
-        let expected = crate::identity::PincIdentity::from_ed_seed(&seed).unwrap();
-        let node = TestNode::with_config(PincEndpointConfig::new(seed, loopback())).await;
+        let seeds = seeds();
+        let expected = crate::identity::PincIdentity::from_seeds(&seeds).unwrap();
+        let node = TestNode::with_config(PincEndpointConfig::new(seeds, loopback())).await;
         assert_eq!(node.id.as_str(), expected.peer_id().as_str());
         assert!(node.id.as_str().starts_with("04."));
         assert_eq!(
@@ -129,8 +127,8 @@ fn node_identity() -> (Arc<identity::RawIdentity>, identity::Did) {
     (Arc::new(raw), did)
 }
 
-async fn node_with(seed: Zeroizing<[u8; 32]>, identity: Arc<identity::RawIdentity>) -> TestNode {
-    let mut config = PincEndpointConfig::new(seed, loopback());
+async fn node_with(seeds: PeerSeeds, identity: Arc<identity::RawIdentity>) -> TestNode {
+    let mut config = PincEndpointConfig::new(seeds, loopback());
     config.node_identity = Some(identity);
     TestNode::with_config(config).await
 }
@@ -151,7 +149,7 @@ fn a_peer_identity_lookup_is_fresh_and_a_peer_without_one_is_none() {
     run(async {
         let mut a = TestNode::spawn().await;
         let resolver = PincPeerIdentityResolver::new(a.transport.clone());
-        let b_seed = seed();
+        let b_seed = seeds();
         let (first, first_did) = node_identity();
         let b = node_with(b_seed.clone(), first).await;
         connect(&a.transport, &b.transport).await;
@@ -194,7 +192,7 @@ fn a_stalled_identity_request_releases_its_caller_and_later_ones_resolve() {
         let (running, stopped) = oneshot::channel::<()>();
         let transport = PincTransport::new(
             (commands, stopped.shared()),
-            &seed(),
+            &seeds(),
             Arc::new(ReplicatorRegistry::new()),
             Arc::new(PublishCounters::default()),
             Arc::new(FetchStats::default()),
@@ -254,7 +252,7 @@ fn identity_requests_resolve_after_a_reconnect_under_load() {
     run(async {
         let mut a = TestNode::spawn().await;
         let (b_identity, b_did) = node_identity();
-        let b = node_with(seed(), b_identity).await;
+        let b = node_with(seeds(), b_identity).await;
         connect(&a.transport, &b.transport).await;
         let b_id = b.id.clone();
         let b_transport = b.transport.clone();

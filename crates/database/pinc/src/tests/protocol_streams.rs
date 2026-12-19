@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-use super::{connect, loopback, run, seed, TestNode, IO_TIMEOUT};
+use super::{connect, loopback, run, TestNode, IO_TIMEOUT};
 use crate::protocol_stream::RECV_GATHER;
 use crate::{
     InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol, RESET_CANCELLED,
@@ -35,7 +35,7 @@ fn protocol(tag: &'static [u8], deadline: Duration) -> StreamProtocol {
 }
 
 async fn serving(protocol: StreamProtocol, handler: Arc<dyn StreamHandler>) -> TestNode {
-    let mut config = PincEndpointConfig::new(seed(), loopback());
+    let mut config = PincEndpointConfig::new(super::seeds(), loopback());
     config.max_connections = 8;
     config.stream_protocols = vec![(protocol, handler)];
     TestNode::with_config(config).await
@@ -72,7 +72,7 @@ fn an_open_refused_busy_leaves_the_peer_no_request_to_serve() {
         });
         let tag: &'static [u8] = b"/test/count/1";
         let server = serving(protocol(tag, Duration::from_secs(5)), handler.clone()).await;
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(super::seeds(), loopback());
         config.max_connections = 8;
         // Four loops, the connection's serve task, the opener.
         config.max_tasks = 6;
@@ -287,7 +287,7 @@ fn a_slow_reader_only_stalls_its_own_stream() {
         let release = Arc::new(regolith::sync::Event::new());
         let slow_tag: &'static [u8] = b"/test/slow-reader/1";
         let echo_tag: &'static [u8] = b"/test/echo/1";
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(super::seeds(), loopback());
         config.max_connections = 8;
         config.stream_protocols = vec![
             (
@@ -538,7 +538,7 @@ fn a_handler_runs_past_the_edge_task_deadline_up_to_its_own() {
     run(async move {
         let tag: &'static [u8] = b"/test/late/1";
         let deadline = Duration::from_secs(5);
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(super::seeds(), loopback());
         config.max_connections = 8;
         config.stream_protocols = vec![(protocol(tag, deadline), Arc::new(Late))];
         let server = TestNode::with_config_on(config, short).await;

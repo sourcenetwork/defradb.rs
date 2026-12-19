@@ -177,7 +177,7 @@ async fn bare_peer(
 }
 
 fn node_with_write_timeout(timeout: Duration) -> PincEndpointConfig {
-    let mut config = PincEndpointConfig::new(seed(), loopback());
+    let mut config = PincEndpointConfig::new(super::seeds(), loopback());
     config.max_connections = 8;
     config.request_write_timeout = timeout;
     config

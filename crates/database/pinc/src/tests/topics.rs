@@ -3,8 +3,8 @@
 
 use bytes::Bytes;
 
-use super::{connect, hub_with, loopback, run, seed, TestNode, IO_TIMEOUT};
-use crate::PincEndpointConfig;
+use super::{connect, hub_with, loopback, run, seeds, TestNode, IO_TIMEOUT};
+use crate::{PeerSeeds, PincEndpointConfig};
 use p2p::message::PushLogBroadcast;
 use p2p::topics::DefraTopic;
 use p2p::transport::{P2PTransport, PeerId, TransportEvent};
@@ -14,10 +14,10 @@ async fn hub() -> String {
 }
 
 async fn node_on(hub: &str) -> TestNode {
-    node_as(hub, seed()).await
+    node_as(hub, seeds()).await
 }
 
-async fn node_as(hub: &str, identity: zeroize::Zeroizing<[u8; 32]>) -> TestNode {
+async fn node_as(hub: &str, identity: PeerSeeds) -> TestNode {
     let mut config = PincEndpointConfig::new(identity, loopback());
     config.max_connections = 8;
     config.hubs = vec![hub.to_owned()];
@@ -426,7 +426,7 @@ fn a_node_back_after_the_hub_log_moved_past_it_hears_its_topic_was_missed() {
         let bystander = node_on(&hub).await;
         let mut watcher = node_on(&hub).await;
         connect(&bystander.transport, &watcher.transport).await;
-        let identity = seed();
+        let identity = seeds();
         let mut first = node_as(&hub, identity.clone()).await;
         connect(&bystander.transport, &first.transport).await;
         assert!(first.transport.subscribe(topic.clone()).await.unwrap());

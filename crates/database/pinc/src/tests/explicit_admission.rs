@@ -68,7 +68,7 @@ fn a_close_while_the_connected_event_waits_does_not_fail_the_admitted_dial() {
             .send(TransportEvent::PeerConnected(marker.clone()))
             .await
             .unwrap();
-        let config = crate::PincEndpointConfig::new(super::seed(), super::loopback());
+        let config = crate::PincEndpointConfig::new(super::seeds(), super::loopback());
         let (transport, mut queued, _, task) = crate::endpoint::spawn_endpoint_with_events(
             config,
             edge::testing::edge(),

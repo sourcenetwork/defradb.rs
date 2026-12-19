@@ -36,6 +36,7 @@ use super::endpoint::NucleiIo;
 use super::hub_carrier::{accept_until, HubCarriers, Serves};
 use super::hub_members::{HubMembers, HubRefusals};
 use super::identity::pinc_identity;
+use super::seed::PeerSeeds;
 use super::services::ALPN_MUX;
 use super::{Error, Result};
 
@@ -66,8 +67,8 @@ pub(super) fn limits(connections: usize) -> pinc::Limits {
 /// How a hub runs.
 #[derive(Clone)]
 pub struct HubConfig {
-    /// The stored Ed25519 seed the hub's hybrid pinc identity is derived from.
-    pub seed: zeroize::Zeroizing<[u8; 32]>,
+    /// The stored Ed25519 and ML-DSA-65 seeds that make up the hub identity.
+    pub seeds: PeerSeeds,
     /// The UDP address to bind. A wildcard IP lists every interface's
     /// address in the ticket, as a node does.
     pub bind: SocketAddr,
@@ -102,9 +103,9 @@ pub struct HubConfig {
 }
 
 impl HubConfig {
-    pub fn new(seed: zeroize::Zeroizing<[u8; 32]>, bind: SocketAddr) -> Self {
+    pub fn new(seeds: PeerSeeds, bind: SocketAddr) -> Self {
         Self {
-            seed,
+            seeds,
             bind,
             public_addrs: Vec::new(),
             relay: false,
@@ -321,7 +322,7 @@ pub async fn spawn_hub(
             let io = NucleiIo {
                 socket: Rc::new(socket),
             };
-            let base = match pinc_identity(&config.seed) {
+            let base = match pinc_identity(&config.seeds) {
                 Ok(identity) => pinc::Pinc::builder()
                     .identity(identity)
                     .alpn(ALPN_MUX)

@@ -892,6 +892,19 @@ impl Peerstore {
         txn.get(b"/p2p/local-peer-key").await
     }
 
+    /// Store the node's ML-DSA-65 peer seed beside its Ed25519 seed.
+    pub async fn set_local_peer_ml_dsa_seed(&self, seed: &[u8]) -> Result<()> {
+        let mut txn = self.store.new_txn(false).await?;
+        txn.set(b"/p2p/local-peer-ml-dsa-seed", seed).await?;
+        txn.commit().await
+    }
+
+    /// Load the node's ML-DSA-65 peer seed.
+    pub async fn get_local_peer_ml_dsa_seed(&self) -> Result<Option<Bytes>> {
+        let txn = self.store.new_txn(true).await?;
+        txn.get(b"/p2p/local-peer-ml-dsa-seed").await
+    }
+
     /// Public identity bound to an application-owned peer keyring.
     pub async fn get_local_peer_keyring_identity(&self) -> Result<Option<Bytes>> {
         let txn = self.store.new_txn(true).await?;

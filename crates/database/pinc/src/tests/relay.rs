@@ -2,12 +2,12 @@
 //! other through it by peer id alone, with no address and no record of each
 //! other. A hub without the role carries topics only.
 
-use super::{hub_with, loopback, run, seed, TestNode, IO_TIMEOUT};
+use super::{hub_with, loopback, run, TestNode, IO_TIMEOUT};
 use crate::PincEndpointConfig;
 use p2p::transport::P2PTransport;
 
 async fn member_of(hub: &str) -> TestNode {
-    let mut config = PincEndpointConfig::new(seed(), loopback());
+    let mut config = PincEndpointConfig::new(super::seeds(), loopback());
     config.max_connections = 8;
     config.hubs = vec![hub.to_owned()];
     TestNode::with_config(config).await
