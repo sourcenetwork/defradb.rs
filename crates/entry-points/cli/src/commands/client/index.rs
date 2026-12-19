@@ -31,7 +31,7 @@ pub struct IndexNewArgs {
     #[arg(long, short = 'c')]
     pub collection: String,
 
-    /// Field(s) to index (comma-separated or multiple --fields)
+    /// Fields to index, optionally suffixed with :ASC or :DESC (default ASC)
     #[arg(long, short = 'f', required = true, value_delimiter = ',')]
     pub fields: Vec<String>,
 
@@ -123,20 +123,26 @@ impl IndexNewArgs {
     /// Execute the index new command
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
         validate_identifier(&self.collection)?;
-        for field in &self.fields {
-            validate_identifier(field)?;
-        }
+        let fields = self
+            .fields
+            .iter()
+            .map(|field| super::index_fields::parse(field))
+            .collect::<Result<Vec<_>>>()?;
 
         let (client, txn) = super::document::write_client(ctx)?;
 
         let response = client
-            .index_create(
+            .index_create_description_with_build_mode(
                 txn.as_deref(),
                 &self.collection,
-                &self.fields,
+                &fields,
                 self.name.as_deref(),
                 self.unique,
-                self.vector_description()?,
+                self.vector_description()?
+                    .map(serde_json::to_value)
+                    .transpose()?,
+                None,
+                false,
             )
             .await?;
 
