@@ -557,6 +557,20 @@ impl P2PTransport for DynTransport {
         self.inner.delete_replicator(peer_id)
     }
 
+    fn delete_replicator_if_incarnation<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        peer_id: &'life1 PeerId,
+        expected: Option<u64>,
+    ) -> TransportFuture<'async_trait, Result<bool>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        self.inner
+            .delete_replicator_if_incarnation(peer_id, expected)
+    }
+
     fn list_replicators<'life0, 'async_trait>(
         &'life0 self,
     ) -> TransportFuture<'async_trait, Result<Vec<ReplicatorInfo>>>

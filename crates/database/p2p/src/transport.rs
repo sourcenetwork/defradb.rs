@@ -725,6 +725,21 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
 
     async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()>;
 
+    /// Delete the live replicator only while its registration has `expected`
+    /// incarnation. Returns whether it was deleted.
+    async fn delete_replicator_if_incarnation(
+        &self,
+        peer_id: &PeerId,
+        expected: Option<u64>,
+    ) -> Result<bool> {
+        let current = self.get_replicator(peer_id).await?;
+        if !current.is_some_and(|info| info.incarnation == expected) {
+            return Ok(false);
+        }
+        self.delete_replicator(peer_id).await?;
+        Ok(true)
+    }
+
     async fn list_replicators(&self) -> Result<Vec<ReplicatorInfo>>;
 
     async fn get_replicator(&self, peer_id: &PeerId) -> Result<Option<ReplicatorInfo>>;

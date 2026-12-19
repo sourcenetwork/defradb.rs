@@ -316,7 +316,7 @@ fn format_go_time(t: &DateTime<Utc>) -> String {
 /// Persisted to the peerstore as JSON, matching Go's `client.Replicator`
 /// wire format exactly so a shared datastore can be read by either
 /// implementation. See `defradb/client/replicator.go:18-24`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplicatorInfo {
     #[serde(rename = "ID")]
     pub id: String,
@@ -360,6 +360,24 @@ pub struct ReplicatorInfo {
         skip_serializing_if = "no_chunk_sources"
     )]
     pub chunk_sources: ChunkSources,
+
+    /// Runtime-only identity of the persisted registration this live record
+    /// mirrors. Never persisted or compared: it lets cleanup fence on the
+    /// exact registration it observed.
+    #[serde(skip)]
+    pub incarnation: Option<u64>,
+}
+
+impl PartialEq for ReplicatorInfo {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.addresses == other.addresses
+            && self.collections == other.collections
+            && self.status == other.status
+            && self.last_status_change == other.last_status_change
+            && self.filters == other.filters
+            && self.chunk_sources == other.chunk_sources
+    }
 }
 
 impl Eq for ReplicatorInfo {}
@@ -400,6 +418,7 @@ impl ReplicatorInfo {
             last_status_change: go_time_zero(),
             filters: ReplicationFilters::new(),
             chunk_sources: ChunkSources::new(),
+            incarnation: None,
         }
     }
 
@@ -418,6 +437,7 @@ impl ReplicatorInfo {
             last_status_change: go_time_zero(),
             filters,
             chunk_sources: ChunkSources::new(),
+            incarnation: None,
         }
     }
 
@@ -620,6 +640,7 @@ impl ReplicatorInfo {
             last_status_change: go_time_zero(),
             filters: ReplicationFilters::new(),
             chunk_sources: ChunkSources::new(),
+            incarnation: None,
         })
     }
 

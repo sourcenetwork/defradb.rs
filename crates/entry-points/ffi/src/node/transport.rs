@@ -87,8 +87,8 @@ fn sync_tuning(
 /// `ip:port`, loopback on a port the OS picks when empty), lists
 /// `pinc_public_addrs` first, dials `peers` once started, runs topics
 /// through `pinc_hubs`, admits the peers `pinc_allowed_peers` names, or
-/// every peer when it names none, and holds at most `pinc_max_connections`
-/// sessions with peers.
+/// every peer when it names none unless `pinc_allowed_peers_explicit` is set,
+/// and holds at most `pinc_max_connections` sessions with peers.
 ///
 /// # Safety
 ///
@@ -129,7 +129,7 @@ unsafe fn pinc(
         split_comma_separated(&go_string(options.pinc_hubs)),
     )?;
     let allowed = split_comma_separated(&go_string(options.pinc_allowed_peers));
-    let allowlist = if allowed.is_empty() {
+    let allowlist = if allowed.is_empty() && options.pinc_allowed_peers_explicit == 0 {
         defra_pinc::PincAllowlistConfig::AcceptAll
     } else {
         defra_pinc::PincAllowlistConfig::Explicit(allowed.into_iter().collect())
@@ -234,6 +234,21 @@ mod tests {
         }
         assert_eq!(config.sync.max_concurrent_dag_fetches, 2);
         assert_eq!(config.sync.max_active_car_serves, 3);
+    }
+
+    #[test]
+    fn an_explicit_allowlist_with_no_peers_admits_nobody() {
+        let config = pinc_config(&NodeInitOptions {
+            pinc_allowed_peers_explicit: 1,
+            ..NodeInitOptions::default()
+        })
+        .unwrap();
+        match config.allowlist {
+            defra_pinc::PincAllowlistConfig::Explicit(peers) => {
+                assert!(peers.is_empty(), "{peers:?}");
+            }
+            _ => panic!("an explicit empty allowlist was read as accept-all"),
+        }
     }
 
     #[test]

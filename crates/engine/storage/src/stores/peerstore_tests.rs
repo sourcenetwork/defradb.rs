@@ -605,6 +605,41 @@ fn test_delete_replicator() {
 }
 
 #[test]
+fn conditional_delete_keeps_a_replacement_incarnation() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let peerstore = Peerstore::new(store);
+        let peer_id = "replaced-peer";
+        peerstore
+            .create_replicator(peer_id, b"first replicator")
+            .await
+            .unwrap();
+        let old = peerstore.get_replicator_incarnation(peer_id).await.unwrap();
+        peerstore
+            .create_replicator(peer_id, b"replacement replicator")
+            .await
+            .unwrap();
+        let replacement = peerstore.get_replicator_incarnation(peer_id).await.unwrap();
+        assert_ne!(old, replacement);
+
+        assert!(!peerstore
+            .delete_replicator_if_incarnation(peer_id, old)
+            .await
+            .unwrap());
+        assert_eq!(
+            peerstore.get_replicator(peer_id).await.unwrap(),
+            Some(bytes::Bytes::from_static(b"replacement replicator"))
+        );
+        assert!(peerstore
+            .delete_replicator_if_incarnation(peer_id, replacement)
+            .await
+            .unwrap());
+        assert_eq!(peerstore.get_replicator(peer_id).await.unwrap(), None);
+    })
+    .unwrap()
+}
+
+#[test]
 fn forget_and_readd_preserves_marker_generation_fencing() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());

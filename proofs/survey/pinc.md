@@ -31,8 +31,21 @@ queue. The adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapt
   deterministically names a tagged hybrid node ID; hybrid request and relayed-origin
   signatures are accepted only when both halves and the key binding verify, while a
   relayed legacy Ed25519 origin uses its untagged node ID as the key. (modeled, Lean)
-- **Admission gate** (`admission.rs`): allowlist as pinc's access hook, revocation
-  (`Endpoint::revoke`) checked first in both directions. NOT modeled.
+- **Admission gate** (`admission.rs`, `endpoint.rs`): the allowlist is pinc's access hook, and
+  pinc's revoked set (`Endpoint::revoke`, `unrevoke`, `is_revoked`, `admission_changed`,
+  `close_peer`, `admit`) is checked first in both directions. defra-pinc's private
+  `Node::allow` and `Node::deny` apply the gate, reached through
+  `PincTransport::allow_peer` / `deny_peer` (`Command::AllowPeer` / `DenyPeer`). Their
+  callers are `Node::allow_p2p_peer` / `Node::deny_p2p_peer` and `p2p-adapter`'s
+  `peer::allow_peer` / `peer::deny_peer`, which the C exports `defra_p2p_allow_peer` /
+  `defra_p2p_deny_peer` call, so an edge adds a caller and no state. No HTTP route and no
+  CLI command reaches them: those connect and disconnect (`P2POperations::disconnect_peer`),
+  they do not admit or revoke.
+  NOT modeled; `PincStickyDisconnect.tla` and `DisconnectGate` model the separate
+  `DisconnectGate` bar that `Node::hang_up` keeps, `PincRevocationIsolation.tla` models
+  that disconnects, reconnects and evictions do not change pinc's revoked set, and
+  `PincExplicitAdmission.tla` models the admitted-dial barrier, not the gate's allowlist
+  and revoked-set refusal in both directions.
 - **Direct push** (`direct_push.rs`): an update too large for a topic message goes to
   every connected peer as a signed PushLog request. Routing only.
 - **Framing, addresses, seed** (`wire.rs`, `addr.rs`, `seed.rs`, `services.rs`):
@@ -51,7 +64,7 @@ queue. The adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapt
 | sticky disconnect | TLA+ + Lean | no link between a blocked pair until an explicit connect | yes — `PincStickyDisconnect.tla`, `DisconnectGate` | n/a |
 | fetch stats | Lean | ratios stay ratios, counters never overflow | yes — `FetchStats` | n/a |
 | request timeout | TLA+ | an unanswered request is retired | yes — `P2PDelivery.tla` (`RetireTimedOut`) | n/a |
-| admission gate | TLA+ | a revoked peer is refused in both directions whatever the allowlist says, until a lift | no | low |
+| admission gate | TLA+ | a revoked peer is refused in both directions whatever the allowlist says, until a lift | no — `PincRevocationIsolation.tla` covers disconnect/connect/eviction isolation from operator bars, not the gate's refusal or allowlist | low (in #3630) |
 
 Open follow-ups on these models are tracked in #3630.
 

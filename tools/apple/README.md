@@ -109,7 +109,10 @@ The entry points a mobile app typically needs:
   `defra_transaction_commit(txn)`, `defra_transaction_discard(txn)`
 - `defra_p2p_info(node, DefraP2POptions)`
 - `defra_p2p_connect(node, addresses, DefraP2POptions)` /
-  `defra_p2p_disconnect(node, addresses, DefraP2POptions)`
+  `defra_p2p_disconnect(node, addresses, DefraP2POptions)`, and
+  `defra_p2p_allow_peer(node, peer_id, DefraP2POptions)` /
+  `defra_p2p_deny_peer(node, peer_id, DefraP2POptions)` to change who may
+  connect while the node runs
 - `defra_p2p_replicator_add(node, collections, addresses, DefraReplicatorAddOptions)`
   (set `filters_json` to push only matching documents), and
   `defra_p2p_replicator_retry(node, DefraP2POptions)` to re-push what a

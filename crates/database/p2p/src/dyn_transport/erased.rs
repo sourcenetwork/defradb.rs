@@ -205,6 +205,12 @@ pub(super) trait ErasedTransport: Send + Sync + 'static {
 
     fn delete_replicator<'a>(&'a self, peer_id: &'a PeerId) -> TransportFuture<'a, Result<()>>;
 
+    fn delete_replicator_if_incarnation<'a>(
+        &'a self,
+        peer_id: &'a PeerId,
+        expected: Option<u64>,
+    ) -> TransportFuture<'a, Result<bool>>;
+
     fn list_replicators<'a>(&'a self) -> TransportFuture<'a, Result<Vec<ReplicatorInfo>>>;
 
     fn get_replicator<'a>(
@@ -529,6 +535,14 @@ where
 
     fn delete_replicator<'a>(&'a self, peer_id: &'a PeerId) -> TransportFuture<'a, Result<()>> {
         <T as P2PTransport>::delete_replicator(self, peer_id)
+    }
+
+    fn delete_replicator_if_incarnation<'a>(
+        &'a self,
+        peer_id: &'a PeerId,
+        expected: Option<u64>,
+    ) -> TransportFuture<'a, Result<bool>> {
+        <T as P2PTransport>::delete_replicator_if_incarnation(self, peer_id, expected)
     }
 
     fn list_replicators<'a>(&'a self) -> TransportFuture<'a, Result<Vec<ReplicatorInfo>>> {
