@@ -176,6 +176,19 @@ impl HostedNode {
         Ok(binding)
     }
 
+    /// Whether the running host was configured with the device seed named by
+    /// this certified binding. A backup can hold the seed before the holder's
+    /// first hybrid term enables its hybrid handshake signer.
+    pub fn has_device_transport(&self, binding: &DeviceTransportKey) -> bool {
+        binding.genesis_id == self.genesis_id()
+            && self
+                .config
+                .transport
+                .device
+                .as_ref()
+                .is_some_and(|seed| seed.public_key() == binding.public_key)
+    }
+
     /// Report the live handshake suites and connections of the local Vera node.
     pub async fn transport_status(&self) -> crate::Result<Option<vera_jsonrpc::TransportStatus>> {
         let rpc = self.rpc().await?;
