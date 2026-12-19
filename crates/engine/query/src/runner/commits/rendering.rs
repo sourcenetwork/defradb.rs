@@ -3,15 +3,10 @@ use serde_json::Value as JsonValue;
 
 use crate::error::Result;
 use crate::mapper::{Requestable, Select};
-use crate::txn::TransactionRegistry;
 
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Render a Document's fields as a JSON object using only the fields requested by a Select.
     pub(crate) fn render_document_fields(
         &self,
