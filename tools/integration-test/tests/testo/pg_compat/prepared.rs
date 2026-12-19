@@ -172,7 +172,7 @@ impl Session for DeleteRange {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.pg_compat.cascade.parents")]
+#[mantra_macros::req_test("defra.pg_compat.cascade.parents", "defra.pg_compat.signed_literals")]
 fn delete_refuses_unrepresentable_integer_filters() {
     testo::action::execute::<State, DeleteRange, DeleteRange>(
         State::default(),
