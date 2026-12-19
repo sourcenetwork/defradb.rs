@@ -590,6 +590,7 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const body = require('fs').readFileSync('report.md', 'utf8');
             const marker = '<!-- defradb-perf -->';

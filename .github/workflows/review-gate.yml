@@ -25,6 +25,7 @@ jobs:
     steps:
       - uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const head = context.payload.pull_request.head.sha;
             const runs = (await github.rest.actions.listWorkflowRuns({
