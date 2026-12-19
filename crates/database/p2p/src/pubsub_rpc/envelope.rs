@@ -81,7 +81,7 @@ impl InternalResponse {
         Ok(out)
     }
 
-    pub(crate) fn from_cbor_checked(bytes: &[u8]) -> Result<Self, EnvelopeError> {
-        ciborium::from_reader(bytes).map_err(|e| EnvelopeError::Decode(e.to_string()))
+    pub(crate) fn from_cbor_checked(mut bytes: &[u8]) -> Result<Self, EnvelopeError> {
+        ciborium::from_reader(&mut bytes).map_err(|e| EnvelopeError::Decode(e.to_string()))
     }
 }

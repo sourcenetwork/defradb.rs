@@ -115,7 +115,32 @@ impl Filter<'_> {
 
 impl<'a> WhereFilter<'a> for Filter<'a> {
     fn literal(expr: &'a Expr, hint: Option<&ScalarKind>) -> Result<Self, PgCompatError> {
-        typed_literal(expr, hint)
+        let filter = typed_literal(expr, hint)?;
+        // Check the final sign: the magnitude of i64::MIN only fits when negative.
+        // DELETE instead binds JSON and can represent positive u64 values.
+        if matches!(
+            hint.map(|kind| kind.base_kind()),
+            Some(ScalarKind::NillableInt)
+        ) {
+            if let Filter::Numeric {
+                digits,
+                sign,
+                quoted: false,
+            } = &filter
+            {
+                let text = if sign.is_empty() {
+                    Cow::Borrowed(*digits)
+                } else {
+                    Cow::Owned(format!("{sign}{digits}"))
+                };
+                if is_integer_token(&text) && text.parse::<i64>().is_err() {
+                    return Err(PgCompatError::UnsupportedSql(format!(
+                        "invalid integer: {text}"
+                    )));
+                }
+            }
+        }
+        Ok(filter)
     }
     fn null() -> Self {
         Self::Raw("null".into())
@@ -134,13 +159,15 @@ impl<'a> WhereFilter<'a> for Filter<'a> {
     }
 }
 
+fn is_integer_token(text: &str) -> bool {
+    matches!(text.as_bytes().first(), Some(b'-' | b'0'..=b'9')) && !text.contains(['.', 'E', 'e'])
+}
+
 impl WhereFilter<'_> for JsonValue {
     fn literal(expr: &Expr, hint: Option<&ScalarKind>) -> Result<Self, PgCompatError> {
         let text = typed_graphql_value(expr, hint)?;
         // Never let serde_json round an out-of-range integer to a float.
-        if matches!(text.as_bytes().first(), Some(b'-' | b'0'..=b'9'))
-            && !text.contains(['.', 'E', 'e'])
-        {
+        if is_integer_token(&text) {
             return if text.starts_with('-') {
                 text.parse::<i64>().map(Self::from)
             } else {

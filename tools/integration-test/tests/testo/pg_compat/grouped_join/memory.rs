@@ -162,8 +162,37 @@ impl Session for Memory {
             }
         }
 
-        // The projected left input alone exceeds the budget, before
-        // indexing or emitting a single joined row.
+        // The request and the row fit separately, but not while fetching.
+        // A NULL key means there is no matching right input or output row
+        // that could independently cause the same refusal.
+        sql(
+            &mut client,
+            "CREATE TABLE Payloads (bucket INTEGER, tag TEXT, body TEXT)",
+        )
+        .await?;
+        sql(
+            &mut client,
+            &format!(
+                "INSERT INTO Payloads (bucket, tag, body) VALUES (NULL, 'hit', '{}')",
+                "x".repeat(96 * 1024)
+            ),
+        )
+        .await?;
+        let fetch = "SELECT p.body FROM Payloads p JOIN Labels l ON p.bucket = l.bucket";
+        let small = format!("{fetch} WHERE p.tag = 'hit' LIMIT 1");
+        assert!(sql(&mut client, &small).await?.rows.is_empty());
+        let overlap = format!(
+            "{fetch} WHERE p.tag IN ('hit', '{}') LIMIT 1",
+            "y".repeat(48 * 1024)
+        );
+        assert_error(
+            sql(&mut client, &overlap).await,
+            &overlap,
+            "54000",
+            "JOIN working memory limit exceeded",
+        );
+
+        // A failed input fetch must not retain the transaction's budget.
         sql(&mut client, "BEGIN").await?;
         let large = "x".repeat(72 * 1024);
         sql(

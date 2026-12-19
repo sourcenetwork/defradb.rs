@@ -221,8 +221,37 @@ impl Session for SignedText {
                 "{query}"
             );
         }
+        sql(
+            &mut client,
+            "INSERT INTO Contacts (n, label) VALUES (-9223372036854775808, 'minimum')",
+        )
+        .await?;
+        for operand in [
+            "-9223372036854775808",
+            "- - -9223372036854775808",
+            "- -'-9223372036854775808'",
+        ] {
+            let query = format!("SELECT label FROM Contacts WHERE n = {operand}");
+            assert_eq!(
+                sql(&mut client, &query).await?.column(),
+                ["minimum"],
+                "{query}"
+            );
+        }
         for (predicate, reason) in [
             ("n = 'Alice'", "invalid integer: Alice"),
+            (
+                "n = - -9223372036854775808",
+                "invalid integer: 9223372036854775808",
+            ),
+            (
+                "n = - -'9223372036854775808'",
+                "invalid integer: 9223372036854775808",
+            ),
+            (
+                "n = - -'+9223372036854775808'",
+                "invalid integer: +9223372036854775808",
+            ),
             (
                 "n = '9223372036854775808'",
                 "invalid integer: 9223372036854775808",
@@ -246,6 +275,36 @@ impl Session for SignedText {
                 &query,
             );
         }
+        let overflow = "UPDATE Contacts SET label = 'overflow' WHERE n = - -9223372036854775808";
+        let Err(WireError::Server(body)) = sql(&mut client, overflow).await else {
+            panic!("accepted {overflow}");
+        };
+        assert_server_error(
+            &body,
+            "42601",
+            "unsupported SQL: invalid integer: 9223372036854775808",
+            overflow,
+        );
+        sql(
+            &mut client,
+            "UPDATE Contacts SET label = 'updated' WHERE n = -9223372036854775808",
+        )
+        .await?;
+        assert_eq!(
+            sql(
+                &mut client,
+                "SELECT label FROM Contacts WHERE n = -9223372036854775808"
+            )
+            .await?
+            .column(),
+            ["updated"]
+        );
+        assert_eq!(
+            sql(&mut client, "SELECT label FROM Contacts WHERE n = 7")
+                .await?
+                .column(),
+            ["seven"]
+        );
         sql(
             &mut client,
             "CREATE TABLE Flags (active BOOLEAN, label TEXT)",

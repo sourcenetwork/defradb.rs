@@ -7,7 +7,6 @@ use super::cache::{CheckCache, CheckKey, NodeId, NodeTrail};
 use super::PermissionEngine;
 use crate::error::{Error, Result};
 use crate::expression::RelationExpression;
-use crate::store::ZanzibarStore;
 use crate::types::Subject;
 
 /// Evaluation result paired with a `tainted` flag.
@@ -19,10 +18,7 @@ use crate::types::Subject;
 /// trail-independent [`CheckCache`].
 type Eval = (bool, bool);
 
-impl<S> PermissionEngine<S>
-where
-    S: ZanzibarStore + ?Sized,
-{
+impl PermissionEngine {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_expr_cached<'a>(
         &'a self,

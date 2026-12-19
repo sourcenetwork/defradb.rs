@@ -90,7 +90,9 @@ struct Fields {
 }
 
 impl RequestContext {
-    /// Bound the retained JSON rows of each select, including array capacity.
+    /// Bound retained JSON rows in the plain and nested select collectors,
+    /// including array capacity. Specialized queries such as aggregates do not
+    /// use these collectors.
     #[must_use]
     pub fn with_result_memory_bytes(mut self, bytes: usize) -> Self {
         Arc::make_mut(&mut self.0).result_memory_bytes = Some(bytes);

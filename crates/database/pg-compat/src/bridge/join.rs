@@ -3,9 +3,9 @@ use std::ops::ControlFlow;
 
 use rapidhash::{HashMapExt, RapidHashMap};
 use sqlparser::ast::{
-    visit_expressions_mut, BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
-    GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, Query, Select, SelectItem,
-    SetExpr, TableFactor, Value,
+    visit_expressions_mut, BinaryOperator, DuplicateTreatment, Expr, FunctionArg, FunctionArgExpr,
+    FunctionArguments, GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, Query, Select,
+    SelectItem, SetExpr, TableFactor, Value, Visit, Visitor,
 };
 
 use crate::error::PgCompatError;
@@ -263,6 +263,29 @@ fn relation_name(name: &ObjectName) -> crate::Result<&Ident> {
     .ok_or_else(|| PgCompatError::MissingRelation(object_name_to_string(name)))
 }
 
+struct ReadOnlyCte;
+
+impl Visitor for ReadOnlyCte {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        // The visitor descends into parentheses, nested WITHs and subqueries.
+        // Set operands without parentheses have no Query node of their own.
+        fn check_body(body: &SetExpr) -> ControlFlow<()> {
+            match body {
+                SetExpr::Select(select) if select.into.is_none() => ControlFlow::Continue(()),
+                SetExpr::Values(_) | SetExpr::Query(_) => ControlFlow::Continue(()),
+                SetExpr::SetOperation { left, right, .. } => {
+                    check_body(left)?;
+                    check_body(right)
+                }
+                _ => ControlFlow::Break(()),
+            }
+        }
+        check_body(&query.body)
+    }
+}
+
 // An unused read-only CTE does not affect the join. Never mistake a
 // reference to a CTE for a collection with the same name.
 fn validate_with(query: &Query, select: &Select) -> crate::Result<()> {
@@ -281,15 +304,7 @@ fn validate_with(query: &Query, select: &Select) -> crate::Result<()> {
                     _ => false,
                 })
         });
-        if referenced
-            || !matches!(
-                cte.query.body.as_ref(),
-                SetExpr::Select(_)
-                    | SetExpr::Values(_)
-                    | SetExpr::Query(_)
-                    | SetExpr::SetOperation { .. }
-            )
-        {
+        if referenced || cte.query.visit(&mut ReadOnlyCte).is_break() {
             return Err(PgCompatError::UnsupportedSql("WITH with JOIN".into()));
         }
     }
@@ -438,21 +453,27 @@ pub(super) fn translate_join(select: &Select, query: &Query) -> crate::Result<Jo
             if aggregate::has_function_modifiers(func) {
                 return Err(unsupported());
             }
-            let mut agg = aggregate::parse_aggregate_function(expr).ok_or_else(unsupported)?;
+            let (kind, _) = aggregate::aggregate_function(expr).ok_or_else(unsupported)?;
             let FunctionArguments::List(args) = &func.args else {
                 return Err(unsupported());
             };
-            let table = match args.args.as_slice() {
-                [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))] if agg.field.is_some() => {
-                    qualifier(arg, names, false)?
+            let (table, field) = match args.args.as_slice() {
+                [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))] => {
+                    let source = column(arg, names, false).map_err(|err| match err {
+                        PgCompatError::UnsupportedSql(_) => unsupported(),
+                        other => other,
+                    })?;
+                    (source.table, Some(source.field))
                 }
                 [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)]
-                    if agg.func == AggFunc::Count && args.duplicate_treatment.is_none() =>
+                    if kind == AggFunc::Count && args.duplicate_treatment.is_none() =>
                 {
-                    None
+                    (None, None)
                 }
                 _ => return Err(unsupported()),
             };
+            let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
+            let mut agg = aggregate::aggregate_expr(kind, field, distinct);
             let explicit_alias = alias.is_some();
             if let Some(name) = alias {
                 agg.alias = name;

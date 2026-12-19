@@ -448,8 +448,11 @@ impl DbMergeHandler {
                             .is_ok_and(|old| old.value == incoming.value)
                     })
                 }
-                _ => ciborium::from_reader::<NormalValue, _>(data)
-                    .is_ok_and(|incoming| incoming == *prior),
+                _ => {
+                    let mut data = data;
+                    ciborium::from_reader::<NormalValue, _>(&mut data)
+                        .is_ok_and(|incoming| incoming == *prior)
+                }
             };
         if !preserves_prior {
             return Err(MergeError::ImmutableFieldChanged(format!(
