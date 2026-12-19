@@ -115,7 +115,7 @@ where
             plan.start().await?;
             profile.plan_start_elapsed = plan_start_start.elapsed();
 
-            let mut results = Vec::new();
+            let mut results = crate::limits::ResultRows::new(self.context().result_memory_bytes());
 
             loop {
                 let plan_iteration_start = Instant::now();
@@ -145,11 +145,11 @@ where
                 }
                 profile.ordering_only_strip_elapsed += ordering_only_strip_start.elapsed();
 
-                results.push(json);
+                results.push(json)?;
             }
 
             Ok((
-                results,
+                results.into_rows(),
                 plan.exec_info(),
                 // Capture cursor page-info BEFORE close() releases plan resources.
                 // Non-cursor selects don't need it, so skip the wrapper-node

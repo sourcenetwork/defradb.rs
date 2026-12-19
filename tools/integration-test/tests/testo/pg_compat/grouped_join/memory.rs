@@ -139,6 +139,32 @@ impl Session for Memory {
                 assert!(value.as_ref().unwrap().starts_with(&padding));
             }
         }
+
+        // The projected left input alone exceeds the budget, before
+        // indexing or emitting a single joined row.
+        sql(&mut client, "BEGIN").await?;
+        let large = "x".repeat(72 * 1024);
+        sql(
+            &mut client,
+            &format!("INSERT INTO Labels (bucket, label) VALUES (2, '{large}a'), (2, '{large}b')"),
+        )
+        .await?;
+        assert_eq!(
+            sql(&mut client, "SELECT label FROM Labels WHERE bucket = 2")
+                .await?
+                .rows
+                .len(),
+            2
+        );
+        let query = "SELECT l.label FROM Labels l JOIN Labels r ON l.bucket = r.bucket LIMIT 1";
+        assert_error(
+            sql(&mut client, query).await,
+            query,
+            "54000",
+            "JOIN working memory limit exceeded",
+        );
+        sql(&mut client, "ROLLBACK").await?;
+        assert_eq!(sql(&mut client, query).await?.rows.len(), 1);
         Ok(())
     }
 }
