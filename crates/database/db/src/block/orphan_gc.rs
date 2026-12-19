@@ -286,18 +286,21 @@ where
 /// Starts [`run_orphan_sweep`] on the database's worker pool, unless the
 /// configuration turns it off.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn start_orphan_sweep(
+pub fn start_orphan_sweep<F>(
     db: Arc<crate::database::DB>,
     config: OrphanSweepConfig,
-    shutdown: p2p::sync::SyncShutdownHandle,
-) -> Option<crate::Background> {
+    shutdown: F,
+) -> Option<crate::Background>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
     if !config.enabled {
         return None;
     }
     let pool = db.pool().cloned();
     Some(
         workers::spawn_background(pool.as_ref(), "db::orphan_sweep", move || {
-            run_orphan_sweep(db, config, async move { shutdown.cancelled().await })
+            run_orphan_sweep(db, config, shutdown)
         })
         .into(),
     )

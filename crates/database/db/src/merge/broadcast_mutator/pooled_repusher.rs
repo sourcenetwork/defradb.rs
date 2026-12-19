@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::SeArtifactRepusher;
+use crate::merge::SeArtifactRepusher;
 
 /// `inner` as the retry sweep and the merge path hold it: on `pool` when the
 /// database has one, as it is otherwise.

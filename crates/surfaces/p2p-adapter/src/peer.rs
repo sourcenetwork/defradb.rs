@@ -33,16 +33,12 @@ pub enum Error {
 pub struct Replicator {
     #[serde(rename = "ID")]
     pub id: String,
-    #[serde(
-        rename = "Addresses",
-        default,
-        deserialize_with = "p2p::replicator::null_as_empty_vec"
-    )]
+    #[serde(rename = "Addresses", default, deserialize_with = "null_as_empty_vec")]
     pub addresses: Vec<String>,
     #[serde(
         rename = "CollectionIDs",
         default,
-        deserialize_with = "p2p::replicator::null_as_empty_vec"
+        deserialize_with = "null_as_empty_vec"
     )]
     pub collection_ids: Vec<String>,
     /// Active is 0, inactive is 1, as Go's `client.ReplicatorStatus`.
@@ -57,6 +53,14 @@ pub struct Replicator {
         skip_serializing_if = "serde_json::Map::is_empty"
     )]
     pub filters: serde_json::Map<String, serde_json::Value>,
+}
+
+fn null_as_empty_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// Go's `ErrAddressesEmpty`.
@@ -310,6 +314,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "pinc")]
     fn typed_network_cause_survives_peer_mapping() {
         let error = refused(P2PError::from(p2p::Error::ResponseTimeout));
         assert_eq!(error.to_string(), "response timeout");

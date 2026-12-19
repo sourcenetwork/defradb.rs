@@ -83,7 +83,6 @@ identity = { path = "../../building-blocks/identity" }
 keyring = { path = "../../foundation/keyring", default-features = false }
 acp = { path = "../../engine/acp" }
 lens = { path = "../../foundation/lens", default-features = false }
-p2p = { path = "../../database/p2p" }
 defra-pinc = { path = "../../database/pinc", optional = true }
 blockstore = { path = "../../engine/blockstore" }
 vera = { path = "../../engine/vera", optional = true }

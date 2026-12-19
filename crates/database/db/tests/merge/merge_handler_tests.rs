@@ -560,6 +560,7 @@ fn recover_block_metadata_refuses_unsigned_blocks() {
 }
 
 #[test]
+#[cfg(feature = "p2p")]
 fn validate_explicit_replay_authorization_checks_collection_and_creator() {
     workers::block_on(async {
         let (handler, blockstore) = make_handler();

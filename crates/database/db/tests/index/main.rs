@@ -16,6 +16,7 @@ mod fence;
 mod legacy_json;
 mod manager;
 mod manager_value_extraction;
+#[cfg(feature = "p2p")]
 mod merged_crdt;
 mod patch;
 mod publication;

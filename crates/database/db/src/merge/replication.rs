@@ -18,6 +18,7 @@ use crate::merge::head_provider::DbHeadProvider;
 use crate::merge::merge_handler::DbMergeHandler;
 use crate::merge::redriven_sink::SyncRedrivenSink;
 use crate::merge::txn_broadcaster::SyncTxnBroadcaster;
+pub use crate::merge::{create_merge_handler, create_merge_handler_with_max_merge_depth};
 
 pub struct ReplicationStack {
     pub merge_handler_inner: Arc<DbMergeHandler>,
@@ -43,26 +44,6 @@ impl ReplicationStack {
 
 pub fn create_head_provider(db: Arc<DB>) -> DbHeadProvider {
     DbHeadProvider::new(db)
-}
-
-pub fn create_merge_handler<B>(db: Arc<DB>, blockstore: Arc<B>) -> DbMergeHandler
-where
-    B: Blockstore + 'static,
-{
-    create_merge_handler_with_max_merge_depth(db, blockstore, crate::merge::DEFAULT_MAX_MERGE_DEPTH)
-}
-
-/// A replication delivery hands partial history back to the continuation scheduler.
-pub fn create_merge_handler_with_max_merge_depth<B>(
-    db: Arc<DB>,
-    blockstore: Arc<B>,
-    max_merge_depth: usize,
-) -> DbMergeHandler
-where
-    B: Blockstore + 'static,
-{
-    DbMergeHandler::new_with_max_merge_depth(db, blockstore, max_merge_depth)
-        .with_single_history_turn()
 }
 
 pub fn create_acp_merge_handler(inner: Arc<DbMergeHandler>) -> AcpMergeHandler {

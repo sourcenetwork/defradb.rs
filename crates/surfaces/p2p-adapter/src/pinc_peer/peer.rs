@@ -297,10 +297,11 @@ impl PincPeer {
         // index held before this process started.
         // It runs on the database's worker pool; the peer's shutdown stops
         // and awaits it.
+        let governance_shutdown = coordinator.shutdown_handle();
         let governance_sweep = db::merge::governance::start_governance_sweep(
             Arc::clone(&replication.merge_handler_inner),
             governance_sweep_interval,
-            coordinator.shutdown_handle(),
+            async move { governance_shutdown.cancelled().await },
         );
 
         let event_handler_task = spawn_event_handler(

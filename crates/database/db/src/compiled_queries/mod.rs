@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 pub use job_task::JobTask;
 use query::sagax_bridge::{CompiledQueryStats, SagaxConfig, SagaxRuntime};
-use regolith::sync::Notify;
+use regolith::sync::{bounded, Notify};
 use schema::CollectionVersion;
 pub use sharing::{PeerInbox, SharingEnds, SHARING_CAPACITY};
 use workers::{spawn_background, Pool};
@@ -218,7 +218,7 @@ impl CompiledQueries {
         if !self.sharing {
             return None;
         }
-        let (sender, outbox) = p2p::rt::mpsc::channel(SHARING_CAPACITY);
+        let (sender, outbox) = bounded(SHARING_CAPACITY);
         self.runtime
             .set_share_sink(Arc::new(move |message| sender.try_send(message).is_ok()));
         Some(SharingEnds {
