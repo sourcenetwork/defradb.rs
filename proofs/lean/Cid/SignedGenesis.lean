@@ -36,7 +36,8 @@ Rust owners:
 * crates/database/db/src/block/builder/compute.rs `compute_document_blocks`
   (field blocks signed before their CIDs; the composite signed before its CID).
 * crates/foundation/crypto/src/keys/ml_dsa.rs `MlDsa65PrivateKey::sign`
-  uses FIPS 204 deterministic signing with an empty context.
+  uses FIPS 204 deterministic signing with an empty context and verifies the
+  produced signature against its public key before returning it.
 * crates/database/db/src/block/builder/mod.rs `derive_doc_id`
   (the ID is `DocID::new_v0` of the genesis CID).
 * crates/database/db/src/block/builder/verified_client_create.rs

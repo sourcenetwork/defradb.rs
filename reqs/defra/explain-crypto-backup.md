@@ -592,6 +592,13 @@ share that yields the all-zero secret is refused.
 
 With Rust-only signing enabled, the same ML-DSA-65 signing seed, schema and document content produce the same signed genesis and document ID. The 7258-byte DAG-CBOR signature block carries `ML-DSA-65`, the hex public key and a 3309-byte signature. HTTP signature verification accepts that public key as `mldsa65`.
 
+# `defra.signature.ml_dsa_verified`: ML-DSA-65 signatures verify before emission
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["block::builder_tests::remote_ml_dsa_signatures_are_verified_before_emission", "block::builder::prepared_signature_tests::memoized_bad_ml_dsa_signature_is_refused_before_emission"]
+
+An ML-DSA-65 signature is verified against the signer's public key before it is returned or emitted as a signature block, including signatures returned by a remote signer and reused from a prepared input. A signature that does not verify is refused with `signature verification failed`, and no signature block is stored. FIPS 204 deterministic signing is intentional because the signature block CID feeds the genesis block and document ID, so the same seed, schema and content keep the same document ID when a create is recomputed.
+
 # `defra.signature.ml_dsa_remote_signer`: ML-DSA-65 remote signer
 
 - **Parents:** ["defra.signature"]
