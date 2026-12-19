@@ -518,6 +518,7 @@ impl Session for JoinBinding {
             format!("(/* c */ {joined})"),
             format!("(-- c\n {joined})"),
             format!("WITH x AS (SELECT 1 AS one) {joined}"),
+            format!("WITH x AS (WITH y AS (VALUES (1)) (SELECT * FROM y) UNION SELECT 2) {joined}"),
         ] {
             describe(&mut client, &query)
                 .await?
@@ -526,6 +527,23 @@ impl Session for JoinBinding {
                 .await?
                 .assert_columns(&["label"]);
             assert_eq!(execute(&mut client).await?.rows.len(), 1);
+        }
+        for body in [
+            "(UPDATE Labels SET label = 'new' RETURNING label)",
+            "(INSERT INTO Labels (label) VALUES ('new') RETURNING label) UNION SELECT 'old'",
+            "SELECT 'old' UNION (UPDATE Labels SET label = 'new' RETURNING label)",
+            "WITH y AS (UPDATE Labels SET label = 'new' RETURNING label) SELECT 1",
+            "SELECT EXISTS (WITH y AS (INSERT INTO Labels (label) VALUES ('new')) SELECT 1)",
+            "SELECT 1 UNION SELECT 2 INTO saved",
+            "TABLE public.Labels UNION SELECT 1",
+        ] {
+            refused(
+                &mut client,
+                &format!("WITH x AS ({body}) {joined}"),
+                "42601",
+                "unsupported SQL: WITH with JOIN",
+            )
+            .await?;
         }
         for window in ["LIMIT", "OFFSET"] {
             let query = format!("( {joined} ) {window} $1");
@@ -647,6 +665,7 @@ impl Session for JoinBinding {
 
 #[test]
 #[mantra_macros::req_test("defra.pg_compat.joins")]
+#[mantra_macros::req_test("defra.query.pg_grouped_join")]
 fn join_binding_agrees_on_describe_and_execute() {
     testo::action::execute::<State, JoinBinding, JoinBinding>(
         State::default(),
