@@ -188,15 +188,9 @@ impl TypeJoinMany {
         let mut parent_ids: Vec<String> = parent_scope.iter().cloned().collect();
         parent_ids.sort();
 
-        let scan_type = if parent_ids.len() == 1 {
-            IndexScanType::ExactMatch {
-                values: vec![NormalValue::String(parent_ids[0].clone())],
-            }
-        } else {
-            IndexScanType::InScan {
-                values: parent_ids.into_iter().map(NormalValue::String).collect(),
-                suffix_values: Vec::new(),
-            }
+        let scan_type = IndexScanType::InScan {
+            values: parent_ids.into_iter().map(NormalValue::String).collect(),
+            suffix_values: Vec::new(),
         };
 
         let scan_result = indexed_child_fetch

@@ -548,8 +548,9 @@ impl TypeJoinOne {
                 &indexed_fetch.collection_name,
                 &IndexScanParams {
                     index_name: indexed_fetch.index_name,
-                    scan_type: IndexScanType::ExactMatch {
+                    scan_type: IndexScanType::InScan {
                         values: vec![NormalValue::String(parent_doc_id.to_string())],
+                        suffix_values: Vec::new(),
                     },
                     limit: Some(1),
                     offset: 0,
@@ -692,8 +693,9 @@ impl TypeJoinOne {
             // Build index scan params: ExactMatch on FK field = child_docID
             let params = IndexScanParams {
                 index_name: fk_index_name.clone(),
-                scan_type: IndexScanType::ExactMatch {
+                scan_type: IndexScanType::InScan {
                     values: vec![NormalValue::String(child_doc_id)],
+                    suffix_values: Vec::new(),
                 },
                 limit: None,
                 offset: 0,
