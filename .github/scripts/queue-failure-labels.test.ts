@@ -194,6 +194,30 @@ test("only the labels whose own job passed are removed", async () => {
   expect(calls.removed).toEqual(["ci:integration"]);
 });
 
+test("a CAR format queue failure adds no label, but a passed pull request run removes a bot one", async () => {
+  const queue = await run({
+    event: "merge_group",
+    conclusion: "failure",
+    head_branch: "gh-readonly-queue/main/pr-77-abc",
+    jobs: [{ name: "CAR format check", conclusion: "failure" }],
+  });
+  expect(queue.added).toEqual([]);
+  const pr = await run({
+    event: "pull_request",
+    conclusion: "success",
+    jobs: [passed("CAR format check")],
+    events: [botLabel("ci:car-format")],
+  });
+  expect(pr.removed).toEqual(["ci:car-format"]);
+  const person = await run({
+    event: "pull_request",
+    conclusion: "success",
+    jobs: [passed("CAR format check")],
+    events: [personLabel("ci:car-format")],
+  });
+  expect(person.removed).toEqual([]);
+});
+
 test("a queue run cancelled at its first failure labels the failed job", async () => {
   const calls = await run({
     event: "merge_group",

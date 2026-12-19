@@ -34,7 +34,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: nix-${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
+  # A pull request and a manual run on its branch share a group, so a push
+  # cancels the manual run; main, the queue and scheduled runs keep their own.
+  group: nix-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' && github.ref != 'refs/heads/main' }}
 
 jobs:

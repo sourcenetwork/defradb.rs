@@ -28,12 +28,13 @@ on:
 permissions:
   contents: read
 
-# One group per event, so a manual run on main never cancels the nightly qualification
-# (or the reverse). A label other than ci:full qualifies nothing again, so it gets a
-# group of its own: in the run's group it would cancel the qualification in flight and
-# leave the head unqualified until the next push.
+# The nightly gets a group of its own, so a manual run on main never cancels it
+# (or the reverse). A pull request and a manual run on its branch share a group,
+# so a push cancels the manual run. A label other than ci:full qualifies nothing
+# again, so it gets a group of its own: in the run's group it would cancel the
+# qualification in flight and leave the head unqualified until the next push.
 concurrency:
-  group: native-consumer-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci:full' && '-label' || '' }}
+  group: native-consumer-${{ github.event_name == 'schedule' && 'schedule-' || '' }}${{ github.head_ref || github.ref_name }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci:full' && '-label' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -49,6 +50,7 @@ jobs:
       - id: decide
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             // Pull requests that change nothing the qualification builds or runs skip it. Main,
             // manual runs, and anything not listed here as irrelevant always run.
