@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use events::{Bus, Message, P2PBroadcastDroppedData};
 use p2p::sync::{BroadcastResult, SyncCoordinator};
-use p2p::transport::P2PTransport;
 use query::mutator::BroadcastStatus;
 
 use crate::block::builder::BlockResult;
@@ -30,14 +29,13 @@ const ANNOUNCEMENT_OVERHEAD_BYTES: usize = 512;
 /// every root the work would have announced is reported as
 /// `p2p-broadcast-dropped`, since gossip never re-announces it (#2489), and
 /// counted as a failed broadcast.
-pub async fn spawn_gossip_or_report<T, F>(
-    sync: &SyncCoordinator<T>,
+pub async fn spawn_gossip_or_report<F>(
+    sync: &SyncCoordinator,
     bus: Option<&Arc<dyn Bus>>,
     task_name: &'static str,
     roots: Vec<AnnouncedRoot>,
     work: F,
 ) where
-    T: P2PTransport,
     F: std::future::Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
 {
     let bytes = roots
@@ -98,17 +96,14 @@ pub(crate) fn log_broadcast_failure(status: &BroadcastStatus) {
 /// (internal/db/p2p/p2p.go SendUpdate). A topic with no subscriber then
 /// reaches no one, and a peer that subscribes later learns of the write
 /// through a later update's DAG (#2841).
-pub async fn broadcast_with_creator<T>(
-    sync: &SyncCoordinator<T>,
+pub async fn broadcast_with_creator(
+    sync: &SyncCoordinator,
     bus: Option<&Arc<dyn Bus>>,
     block_result: &BlockResult,
     collection_id: &str,
     collection_name: &str,
     creator_override: Option<&str>,
-) -> BroadcastStatus
-where
-    T: P2PTransport,
-{
+) -> BroadcastStatus {
     let status = match sync
         .broadcast_local_update_with_creator(
             &block_result.cid,

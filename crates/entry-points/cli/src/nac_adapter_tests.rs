@@ -91,7 +91,7 @@ fn the_snapshot_decides_every_permission_as_the_engine_does() {
         Arc::new(storage::RegolithStore::open_with_options("regolith-memory", options).unwrap());
     let zanzibar = Arc::new(acp::PersistentZanzibarStore::from_store(Arc::clone(&store)));
     let nac: Arc<dyn db::NacManagerApi> = Arc::new(db::NacManager::new(
-        Arc::clone(&zanzibar),
+        zanzibar.clone(),
         db::NacConfig::new().with_enabled(),
     ));
     let owner = identity::Did::new(OWNER).unwrap();

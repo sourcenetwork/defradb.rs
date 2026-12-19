@@ -451,9 +451,12 @@ impl Document {
     ///
     /// This decodes only the values. The document will have no ID, head, or collection set.
     /// The document is marked as clean (not dirty) since it was loaded from storage.
-    pub fn from_cbor(bytes: &[u8], collection: impl Into<Arc<CollectionVersion>>) -> Result<Self> {
+    pub fn from_cbor(
+        mut bytes: &[u8],
+        collection: impl Into<Arc<CollectionVersion>>,
+    ) -> Result<Self> {
         let cbor_map: ciborium::Value =
-            ciborium::from_reader(bytes).map_err(|e| Error::CborDecode(e.to_string()))?;
+            ciborium::from_reader(&mut bytes).map_err(|e| Error::CborDecode(e.to_string()))?;
 
         let map = match cbor_map {
             ciborium::Value::Map(m) => m,
