@@ -35,6 +35,14 @@ where
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
     ) -> Result<JsonValue> {
+        // Index scans can materialize all candidates before yielding a row.
+        // Keep bounded reads on the streaming scan (including point reads).
+        if self.context().result_memory_bytes().is_some() && fetcher.supports_index_queries() {
+            let unindexed = super::super::fetcher::FetcherWrapper::without_indexes(fetcher);
+            return self
+                .execute_select_attempt(select, &unindexed, caller_identity, warnings)
+                .await;
+        }
         let warnings_before = warnings.len();
         match self
             .execute_select_attempt(select, fetcher, caller_identity.clone(), warnings)

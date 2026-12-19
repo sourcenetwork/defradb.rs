@@ -5,7 +5,6 @@ use defra_core::RequestContext;
 use document::{DocID, Document};
 use kovan_queue::seg_queue::SegQueue;
 use p2p::sync::SyncCoordinator;
-use p2p::transport::P2PTransport;
 use query::mutator::{
     BroadcastStatus, CreateResult, DeleteResult, DocMutator, MutationBatchController, UpdateResult,
 };
@@ -52,26 +51,20 @@ struct BroadcastCapture<'a> {
     follows: Option<FollowedParent>,
 }
 
-pub(crate) struct BroadcastBatchMutator<T>
-where
-    T: P2PTransport,
-{
+pub(crate) struct BroadcastBatchMutator {
     inner: Arc<dyn DocMutator>,
-    sync: Arc<SyncCoordinator<T>>,
+    sync: Arc<SyncCoordinator>,
     db: Arc<DB>,
     pending_broadcasts: SegQueue<PendingBroadcast>,
     inner_controller: Arc<dyn MutationBatchController>,
     se_options: super::BroadcastSeOptions,
 }
 
-impl<T> BroadcastBatchMutator<T>
-where
-    T: P2PTransport + 'static,
-{
+impl BroadcastBatchMutator {
     pub(crate) fn new(
         inner: Arc<dyn DocMutator>,
         inner_controller: Arc<dyn MutationBatchController>,
-        sync: Arc<SyncCoordinator<T>>,
+        sync: Arc<SyncCoordinator>,
         db: Arc<DB>,
         se_options: super::BroadcastSeOptions,
     ) -> Self {
@@ -116,15 +109,13 @@ where
         let Some(doc_id) = doc.id() else {
             return Ok(Vec::new());
         };
-        Ok(
-            super::BroadcastMutator::<T>::generate_se_artifacts_with_options(
-                self.se_options.clone(),
-                collection.schema(),
-                &doc_id.to_string(),
-                doc,
-                fields,
-            ),
-        )
+        Ok(super::BroadcastMutator::generate_se_artifacts_with_options(
+            self.se_options.clone(),
+            collection.schema(),
+            &doc_id.to_string(),
+            doc,
+            fields,
+        ))
     }
 
     async fn capture_broadcast(&self, capture: BroadcastCapture<'_>) -> query::error::Result<()> {
@@ -236,7 +227,7 @@ where
 
     /// Registers every pending broadcast's markers, returning their errors.
     async fn register_pending(
-        sync: &Arc<SyncCoordinator<T>>,
+        sync: &Arc<SyncCoordinator>,
         pending: &[PendingBroadcast],
     ) -> Option<String> {
         let heads = pending.iter().flat_map(Self::pending_heads).collect();
@@ -290,7 +281,7 @@ where
     }
 
     async fn broadcast_pending_static(
-        sync: &SyncCoordinator<T>,
+        sync: &SyncCoordinator,
         bus: Option<&Arc<dyn events::Bus>>,
         pending: PendingBroadcast,
     ) {
@@ -377,10 +368,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<T> DocMutator for BroadcastBatchMutator<T>
-where
-    T: P2PTransport,
-{
+impl DocMutator for BroadcastBatchMutator {
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }
@@ -707,10 +695,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<T> MutationBatchController for BroadcastBatchMutator<T>
-where
-    T: P2PTransport,
-{
+impl MutationBatchController for BroadcastBatchMutator {
     async fn run(
         &self,
         operation: query::mutator::MutationBatchOperation,

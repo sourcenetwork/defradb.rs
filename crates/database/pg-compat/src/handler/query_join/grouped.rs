@@ -43,21 +43,7 @@ impl Budget {
 
     // Charge retained storage, including payloads behind the inline Value.
     pub(super) fn document(&mut self, value: &Value) -> PgWireResult<()> {
-        match value {
-            Value::String(s) => self.debit(s.capacity()),
-            Value::Array(items) => {
-                self.debit(items.capacity() * size_of::<Value>())?;
-                items.iter().try_for_each(|item| self.document(item))
-            }
-            Value::Object(fields) => {
-                for (name, field) in fields {
-                    self.debit(name.capacity() + 4 * size_of::<(String, Value)>())?;
-                    self.document(field)?;
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        }
+        query::limits::debit_result_payload(&mut self.0, value).map_err(|_| Self::exceeded())
     }
 }
 
@@ -402,6 +388,8 @@ pub(super) async fn encode_grouped_join_rows(
 ) -> PgWireResult<Response> {
     let plan = walker.plan;
     let mut groups = RapidHashMap::<Vec<Key>, Group>::new();
+    let scratch_bytes = group.keys.len() * size_of::<Key>();
+    budget.debit(scratch_bytes)?;
     let mut key = Vec::with_capacity(group.keys.len());
     let end = plan.offset.saturating_add(plan.limit);
     let width = group.aggregates.len();
@@ -432,6 +420,8 @@ pub(super) async fn encode_grouped_join_rows(
         }
     }
 
+    drop(key);
+    budget.0 += scratch_bytes;
     let schema = Arc::new(group.fields);
     let page_len = groups.len().saturating_sub(plan.offset);
     budget.debit(page_len * size_of::<Option<DataRow>>())?;

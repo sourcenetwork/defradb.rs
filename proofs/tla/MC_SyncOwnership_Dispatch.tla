@@ -540,6 +540,7 @@ Expire(s, v) ==
                  ready, mergeFlights, terminalFlights, fetchExhausted, mergedV,
                  crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
   \* The queues drop it too; a dispatch already handed over stays queued.
   /\ QueueStep
   /\ UNCHANGED mvars
