@@ -27,10 +27,7 @@ pub(super) enum ChangeSubject<'a> {
     Source,
 }
 
-impl<S> NodeACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NodeACP {
     /// The one authority gate for every node relationship change: direct
     /// admin and permission grants and source edges, added or deleted.
     /// Admins pass as before; anyone else passes only under the
@@ -651,10 +648,7 @@ fn audit(identity: &Did, permission: NodePermission, granted: bool) {
 ///
 /// Model: `proofs/tla/CollectionOwnership.tla` (`INV_OwnerMatchesCreator`,
 /// `INV_AdminRevokeClearsOwner`).
-impl<S> NodeACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NodeACP {
     /// Record `owner` as the collection `object_id`'s `owner`, in the store
     /// this node access control is bound to. The collection's object is its
     /// stable collection ID.

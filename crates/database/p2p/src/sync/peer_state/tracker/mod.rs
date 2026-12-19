@@ -51,7 +51,9 @@ pub(super) struct PeerInfo {
     pub(super) last_disconnected_at_ms: AtomicU64,
     pub(super) blocks_received: history::OutcomeCounters,
     pub(super) heads_pushed: history::OutcomeCounters,
-    /// Whether peer is currently connected
+    /// Whether peer is currently connected. Synchronized with the parked
+    /// head-hint table's connection recheck, so both sides observe each
+    /// other's transition without a lost wakeup.
     pub(super) connected: AtomicBool,
 }
 
@@ -73,7 +75,7 @@ impl PeerInfo {
     }
 
     pub(super) fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::Relaxed)
+        self.connected.load(Ordering::SeqCst)
     }
 
     pub(super) fn last_seen(&self) -> u64 {
@@ -249,20 +251,28 @@ impl PeerStateTracker {
         self.unix_ms(now)
     }
 
+    /// The canonical key for a peer id, normalizing pinc spellings while
+    /// leaving arbitrary transport ids unchanged.
+    pub(super) fn peer_key(peer_id: &str) -> std::borrow::Cow<'_, str> {
+        crate::transport::canonical_peer_id(peer_id)
+    }
+
     /// The peer's entry, created on first sight.
     pub(super) fn peer_entry(&self, peer_id: &str) -> Arc<PeerInfo> {
-        match self.peers.get(peer_id) {
+        let key = Self::peer_key(peer_id);
+        match self.peers.get(key.as_ref()) {
             Some(info) => info,
             None => self
                 .peers
-                .get_or_insert(Arc::from(peer_id), Arc::new(PeerInfo::new(self.now()))),
+                .get_or_insert(Arc::from(key.as_ref()), Arc::new(PeerInfo::new(self.now()))),
         }
     }
 
     /// Remove a peer entry and release its CIDs from the global count.
     #[allow(deprecated, reason = "try_update requires Rust 1.95; MSRV is 1.91")]
     pub(super) fn remove_peer(&self, peer_id: &str) {
-        if let Some(info) = self.peers.remove(peer_id) {
+        let key = Self::peer_key(peer_id);
+        if let Some(info) = self.peers.remove(key.as_ref()) {
             let released = info.known_cids.len();
             self.total_cids
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {

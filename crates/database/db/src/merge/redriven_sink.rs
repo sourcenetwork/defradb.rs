@@ -12,32 +12,22 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use p2p::sync::SyncCoordinator;
-use p2p::transport::P2PTransport;
 
 use crate::merge::governance::{RedrivenMerge, RedrivenMergeSink};
 
-pub struct SyncRedrivenSink<T>
-where
-    T: P2PTransport + 'static,
-{
-    sync: Arc<SyncCoordinator<T>>,
+pub struct SyncRedrivenSink {
+    sync: Arc<SyncCoordinator>,
 }
 
-impl<T> SyncRedrivenSink<T>
-where
-    T: P2PTransport + 'static,
-{
-    pub fn new(sync: Arc<SyncCoordinator<T>>) -> Self {
+impl SyncRedrivenSink {
+    pub fn new(sync: Arc<SyncCoordinator>) -> Self {
         Self { sync }
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<T> RedrivenMergeSink for SyncRedrivenSink<T>
-where
-    T: P2PTransport + 'static,
-{
+impl RedrivenMergeSink for SyncRedrivenSink {
     async fn forward(&self, merged: RedrivenMerge) {
         if !merged.collection_id.is_empty() {
             if let Err(error) = self

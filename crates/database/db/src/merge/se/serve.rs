@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use defra_core::thread_bounds::MaybeSend;
 use p2p::message::{QuerySEArtifactsReply, QuerySEArtifactsRequest};
-use p2p::transport::{P2PTransport, PeerId};
+use p2p::transport::{DynResponseToken, DynTransport, P2PTransport, PeerId};
 use storage::corekv::Store;
 use storage::DynStore;
 
@@ -54,23 +54,39 @@ use super::storage::{fetch_doc_ids_se as fetch_doc_ids, FieldQuery};
 /// signed error reply is sent so the requester's correlator slot resolves
 /// instead of timing out. The reply goes back on the request's stream when
 /// `token` carries one.
-pub async fn handle_query_request<S, T>(
+pub async fn handle_query_request<S>(
     store: &Arc<S>,
     pool: Option<&workers::Pool>,
-    transport: &T,
+    transport: &DynTransport,
     peer_id: PeerId,
     request: QuerySEArtifactsRequest,
-    token: Option<T::ResponseToken>,
+    token: Option<DynResponseToken>,
 ) where
     S: Store + 'static,
-    T: P2PTransport,
 {
-    let query = request.clone();
-    let built = on_pool(
-        pool,
+    handle_query_request_erased(
         DynStore::from_arc(Arc::clone(store)),
-        move |store| async move { build_reply(&store, &query).await },
+        pool,
+        transport,
+        peer_id,
+        request,
+        token,
     )
+    .await
+}
+
+async fn handle_query_request_erased(
+    store: DynStore,
+    pool: Option<&workers::Pool>,
+    transport: &DynTransport,
+    peer_id: PeerId,
+    request: QuerySEArtifactsRequest,
+    token: Option<DynResponseToken>,
+) {
+    let query = request.clone();
+    let built = on_pool(pool, store, move |store| async move {
+        build_reply(&store, &query).await
+    })
     .await;
     let reply = match built {
         Ok(doc_ids) => QuerySEArtifactsReply::success(&request.message_id, doc_ids),

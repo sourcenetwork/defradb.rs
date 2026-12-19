@@ -9,16 +9,13 @@ use crate::error::Result;
 use crate::message::BranchableSyncReply;
 use crate::signing::sign_with_transport;
 use crate::sync::manager::links::find_all_missing_links;
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::{DynResponseToken, P2PTransport, PeerId};
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     async fn send_branchable_sync_reply(
         &self,
         peer_id: &PeerId,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
         mut reply: BranchableSyncReply,
     ) -> Result<()> {
         sign_with_transport(&self.runtime.transport, &mut reply)?;
@@ -48,7 +45,7 @@ where
         &self,
         peer_id: PeerId,
         request: crate::message::BranchableSyncRequest,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
     ) -> Result<()> {
         self.check_access_str(peer_id.as_str(), &request.collection_id)
             .await?;

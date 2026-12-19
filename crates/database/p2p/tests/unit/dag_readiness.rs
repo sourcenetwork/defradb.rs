@@ -368,7 +368,7 @@ async fn attempt(
         .and_then(|(_, missing)| missing)
         .filter(|missing| !missing.is_empty());
     fetch_dag_attempt(
-        transport,
+        &DynTransport::from_transport(transport.clone()),
         blockstore.as_ref(),
         root,
         &context,
@@ -426,7 +426,7 @@ fn a_read_fault_after_a_rooted_reply_is_not_complete() {
             .and_then(|(_, missing)| missing)
             .filter(|missing| !missing.is_empty());
         let outcome = fetch_dag_attempt(
-            &transport,
+            &DynTransport::from_transport(transport.clone()),
             blockstore.as_ref(),
             root,
             &context,
