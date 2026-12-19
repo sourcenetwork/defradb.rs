@@ -1,0 +1,599 @@
+use integration_test::actions::shared::{Lens, LensModule};
+use integration_test::actions::{
+    Actions, AddCollection, AddDoc, AddLens, AddView, RefreshViews, Request,
+};
+use integration_test::m;
+use integration_test::scenario::{captures, Common, Text};
+use integration_test::test_case::TestCase;
+use serde_json::{json, Value};
+use testo::action::ActionInstance;
+
+fn add_collection(sdl: &str) -> ActionInstance<Actions> {
+    AddCollection {
+        sdl: sdl.into(),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn add_view(query: &str, sdl: &str) -> ActionInstance<Actions> {
+    AddView {
+        query: query.into(),
+        sdl: sdl.into(),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn add_doc(collection: &str, doc: Value) -> ActionInstance<Actions> {
+    AddDoc {
+        collection: collection.into(),
+        doc_map: Some(doc),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn request(query: &str, expected: Value) -> ActionInstance<Actions> {
+    Request {
+        request: query.into(),
+        expected_data: expected,
+        ..Default::default()
+    }
+    .into()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.query_arguments")]
+fn view_top_level_arguments_are_stored_and_applied() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            add_collection(
+                r#"
+                    type User {
+                        name: String
+                        age: Int
+                    }
+                "#,
+            ),
+            add_view(
+                "User(order: {name: ASC}) { name }",
+                "type OrderedUsersView @materialized(if: false) { name: String }",
+            ),
+            add_view(
+                "User(limit: 2) { name }",
+                "type LimitedUsersView @materialized(if: false) { name: String }",
+            ),
+            add_view(
+                "User(offset: 2) { name }",
+                "type OffsetUsersView @materialized(if: false) { name: String }",
+            ),
+            add_view(
+                "User(groupBy: [age]) { age }",
+                "type GroupedUsersView @materialized(if: false) { age: Int }",
+            ),
+            add_view(
+                "User(order: {name: ASC}) { name }",
+                "type MaterializedOrderedUsersView @materialized(if: true) { name: String }",
+            ),
+            add_view(
+                "User(limit: 2) { name }",
+                "type MaterializedLimitedUsersView @materialized(if: true) { name: String }",
+            ),
+            add_view(
+                "User(offset: 2) { name }",
+                "type MaterializedOffsetUsersView @materialized(if: true) { name: String }",
+            ),
+            add_view(
+                "User(groupBy: [age]) { age }",
+                "type MaterializedGroupedUsersView @materialized(if: true) { age: Int }",
+            ),
+            add_doc("User", json!({ "name": "Cat", "age": 3 })),
+            add_doc("User", json!({ "name": "Ann", "age": 1 })),
+            add_doc("User", json!({ "name": "Bob", "age": 2 })),
+            add_doc("User", json!({ "name": "Dan", "age": 1 })),
+            RefreshViews {
+                collection_name: Some("MaterializedOrderedUsersView".into()),
+                ..Default::default()
+            }
+            .into(),
+            RefreshViews {
+                collection_name: Some("MaterializedLimitedUsersView".into()),
+                ..Default::default()
+            }
+            .into(),
+            RefreshViews {
+                collection_name: Some("MaterializedOffsetUsersView".into()),
+                ..Default::default()
+            }
+            .into(),
+            RefreshViews {
+                collection_name: Some("MaterializedGroupedUsersView".into()),
+                ..Default::default()
+            }
+            .into(),
+            request(
+                "query { OrderedUsersView { name } }",
+                json!({ "OrderedUsersView": [
+                    { "name": "Ann" },
+                    { "name": "Bob" },
+                    { "name": "Cat" },
+                    { "name": "Dan" },
+                ] }),
+            ),
+            request(
+                "query { LimitedUsersView { name } }",
+                json!({ "LimitedUsersView": [
+                    { "name": "Cat" },
+                    { "name": "Ann" },
+                ] }),
+            ),
+            request(
+                "query { OffsetUsersView { name } }",
+                json!({ "OffsetUsersView": [
+                    { "name": "Bob" },
+                    { "name": "Dan" },
+                ] }),
+            ),
+            request(
+                "query { GroupedUsersView { age } }",
+                json!({ "GroupedUsersView": m::unordered(json!([
+                    { "age": 3 },
+                    { "age": 1 },
+                    { "age": 2 },
+                ])) }),
+            ),
+            request(
+                "query { MaterializedOrderedUsersView { name } }",
+                json!({ "MaterializedOrderedUsersView": [
+                    { "name": "Ann" },
+                    { "name": "Bob" },
+                    { "name": "Cat" },
+                    { "name": "Dan" },
+                ] }),
+            ),
+            request(
+                "query { MaterializedLimitedUsersView { name } }",
+                json!({ "MaterializedLimitedUsersView": [
+                    { "name": "Cat" },
+                    { "name": "Ann" },
+                ] }),
+            ),
+            request(
+                "query { MaterializedOffsetUsersView { name } }",
+                json!({ "MaterializedOffsetUsersView": [
+                    { "name": "Bob" },
+                    { "name": "Dan" },
+                ] }),
+            ),
+            request(
+                "query { MaterializedGroupedUsersView { age } }",
+                json!({ "MaterializedGroupedUsersView": m::unordered(json!([
+                    { "age": 3 },
+                    { "age": 1 },
+                    { "age": 2 },
+                ])) }),
+            ),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.query_arguments")]
+fn view_nested_relation_arguments_are_stored_and_applied() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            add_collection(
+                r#"
+                    type Author {
+                        name: String
+                        books: [Book]
+                    }
+                    type Book {
+                        title: String
+                        rating: Int
+                        author: Author
+                    }
+                "#,
+            ),
+            add_view(
+                r#"Author {
+                    name
+                    books(filter: {rating: {_eq: 2}}) { title }
+                }"#,
+                "type FilteredBooksView @materialized(if: false) { name: String books: [Book] }",
+            ),
+            add_view(
+                r#"Author {
+                    name
+                    books(filter: {rating: {_eq: 2}}) { title }
+                }"#,
+                "type FilteredBooksMatView @materialized(if: true) { name: String books: [Book] }",
+            ),
+            add_view(
+                r#"Author {
+                    name
+                    books(order: {rating: ASC}) { title }
+                }"#,
+                "type OrderedBooksView @materialized(if: false) { name: String books: [Book] }",
+            ),
+            add_view(
+                r#"Author {
+                    name
+                    books(order: {rating: ASC}) { title }
+                }"#,
+                "type OrderedBooksMatView @materialized(if: true) { name: String books: [Book] }",
+            ),
+            add_view(
+                r#"Author {
+                    name
+                    books(order: {rating: ASC}, limit: 1) { title }
+                }"#,
+                "type LimitedBooksView @materialized(if: false) { name: String books: [Book] }",
+            ),
+            add_view(
+                r#"Author {
+                    name
+                    books(order: {rating: ASC}, limit: 1) { title }
+                }"#,
+                "type LimitedBooksMatView @materialized(if: true) { name: String books: [Book] }",
+            ),
+            AddDoc {
+                collection: "Author".into(),
+                doc_map: Some(json!({ "name": "Ann" })),
+                common: Common {
+                    capture: captures([("ann", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            add_doc(
+                "Book",
+                json!({ "title": "C", "rating": 3, "_authorID": m::r("ann") }),
+            ),
+            add_doc(
+                "Book",
+                json!({ "title": "A", "rating": 1, "_authorID": m::r("ann") }),
+            ),
+            add_doc(
+                "Book",
+                json!({ "title": "B", "rating": 2, "_authorID": m::r("ann") }),
+            ),
+            RefreshViews {
+                collection_name: Some("FilteredBooksMatView".into()),
+                ..Default::default()
+            }
+            .into(),
+            RefreshViews {
+                collection_name: Some("OrderedBooksMatView".into()),
+                ..Default::default()
+            }
+            .into(),
+            RefreshViews {
+                collection_name: Some("LimitedBooksMatView".into()),
+                ..Default::default()
+            }
+            .into(),
+            request(
+                "query { FilteredBooksView { name books { title } } }",
+                json!({ "FilteredBooksView": [{
+                    "name": "Ann",
+                    "books": [{ "title": "B" }],
+                }] }),
+            ),
+            request(
+                "query { FilteredBooksMatView { name books { title } } }",
+                json!({ "FilteredBooksMatView": [{
+                    "name": "Ann",
+                    "books": [{ "title": "B" }],
+                }] }),
+            ),
+            request(
+                "query { OrderedBooksView { name books { title } } }",
+                json!({ "OrderedBooksView": [{
+                    "name": "Ann",
+                    "books": [
+                        { "title": "A" },
+                        { "title": "B" },
+                        { "title": "C" },
+                    ],
+                }] }),
+            ),
+            request(
+                "query { OrderedBooksMatView { name books { title } } }",
+                json!({ "OrderedBooksMatView": [{
+                    "name": "Ann",
+                    "books": [
+                        { "title": "A" },
+                        { "title": "B" },
+                        { "title": "C" },
+                    ],
+                }] }),
+            ),
+            request(
+                "query { LimitedBooksView { name books { title } } }",
+                json!({ "LimitedBooksView": [{
+                    "name": "Ann",
+                    "books": [{ "title": "A" }],
+                }] }),
+            ),
+            request(
+                "query { LimitedBooksMatView { name books { title } } }",
+                json!({ "LimitedBooksMatView": [{
+                    "name": "Ann",
+                    "books": [{ "title": "A" }],
+                }] }),
+            ),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.query_arguments")]
+fn view_aggregate_target_arguments_are_stored_and_applied() {
+    let query = r#"Author {
+        name
+        filtered: COUNT(books: {filter: {rating: {_gt: 1}}})
+        limited: COUNT(books: {limit: 1})
+        offsetLimited: COUNT(books: {offset: 1})
+        distinct: COUNT(books: {groupBy: [rating]})
+        topTwo: SUM(books: {field: rating, order: {rating: DESC}, limit: 2})
+    }"#;
+    let sdl = r#"type AggregateBooksView @materialized(if: false) {
+        name: String
+        filtered: Int
+        limited: Int
+        offsetLimited: Int
+        distinct: Int
+        topTwo: Int
+    }"#;
+    let materialized_sdl = r#"type AggregateBooksMatView @materialized(if: true) {
+        name: String
+        filtered: Int
+        limited: Int
+        offsetLimited: Int
+        distinct: Int
+        topTwo: Int
+    }"#;
+
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            add_collection(
+                r#"
+                    type Author {
+                        name: String
+                        books: [Book]
+                    }
+                    type Book {
+                        title: String
+                        rating: Int
+                        author: Author
+                    }
+                "#,
+            ),
+            add_view(query, sdl),
+            add_view(query, materialized_sdl),
+            AddDoc {
+                collection: "Author".into(),
+                doc_map: Some(json!({ "name": "Ann" })),
+                common: Common {
+                    capture: captures([("ann", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            add_doc(
+                "Book",
+                json!({ "title": "C", "rating": 3, "_authorID": m::r("ann") }),
+            ),
+            add_doc(
+                "Book",
+                json!({ "title": "A", "rating": 1, "_authorID": m::r("ann") }),
+            ),
+            add_doc(
+                "Book",
+                json!({ "title": "B", "rating": 2, "_authorID": m::r("ann") }),
+            ),
+            RefreshViews {
+                collection_name: Some("AggregateBooksMatView".into()),
+                ..Default::default()
+            }
+            .into(),
+            request(
+                "query { AggregateBooksView { name filtered limited offsetLimited distinct topTwo } }",
+                json!({ "AggregateBooksView": [{
+                    "name": "Ann",
+                    "filtered": 2,
+                    "limited": 1,
+                    "offsetLimited": 2,
+                    "distinct": 3,
+                    "topTwo": 5,
+                }] }),
+            ),
+            request(
+                "query { AggregateBooksMatView { name filtered limited offsetLimited distinct topTwo } }",
+                json!({ "AggregateBooksMatView": [{
+                    "name": "Ann",
+                    "filtered": 2,
+                    "limited": 1,
+                    "offsetLimited": 2,
+                    "distinct": 3,
+                    "topTwo": 5,
+                }] }),
+            ),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.query_arguments")]
+fn view_query_order_and_limit_reach_a_lens() {
+    let query = "User(order: {name: ASC}, limit: 2) { name }";
+    let mut actions = vec![
+        add_collection("type User { name: String }"),
+        AddLens {
+            lens: Lens {
+                lenses: Some(vec![LensModule {
+                    arguments: json!({ "src": "name", "dst": "fullName" }),
+                    path: "bin/lenses/copy.wasm".into(),
+                }]),
+            },
+            common: Common {
+                capture: captures([("lens", "/lensID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for (name, materialized) in [("LensedUsersView", false), ("LensedUsersMatView", true)] {
+        actions.push(
+            AddView {
+                query: query.into(),
+                sdl: format!(
+                    "type {name} @materialized(if: {materialized}) {{ fullName: String }}"
+                )
+                .into(),
+                transform_cid: Some(Text::concat([
+                    Text::from(""),
+                    Text::reference("lens"),
+                    Text::from(""),
+                ])),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([
+        add_doc("User", json!({ "name": "Cat" })),
+        add_doc("User", json!({ "name": "Ann" })),
+        add_doc("User", json!({ "name": "Bob" })),
+        add_doc("User", json!({ "name": "Dan" })),
+        RefreshViews {
+            collection_name: Some("LensedUsersMatView".into()),
+            ..Default::default()
+        }
+        .into(),
+        request(
+            "query { LensedUsersView { fullName } }",
+            json!({ "LensedUsersView": [
+                { "fullName": "Ann" },
+                { "fullName": "Bob" },
+            ] }),
+        ),
+        request(
+            "query { LensedUsersMatView { fullName } }",
+            json!({ "LensedUsersMatView": [
+                { "fullName": "Ann" },
+                { "fullName": "Bob" },
+            ] }),
+        ),
+    ]);
+
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions,
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.query_arguments")]
+fn view_relation_within_relation_keeps_its_nested_fields() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            add_collection(
+                r#"
+                    type Publisher {
+                        name: String
+                        authors: [Author]
+                    }
+                    type Author {
+                        name: String
+                        publisher: Publisher
+                        books: [Book]
+                    }
+                    type Book {
+                        title: String
+                        rating: Int
+                        author: Author
+                    }
+                "#,
+            ),
+            add_view(
+                r#"Publisher {
+                    name
+                    authors {
+                        name
+                        books(order: {rating: ASC}) { title }
+                    }
+                }"#,
+                "type PublisherView @materialized(if: false) { name: String authors: [Author] }",
+            ),
+            AddDoc {
+                collection: "Publisher".into(),
+                doc_map: Some(json!({ "name": "P" })),
+                common: Common {
+                    capture: captures([("publisher", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Author".into(),
+                doc_map: Some(json!({
+                    "name": "Ann",
+                    "_publisherID": m::r("publisher"),
+                })),
+                common: Common {
+                    capture: captures([("ann", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            add_doc(
+                "Book",
+                json!({ "title": "C", "rating": 3, "_authorID": m::r("ann") }),
+            ),
+            add_doc(
+                "Book",
+                json!({ "title": "A", "rating": 1, "_authorID": m::r("ann") }),
+            ),
+            add_doc(
+                "Book",
+                json!({ "title": "B", "rating": 2, "_authorID": m::r("ann") }),
+            ),
+            request(
+                "query { PublisherView { name authors { name books { title } } } }",
+                json!({ "PublisherView": [{
+                    "name": "P",
+                    "authors": [{
+                        "name": "Ann",
+                        "books": [
+                            { "title": "A" },
+                            { "title": "B" },
+                            { "title": "C" },
+                        ],
+                    }],
+                }] }),
+            ),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
