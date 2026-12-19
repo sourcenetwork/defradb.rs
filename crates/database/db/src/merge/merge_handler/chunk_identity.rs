@@ -158,7 +158,8 @@ impl DbMergeHandler {
                 delta.field_name
             )));
         }
-        let value = ciborium::from_reader::<NormalValue, _>(delta.data).ok();
+        let mut data = delta.data;
+        let value = ciborium::from_reader::<NormalValue, _>(&mut data).ok();
         match value {
             Some(NormalValue::String(value)) => Ok(Some(value)),
             _ => Ok(None),
