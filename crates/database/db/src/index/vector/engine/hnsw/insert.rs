@@ -15,6 +15,11 @@ where
         E: Element,
     {
         let vector = self.prepared(vector);
+        self.insert_prepared(id, vector).await
+    }
+
+    /// Adds an already-prepared `vector` under `id`.
+    pub(crate) async fn insert_prepared(&mut self, id: NodeId, vector: Vec<f32>) -> Result<()> {
         let top_level = self.sampler.level(id.0, self.params.ml);
 
         let Some(mut meta) = self.store.get_meta_advisory().await? else {
@@ -94,7 +99,7 @@ where
                     entry_points,
                     self.params.ef_construction,
                     layer,
-                    &|candidate| candidate != id,
+                    &|candidate: NodeId| candidate != id,
                 )
                 .await?;
 

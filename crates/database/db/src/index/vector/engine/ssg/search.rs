@@ -8,30 +8,24 @@ use super::Ssg;
 use crate::index::error::Result;
 use crate::index::vector::engine::ann::{Admit, Candidate, Neighbor};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
-use defra_core::vector::Element;
 
 impl<S> Ssg<S>
 where
     S: VectorNodeStore,
 {
-    pub(super) async fn walk<E, A>(
+    pub(super) async fn walk(
         &self,
         state: &BuiltState,
-        query: &[E],
+        query: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
-    ) -> Result<Vec<Neighbor>>
-    where
-        E: Element,
-        A: Admit,
-    {
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
         if k == 0 {
             return Ok(Vec::new());
         }
 
         let metric = self.metric();
-        let query = metric.prepare(query);
 
         let pool = effort
             .map(|e| e.max(1))
@@ -52,7 +46,7 @@ where
         let mut results: BinaryHeap<Candidate> = BinaryHeap::new();
 
         let start = Candidate {
-            distance: metric.distance_stored(&query, &entry.vector),
+            distance: metric.distance_stored(query, &entry.vector),
             id: entry.id,
             vector: entry.vector.into(),
         };
@@ -78,7 +72,7 @@ where
                     continue;
                 };
                 let candidate = Candidate {
-                    distance: metric.distance_stored(&query, &node.vector),
+                    distance: metric.distance_stored(query, &node.vector),
                     id: node.id,
                     vector: node.vector.into(),
                 };
