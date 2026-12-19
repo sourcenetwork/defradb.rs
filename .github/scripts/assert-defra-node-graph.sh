@@ -80,6 +80,14 @@ assert_absent defra-node handlebars
 assert_absent defra-node fast_chemail
 assert_absent cli handlebars
 assert_absent cli fast_chemail
+# The default CLI signs caller delegations without pulling the Vera ABI and
+# policy-command stack that only a vera.rs provider needs.
+assert_absent cli alloy-primitives
+assert_absent cli alloy-sol-types
+assert_absent cli sourcenetwork-acp
+assert_absent cli serde-saphyr
+assert_absent cli vera-identity
+assert_absent cli vera-modules
 # default cli uses tracing-subscriber's Targets filter without env-filter -> matchers
 # (`release-full` still pulls matchers transitively via vera -> commonware-runtime,
 # and regex-automata stays until async-graphql drops regex in #4525).

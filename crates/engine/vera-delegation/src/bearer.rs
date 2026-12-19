@@ -215,12 +215,14 @@ pub enum BearerError {
     #[error(transparent)]
     Signer(#[from] SignerError),
 
+    #[cfg(feature = "policy-commands")]
     #[error("a delegation bound to one request lasts between 1 and {} seconds", request::MAX_REQUEST_LIFETIME.as_secs())]
     RequestLifetime,
 
     #[error("the node does not report its deployment's genesis identity")]
     NoGenesisIdentity,
 
+    #[cfg(feature = "policy-commands")]
     #[error("the command has no digest: {0}")]
     Command(#[from] crate::CommandError),
 
@@ -237,8 +239,10 @@ pub enum BearerError {
 mod issuer_spellings;
 #[cfg(test)]
 mod key_types;
+#[cfg(feature = "policy-commands")]
 mod request;
 
+#[cfg(feature = "policy-commands")]
 pub use request::{
     request_delegation, request_delegation_at, RequestBinding, MAX_REQUEST_LIFETIME,
 };

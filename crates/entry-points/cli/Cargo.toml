@@ -28,7 +28,7 @@ crypto = { path = "../../foundation/crypto" }
 identity = { path = "../../building-blocks/identity" }
 # The Vera delegation `--identity` signs for a node whose document ACP is a
 # vera.rs deployment.
-vera-delegation = { path = "../../engine/vera-delegation" }
+vera-delegation = { path = "../../engine/vera-delegation", default-features = false }
 kms = { path = "../../database/kms" }
 p2p = { path = "../../database/p2p", features = ["kms"] }
 defra-pinc = { path = "../../database/pinc" }

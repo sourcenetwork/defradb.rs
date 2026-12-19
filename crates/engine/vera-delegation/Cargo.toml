@@ -12,6 +12,15 @@ description = "Vera delegations and the policy commands they are bound to, witho
 bench = false
 
 [features]
+default = ["policy-commands"]
+# The EVM ABI and typed policy commands, plus the vera.rs types they encode.
+policy-commands = [
+    "dep:alloy-primitives",
+    "dep:alloy-sol-types",
+    "dep:vera-identity",
+    "dep:vera-modules",
+    "dep:zanzibar",
+]
 # Signers that record what they are asked and answer as told, for tests of
 # code that takes a `DelegationSigner`.
 testing = ["dep:regolith"]
@@ -19,17 +28,17 @@ testing = ["dep:regolith"]
 [dependencies]
 # `DelegationAudience` and the clock skew allowance every delegation is set back by.
 acp = { path = "../../engine/acp" }
-# The relationship subjects a policy command names.
-zanzibar = { path = "../../building-blocks/zanzibar" }
 # `did:key` encoding of the actor keys.
 crypto = { path = "../../foundation/crypto" }
 # `MaybeBoxFuture` and `MaybeSendSync`, the signer's thread bounds.
 defra-core = { path = "../../foundation/defra-core" }
 
-# vera.rs's token claims, its typed policy commands and their relationship types.
+# vera.rs's token claims.
 vera-crypto = { version = "0.3.0", default-features = false }
-vera-modules = { version = "0.3.0", default-features = false, features = ["abi"] }
-vera-identity = "0.3.0"
+vera-modules = { version = "0.3.0", default-features = false, features = ["abi"], optional = true }
+vera-identity = { version = "0.3.0", optional = true }
+# The relationship subjects a policy command names.
+zanzibar = { path = "../../building-blocks/zanzibar", optional = true }
 
 # The actor keys a delegation is signed with.
 k256.workspace = true
@@ -38,8 +47,8 @@ ed25519-dalek.workspace = true
 sha2.workspace = true
 
 # The ACP call a command is submitted in.
-alloy-sol-types.workspace = true
-alloy-primitives.workspace = true
+alloy-sol-types = { workspace = true, optional = true }
+alloy-primitives = { workspace = true, optional = true }
 
 serde.workspace = true
 serde_json.workspace = true
