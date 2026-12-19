@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures::FutureExt;
 
@@ -7,6 +8,231 @@ use super::*;
 use crate::corekv::{Reader, Store, Writer};
 
 const KEY: [u8; 32] = [0x5a; 32];
+
+/// How long a backup test may take, every wait for another task included, so
+/// a regression fails with the stage it stopped at instead of hanging the
+/// suite.
+const DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Where the backup and the writes beside it have got to.
+#[derive(Debug, Default)]
+struct Stages {
+    backup_started: AtomicBool,
+    backup_drain: AtomicBool,
+    backup_capture: AtomicBool,
+    backup_copy_done: AtomicBool,
+    backup_copies: AtomicUsize,
+    writes_committed: AtomicUsize,
+}
+
+impl Stages {
+    fn describe(&self) -> String {
+        format!(
+            "backup started: {}, drain: {}, capture: {}, copy done: {}, tables copied: {}, writes committed: {}",
+            self.backup_started.load(Ordering::Acquire),
+            self.backup_drain.load(Ordering::Acquire),
+            self.backup_capture.load(Ordering::Acquire),
+            self.backup_copy_done.load(Ordering::Acquire),
+            self.backup_copies.load(Ordering::Acquire),
+            self.writes_committed.load(Ordering::Acquire),
+        )
+    }
+}
+
+/// Runs `body` on its own thread, and fails the test with the stage values
+/// when it has not finished within [`DEADLINE`]. An outer future timeout
+/// cannot interrupt a poll parked in synchronous I/O or a thread park, so the
+/// test thread waits on a channel the worker signals when it returns.
+fn within<F>(body: F)
+where
+    F: FnOnce(Arc<Stages>) + Send + 'static,
+{
+    let stages = Arc::new(Stages::default());
+    let (finished, wait) = regolith::sync::unbounded();
+    let worker_stages = Arc::clone(&stages);
+    let worker = std::thread::Builder::new()
+        .name("backup-copy-test".to_owned())
+        .spawn(move || {
+            body(worker_stages);
+            let _ = finished.try_send(());
+        })
+        .unwrap();
+    match workers::block_on_timeout(wait.recv_async(), DEADLINE) {
+        Ok(_) => {
+            if let Err(panic) = worker.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+        Err(workers::Error::TimedOut) => panic!(
+            "the test did not finish within {}s: {}",
+            DEADLINE.as_secs(),
+            stages.describe()
+        ),
+        Err(error) => panic!(
+            "waiting for the test thread failed: {error}: {}",
+            stages.describe()
+        ),
+    }
+}
+
+/// The standard environment, recording the backup stages its filesystem calls
+/// pass through, so a hanging test can say where. Nothing is observed before
+/// the backup starts: the test's writes touch no new log or table of their
+/// own, so a flush opened while observing is the backup's drain, and the
+/// manifest and backup directories belong to the backup alone.
+#[derive(Debug)]
+struct ProgressEnv {
+    inner: Arc<dyn regolith::Env>,
+    stages: Arc<Stages>,
+    sst: PathBuf,
+    wal: PathBuf,
+    manifest: PathBuf,
+    manifest_tmp: PathBuf,
+    backup_meta: PathBuf,
+    backup_shared: PathBuf,
+}
+
+impl ProgressEnv {
+    fn new(stages: Arc<Stages>, data: &Path, backups: &Path) -> Self {
+        Self {
+            inner: regolith::env::std_env(),
+            stages,
+            sst: data.join("sst"),
+            wal: data.join("wal"),
+            manifest: data.join("MANIFEST"),
+            manifest_tmp: data.join("MANIFEST.tmp"),
+            backup_meta: backups.join("meta"),
+            backup_shared: backups.join("shared"),
+        }
+    }
+
+    fn observing(&self) -> bool {
+        self.stages.backup_started.load(Ordering::Acquire)
+    }
+}
+
+impl regolith::Env for ProgressEnv {
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+
+    fn read_dir(&self, path: &Path) -> std::io::Result<regolith::env::ReadDir<'_>> {
+        self.inner.read_dir(path)
+    }
+
+    fn open_read(&self, path: &Path) -> std::io::Result<Box<dyn regolith::env::ReadFile>> {
+        self.inner.open_read(path)
+    }
+
+    fn open_write(
+        &self,
+        path: &Path,
+        mode: regolith::env::WriteMode,
+    ) -> std::io::Result<Box<dyn regolith::env::WriteFile>> {
+        if self.observing() {
+            if path.starts_with(&self.sst) {
+                self.stages.backup_drain.store(true, Ordering::Release);
+            }
+            if path == self.manifest_tmp.as_path() {
+                self.stages.backup_capture.store(true, Ordering::Release);
+            }
+        }
+        self.inner.open_write(path, mode)
+    }
+
+    fn open_log(
+        &self,
+        path: &Path,
+        mode: regolith::env::WriteMode,
+    ) -> std::io::Result<Box<dyn regolith::env::LogFile>> {
+        if self.observing() && path.starts_with(&self.wal) {
+            self.stages.backup_drain.store(true, Ordering::Release);
+        }
+        self.inner.open_log(path, mode)
+    }
+
+    fn metadata(&self, path: &Path) -> std::io::Result<regolith::env::FileMeta> {
+        self.inner.metadata(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.remove_file(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        if self.observing() {
+            if from == self.manifest_tmp.as_path() && to == self.manifest.as_path() {
+                self.stages.backup_capture.store(true, Ordering::Release);
+            }
+            if to.starts_with(&self.backup_meta)
+                && to
+                    .extension()
+                    .is_some_and(|extension| extension == "backup")
+            {
+                self.stages.backup_copy_done.store(true, Ordering::Release);
+            } else if to.starts_with(&self.backup_shared)
+                && to.extension().is_some_and(|extension| extension == "sst")
+            {
+                self.stages.backup_copies.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.inner.rename(from, to)
+    }
+
+    fn hard_link(&self, src: &Path, dst: &Path) -> std::io::Result<()> {
+        self.inner.hard_link(src, dst)
+    }
+
+    fn sync_dir(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+
+    fn lock_file(
+        &self,
+        path: &Path,
+        exclusive: bool,
+    ) -> std::io::Result<Box<dyn regolith::env::FileLock>> {
+        self.inner.lock_file(path, exclusive)
+    }
+
+    fn capabilities(&self) -> regolith::env::Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn now_micros(&self) -> Option<u64> {
+        self.inner.now_micros()
+    }
+
+    fn unix_secs(&self) -> Option<u64> {
+        self.inner.unix_secs()
+    }
+
+    fn spawn(
+        &self,
+        name: &str,
+        body: Box<dyn FnOnce() + Send + 'static>,
+    ) -> std::io::Result<Box<dyn regolith::env::JoinHandle>> {
+        self.inner.spawn(name, body)
+    }
+
+    fn disk_space(&self, path: &Path) -> std::io::Result<Option<regolith::env::DiskSpace>> {
+        self.inner.disk_space(path)
+    }
+
+    fn drop_page_cache(&self, path: &Path) {
+        self.inner.drop_page_cache(path)
+    }
+}
+
+fn stage_env(stages: &Arc<Stages>, data: &Path, backups: &Path) -> RegolithStoreOptions {
+    let mut options = RegolithStoreOptions::default();
+    options.engine = options.engine.env(Arc::new(ProgressEnv::new(
+        Arc::clone(stages),
+        data,
+        backups,
+    )));
+    options
+}
 
 fn run<F>(future: F) -> F::Output
 where
@@ -211,28 +437,37 @@ fn a_backup_holds_every_acknowledged_write_and_restores_into_an_empty_directory(
 /// write load.
 #[test]
 fn writes_go_on_while_a_backup_copies() {
-    run(async {
-        let root = tempfile::tempdir().unwrap();
-        let (data, dir) = (root.path().join("data"), root.path().join("backups"));
-        let store = RegolithStore::open(&data).unwrap();
-        write(&store, b"before", b"0").await;
-        let backups = backups_of(&store, &dir);
-        let writes = async {
-            for n in 0..200u32 {
-                write(&store, &n.to_be_bytes(), &[7; 512]).await;
-            }
-        };
-        let (created, ()) = futures::join!(create_backup(&backups), writes);
-        readable(created.unwrap());
+    within(|stages| {
+        run(async {
+            let root = tempfile::tempdir().unwrap();
+            let (data, dir) = (root.path().join("data"), root.path().join("backups"));
+            let options = stage_env(&stages, &data, &dir);
+            let store = RegolithStore::open_with_options(&data, options).unwrap();
+            write(&store, b"before", b"0").await;
+            stages.writes_committed.fetch_add(1, Ordering::Relaxed);
+            let backups = backups_of(&store, &dir);
+            let writes = async {
+                for n in 0..200u32 {
+                    write(&store, &n.to_be_bytes(), &[7; 512]).await;
+                    stages.writes_committed.fetch_add(1, Ordering::Relaxed);
+                }
+            };
+            let backup = async {
+                stages.backup_started.store(true, Ordering::Release);
+                create_backup(&backups).await
+            };
+            let (created, ()) = futures::join!(backup, writes);
+            readable(created.unwrap());
 
-        let into = root.path().join("restored");
-        restore(&dir, None, &into, &RegolithStoreOptions::default()).unwrap();
-        let restored = RegolithStore::open(&into).unwrap();
-        assert_eq!(read(&restored, b"before").await.as_deref(), Some(&b"0"[..]));
-        assert_eq!(
-            read(&store, &199u32.to_be_bytes()).await.as_deref(),
-            Some(&[7; 512][..])
-        );
+            let into = root.path().join("restored");
+            restore(&dir, None, &into, &RegolithStoreOptions::default()).unwrap();
+            let restored = RegolithStore::open(&into).unwrap();
+            assert_eq!(read(&restored, b"before").await.as_deref(), Some(&b"0"[..]));
+            assert_eq!(
+                read(&store, &199u32.to_be_bytes()).await.as_deref(),
+                Some(&[7; 512][..])
+            );
+        });
     });
 }
 
@@ -241,37 +476,47 @@ fn writes_go_on_while_a_backup_copies() {
 #[test]
 fn a_backup_holds_each_transaction_written_meanwhile_whole_or_not_at_all() {
     const KEYS: u32 = 4;
-    let key = |txn: u32, part: u32| format!("txn-{txn:04}-{part}").into_bytes();
-    run(async {
-        let root = tempfile::tempdir().unwrap();
-        let (data, dir) = (root.path().join("data"), root.path().join("backups"));
-        let store = RegolithStore::open(&data).unwrap();
-        let backups = backups_of(&store, &dir);
-        let writes = async {
-            for txn in 0..200u32 {
-                let mut writing = store.new_txn(false).await.unwrap();
-                for part in 0..KEYS {
-                    writing.set(&key(txn, part), &[3; 256]).await.unwrap();
+    fn key(txn: u32, part: u32) -> Vec<u8> {
+        format!("txn-{txn:04}-{part}").into_bytes()
+    }
+    within(|stages| {
+        run(async {
+            let root = tempfile::tempdir().unwrap();
+            let (data, dir) = (root.path().join("data"), root.path().join("backups"));
+            let options = stage_env(&stages, &data, &dir);
+            let store = RegolithStore::open_with_options(&data, options).unwrap();
+            let backups = backups_of(&store, &dir);
+            let writes = async {
+                for txn in 0..200u32 {
+                    let mut writing = store.new_txn(false).await.unwrap();
+                    for part in 0..KEYS {
+                        writing.set(&key(txn, part), &[3; 256]).await.unwrap();
+                    }
+                    writing.commit().await.unwrap();
+                    stages.writes_committed.fetch_add(1, Ordering::Relaxed);
                 }
-                writing.commit().await.unwrap();
-            }
-        };
-        let (created, ()) = futures::join!(create_backup(&backups), writes);
-        readable(created.unwrap());
+            };
+            let backup = async {
+                stages.backup_started.store(true, Ordering::Release);
+                create_backup(&backups).await
+            };
+            let (created, ()) = futures::join!(backup, writes);
+            readable(created.unwrap());
 
-        let into = root.path().join("restored");
-        restore(&dir, None, &into, &RegolithStoreOptions::default()).unwrap();
-        let restored = RegolithStore::open(&into).unwrap();
-        for txn in 0..200u32 {
-            let mut held = 0;
-            for part in 0..KEYS {
-                held += u32::from(read(&restored, &key(txn, part)).await.is_some());
+            let into = root.path().join("restored");
+            restore(&dir, None, &into, &RegolithStoreOptions::default()).unwrap();
+            let restored = RegolithStore::open(&into).unwrap();
+            for txn in 0..200u32 {
+                let mut held = 0;
+                for part in 0..KEYS {
+                    held += u32::from(read(&restored, &key(txn, part)).await.is_some());
+                }
+                assert!(
+                    held == 0 || held == KEYS,
+                    "transaction {txn}: {held} of {KEYS} keys"
+                );
             }
-            assert!(
-                held == 0 || held == KEYS,
-                "transaction {txn}: {held} of {KEYS} keys"
-            );
-        }
+        });
     });
 }
 
