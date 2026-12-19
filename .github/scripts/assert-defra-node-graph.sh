@@ -133,23 +133,54 @@ assert_present ffi wasmtime
 # also takes in target-specific dependencies no real target selects.
 assert_graph_free_of() {
   local crate=$1 target=$2 graph pkg
+  local -a extra_args=()
   shift 2
-  graph="$(cargo tree -p "$crate" -e normal --locked --target "$target" --prefix none)"
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+    extra_args+=("$1")
+    shift
+  done
+  if [ "$#" -gt 0 ] && [ "$1" = "--" ]; then
+    shift
+  fi
+  if [ "$#" -eq 0 ]; then
+    echo "error: assert_graph_free_of requires -- <pkg...>" >&2
+    exit 1
+  fi
+  graph="$(cargo tree -p "$crate" -e normal --locked --target "$target" --prefix none ${extra_args[@]+"${extra_args[@]}"})"
   for pkg in "$@"; do
     if grep -q "^${pkg} v" <<<"$graph"; then
-      echo "error: unexpected ^${pkg} v in ${crate} --target ${target} tree" >&2
-      cargo tree -p "$crate" -e normal --locked --target "$target" -i "$pkg" >&2 || true
+      echo "error: unexpected ^${pkg} v in ${crate}${extra_args[*]:+ ${extra_args[*]}} --target ${target} tree" >&2
+      cargo tree -p "$crate" -e normal --locked --target "$target" ${extra_args[@]+"${extra_args[@]}"} -i "$pkg" >&2 || true
       exit 1
     fi
   done
-  echo "ok: ${crate} --target ${target} has none of: $*"
+  echo "ok: ${crate}${extra_args[*]:+ ${extra_args[*]}} --target ${target} has none of: $*"
 }
+VERA_DELEGATION_FORBIDDEN=(
+  commonware-runtime commonware-glue commonware-consensus commonware-p2p commonware-storage
+  vera-client vera-domain vera-permission acp-light-client keyring edge cosmrs reqwest
+  ark-bls12-381 ark-ec ark-ff ark-serialize ark-poly jubjub borsh orbis-reporting imbl prost
+)
 for target in all x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
-  assert_graph_free_of vera-delegation "$target" \
-    commonware-runtime commonware-glue commonware-consensus commonware-p2p commonware-storage \
-    vera-client vera-domain vera-permission acp-light-client keyring edge cosmrs reqwest \
-    ark-bls12-381 ark-ec ark-ff ark-serialize ark-poly jubjub borsh orbis-reporting imbl prost
+  assert_graph_free_of vera-delegation "$target" -- \
+    "${VERA_DELEGATION_FORBIDDEN[@]}" \
+    vera-modules vera-identity alloy-sol-types alloy-primitives sourcenetwork-acp serde-saphyr
+  assert_graph_free_of vera-delegation "$target" --features policy-cmd -- \
+    "${VERA_DELEGATION_FORBIDDEN[@]}"
 done
+
+# Default cli uses vera-delegation only for caller_delegation / DelegationSigner;
+# the EVM ABI and policy-command stack stays behind vera-delegation/policy-cmd (#4588).
+assert_absent cli vera-modules
+assert_absent cli vera-identity
+assert_absent cli alloy-sol-types
+assert_absent cli alloy-primitives
+assert_absent cli sourcenetwork-acp
+assert_absent cli serde-saphyr
+assert_present cli vera-modules --features vera
+assert_present cli alloy-sol-types --features vera
+assert_present vera-delegation vera-modules --features policy-cmd
+assert_present vera-delegation alloy-sol-types --features policy-cmd
 
 # Unique crate names. Log only — not a gate and not binary size. Main may move.
 echo "defra-node default unique crate names: $(unique_crate_names)"
