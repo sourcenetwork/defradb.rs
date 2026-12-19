@@ -93,30 +93,32 @@ impl super::Session for BoundPages {
         super::send_query(&mut client, sql).await?;
         let plain = super::read_rows(&mut client).await?;
         assert_eq!(plain.rows.len(), 3);
-        super::send_parse(
-            &mut client,
-            &format!("({sql}) LIMIT $1::bigint OFFSET CAST($2 AS integer)"),
-        )
-        .await?;
-        // Rebind the same statement with two NULLs, then two text integers.
-        for (bind, expected) in [
-            (
-                b"\0\0\0\0\0\x02\xff\xff\xff\xff\xff\xff\xff\xff\0\0".as_slice(),
-                &plain.rows[..],
-            ),
-            (
-                b"\0\0\0\0\0\x02\0\0\0\x011\0\0\0\x011\0\0".as_slice(),
-                &plain.rows[1..2],
-            ),
+        for query in [
+            format!("({sql}) LIMIT $1::bigint OFFSET CAST($2 AS integer)"),
+            format!("{sql} LIMIT +$1 OFFSET +($2)"),
         ] {
-            super::prepared::send_requests(
-                &mut client,
-                &[(b'B', bind), (b'D', b"P\0"), (b'E', &[0; 5]), (b'S', &[])],
-            )
-            .await?;
-            let page = super::read_rows(&mut client).await?;
-            assert_eq!(page.fields, plain.fields);
-            assert_eq!(page.rows, expected);
+            super::send_describe(&mut client, &query).await?;
+            assert_eq!(super::read_rows(&mut client).await?.fields, plain.fields);
+            // Rebind the same statement with two NULLs, then two text integers.
+            for (bind, expected) in [
+                (
+                    b"\0\0\0\0\0\x02\xff\xff\xff\xff\xff\xff\xff\xff\0\0".as_slice(),
+                    &plain.rows[..],
+                ),
+                (
+                    b"\0\0\0\0\0\x02\0\0\0\x011\0\0\0\x011\0\0".as_slice(),
+                    &plain.rows[1..2],
+                ),
+            ] {
+                super::prepared::send_requests(
+                    &mut client,
+                    &[(b'B', bind), (b'D', b"P\0"), (b'E', &[0; 5]), (b'S', &[])],
+                )
+                .await?;
+                let page = super::read_rows(&mut client).await?;
+                assert_eq!(page.fields, plain.fields);
+                assert_eq!(page.rows, expected);
+            }
         }
         // Execute without Describe, so the bound value itself must be checked.
         let query = format!("({sql}) LIMIT $1::smallint");

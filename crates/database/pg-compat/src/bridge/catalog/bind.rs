@@ -314,7 +314,7 @@ pub(in crate::bridge) fn window_value(expr: &Expr) -> Option<usize> {
     row_count(window_operand(expr)?)
 }
 
-fn row_count(value: &Value) -> Option<usize> {
+pub(in crate::bridge) fn row_count(value: &Value) -> Option<usize> {
     let (Value::Number(text, _) | Value::SingleQuotedString(text)) = value else {
         return None;
     };
