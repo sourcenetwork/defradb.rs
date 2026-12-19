@@ -84,7 +84,7 @@ pub enum Error {
     #[error("failed to parse config file {path}: {source}")]
     ParseConfig {
         path: PathBuf,
-        source: serde_yaml::Error,
+        source: serde_saphyr::Error,
     },
 
     #[error("failed to read secret file {path}: {source}")]
@@ -103,7 +103,7 @@ pub enum Error {
     },
 
     #[error("failed to serialize config: {0}")]
-    SerializeConfig(#[from] serde_yaml::Error),
+    SerializeConfig(#[from] serde_saphyr::SerializeError),
 
     #[error("invalid log level: {0}")]
     InvalidLogLevel(String),

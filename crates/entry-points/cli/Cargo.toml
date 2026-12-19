@@ -62,7 +62,7 @@ async-trait = { workspace = true }
 # Serialization
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml = "0.9"
+serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize", "serialize"] }
 
 # Logging
 tracing = { workspace = true }

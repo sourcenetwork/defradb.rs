@@ -108,8 +108,8 @@ fn acp_only_config_loads_every_other_section_from_defaults() {
     assert_eq!(loaded.acp.remote_address, "acct");
     assert_eq!(loaded.acp.node_enable, defaults.acp.node_enable);
     let without_acp = |config: &Config| {
-        let mut value = serde_yaml::to_value(config).unwrap();
-        value.as_mapping_mut().unwrap().remove("acp");
+        let mut value = serde_json::to_value(config).unwrap();
+        value.as_object_mut().unwrap().remove("acp");
         value
     };
     assert_eq!(without_acp(&loaded), without_acp(&defaults));
@@ -210,8 +210,8 @@ fn go_only_keys_and_badger_are_ignored() {
          datastore:\n  badger:\n    valuelogfilesize: 1073741824\n",
     );
     assert_eq!(
-        serde_yaml::to_value(&config).unwrap(),
-        serde_yaml::to_value(&sections_only).unwrap()
+        serde_json::to_value(&config).unwrap(),
+        serde_json::to_value(&sections_only).unwrap()
     );
 }
 
@@ -231,12 +231,12 @@ fn a_rust_written_config_loads_unchanged() {
     written.telemetry_disabled = true;
     let loaded = load_dir(root.path(), &[]);
     assert_eq!(
-        serde_yaml::to_value(&loaded).unwrap(),
-        serde_yaml::to_value(&defaults).unwrap()
+        serde_json::to_value(&loaded).unwrap(),
+        serde_json::to_value(&defaults).unwrap()
     );
     std::fs::write(
         root.path().join("config.yaml"),
-        serde_yaml::to_string(&written).unwrap(),
+        serde_saphyr::to_string(&written).unwrap(),
     )
     .unwrap();
     let loaded = load_dir(root.path(), &[]);

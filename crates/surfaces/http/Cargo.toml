@@ -30,6 +30,7 @@ server = [
     "dep:tower",
     "dep:tower-http",
     "dep:workers",
+    "dep:zstd",
 ]
 # HTTP/2 serving on the HTTP server (pulls `h2` and `tokio-util` via `net`).
 http2 = ["net?/http2"]
@@ -75,6 +76,7 @@ async-tungstenite = { version = "0.35.0", optional = true }
 # Serialization
 serde.workspace = true
 serde_json.workspace = true
+zstd = { workspace = true, optional = true }
 
 # Reads which operation a GraphQL GET would run.
 graphql-parser.workspace = true
@@ -122,6 +124,10 @@ crypto = { path = "../../foundation/crypto" }
 
 # Enable test-utils feature for integration tests
 defra-http = { path = ".", features = ["test-utils"] }
+
+[build-dependencies]
+serde_json.workspace = true
+zstd.workspace = true
 
 [lints]
 workspace = true

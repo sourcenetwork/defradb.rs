@@ -13,6 +13,7 @@ mod sections;
 mod signing;
 mod types;
 mod workers;
+pub(crate) mod yaml;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -169,7 +170,7 @@ impl Config {
         match self.pending_net_errors.first() {
             Some(pending) => Err(Error::ParseConfig {
                 path: pending.path.clone(),
-                source: <serde_yaml::Error as serde::de::Error>::custom(pending.message.clone()),
+                source: yaml::error(&pending.message),
             }),
             None => Ok(()),
         }
@@ -230,11 +231,12 @@ impl Config {
             path: path.to_path_buf(),
             source,
         };
-        let mut value: serde_yaml::Value = serde_yaml::from_str(&contents).map_err(parse_error)?;
+        let mut value: yaml::Value = yaml::from_str(&contents).map_err(parse_error)?;
         let mut ignored_keys = go_layout::apply(&mut value);
         let mut pending_net_errors = Vec::new();
         removed_keys::apply(&mut value, path, &mut ignored_keys, &mut pending_net_errors);
-        let config: Self = serde_yaml::from_value(value).map_err(parse_error)?;
+        let config: Self =
+            Self::deserialize(&value).map_err(|source| parse_error(yaml::error(source)))?;
         Ok(Self {
             ignored_keys,
             pending_net_errors,
@@ -394,7 +396,7 @@ impl Config {
 
         let config_path = self.rootdir.join("config.yaml");
         if !config_path.exists() {
-            let yaml = serde_yaml::to_string(&Self::default())?;
+            let yaml = yaml::to_string(&Self::default())?;
             fs::write(&config_path, yaml).map_err(|e| Error::WriteConfig {
                 path: config_path,
                 source: e,

@@ -1,7 +1,7 @@
 //! The Go keys spelled differently from their Rust fields, and the Go keys
 //! Rust has no setting for.
 
-use serde_yaml::{Mapping, Value};
+use crate::config::yaml::{Mapping, Value};
 
 use super::set_default;
 
@@ -40,7 +40,7 @@ impl GoDefault {
             Self::Str(s) => value.as_str() == Some(*s),
             Self::Bool(b) => value.as_bool() == Some(*b),
             Self::Int(i) => value.as_i64() == Some(*i),
-            Self::List(items) => value.as_sequence().is_some_and(|values| {
+            Self::List(items) => value.as_array().is_some_and(|values| {
                 values.len() == items.len()
                     && values
                         .iter()
@@ -89,7 +89,7 @@ pub(super) fn apply(root: &mut Mapping, warnings: &mut Vec<String>) {
 
 fn take(root: &mut Mapping, path: &str) -> Option<Value> {
     match path.split_once('.') {
-        Some((section, key)) => root.get_mut(section)?.as_mapping_mut()?.remove(key),
+        Some((section, key)) => root.get_mut(section)?.as_object_mut()?.remove(key),
         None => root.remove(path),
     }
 }
@@ -99,9 +99,9 @@ fn put_default(root: &mut Mapping, path: &str, value: Value) {
         return set_default(root, path, value);
     };
     let section = root
-        .entry(section.into())
-        .or_insert_with(|| Value::Mapping(Mapping::new()));
-    if let Value::Mapping(section) = section {
+        .entry(section.to_owned())
+        .or_insert_with(|| Value::Object(Mapping::new()));
+    if let Value::Object(section) = section {
         set_default(section, key, value);
     }
 }

@@ -23,8 +23,8 @@ dependencies = [
  "rapidhash",
  "regolith",
  "serde",
+ "serde-saphyr",
  "serde_json",
- "serde_yaml",
  "sha2 0.11.1",
  "storage",
  "tempfile",
@@ -1795,8 +1795,8 @@ dependencies = [
  "rustls",
  "schema",
  "serde",
+ "serde-saphyr",
  "serde_json",
- "serde_yaml",
  "storage",
  "telemetry",
  "tempfile",
@@ -3230,6 +3230,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "workers",
+ "zstd 0.14.3",
 ]
 
 [[package]]

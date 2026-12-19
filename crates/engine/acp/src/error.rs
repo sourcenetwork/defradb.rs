@@ -45,7 +45,7 @@ pub enum Error {
     RemotePolicy(#[source] Box<dyn std::error::Error + Send + Sync>),
 
     #[error("invalid policy YAML: {0}")]
-    PolicyYaml(#[source] serde_yaml::Error),
+    PolicyYaml(#[source] serde_saphyr::Error),
 
     #[error("a different policy already exists under ID {0}")]
     PolicyAlreadyExists(String),

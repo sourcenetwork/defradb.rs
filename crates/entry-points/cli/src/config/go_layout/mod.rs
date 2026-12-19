@@ -9,20 +9,20 @@
 mod acp;
 mod keys;
 
-use serde_yaml::{Mapping, Value};
+use super::yaml::{Mapping, Value};
 
 /// Rewrites a parsed `config.yaml` so Go's keys land on Rust's, and returns one
 /// warning for each Go key it drops that the operator set. They are returned,
 /// not logged, because no subscriber is installed until the config is loaded.
 pub(super) fn apply(root: &mut Value) -> Vec<String> {
     let mut warnings = Vec::new();
-    let Some(root) = root.as_mapping_mut() else {
+    let Some(root) = root.as_object_mut() else {
         return warnings;
     };
     *root = lowercase_keys(std::mem::take(root))
         .into_iter()
         .map(|(key, value)| match value {
-            Value::Mapping(section) => (key, Value::Mapping(lowercase_keys(section))),
+            Value::Object(section) => (key, Value::Object(lowercase_keys(section))),
             value => (key, value),
         })
         .collect();
@@ -33,15 +33,12 @@ pub(super) fn apply(root: &mut Value) -> Vec<String> {
 
 fn lowercase_keys(map: Mapping) -> Mapping {
     map.into_iter()
-        .map(|(k, v)| match k {
-            Value::String(s) => (Value::String(s.to_ascii_lowercase()), v),
-            k => (k, v),
-        })
+        .map(|(key, value)| (key.to_ascii_lowercase(), value))
         .collect()
 }
 
 fn set_default(map: &mut Mapping, key: &str, value: Value) {
     if !map.contains_key(key) {
-        map.insert(key.into(), value);
+        map.insert(key.to_owned(), value);
     }
 }

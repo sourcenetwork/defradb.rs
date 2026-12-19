@@ -1,4 +1,5 @@
 use serde::{Deserialize, Deserializer};
+use serde_saphyr::{Budget, DuplicateKeyPolicy, Options};
 use zanzibar::PolicySpecification;
 
 use super::ParsedPolicy;
@@ -9,9 +10,25 @@ pub fn parse_policy_yaml(yaml: &str) -> crate::Result<ParsedPolicy> {
             "policy definition exceeds 64 KiB".into(),
         ));
     }
-    let value: serde_yaml::Value =
-        super::bounded_yaml::parse(yaml).map_err(crate::Error::PolicyYaml)?;
-    serde_yaml::from_value(value).map_err(crate::Error::PolicyYaml)
+    let value: serde_json::Value =
+        serde_saphyr::from_str_with_options(yaml, options()).map_err(crate::Error::PolicyYaml)?;
+    ParsedPolicy::deserialize(&value).map_err(|error| {
+        crate::Error::PolicyYaml(<serde_saphyr::Error as serde::de::Error>::custom(error))
+    })
+}
+
+fn options() -> Options {
+    let mut budget = Budget::default();
+    budget.max_documents = 1;
+    budget.max_nodes = 64 * 1024;
+    budget.max_total_scalar_bytes = 1024 * 1024;
+
+    let mut options = Options::default();
+    options.budget = Some(budget);
+    options.duplicate_keys = DuplicateKeyPolicy::Error;
+    options.strict_booleans = true;
+    options.with_snippet = false;
+    options
 }
 
 pub(super) fn deserialize_specification<'de, D>(
@@ -33,7 +50,7 @@ where
 /// Check for duplicate map keys in raw YAML text.
 ///
 /// Go's `yaml.YAMLToJSONStrict` rejects duplicate keys with
-/// `key "<name>" already set in map`. `serde_yaml` also detects
+/// `key "<name>" already set in map`. `serde-saphyr` also detects
 /// duplicates but with a different error format, so we re-format
 /// the error to match Go.
 pub fn check_duplicate_yaml_keys(yaml_text: &str) -> crate::Result<()> {
@@ -41,32 +58,25 @@ pub fn check_duplicate_yaml_keys(yaml_text: &str) -> crate::Result<()> {
 }
 
 fn duplicate_yaml_keys(yaml_text: &str) -> Result<(), String> {
-    let result: Result<serde_yaml::Value, _> = super::bounded_yaml::parse(yaml_text);
+    let result: Result<serde_json::Value, _> =
+        serde_saphyr::from_str_with_options(yaml_text, options());
     match result {
-        Ok(_) => {
-            // serde_yaml didn't find duplicates; also run raw text scan as fallback
-            scan_raw_yaml_for_duplicates(yaml_text)
-        }
-        Err(e) => {
-            let err_msg = e.to_string();
-            // serde_yaml error format:
-            //   "path.to.field: duplicate entry with key \"<key>\" at line N column M"
-            if let Some(dup_pos) = err_msg.find("duplicate entry with key") {
-                // Extract the key name between quotes after "duplicate entry with key"
-                let after = &err_msg[dup_pos..];
-                if let Some(q1) = after.find('"') {
-                    let after_q1 = &after[q1 + 1..];
-                    if let Some(q2) = after_q1.find('"') {
-                        let key_name = &after_q1[..q2];
-                        return Err(format!("key \"{}\" already set in map", key_name));
-                    }
-                }
-                Err(err_msg)
-            } else {
-                // Not a duplicate key error — let the real parser handle it
-                Ok(())
-            }
-        }
+        Ok(_) => scan_raw_yaml_for_duplicates(yaml_text),
+        Err(error) => match duplicate_key(&error) {
+            Some(Some(key_name)) => Err(format!("key \"{key_name}\" already set in map")),
+            Some(None) => scan_raw_yaml_for_duplicates(yaml_text),
+            // Non-duplicate parse errors are left to the real parser.
+            None => Ok(()),
+        },
+    }
+}
+
+fn duplicate_key(error: &serde_saphyr::Error) -> Option<Option<&str>> {
+    match error {
+        serde_saphyr::Error::DuplicateMappingKey { key, .. } => Some(key.as_deref()),
+        serde_saphyr::Error::AliasError { error, .. }
+        | serde_saphyr::Error::WithSnippet { error, .. } => duplicate_key(error),
+        _ => None,
     }
 }
 
@@ -195,7 +205,7 @@ resources:
             .err()
             .expect("invalid YAML must fail");
         let cause = std::error::Error::source(&error)
-            .and_then(|source| source.downcast_ref::<serde_yaml::Error>())
+            .and_then(|source| source.downcast_ref::<serde_saphyr::Error>())
             .expect("policy YAML retains the parser error");
         assert_eq!(error.to_string(), format!("invalid policy YAML: {cause}"));
     }
@@ -223,11 +233,29 @@ resources:
         let result = check_duplicate_yaml_keys(TEST_POLICY);
         assert!(result.is_ok());
     }
+
+    #[test]
+    fn duplicate_keys_use_go_text() {
+        let error = check_duplicate_yaml_keys("name: a\nname: b\n").unwrap_err();
+        assert_eq!(error.to_string(), "key \"name\" already set in map");
+    }
 }
 
 #[cfg(test)]
 mod expansion_tests {
     use super::parse_policy_yaml;
+    use serde_saphyr::budget::BudgetBreach;
+    use serde_saphyr::Error as SaphyrError;
+
+    fn budget_breach(error: &SaphyrError) -> Option<&BudgetBreach> {
+        match error {
+            SaphyrError::AliasError { error, .. } | SaphyrError::WithSnippet { error, .. } => {
+                budget_breach(error)
+            }
+            SaphyrError::Budget { breach, .. } => Some(breach),
+            _ => None,
+        }
+    }
 
     #[test]
     fn policy_alias_expansion_is_bounded_before_schema_conversion() {
@@ -240,9 +268,16 @@ mod expansion_tests {
         let error = parse_policy_yaml(&yaml)
             .err()
             .expect("expanded policy must fail");
+        let error = match error {
+            crate::Error::PolicyYaml(error) => error,
+            other => panic!("unexpected parse error: {other}"),
+        };
         assert!(
-            error.to_string().contains("expansion exceeds byte limit"),
-            "{error}"
+            matches!(
+                budget_breach(&error),
+                Some(BudgetBreach::ScalarBytes { .. })
+            ),
+            "{error:?}"
         );
     }
 
@@ -264,9 +299,13 @@ mod expansion_tests {
         let error = parse_policy_yaml(&yaml)
             .err()
             .expect("expanded collection must fail");
+        let error = match error {
+            crate::Error::PolicyYaml(error) => error,
+            other => panic!("unexpected parse error: {other}"),
+        };
         assert!(
-            error.to_string().contains("expansion exceeds node limit"),
-            "{error}"
+            matches!(budget_breach(&error), Some(BudgetBreach::Nodes { .. })),
+            "{error:?}"
         );
     }
 }

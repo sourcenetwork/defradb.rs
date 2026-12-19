@@ -1,7 +1,8 @@
 //! Compatibility for settings removed from older Rust config files.
 
 use serde::Deserialize;
-use serde_yaml::{Mapping, Value};
+
+use crate::config::yaml::{self, Mapping, Value};
 
 /// A removed `acp` key and what the operator does instead.
 const REMOVED_ACP_KEYS: &[(&str, &str)] = &[
@@ -75,7 +76,7 @@ pub struct PendingNetError {
 }
 
 impl PendingNetError {
-    fn new(key: super::NetSetting, path: &std::path::Path, error: serde_yaml::Error) -> Self {
+    fn new(key: super::NetSetting, path: &std::path::Path, error: serde_saphyr::Error) -> Self {
         Self {
             key,
             path: path.to_path_buf(),
@@ -90,14 +91,14 @@ pub(super) fn apply(
     warnings: &mut Vec<String>,
     pending: &mut Vec<PendingNetError>,
 ) {
-    if let Some(Value::Mapping(acp)) = root.get_mut("acp") {
+    if let Some(Value::Object(acp)) = root.get_mut("acp") {
         for (key, instead) in REMOVED_ACP_KEYS {
             if acp.remove(*key).is_some() {
                 warnings.push(format!("acp.{key} is ignored: {instead}"));
             }
         }
     }
-    if let Some(Value::Mapping(net)) = root.get_mut("net") {
+    if let Some(Value::Object(net)) = root.get_mut("net") {
         for (key, instead) in REMOVED_NET_KEYS {
             if net.remove(*key).is_some() {
                 warnings.push(format!("net.{key} is ignored: {instead}"));
@@ -141,9 +142,7 @@ fn migrate_allowlist(
     const NEW: &str = "pinc_allowed_peers";
 
     let migration = |reason: &str| migration_error(OLD, NEW, reason, "the intended pinc peer IDs");
-    let current = |reason: &str| {
-        <serde_yaml::Error as serde::de::Error>::custom(format!("invalid net.{NEW}: {reason}"))
-    };
+    let current = |reason: &str| yaml::error(format!("invalid net.{NEW}: {reason}"));
     let legacy = net.remove(OLD);
     // A value that cannot be read is taken out of the map, so the strict
     // parser does not report it first in its own words, and the failure is
@@ -171,7 +170,7 @@ fn migrate_allowlist(
     if unreadable {
         return;
     }
-    match legacy.as_sequence() {
+    match legacy.as_array() {
         Some(peers) if peers.is_empty() => {
             warnings.push(format!(
                 "net.{OLD} is empty and ignored; net.{NEW} is unchanged"
@@ -209,18 +208,16 @@ fn migrate_allowlist(
             migration("the lists differ"),
         )),
         None => {
-            net.insert(NEW.into(), legacy);
+            net.insert(NEW.to_owned(), legacy);
             warnings.push(migrated_warning(OLD, NEW));
         }
     }
 }
 
-type PeerIdError = fn(&str) -> serde_yaml::Error;
+type PeerIdError = fn(&str) -> serde_saphyr::Error;
 
-fn parse_peer_ids(value: &Value, error: PeerIdError) -> Result<Vec<String>, serde_yaml::Error> {
-    let peers = value
-        .as_sequence()
-        .ok_or_else(|| error("expected a list"))?;
+fn parse_peer_ids(value: &Value, error: PeerIdError) -> Result<Vec<String>, serde_saphyr::Error> {
+    let peers = value.as_array().ok_or_else(|| error("expected a list"))?;
     let mut parsed = Vec::with_capacity(peers.len());
     for (index, peer) in peers.iter().enumerate() {
         let position = index + 1;
@@ -256,9 +253,8 @@ fn migrate_bind<T>(
     T: serde::de::DeserializeOwned + PartialEq,
 {
     let parse = |key: &str, raw: &Value| {
-        Option::<T>::deserialize(raw).map_err(|err| {
-            <serde_yaml::Error as serde::de::Error>::custom(format!("invalid net.{key}: {err}"))
-        })
+        Option::<T>::deserialize(raw)
+            .map_err(|err| yaml::error(format!("invalid net.{key}: {err}")))
     };
     let legacy = net.remove(old);
     // The outer option says whether the key is there at all: a key set to
@@ -315,8 +311,8 @@ fn migrate_bind<T>(
     }
 }
 
-fn migration_error(old: &str, new: &str, reason: &str, intended: &str) -> serde_yaml::Error {
-    <serde_yaml::Error as serde::de::Error>::custom(format!(
+fn migration_error(old: &str, new: &str, reason: &str, intended: &str) -> serde_saphyr::Error {
+    yaml::error(format!(
         "cannot migrate net.{old}: {reason}; set net.{new} to {intended} and remove net.{old}"
     ))
 }
@@ -372,7 +368,7 @@ mod tests {
             keys,
             ["iroh_allowed_peers", "iroh_bind_addr", "iroh_bind_port"]
         );
-        let mut root = serde_yaml::from_str(
+        let mut root = crate::config::yaml::from_str(
             "net:\n  iroh_allowed_peers: []\n  iroh_bind_addr: null\n  iroh_bind_port: null\n",
         )
         .unwrap();

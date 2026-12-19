@@ -3,10 +3,17 @@ use axum::response::IntoResponse;
 
 /// Go's document at the compatibility baseline.
 ///
-/// The one place the snapshot is named: `crate::openapi` merges it into the
-/// served document, and these tests hold the router to it. A baseline bump
-/// changes this file and `GO_COMPAT_COMMIT`, nothing else.
-pub(crate) const OPENAPI_GO: &str = include_str!("openapi-go-e152b5cab.json");
+/// `build.rs` minifies and compresses `openapi-go-e152b5cab.json` at build
+/// time. `crate::openapi` merges it into the served document, and these tests
+/// hold the router to it. A baseline bump changes the snapshot and
+/// `GO_COMPAT_COMMIT`, nothing else.
+const OPENAPI_GO_ZSTD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openapi-go.json.zst"));
+
+pub(crate) fn openapi_go() -> String {
+    let bytes = zstd::stream::decode_all(OPENAPI_GO_ZSTD)
+        .expect("embedded Go OpenAPI document decompresses");
+    String::from_utf8(bytes).expect("embedded Go OpenAPI document is UTF-8")
+}
 
 /// GET /openapi.json
 ///
@@ -30,7 +37,7 @@ pub async fn generated() -> impl IntoResponse {
 fn served() -> impl IntoResponse {
     (
         [(CONTENT_TYPE, "application/json")],
-        crate::openapi::OPENAPI_RS,
+        crate::openapi::openapi_rs(),
     )
 }
 
@@ -38,7 +45,7 @@ fn served() -> impl IntoResponse {
 mod tests {
     use super::*;
 
-    /// The commit [`OPENAPI_GO`] was taken from. A baseline bump changes this
+    /// The commit the snapshot was taken from. A baseline bump changes this
     /// and `GO_COMPAT_COMMIT` together; either moving alone fails the pin.
     const OPENAPI_GO_COMMIT: &str = "e152b5cab";
     use axum::body::{to_bytes, Body};
@@ -106,7 +113,7 @@ mod tests {
     #[mantra_macros::req_test("defra.http.openapi")]
     async fn gos_operations_survive_the_replacement() {
         let (_, _, document) = fetch("/openapi.json").await;
-        let go: Value = serde_json::from_str(OPENAPI_GO).expect("the baseline parses");
+        let go: Value = serde_json::from_str(&openapi_go()).expect("the baseline parses");
         let mut compared = 0;
         for (path, item) in go["paths"].as_object().expect("paths") {
             for (method, operation) in item.as_object().expect("path item") {
@@ -169,7 +176,7 @@ mod tests {
         let app = Server::new(MockQueryExecutor::new(), edge::testing::edge())
             .router()
             .unwrap();
-        let go: Value = serde_json::from_str(OPENAPI_GO).expect("the baseline parses");
+        let go: Value = serde_json::from_str(&openapi_go()).expect("the baseline parses");
 
         for (path, item) in go["paths"].as_object().expect("paths") {
             for mount in mounts(&go, item) {

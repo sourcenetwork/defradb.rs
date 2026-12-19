@@ -81,8 +81,8 @@ fn a_flow_mapping_is_still_set_by_rewriting_the_file() {
     fs::write(&path, "keyring: {backend: system, namespace: defradb}\n").unwrap();
     set_values(&path, "keyring", &[("backend", "file")]).expect("set");
 
-    let written: serde_yaml::Value =
-        serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let written: serde_json::Value =
+        serde_saphyr::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(written["keyring"]["backend"], "file");
     assert_eq!(written["keyring"]["namespace"], "defradb");
 }
@@ -127,13 +127,13 @@ fn a_capitalised_flow_section_is_updated_not_joined_by_a_lowercase_one() {
     fs::write(&path, "Keyring: {Backend: system, namespace: custom}\n").unwrap();
     set_values(&path, "keyring", &[("backend", "file")]).expect("set");
 
-    let written: serde_yaml::Value =
-        serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    let root = written.as_mapping().expect("a mapping");
+    let written: serde_json::Value =
+        serde_saphyr::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let root = written.as_object().expect("a mapping");
     assert_eq!(root.len(), 1, "{written:?}");
     assert_eq!(written["Keyring"]["Backend"], "file");
     assert_eq!(written["Keyring"]["namespace"], "custom");
-    assert_eq!(written["Keyring"].as_mapping().unwrap().len(), 2);
+    assert_eq!(written["Keyring"].as_object().unwrap().len(), 2);
 }
 
 #[test]
@@ -169,8 +169,8 @@ fn a_value_yaml_would_misread_is_quoted() {
     fs::write(&path, "keyring:\n  backend: file\n").unwrap();
     for value in ["keys #1", "a: b", "true", "123", r"C:\keys"] {
         set_values(&path, "keyring", &[("path", value)]).expect("set");
-        let read: serde_yaml::Value =
-            serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let read: serde_json::Value =
+            serde_saphyr::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(read["keyring"]["path"].as_str(), Some(value), "{value}");
         assert_eq!(read["keyring"]["backend"].as_str(), Some("file"));
     }

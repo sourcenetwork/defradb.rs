@@ -1,6 +1,6 @@
 //! The OpenAPI document generated from [`ROUTES`].
 //!
-//! Go's pinned document (`handlers::openapi::OPENAPI_GO`) is the base:
+//! Go's pinned document (`handlers::openapi::openapi_go`) is the base:
 //! every operation it describes is carried verbatim, except `POST
 //! /backup/export` and `POST /backup/import`, which this server answers with
 //! a block backup instead, so a client generated from this document still
@@ -33,21 +33,27 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::handlers::openapi::OPENAPI_GO;
+use crate::handlers::openapi::openapi_go;
 use crate::route_permissions::{Route, RoutePermission, ROUTES};
 
 /// The version the document declares: the same as Go's, because the operations
 /// it carries are Go's own and its schemas are written in that dialect.
 pub const OPENAPI_VERSION: &str = "3.0.3";
 
-/// The generated artifact served at `/openapi.json` and `/openapi.rs.json`.
-pub(crate) const OPENAPI_RS: &str = include_str!("handlers/openapi.rs.json");
+/// The generated artifact, minified and compressed at build time, served at
+/// `/openapi.json` and `/openapi.rs.json`.
+const OPENAPI_RS_ZSTD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openapi-rs.json.zst"));
+
+pub(crate) fn openapi_rs() -> Vec<u8> {
+    zstd::stream::decode_all(OPENAPI_RS_ZSTD).expect("embedded OpenAPI document decompresses")
+}
 
 /// The document: Go's operations where Go documents the path, `ROUTES`
 /// everywhere else. Only [`render`] and the tests build it; the handler serves
 /// the rendered artifact.
 pub fn document() -> Value {
-    let mut doc: Value = serde_json::from_str(OPENAPI_GO).expect("the pinned Go document parses");
+    let mut doc: Value =
+        serde_json::from_str(&openapi_go()).expect("the pinned Go document parses");
     let mut paths = doc["paths"].take();
     {
         let paths = paths
@@ -557,7 +563,7 @@ mod tests {
             json!(["aborted", "indeterminate"])
         );
 
-        let go: Value = serde_json::from_str(OPENAPI_GO).expect("the pinned Go document parses");
+        let go: Value = serde_json::from_str(&openapi_go()).expect("the pinned Go document parses");
         let mut generated_operations = 0;
         for (path, item) in document["paths"].as_object().expect("paths") {
             for (method, generated) in item.as_object().expect("path item") {
@@ -598,8 +604,11 @@ mod tests {
     #[test]
     #[mantra_macros::req_test("defra.http.openapi")]
     fn checked_in_document_matches_the_generator() {
-        assert!(
-            OPENAPI_RS == render(),
+        let expected = serde_json::to_vec(&sorted(document()))
+            .expect("the generated OpenAPI document is valid JSON");
+        assert_eq!(
+            openapi_rs(),
+            expected,
             "handlers/openapi.rs.json is stale: run `just build-openapi`"
         );
     }
@@ -634,7 +643,7 @@ mod tests {
     /// come out identical.
     #[test]
     fn gos_operations_are_carried_verbatim() {
-        let pinned: Value = serde_json::from_str(OPENAPI_GO).expect("pinned");
+        let pinned: Value = serde_json::from_str(&openapi_go()).expect("pinned");
         let document = document();
         let mut compared = 0;
         for (path, item) in pinned["paths"].as_object().expect("paths") {
@@ -708,7 +717,7 @@ mod tests {
     /// that distinction lives.
     #[test]
     fn the_envelope_and_the_mounts_are_gos() {
-        let pinned: Value = serde_json::from_str(OPENAPI_GO).expect("pinned");
+        let pinned: Value = serde_json::from_str(&openapi_go()).expect("pinned");
         let document = document();
         assert_eq!(document["openapi"], OPENAPI_VERSION);
         assert_eq!(document["info"], pinned["info"]);
