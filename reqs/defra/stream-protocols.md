@@ -95,6 +95,13 @@ An open that the opener's endpoint refuses for want of room for the stream's tas
 
 After `deny_p2p_peer`, a stream the revoked peer holds open to a hung handler ends with an error on the peer's side.
 
+# `defra.stream_protocols.application_code`: A handler can end a stream with an application code
+
+- **Parents:** ["defra.stream_protocols"]
+- **Scenarios:** ["net::stream_protocols::a_handler_ends_a_stream_with_an_application_code", "tests::protocol_streams::a_handler_resets_a_stream_with_its_application_code", "tests::protocol_streams::a_handler_stops_an_upload_with_its_application_code"]
+
+A handler ending a stream with `ProtocolSendStream::reset(code)` or `ProtocolRecvStream::stop(code)` gives the other side that code in `Error::StreamReset`: the opener's read sees a reply reset, and its pending write sees a stopped upload. Codes below `APP_CODE_MIN` are reserved for the node and are refused with `stream code <code> is reserved; application codes start at 16`; codes at or above it pass through unchanged. The `StreamProtocol` documentation lists the node's codes and the range left to applications.
+
 # `defra.stream_protocols.shutdown`: Closing the serving node cuts its streams
 
 - **Parents:** ["defra.stream_protocols"]

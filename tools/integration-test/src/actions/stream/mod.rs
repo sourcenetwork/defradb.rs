@@ -85,6 +85,8 @@ pub enum Handler {
     /// Releases its request, writes `started`, finishes and returns without
     /// reading past its request.
     Returns,
+    /// Releases its request and resets the stream with an application code.
+    Reject,
 }
 
 /// A request limit: bytes, or a peer's share of the priority's budget.
@@ -270,6 +272,10 @@ impl StreamHandler for TestHandler {
                 if stream.send.write_all(STARTED).await.is_ok() {
                     let _ = stream.send.finish().await;
                 }
+            }
+            Handler::Reject => {
+                stream.request.release();
+                let _ = stream.send.reset(defra_pinc::APP_CODE_MIN + 1).await;
             }
         }
     }

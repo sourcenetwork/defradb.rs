@@ -55,6 +55,12 @@ const DEPTH_CUT_CONFIGS: [&str; 3] = [
 
 pub const CONSTANTS: &[Constant] = &[
     Constant {
+        file: "crates/database/pinc/src/protocol_stream.rs",
+        name: "APP_CODE_MIN",
+        value: Count(16),
+        models: &[Exact("proofs/tla/StreamApplicationCode.tla", "AppCodeMin")],
+    },
+    Constant {
         file: PENDING,
         name: "PENDING_DAG_TTL",
         value: Secs(300),

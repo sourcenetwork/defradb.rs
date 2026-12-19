@@ -424,6 +424,24 @@ fn a_handler_past_its_deadline_is_cut_with_code_7() {
     .execute();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.application_code")]
+fn a_handler_ends_a_stream_with_an_application_code() {
+    let reject = protocol("/test/reject/1", Handler::Reject);
+    TestCase::from_actions(vec![
+        serving("db0", vec![reject.clone()]),
+        serving("db1", Vec::new()),
+        fails(
+            OpenStream {
+                read: ReadMode::All,
+                ..open("db1", "db0", reject)
+            },
+            "stream reset by the peer with code 17",
+        ),
+    ])
+    .execute();
+}
+
 /// A handler stuck in synchronous code cannot be stopped until it yields, but
 /// its stream is reset at its deadline all the same: the opener's read ends
 /// with code 7 well before the handler's 15 s escape, which outlasts the

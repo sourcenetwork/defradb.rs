@@ -47,12 +47,20 @@ pub const MAX_STREAM_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 /// while one that meets [`RESET_CANCELLED`] fails, so data a handler cut at
 /// its deadline never took does not read as delivered.
 ///
+/// Codes below [`APP_CODE_MIN`] belong to the node: 2 (`RESET_UNKNOWN_SERVICE`),
+/// 3 (`RESET_MESSAGE_TOO_LARGE`), 4 (`RESET_BUSY`), 5 (`RESET_STALLED`), 7
+/// (`RESET_CANCELLED` and dropped replies) and 8 (`STOP_HANDLED`). A handler
+/// ends a stream with its own code through [`ProtocolSendStream::reset`] or
+/// [`ProtocolRecvStream::stop`]; codes at or above [`APP_CODE_MIN`] reach the
+/// other side unchanged.
+///
 /// [`RESET_UNKNOWN_SERVICE`]: crate::RESET_UNKNOWN_SERVICE
 /// [`RESET_BUSY`]: crate::RESET_BUSY
 /// [`RESET_MESSAGE_TOO_LARGE`]: crate::RESET_MESSAGE_TOO_LARGE
 /// [`RESET_STALLED`]: crate::RESET_STALLED
 /// [`RESET_CANCELLED`]: crate::RESET_CANCELLED
 /// [`STOP_HANDLED`]: crate::STOP_HANDLED
+/// [`APP_CODE_MIN`]: crate::APP_CODE_MIN
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamProtocol {
     /// Names the protocol in a stream's first frame: 1 to 64 bytes, not

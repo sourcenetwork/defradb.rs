@@ -73,6 +73,8 @@ pub enum Error {
         #[source]
         source: pinc::Error,
     },
+    #[error("stream code {code} is reserved; application codes start at {min}")]
+    ReservedStreamCode { code: u64, min: u64 },
     #[error("connection closed")]
     ConnectionClosed {
         #[source]

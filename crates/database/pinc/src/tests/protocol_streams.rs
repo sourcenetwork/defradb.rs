@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use super::{connect, loopback, run, seed, TestNode, IO_TIMEOUT};
 use crate::protocol_stream::RECV_GATHER;
 use crate::{
-    InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol, RESET_CANCELLED,
+    InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol, APP_CODE_MIN,
+    RESET_CANCELLED,
 };
 use p2p::rt::mpsc;
 use p2p::transport::P2PTransport;
@@ -275,6 +276,101 @@ impl StreamHandler for Echo {
             let _ = stream.send.finish().await;
         }
     }
+}
+
+struct Reject {
+    code: u64,
+}
+
+#[async_trait]
+impl StreamHandler for Reject {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        let _ = stream.send.reset(self.code).await;
+    }
+}
+
+struct StopUpload {
+    code: u64,
+    stopped: mpsc::Sender<()>,
+}
+
+#[async_trait]
+impl StreamHandler for StopUpload {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        if stream.recv.stop(self.code).await.is_ok() {
+            let _ = self.stopped.send(()).await;
+        }
+        std::future::pending::<()>().await;
+    }
+}
+
+#[test]
+fn a_handler_resets_a_stream_with_its_application_code() {
+    run(async {
+        let code = APP_CODE_MIN + 1;
+        let tag: &'static [u8] = b"/test/reject/1";
+        let deadline = Duration::from_secs(5);
+        let server = serving(
+            protocol(tag, deadline),
+            Arc::new(Reject { code }) as Arc<dyn StreamHandler>,
+        )
+        .await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let (_send, mut recv) = opener
+            .transport
+            .open_stream(&server.id, addrs, &protocol(tag, deadline), b"go".to_vec())
+            .await
+            .unwrap();
+        let error = p2p::rt::time::timeout(IO_TIMEOUT, recv.read(&mut [0; 1]))
+            .await
+            .expect("the stream stayed open")
+            .expect_err("a reset stream read as clean");
+        assert!(
+            matches!(error, crate::Error::StreamReset { code: actual, .. } if actual == code),
+            "{error:?}"
+        );
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
+#[test]
+fn a_handler_stops_an_upload_with_its_application_code() {
+    run(async {
+        let code = APP_CODE_MIN + 2;
+        let tag: &'static [u8] = b"/test/stop-upload/1";
+        let deadline = Duration::from_secs(5);
+        let (stopped, mut was_stopped) = mpsc::channel(1);
+        let server = serving(
+            protocol(tag, deadline),
+            Arc::new(StopUpload { code, stopped }) as Arc<dyn StreamHandler>,
+        )
+        .await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let (mut send, _recv) = opener
+            .transport
+            .open_stream(&server.id, addrs, &protocol(tag, deadline), b"go".to_vec())
+            .await
+            .unwrap();
+        p2p::rt::time::timeout(IO_TIMEOUT, was_stopped.recv())
+            .await
+            .expect("the handler never stopped its upload")
+            .expect("the handler stopped before it reported");
+        let error = p2p::rt::time::timeout(IO_TIMEOUT, send.write_all(b"more"))
+            .await
+            .expect("the stopped upload waited forever")
+            .expect_err("a stopped upload accepted more bytes");
+        assert!(
+            matches!(error, crate::Error::StreamReset { code: actual, .. } if actual == code),
+            "{error:?}"
+        );
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
 }
 
 /// The receive bridge is bounded: an upload whose handler is not reading

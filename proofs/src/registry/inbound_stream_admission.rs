@@ -70,6 +70,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
+        name: "INV_NoReservedOnWire / INV_AcceptedCodeExact / INV_OpenerSeesExactCode / INV_RefusalStaysLocal: a handler's application reset or stop carries codes 16 and above unchanged, while reserved node codes are refused locally",
+        axis: Tla,
+        anchor: "crates/database/pinc/src/protocol_stream.rs validate_app_code, APP_CODE_MIN, ProtocolSendStream::reset, ProtocolRecvStream::stop; crates/database/pinc/src/stream_protocols.rs StreamProtocol, StreamHandler",
+        model_ref: "MC_StreamApplicationCode_{Green,Green_Reserved,Green_Stop,Red_Unchecked}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/pinc/src/tests/protocol_streams.rs a_handler_resets_a_stream_with_its_application_code, a_handler_stops_an_upload_with_its_application_code; crates/database/pinc/src/protocol_stream.rs application_codes_cannot_use_the_nodes_range",
+    },
+    Property {
+        family: "Inbound stream admission",
         name: "INV_FinishTruthful / INV_ReasonKept / INV_CountBounded / INV_BytesBounded",
         axis: Tla,
         anchor: "crates/database/pinc/src/protocol_stream.rs ProtocolSendStream::run, ProtocolSendStream::finish_ops, ProtocolSendStream::flush, ProtocolSendStream::answer, pump_send, bridge, HANDLER_SEND_AHEAD",
