@@ -8,6 +8,8 @@
 
 use std::sync::Arc;
 
+use blockstore::Blockstore as _;
+
 use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::Block;
@@ -126,10 +128,7 @@ enum LateChunkRead {
     Encrypted,
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Replaces a late old-generation chunk create block on arrival under the
     /// active embedding generation, committing the active-generation chunk and
     /// marking the old-generation composite CID merged without storing it.
@@ -784,6 +783,9 @@ where
             };
             let field_block = Block::from_dag_cbor(&bytes)
                 .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
+            if field_block.delta.priority() == u64::MAX {
+                return Err(MergeError::UnadvanceablePriority);
+            }
             if field_block.encryption.is_some() {
                 return Ok(LateChunkRead::Encrypted);
             }
@@ -806,7 +808,8 @@ where
                     link.name, field_delta.field_name
                 )));
             }
-            let value = ciborium::from_reader::<NormalValue, _>(field_delta.data)
+            let mut data = field_delta.data;
+            let value = ciborium::from_reader::<NormalValue, _>(&mut data)
                 .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
             let NormalValue::String(s) = value else {
                 return Err(MergeError::ChunkRejected(format!(

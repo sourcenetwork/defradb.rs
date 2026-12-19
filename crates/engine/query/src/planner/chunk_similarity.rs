@@ -31,7 +31,7 @@ impl Planner {
         let candidates = self.chunk_collections(collection);
         let chunks = collection
             .chunk_embedding(&similarity.target_field, candidates.iter().map(Arc::as_ref))?;
-        ChunkTarget::new(collection, chunks, similarity)
+        ChunkTarget::new(collection, chunks, similarity, &self.cutters)
             .map(|target| target.with_app(self.app_read(chunks)))
     }
 

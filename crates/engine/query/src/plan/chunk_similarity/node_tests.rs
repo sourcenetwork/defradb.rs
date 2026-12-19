@@ -1,23 +1,28 @@
-use chunk_split::split::ChunkConfig;
 use defra_core::vector::Metric;
 use schema::ChunkedField;
 use serde_json::json;
 
 use super::{listed_in_row, ListedInRow};
+use chunk_split::split::Cutters;
+
+use crate::plan::chunk_parent::chunk_cutter;
 use crate::plan::chunk_similarity::target::ChunkTarget;
 use crate::planner::Doc;
 
 const AT: ListedInRow = ListedInRow { text: 0 };
 
 fn target() -> ChunkTarget {
+    let chunked = ChunkedField {
+        field_name: "body".into(),
+        max_chars: 64,
+        overlap: 0,
+        splitter_version: defra_core::DEFAULT_SPLITTER_VERSION,
+        cutter: defra_core::DEFAULT_CUTTER.into(),
+    };
     ChunkTarget {
         parent: "Article".into(),
-        chunked: ChunkedField {
-            field_name: "body".into(),
-            max_chars: 64,
-            overlap: 0,
-            splitter_version: defra_core::DEFAULT_SPLITTER_VERSION,
-        },
+        cutter: chunk_cutter(&chunked, &Cutters::default()).ok(),
+        chunked,
         chunks: "Article__body_chunk".into(),
         source_index: None,
         vector_indexes: Vec::new(),
@@ -26,7 +31,6 @@ fn target() -> ChunkTarget {
         metric: Metric::Cosine,
         include_pending: true,
         app: None,
-        splitter: ChunkConfig::new(defra_core::DEFAULT_SPLITTER_VERSION, 64, 0).ok(),
     }
 }
 
@@ -51,7 +55,7 @@ fn a_deleted_row_lists_no_chunks() {
 #[test]
 fn a_row_lists_nothing_where_the_splitter_is_unknown() {
     let target = ChunkTarget {
-        splitter: None,
+        cutter: None,
         ..target()
     };
     assert!(listed_in_row(&row("Some text."), AT, &target).is_none());

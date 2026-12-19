@@ -4,13 +4,15 @@
 
 A backup is a file holding the blocks a node's documents are made of, not their values. Importing it into another node gives back the same documents: the same document IDs, the same commits and signatures, the same CRDT state, and the same answers to every query. It replaces the JSON backup, which recreated each document under a new ID and lost its history. This is a Rust-only format; Go's JSON backup is not read or written.
 
-These requirements describe the CAR backup that #3293 builds. Until #4114 switches `backup export` and `backup import` over, those commands still run the JSON backup that `defra.backup.import.*`, `defra.backup.export.node_access`, `defra.chunk.backup*` and `defra.node_options.development` describe; #4113 and #4114 retire or rewrite those requirements as they change the behaviour. Where the two disagree (who may run them, whether imported documents replicate, document IDs), the CAR backup's rule here is the one being built.
+These requirements describe the CAR backup that #3293 builds. `backup export` writes it (#4113) and `backup import` reads it (#4114). The JSON backup and its import are gone: a JSON backup, from an older version or from Go, is refused (`defra.backup.car.import.not_a_backup`), and a Go node's documents move to this node by replication, whose blocks and CIDs are the same, not by a backup.
 
 # `defra.backup.car.access`: Who may export and import
 
 - **Parents:** ["defra.backup.car"]
 
 With node ACP enabled, exporting a backup needs the node permission `backup-export` and importing one needs `backup-import`, on every client: the embedded node, HTTP, the CLI and FFI. The node owner and the node's admins hold both, as they hold every other node permission; another identity holds one only once it is granted it. An identity without the permission, or no identity, is refused before anything is read or written, with `not authorized to perform operation. Permission: backup-export` for an export and `not authorized to perform operation. Permission: backup-import` for an import. A backup holds every document whatever its document ACP, so neither permission comes with `read-document` or `update-document`. With node ACP disabled, only a node in development mode exports or imports; any other node refuses with `operation not permitted whilst development mode is disabled` (HTTP status 403).
+
+An import refused for either reason reads no byte of the file and writes nothing; the refusal comes before the upload is taken, so over HTTP it answers before the body is read.
 
 # `defra.backup.car.export`: Exporting
 
@@ -48,11 +50,25 @@ A document whose older commits were removed, by downsample retention or by a col
 
 An encrypted document's key is a block of its history; the export reads it from wherever the node keeps it (the encryption store, or the KMS key store) and writes it unencrypted. An export that would include one fails with `the backup would hold plaintext encryption keys: export with --include-keys to allow it`, and leaves no file. With `--include-keys` (HTTP `"includeKeys": true`, FFI option `include_keys`) the keys are written and the encrypted documents export like any other.
 
+# `defra.backup.car.export.missing_keys`: Missing encryption keys are refused
+
+- **Parents:** ["defra.backup.car.export"]
+
+A document whose blocks are all on the node but one of which names an encryption block the node no longer holds can't be restored with its encrypted fields. An export that reaches one fails with `cannot back up documents whose encryption keys are missing: <docID>, <docID>`, naming every such document of the export in document ID order, and leaves no file. A document whose history was also pruned is named by `defra.backup.car.export.pruned` instead, which is checked first; this refusal comes before `defra.backup.car.export.keys`, whatever `--include-keys` says.
+
 # `defra.backup.car.export.stream`: An export streams
 
 - **Parents:** ["defra.backup.car.export"]
 
-The node never holds the whole backup in memory. Before it sends any byte, the export checks its snapshot: every document's history is whole and no plaintext key would be written without `--include-keys`, walking block links without holding block bytes. So the refusals of `defra.backup.car.export.pruned` and `defra.backup.car.export.keys`, like an unknown collection or a missing permission, come back as an ordinary error response (HTTP status 400 or 403) with no backup body. Over HTTP the response body is then the backup, sent as it is produced. A failure after the first byte (a read error, the client going away) ends the body without a trailer, which every reader refuses as `backup is truncated: no trailer`. The CLI and FFI write it to `<file>.temp` and rename it to `<file>` once the export has finished, so a failed export leaves no file at `<file>`. The node itself writes no file.
+The node never holds the whole backup in memory. Before it sends any byte, the export checks its snapshot: every document's history and encryption keys are whole and no plaintext key would be written without `--include-keys`, walking block links without holding block bytes. So the refusals of `defra.backup.car.export.pruned`, `defra.backup.car.export.missing_keys` and `defra.backup.car.export.keys`, like an unknown collection or a missing permission, come back as an ordinary error response (HTTP status 400 or 403) with no backup body. Over HTTP the response body is then the backup, sent as it is produced. A failure after the first byte (a read error, the client going away) ends the body without a trailer, which every reader refuses as `backup is truncated: no trailer`. The CLI and FFI write it to `<file>.temp` and rename it to `<file>` once the export has finished, so a failed export leaves no file at `<file>`. The node itself writes no file. A caller that goes away while the export checks its snapshot (over HTTP, by closing its connection) stops it at the next document or the next page of a `@branchable` collection's history walk or purged-history walk, so the node does not finish the check for nobody.
+
+# `defra.backup.car.export.long_history`: A long history exports in bounded memory
+
+- **Parents:** ["defra.backup.car.export"]
+
+A document with a long history, thousands of updates or millions, exports like any other: the file holds every block of its history, each after the blocks it names, and imports back into the same document with the same commits. The node never holds that history whole while it exports: what it holds for one document grows with about the square root of the history's length (times the number of fields updated together) and a few megabytes of block bytes, not with the history, so a document's history never has to fit in memory to be backed up. A short history, the usual case, is read once and written from memory; the file is the same either way.
+
+One history is not held that way: a block merged from a peer keeps the priority it came with and nothing checks it, so a link may point at a block no lower than its own, and the key order the segments are cut at does not hold. Such a history is walked whole, holding every block's CID and the CIDs it names, never their bytes, and written after the blocks each one names; a document's block bytes still never have to fit in memory, but its history's CIDs do.
 
 # `defra.backup.car.format`: The file format
 
@@ -84,9 +100,9 @@ Besides document blocks, the file holds records: DAG-CBOR maps whose `$dbk` key 
 
 A state record holds what another node needs to rebuild a collection's state, by content, never as the exporting node's storage bytes: no short IDs, no key prefixes, no sequence numbers, no journal positions. Its `kind` is one of:
 
-- `"version"`: `collectionId` (CID bytes), `versionId` (CID bytes, the collection definition block), `active` (bool), `indexes` (list of maps: `name` text, `unique` bool, `fields` list of maps with `name` text and `descending` bool, `kind` one of `"ordered"`, `"vector"` or `"fulltext"`, and `config`, the kind's whole configuration as the index description holds it: a vector index's dimensions, metric, algorithm and its parameters, a full-text index's analyzer settings; never the node's local index ID), `encryptedIndexes` (list of field names), `policy` (map with `id` text and `resource` text, or absent), `branchable` (bool, written only as `true` for a `@branchable` collection; absent reads as `false`, so a file written before the key reads unchanged). A collection definition block commits to `@branchable` only under a governance root, so this record is where an import finds it. An index added after its collection version was created changes no version ID, so this record, not the definition block, is where an import finds it.
+- `"version"`: `collectionId` (CID bytes), `versionId` (CID bytes, the collection definition block), `active` (bool), `indexes` (list of maps: `name` text, `unique` bool, `fields` list of maps with `name` text and `descending` bool, `kind` one of `"ordered"`, `"vector"` or `"fulltext"`, and `config`, the kind's whole configuration as the index description holds it: a vector index's dimensions, metric, algorithm and its parameters, a full-text index's analyzer settings; never the node's local index ID), `encryptedIndexes` (list of field names), `policy` (map with `id` text and `resource` text, or absent), `branchable` (bool, written only as `true` for a `@branchable` collection; absent reads as `false`, so a file written before the key reads unchanged). A collection definition block commits to `@branchable` only under a governance root, so this record is where an import finds it. An index added after its collection version was created changes no version ID, so this record, not the definition block, is where an import finds it. A full-text index's `name` is its canonical `__fulltext__:<field>` name, as the node's index listing reports it.
 - `"policy"`: `id` (text) and `body` (text, the policy as it was added).
-- `"relationship"`: `policy` (text), `resource` (text), `object` (text, the document ID), `relation` (text) and `subject` (text, an identity's DID or `*`). A backup holds every relationship on the documents it covers as of its snapshot, full or incremental: the relationship records are a complete set, not a change list. Importing a backup adds every relationship it holds and removes each one its parent chain held that it does not, so a grant revoked between a full backup and its incremental is revoked when the chain is imported. A relationship no backup in the chain held, such as one granted on the importing node, is never removed by an import.
+- `"relationship"`: `policy` (text), `resource` (text), `object` (text, the document ID, or the collection ID for a `@branchable` collection's own registration), `relation` (text) and `subject` (text, an identity's DID or `*`). A backup holds every relationship on the documents it covers, and on each `@branchable` collection it covers whose creator registered it under its policy, as of its snapshot, full or incremental: the relationship records are a complete set, not a change list. Importing a backup adds every relationship it holds and removes each one its parent chain held that it does not, so a grant revoked between a full backup and its incremental is revoked when the chain is imported. A relationship no backup in the chain held, such as one granted on the importing node, is never removed by an import.
 - `"lens"`: `source` and `destination` (CID bytes, collection version IDs), and `lenses` (list of maps: `wasm` CID bytes of the module's lens block, `inverse` bool, `arguments` DAG-CBOR map).
 
 One record decodes to at most 32 MiB, counting each value it holds, its strings' bytes and its maps' storage. An index's `config` past that, about 18,000 small objects such as `{"a": 1, "b": "x"}`, can't be backed up, and neither can a lens with more than about 69,000 arguments or about 32 MiB of argument text: a node keeps each lens argument's value as text, so a lens's size is its number of arguments and their text, not the objects inside them. The export is refused before the file's first byte, naming the collection and the index or the lens whose configuration to shrink. A document's own fields are blocks, not records, and are never held to this.
@@ -97,19 +113,25 @@ An import maps each to the node's own storage: it allocates its own short IDs an
 
 - **Parents:** ["defra.backup.car.format"]
 
-The header comes first, then the collection definitions with their versions oldest first, then collection versions, policies and lens configurations, then lens blocks. Chunk documents come next, without their deletes. Then, for each document, its entry, its encryption key blocks, and its blocks with each block after every block it links to: its parent commits, its field blocks, its signature block and its key. Then the chunk deletes, then each `@branchable` collection's entry and its blocks from the oldest up, then the relationships, and the trailer last. Every block a block names comes before it, or, in an incremental backup, is held by its parent chain, so a reader streaming the file (after the chain) meets each block with everything it needs already read.
+The header comes first, then the collection definitions with their versions oldest first, then collection versions, policies and lens configurations, then lens blocks. Chunk documents come next, without their deletes. Then, for each document, its entry, its encryption key blocks, and its blocks with each block after every block it links to: its parent commits, its field blocks, its signature block and its key. Then the chunk deletes, then each `@branchable` collection's entry and its blocks from the oldest up, then the relationships, and the trailer last. Every block a block names comes before it, or, in an incremental backup, is held by its parent chain, so a reader streaming the file (after the chain) meets each block with everything it needs already read. A `@branchable` collection keeps the history of a document purged from it, which its blocks link: that history's blocks come just before the first collection block that names one of them, each after the blocks it names, as plain blocks with no document entry, so an import stores them and creates no document. Like a document's, that history must be whole and its keys included on request, or the export is refused before its first byte.
 
 # `defra.backup.car.import`: Importing
 
 - **Parents:** ["defra.backup.car"]
 
-`defradb client backup import <file>`, `POST /api/v0/backup/import` with the file as the body, and `defra_backup_import` import a backup.
+`defradb client backup import <file>`, `POST /api/v0/backup/import` with the file as the body, and `defra_backup_import` import a backup. The node reads the file as it arrives and holds a bounded part of it at a time, whatever its size: each block is checked and merged as it is read, never the whole file in memory. The import drives its own merges through the merge handler, taking its documents in the file's order: a batch's documents merge in the order the file names them, and a document record that fills a batch has its earlier documents' heads merged first. A head a shared merge transaction defers is merged again alone after the batch's runs finish, so a later document in that batch can be applied before an earlier one that deferred. It never uses the deferred re-drive or the P2P merge coordinator, which merge in arrival order. A file that would make the node hold more than that bound fails, before the node holds it: definitions, policies and records before the first document over 32 MiB or 65536 records with `backup prelude is larger than an import holds: over 33554432 bytes of definitions and policies or 65536 records`, more than 4096 signatures whose blocks have not come with `backup holds more than 4096 signatures whose blocks have not come`, and more than 1048576 heads named and not yet held with `backup names more than 1048576 heads it has not held yet`, and a collection record for a collection its version records do not hold as `@branchable` - they are the only collections with one, so a file of them cannot grow what an import holds - with `backup collection record for <cid> names a collection its version records do not hold as @branchable`.
+
+A batch ends at 1024 pending records or 65536 pending heads named by them, whichever comes first; both counts are checked between records, so one record naming more than 65536 heads is not cut by the head count. Separately, 16 MiB bounds the block bytes of the heads queued for one merge as they are loaded: a head that would take that bound over drains the queued heads first, into merges of at most 16 MiB each, and a single head's block larger than 16 MiB merges on its own. A document record whose held heads fill that 16 MiB merge-input bound is drained inside its own span, and every batch's merges run, in the file's order, before the next batch's heads are held.
+
+The import checks that its caller may still import in each transaction that writes a document's blocks, a merged mark, a lens migration or one of its merges: a `backup-import` permission revoked while it runs stops it with the error a refused import gives before that transaction's write, and a batch it had not merged when the permission went commits nothing, so no document merges after the revocation. A collection definition's blocks and the indexes built for it are stored without the check: they carry no document. What was written before stays. An embedded node runs the import as one of its requests: shutdown refuses an import that has not started, with `the network runtime is shutting down`, and waits for one under way to end. When the import fails over HTTP early in a large file, the CLI and the HTTP client report the import's error, not the connection the node closed on the rest of the upload.
+
+Over HTTP the import is exempt from the server's request timeout and from its request body limit: its only size limit is `max_backup_size` (`defra.backup.car.import.size`). The request timeout bounds instead the wait for each piece of the upload: when it is above 0, an upload that sends nothing for that long is refused with 408 and `backup upload sent nothing for <timeout> s`, which ends the import as a refused one, so it no longer keeps what it and earlier refused imports left from the orphan sweep (`defra.orphan_gc.import`). An embedded node's import and `defra_backup_import`, which read the file themselves, have no such wait. The CLI streams the file as the request body with its length declared, on a client with no whole-request time limit, and sends it once, never retrying it. When the node takes no more of the file, and has not answered, for two minutes, the CLI gives up with `the backup import stalled: the server took nothing for 120 s`.
 
 # `defra.backup.car.import.faithful`: An import gives back the same documents
 
 - **Parents:** ["defra.backup.car.import"]
 
-Imported into an empty node, a backup gives every document the `_docID` it had. `_commits` returns the same commits with the same CIDs, heads and signatures, and each signature still verifies against its signer. Counters hold the same totals, LWW fields the same winners, and deleted documents stay deleted. Collection versions keep their IDs, the same version is active, lens migrations between them apply, indexes, unique indexes, full-text and vector indexes answer the same queries, and `@chunk` fields have the same chunk documents. Every query returns what it returned on the exporting node.
+Imported into an empty node, a backup gives every document the `_docID` it had. `_commits` returns the same commits with the same CIDs, heads and signatures, and each signature still verifies against its signer. Counters hold the same totals, LWW fields the same winners, and deleted documents stay deleted. Collection versions keep their IDs, the same version is active, lens migrations between them apply, indexes, unique indexes, full-text and vector indexes answer the same queries, and `@chunk` fields have the same chunk documents. An index an import restores is created on a generated chunk collection too, as the version it restores carries it, although a user's index creation on a chunk collection is refused (`defra.chunk.protect.admin_ops`). A `@branchable` collection stays `@branchable`, with or without a governance root, and its collection commits are the same. Every query returns what it returned on the exporting node.
 
 A collection that is a downsample source restores its documents too, although the node refuses that collection's documents from peers.
 
@@ -117,31 +139,39 @@ A collection that is a downsample source restores its documents too, although th
 
 - **Parents:** ["defra.backup.car.import"]
 
-Imported into a node that already has documents, a backup merges like blocks received from a peer: a document both hold ends with both histories merged, and documents only the node has are untouched. A collection of the same name with a different collection ID fails the import with `collection <name> exists with a different collection ID`, and a local policy ID holding a different policy fails it with `policy <id> exists with a different body`, both before any document is written. A unique index the merged documents violate fails as a peer's merge would.
+Imported into a node that already has documents, a backup merges like blocks received from a peer: a document both hold ends with both histories merged, and documents only the node has are untouched. A block of a document the node held before is checked as a peer's is: one signed by an identity that may not update the protected document fails with `backup block <cid> was not merged: signer <did> lacks update permission on protected document <docID>`. Whether a document is one the node held is told from the document a head's own history belongs to, not from the genesis its record names: a record whose head belongs to another document fails with `backup head <cid> belongs to document <docID>, not to document <docID> its record names` before the head is merged. A head named again by the file before its block arrives fails with `backup names head <cid> in more than one document record` rather than letting a later record replace an earlier record's owner. A collection record names no document, so it may name only its collection's own heads: one naming a document's head fails with `backup collection record for <collectionID> names head <cid>, which belongs to document <docID>` before the head is merged. A collection of the same name with a different collection ID fails the import with `collection <name> exists with a different collection ID`, and a local policy ID holding a different policy fails it with `policy <id> exists with a different body`, both before any document is written. A backup that gives a policy to a collection version the node serves without one fails with `backup gives collection version <versionID> a policy, but this node serves it without one`, and one that gives `@branchable` to a collection version the node serves as a plain collection fails with `backup gives collection version <versionID> @branchable, but this node serves it as a plain collection`, both before any document is written. A version record naming a collection other than the one the node stores the version under fails with `backup gives collection version <versionID> as collection <collectionID>, but the node holds it as collection <collectionID>`, also before any document is written. A unique index the merged documents violate fails as a peer's merge would. An index the backup gives a collection that the node cannot build over the documents it holds, a unique index two of them share a value of, fails with `backup index <name> on collection <collection> could not be built: <reason>` before any document is written, and fails the same way when the import runs again. Every block must merge or be one the node holds already: any other skip or rejection fails with `backup block <cid> was not merged: <reason>`.
 
 # `defra.backup.car.import.local`: An import stays on this node
 
 - **Parents:** ["defra.backup.car.import"]
 
-An import is not replication. Imported documents are not pushed to replicators, the node's replication filter does not drop any, and no peer is asked for a block or a key: everything comes from the file. Subscribers see each imported document's update as they would a peer's merge.
+An import is not replication. Imported documents are not pushed to replicators, the node's replication filter does not drop any, and no peer is asked for a block or a key: everything comes from the file. A block the import stores and has not merged yet, or never merged because the import was refused, failed or cut short, is not one the governance sweep, which merges the node's unmerged commits as a peer's and forwards them, merges or forwards. That holds until a peer sends the block: once a peer's merge has taken it, merged or deferred, it is the peer's once no import runs, and the sweep merges and forwards it as it does any peer's block. A block a peer's merge defers while an import runs stays the import's, since that import may need it; the node remembers up to 1024 such blocks and releases them, making them the peer's, when the last running import ends. A release the import's end makes that fails, and a release that end never makes because it was cancelled, leave the blocks to the next import to end; a node that restarts forgets them, and the orphan sweep then reclaims what the list held (`defra.orphan_gc.import`). A peer's release that reads the marks and fails is only reported: the block never reached the list, and is released when a peer sends it again with no import running, or else when the orphan sweep reclaims it. A release whose own write fails keeps its block in the list, for the next import to end. A release - a peer's, or the import's own end - that remembers its block just as the last import's end finds the list empty releases it itself, there being no end left to release it; one whose write finds another import running puts its block back and re-checks the count at once, and releases it there and then unless an import still runs. Past 1024 the list drops the oldest, counted by the `defradb.backup.import.deferrals_forgotten` metric, which counts blocks dropped and not a block a peer sent again, that one taking the place it already holds without a count: a dropped block stays the import's until a peer sends it again. Where a block put back after a failed release, put back by a cancelled end, or found by a release with an import running, lands among blocks deferred since is best-effort, so at the bound the oldest may not be the first dropped. Whoever marks the block merged, or deletes it, leaves nothing of the import's behind. Subscribers see each imported document's update as they would a peer's merge. A downsampled view fed by a collection the import restores is not fed by the import's documents.
 
 # `defra.backup.car.import.integrity`: A damaged file is refused
 
 - **Parents:** ["defra.backup.car.import"]
 
-Each block's bytes are checked against its CID before anything of its document is written: a mismatch fails with `backup block does not match its CID: <cid>`. A block whose signature does not verify fails with `backup block <cid> has an invalid signature`. A file that ends before its trailer fails with `backup is truncated: no trailer`, and a frame whose checksum fails with `backup frame <n> is corrupt`. When the trailer is read, the import checks its block count, byte count and digest against the blocks it read; a mismatch fails with `backup trailer does not match its contents`, and the import is not recorded as completed. Documents imported before a failure stay imported.
+Each block's bytes are checked against its CID before anything of its document is written: a mismatch fails with `backup block does not match its CID: <cid>`. A block whose signature does not verify fails with `backup block <cid> has an invalid signature`. A file that ends before its trailer fails with `backup is truncated: no trailer`, and a frame whose checksum fails with `backup frame <n> is corrupt`. A version, policy or lens record after the definitions ended fails with `backup <kind> record is out of order: it comes after the definitions ended`. When the trailer is read, the import checks its block count, byte count and digest against the blocks it read; a mismatch fails with `backup trailer does not match its contents`, and the import is not recorded as completed. A head whose history names a parent commit neither the file nor the node holds fails with `backup block <cid> names <parent>, which is not in the backup`, before the head is merged. Documents imported before a failure stay imported.
 
 # `defra.backup.car.import.resume`: An import can be run again
 
 - **Parents:** ["defra.backup.car.import"]
 
-An import interrupted part way (the node stopped, the connection dropped) finishes when it is run again from the start, skipping the frames whose blocks are all already merged and whose records are all applied. A completed import records its backup's trailer CID on the node, and importing a backup the node has recorded changes nothing: no counter is applied twice, no commit is added, and no relationship is added or removed, even one granted or revoked on the node since the first import.
+An import interrupted part way (the node stopped, the connection dropped) finishes when it is run again from the start: the second run checks every block again, applies nothing of a head the node has merged, judges no such head again, and skips each record already applied, so the node keeps no progress of its own beyond what it stored and merged and the documents it marked as created by the backup. A failure the file or node deterministically refuses, such as a collection or policy clash or an index that cannot be built, fails the same way on a rerun until it is corrected; running again resumes interruptions and corrected failures. An upload that stops early settles the documents whose records already ended, without recording the archive complete: a read error, an HTTP body failure or a dropped sender ends the import, waits for what it can settle, and leaves the archive unrecorded so a later run finishes it. A block the import stores counts as merged on the node only once the head that applies it is merged, so a block a refused, failed or cut-short import leaves is still taken from a peer: syncing the document with a peer that holds its history applies that history as it would on a node that never saw the file. A head the node holds unmerged, one another backup stored as plain history of a document it purged among them, is merged. A completed import records its backup's trailer CID on the node, and importing a backup the node has recorded changes nothing: no counter is applied twice, no commit is added, and no relationship is added or removed, even one granted or revoked on the node since the first import. A file with a recorded header and another trailer applies nothing either, and fails once its trailer is read with `backup was imported before with trailer CID <recorded>, and this file's trailer CID is <trailer>`.
+
+# `defra.backup.car.import.batched`: An import commits documents in batches
+
+- **Parents:** ["defra.backup.car.import"]
+
+An import commits a file's documents a batch at a time, not one by one: it stores their blocks a few megabytes to a write, merges the heads of up to 1024 documents together, each through the merge handler with every check a lone merge makes, and then marks merged, in one write, the blocks each head that merged applied, never before its merge committed. A batch ends at 1024 pending records or 65536 pending heads named by them, whichever comes first; both counts are checked between records, so one record naming more than 65536 heads is not cut by the head count. Separately, 16 MiB bounds the block bytes of the heads queued for one merge as they are loaded: a head that would take that bound over drains the queued heads first, into merges of at most 16 MiB each, and a single head's block larger than 16 MiB merges on its own (`defra.backup.car.import`). A document record whose held heads fill that 16 MiB merge-input bound is drained inside its own span, and every batch's merges run, in the file's order, before the next batch's heads are held. It also ends early for a head the file holds after its record, which merges after the documents before it, and a block several documents share, a field set alike, does not end one. With the node's default durability a restore therefore syncs its log a few times a batch, not several times a document. Interrupted at any point, it finishes as `defra.backup.car.import.resume` says, and gives the same documents as an import that was never interrupted. An import that stops on a damaged or cut-off part of its file first restores the documents whose records ended before it. A document that fails to merge, or whose head the file does not hold (`backup head <cid> is not in the backup`), stops the import with that document's own error, the first in file order when several fail; a head the file has not held by the trailer is judged missing there, with any merge failure of the trailer's batch in file order. The documents before it stay restored, and a later document already merged stays merged.
 
 # `defra.backup.car.import.access_control`: Owners and relationships come back
 
 - **Parents:** ["defra.backup.car.import"]
 
-With local document ACP, an imported document has the owner it had, and every relationship granted on it since is restored: an identity that could read or update it on the exporting node can on the importing node, and no other can. With remote ACP (Vera), the backup carries no relationships; the importing node reads them from the chain.
+With local document ACP, an imported document has the owner it had, and every relationship granted on it since is restored: an identity that could read or update it on the exporting node can on the importing node, and no other can. A relationship is restored only on a document the backup created on this node, and only if it suits its policy as a relationship added on the node must (a relation its policy does not declare fails with `relation not found: <relation> in resource <resource>`): a relationship on a document the node held before fails with `backup relationship names document <docID>, which this import did not create`. A `@branchable` collection with a policy has its owner back too: its creator's registration, a relationship whose object is the collection ID, is restored when the backup covers that collection and the import created it, and the node serves it `@branchable` under the relationship's policy and resource; a relationship naming a collection this import did not create fails with `backup relationship names collection <collectionID>, which this import did not create`. A document or collection an import creates is marked created for the identity of the caller that ran it, and only a later import by that same identity (or by another anonymous caller) counts it as its own creation: an import by another identity is refused the relationships on it with the same error. All anonymous callers share one created mark value (the empty identity), and a document's created mark is written once: a later import by another identity neither claims nor overwrites it. With remote ACP (Vera), the backup carries no relationships; the importing node reads them from the chain.
+
+A node on remote document ACP cannot store policies or relationships of its own, so it refuses a backup that holds any (one exported from a node with local document ACP, with a collection that has a policy) rather than restore its documents without them. It fails with `backup holds document access control policies and relationships, which a node on remote document ACP cannot restore: import it into a node with local document ACP, or export it again without the collections that have a policy`. The policies come in the file before any document, so the refusal comes before the import writes anything.
 
 # `defra.backup.car.import.encrypted`: Encrypted documents read back
 
@@ -149,11 +179,37 @@ With local document ACP, an imported document has the owner it had, and every re
 
 An encrypted document exported with `--include-keys` reads back decrypted on the importing node, for the identities allowed to read it, without asking any peer for its key.
 
+# `defra.backup.car.import.missing_key`: A document whose key the file has not delivered is refused
+
+- **Parents:** ["defra.backup.car.import"]
+
+A backup's encryption keys come before the blocks that decrypt with them (`defra.backup.car.format.order`). An import that reaches a document whose encrypted field it cannot decrypt, because the file had not delivered the field's key by the time the document's blocks were merged, fails with `backup is missing the encryption key for document <docID>` instead of restoring the document without the field. The document is not restored; documents before it stay restored. A peer's merge is unchanged: it still skips a field it cannot decrypt.
+
 # `defra.backup.car.import.not_a_backup`: A JSON or foreign file is refused
 
 - **Parents:** ["defra.backup.car.import"]
 
 A file that is not a backup, including a JSON backup from an older version or from Go, fails with `the file is not a DefraDB backup`, and nothing is written.
+
+# `defra.backup.car.import.size`: A node may cap the size of an import over HTTP
+
+- **Parents:** ["defra.backup.car.import"]
+
+`defradb start --max-backup-size <bytes>` (config `api.max_backup_size`) caps the bytes a backup import may upload over HTTP. It is 0 by default, and 0 means no cap. Under a cap, an upload must declare its length: one that declares none is refused with `backup import needs a Content-Length when max_backup_size is set` (HTTP status 411), and one that declares more than the cap is refused with `backup is larger than max_backup_size: <n> bytes` (HTTP status 413), `<n>` being the cap; both refusals come before the body is read, so nothing is restored. The bytes are also counted against the cap as they stream, and the import fails with the same 413 error at the byte that passes it. The CLI declares the file's length, so the node refuses a backup over the cap before it reads any of it. The embedded node and FFI have no cap.
+
+# `defra.backup.car.import.local_file`: Importing a backup on the node's machine
+
+- **Parents:** ["defra.backup.car.import"]
+
+`defradb backup import --local <file>` restores a backup into the node's own store on the machine the command runs on, with no HTTP, using the config's `datastore.path` and the node's own settings. The file is read a piece at a time, in order, straight into the import this requirement's parent describes, so what the file holds and what it refuses are the same. The store is opened for this one command, so no node may run on it: a store a node holds is refused, before anything is read or written, with `the store at <dir> is in use: stop the node on it before importing a backup into it`. A node that keeps its store in memory refuses with `a local import needs a store on disk, and this node keeps its store in memory`.
+
+Document ACP is the node's, decided from its config: a node on local document ACP restores policies, owners and relationships as the parent describes, and a node on none stores the same policies and relationships but decides nothing with them. A node whose document ACP is remote (`vera`, `vera-embedded`) refuses, before anything is read, with `a local import needs the node's document ACP to be local or none: this node's document ACP is <type>`, because the provider the store's merges would decide by is not reachable with no node running.
+
+The import's own writes run as one identity: the node's, whose identity is the one its keyring holds, as `defradb start` runs the store with it; a store whose keyring holds none runs them as the caller `--identity` names, which owns node access control a store does not yet enforce, with `acp.node_owner` unset, as the identity `defradb start` runs as owns it (`defra.acp.node.owner`). A store with no keyring identity and no `--identity` runs them as no one, which is only valid with node access control not deciding: in development mode with `acp.node_enable` unset and no `node_owner`, the import restores with node access control deciding nothing. The command never creates an identity. A store whose node access control it is asked to enable, and which holds neither a node identity nor `--identity` to own it, is refused before the file is read: the NAC is initialized as `defradb start` initializes it, and treating a fresh store with node access control enabled and no owner, that initialization fails with `failed to initialize NAC: can not start nac without identity`, which the command reports as `invalid config: ...`; that refusal stands before the import writes anything. A store whose node access control is already enabled, and which holds neither a node identity nor `--identity` to write as, is refused before the file is read with `a local import into a store whose node access control is enabled needs an identity to write as: name one with --identity, or let `defradb start` give the store a node identity`, so the import does not fail part way through as no one.
+
+Who may import is the HTTP import's rule: with node access control enabled the identity `--identity` names, and no identity when it names none, needs the `backup-import` permission and is refused with `not authorized to perform operation. Permission: backup-import` before the file is read and before the import writes anything; without node access control only a node in development mode imports, with `operation not permitted whilst development mode is disabled`. The store is opened, and so migrated, before either is decided. A store whose NAC was never configured keeps none: `defradb start` starts a NAC it was never asked to enable disabled, and so does this command. A store whose node access control is enabled, or is first enabled here with an owner, has its policy initialized with that owner, since node access control is what decides; a store already enabled keeps the policy and owner it has. On a store that holds no node identity, the caller the import's own writes run as also needs `patch-collection`, `new-index`, `new-encrypted-index` and `set-migration`, and is refused with `not authorized to perform operation. Permission: <permission>` before the file is read and not part way through after its definitions were merged; a caller lacking `backup-import` is refused for that first, since it is what the import decides. A run refused before it reads leaves the store holding none of the file; a run that is cut short after it read, or that fails for a cause corrected before a rerun, leaves what it merged, and the same command on the whole file finishes it (`defra.backup.car.import.resume`). A deterministic refusal, such as `collection <name> exists with a different collection ID`, `policy <id> exists with a different body`, or `backup index <name> on collection <collection> could not be built: <reason>`, fails the same way on a rerun until the cause is corrected.
+
+The command holds a piece of the file and what the import itself holds, never the whole file. A run cut short before its completion record commits leaves what it merged and records nothing, and running the same command again on the whole file finishes it (`defra.backup.car.import.resume`); a run whose file or node deterministically refuses it fails the same way on a rerun until corrected. A read error stops the import through the same abort-and-wait path and is reported as the read error, after the completed pending documents are settled, not masked by the stopped import. Before an import records completion it resumes and awaits every relevant active-version index build left in progress, leaving indexes already built alone, and records completion only after those builds finish. A run interrupted after that record commits applies nothing on the next run, which finds the import recorded.
 
 # `defra.backup.car.verify`: Verifying a backup without a node
 
@@ -165,7 +221,7 @@ A file that is not a backup, including a JSON backup from an older version or fr
 
 - **Parents:** ["defra.backup.car"]
 
-`defradb backup inspect <file>` prints, without a node, the header (format version, kind, creation time, collections, parent), each collection with its document and block counts, the number of frames, the uncompressed and compressed sizes, and the trailer CID.
+`defradb backup inspect <file>` prints, without a node, the header (format version, kind, creation time, collections, parent), each collection the backup holds with its document and block counts (an empty collection with `0 documents, 0 blocks`), the number of frames, the uncompressed and compressed sizes, and the trailer CID.
 
 # `defra.backup.car.incremental`: Incremental backups
 
@@ -184,3 +240,168 @@ An incremental backup holds the blocks the node has now that no backup in its pa
 - **Parents:** ["defra.backup.car.incremental"]
 
 Importing an incremental backup into a node that has no record of importing its parent (the record a completed import leaves) fails with `incremental backup needs its parent <trailer CID> imported first`, before anything is written. An incremental export whose parent's header names another node fails with `the parent backup was made by another node`.
+
+# `defra.backup.store`: Store backups
+
+- **Parents:** ["defra"]
+
+A store backup is a copy of a node's whole store on disk, taken for disaster recovery of that node: not documents and their blocks, as a block backup holds, but the storage engine's own files, in a backup directory of the node's. Backups in one directory share every file they have in common, so a backup of a store that changed little since the last one adds little. A store encrypted at rest stays sealed in its backups. A store backup is restored only into an empty store directory, with no node running on it, and the node started there then answers every query as the node did when the backup was taken.
+
+A store backup holds the store and nothing else. The node's keyring (the at-rest encryption key, the node identity's key and the searchable encryption key) and an embedded Vera node's `vera` and `vera-worker` directories are not in it: back them up alongside it, since a store encrypted at rest does not open without its key and a node restored without its identity is a different node.
+
+# `defra.backup.store.directory`: The backup directory
+
+- **Parents:** ["defra.backup.store"]
+
+The backup directory is `datastore.backup_path` in `defradb start`'s config (`backups` under the root directory when unset, a relative path read from the root directory, and no backup directory when set to an empty string), `NodeBuilder::with_backup_dir` for an embedded node, and the `backup_dir` node option over FFI. A node whose backup directory is its store directory, or inside it, refuses to start with `backup directory <dir> is inside the store directory <store dir>: choose a directory outside it`.
+
+# `defra.backup.store.access`: Who may back up the store
+
+- **Parents:** ["defra.backup.store"]
+
+With node ACP enabled, creating, listing and purging store backups need the node permission `backup-store`, on every client: the embedded node, HTTP, the CLI and FFI. The node owner and the node's admins hold it, as they hold every other node permission; another identity holds it only once it is granted it. An identity without it, or no identity, is refused before the store or the backup directory is read or written, and a create or purge whose caller lost the permission while it waited for the node's turn (`defra.backup.store.create`) is refused then, having changed nothing, with `not authorized to perform operation. Permission: backup-store` (HTTP status 401). `backup-export` and `backup-import` do not grant it, and it grants neither. With node ACP disabled, only a node in development mode serves them; any other node refuses with `operation not permitted whilst development mode is disabled` (HTTP status 403). A create or purge that passed its check once it got its turn finishes even if the permission is taken away while it runs, as an export already streaming does.
+
+A store backup holds every document whatever its document ACP, so the permission comes with no document permission and none is asked for.
+
+# `defra.backup.store.create`: Creating a store backup
+
+- **Parents:** ["defra.backup.store"]
+
+`defradb client storage backup create`, `POST /api/v0/storage/backups`, `defra_store_backup_create` and the embedded node's `create_store_backup` back up the running node's store into its backup directory, creating the directory when it does not exist. The answer names the backup: `{"id": <n>, "createdAt": <unix seconds>, "files": <tables copied>, "bytes": <their size>}`. A backup that was created but whose description then cannot be read answers `{"id": <n>, "error": "<why>"}`: the backup is there, and lists and restores as any other. Ids start at 1 and each backup's is one past the largest the directory holds.
+
+Writes go on while a backup is created. The backup holds every write acknowledged before the create was asked for, and no write is half in it: a write acknowledged while it runs is in it whole or not at all. The copying runs off the database's workers, so queries and writes keep being served while a large store is copied. A file the store holds that an earlier backup in the directory already holds is not copied again. While a backup copies, the store's compaction waits for the copy to end: a long backup under heavy writes can slow writes down, and then refuse them as a store that cannot compact does, until the copy ends.
+
+A create, and a purge, take as long as the store and the backup directory call for. Neither is bound by the HTTP request timeout, and the CLI waits for the answer however long it takes and sends the request once, never again on a failure, so a create it reports failed did not run twice. Over HTTP a create's body is never read, and a purge's body holds at most 1024 bytes, or `max_body_size` when that is smaller, whatever the request timeout: a larger one answers 413, and purges nothing. With a request timeout set, a purge's body must also arrive within it: one still arriving when it passes answers 408, and holds no concurrency slot while it arrives.
+
+Creates and purges on one node take turns: one waits for the one before it to end, so neither sees the other's work half done. The access check of `defra.backup.store.access` is made again once a create or purge has its turn. A backup directory another process is creating, purging or restoring from at the same moment refuses with `backup directory <dir> is in use by another process`, and changes nothing.
+
+A node that stops while a backup is under way closes its store without waiting for a backup that has not yet captured the store, and that backup ends with an error. Once a backup has captured the store, its copy holds the store's compactions off, so a stop that has to end a compaction waiting behind the copy waits for the copy to end; the stop is bounded by the copy, never longer.
+
+A store backup runs outside any transaction: over HTTP one that names a transaction refuses with `store backups do not run in a transaction` (HTTP status 400), and the CLI refuses `--tx` with the same text before it sends any request.
+
+Over HTTP a create, list or purge a node cannot run answers with the status its cause calls for: a backup directory in use by another process 409, a node shutting down 503, a store or backup directory that is full 507, a failure of the storage engine 500.
+
+# `defra.backup.store.list`: Listing store backups
+
+- **Parents:** ["defra.backup.store"]
+
+`defradb client storage backup list`, `GET /api/v0/storage/backups`, `defra_store_backup_list` and `list_store_backups` answer every backup in the node's backup directory, oldest first, each as `create` names it. A backup whose description cannot be read is listed as `{"id": <n>, "error": "<why>"}` rather than left out; a backup a purge under way deletes while the list reads is left out, as it is gone. A backup directory that does not exist holds no backup: the list is `[]`. A list does not wait for a create or a purge under way.
+
+# `defra.backup.store.purge`: Purging old store backups
+
+- **Parents:** ["defra.backup.store"]
+
+`defradb client storage backup purge --keep <n>`, `POST /api/v0/storage/backups/purge` with `{"keep": <n>}`, `defra_store_backup_purge` and `purge_store_backups` delete every backup but the `n` newest, and every file no remaining backup holds. `--keep 0` deletes them all. The backups kept list and restore as before. A purge waits for a create under way on the node to end, and a create waits for a purge, so a purge never deletes a file a backup being created has copied.
+
+# `defra.backup.store.memory`: A node without a store on disk has no store backups
+
+- **Parents:** ["defra.backup.store"]
+
+A node that keeps its store in memory refuses to create, list or purge store backups with `store backups need a store on disk, and this node keeps its store in memory`. An embedded node with a store on disk built without a backup directory refuses with `store backups need a backup directory, and this node was started without one`. Both refusals come after the access check. Over HTTP both answer 400.
+
+# `defra.backup.store.restore`: Restoring a store backup
+
+- **Parents:** ["defra.backup.store"]
+
+A store backup is restored offline, with no node running on the store directory, by `defradb storage restore`.
+
+# `defra.backup.store.restore.command`: The restore command
+
+- **Parents:** ["defra.backup.store.restore"]
+
+`defradb storage restore [--from <backup dir>] [--id <n>] [--into <store dir>]` restores a store backup with no node running: backup `n` (the newest readable one when `--id` is not given) from `<backup dir>` (the config's backup directory when not given) into `<store dir>` (the config's store directory when not given). It prints `restored store backup <n> into <store dir>`. A node started on the store directory then answers every query, documents, commits and indexes alike, as the backed-up node did when the backup was created.
+
+# `defra.backup.store.restore.source`: The backup a restore reads
+
+- **Parents:** ["defra.backup.store.restore"]
+
+A backup directory holding no backup refuses with `backup directory <dir> holds no store backup to restore`, and an id it does not hold with `backup directory <dir> holds no store backup <n>`. A restore holds the backup directory as a create or a purge does, for its whole run, so a node's create or purge in it meanwhile is refused, and a backup directory a node is creating or purging in refuses the restore with `backup directory <dir> is in use by another process`. A backup directory that is the store directory or inside it refuses with `backup directory <dir> is inside the store directory <store dir>: choose a directory outside it`, and a store directory inside the backup directory with `store directory <store dir> is inside the backup directory <dir>: restore into a directory outside it`, before either is touched. A restore refused for its backup directory or its backup writes nothing: the store directory is as it was (one that did not exist still does not), and the backup directory gains at most the lock file every backup directory a node wrote into already holds.
+
+# `defra.backup.store.restore.live`: A restore never writes into a store in use
+
+- **Parents:** ["defra.backup.store.restore"]
+
+A restore writes the store in place, into the store directory itself, so a store directory that is a mounted volume or a link to a directory restores as any other. It first marks the store directory as being restored, durably, and removes the mark last, once the store is whole; a node started on a marked store directory refuses to open it, with `a store restore into <dir> was cut short: run defradb storage restore again`, and changes nothing in it. The store directory must not exist or be empty. One that holds a store, the stopped node's own included, refuses with `store directory <dir> already holds a store: restore into an empty directory`, and one that holds anything else with `store directory <dir> is not empty: restore into an empty directory`; both leave it as it was. A restore into the store directory of a running node refuses with `store directory <dir> is in use by a running node: stop the node before restoring into it`, before it writes anything, and the node keeps running unchanged. A restore holds the store directory's lock, the one an open store takes, from before it writes until the store is whole, so no node opens the store directory while it runs; once it holds the lock it looks at the store directory again, so a store a node made and closed there, or another restore finished there, since the restore first looked is refused as above and kept. A node whose open a restore overtook refuses with `store directory <dir> is being restored by another process`.
+
+A restore cut short (killed, or a crash) leaves the store directory marked, so no node opens the store half restored. The next restore into the same store directory clears what the one cut short wrote, keeping the mark until its own store is whole, and restores as any other. A restore that fails before its store is whole (a full disk, a missing key, a failure of the storage engine) removes what it wrote, the mark last, and leaves the store directory as it found it, except for the store directory's lock file, which stays (a store directory the restore made is left holding only that file, which a node or a restore takes as empty); one that found the store directory marked by a restore cut short leaves it marked. One that cannot remove all it wrote logs a warning naming the store directory, which stays marked until a restore into it runs again. A restore whose store is whole but whose mark cannot be removed fails and removes nothing: the store stays, marked, until a restore into it runs again. A second restore into the store directory while one runs, and a node started on it meanwhile, refuse with `store directory <dir> is being restored by another process`.
+
+# `defra.backup.store.restore.encrypted`: Restoring a store encrypted at rest
+
+- **Parents:** ["defra.backup.store.restore"]
+
+A backup of a store encrypted at rest is restored with the at-rest key provider the config names (`datastore.at_rest_encryption` and the keyring's `encryption-key`, with its previous keys), and the restored store is sealed under its current key. Restored without a key, it refuses with `store backup <n> is encrypted at rest: restore it with the node's at-rest encryption key`, and the store directory holds at most its lock file.
+
+# `defra.backup.convert`: Moving a Go node's collections here
+
+- **Parents:** ["defra.backup.car"]
+
+A Go node's collections move to defradb.rs by converting its stopped store into a block backup, not by replication and not by Go's JSON backup. `tools/go-convert`'s `defradb-convert <go-root> -o <file.car>` opens the node's store read-only, with its at-rest encryption key from `keys/encryption-key` read through Go's own keyring and the keyring password in `DEFRA_KEYRING_SECRET` as the Go node reads it, and writes a backup `defradb backup verify` accepts and `defradb client backup import` restores. A backup path inside the node's root, directly or through a symlinked directory, is refused before anything is written: the conversion never changes the source store it reads.
+
+The conversion writes every collection's definition, every version of it, and each version's state record: the active version, its indexes, its encrypted indexes and whether the collection is branchable. Each migration a version was given is written as a lens state record with the modules it runs and their wasm blocks, so a read through the migration still migrates after the restore. Documents are not carried; moving them is the phase that follows.
+
+A store holding no collection is refused with `the store holds no collection: is it a DefraDB node's data directory?`, and a store whose value log still needs replaying, because the Go node was not stopped cleanly, with a message saying to start it once with `defradb start` and stop it cleanly before converting. A store holding a migration placeholder is refused by name, since Go mints a version it holds no definition of; so is a store holding a collection in a relation set, naming the set and the collections, because the Rust backup format does not carry one yet (#4214).
+
+Eight more shapes of collection are refused the same way, by name, because the backup would restore less than the Go node served. A view whose query carries a lens transform, naming the view: the Rust node registers a view's transform only from a lens state record, which the conversion writes for a version migration and not for a view's query, so the restored view would answer every query with a transform it does not hold. A materialized view, naming the view: the definition block a view is does not carry whether it is materialized, so the import would restore a live view that shows a source write without a refresh. A collection that generates embedding vectors automatically, naming the collection and the fields: Go keeps that configuration out of the definition block and the backup format has no record for it, so the restored collection would generate none from the text it is configured to embed. A collection with a relation field's secondary side, naming the collection and the fields: Go stores that side only on the node and no definition block carries it, so a restore would lose that side of the relation (`defra.backup.convert.go.secondary_relations`). A collection with a primary relation field, naming the collection and the fields: no definition block carries the relation name or which side is primary, so a restore would lose them (#4321). A collection with a field default, naming the collection and the fields: Go stores defaults only in the collection version, not in a field's definition block, so a restore would lose them. A collection with an array size constraint, naming the collection and the fields: Go stores the constraint only in the collection version, so a restore would not enforce it. A GraphQL interface collection, naming it: Go marks it embedded-only, and no definition block carries that bit, so a restore would serve it as a directly queryable collection.
+
+The same store converts to the same bytes: the backup is stamped with the `--created` time the converter is given, so a conversion of one store twice, on any machine, is one file. Without it the stamp is the time of the conversion, and the file differs between runs.
+
+What is not carried, and what the operator does on the Rust node instead:
+
+- searchable-encryption indexes: the Rust node re-creates them, since the tags they keep are the Go node's own;
+- node access control (NAC): the operator re-grants it;
+- document access-control policy *bodies* and relationships: they live in the node's separate ACP store, which phase 1 does not open. A converted store that has a policied collection is refused until phase 3 (#4198) carries them, because a policy *reference* with no body would let the Rust node synthesize a default body under the Go policy's ID: the collections would wear the Go node's policy ID with different rules;
+- the node's keys and identity.
+
+# `defra.backup.convert.go.secondary_relations`: A relation's secondary side is refused
+
+- **Parents:** ["defra.backup.convert"]
+
+A store holding a collection with a relation field's secondary side is refused, naming the collection and the fields (e.g. `collection Author has secondary relation fields books, which Go stores only on the node and no definition block carries: convert a store without one`), because Go stores that side only on the node and no definition block carries it, so a restore would lose that side of the relation.
+
+# `defra.backup.convert.go.definitions`: A converted backup holds each collection's definitions
+
+- **Parents:** ["defra.backup.convert"]
+
+The backup a Go store converts to holds each collection's definition blocks, every version of them, in the order an import needs: each block after the blocks it links. Each version's state record follows, saying whether the version is active, its indexes with their names, uniqueness, fields, kinds and configurations, its encrypted-index fields and whether the collection is branchable. Every block's CID is the Go node's own, so an imported version's ID is the Go node's version ID.
+
+# `defra.backup.convert.go.indexes`: A converted backup's indexes are the Go node's
+
+- **Parents:** ["defra.backup.convert"]
+
+An ordered index arrives with its name, uniqueness and fields, and its kind's configuration (`{"Unique": <bool>}`), never the Go node's local index number; a vector index arrives with the Go node's kind configuration. An import builds every one on the restored node, so a converted collection refuses a duplicate value through a unique index and answers a filtered query through an index as the Go node did.
+
+# `defra.backup.convert.go.branchable`: A branchable collection stays branchable
+
+- **Parents:** ["defra.backup.convert"]
+
+A collection the Go node declared `@branchable` is restored as one: its version record says so, and the restored collection's history is a DAG of its own, as the Go node's was.
+
+# `defra.backup.convert.go.policy`: A policied collection's policy comes in phase 3
+
+- **Parents:** ["defra.backup.convert"]
+
+Phase 1 refuses a store that has a collection under a document access-control policy, naming it and the policy. The policy's body and its relationships live in the node's separate ACP store, and a version record holding the reference alone would let a restore synthesize a default body under the Go node's policy ID, which is a policy nobody chose. Carrying the body and the relationships, and binding them to the reference the Go node wrote, is phase 3 (#4198), before release.
+
+# `defra.backup.convert.go.lens`: A migration is restored, and still migrates
+
+- **Parents:** ["defra.backup.convert"]
+
+A collection version the Go node gave a lens migration keeps it: the backup holds a lens state record naming the version it runs from and the one it runs to, and the modules it applies with their arguments and the blocks of their wasm. The wasm is written whole in one block, whatever Go's own store chunked it into. After an import, a document written at the source version and read at the destination version comes back through the migration, as it did on the Go node.
+
+# `defra.backup.convert.go.encrypted_indexes`: Encrypted indexes are named, not carried
+
+- **Parents:** ["defra.backup.convert"]
+
+A collection with an `@encryptedIndex` field is restored with that field still marked as carrying one, so the Rust node re-creates the index. The index's contents are not carried: the tags are the Go node's own.
+
+# `defra.backup.convert.go.chunked`: A value-size-limited store converts as any other
+
+- **Parents:** ["defra.backup.convert"]
+
+A Go store that split blocks into chunks (a store whose values are size-limited, each chunk under `CID ++ 0x00` and the next under the key after it) converts to the same backup as one that held each block whole: every block is read back by its CID and checked against it. A chunk sequence with a gap, or whose bytes do not hash to its CID, is refused rather than converted into a block no node could read.
+
+# `defra.backup.convert.go.offline`: A converted backup is checked with no node
+
+- **Parents:** ["defra.backup.convert"]
+
+`defradb backup verify <file>` accepts a converted backup: every frame's checksum, every block against its CID, every link in the file, and the trailer's counts and digest. `defradb backup inspect` names each collection the Go node held with `0 documents, 0 blocks`, and `defradb client backup import` restores it into a running node, which then lists each collection at the Go node's version ID with its indexes, encrypted indexes and branchable flag.

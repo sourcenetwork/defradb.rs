@@ -151,34 +151,36 @@ impl BlockDocIDResolver for DbBlockDocIDResolver {
 /// was just written, forcing a redundant cross-peer fetch + `put` whose
 /// independent write transaction conflicts with the in-flight merge txn
 /// ("transaction conflict. Please retry") and aborts the merge.
-pub struct DbEncBlockStore<B>
-where
-    B: blockstore::Blockstore,
-{
+pub struct DbEncBlockStore {
     db: Weak<crate::DB>,
-    blockstore: Weak<B>,
+    blockstore: Weak<dyn blockstore::Blockstore>,
 }
 
-impl<B> DbEncBlockStore<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbEncBlockStore {
     /// `blockstore` must be the node's shared durable blockstore; the caller
-    /// retains the owning `Arc` for the node's lifetime (see struct docs).
-    pub fn new(db: Arc<crate::DB>, blockstore: Arc<B>) -> Self {
+    /// must keep the underlying `Arc` alive (for example via
+    /// [`crate::DB::set_kms_blockstore`]) for the node's lifetime (see struct
+    /// docs). If a [`blockstore::DynBlockstore`] wrapper is passed, this
+    /// downgrades its inner `Arc` so a transient wrapper clone dropping cannot
+    /// sever the weak reference.
+    pub fn new(db: Arc<crate::DB>, blockstore: Arc<dyn blockstore::Blockstore>) -> Self {
+        let blockstore = if let Some(erased) =
+            (&*blockstore as &dyn std::any::Any).downcast_ref::<blockstore::DynBlockstore>()
+        {
+            Arc::downgrade(erased.inner())
+        } else {
+            Arc::downgrade(&blockstore)
+        };
         Self {
             db: Arc::downgrade(&db),
-            blockstore: Arc::downgrade(&blockstore),
+            blockstore,
         }
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B> EncBlockStore for DbEncBlockStore<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl EncBlockStore for DbEncBlockStore {
     async fn get_block(&self, cid: &EncryptionCid) -> kms::Result<Option<Bytes>> {
         let Some(db) = self.db.upgrade() else {
             // DB dropped → node shutting down → nothing to serve.
@@ -275,4 +277,37 @@ where
     T: MaybeSend + 'static,
     CallbackImplementation: FnOnce(Arc<crate::DB>) -> Fut + ?Sized,
 {
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use blockstore::{DefraBlockstore, DynBlockstore};
+    use defra_core::block::generate_cid_from_bytes;
+    use storage::RegolithStore;
+
+    #[test]
+    fn db_enc_block_store_survives_dropping_transient_dyn_wrapper() {
+        workers::block_on(async {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let db = Arc::new(crate::DB::from_arc(Arc::clone(&store)).unwrap());
+            let bs = Arc::new(DefraBlockstore::new(store, true));
+
+            let transient = DynBlockstore::into_dyn_arc(Arc::clone(&bs));
+            let enc = DbEncBlockStore::new(Arc::clone(&db), transient);
+
+            let payload = Bytes::from_static(b"enc-block-payload");
+            let cid = generate_cid_from_bytes(&payload).unwrap();
+            enc.put_block(cid, payload.clone()).await.unwrap();
+            assert_eq!(enc.get_block(&cid).await.unwrap(), Some(payload));
+
+            drop(bs);
+            assert!(enc.get_block(&cid).await.unwrap().is_none());
+            assert!(enc
+                .put_block(cid, Bytes::from_static(b"after-drop"))
+                .await
+                .is_err());
+        })
+        .unwrap();
+    }
 }

@@ -59,6 +59,7 @@ pub struct NodeBuilder {
     #[cfg(feature = "otel")]
     telemetry_handle: Option<TelemetryHandle>,
     crdts: Vec<crdt::Registration>,
+    cutters: Vec<chunk_split::split::Registration>,
     txn_ownership: db::TxnOwnership,
     document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
     replica_registration: Option<db::merge::ReplicaRegistration>,
@@ -388,6 +389,17 @@ impl NodeBuilder {
         self
     }
 
+    /// Configure remote Vera ACP with an operator-pinned ML-DSA transition.
+    #[cfg(feature = "vera")]
+    pub fn with_vera_transition(
+        mut self,
+        config: crate::VeraConfig,
+        finality: crate::Mldsa65FinalityConfig,
+    ) -> Self {
+        self.config.document_acp = DocumentAcpConfig::VeraTransition(config, finality);
+        self
+    }
+
     /// Use a document ACP provider the host built, for example one over a
     /// Vera node it runs itself. The node wires it as it wires
     /// [`with_vera`](Self::with_vera): verified access decisions without
@@ -540,6 +552,21 @@ impl NodeBuilder {
         self
     }
 
+    /// Hold every backup export's check at `gate` before each document, and
+    /// tell it when each export's task ends, so a test can watch an export
+    /// whose caller went away stop.
+    pub fn with_backup_export_gate(mut self, gate: Arc<dyn db::backup::ExportGate>) -> Self {
+        self.config.backup_export_gate = Some(crate::BackupExportGateHandle(gate));
+        self
+    }
+
+    /// Back the store up into `dir` when asked (`defra.backup.store`). A
+    /// node with a store on disk built without one refuses store backups.
+    pub fn with_backup_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.config.backup_dir = Some(dir.into());
+        self
+    }
+
     /// Indexes at most `docs` documents per backfill transaction.
     pub fn with_backfill_batch_docs(mut self, docs: usize) -> Self {
         self.config.backfill_batch_docs = Some(docs.max(1));
@@ -623,6 +650,28 @@ impl NodeBuilder {
         T: crdt::FieldCrdt + 'static,
     {
         self.crdts.push(crdt::Registration::new(crdt));
+        self
+    }
+
+    /// A `@chunk` cutter, which a field takes with `@chunk(cutter: "<name>")`,
+    /// in the crate the cutter is defined in. It implements
+    /// [`chunk_split::split::Cutter`] and reports the name it is registered
+    /// under.
+    ///
+    /// The cutter belongs to this node alone: another node in the process has
+    /// only the cutters its own builder registers, and the built-in `text` one
+    /// every node has. A node without a cutter keeps and replicates definitions
+    /// naming it, and refuses to write or check the chunks of the fields that
+    /// name it, naming the cutters it does provide; a later build with the
+    /// cutter writes and merges them. Registering two cutters under one name,
+    /// or one that reports another name, fails [`build`](Self::build).
+    pub fn with_cutter<B, C>(mut self, name: &'static str, build: B) -> Self
+    where
+        B: chunk_split::split::BuildCutter<C>,
+        C: chunk_split::split::Cutter + 'static,
+    {
+        self.cutters
+            .push(chunk_split::split::Registration::new(name, build));
         self
     }
 
@@ -785,6 +834,7 @@ impl NodeBuilder {
     /// Build and start the embedded DefraDB node.
     pub async fn build(mut self) -> Result<Node> {
         let crdts = crdt::Crdts::new(std::mem::take(&mut self.crdts))?;
+        let cutters = chunk_split::split::Cutters::new(std::mem::take(&mut self.cutters))?;
         #[cfg(feature = "p2p")]
         check_access_hooks(&self.config, self.access_hooks.as_ref())?;
         #[cfg(feature = "p2p")]
@@ -863,6 +913,7 @@ impl NodeBuilder {
             #[cfg(not(target_arch = "wasm32"))]
             wipe_target,
             replica_registration: self.replica_registration.take(),
+            cutters,
             #[cfg(all(test, feature = "p2p"))]
             kms_transport_wrapper: self.kms_transport_wrapper.take(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -902,6 +953,7 @@ impl NodeBuilder {
                 address: http_cfg.address,
                 request_timeout: crate::timeout_secs(http_cfg.request_timeout),
                 commit_timeout_ms: crate::timeout_millis(http_cfg.commit_timeout),
+                max_backup_size: http_cfg.max_backup_size,
                 query_limits,
                 no_signing: identity_only,
                 ..Default::default()
@@ -917,7 +969,6 @@ impl NodeBuilder {
             .with_pool(node.pool.clone())
             .with_client_arc(Arc::new(db::DbClient::new(
                 Arc::clone(&node.txn_registry),
-                node.runner.clone(),
                 Arc::clone(&node.document_acp),
                 query_limits,
             )));
@@ -939,7 +990,9 @@ impl NodeBuilder {
                 // without the management routes answers 503.
                 let server = server.with_purge_arc(node.purge.clone());
                 match http_cfg.collection_management {
-                    true => server.with_collection_mgmt_arc(collections),
+                    true => server
+                        .with_collection_mgmt_arc(collections)
+                        .with_purge_arc(node.purge.clone()),
                     false => server,
                 }
             };

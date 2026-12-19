@@ -3,6 +3,8 @@
 //! This module defines the interface between the HTTP layer and the query execution engine.
 //! The HTTP crate depends on this trait, allowing parallel development of HTTP and query execution.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use defra_core::thread_bounds::{MaybeBoxFuture, MaybeSend};
 use defra_core::RequestContext;
@@ -23,6 +25,16 @@ impl<F> Respond for F where F: FnOnce(QueryResponse) + MaybeSend + 'static {}
 
 /// A boxed [`Respond`].
 pub type ResponseCallback = Box<dyn Respond>;
+
+/// One replayable operation. Run requests sequentially with [`QueryExecutor::execute`]
+/// on the supplied executor. Each invocation gets a fresh transaction; rebuild
+/// all results there and do not retain the executor or publish any side effects.
+#[cfg(not(target_arch = "wasm32"))]
+pub type AtomicOperation =
+    Arc<dyn Fn(Arc<dyn QueryExecutor>) -> crate::mutator::MutationBatchFuture + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+pub type AtomicOperation =
+    Arc<dyn Fn(Arc<dyn QueryExecutor>) -> crate::mutator::MutationBatchFuture>;
 
 /// Stable GraphQL extension code for retryable transaction conflicts.
 pub const TXN_CONFLICT_ERROR_CODE: &str = "TXN_CONFLICT";
@@ -388,6 +400,11 @@ pub struct QueryResponseError {
     /// Whether the request itself is invalid. Never serialized.
     #[serde(skip)]
     pub(crate) invalid_request: bool,
+
+    /// Preserve a typed node-access refusal without changing GraphQL's
+    /// uncoded error response or conflating it with a validation error.
+    #[serde(skip)]
+    access_refused: bool,
 }
 
 impl QueryResponseError {
@@ -400,6 +417,7 @@ impl QueryResponseError {
             extensions: None,
             retry_input: None,
             invalid_request: false,
+            access_refused: false,
         }
     }
 
@@ -470,6 +488,17 @@ impl QueryResponseError {
         self.invalid_request
     }
 
+    /// Whether the node refused access, including the uncoded refusal
+    /// returned by the permission walk. Failure to decide is not a refusal.
+    pub fn is_access_refused(&self) -> bool {
+        self.access_refused
+            || (self.code().is_none()
+                && (self.message == "not authorized to perform operation"
+                    || self
+                        .message
+                        .starts_with("not authorized to perform operation. Permission: ")))
+    }
+
     /// Return the machine-readable error code, if present.
     pub fn code(&self) -> Option<&str> {
         self.extensions
@@ -487,6 +516,7 @@ impl QueryResponseError {
             crate::error::QueryError::TransactionRetryExhausted(_)
         );
         let is_permission_denied = matches!(&error, crate::error::QueryError::PermissionDenied(_));
+        let access_refused = matches!(&error, crate::error::QueryError::AccessRefused(_));
         let lacks_write_authority = matches!(
             &error,
             crate::error::QueryError::WriteAuthorityUnavailable(_)
@@ -553,6 +583,7 @@ impl QueryResponseError {
         };
         response_error.retry_input = retry_input;
         response_error.invalid_request = invalid_request;
+        response_error.access_refused = access_refused;
         response_error = match commit_outcome.and_then(WriteOutcome::of_commit) {
             Some(outcome) => response_error.with_outcome(outcome),
             None => response_error,
@@ -699,6 +730,32 @@ pub trait QueryExecutor: MaybeSendSync {
     /// Each query runs in its own implicit transaction that is automatically
     /// committed on success.
     async fn execute(&self, request: QueryRequest) -> QueryResponse;
+
+    /// Execute a logical operation as one implicit transaction under `context`.
+    /// The operation may be replayed. A failed request or an error returned by
+    /// the operation aborts the whole attempt; only a committed result escapes.
+    async fn execute_atomic(
+        &self,
+        _context: RequestContext,
+        _operation: AtomicOperation,
+    ) -> Result<JsonValue> {
+        Err(
+            TransactionError::not_supported("atomic operations are not supported by this executor")
+                .into(),
+        )
+    }
+
+    /// The database side of [`Self::execute_atomic`]. A pooled executor keeps
+    /// input resolution on its caller and routes only this part to a worker.
+    #[doc(hidden)]
+    async fn execute_atomic_prepared(
+        &self,
+        context: RequestContext,
+        operation: AtomicOperation,
+        _prepared: Arc<crate::prepared::PreparedMutations>,
+    ) -> Result<JsonValue> {
+        self.execute_atomic(context, operation).await
+    }
 
     /// Execute a query within an existing transaction context.
     ///

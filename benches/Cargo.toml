@@ -34,6 +34,7 @@ tower = { workspace = true, features = ["util"] }
 telemetry = { path = "../crates/building-blocks/telemetry" }
 
 blockstore = { path = "../crates/engine/blockstore" }
+car = { path = "../crates/building-blocks/car" }
 crdt = { path = "../crates/building-blocks/crdt" }
 crypto = { path = "../crates/foundation/crypto" }
 datastore = { path = "../crates/engine/datastore" }
@@ -87,6 +88,10 @@ harness = false
 
 [[bench]]
 name = "backup"
+harness = false
+
+[[bench]]
+name = "backup_scale"
 harness = false
 
 [[bench]]

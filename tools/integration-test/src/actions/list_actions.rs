@@ -1,5 +1,6 @@
 use crate::action_gate::ListActionsRead;
 use crate::actions::shared::ExpectedAction;
+use crate::actions::Actions;
 use crate::clients::{CliRun, HttpRun};
 use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
@@ -21,6 +22,10 @@ pub struct ListActions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(rename = "expectedAction")]
     pub after_action: Option<ExpectedAction>,
+    /// Client steps run in order after reading the running action but
+    /// before it can finish, for example deleting it and listing again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_release: Vec<Actions>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,7 +89,18 @@ impl ListActions {
     {
         let node = state.node(self.common.node())?;
         match &node.spec.action_gate {
-            Some(gate) => gate.list(read),
+            Some(gate) if self.before_release.is_empty() => gate.list(false, read),
+            Some(gate) => gate.list(true, || {
+                let listed = read()?;
+                let mut child = state.clone();
+                for step in &self.before_release {
+                    step.for_client(state.client_type()).execute(&mut child);
+                }
+                Ok(listed)
+            }),
+            None if !self.before_release.is_empty() => {
+                Err(Failure::operation("the node has no action gate".into()))
+            }
             None => read(),
         }
     }

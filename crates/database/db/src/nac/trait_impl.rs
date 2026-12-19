@@ -1,7 +1,6 @@
 //! NacManagerApi trait implementation for NacManager.
 
 use acp::nac::{NacStatus, NodeDecision, NodePermission};
-use acp::ZanzibarStore;
 use async_trait::async_trait;
 use identity::Did;
 
@@ -14,10 +13,7 @@ use super::{
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> NacManagerApi for NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NacManagerApi for NacManager {
     async fn initialize(&self, owner_identity: Option<&Did>) -> crate::Result<()> {
         Ok(NacManager::initialize(self, owner_identity).await?)
     }
@@ -168,6 +164,9 @@ where
         .map(Some)
         .map_err(|error| super::error::Error::Acp(error.to_string()))?)
     }
+    fn binds_transactions(&self) -> bool {
+        self.nac.supports_transactions()
+    }
     fn edge_refresh_owed(&self) -> storage::corekv::OnCommit {
         self.refresh_edge_on_commit()
     }
@@ -266,7 +265,7 @@ where
         if !self.transaction_store_bound || !self.nac.supports_transactions() {
             return Ok(None);
         }
-        let scoped = self.nac.scoped(std::sync::Arc::new(
+        let scoped = self.nac.scoped_transaction(std::sync::Arc::new(
             acp::zanzibar::store::TransactionZanzibarStore::new(view),
         ));
         scoped
@@ -300,7 +299,7 @@ where
         if !self.transaction_store_bound || !self.nac.supports_transactions() {
             return Ok(None);
         }
-        let scoped = self.nac.scoped(std::sync::Arc::new(
+        let scoped = self.nac.scoped_transaction(std::sync::Arc::new(
             acp::zanzibar::store::TransactionZanzibarStore::new(view),
         ));
         Ok(scoped

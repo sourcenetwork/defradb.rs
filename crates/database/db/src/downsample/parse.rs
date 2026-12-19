@@ -52,7 +52,7 @@ fn decode_commit_delta_value(commit: &document::CommitRow) -> Option<NormalValue
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(delta_base64)
         .ok()?;
-    ciborium::from_reader::<NormalValue, _>(&bytes[..]).ok()
+    ciborium::from_reader::<NormalValue, _>(&mut bytes.as_slice()).ok()
 }
 
 pub(super) fn scalar_kind_name(kind: ScalarKind) -> &'static str {

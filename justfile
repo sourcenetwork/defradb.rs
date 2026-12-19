@@ -428,6 +428,22 @@ setup-go-defradb:
     "$bin" version --format json
     echo "go defradb: $bin"
 
+# The Go converter's test fixtures: a Go node at the pinned baseline is started,
+# filled, stopped cleanly and archived with its keys, and the converter is run
+# over each archive. Writes tools/go-convert/fixtures, which is committed; run it
+# after changing the converter's output and commit the result.
+[doc("Regenerate tools/go-convert/fixtures from the pinned Go node.")]
+[group('setup')]
+convert-fixtures:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="{{ go_root }}/bin:$PATH"
+    DEFRA_GO_BINARY="${DEFRA_GO_BINARY:-{{ go_defradb_dir }}/defradb}"
+    export DEFRA_GO_BINARY
+    [ -x "$DEFRA_GO_BINARY" ] \
+        || { echo "error: no Go defradb at $DEFRA_GO_BINARY; run 'just setup-go-defradb'" >&2; exit 1; }
+    tools/go-convert/fixtures.sh "$@"
+
 [doc("Build the Go fixture for action-listing scenarios at the pinned baseline.")]
 [group('setup')]
 setup-go-action-gate:
@@ -1052,7 +1068,8 @@ sweep days="7":
 # Remove everything setup installed. Rerun `just setup` afterwards.
 [group('misc')]
 clean-tooling:
-    rm -rf "{{ tooling }}" "{{ root }}/proofs/tla/tools/tla2tools.jar"
+    # The jar's staging files too: a killed fetch can leave one behind.
+    rm -rf "{{ tooling }}" "{{ root }}/proofs/tla/tools/tla2tools.jar"*
 
 # Dependency and licence audit. Installs the subcommands on first use.
 [group('misc')]

@@ -1,0 +1,1 @@
+collection Article is under policy 6059b03eebbc5c2a461679ead463004170b22010638939e91a46925e7c2657dd, whose body this converter does not carry yet (issue #4198): convert a store without a policied collection

@@ -10,6 +10,7 @@ use crate::txn::DbTxn;
 use crate::NacManagerApi;
 use cid::Cid;
 use datastore::BasicTxn;
+use defra_core::thread_bounds::MaybeSend;
 use events::Bus;
 use identity::{Identity, RawIdentity};
 use kovan_map::HopscotchMap;
@@ -18,7 +19,9 @@ use rapidhash::fast::RandomState;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use storage::corekv::{Key, Store};
+use storage::corekv::{
+    transact, Key, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryTxn, Store,
+};
 use storage::DynStore;
 
 mod development;
@@ -72,6 +75,9 @@ pub struct DbOptions {
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
     /// Optional hook after a collection action's start record commits.
     pub action_start_gate: Option<Arc<dyn action::ActionStartGate>>,
+    /// The gate a backup export passes before it checks each document, and
+    /// tells when its task ends. `None` lets every check run.
+    pub backup_export_gate: Option<Arc<dyn crate::backup::ExportGate>>,
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner. `None` lets every commit run.
     pub commit_gate: Option<Arc<dyn crate::txn::commit_gate::CommitGate>>,
@@ -82,16 +88,32 @@ pub struct DbOptions {
     /// searches, across every index on the node. `None` is
     /// [`DEFAULT_VECTOR_MEMORY_BUDGET`](crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET).
     pub vector_memory_budget: Option<u64>,
+    /// The most blocks of one document history a merge takes in one go, the
+    /// node's `max_merge_depth`; a longer one merges in turns. `None` is
+    /// [`DEFAULT_MAX_MERGE_DEPTH`](crate::merge::DEFAULT_MAX_MERGE_DEPTH).
+    pub max_merge_depth: Option<usize>,
+    /// The `@chunk` cutters this node cuts with: the built-in text one, and
+    /// those registered on the node builder. Every path that cuts or checks a
+    /// field's chunks asks this set, so a node never cuts a field with another
+    /// cutter than the one its definition names.
+    pub cutters: chunk_split::split::Cutters,
     /// Development mode, the node's `development` option: only then does the
-    /// database serve a dump, a backup export or import, or a lens read from
-    /// a file on the node's disk, whatever the caller. A store purge is the
-    /// node's, and its gate reads the same option where the node is built.
+    /// database serve a dump, a backup import, or a lens read from a file on
+    /// the node's disk, whatever the caller. A backup export needs it unless
+    /// node access control is enabled, where the caller's `backup-export`
+    /// permission decides instead. A store purge is the node's, and its gate
+    /// reads the same option where the node is built.
     pub development: bool,
+    /// The node's store backups (`defra.backup.store`). `None` refuses them
+    /// as a node started without a backup directory.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub store_backups: Option<Arc<storage::StoreBackups>>,
 }
 
 impl std::fmt::Debug for DbOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DbOptions")
+        let mut debug = f.debug_struct("DbOptions");
+        debug
             .field("max_txn_retries", &self.max_txn_retries)
             .field("chunk_size", &self.chunk_size)
             .field(
@@ -113,12 +135,17 @@ impl std::fmt::Debug for DbOptions {
             .field("deferred_index_sweep", &self.deferred_index_sweep)
             .field("vector_rebuild_sweep", &self.vector_rebuild_sweep)
             .field("index_build_gate", &self.index_build_gate.is_some())
+            .field("backup_export_gate", &self.backup_export_gate.is_some())
             .field("action_start_gate", &self.action_start_gate.is_some())
             .field("commit_gate", &self.commit_gate.is_some())
             .field("backfill_batch_size", &self.backfill_batch_size)
             .field("vector_memory_budget", &self.vector_memory_budget)
-            .field("development", &self.development)
-            .finish()
+            .field("max_merge_depth", &self.max_merge_depth)
+            .field("cutters", &self.cutters)
+            .field("development", &self.development);
+        #[cfg(not(target_arch = "wasm32"))]
+        debug.field("store_backups", &self.store_backups.is_some());
+        debug.finish()
     }
 }
 
@@ -195,6 +222,19 @@ impl DbOptions {
             .unwrap_or(crate::index::vector::rebuild_task::SWEEP_INTERVAL)
     }
 
+    /// Replaces the `@chunk` cutters this node cuts with. The builder with
+    /// which a node is assembled passes the set it registered, the text cutter
+    /// included; a database opened with none cuts with `text` alone.
+    pub fn with_cutters(mut self, cutters: chunk_split::split::Cutters) -> Self {
+        self.cutters = cutters;
+        self
+    }
+
+    /// The `@chunk` cutters this node cuts with.
+    pub fn cutters(&self) -> &chunk_split::split::Cutters {
+        &self.cutters
+    }
+
     /// Asks `filter` whether to keep each replicated document.
     pub fn with_replication_filter(
         mut self,
@@ -210,6 +250,20 @@ impl DbOptions {
         gate: Arc<dyn crate::index::build_gate::IndexBuildGate>,
     ) -> Self {
         self.index_build_gate = Some(gate);
+        self
+    }
+
+    /// Holds every backup export's check at `gate` before each document, and
+    /// tells it when each export's task ends.
+    pub fn with_backup_export_gate(mut self, gate: Arc<dyn crate::backup::ExportGate>) -> Self {
+        self.backup_export_gate = Some(gate);
+        self
+    }
+
+    /// Serves store backups through `backups` (`defra.backup.store`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_store_backups(mut self, backups: Arc<storage::StoreBackups>) -> Self {
+        self.store_backups = Some(backups);
         self
     }
 
@@ -240,6 +294,18 @@ impl DbOptions {
     /// The engine retry policy every write of this database runs under.
     pub fn retry_options(&self) -> storage::corekv::RetryOptions {
         storage::corekv::engine_retry_options(self.max_txn_retries())
+    }
+
+    /// Sets the most blocks of one document history a merge takes in one go.
+    pub fn with_max_merge_depth(mut self, depth: usize) -> Self {
+        self.max_merge_depth = Some(depth);
+        self
+    }
+
+    /// The most blocks of one document history a merge takes in one go.
+    pub fn max_merge_depth(&self) -> usize {
+        self.max_merge_depth
+            .unwrap_or(crate::merge::DEFAULT_MAX_MERGE_DEPTH)
     }
 
     /// Sets the chunk size for large values.
@@ -317,10 +383,16 @@ pub struct DB {
     pub(crate) vector_codes: Arc<crate::index::vector::engine::diskann::CodeCaches>,
     /// Work commits owe, and how it stands (`crate::owed`).
     pub(crate) owed: crate::owed::Owed,
+    /// The block backup imports running (`defra.orphan_gc.import`).
+    pub(crate) import_turns: crate::backup::ImportTurns,
     pub(crate) reindex_settlements: crate::definition::migration::Settlements,
     document_projector: regolith::sync::OnceCell<Arc<crate::document_projection::BoundProjection>>,
     /// The actor and document ACP the installed projector was bound to.
     projection_binding: regolith::sync::OnceCell<ProjectionBinding>,
+    /// Where the DID a replicated genesis may address comes from once the
+    /// host follows the node's identity; without one, the projector's DID
+    /// (`proofs/tla/GenesisReceiver.tla`).
+    genesis_receiver: regolith::sync::Atom<Option<Arc<dyn crate::GenesisReceiver>>>,
     /// Event bus for subscription notifications.
     event_bus: Option<Arc<dyn Bus>>,
     /// Lens transform store for schema migrations: `committed_lenses`, as a
@@ -393,6 +465,11 @@ pub struct DB {
     /// merge-path late chunk replacements) broadcast their commits to peers.
     txn_broadcaster:
         regolith::sync::OnceCell<std::sync::Weak<dyn crate::event::emission::TxnBroadcaster>>,
+    /// This node's P2P peer ID, which a backup's header names; unset on a
+    /// node without P2P.
+    peer_id: regolith::sync::OnceCell<String>,
+    /// The engine's collection allocator has caught up with legacy metadata.
+    pub(crate) collection_roots_initialized: regolith::sync::OnceCell<()>,
     /// Process-local document short-ID range allocator.
     doc_short_id_allocator: crate::docid::map::DocShortIdAllocator,
     /// Process-local claims for collection-wide actions.
@@ -403,6 +480,57 @@ pub struct DB {
     /// operations running in this database instance.
     pub active_actions: Arc<crate::database::action::ActionRegistry>,
     replication_runtime: Arc<replication::ReplicationRuntime>,
+}
+
+/// An owned write for callers that borrow the database and only need its
+/// transaction namespaces. Each engine attempt gets fresh views and callbacks.
+pub(crate) trait BasicWrite: MaybeSend + 'static {
+    fn run(&mut self, txn: &BasicTxn) -> impl Future<Output = Result<()>> + MaybeSend;
+}
+
+#[derive(Clone)]
+struct TxnBindings {
+    projector: Option<Arc<crate::document_projection::BoundProjection>>,
+    node_access_writes: Option<Arc<dyn datastore::NodeAccessWrites>>,
+}
+
+impl TxnBindings {
+    fn install(self, txn: &mut BasicTxn) {
+        if let Some(projector) = self.projector {
+            txn.set_owner_context(projector);
+        }
+        if let Some(writes) = self.node_access_writes {
+            txn.set_node_access_writes(writes);
+        }
+    }
+}
+
+struct BasicWriteAttempt<W> {
+    work: W,
+    crdts: storage::Crdts,
+    bindings: TxnBindings,
+}
+
+impl<W> RetryAttemptFn for BasicWriteAttempt<W>
+where
+    W: BasicWrite,
+{
+    fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+        Box::pin(async move {
+            let io = retry.begin_attempt_io()?;
+            let mut txn = BasicTxn::from_retry_attempt_io(io, 0, self.crdts.clone());
+            self.bindings.clone().install(&mut txn);
+            self.work
+                .run(&txn)
+                .await
+                .map_err(crate::error::retry_io_error)?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(|error| crate::error::retry_io_error(error.into()))?;
+            retry.finish_attempt_io(io, callbacks)?;
+            Ok(Box::new(()) as RetryAttemptValue)
+        })
+    }
 }
 
 /// The node's vector caches, all charged to the budget `options` names.
@@ -486,6 +614,7 @@ impl DB {
         let committed_lenses = Self::create_lens_store(options.pool.as_ref())?;
         let lens_store: Arc<dyn TransformStore> = committed_lenses.clone();
         Ok(Self {
+            collection_roots_initialized: regolith::sync::OnceCell::new(),
             doc_short_id_allocator: crate::docid::map::DocShortIdAllocator::new(store.clone()),
             store,
             vector_codes: vector_codes(&options),
@@ -496,6 +625,7 @@ impl DB {
             closing: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
             owed: Default::default(),
+            import_turns: Default::default(),
             reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
@@ -503,6 +633,7 @@ impl DB {
             schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
             document_projector: regolith::sync::OnceCell::new(),
             projection_binding: regolith::sync::OnceCell::new(),
+            genesis_receiver: regolith::sync::Atom::new(None),
             event_bus: None,
             lens_store,
             committed_lenses,
@@ -522,6 +653,7 @@ impl DB {
             replica_registration: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
             txn_broadcaster: regolith::sync::OnceCell::new(),
+            peer_id: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
             replication_runtime: Arc::default(),
         })
@@ -585,6 +717,7 @@ impl DB {
         // Before any migration can rewrite an incompatible store, decide
         // whether this build can read its index keys at all.
         self.check_index_format().await?;
+        self.initialize_collection_roots().await?;
         self.initialize_migrations().await?;
         self.migrate_document_parts().await?;
         crate::definition::version_index_repair::repair_orphaned_collection_version_indexes(self)
@@ -835,6 +968,16 @@ impl DB {
         let _ = self.txn_broadcaster.set(Arc::downgrade(broadcaster));
     }
 
+    /// Record this node's P2P peer ID; the first one set is kept.
+    pub fn set_peer_id(&self, peer_id: String) {
+        let _ = self.peer_id.set(peer_id);
+    }
+
+    /// This node's P2P peer ID, empty on a node without P2P.
+    pub fn peer_id(&self) -> &str {
+        self.peer_id.get().map(String::as_str).unwrap_or_default()
+    }
+
     /// Upgrade the installed transaction broadcaster, if replication is active.
     pub(crate) fn txn_broadcaster(
         &self,
@@ -945,15 +1088,40 @@ impl DB {
         Ok(output)
     }
 
+    fn txn_bindings(&self) -> TxnBindings {
+        TxnBindings {
+            projector: self.document_projector.get().cloned(),
+            node_access_writes: self.node_access_writes.get().cloned(),
+        }
+    }
+
+    pub(crate) async fn transact_basic<W>(&self, work: W) -> Result<()>
+    where
+        W: BasicWrite,
+    {
+        self.ready_to_begin().await?;
+        let attempt = BasicWriteAttempt {
+            work,
+            crdts: self.crdts().clone(),
+            bindings: self.txn_bindings(),
+        };
+        transact(
+            &**self.store(),
+            self.options().retry_options(),
+            None,
+            Box::new(attempt),
+        )
+        .await
+        .map_err(|error| match error.downcast_abort::<Error>() {
+            Ok(error) => error,
+            Err(error) => Error::Storage(error.into_storage()),
+        })
+    }
+
     /// Wraps a BasicTxn created by a storage-owned retry attempt while keeping
     /// database-scoped caches shared with ordinary transactions.
     pub(crate) fn new_db_txn(&self, mut basic_txn: BasicTxn) -> DbTxn {
-        if let Some(projector) = self.document_projector.get() {
-            basic_txn.set_owner_context(projector.clone());
-        }
-        if let Some(writes) = self.node_access_writes.get() {
-            basic_txn.set_node_access_writes(Arc::clone(writes));
-        }
+        self.txn_bindings().install(&mut basic_txn);
         DbTxn::of_database(basic_txn, self.vector_codes.clone())
             .with_shared_collections(Arc::clone(&self.collections))
             .with_owed_requests(self.owed.requests.clone())
@@ -986,6 +1154,25 @@ impl DB {
         Ok(())
     }
 
+    /// Take the DID a replicated genesis must address from `receiver` from
+    /// now on, so it follows the host's own record of the node's identity:
+    /// one value, read by the merge and by the host alike.
+    pub fn follow_genesis_receiver(&self, receiver: Arc<dyn crate::GenesisReceiver>) {
+        self.genesis_receiver.store(Some(receiver));
+    }
+
+    /// The DID a replicated genesis must address to grant this node its
+    /// initial reader, read once per merge attempt: the followed receiver's,
+    /// or else the projector's.
+    pub(crate) fn genesis_receiver(&self) -> Option<identity::Did> {
+        match self.genesis_receiver.load_clone() {
+            Some(receiver) => receiver.receiver_did(),
+            None => self
+                .projection_binding()
+                .map(|binding| binding.node_did.clone()),
+        }
+    }
+
     /// Answer a wave of the projector's remote inputs at the network edge, as
     /// `context`'s acting identity, keeping prepared authorities in `memo`
     /// for the next attempt.
@@ -1013,6 +1200,9 @@ impl DB {
         let Some(projector) = self.document_projector.get() else {
             return Ok(());
         };
+        if !projector.projector.projects_documents() {
+            return Ok(());
+        }
         // Actorless: the projection and its prepared inputs act as the node
         // the projector was bound to.
         let context = defra_core::RequestContext::default();
@@ -1157,6 +1347,12 @@ impl DB {
     /// The pool this database's work runs on, when it was given one.
     pub fn pool(&self) -> Option<&workers::Pool> {
         self.options.pool.as_ref()
+    }
+
+    /// The node's store backups, when it was given them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn store_backups(&self) -> Option<&Arc<storage::StoreBackups>> {
+        self.options.store_backups.as_ref()
     }
 
     /// The pool this database's pool work runs on: its own, else the

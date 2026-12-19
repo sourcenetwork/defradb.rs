@@ -93,7 +93,7 @@ fn assert_gql_refused(response: &query::QueryResponse, expected_perm: &str) {
 
 struct ScopedHarness {
     db: Arc<DB>,
-    nac: Arc<NacManager<PersistentZanzibarStore>>,
+    nac: Arc<NacManager>,
     registry: Arc<DbTransactionRegistry>,
     runner: Arc<QueryRunner<db::LensedAutoCommitFetcher, DbTransactionRegistry>>,
     rest: RestOperationsImpl<db::LensedAutoCommitFetcher, DbTransactionRegistry>,
@@ -153,12 +153,17 @@ impl ScopedHarness {
     /// Seed `collection:<collection_id>#reader` directly in storage (the
     /// relationship endpoint itself is #3884).
     async fn seed_reader(&self, collection_id: &str, target: &str) {
+        self.seed_relation(collection_id, COLLECTION_READER_RELATION, target)
+            .await;
+    }
+
+    async fn seed_relation(&self, collection_id: &str, relation: &str, target: &str) {
         let txn = self.db.new_txn(false).await.unwrap();
         let zstore = acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore().unwrap());
         let rel = Relationship::with_entity(
             COLLECTION_RESOURCE_NAME,
             collection_id,
-            COLLECTION_READER_RELATION,
+            relation,
             did(target),
         );
         zstore
@@ -2490,6 +2495,86 @@ fn inactive_listing_targets_a_placeholders_real_collection() {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.nac_collection_scope.batches")]
+fn explicit_delete_resolves_migration_placeholders_only_to_real_collections() {
+    workers::block_on(async {
+        let h = harness().await;
+        h.grant_node(ALICE, NodePermission::CollectionCreate).await;
+        let alice = acting(ALICE);
+        let created =
+            h.db.add_collection(&alice, "type Owned { value: String }")
+                .await
+                .unwrap();
+        for (source, destination) in [
+            (created[0].version_id.as_str(), "owned-destination"),
+            (created[0].version_id.as_str(), "direct-destination"),
+            ("orphan-source", "orphan-destination"),
+        ] {
+            h.db.set_migration_as(
+                &acting(OWNER),
+                lens::LensConfig {
+                    source_collection_version_id: source.into(),
+                    destination_collection_version_id: destination.into(),
+                    lenses: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        }
+        // Even a tuple on the orphan sentinel cannot confer collection authority.
+        h.seed_relation(
+            schema::ORPHAN_COLLECTION_ID,
+            COLLECTION_OWNER_RELATION,
+            ALICE,
+        )
+        .await;
+        let tx = h.begin_txn(ALICE, false).await;
+        assert_refused(
+            h.registry
+                .delete_collections_in_txn_as(
+                    &alice,
+                    tx.as_str(),
+                    vec!["orphan-destination".into()],
+                    false,
+                )
+                .await,
+            "patch-collection",
+        );
+        h.registry
+            .delete_collections_in_txn_as(
+                &alice,
+                tx.as_str(),
+                vec!["direct-destination".into()],
+                false,
+            )
+            .await
+            .unwrap();
+        h.registry
+            .delete_collections_in_txn_as(&alice, tx.as_str(), vec!["Owned".into()], false)
+            .await
+            .unwrap();
+        h.registry.commit_as(&alice, &tx).await.unwrap();
+        let versions =
+            h.db.get_collections_as(
+                &acting(OWNER),
+                &schema::CollectionSelector {
+                    get_inactive: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(versions
+            .iter()
+            .all(|v| v.collection_id != created[0].collection_id));
+        assert!(versions
+            .iter()
+            .any(|v| v.version_id == "orphan-destination"));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.batches")]
 fn batch_version_delete_authorizes_expanded_chunk_versions() {
     workers::block_on(async {
         let h = harness().await;
@@ -2672,6 +2757,30 @@ fn single_name_delete_authorizes_generated_chunk_collections() {
             chunk.is_some(),
             "a refused delete must not remove the chunk collection"
         );
+
+        // A replicated parent may arrive before its generated collection.
+        let txn = h.db.new_txn(false).await.unwrap();
+        let sys = txn.systemstore().unwrap();
+        let name = "AliceNamedChunked__body_chunk";
+        sys.delete(&storage::keys::systemstore::CollectionNameKey::new(name).bytes())
+            .await
+            .unwrap();
+        sys.delete(
+            &storage::keys::systemstore::CollectionKey::new(&chunk.unwrap().version_id).bytes(),
+        )
+        .await
+        .unwrap();
+        drop(sys);
+        txn.commit().await.unwrap();
+        h.db.delete_collection_as(&acting(ALICE), "AliceNamedChunked")
+            .await
+            .unwrap();
+        assert!(h
+            .db
+            .get_collection_by_name_as(&acting(OWNER), "AliceNamedChunked")
+            .await
+            .unwrap()
+            .is_none());
     })
     .unwrap();
 }

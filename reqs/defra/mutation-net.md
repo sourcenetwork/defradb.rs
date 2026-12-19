@@ -243,9 +243,12 @@ Over pinc, after node A runs `DisconnectPeers` for node B, neither node dials th
 # `defra.net.peers.sticky_disconnect.pinc_inbound_refused`: Over pinc, the disconnected peer cannot connect back
 
 - **Parents:** ["defra.net.peers.sticky_disconnect"]
-- **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_cannot_connect_back"]
+- **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_cannot_connect_back", "net::pinc_sticky_disconnect::a_peer_that_dialed_in_cannot_connect_back_after_being_disconnected"]
+- **Scope:** "The admission-response-before-close window is forced by the crate regression a_close_while_the_connected_event_waits_does_not_fail_the_admitted_dial. Testo cannot hold the endpoint's event queue full to force that window."
 
-Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, which fails with `failed to connect: transport error: dial: connection closed: the peer closed during the handshake`, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. A's active peers do not list B meanwhile.
+Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. A failed `ConnectPeers` reports `failed to connect:` followed by its actual cause. A known remote `DENIED` close is an authorization error naming `dial: peer refused the connection`; a transport that reports only a handshake close keeps that cause rather than inventing a denial reason. A's active peers do not list B meanwhile. An explicit new dial is reported connected only after the remote application answers; elapsed time without a refusal is not admission.
+
+Once the remote application has answered with a valid admission response, a later close is a disconnect, not a failed `ConnectPeers`. Waiting for room to deliver the connected event does not change the admitted dial's result.
 
 # `defra.net.peers.sticky_disconnect.pinc_lift`: Over pinc, an explicit connect or a replicator lifts the disconnect
 
@@ -261,12 +264,27 @@ Over pinc, after node A runs `DisconnectPeers` for node B, A's `ConnectPeers` to
 
 Over pinc, only `DisconnectPeers` keeps a peer away. When a link ends any other way (the peer restarts, stops or times out), peer exchange dials the peer again as soon as a list names it. A restart forgets every disconnect the restarted node ran.
 
+# `defra.net.peers.sticky_disconnect.operator_revocation`: Disconnects do not grant revoke authority
+
+- **Parents:** ["defra.net.peers.sticky_disconnect"]
+- **Scenarios:** ["net::pinc_revocation::a_connect_after_disconnect_then_deny_keeps_the_denial", "net::pinc_revocation::a_connect_after_deny_then_disconnect_keeps_the_denial"]
+- **Scope:** "In-process: the allow and deny operations are embedder APIs"
+
+A disconnect does not revoke the peer. Disconnecting before or after an operator denial, explicitly reconnecting, and evicting an old disconnect do not lift that denial. An explicit connect to the locally denied peer fails with `the peer is revoked`; an authorized allow lets it connect again. Disconnect entries do not consume space in the separate operator revocation table.
+
+# `defra.net.peers.pinc_hybrid_identity`: Pinc peer authentication is hybrid
+
+- **Parents:** ["go.net.peers"]
+- **Scenarios:** ["net::pinc_hybrid_identity::two_hybrid_identity_peers_replicate", "net::pinc_hybrid_identity::a_hybrid_peer_with_one_invalid_signature_half_is_refused"]
+
+A node's pinc identity is Ed25519 plus ML-DSA-65, and neither half alone authenticates it: a peer signature whose Ed25519 or ML-DSA-65 half does not verify is refused through DefraDB's signed-sender verification. Its peer ID is pinc's tagged hybrid node ID, `04.` followed by 64 lowercase hex digits. Two hybrid-identity nodes connect and replicate a document. An existing 32-byte Ed25519 peer seed is migrated deterministically to the hybrid seed on every start, so the same store keeps the same identity from one start to the next. The first start on this release changes the node's peer ID from the legacy 64-hex Ed25519 ID to the `04.` hybrid ID, so peer IDs stored in replica configuration, allowlists and hub tickets must be updated once. A hybrid node accepts an older node's Ed25519 origins and signed senders that still identify themselves by the legacy key; an older node cannot verify a hybrid node's tagged signatures or origins, so mixed-version connectivity is one-way during the upgrade. A relayed hybrid origin must carry `SourcePublicKey`, because the tagged node ID is a digest rather than the public key.
+
 # `defra.net.peers.pinc_address`: Peer addresses are pinc addresses, not multiaddrs
 
 - **Parents:** ["go.net.peers"]
 - **Scenarios:** ["net::info::pinc_address::peer_info_and_active_peers_list_pinc_addresses"]
 
-A node's peer info lists its addresses as pinc writes them, `<peer id>@<ip>:<port>`, one per address it can be reached at, where the peer ID is the 64 lowercase hex digits of the node's 32-byte Ed25519 public key and `<ip>:<port>` is one socket address (an IPv6 address in brackets, `[::1]:9171`). Its active peers list each connected peer the same way, at the address it was dialed at or the one it connected from (the bare peer ID when neither is known). None of them is a libp2p multiaddr (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`), which a Go node lists. A Go node speaks libp2p and a Rust node speaks pinc, so the two cannot connect and documents do not replicate between them.
+A node's peer info lists its addresses as pinc writes them, `<peer id>@<ip>:<port>`, one per address it can be reached at, where a hybrid peer ID is `04.` followed by 64 lowercase hex digits and `<ip>:<port>` is one socket address (an IPv6 address in brackets, `[::1]:9171`). Its active peers list each connected peer the same way, at the address it was dialed at or the one it connected from (the bare peer ID when neither is known). None of them is a libp2p multiaddr (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`), which a Go node lists. A Go node speaks libp2p and a Rust node speaks pinc, so the two cannot connect and documents do not replicate between them.
 
 # `defra.replicator_filter`: A replicator that pushes only matching documents
 
@@ -287,6 +305,128 @@ With `{agent_did: {_in: ["did:a", "did:b"]}}`, documents for `did:a` and `did:b`
 - **Scenarios:** ["net::simple::replicator::with_filter::a_filter_the_schema_cannot_satisfy_is_refused"]
 
 Adding the replicator fails, and nothing is pushed, when the filter names a field the collection lacks (`... not found ...`), gives an `_in` value of the wrong type (`["did:a", 42]` on a String: `... does not match the field type`), or reaches a field that is not `@immutable`, even inside an `_or` (`... must be marked @immutable`).
+
+# `defra.crdt.lww_projection`: Last-write-wins register values
+
+- **Parents:** ["go.net.crdt"]
+
+# `defra.crdt.lww_projection.datetime`: Equal-priority DateTimes converge
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["net::simple::peer::crdt::lww_convergence::concurrent_datetime_updates_converge_after_reconnect"]
+
+After two disconnected writers set the same `DateTime` to `2024-01-15T10:30:00.5Z` and `2024-01-15T10:30:00.75Z`, both read `2024-01-15T10:30:00.75Z` after exchanging updates.
+
+# `defra.crdt.lww_projection.blob`: A replicated byte array competes as a Blob
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::blob_array_ties_match_local_bytes"]
+
+At equal priority, Blob `02` wins over Blob `01` whichever writer receives the other value as an array of bytes.
+
+# `defra.crdt.lww_projection.index`: Unique indexes compare stored Float32 values
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::unique_float_index_uses_the_stored_value"]
+
+After the native API stores integer `16777217` in a unique Float32 field, inserting `16777216.0` fails with `can not index a doc's field(s) that violates unique index. DocID: <new document's DocID>, x: Float32(16777216.0)`. Deleting the original document frees the rounded value. Retrying the same write returns the DocID named in the error.
+
+# `defra.crdt.lww_projection.identity`: Rejected creates leave the document ID available
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::rejected_register_does_not_reserve_identity"]
+
+Retrying a rejected create with an infinite `[Float32]` element reports `invalid LWW state` rather than a duplicate document, even after committing another create in the batch.
+
+# `defra.crdt.lww_projection.nan`: NaN payloads do not change the register
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_native::nan_payloads_do_not_create_a_commit"]
+
+Writing a second NaN to a native floating-point field creates no commit even if the payload bits change.
+
+# `defra.crdt.lww_projection.immutable_datetime`: Replaying an immutable timestamp preserves its stored value
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scope:** "The tagged scenario checks projection equality only. The merge tests `a_replicated_immutable_datetime_accepts_the_same_timestamp` and `immutable_datetime_rejects_changed_or_invalid_replay` inject field blocks directly to exercise the immutable guard. Clients cannot choose the raw replicated bytes."
+- **Scenarios:** ["mutation::update::field_kinds::register_values::immutable_datetime_compares_stored_text_with_the_wire_timestamp"]
+
+An immutable DateTime stored as `2024-01-01T00:00:00.5Z` accepts the same timestamp sent as `2024-01-01T00:00:00.500+00:00`. A different offset or instant changes the stored value. Repeating invalid timestamp text does not turn it into a valid DateTime vote.
+
+# `defra.crdt.lww_projection.float32`: Float32 writes compare and return the rounded value
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_native::float32_votes_follow_the_stored_precision"]
+
+A native update setting a Float32 to integer `16777217` returns the stored value `16777216.0`. Repeating that integer creates no commit. An immutable field holding that value accepts the repeat but rejects `16777218` with `immutable field 'fixed' cannot be changed`.
+
+# `defra.crdt.lww_projection.float64`: Float64 writes compare and return the stored value
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scope:** "The tagged native mutation scenario covers local updates. The merge test `a_replicated_immutable_float64_accepts_the_same_integer` installs the stored float and replays an integer field block against that immutable baseline. Clients cannot choose the raw block bytes or bypass the local no-op filter."
+- **Scenarios:** ["mutation::update::field_kinds::register_native::float64_votes_follow_the_stored_precision"]
+
+Setting a Float64 to integer `9007199254740993` returns `9007199254740992.0`, the value read back. Repeating the integer creates no commit. An immutable Float64 `fixed` holding `7.0` accepts integer `7` and rejects `8` with `immutable field 'fixed' cannot be changed`.
+
+# `defra.crdt.lww_projection.float_arrays`: Float array updates return the stored values
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_native::float_array_updates_return_the_stored_values"]
+
+Updating a Float32 or Float64 array with integers returns the stored values at the declared precision without changing the document ID. Repeating the same input creates no commit. Zero signs, null elements and empty arrays survive the update.
+
+# `defra.crdt.lww_projection.json_range`: JSON blocks reject integers below the signed minimum
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::json_block_rejects_integers_below_the_signed_minimum"]
+
+A replicated JSON array `[-9223372036854775809]` for `meta` fails with `cannot decode the data of field meta: invalid LWW state`. The array `[-9223372036854775808]` retains its exact value.
+
+# `defra.crdt.lww_projection.unsigned`: JSON preconditions compare exact unsigned integers
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_native::adjacent_unsigned_json_votes_conflict"]
+
+If a JSON field holds `9223372036854775808`, expecting `9223372036854775809` causes a transaction conflict on both a whole-document and a field-specific conditional update.
+
+# `defra.crdt.lww_projection.immutable_json`: Immutable JSON compares exact integers
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::immutable_json_distinguishes_adjacent_integers"]
+
+Replacing `{"x":9007199254740992}` with `{"x":9007199254740993}` on `meta: JSON @immutable` fails with `immutable field 'meta' cannot be changed` and leaves the original intact. Repeating the same value succeeds, including a JSON number written as `1.0` and read back as `1`.
+
+Scope: `json_document_seeds_keep_exact_integers` checks that JSON objects and mixed, nested arrays retain exact signed integers when repairing a stale register. The native fixture supplies the older register bytes that clients cannot submit.
+
+# `defra.crdt.lww_projection.json_repeat`: Equivalent JSON numbers preserve commits
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::repeating_integral_json_keeps_original_commits", "mutation::update::field_kinds::register_native::integral_json_satisfies_the_precondition"]
+
+Repeating an equivalent JSON number on a mutable field creates no commit and satisfies an unchanged-value precondition.
+
+# `defra.crdt.lww_projection.immutable_zero`: Immutable registers reject a change of zero sign
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::immutable_registers_reject_zero_sign_changes"]
+
+Changing the sign of zero in an immutable float or JSON value, including a JSON array of floats, fails with `immutable field '<field>' cannot be changed`. Only scalar fields accept `@immutable`, so a typed float array cannot carry the directive.
+
+# `defra.crdt.lww_projection.mutable_zero`: Mutable registers store the new zero sign
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::mutable_registers_store_zero_sign_changes", "mutation::update::field_kinds::register_native::opposite_zero_sign_is_stale"]
+
+Changing the sign of zero in a mutable float, float array or JSON value writes the new sign and invalidates an old-value precondition.
+
+# `defra.crdt.lww_projection.offset`: DateTime arrays keep replacement offsets
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::datetime_arrays_keep_replacement_offsets", "mutation::update::field_kinds::register_native::whole_document_save_retains_new_offsets"]
+
+Replacing a `[DateTime!]` or `[DateTime]` element with the same instant at a different offset stores the new offset, including on a whole-document save.
+
+Scope: `whole_document_put_preserves_only_untouched_legacy_registers` seeds a legacy document directly and checks that saving an unrelated field preserves untouched register bytes and priorities.
 
 # `defra.crdt.text_convergence`: Concurrent text edits converge with both kept
 
@@ -457,6 +597,13 @@ Adding a new replicator records the current time as `LastStatusChange`; updating
 
 When a replicator is added for a collection that already has documents and a new write to one of those documents overlaps the initial history replay, the write is delivered through either the replay or its live push before the default retry interval. Once the live push has acknowledged the current heads, the replay finishing with the older heads leaves no retry marker behind and keeps the replicator active. If the current heads were not delivered, the replay still leaves a durable retry marker under the configured schedule.
 
+# `defra.net.merge.dependency_commit`: Deferred peer changes are retried after their dependency commits
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["db::merge::merge_handler::dispatch::retry_tests::a_single_retry_discards_uncommitted_wakes", "db::merge::merge_handler::batch::retry_tests::a_batch_retry_discards_uncommitted_wakes", "db::merge::merge_handler::collection::history_control_tests::a_batch_commit_releases_an_immutable_field_waiter", "db::merge::merge_handler::collection::history_control_tests::a_batch_commit_releases_a_waiter_registered_after_its_grant", "db::merge::merge_handler::collection::history_control_tests::a_discarded_batch_keeps_an_immutable_field_waiter_deferred", "db::merge::chunk_embedding_switch::late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives_after_batch_commit"]
+
+An incoming merge batch that commits makes waiting changes eligible for retry when it satisfies their dependencies, including an immutable field value or a linked source block. This includes a waiter recorded later in the same batch than its dependency. A batch that is discarded leaves a dependent waiting for a dependency it did not commit. Testo's public document sync cannot select one shared merge attempt or exclude resending chunks with the parent, so visibility after sync does not isolate this handoff. The focused DB regressions use a single shared attempt and distinguish a commit-triggered retry from a sweep or a second read of the dependency.
+
 # `defra.net.sync.fetch_slots`: A node's P2P status reports what holds its fetch slots
 
 - **Parents:** ["defra"]
@@ -477,6 +624,114 @@ A node fetching a document's DAG from the peer that pushed it has, while the fet
 
 A node holding none of a document with 11 updates, told of its next head, fetches the whole DAG from its peer (the peer's `car_served_cids` is at least one) and converges on it. Its `pending_dag_fetch_slots.limit` is then 4, and `pending_dag_fetch_slots.held` comes back to zero.
 
+# `defra.net.sync.quarantine`: Retained P2P merge rejection evidence
+
+- **Parents:** ["defra.net"]
+
+# `defra.net.sync.quarantine.status`: Rejected roots move from live work to quarantine
+
+- **Parents:** ["defra.net.sync.quarantine"]
+- **Scenarios:** ["quarantine::a_quarantined_root_still_uses_its_peers_share", "p2p::sync::coordinator::access_tests::sync_status_surfaces_quarantine_counters", "p2p::sync::pending_store::tests::quarantined_root_is_absent_from_live_load_all", "p2p::sync::manager::process::pending_dag::tests::quarantine_pending_dag_moves_live_record_and_clears_in_memory_entry", "p2p::sync::manager::process::pending_dag::tests::quarantine_pending_dag_dedupes_gauge_on_repeat_rejection", "p2p::sync::manager::process::pending_dag::tests::quarantine_pending_dag_synthesizes_record_when_no_durable_record_exists", "p2p::sync::manager::process::pending_dag::tests::dropping_undecodable_evidence_preserves_other_root_count", "p2p::sync::replication::tests::test_rejected_merge_quarantines_and_leaves_block_unmerged", "p2p::sync::replication::tests::terminal_merge_error_quarantines_and_releases_pending_slot", "p2p::sync::replication::tests::batched_terminal_merge_error_quarantines_and_releases_pending_slot", "p2p::sync::replication::tests::continuation_tests::rejected_continuation_releases_slot_and_quarantines_without_marking", "p2p::sync::replication::tests::peer_details_follows_a_pending_root_into_quarantine"]
+
+When a merge is rejected for good, the root stops counting as live work in `p2p status`. `quarantined_pending_dags` counts distinct roots with retained evidence, not the number of rejections.
+
+# `defra.net.sync.quarantine.admission`: Quarantine keeps the root's admission
+
+- **Parents:** ["defra.net.sync.quarantine"]
+- **Scenarios:** ["quarantine::a_quarantined_root_still_uses_its_peers_share", "quarantine::retained_evidence_returns_the_capacity_reply", "p2p::sync::pending_store::tests::quarantine_moves_the_root_and_counts_it_once", "p2p::sync::pending_store::tests::quarantine_removal_returns_capacity_once", "p2p::sync::pending_store::tests::repeat_quarantine_of_unreadable_paid_evidence_returns_capacity", "p2p::sync::pending_store::tests::repeat_quarantine_preserves_durable_slot"]
+
+Retaining evidence for a pushed root admitted for recovery keeps its slot and one place in the pushing peer's share, even after repeated rejection. If that is the peer's last place, a push of another root needing recovery is refused with `at capacity: receiver is saturated, back off`, even with no live pending roots. Removing the last claim returns the admission once.
+
+# `defra.net.sync.quarantine.bounds`: Limits on retained evidence
+
+- **Parents:** ["defra.net.sync.quarantine"]
+
+# `defra.net.sync.quarantine.bounds.count`: Quarantine holds at most 1,024 records
+
+- **Parents:** ["defra.net.sync.quarantine.bounds"]
+- **Scenarios:** ["quarantine::installation_keeps_the_newest_evidence_within_both_bounds", "quarantine::writes_evict_oldest_eligible_evidence_and_protect_replacements", "p2p::sync::pending_store::tests::quarantine_is_bounded_and_drops_the_oldest", "p2p::sync::pending_store::tests::legacy_eviction_keeps_newest_by_stamp_then_key", "p2p::sync::manager::process::pending_dag::tests::install_bounds_legacy_quarantine"]
+
+The receiver retains at most 1,024 quarantine records after a write, startup or resync, even when more would fit in the byte budget.
+
+# `defra.net.sync.quarantine.bounds.bytes`: Stored keys and values share a 4 MiB budget
+
+- **Parents:** ["defra.net.sync.quarantine.bounds"]
+- **Scenarios:** ["quarantine::installation_keeps_the_newest_evidence_within_both_bounds", "quarantine::writes_evict_oldest_eligible_evidence_and_protect_replacements", "quarantine::incoming_key_decides_eviction_at_the_byte_limit", "quarantine::stamping_a_slot_decides_eviction_at_the_byte_limit", "p2p::sync::pending_store::tests::quarantine_is_bounded_and_drops_the_oldest", "p2p::sync::pending_store::tests::incoming_key_counts_toward_the_write_budget", "p2p::sync::pending_store::tests::a_replacement_evicts_another_record_not_itself", "p2p::sync::pending_store::tests::slot_stamp_preserves_quarantine_byte_budget", "p2p::sync::manager::process::pending_dag::tests::install_trims_fresh_quarantine_by_bytes_alone"]
+
+The stored keys and values of all retained evidence together occupy at most 4 MiB after a write, startup or resync. A write counts the incoming key as well as the value, including any space needed to record a slot. An exact fit needs no eviction for space.
+
+# `defra.net.sync.quarantine.bounds.eviction`: The oldest eligible evidence goes first
+
+- **Parents:** ["defra.net.sync.quarantine.bounds"]
+- **Scenarios:** ["quarantine::installation_keeps_the_newest_evidence_within_both_bounds", "quarantine::writes_evict_oldest_eligible_evidence_and_protect_replacements", "quarantine::writes_evict_unreadable_evidence_before_epoch_evidence", "p2p::sync::pending_store::tests::eviction_drops_unreadable_evidence_before_epoch_evidence", "p2p::sync::pending_store::tests::quarantine_is_bounded_and_drops_the_oldest", "p2p::sync::pending_store::tests::legacy_eviction_keeps_newest_by_stamp_then_key", "p2p::sync::pending_store::tests::parent_stamp_eviction_preserves_child_capacity", "p2p::sync::manager::process::pending_dag::tests::resync_does_not_restore_evicted_quarantine_leftover", "p2p::sync::manager::process::pending_dag::tests::install_bounds_legacy_quarantine", "p2p::sync::manager::process::pending_dag::tests::install_trims_fresh_quarantine_by_bytes_alone"]
+
+When either limit is exceeded, the receiver discards eligible evidence oldest first until the remainder fits. Evidence with an unreadable timestamp goes before any readable timestamp, including zero. For equal quarantine times the lower stored key goes first.
+
+# `defra.net.sync.quarantine.bounds.replacement`: A replacement cannot evict itself
+
+- **Parents:** ["defra.net.sync.quarantine.bounds"]
+- **Scenarios:** ["quarantine::writes_evict_oldest_eligible_evidence_and_protect_replacements", "p2p::sync::pending_store::tests::a_replacement_evicts_another_record_not_itself", "p2p::sync::pending_store::tests::legacy_eviction_keeps_newest_by_stamp_then_key"]
+
+When replacing evidence that fits by itself, the receiver excludes that root from eviction, even if it is the oldest.
+
+# `defra.net.sync.quarantine.bounds.oversized`: Oversized writes spare other evidence
+
+- **Parents:** ["defra.net.sync.quarantine.bounds"]
+- **Scenarios:** ["quarantine::oversized_rejection_preserves_other_evidence", "quarantine::oversized_repush_keeps_the_retained_evidence_charge", "p2p::sync::pending_store::tests::oversized_legacy_stamp_preserves_other_evidence"]
+
+If a record's key and value cannot fit by themselves, even after just adding a slot to existing evidence, the receiver discards the oversized record. Other roots keep their evidence and admissions. The affected root keeps its admission only while a live record or retained evidence still claims it.
+
+# `defra.net.sync.quarantine.bounds.legacy`: Stored oversized evidence is excluded before pruning
+
+- **Parents:** ["defra.net.sync.quarantine.bounds"]
+- **Scenarios:** ["quarantine::installation_discards_oversized_legacy_evidence_between_eligible_rows", "p2p::sync::pending_store::tests::retention_discards_oversized_middle_row_without_evicting_valid_evidence", "p2p::sync::manager::process::pending_dag::tests::install_bounds_raw_quarantine_bytes"]
+
+On startup and resync the receiver discards any stored record that exceeds the byte budget by itself before counting or sizing the remaining records. Evidence that fits together survives regardless of where the oversized record falls in age order.
+
+# `defra.net.sync.quarantine.expiry`: Outdated evidence is removed on start and resync
+
+- **Parents:** ["defra.net.sync.quarantine"]
+- **Scenarios:** ["quarantine::expiry_preserves_recent_evidence_and_returns_the_expired_admission", "quarantine::steady_state_resync_expires_evidence_aged_after_installation", "p2p::sync::pending_store::tests::expired_quarantine_returns_capacity", "p2p::sync::pending_store::tests::a_zero_cutoff_keeps_epoch_evidence_but_not_an_unreadable_time", "p2p::sync::pending_store::tests::expiry_preserves_unreadable_live_capacity", "p2p::sync::pending_store::tests::slotless_repush_returns_its_slot_after_evidence_expires", "p2p::sync::pending_store::tests::legacy_slotless_evidence_keeps_live_slot_until_expiry", "p2p::sync::pending_store::tests::expiry_preserves_admitted_repush", "p2p::sync::pending_store::tests::retention_keeps_same_second_refresh", "p2p::sync::pending_store::tests::rewrites::retention_keeps_identical_rewrites", "p2p::sync::pending_store::tests::repush_survives_unreadable_evidence_expiry", "p2p::sync::pending_store::tests::unreadable_paid_evidence_returns_its_original_capacity", "p2p::sync::manager::process::pending_dag::tests::resync_expires_quarantined_leftover_without_redriving"]
+
+At startup and during resync the receiver discards evidence older than seven days or with an unreadable quarantine time. A retention pass cannot remove evidence refreshed after it selected the old record, even if the same rejection recurs in the same second. Expiry returns the admission only if the expired evidence was the root's last claim.
+
+# `defra.net.sync.quarantine.repush`: Re-pushing a quarantined root
+
+- **Parents:** ["defra.net.sync.quarantine"]
+
+# `defra.net.sync.quarantine.repush.admission`: A re-push requires a paid admission
+
+- **Parents:** ["defra.net.sync.quarantine.repush"]
+- **Scenarios:** ["quarantine::a_repush_holds_its_admission_until_both_claims_are_removed", "quarantine::gossip_drops_an_unpaid_repush_without_covering_the_root", "quarantine::an_unpaid_slot_cannot_admit_a_repush", "quarantine::an_unpaid_slot_returns_the_capacity_reply_on_repush", "quarantine::a_live_child_needs_a_fresh_charge_for_an_unpaid_parent", "p2p::sync::pending_store::tests::an_unpaid_parent_requires_fresh_capacity_for_its_child", "p2p::sync::pending_store::tests::quarantine_repush_reuses_its_charge", "p2p::sync::pending_store::tests::slotless_leftover_repush_requires_capacity", "p2p::sync::pending_store::tests::evidence_with_a_slot_but_no_payer_cannot_admit_a_repush", "p2p::sync::pending_store::tests::a_slotless_parent_cannot_pay_for_its_child", "p2p::sync::pending_store::tests::slotless_leftover_inherits_paid_parent", "p2p::sync::pending_store::tests::unreadable_paid_evidence_returns_its_original_capacity", "p2p::sync::pending_store::tests::gossip::slotless_evidence_cannot_defer_an_unpaid_repush", "p2p::sync::pending_store::tests::gossip::gossip_reuses_a_paid_admission_without_releasing_it", "p2p::sync::pending_store::tests::gossip::a_slotless_repush_mark_cannot_cover_a_root"]
+
+A re-push can reuse the root's paid admission. Otherwise it must acquire a slot and a place in a peer's share, including by inheriting an eligible parent's admission, or receive `at capacity: receiver is saturated, back off`. Neither retained evidence alone nor a gossip deferral paid for only in bytes qualifies as an admitted re-push.
+A slot with no readable payer is not a paid admission. The receiver refuses to reuse it rather than registering an uncharged live root.
+A live child cannot inherit an unpaid parent's admission. It must acquire fresh capacity. If that fails, the parent remains registered.
+
+# `defra.net.sync.quarantine.repush.recovery`: Resync restores admitted re-pushes
+
+- **Parents:** ["defra.net.sync.quarantine.repush"]
+- **Scenarios:** ["quarantine::a_repush_holds_its_admission_until_both_claims_are_removed", "p2p::sync::pending_store::tests::a_sweep_retires_legacy_leftovers", "p2p::sync::manager::process::pending_dag::tests::resync_deletes_live_leftover_of_quarantined_root_without_redriving", "p2p::sync::manager::process::pending_dag::tests::resync_does_not_restore_evicted_quarantine_leftover", "p2p::sync::manager::process::pending_dag::tests::resync_keeps_admitted_repush_of_quarantined_root", "p2p::sync::manager::process::pending_dag::tests::resync_cleanup_preserves_concurrent_repush", "p2p::sync::manager::process::pending_dag::tests::pushlog_repush_of_legacy_leftover_remains_recoverable", "p2p::sync::manager::process::pending_dag::tests::resync_priority_upgrade_does_not_revive_quarantined_root"]
+
+Resync keeps an admitted re-push recoverable, including one admitted while resync is in progress. It does not retry a rejected merge just because an earlier version left a live record beside the evidence.
+
+# `defra.net.sync.quarantine.repush.removal`: The last claim releases the admission
+
+- **Parents:** ["defra.net.sync.quarantine.repush"]
+- **Scenarios:** ["quarantine::a_repush_holds_its_admission_until_both_claims_are_removed", "p2p::sync::pending_store::tests::quarantine_repush_reuses_its_charge", "p2p::sync::pending_store::tests::slotless_repush_returns_its_slot_after_evidence_expires", "p2p::sync::pending_store::tests::expiry_preserves_admitted_repush", "p2p::sync::pending_store::tests::repush_survives_unreadable_evidence_expiry", "p2p::sync::pending_store::tests::removing_repush_before_unreadable_evidence_expiry_returns_share_once", "p2p::sync::pending_store::tests::removing_repush_before_undecodable_slotless_evidence_returns_share_once", "p2p::sync::pending_store::tests::unreadable_paid_evidence_returns_its_original_capacity", "p2p::sync::pending_store::tests::parent_stamp_eviction_preserves_child_capacity", "p2p::sync::pending_store::tests::a_noninheriting_supersession_retires_the_parent_row"]
+
+Removing either retained evidence or an acknowledged re-push does not return capacity while the other still holds it. The receiver returns the slot and peer charge exactly once when the last claim is removed.
+
+# `defra.net.sync.quarantine.repush.ownership`: A new recovery provider does not change who paid
+
+- **Parents:** ["defra.net.sync.quarantine.repush"]
+- **Scenarios:** ["quarantine::another_provider_reuses_the_paid_slot_without_spending_its_own_share", "quarantine::resync_counts_readable_payers_without_charging_corrupt_rows", "p2p::sync::manager::process::pending_dag::tests::durable_share::a_peer_at_share_can_repush_another_peers_paid_root", "p2p::sync::manager::process::pending_dag::tests::durable_share::a_repush_keeps_the_original_payer_across_a_sweep", "p2p::sync::pending_store::tests::repush_restores_a_missing_evidence_slot_marker", "p2p::sync::pending_store::tests::a_bad_charge_does_not_hide_other_payers_during_a_sweep", "p2p::sync::pending_store::tests::repush_does_not_restore_the_marker_of_an_unused_slot", "p2p::sync::pending_store::tests::repush_refuses_evidence_naming_another_roots_slot"]
+
+The receiver's admission checks and durable store count a re-pushed root against its original payer, even after resync. Another peer can re-push the root and become its recovery provider even at its own durable share. If each peer has one place, the provider can send one fresh root either before or after the re-push. Neither peer can then send another fresh root.
+An unreadable charge does not hide other payers during resync and does not count as an anonymous payer.
+
+The store rechecks ownership and capacity during registration. It can restore a missing ownership marker only for a slot the root actually reuses. If the evidence names a slot now owned by another root, registration fails without changing either root's records, slot or peer charge. Local storage fixtures cover these cases because ordinary replication, resync and restart do not create missing or conflicting ownership markers.
+
 # `defra.net.sync.missing_link_walks`: A node's P2P status reports its local DAG walks
 
 - **Parents:** ["defra"]
@@ -489,6 +744,21 @@ To learn which blocks of a DAG it still misses, a defradb.rs node walks the bloc
 - **Scenarios:** ["net::sync::missing_link_walks::a_fetched_dag_reports_its_missing_link_walks"]
 
 A node holding none of a document with 11 updates, told of its next head, fetches the whole DAG from its peer and converges on it. Its `missing_link_walks.completed`, `missing_link_walks.blocks` and `missing_link_walks.blocks_max` are then at least one, and `missing_link_walks.preempted` and `missing_link_walks.errors` are zero.
+
+# `defra.net.sync.pending_frontier`: Wide document heads catch up through bounded pending windows
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pending_frontier::ordinary_document_heads_refill_their_own_pending_windows"]
+
+A Rust receiver accepts document heads even when their valid DAGs name more absent links than `SyncConfig::max_pending_frontier_per_root`. Each pending root has its own limit. A successful full walk rebuilds the window with the lowest missing CIDs. Between rebuilds, an arrival removes its own CID from the window, keeps the other resident links, and fills free places in discovery order. If some dependencies could not be listed, the receiver remembers to check the stored DAG for them: a correctly identified block outside the window can still enter while the pending-root registry is full. The receiver does not hand off a head to merge until it knows the entire DAG is available.
+
+A shared field can arrive under another document of the same collection, even when a parent arrived during publication of a complete window. At capacity, one 500 ms budget covers checking all candidate roots and rechecking changed windows. An unfinished lookup defers the offer for retry rather than declaring it unrelated.
+
+A local read that cannot establish the missing links leaves recovery unresolved; it does not prove either readiness or that a particular block is absent. The retry fetch can use live provider evidence for an absent link outside the resident window. A clock dispatch returns its source peer's reservation before waiting for the document's local heads, then uses one opening DAG walk for both provider discovery and the first fetch request. This does not limit later walks needed to verify blocks after fetching.
+
+For an older pending record without a source peer, each selective request uses at most 2,048 missing links. After a partial response the receiver checks the stored DAG, keeps the head pending and requests another batch on a later retry. A completed request alone does not prove that the head is ready.
+
+The native scenario fills one and then two root slots using ordinary documents through local stores. It checks admission, refill and merge handoff at both capacities, and checks isolation between the two roots. Storage uncertainty, provider choice and permit timing require deterministic crate-level fixtures; the receiver-pull proof registry names those tests.
 
 # `defra.net.replicator.list`: A replicator with no collections is listed
 
@@ -545,3 +815,30 @@ Two nodes that each list the other as a replicator for a collection continue to 
 - **Scenarios:** ["collection_version::vector_embedding::a_generated_embedding_is_stored_as_float32"]
 
 A vector the node's embedder returns for a `[Float32!]` field is narrowed to float32 before it is stored, as a client-written `Float32` value is, so the field's commit holds float32 values and its CID is the one those float32 values give. Reads return the float32 values.
+
+# `defra.mutation.json_depth`: JSON CRDT nesting counts active containers
+
+- **Parents:** ["go.mutation.field_kinds"]
+- **Scenarios:** ["mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch", "mutation::json_depth::a_refused_json_replacement_keeps_the_previous_value", "db::read::versioned::replay_tests::a_published_legacy_json_set_replays_through_a_later_delete", "db::definition::document_parts::a_legacy_noop_json_delete_keeps_the_collection_readable_and_writable", "db::definition::document_parts::a_legacy_deep_json_value_is_isolated_and_can_be_replaced", "db::definition::document_parts::a_legacy_indexed_json_document_can_be_deleted_after_reopen", "db::index::legacy_json::replacing_opaque_json_moves_only_its_unique_entries", "db::index::legacy_json::an_unrelated_update_carries_opaque_index_leaves_until_delete", "db::index::legacy_json::replica::a_valid_patch_retries_after_replacing_an_opaque_indexed_field", "db::index::legacy_json::replica::purge_releases_only_the_legacy_documents_keys", "db::index::legacy_json::replica::replicated_delete_releases_only_the_legacy_documents_keys", "db::index::deferred::record::tests::a_legacy_record_keeps_only_its_own_descending_keys", "db::index::deferred::drain::tests::moving_and_rebuilding_preserve_foreign_recorded_keys", "db::index::deferred::whole_key_records::records_of_whole_keys_still_move_their_entries", "db::index::deferred::whole_key_records::deleting_a_legacy_record_preserves_live_foreign_keys", "db::merge::json_merge::a_create_cannot_substitute_a_prepared_json_operand", "db::merge::json_merge::a_flat_json_delete_merges_and_keeps_the_visible_value", "db::merge::json_merge::overdeep_json_field_block_is_terminal_and_leaves_document_unchanged"]
+- **Scope:** "Testo checks round-trip, patch and delete on every client. Go v1.2.0 has no JSON CRDT type, so under go-http the round-trip scenario is a recorded divergence (`.github/testo/divergences.txt`). The native document API reaches the depth boundary independently of the transport. Database tests reopen stores written before admission checks."
+
+The JSON CRDT admits up to 128 objects or lists along the deepest branch, including the root container and an empty container at the end. Scalars add no depth, and siblings do not add to one another's depth. For a set, count one per path segment plus the replacement value's depth, or one extra for a map edit. A delete creates no containers, regardless of its path length. Ordinary LWW JSON fields do not inherit this limit.
+
+Ordinary nested values round-trip, and a named `set` on a JSON CRDT object leaves keys outside the patch unchanged. The depth check reports `JSON value nests {depth} containers; maximum is 128`, with `{depth}` replaced by the measured depth (a GraphQL named `set` prefixes the field name, e.g. `` `meta`: ``). A refused write leaves the previously stored value unchanged. This is an internal admission ceiling, not a transport guarantee: the GraphQL parser and a JSON transport's decoder can reject inputs sooner. For example, the HTTP POST JSON decoder allows at most 127 nested containers, leaving at most 125 for a value itself after counting the request and `variables` objects. A client using that decoder also counts its response envelope.
+
+An older delete through a missing path neither changes the visible value nor blocks later writes. It can be replayed and merged from an older peer. A historical read can also replay a previously published set or map beyond today's limit. Merely caching such a block does not grant that exception to a new delivery.
+
+A native create, including one prepared for client signing, cannot substitute a prepared update operand for the initial value. It reports ``cannot create field `{field}` from a prepared operand``.
+
+If an older JSON value itself exceeds the limit, the stored edits remain intact. A query can still read the document's other fields. A plain scan can filter out the document before rendering the value, but a plan that materializes the field first (for example, an ordered scan) can fail even if the final result would exclude that document. Asking for that value, filtering on it or patching it reports `stored JSON exceeds 128 containers; replace the whole field`, never a fabricated null or a partial value. An unrelated update preserves it. An explicit whole-field assignment, unlike a named `set` patch, can replace it with a value within the limit.
+
+An unrelated local or replicated update keeps the field's existing index entries, moving them under the new values of any other fields in a composite index. An older index record naming entries outside that document and index does not hide, move or remove those entries. A local or replicated delete, or a purge, releases the document's own entries, including unique entries.
+
+An indexed field can reuse its old entries only while its stored edits are unchanged. If a peer's valid patch changes them but leaves the field too deep to index, neither the document nor its index changes. The same patch can be retried after a whole-field replacement, whether the index is unique or deferred. A block whose own edits exceed the limit is rejected permanently.
+
+# `defra.net.head_hint.parked_until_routable`: A relayed head hint waits until its origin connects
+
+- **Parents:** ["go.net.peer.collection_topic"]
+- **Scenarios:** ["net::parked_head_hint::a_hint_from_an_unroutable_origin_is_replayed_when_it_connects"]
+
+A collection-topic head hint relayed from a signed origin that has no direct or relayed CAR route yet is kept bounded and advisory: it creates no durable fetch obligation while the origin stays disconnected. A parked hint ages out after its TTL without a full table: an expired hint is dropped, counted as an eviction in sync status and never replayed. When the origin connects, each parked hint for it that is still retained and unexpired is replayed through the ordinary gossip path and the receiver fetches and merges the head. A full parked table evicts its oldest hint first and counts the eviction in sync status.
