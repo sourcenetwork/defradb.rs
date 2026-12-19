@@ -238,12 +238,12 @@ pub fn decode_ops(bytes: &[u8]) -> Result<Vec<JsonOp>> {
     Ok(ops)
 }
 
-fn decode_cbor_ops(bytes: &[u8]) -> Result<Vec<JsonOp>> {
+fn decode_cbor_ops(mut bytes: &[u8]) -> Result<Vec<JsonOp>> {
     const CBOR_MAP: u8 = 0xa0;
     let decoded = if bytes.first().is_some_and(|byte| byte & 0xe0 == CBOR_MAP) {
-        ciborium::from_reader(bytes).map(|write: WriteOps| write.ops)
+        ciborium::from_reader(&mut bytes).map(|write: WriteOps| write.ops)
     } else {
-        ciborium::from_reader(bytes)
+        ciborium::from_reader(&mut bytes)
     };
     decoded.map_err(|error| Error::Serialization(format!("json ops: {error}")))
 }
@@ -511,8 +511,8 @@ impl Frontier {
         Ok(bytes)
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let mut frontier: Self = ciborium::from_reader(bytes)
+    pub fn decode(mut bytes: &[u8]) -> Result<Self> {
+        let mut frontier: Self = ciborium::from_reader(&mut bytes)
             .map_err(|error| Error::Serialization(format!("json frontier: {error}")))?;
         frontier.sort();
         Ok(frontier)

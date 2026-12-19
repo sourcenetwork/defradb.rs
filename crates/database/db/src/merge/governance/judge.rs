@@ -279,7 +279,8 @@ impl DbMergeHandler {
                 if data.is_empty() {
                     continue;
                 }
-                let Ok(value) = ciborium::from_reader::<NormalValue, _>(data.as_slice()) else {
+                let Ok(value) = ciborium::from_reader::<NormalValue, _>(&mut data.as_slice())
+                else {
                     continue;
                 };
                 keys.push(
