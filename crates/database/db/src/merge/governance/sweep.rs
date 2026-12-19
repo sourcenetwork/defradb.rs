@@ -150,13 +150,20 @@ pub const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6
 /// interval to re-judge what it deferred before it stopped. The interval is a
 /// timer of the worker pool's deadline queue; [`start_governance_sweep`] runs
 /// the whole sweep there.
-pub async fn run_governance_sweep(
+pub async fn run_governance_sweep<F>(
     handler: std::sync::Arc<DbMergeHandler>,
     interval: std::time::Duration,
-    shutdown: p2p::sync::SyncShutdownHandle,
-) {
+    shutdown: F,
+) where
+    F: std::future::Future<Output = ()>,
+{
+    let mut shutdown = std::pin::pin!(shutdown);
     loop {
-        if shutdown.is_shutting_down() {
+        let stopping = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(shutdown.as_mut().poll(cx).is_ready())
+        })
+        .await;
+        if stopping {
             return;
         }
         let swept = handler.sweep_unmerged_governed().await;
@@ -175,9 +182,8 @@ pub async fn run_governance_sweep(
             }
         };
         let mut pause = std::pin::pin!(pause);
-        let mut cancelled = std::pin::pin!(shutdown.cancelled());
         let stopping = std::future::poll_fn(|cx| {
-            if cancelled.as_mut().poll(cx).is_ready() {
+            if shutdown.as_mut().poll(cx).is_ready() {
                 return std::task::Poll::Ready(true);
             }
             pause.as_mut().poll(cx).map(|_| false)
@@ -192,11 +198,14 @@ pub async fn run_governance_sweep(
 /// Starts [`run_governance_sweep`] in the background on the database's worker
 /// pool. It ends at `shutdown`, when aborted, or when its worker stops.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn start_governance_sweep(
+pub fn start_governance_sweep<F>(
     handler: std::sync::Arc<DbMergeHandler>,
     interval: std::time::Duration,
-    shutdown: p2p::sync::SyncShutdownHandle,
-) -> crate::Background {
+    shutdown: F,
+) -> crate::Background
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
     let pool = handler.db.pool().cloned();
     workers::spawn_background(pool.as_ref(), "db::governance_sweep", move || {
         run_governance_sweep(handler, interval, shutdown)

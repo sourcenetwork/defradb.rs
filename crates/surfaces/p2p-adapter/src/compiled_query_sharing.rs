@@ -21,7 +21,7 @@ pub fn spawn_compiled_query_sharing(
     edge.spawn_service(serve(topics, ends))
 }
 
-async fn serve(topics: ApplicationTopics, mut ends: SharingEnds) {
+async fn serve(topics: ApplicationTopics, ends: SharingEnds) {
     let mut subscription = match topics
         .subscribe(TOPIC, TopicPublishers::AnyAdmittedPeer)
         .await
@@ -34,7 +34,7 @@ async fn serve(topics: ApplicationTopics, mut ends: SharingEnds) {
     };
     loop {
         let next = {
-            let outbound = std::pin::pin!(ends.outbox.recv());
+            let outbound = std::pin::pin!(ends.outbox.recv_async());
             let inbound = std::pin::pin!(subscription.recv());
             match select(outbound, inbound).await {
                 Either::Left((message, _)) => message.map(Next::Publish),

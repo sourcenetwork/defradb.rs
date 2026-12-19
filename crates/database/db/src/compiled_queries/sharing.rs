@@ -7,10 +7,9 @@
 
 use std::sync::Arc;
 
-use p2p::rt::mpsc;
 use query::sagax_bridge::sharing::decode_shared_plan;
 use query::sagax_bridge::SagaxRuntime;
-use regolith::sync::{ArrayQueue, Notify};
+use regolith::sync::{ArrayQueue, BoundedReceiver, Notify};
 
 use super::job_task::Rounds;
 
@@ -98,7 +97,7 @@ impl PeerInbox {
 /// offer messages heard to.
 pub struct SharingEnds {
     /// Messages to publish on the sharing topic.
-    pub outbox: mpsc::Receiver<Vec<u8>>,
+    pub outbox: BoundedReceiver<Vec<u8>>,
     /// Where messages heard go.
     pub inbox: PeerInbox,
     pub(super) runtime: Arc<SagaxRuntime>,

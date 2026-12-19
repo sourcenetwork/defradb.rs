@@ -16,7 +16,7 @@ defra-core = { path = "../../foundation/defra-core" }
 # The network runtime the peer runs on.
 edge = { path = "../../foundation/edge" }
 identity = { path = "../../building-blocks/identity" }
-p2p = { path = "../../database/p2p", default-features = false }
+p2p = { path = "../../database/p2p", default-features = false, optional = true }
 workers = { path = "../../foundation/workers" }
 
 async-trait.workspace = true
@@ -72,7 +72,7 @@ native = ["db?/native"]
 wasmtime-runtime = ["db?/wasmtime-runtime", "lens?/wasmtime-runtime"]
 # Encryption key distribution over the peer's raw topics, and the pubsub_rpc
 # services that come with it.
-kms = ["dep:kms", "dep:blockstore", "p2p/kms"]
+kms = ["dep:kms", "dep:blockstore", "dep:p2p", "p2p/kms"]
 # The pinc peer: the transport, its adapter and its restore.
 pinc = [
     "native",
@@ -95,6 +95,7 @@ pinc = [
     "dep:rapidhash",
     "dep:regolith",
     "dep:replication-filter",
+    "dep:p2p",
     "dep:schema",
     "dep:serde_bytes",
     "dep:serde_ipld_dagcbor",
@@ -102,6 +103,7 @@ pinc = [
     "dep:storage",
     "dep:tracing",
     "dep:web-time",
+    "db/p2p",
 ]
 
 [lints]

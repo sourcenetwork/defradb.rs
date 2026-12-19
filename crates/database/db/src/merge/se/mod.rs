@@ -26,12 +26,25 @@
 //!
 //! This implementation matches Go DefraDB's `internal/se/` package.
 
+use async_trait::async_trait;
+
 pub mod artifact_gen;
 pub mod coordinator;
 pub mod receiver;
+#[cfg(feature = "p2p")]
 pub mod serve;
 pub mod storage;
 pub mod validate;
+
+/// Regenerates and re-pushes searchable-encryption artifacts for a document.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait SeArtifactRepusher: defra_core::thread_bounds::MaybeSendSync {
+    /// Regenerate SE artifacts for `doc_id` in `collection_id` and push them to
+    /// the collection's replicators. A no-op when the collection has no encrypted
+    /// indexes, no SE key is provisioned, or the document is absent.
+    async fn regenerate_and_push_se_artifacts(&self, collection_id: &str, doc_id: &str);
+}
 
 #[allow(unused_imports)]
 pub use artifact_gen::{generate_doc_artifacts, generate_field_artifact};

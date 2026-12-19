@@ -18,6 +18,7 @@ impl<Cause> CapturedCause<Cause>
 where
     Cause: std::error::Error + 'static,
 {
+    #[cfg(feature = "pinc")]
     pub(crate) fn new(source: Cause) -> Self {
         let message = source.to_string();
         Self {
@@ -56,7 +57,7 @@ where
 
 impl<Cause> Eq for CapturedCause<Cause> where Cause: std::error::Error + 'static {}
 
-#[cfg(test)]
+#[cfg(all(test, feature = "pinc"))]
 mod tests {
     use super::CapturedCause;
 

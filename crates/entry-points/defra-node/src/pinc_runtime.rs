@@ -79,13 +79,14 @@ where
     // The orphan block sweep runs on the database's worker pool; the peer's
     // shutdown stops and awaits it. Nothing outlives a store that does not
     // persist, so its abandoned fetches need no sweep.
+    let orphan_shutdown = peer.coordinator.shutdown_handle();
     if let Some(sweep) = db::block::orphan_gc::start_orphan_sweep(
         database.clone(),
         db::block::orphan_gc::OrphanSweepConfig {
             enabled: config.orphan_sweep.enabled && persistent,
             ..config.orphan_sweep
         },
-        peer.coordinator.shutdown_handle(),
+        async move { orphan_shutdown.cancelled().await },
     ) {
         peer.shutdown.hold_sweep(sweep);
     }

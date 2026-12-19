@@ -25,9 +25,12 @@ use schema::{
     CollectionVersion, CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD,
     CHUNK_TEXT_FIELD,
 };
-use storage::corekv::{IterOptions, Key};
+#[cfg(feature = "p2p")]
+use storage::corekv::IterOptions;
+use storage::corekv::Key;
 use storage::keys::blockstore::ToMergeIndexKey;
 use storage::keys::doc_id_index::DocRef;
+#[cfg(feature = "p2p")]
 use storage::keys::peerstore::ReplicatorKey;
 use storage::namespace::Namespace;
 use storage::stores::Peerstore;
@@ -470,8 +473,11 @@ impl DbMergeHandler {
             };
 
         let mut peerstore = systemstore.sibling(Namespace::Peerstore);
+        #[cfg(feature = "p2p")]
         let retry_peers =
             subscribed_replicator_peers(&peerstore, collection.collection_id()).await?;
+        #[cfg(not(feature = "p2p"))]
+        let retry_peers: Vec<String> = Vec::new();
         let mut retry_generations = Vec::with_capacity(retry_peers.len());
         for peer_id in &retry_peers {
             match prepared_retry_generation(peer_id, &active_doc_id, inputs)? {
@@ -971,6 +977,7 @@ async fn load_followed_parent(
 }
 
 /// Returns every replicator peer ID subscribed to `collection_id` in `peerstore`.
+#[cfg(feature = "p2p")]
 async fn subscribed_replicator_peers(
     peerstore: &NamespaceView,
     collection_id: &str,
