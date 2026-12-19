@@ -381,14 +381,25 @@ pub(super) fn generate_collection_id(
 /// - Scalar kind (for scalar fields) or collection ID (for relation fields)
 ///
 /// Uses the same CID format as Go DefraDB for interoperability.
-pub(super) fn generate_field_id(field_name: &str, kind: &FieldKind, crdt_type: CType) -> String {
+///
+/// A `Blob` field's `@pieces` settings are in its delta, so they are read here
+/// too: the field's ID is the CID of the block that records them.
+pub(super) fn generate_field_id(
+    field_name: &str,
+    kind: &FieldKind,
+    crdt_type: CType,
+    pieces: Option<&schema::PieceSettings>,
+) -> String {
     // Build a temporary FieldDescription to get the CID
-    let field = FieldDescription::new(
+    let mut field = FieldDescription::new(
         String::new(), // ID will be generated
         field_name.to_string(),
         kind.clone(),
         crdt_type,
     );
+    if let Some(settings) = pieces {
+        field = field.with_pieces(settings.clone());
+    }
 
     match schema::generate_field_cid(&field) {
         Ok(cid) => cid.to_string(),

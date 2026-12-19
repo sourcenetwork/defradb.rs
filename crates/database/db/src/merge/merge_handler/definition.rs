@@ -332,6 +332,12 @@ impl DbMergeHandler {
         if let Some(error) = definition_chunks::chunk_settings_error(previous.as_ref(), &schema) {
             return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
         }
+        // A `Blob`'s pieces are in its field's identity and the pieces already
+        // cut were cut with them, so a peer's block cannot set other sizes on a
+        // field this node holds, exactly as a local patch cannot.
+        if let Some(error) = definition_pieces::piece_settings_error(previous.as_ref(), &schema) {
+            return Ok(definition_pieces::reject_piece_settings(&schema, &error));
+        }
         // The fields it carries replace the ones they name by identity, and
         // its indexes follow them over a rename above. An index still naming a
         // field this version does not have describes another collection, so it
@@ -617,6 +623,11 @@ impl DbMergeHandler {
         field.immutable |= payload.immutable;
         if payload.policy_relation.is_some() {
             field.policy_relation.clone_from(&payload.policy_relation);
+        }
+        // A `Blob`'s pieces are in its identity too. They always travel whole,
+        // since setting one field without the others would make another cutter.
+        if let Some(ref pieces) = payload.pieces {
+            field.pieces = Some(schema::PieceSettings::from(pieces));
         }
         Ok(field)
     }
