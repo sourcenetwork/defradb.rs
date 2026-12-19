@@ -29,7 +29,7 @@ where
     pub async fn live_count(&self) -> Result<u64> {
         let mut count = 0u64;
         self.store()
-            .iterate_nodes(|_| {
+            .iterate_nodes(&mut |_| {
                 count += 1;
                 Ok(())
             })
@@ -50,7 +50,7 @@ where
         let mut count = 0u64;
         match self
             .store()
-            .iterate_nodes(|_| {
+            .iterate_nodes(&mut |_| {
                 count += 1;
                 if count < wanted {
                     Ok(())
@@ -103,7 +103,7 @@ where
 
         let mut ids = Vec::new();
         self.store()
-            .iterate_nodes(|node| {
+            .iterate_nodes(&mut |node| {
                 ids.push(node.id);
                 Ok(())
             })
