@@ -25,6 +25,40 @@ fn join_requests_must_fit_before_dispatch() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.query.pg_grouped_join")]
+fn grouping_scratch_overlaps_retained_keys_but_not_encoded_rows() {
+    let repeats = 128;
+    let scratch = repeats * size_of::<Key>();
+    let query = plan(&format!(
+        "SELECT a.name FROM Accounts a JOIN Entries e ON a.id = e.owner GROUP BY {}a.name",
+        "a.name,".repeat(repeats - 1)
+    ));
+    let name = "x".repeat(scratch);
+    let docs = [
+        vec![json!({"id": 1, "name": name})],
+        vec![json!({"owner": 1}), json!({"owner": 1})],
+    ];
+    let run = |bytes| {
+        let group = GroupedJoin::bind(&query, &tests::collections()).unwrap();
+        encode_grouped_join_rows(group, &mut JoinWalker::new(&query, &docs), Budget(bytes))
+            .now_or_never()
+            .unwrap()
+    };
+
+    // One key fits, but not both the lookup key and the retained copy.
+    assert!(matches!(
+        run(scratch + scratch / 2),
+        Err(PgWireError::UserError(info)) if info.code == "54000"
+    ));
+    // Encoding the name needs the space vacated by the lookup key.
+    let rows = decode(
+        run(2 * scratch + scratch / 2).unwrap(),
+        &[("name", Type::TEXT)],
+    );
+    assert_eq!(rows, [[Some(name)]]);
+}
+
+#[test]
 fn a_join_cannot_describe_more_columns_than_a_data_row_can_carry() {
     let schemas = [source("A", "id label"), source("B", "id")];
     for sql in [

@@ -402,6 +402,8 @@ pub(super) async fn encode_grouped_join_rows(
 ) -> PgWireResult<Response> {
     let plan = walker.plan;
     let mut groups = RapidHashMap::<Vec<Key>, Group>::new();
+    let scratch_bytes = group.keys.len() * size_of::<Key>();
+    budget.debit(scratch_bytes)?;
     let mut key = Vec::with_capacity(group.keys.len());
     let end = plan.offset.saturating_add(plan.limit);
     let width = group.aggregates.len();
@@ -432,6 +434,8 @@ pub(super) async fn encode_grouped_join_rows(
         }
     }
 
+    drop(key);
+    budget.0 += scratch_bytes;
     let schema = Arc::new(group.fields);
     let page_len = groups.len().saturating_sub(plan.offset);
     budget.debit(page_len * size_of::<Option<DataRow>>())?;
