@@ -51,7 +51,7 @@ pub enum BackupError {
     #[error("the backup export stopped before it finished")]
     Stopped,
     /// The archive could not be written or read.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     #[error(transparent)]
     Archive(#[from] car::Error),
     /// A backup block links a block no file before it holds: the block, then

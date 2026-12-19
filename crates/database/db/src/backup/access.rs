@@ -43,3 +43,22 @@ pub(super) async fn authorize(
         None => development(),
     }
 }
+
+/// Whether the import is allowed, decided in `txn`: each of the import's write transactions
+/// checks it again, so a `backup-import` revoked while the import runs
+/// stops it at its next write, and a revocation that commits while a write
+/// is under way aborts that write.
+pub(crate) async fn allowed_in(
+    context: &RequestContext,
+    database: &DB,
+    txn: &DbTxn,
+) -> crate::Result<()> {
+    authorize(
+        context,
+        database,
+        txn,
+        NodePermission::BackupImport,
+        DevelopmentOperation::BackupImport,
+    )
+    .await
+}

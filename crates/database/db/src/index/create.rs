@@ -210,7 +210,7 @@ impl DB {
     /// [`Self::create_index_with_context`] for an import: an index a backup
     /// restores on a generated chunk collection, which a user's index creation
     /// refuses (`defra.backup.car.import.faithful`).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     pub(crate) async fn restore_index_with_context(
         self: &Arc<Self>,
         context: &RequestContext,

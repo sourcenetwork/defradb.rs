@@ -58,7 +58,7 @@ defra-version = { path = "../../crates/foundation/defra-version" }
 # The client-signed create action builds its graph and runs its conversation.
 crdt = { path = "../../crates/building-blocks/crdt" }
 # The explicit-transaction commit refusal hook ArmCommitFault registers.
-db = { path = "../../crates/database/db", default-features = false, features = ["testing"] }
+db = { path = "../../crates/database/db", default-features = false, features = ["testing", "car-backup"] }
 # The backup.read action reads a backup file as any tool would, and
 # backup.damage writes one again with its blocks moved.
 car = { path = "../../crates/building-blocks/car" }

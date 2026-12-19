@@ -4,8 +4,11 @@
 mod common;
 
 mod action;
+#[cfg(feature = "car-backup")]
 mod backup_batches;
+#[cfg(feature = "car-backup")]
 mod backup_export;
+#[cfg(feature = "car-backup")]
 mod backup_import;
 mod client_block;
 mod db;

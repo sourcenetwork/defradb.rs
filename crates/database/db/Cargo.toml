@@ -9,8 +9,10 @@ repository.workspace = true
 description = "DefraDB database and collection management"
 
 [features]
-default = ["native", "wasmtime-runtime", "machine-code"]
+default = ["native", "wasmtime-runtime", "machine-code", "car-backup"]
 native = ["acp/native"]
+# Portable block archives (CAR export, import and offline verification).
+car-backup = ["dep:car"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
 # Compile hot queries to machine code. Default-on; without it they run vectorized.
 machine-code = ["query/machine-code"]
@@ -18,6 +20,11 @@ testing = []
 
 [lib]
 bench = false
+
+[[test]]
+name = "backup_history"
+path = "tests/backup_history/main.rs"
+required-features = ["car-backup"]
 
 [dependencies]
 web-time.workspace = true
@@ -102,7 +109,7 @@ p2p = { path = "../../database/p2p", default-features = false }
 # the relationship records a backup reads out of the ACP store; also the
 # store wrappers the NAC tests race a decision against another commit with.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-car = { path = "../../building-blocks/car" }
+car = { path = "../../building-blocks/car", optional = true }
 zanzibar = { path = "../../building-blocks/zanzibar" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

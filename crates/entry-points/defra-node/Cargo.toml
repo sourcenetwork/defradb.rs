@@ -6,8 +6,10 @@ license.workspace = true
 description = "Reusable embedded DefraDB node builder"
 
 [features]
-default = ["native", "vera", "wasmtime-runtime", "machine-code"]
-http = ["dep:defra-http", "defra-http/server", "dep:axum"]
+default = ["native", "vera", "wasmtime-runtime", "machine-code", "car-backup"]
+http = ["dep:defra-http", "defra-http/server", "dep:axum", "car-backup"]
+# Portable CAR block archive support. Whole-store backups remain independent.
+car-backup = ["db/car-backup"]
 # HTTP/2 on the HTTP client and optional HTTP server (pulls `h2` and `tokio-util`).
 http2 = ["defra-http?/http2", "net/http2"]
 # The managed P2P system (transport kind, push options, KMS) without a transport:

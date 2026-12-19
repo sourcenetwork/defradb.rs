@@ -100,7 +100,7 @@ pub(super) async fn store_policies(
             let shared = Arc::clone(&shared);
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
-                super::run::allowed_in(&caller, &checking, txn).await?;
+                crate::backup::allowed_in(&caller, &checking, txn).await?;
                 let (names, parsed) = &*shared;
                 let systemstore = txn.systemstore()?;
                 for (name, collection_id) in names {
@@ -173,7 +173,7 @@ pub(super) async fn name_policies(
             let named = Arc::clone(&named);
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
-                super::run::allowed_in(&caller, &checking, txn).await?;
+                crate::backup::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
                 for (version_id, policy) in named.iter() {
                     let key = CollectionKey::new(version_id).bytes();
@@ -248,7 +248,7 @@ pub(super) async fn mark_branchable(
             let marked = Arc::clone(&marked);
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
-                super::run::allowed_in(&caller, &checking, txn).await?;
+                crate::backup::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
                 for version_id in marked.iter() {
                     let key = CollectionKey::new(version_id).bytes();
@@ -459,7 +459,7 @@ async fn activate_unserved(
                     header,
                 );
                 Box::pin(async move {
-                    super::run::allowed_in(&caller, &database, txn).await?;
+                    crate::backup::allowed_in(&caller, &database, txn).await?;
                     let (name, collection_id, version_id) = &*names;
                     let systemstore = txn.systemstore()?;
                     let key = CollectionKey::new(version_id).bytes();
@@ -614,7 +614,7 @@ where
                 );
                 let config = config.clone();
                 Box::pin(async move {
-                    super::run::allowed_in(&caller, &database, txn).await?;
+                    crate::backup::allowed_in(&caller, &database, txn).await?;
                     database
                         .stage_migration_in_txn_as(&context, txn, config)
                         .await
@@ -725,7 +725,7 @@ pub(super) async fn store_relationships(
             let tuples = Arc::clone(&tuples);
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
-                super::run::allowed_in(&caller, &checking, txn).await?;
+                crate::backup::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
                 let store = acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
                 let caller_value = super::record::caller_value(&caller);

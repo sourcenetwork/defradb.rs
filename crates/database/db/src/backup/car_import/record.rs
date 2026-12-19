@@ -22,7 +22,6 @@ use std::sync::Arc;
 use cid::Cid;
 use defra_core::RequestContext;
 
-use super::run;
 use crate::backup::BackupError;
 use crate::DB;
 
@@ -146,7 +145,7 @@ pub(super) async fn record(
         .transact_db(move |txn| {
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
-                run::allowed_in(&caller, &checking, txn).await?;
+                crate::backup::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
                 systemstore
                     .set(&key(BY_HEADER, &header), &trailer.to_bytes())
