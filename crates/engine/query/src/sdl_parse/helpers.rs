@@ -1,73 +1,21 @@
 //! SDL parsing helper utilities
 //!
 //! Module-level helper functions used during SDL parsing:
-//! - Preprocessing: `preprocess_empty_types()`
 //! - Type parsing: `parse_graphql_type()`, `graphql_to_scalar_kind()`
 //! - ID generation: `generate_collection_id()`, `generate_field_id()`
 //! - Formatting: `format_graphql_value()`, `graphql_schema_value_to_json()`
 //! - Hashing: `hash_to_hex()`
 
 use cid::Cid;
-use regolith::sync::Lazy;
 
 use crate::error::{QueryError, Result};
 use graphql_parser::schema::{Directive, Type};
 use rapidhash::RapidHashMap;
-use regex::Regex;
 use schema::{CType, FieldDescription, FieldKind, ScalarKind};
 use sha2::{Digest, Sha256};
 
 use super::directives::get_directive_arg;
-use super::parser::{ParsedType, PolicyConfig, EMPTY_TYPE_PLACEHOLDER};
-
-static TYPE_BLOCK_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?:type|interface)\s+(\w+)(?:\s*@\w+(?:\([^)]*\))?)*\s*\{([^}]*)\}")
-        .expect("valid regex literal")
-});
-
-static MISSING_FIELD_TYPE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\w+)\s*:\s*(?:\}|\n|$)").expect("valid regex literal"));
-
-static EMPTY_TYPE_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(\b(?:type|interface)\s+\w+(?:\s*@\w+(?:\([^)]*\))?)*\s*)\{\s*\}")
-        .expect("valid regex literal")
-});
-
-/// Detect fields with missing type declarations before graphql_parser runs.
-///
-/// Go's custom SDL parser handles `type User { name: }` with a semantic error
-/// "field type not specified. Object: User, Field: name". The graphql_parser
-/// crate rejects this at the syntax level with a generic parse error. We detect
-/// this pattern first and produce Go-compatible error messages.
-pub(super) fn detect_missing_field_types(sdl: &str) -> Result<()> {
-    let mut errors = Vec::new();
-    for cap in TYPE_BLOCK_RE.captures_iter(sdl) {
-        let type_name = &cap[1];
-        let body = &cap[2];
-        for field_cap in MISSING_FIELD_TYPE_RE.captures_iter(body) {
-            let field_name = &field_cap[1];
-            errors.push(format!(
-                "field type not specified. Object: {}, Field: {}",
-                type_name, field_name
-            ));
-        }
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(QueryError::parse(errors.join("\n")))
-    }
-}
-
-/// Preprocess SDL to handle empty type/interface definitions.
-/// graphql_parser doesn't allow empty types, so we insert a placeholder field.
-pub(super) fn preprocess_empty_types(sdl: &str) -> String {
-    EMPTY_TYPE_RE
-        .replace_all(sdl, |caps: &regex::Captures| {
-            format!("{}{{ {}: String }}", &caps[1], EMPTY_TYPE_PLACEHOLDER)
-        })
-        .to_string()
-}
+use super::parser::{ParsedType, PolicyConfig};
 
 /// Generate an index name matching Go's `{Col}_{firstField}_ASC` pattern.
 ///

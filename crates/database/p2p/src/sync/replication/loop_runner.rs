@@ -29,7 +29,6 @@ use super::result::ReplicationResult;
 use crate::sync::coordinator::SyncCoordinator;
 use crate::sync::manager::SyncEventReceiver;
 use crate::sync::merge::MergeHandler;
-use crate::transport::P2PTransport;
 
 /// Replication loop that processes sync events.
 ///
@@ -54,14 +53,13 @@ impl ReplicationLoop {
     /// This method runs until the event channel is closed or a fatal error occurs.
     /// It batches merge-eligible events together for efficient processing with
     /// shared transactions, reducing fsync overhead during P2P catch-up.
-    pub async fn run<T, H, F>(
-        coordinator: Arc<SyncCoordinator<T>>,
+    pub async fn run<H, F>(
+        coordinator: Arc<SyncCoordinator>,
         mut events: SyncEventReceiver,
         handler: Arc<H>,
         config: ReplicationConfig,
         on_result: F,
     ) where
-        T: P2PTransport,
         H: MergeHandler + 'static,
         F: RunCallback + Send + Sync + 'static,
     {
@@ -185,14 +183,13 @@ impl ReplicationLoop {
     /// This is public so that callers (e.g., FFI layer) can run a custom
     /// replication loop that injects additional behavior (like publishing
     /// MergeComplete events) after each successful merge.
-    pub async fn process_next<T, H>(
-        coordinator: &SyncCoordinator<T>,
+    pub async fn process_next<H>(
+        coordinator: &SyncCoordinator,
         events: &mut SyncEventReceiver,
         handler: &H,
         config: &ReplicationConfig,
     ) -> ReplicationResult
     where
-        T: P2PTransport,
         H: MergeHandler + ?Sized + 'static,
     {
         let event = match events.recv().await {
@@ -209,14 +206,13 @@ impl ReplicationLoop {
     /// `config.batch_size - 1` more events using `try_recv()`.
     /// Merge-eligible events are batched together for efficient processing;
     /// other events (errors, already-merged, block sync) are processed individually.
-    pub async fn process_next_batch<T, H>(
-        coordinator: &SyncCoordinator<T>,
+    pub async fn process_next_batch<H>(
+        coordinator: &SyncCoordinator,
         events: &mut SyncEventReceiver,
         handler: &H,
         config: &ReplicationConfig,
     ) -> Vec<ReplicationResult>
     where
-        T: P2PTransport,
         H: MergeHandler + ?Sized + 'static,
     {
         // Wait for first event (blocking)
@@ -275,14 +271,13 @@ impl ReplicationLoop {
     /// Process all pending events without blocking.
     ///
     /// Useful for draining events during shutdown or testing.
-    pub async fn drain<T, H>(
-        coordinator: Arc<SyncCoordinator<T>>,
+    pub async fn drain<H>(
+        coordinator: Arc<SyncCoordinator>,
         events: &mut SyncEventReceiver,
         handler: Arc<H>,
         config: ReplicationConfig,
     ) -> Vec<ReplicationResult>
     where
-        T: P2PTransport,
         H: MergeHandler + 'static,
     {
         let mut results = Vec::new();

@@ -61,7 +61,8 @@ where
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(delta_base64)
             .ok()?;
-        let value = ciborium::from_reader::<document::NormalValue, _>(&bytes[..]).ok()?;
+        let value =
+            ciborium::from_reader::<document::NormalValue, _>(&mut bytes.as_slice()).ok()?;
         self.normal_value_to_commit_numeric(&value)
     }
 
