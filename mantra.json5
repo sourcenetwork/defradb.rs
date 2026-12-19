@@ -18,6 +18,9 @@
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },
+            // Browser-only query tests prove the requirement no testo client
+            // can reach because it runs with query introspection disabled.
+            { path: "crates/engine/query/", source: "content", pattern: "*.rs" },
             // The query runner's install-point tests: each drives one path of
             // the NAC walk directly (preparation, a batch, a turn, an export
             // step, the direct mutation API), which only a testo client's

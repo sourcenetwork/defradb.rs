@@ -130,8 +130,8 @@ reads a client's own updates back. Go has no such header and ignores it.
 A GraphQL subscription whose root field is a plain collection selection reads one collection. When the stream
 opens it resolves that collection's stable ID, once, and from then on skips, before building the query, an
 update another collection published, so a node serving many idle streams pays no query for collections they do
-not read. A relation or `_join` selection still reads its root collection alone, and `_commits`, root aggregates
-and the journal's own fields name no collection, so they keep every update exactly as before. A view keeps every
+not read. A relation or nested `_join` selection still reads its root collection alone. An open `_commits`
+subscription keeps every update; query-only roots such as aggregates and journal fields are refused at open. A view keeps every
 update too: its rows come from its source query, whose writes carry the source's collection ID. The update's
 collection is read through `Update::observation_collection_id`; comparing `collection_id` would drop a chunk
 rebuild or a merge of the subscribed collection, whose `collection_id` is a version ID. Filtering needs the

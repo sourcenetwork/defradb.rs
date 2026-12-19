@@ -625,6 +625,47 @@ mod tests {
 
     wasm_bindgen_test_configure!(run_in_browser);
 
+    #[wasm_bindgen_test]
+    #[mantra_macros::req_test("defra.wasm.schema_introspection")]
+    async fn browser_fragment_schema_metadata_is_preserved() {
+        let mut client = DefraClient::create(test_config("fragment_schema_metadata"))
+            .await
+            .unwrap();
+        client
+            .add_collection("type User { name: String }")
+            .await
+            .unwrap();
+        for condition in ["Ordering", "UserFilterArg", "UserField"] {
+            let error = client
+                .query(&format!(
+                    "{{ __typename ... on {condition} {{ __typename }} }}"
+                ))
+                .await
+                .unwrap_err()
+                .as_string()
+                .unwrap();
+            assert!(
+                error.contains(&format!(
+                    "Fragment cannot condition non composite type \"{condition}\""
+                )),
+                "{error}"
+            );
+        }
+        for condition in ["User", "Mutation"] {
+            let response = client.runner.as_ref().unwrap().execute(query::QueryRequest::new(format!(
+                "query A {{ __typename }} query B {{ __type(name: \"User\") {{ ... on {condition} {{ __typename }} }} }}"
+            )).with_operation_name("A")).await;
+            assert_eq!(response.errors.len(), 1, "{response:?}");
+            assert!(
+                response.errors[0]
+                    .message
+                    .contains(&format!("can never be of type \"{condition}\"")),
+                "{response:?}"
+            );
+        }
+        client.close().await.unwrap();
+    }
+
     /// Create a client with a unique db name to isolate tests from OPFS state.
     fn test_config(name: &str) -> JsValue {
         serde_wasm_bindgen::to_value(&ClientConfig {

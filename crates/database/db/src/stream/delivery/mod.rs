@@ -55,3 +55,7 @@ pub trait EventVisibility {
 #[cfg(test)]
 #[path = "../../../tests/stream/delivery.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../tests/stream/delivery_roots.rs"]
+mod root_tests;
