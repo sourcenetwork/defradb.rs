@@ -18,10 +18,10 @@ use crate::signing::sign_with_transport;
 use crate::sync::head_provider::DocumentHeadProvider;
 use crate::sync::peer_state::PeerStateTracker;
 use crate::sync::push_backlog::{HeadHintFailureReason, JobCompletion, PushBacklog, PushJobSpec};
-use crate::transport::P2PTransport;
+use crate::transport::{DynTransport, P2PTransport};
 
-pub(super) struct PushWorkerContext<T> {
-    pub(super) transport: T,
+pub(super) struct PushWorkerContext {
+    pub(super) transport: DynTransport,
     pub(super) backlog: Arc<PushBacklog>,
     pub(super) selective_car_access: Arc<super::selective_car_access::SelectiveCarAccess>,
     pub(super) failure_tx: Arc<AtomOption<crate::rt::mpsc::Sender<PushFailure>>>,
@@ -107,10 +107,7 @@ pub(super) async fn report_push_ack(
 
 /// Asks the durable recorder whether an offline push may park. `None` from
 /// the recorder is a denial, not an accepted marker; a gone recorder fails.
-async fn offline_push_admitted<T>(context: &PushWorkerContext<T>, job: &PushJobSpec) -> bool
-where
-    T: P2PTransport,
-{
+async fn offline_push_admitted(context: &PushWorkerContext, job: &PushJobSpec) -> bool {
     report_push_event(
         &context.failure_tx,
         &job.peer_id,
@@ -136,7 +133,7 @@ where
 /// ack is not reported: without its generation the recorder would record it
 /// unfenced, over the frontier the ladder records. A failed lookup, or one that
 /// finds no heads (`NoOpHeadProvider` finds none), leaves the marker in place.
-async fn is_whole_frontier<T>(context: &PushWorkerContext<T>, job: &PushJobSpec) -> bool {
+async fn is_whole_frontier(context: &PushWorkerContext, job: &PushJobSpec) -> bool {
     let heads = if job.doc_id.is_empty() {
         context
             .head_provider
@@ -228,12 +225,7 @@ async fn report_push_event(
     None
 }
 
-pub(super) fn spawn_push_workers<T>(
-    context: Arc<PushWorkerContext<T>>,
-    shutdown: &SyncShutdownHandle,
-) where
-    T: P2PTransport,
-{
+pub(super) fn spawn_push_workers(context: Arc<PushWorkerContext>, shutdown: &SyncShutdownHandle) {
     for _ in 0..context.backlog.worker_count() {
         let context = Arc::clone(&context);
         let stopping = shutdown.clone();
@@ -256,10 +248,7 @@ pub(super) fn spawn_push_workers<T>(
     }
 }
 
-async fn run_push_job<T>(context: &PushWorkerContext<T>, job: &PushJobSpec) -> JobCompletion
-where
-    T: P2PTransport,
-{
+async fn run_push_job(context: &PushWorkerContext, job: &PushJobSpec) -> JobCompletion {
     if !context.backlog.is_current(job).await {
         return JobCompletion::Retired;
     }
@@ -433,10 +422,7 @@ where
     }
 }
 
-fn build_request<T>(transport: &T, job: &PushJobSpec) -> Option<PushLogRequest>
-where
-    T: P2PTransport,
-{
+fn build_request(transport: &DynTransport, job: &PushJobSpec) -> Option<PushLogRequest> {
     let mut request = PushLogRequest::new(
         job.doc_id.clone(),
         Bytes::from(job.root_cid.to_bytes()),
@@ -468,15 +454,12 @@ pub(super) struct PushSendOutcome {
     pub error: Option<String>,
 }
 
-pub(super) async fn send_head_hint_via_transport<T>(
-    transport: &T,
+pub(super) async fn send_head_hint_via_transport(
+    transport: &DynTransport,
     peer_id: &crate::transport::PeerId,
     (cid, request): (Cid, PushLogRequest),
     send_timeout: Duration,
-) -> PushSendOutcome
-where
-    T: P2PTransport,
-{
+) -> PushSendOutcome {
     use crate::error::{is_at_capacity_message, is_unsigned_refusal_message};
 
     match crate::rt::time::timeout(

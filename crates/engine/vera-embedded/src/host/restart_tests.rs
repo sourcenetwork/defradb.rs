@@ -1,0 +1,191 @@
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use alloy_primitives::B256;
+use vera_client::HybridRpcEndpoint;
+use vera_crypto::mldsa65::SigningKey;
+use vera_domain::{HybridDeviceApproval, HybridTermCertificate};
+use vera_node::{DeviceKey, HybridTermAuthorization, Switching, TransportSeed};
+
+use super::config;
+use crate::{Error, HostDevice, HostError, HostedNode};
+
+/// Renew the creator's term with two enrolled devices. Both approvals use
+/// the real cut, so the restarted node can sign a route as the term holder.
+pub(in crate::host) async fn stopped_hybrid_holder(
+    directory: &Path,
+    edge: &edge::Edge,
+) -> HostedNode {
+    let creator = DeviceKey::generate().unwrap();
+    let other = DeviceKey::generate().unwrap();
+    let creator_seed = TransportSeed::generate().unwrap();
+    let other_seed = TransportSeed::generate().unwrap();
+    let mut settings = config(directory);
+    settings.deployment.devices = vec![creator.public_key(), other.public_key()];
+    settings.device = HostDevice::Active {
+        record: None,
+        switching: Some(Switching::new(creator.clone(), Vec::new())),
+    };
+    settings.transport.device = Some(creator_seed.clone());
+    let host = HostedNode::start_serving(settings, Some("127.0.0.1:0".parse().unwrap()), edge)
+        .await
+        .expect("active host");
+
+    let expires = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 300;
+    let mut enrolled = Vec::new();
+    for (identity, seed) in [(&creator, &creator_seed), (&other, &other_seed)] {
+        let device: [u8; 32] = identity.public_key().as_ref().try_into().unwrap();
+        let context = host.device_transport_context(device).await.unwrap();
+        let enrollment = seed
+            .device_enrollment(
+                &context.genesis_id,
+                context.sequence,
+                device,
+                context.admission,
+            )
+            .unwrap();
+        let request = host
+            .device_transport_request(&enrollment, expires)
+            .await
+            .unwrap();
+        let mut secret = [0; 32];
+        secret[31] = 1;
+        let account = vera_client::Secp256k1SigningKey::from_bytes((&secret).into()).unwrap();
+        let approval =
+            vera_client::administration::approve_administration(&request, 0, &account).unwrap();
+        host.administer(&crate::SignedAdministrativeRequest {
+            request,
+            approvals: vec![approval],
+        })
+        .await
+        .expect("certified device enrollment");
+        enrolled.push((B256::from(device), context.admission, identity, seed));
+    }
+
+    let change = host
+        .hand_over(&creator.public_key())
+        .await
+        .expect("freeze the cut");
+    enrolled.sort_by_key(|(device, ..)| *device);
+    let devices: Vec<_> = enrolled.iter().map(|(device, ..)| *device).collect();
+    let rpc = host.rpc().await.expect("node RPC");
+    let evidence = host
+        .ask(
+            &rpc,
+            "vera_getHybridTermEvidence",
+            vec![serde_json::json!(change.cut), serde_json::json!(devices)],
+        )
+        .await
+        .expect("finalized credentials at the cut");
+    let approvals = enrolled
+        .iter()
+        .map(|(_, admission, identity, seed)| {
+            HybridDeviceApproval::sign(
+                identity
+                    .encode()
+                    .as_slice()
+                    .try_into()
+                    .expect("32-byte device seed"),
+                &change,
+                *admission,
+                &SigningKey::from_seed(&seed.encode()),
+                &mut rand::rngs::SysRng,
+            )
+            .unwrap()
+        })
+        .collect();
+    host.take_over(HybridTermAuthorization {
+        certificate: HybridTermCertificate {
+            change,
+            devices: approvals,
+        },
+        evidence,
+        rpc: None,
+    })
+    .await
+    .expect("accepted hybrid term");
+    assert_eq!(host.term().await.unwrap(), change.term);
+    let node = host.held.replace().await.node.take().expect("active slot");
+    node.stop().await.expect("stop the old node");
+    host
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_home_terms")]
+async fn a_restart_publishes_the_reopened_nodes_terms() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let mut host = stopped_hybrid_holder(directory.path(), &edge).await;
+    host.finality = crate::host::finality::HomeFinality::new(
+        crate::host::voter::trust(&host.record, host.genesis_id).unwrap(),
+    );
+    assert!(host.home_trust().unwrap().home_terms().newest().is_none());
+    host.complete_switch().await.unwrap();
+    assert_eq!(
+        host.home_trust()
+            .unwrap()
+            .home_terms()
+            .newest()
+            .unwrap()
+            .term,
+        host.term().await.unwrap()
+    );
+    host.stop().await.unwrap();
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_hybrid_route")]
+async fn a_restart_restores_the_shared_endpoint_on_the_new_node() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = stopped_hybrid_holder(directory.path(), &edge).await;
+    let endpoint = HybridRpcEndpoint::new("http://127.0.0.1:1/", host.genesis_id().into()).unwrap();
+    let host = host.with_hybrid_rpc(endpoint.clone());
+
+    host.complete_switch()
+        .await
+        .expect("restart the hybrid term");
+    assert_eq!(host.term().await.unwrap(), 1);
+    let listener = host.rpc_addr().expect("RPC listener");
+    assert_eq!(endpoint.url().as_str(), format!("http://{listener}/"));
+    host.stop().await.expect("stop");
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_hybrid_route")]
+async fn a_failed_route_restore_stops_the_restarted_node() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = stopped_hybrid_holder(directory.path(), &edge).await;
+    let other_genesis = B256::from(host.genesis_id()) ^ B256::repeat_byte(1);
+    let endpoint = HybridRpcEndpoint::new("http://127.0.0.1:1/", other_genesis).unwrap();
+    let host = host.with_hybrid_rpc(endpoint);
+
+    let error = host
+        .complete_switch()
+        .await
+        .expect_err("refuse the foreign route");
+    assert!(
+        matches!(&error, Error::Host(start @ HostError::Start(_)) if !start.node_runs()),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("RPC route names another deployment"),
+        "{error}"
+    );
+    assert!(host.held.read().await.node.is_none());
+    edge.timeout(
+        std::time::Duration::from_secs(10),
+        super::super::release::released(directory.path(), &edge),
+    )
+    .await
+    .expect("the stopped node released its directory")
+    .expect("the directory claim can be probed");
+    host.stop().await.expect("stop");
+}

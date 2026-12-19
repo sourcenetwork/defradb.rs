@@ -6,7 +6,7 @@ use crate::sync::pending_store::{
 };
 use defra_core::{Block, CompositeDeltaPayload, CrdtDelta, DAGLink, LwwDeltaPayload};
 
-type TestCoordinator = SyncCoordinator<DefraBlockstore, NoopTransport>;
+type TestCoordinator = SyncCoordinator;
 
 async fn restart(
     blockstore: Arc<DefraBlockstore>,
@@ -238,6 +238,8 @@ async fn thousands_of_yielded_turns_remain_pending_without_refetch_or_backoff() 
     assert_eq!(
         coordinator
             .transport()
+            .downcast_ref::<NoopTransport>()
+            .unwrap()
             .sync_blocks_calls
             .load(Ordering::SeqCst),
         0

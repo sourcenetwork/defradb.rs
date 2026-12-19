@@ -367,7 +367,15 @@ async fn attempt(
         .await
         .and_then(|(_, missing)| missing)
         .filter(|missing| !missing.is_empty());
-    fetch_dag_attempt(transport, blockstore, root, &context, &mut state, missing).await
+    fetch_dag_attempt(
+        &DynTransport::from_transport(transport.clone()),
+        blockstore.as_ref(),
+        root,
+        &context,
+        &mut state,
+        missing,
+    )
+    .await
 }
 
 /// Every walk inside the selective loop reads the child, and only the final
@@ -417,8 +425,15 @@ fn a_read_fault_after_a_rooted_reply_is_not_complete() {
             .await
             .and_then(|(_, missing)| missing)
             .filter(|missing| !missing.is_empty());
-        let outcome =
-            fetch_dag_attempt(&transport, &blockstore, root, &context, &mut state, missing).await;
+        let outcome = fetch_dag_attempt(
+            &DynTransport::from_transport(transport.clone()),
+            blockstore.as_ref(),
+            root,
+            &context,
+            &mut state,
+            missing,
+        )
+        .await;
 
         assert_eq!(
             transport.sync_batches().first(),
@@ -695,10 +710,7 @@ fn collection(links: &[(&str, Cid)]) -> (Cid, Vec<u8>) {
 
 fn manager(
     blockstore: &Arc<FaultyBlockstore>,
-) -> (
-    SyncManager<FaultyBlockstore>,
-    crate::sync::manager::SyncEventReceiver,
-) {
+) -> (SyncManager, crate::sync::manager::SyncEventReceiver) {
     SyncManager::new(
         blockstore.clone(),
         Arc::new(crate::sync::peer_state::PeerStateTracker::new()),
@@ -706,7 +718,7 @@ fn manager(
     )
 }
 
-async fn push(manager: &SyncManager<FaultyBlockstore>, doc: &str, root: Cid, bytes: &[u8]) {
+async fn push(manager: &SyncManager, doc: &str, root: Cid, bytes: &[u8]) {
     manager
         .process_pushlog(
             &PushLogBroadcast::new(

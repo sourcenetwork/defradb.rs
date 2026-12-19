@@ -12,7 +12,7 @@ use defra_core::merge::{BlockMetadata, MergeBlock, MergeHandler};
 use document::{DocID, Document, NormalValue};
 use storage::RegolithStore;
 
-type Handler = DbMergeHandler<DefraBlockstore>;
+type Handler = DbMergeHandler;
 
 const RECORDS_SDL: &str =
     "type Records { author: String @immutable body: String kind: String @immutable }";

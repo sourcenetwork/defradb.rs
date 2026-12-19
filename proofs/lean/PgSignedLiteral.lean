@@ -145,19 +145,32 @@ theorem signed_quoted_text (ops : List Op) (n : String) : -- Try either sign out
   simp [render, signs] -- Both signs are refused before rendering.
 
 abbrev Operand := List Op × Literal -- One wrapped value from a predicate.
+-- Inline SELECT and UPDATE predicates check the signed result. DELETE binds a wider JSON integer.
+def predicateValue (kind : Kind) (ops : List Op) (v : Literal) : Option String := -- Check after rendering.
+  (render kind ops v).bind fun text => -- Quoted integers have already passed both checks.
+    match kind, parseInteger text with -- Decimal and exponent literals are not integers.
+    | .numeric, some n => if fitsInteger n then some text else none -- Check the final sign.
+    | _, _ => some text -- Leave every other operand alone.
+
+theorem bare_integer_checked (ops : List Op) (digits : String) (n : Int) -- Use the signed token, not the magnitude.
+    (parsed : parseInteger (numberValue (signs ops) digits) = some n) : -- The token is an integer.
+    predicateValue .numeric ops (.number digits) = -- Keep the original digits exactly when the result fits.
+      if fitsInteger n then some (numberValue (signs ops) digits) else none := by -- Include the minimum.
+  simp [predicateValue, render, parsed] -- Rendering has already combined the signs.
+
 def predicate (kind : Kind) : List Operand → Option (List String) -- One comparison, both bounds or the entire IN list.
   | [] => some [] -- No further operands to check.
-  | x :: xs => (render kind x.1 x.2).bind fun s => (predicate kind xs).map (s :: ·) -- Carry the same hint through every operand.
+  | x :: xs => (predicateValue kind x.1 x.2).bind fun s => (predicate kind xs).map (s :: ·) -- Carry the same hint through every operand.
 
 -- A refusal anywhere in a predicate refuses the whole predicate for that column.
 theorem predicate_rejects (kind : Kind) (xs ys : List Operand) (x : Operand) -- Pick any position.
-    (bad : render kind x.1 x.2 = none) : -- This operand cannot be converted for this column.
+    (bad : predicateValue kind x.1 x.2 = none) : -- This operand cannot be converted for this column.
     predicate kind (xs ++ (x :: ys)) = none := by -- It cannot be silently skipped.
   induction xs with -- Peel off earlier operands.
   | nil => simp [predicate, bad] -- The rejected operand comes first.
   | cons y xs ih => -- An earlier success cannot turn failure into success.
     simp only [List.cons_append, predicate, ih] -- The rest of the list already fails.
-    cases render kind y.1 y.2 <;> rfl -- The first operand either fails too or passes the failure on.
+    cases predicateValue kind y.1 y.2 <;> rfl -- The first operand either fails too or passes the failure on.
 
 -- Integer predicates normalize quoted spellings before applying any outer minus.
 example : predicate .numeric [([], .quotedNumber "007"), ([], .quotedNumber "+42"), -- Discard leading zeroes and plus.
@@ -172,7 +185,7 @@ example : predicate .text [([], .quotedNumber "3.50"), ([], .quotedNumber "+42")
 example (parse : FloatParser) (h : parse "3.50" = some ⟨false, "3.5"⟩) : -- Supply Rust's finite conversion result.
     predicate (.floating parse) [([.minus], .quotedNumber "3.50"), ([], .quotedNumber "3.50")] = -- Same hint on both bounds.
     some ["-3.5", "3.5"] := by -- Neither bound reuses the trailing zero.
-  simp [predicate, render, signs, h] -- Both operands use the parsed magnitude.
+  simp [predicate, predicateValue, render, signs, h] -- Both operands use the parsed magnitude.
 
 -- An unsigned invalid integer after a valid operand still fails the predicate.
 example : predicate .numeric [([], .quotedNumber "007"), ([], .quotedNumber "Alice")] = none := by decide +kernel -- No text fallback.
@@ -182,12 +195,17 @@ example : render .numeric [.minus] (.quotedNumber "9223372036854775808") = none 
     render .numeric [.minus] (.quotedNumber "-9223372036854775808") = none ∧ -- Negating the smallest value overflows.
     render .numeric [.minus, .minus] (.quotedNumber "-9223372036854775808") = some "-9223372036854775808" := by decide +kernel -- No intermediate negation.
 
+-- Bare magnitude 2^63 needs a negative final sign; quoted positive 2^63 fails even before sign application.
+example : predicate .numeric [([.minus], .number "9223372036854775808")] = some ["-9223372036854775808"] ∧ -- Minimum fits.
+    predicate .numeric [([.minus, .minus], .number "9223372036854775808")] = none ∧ -- The positive result does not.
+    predicate .numeric [([.minus, .minus], .quotedNumber "9223372036854775808")] = none := by decide +kernel -- Invalid input.
+
 -- Adding a plus at any numeric position preserves the whole predicate, including errors elsewhere.
 theorem predicate_preserves (kind : Kind) (xs ys : List Operand) (ops : List Op) (n : String) : -- Pick any column and surrounding operands.
     predicate kind (xs ++ ((.plus :: ops, .number n) :: ys)) = -- Add a plus at the chosen position.
     predicate kind (xs ++ ((ops, .number n) :: ys)) := by -- Compare with the original.
   induction xs with -- Work through the operands before the chosen one.
-  | nil => simp only [List.nil_append, predicate, plus_preserves kind] -- At this position only the number matters.
+  | nil => simp only [List.nil_append, predicate, predicateValue, plus_preserves kind] -- A plus leaves the range check unchanged.
   | cons x xs ih => simp only [List.cons_append, predicate, ih] -- Earlier entries see an unchanged tail.
 
 -- Before the sign walk, parameter_literal in crates/database/pg-compat/src/bridge/params.rs

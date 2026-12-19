@@ -9,7 +9,7 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{CollectionVersion, KeptCollections};
 
 use super::directives::ParsedDirectives;
-use super::helpers::{detect_missing_field_types, preprocess_empty_types};
+use super::prescan::{detect_missing_field_types, preprocess_empty_types};
 use super::warnings::{ParseOutput, ParseWarning};
 
 /// Placeholder field name used to make empty types parseable.

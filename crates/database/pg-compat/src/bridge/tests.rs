@@ -85,6 +85,12 @@ fn quoted_operands_follow_the_column_before_signs_apply() {
         ("active = 'TRUE'", "active = true"),
         ("active = 'FaLsE'", "active = false"),
         ("n = -'42'", "n = -42"),
+        ("n = - -'-9223372036854775808'", "n = -9223372036854775808"),
+        ("n = - - -9223372036854775808", "n = -9223372036854775808"),
+        ("n = - -9223372036854775807", "n = 9223372036854775807"),
+        ("n = - -3.5", "n = 3.5"),
+        ("n = - -1e3", "n = 1e3"),
+        ("f = - -9223372036854775808", "f = 9223372036854775808"),
         ("n IN (+'+42', '007')", "n IN (42, 7)"),
         ("f BETWEEN -'3.50' AND '3.50'", "f BETWEEN -3.5 AND 3.5"),
     ] {
@@ -107,6 +113,28 @@ fn quoted_operands_follow_the_column_before_signs_apply() {
         translate("UPDATE t SET f = '3.50', n = '007'").unwrap(),
         translate("UPDATE t SET f = 3.5, n = 7").unwrap()
     );
+    for (predicate, operand) in [
+        ("n = - -9223372036854775808", "9223372036854775808"),
+        ("n = - -'9223372036854775808'", "9223372036854775808"),
+        (
+            "n IN (1, - -'+9223372036854775808')",
+            "+9223372036854775808",
+        ),
+        (
+            "n BETWEEN -9223372036854775809 AND 0",
+            "-9223372036854775809",
+        ),
+    ] {
+        for statement in ["SELECT name FROM t", "UPDATE t SET n = 1"] {
+            let sql = format!("{statement} WHERE {predicate}");
+            let error = translate(&sql).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("unsupported SQL: invalid integer: {operand}"),
+                "{sql}"
+            );
+        }
+    }
     for (assignment, expected) in [
         ("n = 'Alice'", "invalid integer: Alice"),
         ("n = +'abc'", "invalid integer: abc"),

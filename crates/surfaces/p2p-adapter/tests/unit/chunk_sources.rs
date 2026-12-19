@@ -10,12 +10,11 @@ use p2p::transport::PeerId;
 const SDL: &str = "type Article { kind: String @immutable body: String @chunk(maxChars: 64) } type Note { text: String }";
 const PEER: &str = "remote-peer";
 
-type Coordinator = p2p::sync::SyncCoordinator<blockstore::DefraBlockstore, FakeTransport>;
+type Coordinator = p2p::sync::SyncCoordinator;
 
 struct Node {
     pusher: Arc<dyn TransportDocPusher>,
     store: Arc<storage::DynStore>,
-    transport: FakeTransport,
     coordinator: Arc<Coordinator>,
     article: String,
     chunks: String,
@@ -52,12 +51,10 @@ async fn node() -> Node {
     .unwrap();
     let coordinator = Arc::new(coordinator);
     let store = db.store().clone();
-    let pusher =
-        DbTransportDocPusher::new(db, transport.clone(), coordinator.head_hint_car_authority());
+    let pusher = DbTransportDocPusher::new(db, transport, coordinator.head_hint_car_authority());
     Node {
         pusher: Arc::new(pusher),
         store,
-        transport,
         coordinator,
         article,
         chunks,
@@ -163,7 +160,7 @@ async fn a_restored_record_from_before_chunk_pairs_decides_its_chunks_by_the_par
     crate::restore_p2p_state(
         node.store.clone(),
         None,
-        &node.transport,
+        node.coordinator.transport(),
         &node.coordinator,
         Some(&node.pusher),
     )
