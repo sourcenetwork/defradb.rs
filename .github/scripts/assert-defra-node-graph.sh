@@ -80,6 +80,10 @@ assert_absent defra-node handlebars
 assert_absent defra-node fast_chemail
 assert_absent cli handlebars
 assert_absent cli fast_chemail
+# default cli uses tracing-subscriber's Targets filter without env-filter -> matchers
+# (`release-full` still pulls matchers transitively via vera -> commonware-runtime,
+# and regex-automata stays until async-graphql drops regex in #4525).
+assert_absent cli matchers
 # The library never pulls the process allocator (only binaries/benches do).
 assert_absent defra-node mimalloc
 # sha2 0.11 uses built-in Rust hardware intrinsics; no external sha2-asm crate.
