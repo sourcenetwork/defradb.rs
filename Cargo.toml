@@ -9,6 +9,7 @@ members = [
     "crates/building-blocks/chunk-split",
     "crates/building-blocks/car",
     "crates/foundation/prolly",
+    "crates/foundation/pieces",
     "crates/engine/query",
     "crates/building-blocks/document",
     "crates/database/pinc",
@@ -148,6 +149,8 @@ sha1 = "0.11"
 rand = "0.10"
 aes-gcm = "0.11"
 blst = "0.3"
+# Piece identity: content-defined pieces and the piece list's root hash.
+blake3 = "1.8"
 hex = "0.4"
 base64 = "0.23"
 
