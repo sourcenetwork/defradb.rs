@@ -76,13 +76,13 @@ pub fn normal_value_to_cbor(value: &NormalValue) -> Result<ciborium::Value> {
         // Document value - propagate errors instead of silently converting to null
         NormalValue::Document(doc) => {
             let bytes = doc.to_cbor()?;
-            ciborium::from_reader(&bytes[..])
+            ciborium::from_reader(&mut bytes.as_slice())
                 .map_err(|e| Error::CborDecode(format!("nested document: {}", e)))
         }
         NormalValue::NillableDocument(opt) => match opt {
             Some(doc) => {
                 let bytes = doc.to_cbor()?;
-                ciborium::from_reader(&bytes[..])
+                ciborium::from_reader(&mut bytes.as_slice())
                     .map_err(|e| Error::CborDecode(format!("nested document: {}", e)))
             }
             None => Ok(ciborium::Value::Null),
@@ -102,7 +102,7 @@ pub fn normal_value_to_cbor(value: &NormalValue) -> Result<ciborium::Value> {
             let mut result = Vec::with_capacity(arr.len());
             for doc in arr {
                 let bytes = doc.to_cbor()?;
-                let cbor_val: ciborium::Value = ciborium::from_reader(&bytes[..])
+                let cbor_val: ciborium::Value = ciborium::from_reader(&mut bytes.as_slice())
                     .map_err(|e| Error::CborDecode(format!("document array element: {}", e)))?;
                 result.push(cbor_val);
             }
@@ -236,7 +236,7 @@ pub fn normal_value_to_cbor(value: &NormalValue) -> Result<ciborium::Value> {
                 let cbor_val = match opt {
                     Some(doc) => {
                         let bytes = doc.to_cbor()?;
-                        ciborium::from_reader(&bytes[..]).map_err(|e| {
+                        ciborium::from_reader(&mut bytes.as_slice()).map_err(|e| {
                             Error::CborDecode(format!("document array element: {}", e))
                         })?
                     }
@@ -251,7 +251,7 @@ pub fn normal_value_to_cbor(value: &NormalValue) -> Result<ciborium::Value> {
                 let mut result = Vec::with_capacity(arr.len());
                 for doc in arr {
                     let bytes = doc.to_cbor()?;
-                    let cbor_val: ciborium::Value = ciborium::from_reader(&bytes[..])
+                    let cbor_val: ciborium::Value = ciborium::from_reader(&mut bytes.as_slice())
                         .map_err(|e| Error::CborDecode(format!("document array element: {}", e)))?;
                     result.push(cbor_val);
                 }
