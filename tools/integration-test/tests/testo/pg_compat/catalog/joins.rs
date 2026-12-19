@@ -545,6 +545,13 @@ impl Session for JoinBinding {
             )
             .await?;
         }
+        // A leaked INSERT with a NULL bucket would not appear in the JOIN.
+        for (query, label) in [
+            ("SELECT label FROM Labels", "left"),
+            ("SELECT label FROM Flags", "right"),
+        ] {
+            assert_eq!(sql(&mut client, query).await?.column(), [label], "{query}");
+        }
         for window in ["LIMIT", "OFFSET"] {
             let query = format!("( {joined} ) {window} $1");
             describe(&mut client, &query)
