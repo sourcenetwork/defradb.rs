@@ -80,6 +80,35 @@ impl Session for Memory {
             "54011",
             "too many columns in JOIN result",
         );
+        sql(
+            &mut client,
+            "INSERT INTO Labels (bucket, label) VALUES (NULL, 'orphan')",
+        )
+        .await?;
+        let left = "FROM Labels l LEFT JOIN Labels r ON l.bucket = r.bucket";
+        // The null fields fit on the wire without a second, wider projection buffer.
+        let wide = format!("SELECT l.label, {}l.label {left}", "r.label,".repeat(6000));
+        let page = sql(&mut client, &wide).await?;
+        assert_eq!(page.rows.len(), 1);
+        let row = &page.rows[0];
+        assert_eq!(row.len(), 6002);
+        assert_eq!(row[0].as_deref(), Some("orphan"));
+        assert!(row[1..6001].iter().all(Option::is_none));
+        assert_eq!(row[6001].as_deref(), Some("orphan"));
+
+        // Only one input field is fetched, but the grouping key occurs twice
+        // in memory while the first group is retained.
+        let grouped = format!(
+            "SELECT COUNT(*) {left} GROUP BY {}l.label",
+            "l.label,".repeat(3599)
+        );
+        assert_error(
+            sql(&mut client, &grouped).await,
+            &grouped,
+            "54000",
+            "JOIN working memory limit exceeded",
+        );
+
         let padding = "x".repeat(256);
         let values = (0..24)
             .map(|i| format!("(1, '{padding}{i}')"))
