@@ -307,7 +307,7 @@ fn robust_prune_one_at_a_time(
             break;
         }
         if !kept.iter().any(|edge| {
-            alpha_squared * squared_euclidean(&edge.vector, &candidate.vector) <= to_base
+            alpha_squared * squared_euclidean(&edge.vector, &candidate.vector) < to_base
         }) {
             kept.push(candidate);
         }
@@ -402,4 +402,24 @@ fn repeated_vectors_fill_spare_slots_with_a_different_base() {
         kept.iter().map(|edge| edge.id).collect::<Vec<_>>(),
         (1..=32).map(NodeId).collect::<Vec<_>>()
     );
+}
+
+/// The strict cover test: copies of the base are never covered by one another,
+/// while a copy of another candidate still is.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn robust_prune_keeps_every_copy_of_the_base() {
+    let base = unit(&[1.0, 0.0]);
+    let away = unit(&[0.0, 1.0]);
+    let mut candidates: Vec<_> = (1..=4).map(|id| candidate(id, &base, &base)).collect();
+    candidates.extend((5..=8).map(|id| candidate(id, &away, &base)));
+
+    for alpha in [1.0, 1.2] {
+        let kept = RobustPrune::new(alpha).select(Metric::Cosine, &base, &candidates, 16);
+        assert_eq!(
+            kept.iter().map(|edge| edge.id).collect::<Vec<_>>(),
+            [NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(5)],
+            "alpha {alpha}: every copy of the base, and one of the copies of `away`"
+        );
+    }
 }

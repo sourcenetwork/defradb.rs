@@ -36,6 +36,18 @@ covers it (`distances` sizes the block call to the candidates still
 open), and stops altogether once every candidate of the block is covered; an
 answer that is already "covered" stays so, which is why the full `any` below
 is the same answer (`skipping_covered_eq_any`).
+
+The cover test is strict (the second half of this file). An edge covers a
+candidate only if it is `alpha` times *strictly* closer to it than the base is.
+With `≤`, a candidate that is an exact copy of the base (distance 0 to it) is
+covered by any kept edge that is a copy too (`0 ≤ 0`), so the copies of one
+vector drop their edges to each other and all but one become unreachable
+(`loose_drops_a_copy_of_the_base`). With `<` a copy of the base is never covered
+(`strict_never_covers_a_copy_of_the_base`), so all of them are kept up to `max`
+(`strict_keeps_every_copy_of_the_base`), while a copy of another candidate that
+is not a copy of the base is still covered
+(`strict_still_covers_a_copy_of_a_kept_edge`). The cost: a group of more than
+`max` copies fills the edge list with copies.
 -/
 
 namespace RobustPruneBlocks
@@ -177,6 +189,71 @@ def blockStepNoSince (before : List α) (block : List α) : List α :=
 theorem no_since_keeps_a_covered_edge :
     [[0, 0]].foldl (blockStepNoSince (fun e c : Nat => e == c) 64) [] = [0, 0] ∧
     sequential (fun e c : Nat => e == c) 64 [0, 0] = [0] := by
+  decide
+
+/-! ## The cover test is strict -/
+
+-- A candidate is its squared distance to the base and its vector, here one
+-- number so that two copies are equal.
+abbrev Cand := Nat × Nat
+
+-- Distance between two vectors of the toy space.
+def dist (x y : Nat) : Nat := (x - y) + (y - x)
+
+-- RobustPrune's cover test as the code writes it: `alpha² · d(edge, c) < d(base, c)`.
+def coversStrict (a : Nat) (e c : Cand) : Bool := a * dist e.2 c.2 < c.1
+
+-- The test before the fix, with `≤`.
+def coversLoose (a : Nat) (e c : Cand) : Bool := a * dist e.2 c.2 ≤ c.1
+
+-- A candidate at distance 0 from the base is covered by no edge.
+theorem strict_never_covers_a_copy_of_the_base (a : Nat) (e c : Cand) (h : c.1 = 0) :
+    coversStrict a e c = false := by
+  simp [coversStrict, h]
+
+-- Copies of the base are all kept, in order, up to `max`.
+theorem strict_keeps_every_copy_of_the_base (a max : Nat) :
+    ∀ (cs kept : List Cand), (∀ c ∈ cs, c.1 = 0) → kept.length ≤ max →
+      cs.foldl (step (coversStrict a) max) kept = kept ++ cs.take (max - kept.length) := by
+  intro cs
+  induction cs with
+  | nil => intro kept _ _; simp
+  | cons c rest ih =>
+    intro kept hz hlen
+    have hc : c.1 = 0 := hz c (List.mem_cons_self ..)
+    have hrest : ∀ d ∈ rest, d.1 = 0 := fun d hd => hz d (List.mem_cons_of_mem _ hd)
+    by_cases hfull : max ≤ kept.length
+    · -- full: nothing more is kept
+      have h0 : max - kept.length = 0 := by omega
+      simp only [List.foldl_cons, step, hfull, if_true]
+      rw [ih kept hrest hlen, h0]
+      simp
+    · -- room: the copy is not covered, so it joins the list
+      have hnone : kept.any (fun e => coversStrict a e c) = false := by
+        simp [List.any_eq_false, strict_never_covers_a_copy_of_the_base a _ c hc]
+      have hstep : step (coversStrict a) max kept c = kept ++ [c] := by
+        simp [step, hfull, hnone]
+      obtain ⟨n, hn⟩ : ∃ n, max - kept.length = n + 1 := ⟨max - kept.length - 1, by omega⟩
+      simp only [List.foldl_cons, hstep]
+      rw [ih (kept ++ [c]) hrest (by simp; omega), hn]
+      have : max - (kept ++ [c]).length = n := by simp; omega
+      rw [this]
+      simp
+
+-- The bug the strict test fixes: with `≤` two copies of the base's vector are
+-- one edge, the second covered by the first (`0 ≤ 0`).
+theorem loose_drops_a_copy_of_the_base :
+    sequential (coversLoose 1) 64 [(0, 7), (0, 7)] = [(0, 7)] := by
+  decide
+
+theorem strict_keeps_both_copies_of_the_base :
+    sequential (coversStrict 1) 64 [(0, 7), (0, 7)] = [(0, 7), (0, 7)] := by
+  decide
+
+-- A copy of another candidate, not of the base, is still covered: the strict
+-- test removes only the case where the base itself is a copy.
+theorem strict_still_covers_a_copy_of_a_kept_edge :
+    sequential (coversStrict 1) 64 [(5, 7), (5, 7)] = [(5, 7)] := by
   decide
 
 end RobustPruneBlocks

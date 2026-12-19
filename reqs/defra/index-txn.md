@@ -477,6 +477,13 @@ The listed index's `Execution.Pending` reports how many pending writes a deferre
 
 Dropping a vector index removes it from the collection's index list. When the drop's storage cleanup finishes, none of that index's stored build entries, deferred writes, or DiskANN pending-log entries remain. The pending log's append position is left unchanged, and other indexes keep their definitions and stored entries.
 
+# `defra.index.vector.diskann.duplicates`: A DiskANN index finds every copy of a repeated vector
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["index::vector_diskann_duplicates::a_search_finds_every_copy_of_a_repeated_vector"]
+
+On `type Note { name: String vec: [Float32!] @index(vector: {dimensions: 16, diskann: {metric: COSINE, R: 24, lBuild: 64, lSearch: 64, m: 8}}) }` holding 240 distinct vectors, each stored in 5 notes (1,200 notes, past the 1,024 the index needs before it builds its graph), `Note(order: {_alias: {sim: DESC}}, limit: 5) { name sim: SIMILARITY(vec: {vector: V}) }` for a stored vector `V` returns exactly the 5 notes that hold it, each at similarity 1. Choosing a node's neighbours never drops one as redundant when it holds the node's own vector, since the copies of a vector reach each other only through such edges; so every copy stays reachable from the index's entry point. The cost is that a group of more than `R` identical vectors fills a node's edge list with copies of it.
+
 # `defra.index.owed_reindex.resume`: A migration's reindex that stops part way resumes
 
 - **Parents:** ["go.index.backfill"]

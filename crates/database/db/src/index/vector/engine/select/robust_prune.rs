@@ -17,6 +17,13 @@ const BLOCK: usize = 6;
 /// deletes. Distances are Euclidean on the stored vectors whatever the index
 /// metric, because that is the space `alpha` is defined in; under cosine the
 /// stored vectors are unit length, so the ordering is the metric's.
+///
+/// An edge covers a candidate only when it is *strictly* closer, by the factor
+/// `alpha`, than the base is. A candidate that is an exact copy of the base
+/// (distance 0) is then never covered, so the copies of a vector keep their
+/// edges to one another and stay reachable; a non-strict test would let one
+/// copy cover the rest and strand them. The cost: a group of more than `R`
+/// identical vectors fills each member's edge list with copies of the group.
 #[derive(Debug, Clone, Copy)]
 pub struct RobustPrune {
     alpha_squared: f64,
@@ -69,7 +76,7 @@ impl RobustPrune {
                 let mut still = 0;
                 for (slot, distance) in distances.into_iter().take(left).enumerate() {
                     let k = open[slot];
-                    if self.alpha_squared * distance <= block[k].0 {
+                    if self.alpha_squared * distance < block[k].0 {
                         covered[k] = true;
                     } else {
                         open[still] = k;
@@ -89,7 +96,7 @@ impl RobustPrune {
                 let covered = covered
                     || kept[before..].iter().any(|edge| {
                         self.alpha_squared * squared_euclidean(&edge.vector, &candidate.vector)
-                            <= to_base
+                            < to_base
                     });
                 if !covered {
                     kept.push(candidate.clone());
