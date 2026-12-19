@@ -23,6 +23,12 @@ use serde::{Deserialize, Serialize};
 /// closures, such as heads gossip stored before their history arrived. A
 /// responder never sends one, but walks through it as wanted, so the history
 /// below it is still served. Omitted when empty.
+///
+/// An older responder ignores `present_cids` (and `have_cids`) and serves the
+/// whole closure for a root-named request, sending present blocks back:
+/// extra bytes, no correctness loss. If that older responder cuts its reply
+/// at a size cap, the receiver retries the missing frontier and converges
+/// only when the reply fits; this request does not negotiate around it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CarFetchRequest {
     pub root_cid: Cid,

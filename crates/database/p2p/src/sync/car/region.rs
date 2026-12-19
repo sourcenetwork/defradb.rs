@@ -35,8 +35,8 @@ use defra_core::{Block, CrdtDelta};
 use rapidhash::{RapidHashMap, RapidHashSet};
 
 use super::{
-    collect_dag_blocks_within, extract_links, CarCollectOutcome, CAR_MAX_BLOCKS, CAR_MAX_BYTES,
-    CAR_MAX_REPLY_BYTES,
+    collect_dag_blocks_within_excluding, extract_links, CarCollectOutcome, CAR_MAX_BLOCKS,
+    CAR_MAX_BYTES, CAR_MAX_REPLY_BYTES,
 };
 use crate::error::{Error, Result};
 
@@ -102,7 +102,9 @@ struct Walk {
     held_reads: usize,
     held_bytes: usize,
     total_bytes: usize,
+    pending_reply: usize,
     served: RapidHashSet<Cid>,
+    served_reply: usize,
     wants: RapidHashSet<Cid>,
     present: RapidHashSet<Cid>,
     outcome: CarCollectOutcome,
@@ -111,9 +113,13 @@ struct Walk {
 impl Walk {
     fn insert(&mut self, cid: Cid, data: Bytes, colour: Colour) {
         let shape = Shape::of(&data);
+        let present = self.present.contains(&cid);
         self.queue.push((shape.priority, cid));
         if colour == Colour::Wanted {
             self.pending_wanted += 1;
+            if !present {
+                self.pending_reply += 1;
+            }
         }
         self.entries.insert(
             cid,
@@ -121,14 +127,19 @@ impl Walk {
                 colour,
                 held_below: false,
                 popped: false,
-                data,
+                // Present blocks are never sent; keep only their shape so up
+                // to MAX_PRESENT_CIDS of them do not stay resident.
+                data: if present { Bytes::new() } else { data },
                 shape,
             },
         );
     }
 
-    fn room(&mut self) -> bool {
-        if self.served.len() + self.pending_wanted >= CAR_MAX_BLOCKS {
+    fn room(&mut self, present: bool) -> bool {
+        if present {
+            return true;
+        }
+        if self.served_reply + self.pending_reply >= CAR_MAX_BLOCKS {
             self.outcome.truncated_by_blocks = true;
             return false;
         }
@@ -140,15 +151,23 @@ impl Walk {
         blockstore: &dyn Blockstore,
         cid: &Cid,
     ) -> Result<Option<Bytes>> {
-        let remaining = CAR_MAX_REPLY_BYTES - self.total_bytes;
+        let present = self.present.contains(cid);
+        let remaining = if present {
+            CAR_MAX_REPLY_BYTES
+        } else {
+            CAR_MAX_REPLY_BYTES - self.total_bytes
+        };
         let data = self.outcome.read_block(blockstore, cid, remaining).await?;
         if let Some(data) = &data {
-            self.total_bytes += data.len();
+            if !present {
+                self.total_bytes += data.len();
+            }
         }
         Ok(data)
     }
 
     async fn mark_held(&mut self, blockstore: &dyn Blockstore, cid: Cid) -> Result<()> {
+        let present = self.present.contains(&cid);
         if let Some(entry) = self.entries.get_mut(&cid) {
             if entry.colour == Colour::Wanted && !entry.popped {
                 if self.wants.contains(&cid) {
@@ -156,7 +175,10 @@ impl Walk {
                 } else {
                     entry.colour = Colour::Held;
                     self.pending_wanted -= 1;
-                    self.total_bytes -= entry.data.len();
+                    if !present {
+                        self.pending_reply -= 1;
+                        self.total_bytes -= entry.data.len();
+                    }
                 }
             }
             return Ok(());
@@ -188,7 +210,11 @@ impl Walk {
     }
 
     async fn mark_wanted(&mut self, blockstore: &dyn Blockstore, cid: Cid) -> Result<()> {
-        if self.entries.contains_key(&cid) || self.served.contains(&cid) || !self.room() {
+        if self.entries.contains_key(&cid) || self.served.contains(&cid) {
+            return Ok(());
+        }
+        let present = self.present.contains(&cid);
+        if !self.room(present) {
             return Ok(());
         }
         if let Some(data) = self.read_wanted(blockstore, &cid).await? {
@@ -202,9 +228,8 @@ impl Walk {
         if !self.served.insert(cid) {
             return;
         }
-        if self.present.contains(&cid) {
-            self.total_bytes -= data.len();
-        } else {
+        if !self.present.contains(&cid) {
+            self.served_reply += 1;
             self.outcome.blocks.push((cid, data));
         }
     }
@@ -217,7 +242,11 @@ impl Walk {
     ) -> Result<()> {
         let mut stack = roots;
         while let Some(cid) = stack.pop() {
-            if self.entries.contains_key(&cid) || self.served.contains(&cid) || !self.room() {
+            if self.entries.contains_key(&cid) || self.served.contains(&cid) {
+                continue;
+            }
+            let present = self.present.contains(&cid);
+            if !self.room(present) {
                 continue;
             }
             let Some(data) = self.read_wanted(blockstore, &cid).await? else {
@@ -257,7 +286,11 @@ pub async fn collect_missing_region(
         return fallback(blockstore, wants, &walk.present, max_depth).await;
     }
     for want in wants {
-        if !walk.wants.insert(*want) || !walk.room() {
+        if !walk.wants.insert(*want) {
+            continue;
+        }
+        let present = walk.present.contains(want);
+        if !walk.room(present) {
             continue;
         }
         if let Some(data) = walk.read_wanted(blockstore, want).await? {
@@ -287,6 +320,7 @@ pub async fn collect_missing_region(
         let held_below = entry.held_below;
         let spine = entry.shape.spine;
         let heads = entry.shape.heads.clone();
+        let present = walk.present.contains(&cid);
         match colour {
             Colour::Held => {
                 if spine {
@@ -297,6 +331,9 @@ pub async fn collect_missing_region(
             }
             Colour::Wanted => {
                 walk.pending_wanted -= 1;
+                if !present {
+                    walk.pending_reply -= 1;
+                }
                 let data = entry.data.clone();
                 let attachments = entry.shape.attachments.clone();
                 walk.serve(cid, data);
@@ -324,9 +361,7 @@ async fn fallback(
     present: &RapidHashSet<Cid>,
     max_depth: Option<u32>,
 ) -> Result<CarCollectOutcome> {
-    let mut outcome = collect_dag_blocks_within(blockstore, wants, max_depth).await?;
-    outcome.blocks.retain(|(cid, _)| !present.contains(cid));
-    Ok(outcome)
+    collect_dag_blocks_within_excluding(blockstore, wants, max_depth, Some(present)).await
 }
 
 #[cfg(test)]

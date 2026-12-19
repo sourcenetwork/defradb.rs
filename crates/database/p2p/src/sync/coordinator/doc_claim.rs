@@ -21,7 +21,8 @@ use crate::sync::manager::SyncDiagnostics;
 
 /// The most documents with a fetch running at once, and the most whose
 /// completed roots are remembered. A fetch past the first runs without the
-/// guard, and is counted.
+/// guard, never records completed roots, can overlap a later guarded fetch of
+/// its document, and is counted by `dag_fetch_doc_claims_full`.
 pub(crate) const MAX_DOC_CLAIMS: usize = 4096;
 
 /// A collection ID and a document ID.
@@ -92,6 +93,7 @@ impl DagFetchLimiter {
         diagnostics: &Arc<SyncDiagnostics>,
     ) -> Option<DocClaim> {
         let key = (collection_id.to_string(), doc_id.to_string());
+        let mut waited = false;
         loop {
             if self.closed.is_set() {
                 return None;
@@ -115,7 +117,10 @@ impl DagFetchLimiter {
                     completed: Vec::new(),
                 });
             };
-            diagnostics.record_dag_fetch_doc_wait();
+            if !waited {
+                diagnostics.record_dag_fetch_doc_wait();
+                waited = true;
+            }
             futures::select_biased! {
                 () = self.closed.wait().fuse() => return None,
                 () = running.wait().fuse() => {}

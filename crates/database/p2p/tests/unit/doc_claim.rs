@@ -131,6 +131,99 @@ async fn a_full_table_lets_a_fetch_run_unguarded_and_counts_it() {
 }
 
 #[nuclei::test(threads = 0)]
+async fn a_holder_aborted_mid_fetch_wakes_a_waiter_without_roots() {
+    let limiter = DagFetchLimiter::new(4);
+    let diagnostics = Arc::new(SyncDiagnostics::default());
+    let (started_tx, started_rx) = crate::rt::oneshot::channel::<()>();
+    let holder = {
+        let limiter = limiter.clone();
+        let diagnostics = Arc::clone(&diagnostics);
+        crate::rt::spawn(async move {
+            let _claim = limiter
+                .claim_doc("users", "doc", &diagnostics)
+                .await
+                .expect("holder claim");
+            started_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        })
+    };
+    started_rx.await.unwrap();
+
+    let waiting = {
+        let limiter = limiter.clone();
+        let diagnostics = Arc::clone(&diagnostics);
+        crate::rt::spawn(async move {
+            limiter
+                .claim_doc("users", "doc", &diagnostics)
+                .await
+                .map(|claim| claim.handed().to_vec())
+        })
+    };
+    crate::rt::yield_now().await;
+    assert_eq!(diagnostics.snapshot().dag_fetch_doc_waits, 1);
+
+    holder.abort();
+    assert!(holder.join().await.unwrap_err().is_cancelled());
+    assert_eq!(waiting.join().await.unwrap(), Some(Vec::new()));
+    assert!(!limiter.docs.contains_key(&key("users", "doc")));
+    assert!(!limiter.doc_completed.contains_key(&key("users", "doc")));
+}
+
+#[nuclei::test(threads = 0)]
+async fn a_holder_ending_without_completion_records_no_root() {
+    let limiter = DagFetchLimiter::new(4);
+    let diagnostics = Arc::new(SyncDiagnostics::default());
+    let claim = limiter
+        .claim_doc("users", "doc", &diagnostics)
+        .await
+        .expect("claim");
+    drop(claim);
+    assert!(!limiter.doc_completed.contains_key(&key("users", "doc")));
+    assert!(!limiter.docs.contains_key(&key("users", "doc")));
+    let next = limiter
+        .claim_doc("users", "doc", &diagnostics)
+        .await
+        .expect("the next fetch");
+    assert!(next.handed().is_empty());
+    drop(next);
+}
+
+#[nuclei::test(threads = 0)]
+async fn a_cancelled_waiter_leaves_the_holder_and_claim_intact() {
+    let limiter = DagFetchLimiter::new(4);
+    let diagnostics = Arc::new(SyncDiagnostics::default());
+    let mut holder = limiter
+        .claim_doc("users", "doc", &diagnostics)
+        .await
+        .expect("holder claim");
+    let waiting = {
+        let limiter = limiter.clone();
+        let diagnostics = Arc::clone(&diagnostics);
+        crate::rt::spawn(async move {
+            limiter
+                .claim_doc("users", "doc", &diagnostics)
+                .await
+                .map(|claim| claim.handed().to_vec())
+        })
+    };
+    crate::rt::yield_now().await;
+    assert_eq!(diagnostics.snapshot().dag_fetch_doc_waits, 1);
+
+    waiting.abort();
+    assert!(waiting.join().await.unwrap_err().is_cancelled());
+    assert!(limiter.docs.contains_key(&key("users", "doc")));
+    holder.completed(cid(3));
+    drop(holder);
+    assert!(!limiter.docs.contains_key(&key("users", "doc")));
+    let next = limiter
+        .claim_doc("users", "doc", &diagnostics)
+        .await
+        .expect("the next fetch");
+    assert_eq!(next.handed(), [cid(3)]);
+    drop(next);
+}
+
+#[nuclei::test(threads = 0)]
 async fn closing_ends_a_waiting_claim() {
     let limiter = DagFetchLimiter::new(4);
     let diagnostics = Arc::new(SyncDiagnostics::default());

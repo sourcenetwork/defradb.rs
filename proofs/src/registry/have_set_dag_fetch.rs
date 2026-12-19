@@ -13,6 +13,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    // INV_OneFetchPerDoc and INV_NoLostWakeup hold unconditionally.
+    // INV_HeldNotResent holds while the unmodelled caps are not hit: each
+    // document remembers at most MAX_HAVE_CIDS (16) completed roots (and
+    // held_below_root caps haves and present blocks at 16/64), the claim and
+    // completed-root tables hold at most MAX_DOC_CLAIMS (4096) documents, and
+    // a fetch past a full claim table runs unguarded and never records its
+    // completed roots.
     Property {
         family: "Have-set DAG fetch",
         name: "INV_OneFetchPerDoc / INV_HeldNotResent / INV_NoLostWakeup",
@@ -33,7 +40,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Have-set DAG fetch",
-        name: "wanted_served / served_held_is_asked / missing_is_served / receiver_complete / present_not_sent / receiver_complete_present / fallback_complete_present / reach_lowers_priority",
+        name: "wanted_served / served_held_is_asked / missing_is_served / receiver_complete / receiver_complete_present / fallback_complete_present / reach_lowers_priority",
         axis: Lean,
         anchor: "crates/database/p2p/src/sync/car/region.rs collect_missing_region, Walk::serve, fallback; crates/database/p2p/src/sync/coordinator/dag_fetcher.rs held_below_root",
         model_ref: "CarMissingRegion (lake build)",

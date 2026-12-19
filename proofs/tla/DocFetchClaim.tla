@@ -19,13 +19,25 @@
 \*   - a block the receiver already holds is sent to it again;
 \*   - a task waits on a signal that will never be set.
 \*
-\* Not modelled: the tables' size cap (MAX_DOC_CLAIMS). The model's memory
-\* of completed heads never fills, so "no block is sent again" holds only
-\* while the node remembers fewer documents than the cap. Past it, the code
-\* clears the whole memory (counted by dag_fetch_doc_completed_cleared), and
-\* a document's next fetch may be sent history again, which
-\* car_received_already_held shows. A fetch past a full claim table runs
-\* unguarded (counted by dag_fetch_doc_claims_full).
+\* Not modelled: the size caps and the non-complete exits. Each document
+\* remembers at most 16 completed roots (MAX_HAVE_CIDS), and held_below_root
+\* caps haves and present blocks at 16 and 64. The claim and completed-root
+\* tables hold at most MAX_DOC_CLAIMS (4096) documents. The model's memory of
+\* completed heads never fills, so INV_HeldNotResent ("no block is sent
+\* again") holds only while the node remembers all of the document's
+\* completed roots within those caps. Past the completed-root memory cap the
+\* code clears the whole memory (counted by
+\* dag_fetch_doc_completed_cleared), and a document's next fetch may be sent
+\* history again, which car_received_already_held shows. A fetch past a full
+\* claim table runs unguarded and never records its completed roots (counted
+\* by dag_fetch_doc_claims_full).
+\*
+\* Known models only completed \cup merged. The code also names merged heads
+\* and haves_from_heads through held_below_root, and the closed exit is not
+\* modelled: a closed coordinator stops claiming and wakes waiters without a
+\* result. INV_OneFetchPerDoc and INV_NoLostWakeup hold unconditionally
+\* (excepting the past-cap unguarded fetch); INV_HeldNotResent holds only
+\* while the caps above are not hit.
 \*
 \* Rust: crates/database/p2p/src/sync/coordinator/doc_claim.rs DagFetchLimiter::
 \* claim_doc (the claim, the wait on the running fetch's Event, the read of
@@ -41,6 +53,7 @@ EXTENDS Naturals, FiniteSets
 \*   "nomemory"   completed heads are not remembered -> INV_HeldNotResent
 \*   "recordlate" the head is recorded after the claim is freed -> INV_HeldNotResent
 \*   "nowake"     a finished fetch never sets its signal -> INV_NoLostWakeup
+\*   "noreleaseonabort" an aborted fetch frees no claim and sets no signal -> INV_NoLostWakeup
 CONSTANTS Bug
 
 \* The heads, one fetch task each. A task is named by its head.
@@ -52,12 +65,13 @@ Hist(i) == 1..i
 \* Every block the histories of a set of heads hold.
 HistOf(S) == UNION {Hist(i) : i \in S}
 
-\* st: where each task is ("idle", "waiting", "fetching", "late" recording
-\* after it freed the claim, "done"). owner: the task holding the claim, 0
-\* when free. waitOn: whose signal a waiting task waits on. ended: the tasks
-\* whose signal is set. completed: the heads remembered as completed.
-\* merged: the heads whose merge ran. haves: what each fetch names. held:
-\* the blocks the receiver holds. resent: blocks sent that it already held.
+\* st: where each task is ("idle", "waiting", "fetching", "aborted", "late"
+\* recording after it freed the claim, "done"). owner: the task holding the
+\* claim, 0 when free. waitOn: whose signal a waiting task waits on. ended:
+\* the tasks whose signal is set. completed: the heads remembered as
+\* completed. merged: the heads whose merge ran. haves: what each fetch
+\* names. held: the blocks the receiver holds. resent: blocks sent that it
+\* already held.
 VARIABLES st, owner, waitOn, ended, completed, merged, haves, held, resent
 
 \* Every variable, for UNCHANGED.
@@ -163,16 +177,32 @@ Merge(t) ==
   \* Nothing else moves.
   /\ UNCHANGED <<st, owner, waitOn, ended, completed, haves, held, resent>>
 
+\* A fetching task's future is dropped or returns without completing. The
+\* claim is freed and the signal is set; the head is not recorded and nothing
+\* is sent ("noreleaseonabort" leaves the claim and signal alone).
+Abort(t) ==
+  \* Only a task that is fetching.
+  /\ st[t] = "fetching"
+  \* The claim is freed, unless the bug drops it without freeing.
+  /\ owner' = IF Bug = "noreleaseonabort" THEN owner
+                 ELSE IF owner = t THEN 0 ELSE owner
+  \* The signal is set, unless the bug never sets it.
+  /\ ended' = IF Bug = "noreleaseonabort" THEN ended ELSE ended \cup {t}
+  \* The task is aborted.
+  /\ st' = [st EXCEPT ![t] = "aborted"]
+  \* Nothing else moves.
+  /\ UNCHANGED <<waitOn, completed, merged, haves, held, resent>>
+
 \* One step of some task.
 Next == \E t \in Heads : Claim(t) \/ Wait(t) \/ Wake(t) \/ Finish(t)
-                         \/ Record(t) \/ Merge(t)
+                         \/ Abort(t) \/ Record(t) \/ Merge(t)
 
 \* The fetches, from the burst.
 Spec == Init /\ [][Next]_vars
 
 \* Every variable stays in its range.
 INV_TypeOK ==
-  /\ st \in [Heads -> {"idle", "waiting", "fetching", "late", "done"}]
+  /\ st \in [Heads -> {"idle", "waiting", "fetching", "aborted", "late", "done"}]
   /\ owner \in Heads \cup {0}
   /\ completed \subseteq Heads
   /\ held \subseteq HistOf(Heads)

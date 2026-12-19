@@ -25,10 +25,9 @@ What is promised:
   a composite), the provider serves the whole closure below the wanted
   blocks, and the receiver again ends up holding all of it
   (`fallback_complete`);
-- a present block is never sent, and a receiver holding its present blocks
-  still ends up holding the whole wanted DAG, on the walk and on the fallback
-  (`present_not_sent`, `sent_held_is_asked`, `receiver_complete_present`,
-  `fallback_complete_present`).
+- a receiver holding its present blocks still ends up holding the whole
+  wanted DAG, on the walk and on the fallback (`sent_held_is_asked`,
+  `receiver_complete_present`, `fallback_complete_present`).
 
 A DAG is a function naming each block's links; blocks are numbers.
 
@@ -148,12 +147,6 @@ theorem served_within_fallback (g : Dag) (wants haves : List Nat) (b : Nat)
 -- present block, so what lies below it is served as before.
 def Sent (g : Dag) (wants haves present : List Nat) (b : Nat) : Prop :=
   Served g wants haves b ∧ b ∉ present
-
--- A present block is never sent.
-theorem present_not_sent (g : Dag) (wants haves present : List Nat) (b : Nat)
-    (hs : Sent g wants haves present b) : b ∉ present := by
-  -- It is the second half of `Sent`.
-  exact hs.2
 
 -- A sent block a have reaches was asked for by name and is not present.
 theorem sent_held_is_asked (g : Dag) (wants haves present : List Nat) (b : Nat)

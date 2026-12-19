@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use integration_test::actions::{
     Actions, AddCollection, AddCollectionSubscription, AddDoc, ConnectPeers, DisconnectPeers,
-    NewNode, Request, SyncCounters, UpdateDoc, WaitForPeersEvents,
+    NewNode, Request, SyncCounters, SyncDocs, UpdateDoc, WaitForPeersEvents,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -146,6 +146,33 @@ fn holds(node: &str, name: &str) -> Actions {
             eventually: Some(Eventually::default()),
             ..on(node)
         },
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `node` comes to hold both fields of the document.
+fn holds_both(node: &str, name: &str, age: i64) -> Actions {
+    Request {
+        request: "query { Users { name age } }".into(),
+        expected_data: json!({ "Users": [{ "name": name, "age": age }] }),
+        common: Common {
+            eventually: Some(Eventually::default()),
+            ..on(node)
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `node` asks its connected peer for the document's heads, starting the
+/// fetches the reply names.
+fn sync_doc(node: &str) -> Actions {
+    SyncDocs {
+        collection: "Users".into(),
+        doc_ids: vec![Text::reference("doc")],
+        concurrency: 1,
+        common: on(node),
         ..Default::default()
     }
     .into()
@@ -290,6 +317,12 @@ fn a_receiver_holding_nothing_still_gets_the_whole_document() {
 /// while its first fetch is still bringing the history. Its fetches of the
 /// document run one at a time, each naming what the one before it fetched,
 /// and none is sent a block another already brought.
+///
+/// The subscription announcements coalesce, so the burst alone does not
+/// guarantee a second fetch starts while the first runs. The concurrent branch
+/// below leaves `db0` with two sibling heads and asks it from a fresh `db2`:
+/// one DocSync reply names both, so their fetches start together and the second
+/// waits on the first (`dag_fetch_doc_waits`).
 #[test]
 #[mantra_macros::req_test("defra.net.sync.exact_fetch.burst")]
 fn a_burst_of_heads_for_one_document_is_fetched_without_overlap() {
@@ -299,5 +332,57 @@ fn a_burst_of_heads_for_one_document_is_fetched_without_overlap() {
     actions.extend((1..=5).map(|idx| update("db0", json!({ "name": format!("b{idx}") }))));
     actions.push(holds("db1", "b5"));
     actions.push(at_most("db1", &[("car_received_already_held", 0)]));
+
+    // Make two sibling heads on db0 and merge the other branch into it.
+    actions.push(disconnect());
+    actions.push(update("db0", json!({ "age": 7 })));
+    actions.push(update("db1", json!({ "name": "right" })));
+    actions.push(reconnect());
+    actions.push(sync_doc("db0"));
+    actions.push(holds_both("db0", "right", 7));
+
+    // A fresh receiver asking db0 for the document is answered with both
+    // sibling heads at once, so one fetch starts while the other runs.
+    actions.push(
+        NewNode {
+            network: true,
+            common: on("db2"),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        AddCollection {
+            sdl: SDL.into(),
+            common: on("db2"),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        ConnectPeers {
+            target: "db0".into(),
+            common: on("db2"),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        WaitForPeersEvents {
+            connected: Some(vec!["db2".into()]),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(sync_doc("db2"));
+    actions.push(holds_both("db2", "right", 7));
+    actions.push(SyncCounters {
+        at_most: counters(&[("car_received_already_held", 0)]),
+        at_least: counters(&[("dag_fetch_doc_waits", 1)]),
+        common: on("db2"),
+        ..Default::default()
+    }
+    .into());
     case(integration_test::scenario_id!(), actions);
 }
