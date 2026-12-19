@@ -5,7 +5,6 @@
 //! committed.
 
 use acp::nac::{NacStatus, NodePermission};
-use acp::ZanzibarStore;
 use identity::Did;
 
 use super::{Error, NacManager};
@@ -27,10 +26,7 @@ enum Toggle {
     ReEnable,
 }
 
-impl<S> NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NacManager {
     /// Turn NAC off for `caller`, keeping its relationships for a re-enable.
     /// Go's order: refused when NAC is not set up or already off, then
     /// checked against `NacDisable`.
