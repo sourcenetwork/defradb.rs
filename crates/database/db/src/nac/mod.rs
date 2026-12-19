@@ -348,23 +348,18 @@ fn checked(outcomes: Vec<acp::Result<bool>>) -> Vec<Result<bool>> {
 /// - Initialization based on configuration
 /// - Permission checking with config-aware fallbacks
 /// - Admin management with authorization
-pub struct NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
-    nac: Arc<NodeACP<S>>,
+pub struct NacManager {
+    nac: Arc<NodeACP>,
     config: NacConfig,
     transaction_store_bound: bool,
     /// The committed grants edge checks read; see [`edge`].
     edge: Arc<edge::EdgeGrants>,
 }
 
-impl<S> NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NacManager {
     /// Create a new NAC manager with the given store and config.
-    pub fn new(store: Arc<S>, config: NacConfig) -> Self {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub fn new(store: Arc<dyn ZanzibarStore>, config: NacConfig) -> Self {
         Self {
             nac: Arc::new(NodeACP::new(store)),
             config,
@@ -374,7 +369,8 @@ where
     }
 
     /// The caller supplies the same storage engine used by its database transactions.
-    pub fn new_bound(store: Arc<S>, config: NacConfig) -> Self {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub fn new_bound(store: Arc<dyn ZanzibarStore>, config: NacConfig) -> Self {
         Self {
             nac: Arc::new(NodeACP::new(store)),
             config,
@@ -386,10 +382,8 @@ where
     /// A manager over `store` (a transaction or a scope) that shares this
     /// one's policy snapshot. It has no edge snapshot of its own: its checks
     /// read `store`.
-    fn scoped<T>(&self, store: Arc<T>) -> NacManager<T>
-    where
-        T: ZanzibarStore + ?Sized + 'static,
-    {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn scoped(&self, store: Arc<dyn ZanzibarStore>) -> NacManager {
         NacManager {
             nac: Arc::new(self.nac.scoped(store)),
             config: self.config.clone(),
