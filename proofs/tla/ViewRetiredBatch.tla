@@ -33,13 +33,14 @@ Init ==
   /\ replacement = FALSE
   /\ outcome = "unknown"
 \* Retiring the view removes its action record and its owner key atomically.
-\* Only a landed batch can be retired: Rust retirement runs from a patch or
-\* delete of an existing view version, and an autocommit AddView creates that
-\* version only with the commit that deletes its action record. The RED
-\* keep-owner guard models a retirement that leaves the owner key in place,
-\* blocking any replacement.
+\* Refresh batches can be retired unlanded (their cleanup is None), while an
+\* unlanded AddView batch cannot be retired: its version exists only when its
+\* commit lands. The landed guard keeps the modeled cleanup outcome to the
+\* batch that can carry it; the RED retire-unlanded guard drops it and
+\* violates INV_RetiredLanded. The RED keep-owner guard models a retirement
+\* that leaves the owner key in place, blocking any replacement.
 Retire ==
-  /\ phase = "queued" /\ landed
+  /\ phase = "queued" /\ (landed \/ Guard = "retire unlanded")
   /\ phase' = "retired" /\ record' = "absent"
   /\ IF Guard = "keep owner" THEN UNCHANGED ownerKey ELSE ownerKey' = 0
   /\ UNCHANGED <<cleanup, replacement, landed, outcome>>
@@ -81,7 +82,6 @@ Acknowledge ==
 AcknowledgeRetired ==
   /\ phase \in {"queued", "retired", "replaced"}
   /\ ownerKey /= 1
-  /\ landed
   /\ phase' = "done" /\ outcome' = "completed"
   /\ IF Guard = "park landed" THEN cleanup' = "parked" ELSE cleanup' = "none"
   /\ UNCHANGED <<ownerKey, record, replacement, landed>>
@@ -99,4 +99,7 @@ INV_FailedCleanupParked ==
 \* Retiring removes ownership, so a replacement is not blocked by the old key.
 INV_RetireFreesOwner ==
   phase \in {"retired", "replaced"} => ownerKey /= 1
+\* Only a landed batch reaches the retired phase.
+INV_RetiredLanded ==
+  phase = "retired" => landed
 ====

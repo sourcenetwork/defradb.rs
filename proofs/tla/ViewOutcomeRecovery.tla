@@ -41,7 +41,7 @@ Attempt ==
   /\ UNCHANGED <<lease, live, sent, ack, announced, owner, retired>>
 \* Both synchronous reconciliation paths fail; the journal survives.
 Abandon ==
-  /\ step \in {"prepared", "uncertain"} /\ lease = "request"
+  /\ step \in {"prepared", "uncertain", "retired"} /\ lease = "request"
   /\ lease' = "free"
   /\ step' = IF step = "prepared" THEN "unattempted" ELSE step
   /\ UNCHANGED <<landed, status, live, sent, ack, announced, owner, retired>>
@@ -54,18 +54,19 @@ Take ==
 \* A new execution cannot recycle action keys while this batch is owed,
 \* unless retirement removed its action record and owner key. A retired batch
 \* keeps its retired path so AcknowledgeRetired can settle it. The RED
-\* overwrite guard drops that retirement exception.
+\* overwrite guard drops that retirement exception and the RED retire guard
+\* lets Overwrite move a retired batch out of its retired path.
 Overwrite ==
   /\ lease = "free" /\ (Guard = "overwrite" \/ ack \/ retired)
-  /\ step /= "retired" /\ step' = "overwritten"
+  /\ (Guard /= "retire" => step /= "retired") /\ step' = "overwritten"
   /\ UNCHANGED <<lease, landed, status, live, sent, ack, announced, owner, retired>>
 \* Retirement removes the old action record and owner key in one commit so a
 \* replacement can start. Retirement is an external committed mutation; it
-\* does not release recovery's in-process "drive" claim.
+\* does not release the live request's or recovery's in-process lease.
 Retire ==
-  /\ step /= "done" /\ step /= "retired" /\ ~retired
+  /\ step /= "done" /\ step /= "retired" /\ ~retired /\ ~ack
   /\ step' = "retired" /\ status' = "absent" /\ retired' = TRUE
-  /\ lease' = IF lease = "drive" THEN "drive" ELSE "free"
+  /\ lease' = IF Guard = "retire lease" THEN "free" ELSE lease
   /\ UNCHANGED <<landed, live, sent, ack, announced, owner>>
 \* In a validated transaction, only an intact record proves nonlanding.
 Decide ==
@@ -90,7 +91,7 @@ Notify ==
 \* only its own batch and releases its claim. A live owner is left to release
 \* itself first.
 AcknowledgeRetired ==
-  /\ step = "retired" /\ ~ack
+  /\ step = "retired" /\ ~ack /\ lease /= "request"
   /\ (~owner \/ Guard = "owner")
   /\ step' = "done" /\ lease' = "free" /\ ack' = TRUE /\ announced' = TRUE
   /\ UNCHANGED <<landed, status, live, sent, owner, retired>>
@@ -155,4 +156,6 @@ HealthySpec == Init /\ [][HealthyNext]_vars
 LIVE_RecoveredWhenHealthy == (step \in {"unattempted", "uncertain"}) ~> ack
 \* A retired batch that healthy maintenance has to settle is acknowledged.
 LIVE_RetiredSettled == step = "retired" ~> ack
+\* Retirement never releases a live request's or recovery's lease.
+RetireKeepsLease == [][Retire => lease' = lease]_vars
 ====
