@@ -189,9 +189,10 @@ impl TypeJoinMany {
         parent_ids.sort();
 
         let scan_type = if parent_ids.len() == 1 {
-            IndexScanType::ExactMatch {
-                values: vec![NormalValue::String(parent_ids[0].clone())],
-            }
+            IndexScanType::leading_value(
+                indexed_child_fetch.index_fields,
+                NormalValue::String(parent_ids[0].clone()),
+            )
         } else {
             IndexScanType::InScan {
                 values: parent_ids.into_iter().map(NormalValue::String).collect(),

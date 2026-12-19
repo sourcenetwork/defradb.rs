@@ -32,6 +32,7 @@ enum Inner {
         fetcher: Option<Arc<dyn DocFetcher>>,
         child_collection_name: String,
         child_fk_index_name: String,
+        child_fk_index_fields: usize,
         child_fk_field_name: String,
     },
 }
@@ -76,12 +77,24 @@ impl OrphanNode {
                 fetcher,
                 child_collection_name,
                 child_fk_index_name,
+                child_fk_index_fields: 1,
                 child_fk_field_name,
             },
             document_mapping,
             current_doc: Doc::default(),
             exec_info: ExecInfo::default(),
         }
+    }
+
+    pub(crate) fn with_fk_index_width(mut self, fields: usize) -> Self {
+        if let Inner::SecondarySide {
+            child_fk_index_fields,
+            ..
+        } = &mut self.inner
+        {
+            *child_fk_index_fields = fields;
+        }
+        self
     }
 
     fn source_node(&self) -> &dyn PlanNode {
@@ -150,6 +163,7 @@ impl PlanNode for OrphanNode {
                 fetcher,
                 child_collection_name,
                 child_fk_index_name,
+                child_fk_index_fields,
                 child_fk_field_name,
             } => loop {
                 if !parent_scan.next().await? {
@@ -183,9 +197,10 @@ impl PlanNode for OrphanNode {
                             child_collection_name,
                             &IndexScanParams {
                                 index_name: child_fk_index_name.clone(),
-                                scan_type: IndexScanType::ExactMatch {
-                                    values: vec![NormalValue::String(doc_id.to_string())],
-                                },
+                                scan_type: IndexScanType::leading_value(
+                                    *child_fk_index_fields,
+                                    NormalValue::String(doc_id.to_string()),
+                                ),
                                 limit: Some(1),
                                 offset: 0,
                                 value_filter: None,
