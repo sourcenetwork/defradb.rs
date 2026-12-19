@@ -485,6 +485,15 @@ where
         answered(outcome)
     }
 
+    fn collections_in_txn(
+        &self,
+        context: RequestContext,
+        handle: &TransactionHandle,
+    ) -> Result<Arc<dyn crate::CollectionProvider>> {
+        self.for_request(context)
+            .transaction_collection_provider(handle)
+    }
+
     async fn observe_document_owners_in_txn(
         &self,
         context: RequestContext,

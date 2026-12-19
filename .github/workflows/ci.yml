@@ -939,6 +939,7 @@ jobs:
         run: |
           cargo nextest run --cargo-profile super-dev -p telemetry --features otlp
           cargo nextest run --cargo-profile super-dev -p cli --features otel --test telemetry_dedup
+          cargo nextest run --cargo-profile super-dev -p cli --features postgres --test integration -E 'test(/pg_join_memory/)'
           cargo nextest run --cargo-profile super-dev -p cli --features embedded-vera --test embedded_vera --test embedded_vera_config --test vera_mode_signing
       - if: matrix.group == 'vera'
         run: |

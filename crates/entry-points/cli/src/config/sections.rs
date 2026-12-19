@@ -122,6 +122,10 @@ pub struct ApiConfig {
     #[cfg(feature = "postgres")]
     #[serde(default)]
     pub pg_address: String,
+    /// Working memory per Postgres join, in bytes. Default: 64 MiB.
+    /// Zero refuses any join that needs working memory; it is not unlimited.
+    #[cfg(feature = "postgres")]
+    pub pg_join_memory_bytes: usize,
 }
 
 fn default_request_timeout() -> u64 {
@@ -211,6 +215,8 @@ impl Default for ApiConfig {
             compiled_query_cache_bytes: default_compiled_query_cache_bytes(),
             #[cfg(feature = "postgres")]
             pg_address: String::new(),
+            #[cfg(feature = "postgres")]
+            pg_join_memory_bytes: pg_compat::DEFAULT_JOIN_MEMORY_BYTES,
         }
     }
 }
