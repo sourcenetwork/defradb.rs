@@ -228,3 +228,75 @@ where
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use bytes::Bytes;
+    use http_body_util::Full;
+    use nuclei::net::TcpListener;
+    use regolith::sync::Event;
+    use rustls::pki_types::PrivateKeyDer;
+    use rustls::NamedGroup;
+
+    use crate::tls::{Certificate, ServerConfig, TlsAcceptor};
+
+    use super::{Channel, Endpoint};
+
+    #[test]
+    fn grpc_client_prefers_hybrid_key_exchange() {
+        let edge = edge::testing::edge();
+        edge.block_on(async {
+            let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+            let key = PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
+            let mut config = ServerConfig::builder_with_provider(crate::tls::provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![certified.cert.der().clone()], key)
+                .unwrap();
+            config.alpn_protocols = vec![b"h2".to_vec()];
+
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.get_ref().local_addr().unwrap();
+            let release = Arc::new(Event::new());
+            let server_release = Arc::clone(&release);
+            let server = edge.spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let stream = TlsAcceptor::from(Arc::new(config))
+                    .accept(socket)
+                    .await
+                    .unwrap();
+                let group = stream
+                    .get_ref()
+                    .1
+                    .negotiated_key_exchange_group()
+                    .unwrap()
+                    .name();
+                server_release.wait().await;
+                group
+            });
+
+            let mut endpoint = Endpoint::from_shared(
+                format!("https://localhost:{}", address.port()),
+                edge.clone(),
+            )
+            .unwrap();
+            endpoint
+                .tls
+                .roots
+                .push(Certificate::from_der(certified.cert.der()).unwrap());
+            let _channel: Channel<Full<Bytes>> = endpoint
+                .connect_timeout(Duration::from_secs(5))
+                .connect()
+                .await
+                .unwrap();
+
+            release.set();
+            assert_eq!(server.await.unwrap(), NamedGroup::X25519MLKEM768);
+        })
+        .unwrap();
+    }
+}

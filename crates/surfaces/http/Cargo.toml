@@ -23,7 +23,6 @@ server = [
     "dep:net",
     "net/connect",
     "net/server",
-    "net/hybrid-tls",
     "dep:nuclei",
     "dep:hyper",
     "dep:telemetry",
