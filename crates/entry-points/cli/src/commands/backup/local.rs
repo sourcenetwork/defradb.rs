@@ -291,6 +291,84 @@ async fn restore(
 mod tests {
     use super::*;
 
+    /// Inspect the import's own providers. Opening a node after import would
+    /// install fresh providers and hide a missing install in the import.
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.local_file")]
+    fn a_local_import_installs_the_configured_document_acp() {
+        use acp::ZanzibarStore as _;
+        use futures::FutureExt as _;
+
+        workers::block_on(async {
+            let edge = edge::testing::edge();
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("not-a-backup.car");
+            std::fs::write(&path, b"not a backup").unwrap();
+            let backup = open_backup(&path).await.unwrap();
+            let mut config = Config {
+                rootdir: directory.path().to_owned(),
+                development: true,
+                ..Config::default()
+            };
+            config.keyring.disabled = true;
+            config.acp.document_type = AcpDocumentType::Local;
+            let pool = storage::start_pool(
+                config.workers.pool_config().unwrap(),
+                Some(edge.pool_monitor()),
+            )
+            .unwrap();
+            let opened = open(&config, &edge, &pool, None).await;
+            if opened.is_err() {
+                pool.stop().await.unwrap();
+            }
+            let database = opened.unwrap();
+            let checked = std::panic::AssertUnwindSafe(async {
+                let store = acp::PersistentZanzibarStore::from_store(database.store().clone());
+                let policy = acp::Policy::new("local", "Notes").with_resource(
+                    acp::Resource::new("note").with_relation(acp::Relation::direct("owner")),
+                );
+                let owner =
+                    identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK")
+                        .unwrap();
+                store.store_policy(&policy).await.unwrap();
+                store
+                    .store_relationship(
+                        &policy.id,
+                        &acp::Relationship::with_entity("note", "one", "owner", owner.clone()),
+                    )
+                    .await
+                    .unwrap();
+
+                let refusal = restore_as(&database, &config, &pool, &None, &backup, &path)
+                    .await
+                    .expect_err("accepted a malformed backup");
+                assert_eq!(refusal.to_string(), "the file is not a DefraDB backup");
+                let policies = database.dac_policies().expect("local DAC policies");
+                assert_eq!(
+                    policies.get_local(&policy.id).await.unwrap().as_ref(),
+                    Some(&policy)
+                );
+                let provider = database.document_acp().expect("local document ACP");
+                assert!(provider.supports_transactions());
+                assert_eq!(
+                    provider
+                        .get_doc_owner(&policy.id, "note", "one")
+                        .await
+                        .unwrap(),
+                    Some(owner)
+                );
+            })
+            .catch_unwind()
+            .await;
+            let closed = database.close().await;
+            if let Err(panic) = checked {
+                std::panic::resume_unwind(panic);
+            }
+            closed.unwrap();
+        })
+        .expect("the test runs");
+    }
+
     /// A config as `defradb backup import --local` loads it, with document
     /// ACP of `document_type`: only a build with a remote provider has one.
     #[cfg(any(feature = "vera", feature = "embedded-vera"))]

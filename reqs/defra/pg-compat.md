@@ -8,7 +8,7 @@ In a single-table `SELECT`, `UPDATE` or `DELETE`, or a `SELECT` with a join, a `
 # `defra.pg_compat.signed_literals`: Unary signs on SQL literals
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["pg_compat::conflict_target::upsert_values_batch_is_atomic", "pg_compat::catalog::plus::prepared_plus_follows_the_column", "bridge::tests::unary_plus_in_numeric_predicates_preserves_the_value", "bridge::tests::signs_require_numeric_literals", "bridge::tests::quoted_operands_follow_the_column_before_signs_apply"]
+- **Scenarios:** ["pg_compat::conflict_target::upsert_values_batch_is_atomic", "pg_compat::catalog::plus::prepared_plus_follows_the_column", "pg_compat::prepared::delete_refuses_unrepresentable_integer_filters", "bridge::tests::unary_plus_in_numeric_predicates_preserves_the_value", "bridge::tests::signs_require_numeric_literals", "bridge::tests::quoted_operands_follow_the_column_before_signs_apply"]
 
 In a `WHERE` comparison, `IN` list or `BETWEEN` bound, unary `+` preserves a numeric literal's value and unary `-` negates it. A cast around a literal does not change this rule. For example, `age = +22` matches the same rows as `age = 22`.
 
@@ -16,7 +16,11 @@ In these predicates, `VALUES` rows and `SET` assignments, applying either sign t
 
 For example, `'007'` compares as `7` in an integer column and `'3.50'` as `3.5` in a floating-point column. Text comparisons keep the original spelling. In a Boolean column, unsigned quoted `'TRUE'` and `'FaLsE'` become Boolean values regardless of ASCII case. Other quoted text such as `'Alice'` remains a string during translation.
 
-Invalid or out-of-range quoted integers fail with SQLSTATE `42601` and `unsupported SQL: invalid integer: <text>`. Invalid or nonfinite quoted floats fail with `42601` and `unsupported SQL: invalid float: <text>`. If the integer parses but negating it would overflow, the error is `42601`, `unsupported SQL: integer overflow negating <text>`. Each message uses the original text without the surrounding quotes.
+Invalid or out-of-range quoted integers fail with SQLSTATE `42601` and `unsupported SQL: invalid integer: <text>`. Invalid or nonfinite quoted floats fail with `42601` and `unsupported SQL: invalid float: <text>`. If the integer parses but negating it would overflow, the error is `42601`, `unsupported SQL: integer overflow negating <text>`. Each message uses the original operand inside the quotes, including any leading `+` or `-`, without the quotes or outer operators. Thus `-'-9223372036854775808'` fails with `unsupported SQL: integer overflow negating -9223372036854775808`. Outer signs combine before negation, so `- -'-9223372036854775808'` succeeds and keeps the minimum integer.
+
+Quoted integer text must fit **before** the outer signs apply. For example, `- -'9223372036854775808'` reports `unsupported SQL: invalid integer: 9223372036854775808`, while `- -'+9223372036854775808'` reports `unsupported SQL: invalid integer: +9223372036854775808`. Both fail with `42601`.
+
+In `SELECT` and `UPDATE` predicates on integer columns, a bare integer must fit the signed 64-bit range **after** combining its signs. Thus `-9223372036854775808` and `- - -9223372036854775808` are valid, but `- -9223372036854775808` fails with `42601` and `unsupported SQL: invalid integer: 9223372036854775808`. This predicate check does not apply to `VALUES` or `SET` expressions, decimal or exponent literals, floating-point columns or the wider JSON integer range in `DELETE` filters (see `defra.pg_compat.cascade.parents`).
 
 # `defra.pg_compat.having.exact_equality`: HAVING compares computed numbers without a tolerance
 

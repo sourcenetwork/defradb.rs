@@ -103,7 +103,7 @@ fn go_replay_envelope_matches_its_request_and_reply() {
     assert!(envelope.from.is_empty());
 
     let reply: DocSyncReply =
-        ciborium::from_reader(envelope.data.as_slice()).expect("inner reply decode");
+        ciborium::from_reader(&mut envelope.data.as_slice()).expect("inner reply decode");
     assert_eq!(reply.sender, "12D3KooWRustPeer");
     assert_eq!(reply.results.len(), 1);
     assert_eq!(reply.results[0].doc_id, "docA");

@@ -200,6 +200,10 @@ pub enum Error {
     #[error("failed to send response: {0}")]
     ResponseSend(String),
 
+    /// A type-erased response token did not match the transport receiving it.
+    #[error("response token type mismatch: expected {expected}")]
+    ResponseTokenMismatch { expected: &'static str },
+
     /// DAG sync failed with reason.
     #[error("DAG sync failed for CID {cid}: {reason}")]
     DagSyncFailed {

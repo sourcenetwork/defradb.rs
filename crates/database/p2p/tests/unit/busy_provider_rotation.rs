@@ -81,7 +81,7 @@ async fn a_busy_reply_ends_the_window_at_once_as_busy_not_stalled() {
     let outcome = poll_fetch_blocks(
         &f.root,
         &[f.child],
-        &f.transport,
+        &DynTransport::from_transport(f.transport.clone()),
         f.blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
         &f.alt_context(),
@@ -106,7 +106,7 @@ async fn a_busy_provider_is_rotated_past_without_spending_stall_budget() {
     let outcome = poll_fetch_blocks_rotating(
         &f.root,
         &[f.child],
-        &f.transport,
+        &DynTransport::from_transport(f.transport.clone()),
         f.blockstore.as_ref(),
         &mut state,
         &context,
@@ -231,7 +231,7 @@ async fn a_shed_attempt_that_delivered_first_still_counts_its_progress() {
     let started = Instant::now();
 
     let outcome = fetch_dag_attempt(
-        &f.transport,
+        &DynTransport::from_transport(f.transport.clone()),
         f.blockstore.as_ref(),
         f.root,
         &context,
