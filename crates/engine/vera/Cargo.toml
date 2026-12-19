@@ -41,7 +41,7 @@ identity = { path = "../../building-blocks/identity" }
 defra-core = { path = "../../foundation/defra-core" }
 crypto = { path = "../../foundation/crypto" }
 # Delegation minting, the signers and the typed policy commands it digests.
-vera-delegation = { path = "../../engine/vera-delegation" }
+vera-delegation = { path = "../../engine/vera-delegation", default-features = false, features = ["policy-commands"] }
 events = { path = "../../foundation/events" }
 vera-modules = "0.3.0"
 # vera.rs's own token verifier: for a caller's delegation, and for the tokens built here in tests.
@@ -91,7 +91,7 @@ zeroize = "1"
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
 # The recording signer the provider's signer tests sign through.
-vera-delegation = { path = "../../engine/vera-delegation", features = ["testing"] }
+vera-delegation = { path = "../../engine/vera-delegation", default-features = false, features = ["policy-commands", "testing"] }
 # The worker pool that exercises a caller cancelled after the network hand-off.
 workers = { path = "../../foundation/workers" }
 # A dealt consensus key that finalizes the light blocks the ancestry test verifies.
