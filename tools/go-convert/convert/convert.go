@@ -554,8 +554,10 @@ func relationFields(version client.CollectionVersion) ([]car.RelationField, erro
 //
 // A relation's secondary side holds no value, so no block states it; a
 // self-reference that names no relative is this collection's own ID, and
-// `Delta` leaves it out of the blocks too. A patch writes a block for the
-// second of them, holding no kind at all, never for the first. So a field a
+// `Delta` leaves it out of the blocks too. A block also omits whether a
+// relation side holds an array: a primary array relation would otherwise come
+// back with its array flag false. A patch writes a block for the
+// self-reference, holding no kind at all, never for the first. So a field a
 // block states is one whose FieldID is that block's CID: an empty ID is a field
 // nothing numbered, and a numeric one is a field a patch numbered without a
 // block to go with it. The Rust exporter decides the same way.
@@ -567,6 +569,9 @@ func carriedByABlock(field client.CollectionFieldDescription) bool {
 		return false
 	}
 	if kind, ok := field.Kind.(*client.SelfKind); ok && kind.RelativeID == "" {
+		return false
+	}
+	if field.Kind != nil && field.Kind.IsObject() && field.Kind.IsArray() {
 		return false
 	}
 	return true

@@ -294,10 +294,10 @@ pub(super) async fn mark_branchable(
 /// record carries, which no definition block states
 /// (`defra.backup.car.import.relations`): both sides of every relation with
 /// the fields the blocks leave out, and the set a circular schema's members
-/// belong to. A version the node serves under its name keeps what it serves:
-/// a relation's secondary side is local-only by design, so a file never
-/// rewrites the local-only half of a definition this node answers queries
-/// with.
+/// belong to. A version the node serves under its name keeps what it serves
+/// unless an import activated its collection: then a later chain file or a
+/// corrected retry may reconcile the metadata of the version that import
+/// activated, while an operator-declared definition is never rewritten.
 pub(super) async fn relate(
     caller: &RequestContext,
     database: &Arc<DB>,
@@ -341,15 +341,21 @@ pub(super) async fn relate(
                                 entry.version_id
                             ))
                         })?;
-                    if served(&systemstore, &version.name)
+                    let served_now = served(&systemstore, &version.name)
                         .await?
-                        .is_some_and(|served| served.version_id == entry.version_id)
-                    {
-                        tracing::debug!(
-                            version_id = %entry.version_id,
-                            "Backup relation metadata left as the node serves it"
-                        );
-                        continue;
+                        .is_some_and(|served| served.version_id == entry.version_id);
+                    if served_now {
+                        let owner_key =
+                            crate::backup::activated_collection_key(&version.collection_id);
+                        let owned = systemstore.get(&owner_key).await?.as_deref()
+                            == Some(entry.version_id.as_bytes());
+                        if !owned {
+                            tracing::debug!(
+                                version_id = %entry.version_id,
+                                "Backup relation metadata left as the node serves it"
+                            );
+                            continue;
+                        }
                     }
                     let mut changed = entry.set.as_ref().is_some_and(|set| {
                         let described =
@@ -392,6 +398,23 @@ pub(super) async fn relate(
                         ))
                     })?;
                     systemstore.set(&key, &bytes).await?;
+                    if served_now {
+                        let collection = crate::collection::Collection::load_index_actions(
+                            version.clone(),
+                            &systemstore,
+                        )
+                        .await?;
+                        if txn.is_explicit() {
+                            txn.cache_collection_named(&version.name, collection.clone());
+                        }
+                        let collections = Arc::clone(&checking.collections);
+                        let name = version.name.clone();
+                        txn.on_commit(storage::corekv::OnCommit::OrderedAndWait(Box::new(
+                            move || {
+                                collections.publish_named(&name, collection, &[]);
+                            },
+                        )))?;
+                    }
                 }
                 Ok(())
             })
@@ -405,6 +428,54 @@ struct Carried {
     set: Option<CollectionSetRef>,
     relations: Vec<RelationField>,
     field_order: Vec<String>,
+}
+
+/// Applies the array flag a relation target records to the matching relation
+/// kind a definition block rebuilt. A block states the target but not whether
+/// the side holds many, so a primary array relation arrives `is_array: false`.
+fn reconcile_relation_array(existing: &mut FieldKind, recorded: &FieldKind) -> bool {
+    match (existing, recorded) {
+        (
+            FieldKind::Relation {
+                collection_id,
+                is_array,
+            },
+            FieldKind::Relation {
+                collection_id: target,
+                is_array: recorded_array,
+            },
+        ) if collection_id == target => {
+            let changed = *is_array != *recorded_array;
+            *is_array = *recorded_array;
+            changed
+        }
+        (
+            FieldKind::SelfRef {
+                relative_id,
+                is_array,
+            },
+            FieldKind::SelfRef {
+                relative_id: target,
+                is_array: recorded_array,
+            },
+        ) if relative_id == target => {
+            let changed = *is_array != *recorded_array;
+            *is_array = *recorded_array;
+            changed
+        }
+        (
+            FieldKind::Named { name, is_array },
+            FieldKind::Named {
+                name: target,
+                is_array: recorded_array,
+            },
+        ) if name == target => {
+            let changed = *is_array != *recorded_array;
+            *is_array = *recorded_array;
+            changed
+        }
+        _ => false,
+    }
 }
 
 /// Gives `fields` the relation `relation` names, answering whether that
@@ -439,18 +510,24 @@ fn relate_field(
         // A field no block carries can still have one, written by a patch that
         // numbered it: such a block states no kind, no CRDT and no relation, so
         // where the merged field holds none the record's shape replaces it.
-        if let Some((kind, crdt_type, id)) = kind {
+        if let Some((kind, crdt_type, id)) = &kind {
             if field.kind == FieldKind::Scalar(ScalarKind::None) {
-                changed |= field.kind != kind;
-                field.kind = kind;
+                changed |= field.kind != *kind;
+                field.kind = kind.clone();
+            } else {
+                // A definition block omits whether a relation side holds an
+                // array, so the record's target restores that bit on the
+                // field the block rebuilt. Other fields, including the DocID
+                // companion of a single-object relation, are left alone.
+                changed |= reconcile_relation_array(&mut field.kind, kind);
             }
             if field.crdt_type == CType::None {
-                changed |= field.crdt_type != crdt_type;
-                field.crdt_type = crdt_type;
+                changed |= field.crdt_type != *crdt_type;
+                field.crdt_type = *crdt_type;
             }
             if field.id.is_empty() && !id.is_empty() {
                 changed = true;
-                field.id = id;
+                field.id = id.clone();
             }
         }
         return Ok(changed);
@@ -718,6 +795,9 @@ async fn activate_unserved(
                             let mark = super::record::collection_mark(&header, collection_id);
                             let value = super::record::caller_value(&caller);
                             systemstore.set(&mark, &value).await?;
+                            let owner =
+                                crate::backup::activated_collection_key(collection_id);
+                            systemstore.set(&owner, version_id.as_bytes()).await?;
                             Ok(true)
                         }
                     }

@@ -114,15 +114,18 @@ fn relations(version: &CollectionVersion) -> crate::Result<Vec<RelationField>> {
 ///
 /// A relation's secondary side holds no value, so no block states it; a
 /// self-reference that names no relative is this collection's own ID, and the
-/// parser leaves it out of the blocks too. A patch writes a block for the
-/// second of them, holding no kind at all, never for the first. So a field a
-/// block states is one whose FieldID is that block's CID: an empty ID is a
+/// parser leaves it out of the blocks too. A block also omits whether a
+/// relation side holds an array: a primary array relation written by a patch
+/// would otherwise come back with `is_array` false. A patch writes a block for
+/// the self-reference, holding no kind at all, never for the first. So a field
+/// a block states is one whose FieldID is that block's CID: an empty ID is a
 /// field nothing numbered, and a numeric one is a field a patch numbered
 /// without a block to go with it.
 fn carried_by_a_block(field: &FieldDescription) -> bool {
     field.id.parse::<Cid>().is_ok()
         && !field.is_secondary_relation()
         && !matches!(&field.kind, FieldKind::SelfRef { relative_id, .. } if relative_id.is_empty())
+        && !(field.kind.is_relation() && field.kind.is_array())
 }
 
 /// What the relation field holds, for the field no block carries.

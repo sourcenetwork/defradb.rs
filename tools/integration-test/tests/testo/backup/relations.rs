@@ -6,8 +6,8 @@
 //! node must describe and answer what the source does.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, ExportBackup, GetCollections, ImportBackup, NewNode,
-    PatchCollection, Request, UpdateDoc,
+    Actions, AddCollection, AddDoc, DamageBackup, ExportBackup, GetCollections, ImportBackup,
+    NewNode, PatchCollection, Request, UpdateDoc,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -721,5 +721,135 @@ fn a_patched_circular_members_self_reference_keeps_its_id() {
         }
         .into(),
     );
+    run(actions);
+}
+
+/// A primary array relation with no reverse field: a definition block names
+/// its target collection and nothing says it holds many, so a restored
+/// collection that loses the array bit describes `owners` as a single object.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.relations.fields")]
+fn a_primary_array_relation_round_trips_as_a_list() {
+    let mut actions = vec![node("db0"), collection("db0", ONE_TO_MANY)];
+    actions.push(
+        PatchCollection {
+            patch: r#"[{"op":"add","path":"/Dog/Fields/-","value":{"Name":"owners","Kind":"[User]","RelationName":"owners","IsPrimary":true}}]"#
+                .into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.extend([export("db0", ""), node("db1"), import("db1", "")]);
+    actions.extend(same_collections(
+        "db0",
+        "db1",
+        "described",
+        &["Dog", "User"],
+    ));
+    actions.extend(same(
+        "db0",
+        "db1",
+        "dog_fields",
+        r#"query { __type(name: "Dog") { name fields { name type { name kind ofType { name kind } } } } }"#,
+    ));
+    run(actions);
+}
+
+/// A base archive that predates relation metadata activates its version
+/// without it, and the incremental above it carries the metadata for that
+/// same version. The node's import owns the served version, so the head's
+/// metadata is reconciled onto it rather than skipped.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.relations")]
+fn a_chain_restores_relation_metadata_the_head_supplies_for_a_served_version() {
+    let mut actions = vec![node("db0"), collection("db0", ONE_TO_MANY)];
+    actions.extend(one_to_many_data("db0"));
+    actions.extend([
+        ExportBackup {
+            file: "full.car".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        DamageBackup {
+            file: "full.car".into(),
+            into: "base.car".into(),
+            version_relations_dropped: true,
+            ..Default::default()
+        }
+        .into(),
+        ExportBackup {
+            file: "head.car".into(),
+            parents: vec!["base.car".into()],
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        ImportBackup {
+            files: vec!["base.car".into(), "head.car".into()],
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    actions.extend(same_collections(
+        "db0",
+        "db1",
+        "described",
+        &["Dog", "User"],
+    ));
+    actions.extend(same(
+        "db0",
+        "db1",
+        "users",
+        r#"query { User(order: {name: ASC}) { name dogs { name } } }"#,
+    ));
+    run(actions);
+}
+
+/// A stream cut before its trailer can leave the activated version serving
+/// relation metadata from an incomplete attempt. The intact archive with the
+/// same definition CID and corrected relation metadata then reconciles that
+/// version instead of treating the failed attempt as the node's own schema.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.relations")]
+fn a_corrected_retry_reconciles_relation_metadata_activated_by_a_failed_stream() {
+    let mut actions = vec![node("db0"), collection("db0", ONE_TO_MANY)];
+    actions.extend(one_to_many_data("db0"));
+    actions.extend([
+        export("db0", "full.car"),
+        DamageBackup {
+            file: "full.car".into(),
+            into: "broken.car".into(),
+            version_relations_dropped: true,
+            cut_before_trailer: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        ImportBackup {
+            file: "broken.car".into(),
+            expected_error: Some("backup is truncated: no trailer".into()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        import("db1", "full.car"),
+    ]);
+    actions.extend(same_collections(
+        "db0",
+        "db1",
+        "described",
+        &["Dog", "User"],
+    ));
+    actions.extend(same(
+        "db0",
+        "db1",
+        "users",
+        r#"query { User(order: {name: ASC}) { name dogs { name } } }"#,
+    ));
     run(actions);
 }

@@ -387,3 +387,34 @@ func mapOf(t *testing.T, value any) map[string]any {
 		return nil
 	}
 }
+
+// TestAPrimaryArrayRelationIsUncarried requires a primary relation side that
+// holds an array to write its whole shape: Go's field block omits whether a
+// relation side holds many, so treating the parity field's array as carried by
+// its block would lose the array flag on restore.
+func TestAPrimaryArrayRelationIsUncarried(t *testing.T) {
+	version := client.CollectionVersion{
+		Name: "Dog",
+		Fields: []client.CollectionFieldDescription{{
+			FieldID:      "bafyreiaerf26gzt7g2gkk7fivz5uz6sryera476eczpo7awqudm347p3l4",
+			Name:         "owners",
+			Kind:         &client.CollectionKind{CollectionID: "bafyreicdzapaezl3xg22wjg5mu3in7wooqpn52jzazrigsayuan7eqlccq", Array: true},
+			Typ:          client.LWW_REGISTER,
+			RelationName: immutable.Some("owners"),
+			IsPrimary:    true,
+		}},
+	}
+	relations, err := relationFields(version)
+	if err != nil {
+		t.Fatalf("read the relation fields: %v", err)
+	}
+	if len(relations) != 1 {
+		t.Fatalf("the record carries %d relation fields, not one: %+v", len(relations), relations)
+	}
+	if relations[0].Uncarried == nil {
+		t.Fatalf("a primary array relation was treated as carried by its block: %+v", relations[0])
+	}
+	if relations[0].Uncarried.Target.Variant != carTargetCollection || !relations[0].Uncarried.Target.Array {
+		t.Fatalf("the primary array relation's target is %+v", relations[0].Uncarried.Target)
+	}
+}

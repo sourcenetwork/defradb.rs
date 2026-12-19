@@ -18,9 +18,12 @@
 \*   3. Relate: the record's relation metadata, collection set and field
 \*      order are written to the stored version (relate, relate_field,
 \*      order_fields). A version the node already serves under its name keeps
-\*      what it serves: a relation's secondary side is local-only by design,
-\*      so a file never rewrites the local half of a definition this node
-\*      answers queries with (SkipWhenServed).
+\*      what it serves when the operator declared the collection: a relation's
+\*      secondary side is local-only by design, so a file never rewrites the
+\*      local half of an operator's definition (SkipWhenServed). A collection
+\*      an import activated is the import's own (ImportOwned): a later chain
+\*      file or a corrected retry may reconcile the relation metadata onto the
+\*      served version that import activated (CheckOwned).
 \*   4. Activate: the version is made active and served under its name
 \*      (activate, stage_restored_collection_version). From then on the node
 \*      serves it.
@@ -48,8 +51,12 @@
 \*      document's relation value does not land;
 \*   4. a document merged before the prelude finished -
 \*      INV_PreludeBeforeBody;
-\*   5. a version the node served before the import rewritten by the file -
-\*      INV_ServedKept: relate's SkipWhenServed guard.
+\*   5. a version the node served before the import as the operator's schema
+\*      rewritten by the file - INV_ServedKept: relate's SkipWhenServed guard
+\*      for a collection the import did not activate;
+\*   6. the metadata a later chain file or corrected retry supplies for a
+\*      served version the import activated left unapplied -
+\*      INV_OwnedServedReconciled: relate checks ImportOwned and reconciles it.
 \*
 \* Code it models:
 \*   crates/database/db/src/backup/car_import/restore.rs
@@ -58,9 +65,11 @@
 \*     Restore::record (Doc calls body);
 \*   crates/database/db/src/backup/car_import/state.rs
 \*     name_policies (PolicyOnPublicVersion), mark_branchable
-\*     (BranchableOnPlainVersion), relate (served version skipped),
-\*     relate_field, order_fields, place, activate (activate_unserved,
-\*     stage_restored_collection_version, CollectionClash).
+\*     (BranchableOnPlainVersion), relate (served version skipped unless the
+\*     collection is import-owned), relate_field, order_fields, place,
+\*     activate (activate_unserved, stage_restored_collection_version,
+\*     CollectionClash); crates/database/db/src/backup/mod.rs
+\*     activated_collection_key (the import-owned collection mark).
 \*
 \* What is abstracted: one stored version with one relation record, its
 \* document with a relation value, and one step per prelude phase. Policy
@@ -72,6 +81,8 @@ CONSTANTS
   Stream,          \* which order below this cfg runs
   SkipWhenServed,  \* TRUE: relate leaves a served version as the node serves it
   ServedBefore,    \* TRUE: the node already served this version before the import
+  ImportOwned,     \* TRUE: the served version's collection was activated by an import of this chain
+  CheckOwned,      \* TRUE: relate checks ImportOwned; FALSE: it skips every served version
   Branchable,      \* TRUE: the version record marks the collection branchable
   Policied         \* TRUE: the version record names a policy
 
@@ -170,10 +181,13 @@ BranchableAction ==
                  activateRun, docsMerged, docRelationApplied>>
 
 \* relate: write the record's relation metadata to the stored version, unless
-\* the node already serves this version under its name and the guard is on.
+\* the node already serves this version under its name, the guard is on, and
+\* the served collection is the operator's (not activation by an import).
 RelateAction ==
   /\ relateRun' = TRUE
-  /\ metadata' = IF SkipWhenServed /\ served THEN metadata ELSE TRUE
+  /\ metadata' = IF SkipWhenServed /\ served /\ (~CheckOwned \/ ~ImportOwned)
+                   THEN metadata
+                   ELSE TRUE
   /\ UNCHANGED <<served, active, policiesRun, branchableRun,
                  activateRun, docsMerged, docRelationApplied, refused>>
 
@@ -225,8 +239,15 @@ INV_DocRelationApplied ==
 INV_PreludeBeforeBody ==
   docsMerged => (policiesRun /\ branchableRun /\ relateRun /\ activateRun)
 
-\* The file never rewrites a version the node served before the import.
+\* The file never rewrites a version the node served before the import as
+\* the operator's own schema.
 INV_ServedKept ==
-  ServedBefore => (metadata = FALSE)
+  (ServedBefore /\ ~ImportOwned) => (metadata = FALSE)
+
+\* A served version the node's import activated gets the metadata a later
+\* chain file or corrected retry supplies: the ownership check does not skip
+\* it like an operator-declared version.
+INV_OwnedServedReconciled ==
+  done => ((ServedBefore /\ ImportOwned) => (metadata = TRUE))
 
 ====

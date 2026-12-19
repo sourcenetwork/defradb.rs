@@ -75,7 +75,9 @@ What is promised:
 - restoring the record onto a version the blocks rebuilt adds every relation
   field no block carried, with the record's whole shape
   (`relateField_adds_the_missing_field`,
-  `restoreMetadata_has_the_uncarried_field`), refuses a missing field the
+  `restoreMetadata_has_the_uncarried_field`), restores the array flag a
+  definition block omits on a relation field the blocks rebuilt
+  (`relateField_restores_the_array_flag`), refuses a missing field the
   record gives no shape for (`relateField`), and places the fields in the
   record's order (`restoreMetadata_sorted`), and the whole round trip holds
   (`decodeVersion_encode_restores`); without `relate_field` the added field is
@@ -869,9 +871,24 @@ relation name, primary flag, whole shape and numbered FieldID. -/
 def uncarriedField (r : Relation) (u : Uncarried) : Field :=
   Field.mk r.name (some r.relationName) r.primary (some u.target) (some u.crdt) u.id
 
+/-- A relation target's array flag reconciled onto a block-built target of the
+same kind and destination: a definition block states a relation's target
+collection but not whether the side holds many, so the record restores that
+bit (`reconcile_relation_array` in the Rust importer). Targets that differ are
+left as the merged field holds them. -/
+def reconcileTarget (existing recorded : Target) : Target :=
+  match existing, recorded with
+  | .collection id _, .collection recordedId array =>
+    if id = recordedId then .collection id array else existing
+  | .relative relativeId _, .relative recordedId array =>
+    if relativeId = recordedId then .relative relativeId array else existing
+  | .this _, .this array => .this array
+  | _, _ => existing
+
 /-- The relation's members filled into a field the version already holds: the
-relation name and primary flag always, the kind, CRDT and ID only where the
-merged field holds none. -/
+relation name and primary flag always, the kind only where the merged field
+holds none or reconciled with the record's array flag, and the CRDT and ID
+only where the merged field holds none. -/
 def mergeField (f : Field) (r : Relation) : Field :=
   match r.uncarried with
   | none => { f with relationName := some r.relationName, primary := r.primary }
@@ -879,7 +896,9 @@ def mergeField (f : Field) (r : Relation) : Field :=
     { f with
         relationName := some r.relationName
       , primary := r.primary
-      , kind := f.kind.orElse (fun _ => some u.target)
+      , kind := match f.kind with
+          | none => some u.target
+          | some existing => some (reconcileTarget existing u.target)
       , crdt := f.crdt.orElse (fun _ => some u.crdt)
       , id := if f.id = "" ∧ u.id ≠ "" then u.id else f.id }
 
@@ -1044,6 +1063,33 @@ theorem relateField_adds_the_missing_field (fields : List Field) (r : Relation)
     relateField fields r = some (fields ++ [uncarriedField r u]) := by
   -- No field has the name, so the append branch runs with the shape.
   simp only [relateField, absent, Bool.false_eq_true, ite_false, shape, Option.some.injEq]
+
+/-- Promise: a relation field the blocks rebuilt with an array flag false gets
+the record's array flag true back when the record names the same collection
+target (`relate_field` reconciles the array bit `reconcile_relation_array`
+applies). -/
+theorem relateField_restores_the_array_flag (fields : List Field) (r : Relation)
+    (u : Uncarried) (shape : r.uncarried = some u)
+    (id : Nat) (field : Field) (present : field ∈ fields)
+    (name : field.name = r.name)
+    (kind : field.kind = some (.collection id false))
+    (recorded : u.target = .collection id true) (out : List Field)
+    (relate : relateField fields r = some out) :
+    ∃ f ∈ out, f.name = r.name ∧ f.kind = some (.collection id true) := by
+  -- The field exists, so the merge branch runs on it and reconciles the flag.
+  have existsName : fields.any (fun f => f.name == r.name) = true := by
+    exact List.any_eq_true.mpr ⟨field, present, by simp [name]⟩
+  have branch : relateField fields r =
+      some (fields.map fun f => if f.name == r.name then mergeField f r else f) := by
+    simp only [relateField, existsName, if_true]
+  rw [branch] at relate
+  simp only [Option.some.injEq] at relate
+  subst out
+  have hmem : mergeField field r ∈ fields.map fun f => if f.name == r.name then mergeField f r else f := by
+    exact List.mem_map.mpr ⟨field, present, by simp [name]⟩
+  refine ⟨mergeField field r, hmem, ?_, ?_⟩
+  · simp [mergeField, shape, name]
+  · simp [mergeField, shape, kind, recorded, reconcileTarget]
 
 /-- Promise: after the restore, the version holds the relation field the
 merged one lacked, with the record's relation name, primary flag, kind, CRDT
