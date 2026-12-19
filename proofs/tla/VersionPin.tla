@@ -36,8 +36,9 @@
 \*
 \* Rust: crates/database/db/src/txn/catalog.rs Catalog::pin, Catalog::get;
 \* crates/database/db/src/txn/registry/owned.rs OwnedTxn's TxnTurn::pin_collection;
-\* crates/engine/query/src/runner/turn.rs run_turn_with_delegation (pins, then
-\* clears); crates/engine/query/src/runner/pinned.rs PinnedProvider (the query-side
+\* crates/engine/query/src/txn/collections.rs with_selected_version (pins, then
+\* clears for TxnCollections::lookup and crates/engine/query/src/runner/turn.rs
+\* run_turn_with_delegation); crates/engine/query/src/runner/pinned.rs PinnedProvider (the query-side
 \* lookup); crates/database/db/src/txn/mod.rs DbTxn::validate_collection_for_write;
 \* crates/database/db/src/read/lensed/fetcher/migration.rs (no write-back through a
 \* pin); crates/entry-points/ffi/src/document/run.rs DocumentCall (sets the version).
