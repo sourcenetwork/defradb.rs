@@ -14,6 +14,14 @@ const KEY: [u8; 32] = [0x5a; 32];
 /// suite.
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// A test body, run on its own thread with the stages it reports to.
+trait StageBody: FnOnce(Arc<Stages>) + Send + 'static {}
+
+impl<F> StageBody for F where F: FnOnce(Arc<Stages>) + Send + 'static {}
+
+/// The thread body regolith's `Env::spawn` hands over.
+type SpawnBody = Box<dyn FnOnce() + Send + 'static>;
+
 /// Where the backup and the writes beside it have got to.
 #[derive(Debug, Default)]
 struct Stages {
@@ -45,7 +53,7 @@ impl Stages {
 /// test thread waits on a channel the worker signals when it returns.
 fn within<F>(body: F)
 where
-    F: FnOnce(Arc<Stages>) + Send + 'static,
+    F: StageBody,
 {
     let stages = Arc::new(Stages::default());
     let (finished, wait) = regolith::sync::unbounded();
@@ -210,7 +218,7 @@ impl regolith::Env for ProgressEnv {
     fn spawn(
         &self,
         name: &str,
-        body: Box<dyn FnOnce() + Send + 'static>,
+        body: SpawnBody,
     ) -> std::io::Result<Box<dyn regolith::env::JoinHandle>> {
         self.inner.spawn(name, body)
     }
