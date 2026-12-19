@@ -26,6 +26,11 @@ pub use storage::vector::{Meta, Node, NodeId};
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 pub trait VectorNodeStore: MaybeSendSync {
+    /// The durable build namespace this store reads and writes.
+    fn epoch(&self) -> u32 {
+        0
+    }
+
     /// `None` when no such node has been stored.
     async fn get_node(&self, id: NodeId) -> Result<Option<Node>>;
 

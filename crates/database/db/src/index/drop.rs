@@ -431,7 +431,12 @@ impl Page for DropPage {
             .is_some_and(|after| crate::index::deferred::past_entries(short_id, index_id, after));
         let (mut removed, mut last) = (0, None);
         if !past {
-            (removed, last) = index.remove_page(&mut txn.datastore(), after, size).await?;
+            (removed, last) = match &index {
+                IndexType::Vector(vector) => {
+                    vector.drop_page(&mut txn.datastore(), after, size).await?
+                }
+                _ => index.remove_page(&mut txn.datastore(), after, size).await?,
+            };
         }
         // A deferred index's position records and log go once its entries are gone.
         if removed < size {

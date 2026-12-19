@@ -93,6 +93,10 @@ impl<S> VectorNodeStore for Counting<S>
 where
     S: VectorNodeStore,
 {
+    fn epoch(&self) -> u32 {
+        self.inner.epoch()
+    }
+
     async fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.distinct.insert(id.0, ());

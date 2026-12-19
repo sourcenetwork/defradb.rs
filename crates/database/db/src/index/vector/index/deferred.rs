@@ -7,11 +7,11 @@ use std::sync::Arc;
 use schema::PendingLimit;
 use storage::corekv::{MaybeSend, Reader, Writer};
 
-use super::{VectorIndex, LIVE_EPOCH};
+use super::VectorIndex;
 use crate::index::error::{Error, Result};
 use crate::index::vector::engine::ann::VectorIndexEngine;
 use crate::index::vector::pending::{self, Backlog, Backlogs, PendingEntry, PendingOp};
-use crate::index::vector::store::{KvNodeStore, NodeId};
+use crate::index::vector::store::NodeId;
 
 /// Where one write to a vector index goes.
 pub(super) enum Landing {
@@ -92,7 +92,7 @@ impl VectorIndex {
             PendingLimit::Inline => Landing::Inline,
             PendingLimit::Refuse(_) if self.replicated => Landing::Defer,
             PendingLimit::Refuse(limit) => {
-                let store = self.store(txn);
+                let store = self.store(txn).await?;
                 if pending::count_pending_up_to(&store, limit).await? < limit
                     || pending::holds_pending(&store, id).await?
                 {
@@ -107,16 +107,12 @@ impl VectorIndex {
         })
     }
 
-    pub(super) fn store<'txn, T>(&self, txn: &'txn mut T) -> KvNodeStore<'txn, T> {
-        KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH)
-    }
-
     /// Records a pending write of `entry`'s node.
     pub(super) async fn defer<T>(&self, txn: &mut T, entry: PendingEntry) -> Result<()>
     where
         T: Reader + Writer + MaybeSend,
     {
-        pending::put_pending(&mut self.store(txn), &entry).await?;
+        pending::put_pending(&mut self.store(txn).await?, &entry).await?;
         self.owed.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -130,7 +126,7 @@ impl VectorIndex {
         if !self.is_deferred() {
             return Ok(());
         }
-        pending::delete_pending(&mut self.store(txn), id).await
+        pending::delete_pending(&mut self.store(txn).await?, id).await
     }
 
     /// How many pending writes a deferred index holds, as `txn` sees them;
@@ -142,7 +138,9 @@ impl VectorIndex {
         if !self.is_deferred() {
             return Ok(None);
         }
-        pending::count_pending(&self.store(txn)).await.map(Some)
+        pending::count_pending(&self.store(txn).await?)
+            .await
+            .map(Some)
     }
 
     /// Every pending write of a deferred index, read on the caller's snapshot.
@@ -150,10 +148,22 @@ impl VectorIndex {
     where
         T: Reader + Writer + MaybeSend,
     {
+        let epoch = self.live_epoch(txn).await?;
+        self.pending_entries_at(txn, epoch).await
+    }
+
+    pub(super) async fn pending_entries_at<T>(
+        &self,
+        txn: &mut T,
+        epoch: u32,
+    ) -> Result<Vec<PendingEntry>>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         if !self.is_deferred() {
             return Ok(Vec::new());
         }
-        pending::list_pending(&self.store(txn), usize::MAX).await
+        pending::list_pending(&self.store_at(txn, epoch), usize::MAX).await
     }
 
     /// Applies the planned nodes' pending writes and deletes them, returning
@@ -166,7 +176,7 @@ impl VectorIndex {
     {
         let mut entries = Vec::with_capacity(planned.len());
         {
-            let store = self.store(txn);
+            let store = self.store(txn).await?;
             for &id in planned {
                 if let Some(entry) = pending::get_pending(&store, id).await? {
                     entries.push(entry);
@@ -174,7 +184,7 @@ impl VectorIndex {
             }
         }
         self.apply_pending(txn, &entries).await?;
-        let mut store = self.store(txn);
+        let mut store = self.store(txn).await?;
         for entry in &entries {
             pending::delete_pending(&mut store, entry.id).await?;
         }
@@ -187,7 +197,7 @@ impl VectorIndex {
     where
         T: Reader + Writer + MaybeSend,
     {
-        let mut engine = self.engine(txn)?;
+        let mut engine = self.engine(txn).await?;
         for entry in entries {
             match entry.op {
                 PendingOp::Upsert => engine.insert(entry.id, &entry.vector).await?,
@@ -211,7 +221,7 @@ impl VectorIndex {
         if !self.is_deferred() {
             return Ok(0);
         }
-        let pending = pending::list_pending(&self.store(txn), usize::MAX).await?;
+        let pending = pending::list_pending(&self.store(txn).await?, usize::MAX).await?;
         let ids: Vec<NodeId> = pending.iter().map(|entry| entry.id).collect();
         self.apply_planned(txn, &ids).await
     }

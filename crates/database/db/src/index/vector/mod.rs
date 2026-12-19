@@ -8,6 +8,7 @@
 pub mod budget;
 pub mod codec;
 pub mod engine;
+pub(crate) mod epoch_cleanup;
 pub mod index;
 pub mod params;
 pub mod pending;

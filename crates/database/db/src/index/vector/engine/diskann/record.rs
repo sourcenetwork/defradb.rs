@@ -207,13 +207,13 @@ where
         if let Some(coded) = self
             .codes
             .as_ref()
-            .and_then(|codes| codes.get_at(id, reads.generation))
+            .and_then(|codes| codes.get_at(id, self.store().epoch(), reads.generation))
         {
             return Ok(Some(coded));
         }
         let coded = self.stored_code(m, id).await?;
         if let (Some(codes), Some(coded)) = (&self.codes, &coded) {
-            let kept = codes.insert_at(id, coded.clone(), reads.generation);
+            let kept = codes.insert_at(id, coded.clone(), self.store().epoch(), reads.generation);
             reads.refused += usize::from(!kept);
         }
         Ok(coded)
@@ -238,10 +238,11 @@ where
         let Some(cache) = &self.codes else {
             return Ok(());
         };
-        if !self.params.resident_codes || cache.is_current(generation) {
+        let generation = super::cache::version(self.store().epoch(), generation);
+        if !self.params.resident_codes || cache.is_current_version(generation) {
             return Ok(());
         }
-        let Some(mut reload) = cache.begin_reload(generation) else {
+        let Some(mut reload) = cache.begin_reload_version(generation) else {
             return Ok(());
         };
         self.store()

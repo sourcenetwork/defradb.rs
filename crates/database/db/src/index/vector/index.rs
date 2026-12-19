@@ -9,6 +9,7 @@ use document::NormalValue;
 use schema::{IndexDescription, VectorAlgorithm, VectorIndexDescription};
 use storage::corekv::{MaybeSend, Reader, Writer};
 use storage::index::CollectionIndex;
+use storage::keys::datastore::vector_live_epoch_key;
 
 use super::engine::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
 use super::engine::diskann::{CodeCache, CodeCaches, DiskAnn, DiskAnnParams, MergePlan};
@@ -21,7 +22,7 @@ use super::engine::ssg::{Ssg, SsgParams};
 use super::params::Params;
 use super::pending::{self, Backlog, PendingEntry, PendingOp};
 use super::store::KvNodeStore;
-use super::store::{NodeId, VectorNodeStore};
+use super::store::NodeId;
 use crate::index::error::{Error, Result};
 use defra_core::vector::Element;
 use defra_core::vector::Metric;
@@ -31,9 +32,27 @@ use std::sync::Arc;
 mod deferred;
 use deferred::Landing;
 
-/// The only epoch until something triggers a rebuild. The key layout carries
-/// the component so that day does not require migrating every entry.
+/// The initial epoch before a durable live pointer has been published.
 pub const LIVE_EPOCH: u32 = 0;
+
+pub(crate) async fn read_live_epoch<T>(
+    txn: &T,
+    collection_short_id: u32,
+    index_id: u32,
+) -> Result<u32>
+where
+    T: Reader + MaybeSend,
+{
+    let key = vector_live_epoch_key(collection_short_id, index_id);
+    let Some(bytes) = txn.get(&key).await? else {
+        return Ok(LIVE_EPOCH);
+    };
+    let bytes: [u8; 4] = bytes
+        .as_ref()
+        .try_into()
+        .map_err(|_| Error::Other("vector index: malformed live epoch".into()))?;
+    Ok(u32::from_be_bytes(bytes))
+}
 
 /// A collection's vector index.
 #[derive(Debug)]
@@ -62,25 +81,21 @@ pub struct VectorIndex {
     replicated: bool,
 }
 
-/// Removes every stored key of vector index `index_id` over
-/// `collection_short_id`, without constructing an engine: what is deleted is
-/// named by a collection, an index and an epoch, so parameters a legacy
-/// definition may hold as invalid must not stand in the way.
-pub(crate) async fn clear_index_epoch<T>(
-    txn: &mut T,
-    collection_short_id: u32,
-    index_id: u32,
-) -> storage::corekv::Result<()>
-where
-    T: Reader + Writer + MaybeSend,
-{
-    KvNodeStore::new(txn, collection_short_id, index_id, LIVE_EPOCH)
-        .clear()
-        .await
-        .map_err(into_storage)
-}
-
 impl VectorIndex {
+    pub(crate) async fn drop_page<T>(
+        &self,
+        txn: &mut T,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> storage::corekv::Result<(usize, Option<Vec<u8>>)>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        super::epoch_cleanup::remove_page(txn, self.collection_short_id, self.desc.id, after, limit)
+            .await
+            .map_err(into_storage)
+    }
+
     /// Fails when the description is not a vector index, or carries parameters
     /// that would let one index creation do unbounded work.
     pub fn try_new(collection_short_id: u32, desc: IndexDescription) -> Result<Self> {
@@ -221,9 +236,10 @@ impl VectorIndex {
         T: Reader + Writer + MaybeSend,
         E: Element,
     {
-        let pending = self.pending_entries(txn).await?;
+        let epoch = self.live_epoch(txn).await?;
+        let pending = self.pending_entries_at(txn, epoch).await?;
         let reads = AtomicU64::new(0);
-        let store = self.store(txn).counting_reads(&reads);
+        let store = self.store_at(txn, epoch).counting_reads(&reads);
         let engine = self.engine_over(store)?;
         let hits = if pending.is_empty() {
             engine.search(query, k, effort).await?
@@ -258,7 +274,7 @@ impl VectorIndex {
         A: Admit,
     {
         let pending = self.pending_entries(txn).await?;
-        let engine = self.engine(txn)?;
+        let engine = self.engine(txn).await?;
         if pending.is_empty() {
             return engine.search_where(query, k, effort, admit).await;
         }
@@ -268,11 +284,11 @@ impl VectorIndex {
     /// Returns the configured algorithm behind [`VectorIndexEngine`] rather
     /// than a concrete type, so a second algorithm is a match arm here and
     /// nothing else in this file changes.
-    fn engine<'txn, T>(&self, txn: &'txn mut T) -> Result<impl VectorIndexEngine + 'txn>
+    async fn engine<'txn, T>(&self, txn: &'txn mut T) -> Result<impl VectorIndexEngine + 'txn>
     where
         T: Reader + Writer + MaybeSend,
     {
-        self.engine_over(self.store(txn))
+        self.engine_over(self.store(txn).await?)
     }
 
     fn engine_over<'txn, T>(
@@ -322,7 +338,7 @@ impl VectorIndex {
     where
         T: Reader + Writer + MaybeSend,
     {
-        let mut engine = self.engine(txn)?;
+        let mut engine = self.engine(txn).await?;
         if engine.kind() != EngineKind::Hnsw && engine.should_build().await? {
             engine.build().await?;
         }
@@ -338,12 +354,12 @@ impl VectorIndex {
     where
         T: Reader + Writer + MaybeSend,
     {
-        if !self.engine(txn)?.should_build().await? {
+        if !self.engine(txn).await?.should_build().await? {
             return Ok(None);
         }
         // A rebuild clears the build it reads, pending entries included.
         let applied = self.apply_all_pending(txn).await?;
-        self.engine(txn)?.build().await?;
+        self.engine(txn).await?.build().await?;
         Ok(Some(applied))
     }
 
@@ -360,7 +376,7 @@ impl VectorIndex {
         if self.vector.algorithm != VectorAlgorithm::DiskAnn {
             return Ok(None);
         }
-        let plan = self.diskann(txn)?.merge_plan().await?;
+        let plan = self.diskann(txn).await?.merge_plan().await?;
         Ok((!plan.is_empty()).then_some(plan))
     }
 
@@ -369,15 +385,51 @@ impl VectorIndex {
     where
         T: Reader + Writer + MaybeSend,
     {
-        self.diskann(txn)?.merge(plan).await
+        self.diskann(txn).await?.merge(plan).await
     }
 
-    fn diskann<'txn, T>(&self, txn: &'txn mut T) -> Result<DiskAnn<KvNodeStore<'txn, T>>>
+    async fn diskann<'txn, T>(&self, txn: &'txn mut T) -> Result<DiskAnn<KvNodeStore<'txn, T>>>
     where
         T: Reader + Writer + MaybeSend,
     {
-        let store = KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH);
+        let store = self.store(txn).await?;
         DiskAnn::try_new(store, self.metric, self.diskann, self.seed)
+    }
+
+    async fn live_epoch<T>(&self, txn: &T) -> Result<u32>
+    where
+        T: Reader + MaybeSend,
+    {
+        read_live_epoch(txn, self.collection_short_id, self.desc.id).await
+    }
+
+    fn store_at<'txn, T>(&self, txn: &'txn mut T, epoch: u32) -> KvNodeStore<'txn, T> {
+        KvNodeStore::new(txn, self.collection_short_id, self.desc.id, epoch)
+    }
+
+    async fn store<'txn, T>(&self, txn: &'txn mut T) -> Result<KvNodeStore<'txn, T>>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        let epoch = self.live_epoch(txn).await?;
+        Ok(self.store_at(txn, epoch))
+    }
+
+    /// Atomically moves the live pointer to a fresh epoch and records the old
+    /// epoch for bounded cleanup. Returns whether this call moved the pointer.
+    pub async fn begin_epoch_cleanup<T>(&self, txn: &mut T) -> Result<bool>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        super::epoch_cleanup::begin(txn, self.collection_short_id, self.desc.id).await
+    }
+
+    /// Removes one bounded page of the retired build, including after restart.
+    pub async fn cleanup_page<T>(&self, txn: &mut T, limit: usize) -> Result<bool>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        super::epoch_cleanup::cleanup(txn, self.collection_short_id, self.desc.id, limit).await
     }
 
     /// The vector a document contributes, if any.
@@ -473,15 +525,11 @@ impl CollectionIndex for VectorIndex {
         &self.desc
     }
 
-    /// The build's epoch keys. Its pending log lies outside this prefix, so
+    /// Every build's graph keys. Its pending log lies outside this prefix, so
     /// [`VectorIndex::remove_page`] rather than the prefix-only default is what
     /// pages through every key.
     fn key_prefix(&self) -> Vec<u8> {
-        storage::keys::datastore::vector_epoch_prefix(
-            self.collection_short_id,
-            self.desc.id,
-            LIVE_EPOCH,
-        )
+        storage::keys::datastore::vector_index_prefix(self.collection_short_id, self.desc.id)
     }
 
     async fn save<T>(
@@ -518,7 +566,7 @@ impl CollectionIndex for VectorIndex {
         self.supersede_pending(txn, id)
             .await
             .map_err(into_storage)?;
-        let mut engine = self.engine(txn).map_err(into_storage)?;
+        let mut engine = self.engine(txn).await.map_err(into_storage)?;
         match indexable {
             Indexable::Narrow(v) => engine.insert(id, v).await,
             Indexable::Wide(v) => engine.insert(id, v).await,
@@ -597,6 +645,7 @@ impl CollectionIndex for VectorIndex {
             .await
             .map_err(into_storage)?;
         self.engine(txn)
+            .await
             .map_err(into_storage)?
             .delete(id)
             .await
@@ -608,10 +657,22 @@ impl CollectionIndex for VectorIndex {
     where
         T: Reader + Writer + MaybeSend,
     {
-        KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH)
-            .clear()
+        let mut after = None;
+        loop {
+            let (removed, last) = super::epoch_cleanup::remove_page(
+                txn,
+                self.collection_short_id,
+                self.desc.id,
+                after.as_deref(),
+                256,
+            )
             .await
-            .map_err(into_storage)
+            .map_err(into_storage)?;
+            if removed < 256 {
+                return Ok(());
+            }
+            after = last;
+        }
     }
 
     /// Pages through the build's keys and then its pending log: the default,
@@ -626,8 +687,7 @@ impl CollectionIndex for VectorIndex {
     where
         T: Reader + Writer + MaybeSend,
     {
-        KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH)
-            .remove_page(after, limit)
+        super::epoch_cleanup::clear_page(txn, self.collection_short_id, self.desc.id, after, limit)
             .await
             .map_err(into_storage)
     }

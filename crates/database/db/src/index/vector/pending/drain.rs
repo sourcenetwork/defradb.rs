@@ -19,7 +19,7 @@ use crate::collection::loader::load_collection_from_systemstore;
 use crate::database::DB;
 use crate::index::error::{Error, Result};
 use crate::index::vector::engine::diskann::CodeCaches;
-use crate::index::vector::index::{VectorIndex, LIVE_EPOCH};
+use crate::index::vector::index::{read_live_epoch, VectorIndex};
 use crate::index::vector::store::{KvNodeStore, NodeId};
 use crate::owed::{drain_all, Drive, Driven, Kind, Page, Planned, Requests, Target, Worked};
 
@@ -70,14 +70,8 @@ impl Kind for DeferredVector {
     /// Every deferred vector index, labelled with its collection's name.
     fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>> {
         let mut indexes = Vec::new();
-        for name in db
-            .list_collections()
-            .map_err(|e| Error::Other(e.to_string()))?
-        {
-            let Some(collection) = db
-                .get_collection(&name)
-                .map_err(|e| Error::Other(e.to_string()))?
-            else {
+        for name in db.list_collections()? {
+            let Some(collection) = db.get_collection(&name)? else {
                 continue;
             };
             let short_id = collection.resolved_root_id();
@@ -194,15 +188,11 @@ impl DB {
 /// What a fresh snapshot holds pending: every write when `limit` is `None`
 /// (only counted), or the first `limit` in node order.
 async fn snapshot(db: &DB, target: Target, limit: Option<usize>) -> Result<Snapshot> {
-    let snapshot = db
-        .new_txn(true)
-        .await
-        .map_err(|e| Error::Other(e.to_string()))?;
+    let snapshot = db.new_txn(true).await?;
     let read = async {
-        let mut view = snapshot
-            .datastore()
-            .map_err(|e| Error::Other(e.to_string()))?;
-        let store = KvNodeStore::new(&mut view, target.collection_short_id, target.id, LIVE_EPOCH);
+        let mut view = snapshot.datastore()?;
+        let epoch = read_live_epoch(&view, target.collection_short_id, target.id).await?;
+        let store = KvNodeStore::new(&mut view, target.collection_short_id, target.id, epoch);
         match limit {
             None => Ok(Snapshot::Count(count_pending(&store).await?)),
             Some(limit) => Ok(Snapshot::Planned(

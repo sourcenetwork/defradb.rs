@@ -23,6 +23,8 @@ use crate::index::vector::store::{NodeId, VectorNodeStore};
 /// abort it. Whatever they add waits for the next plan.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MergePlan {
+    /// The durable build this plan read, independent of graph training state.
+    pub epoch: u32,
     /// Pending inserts to link in, in log order, at most [`MAX_PLAN_PENDING`].
     pub pending: Vec<NodeId>,
     /// The newest log position `pending` was read through: what the merge
@@ -121,6 +123,7 @@ where
         let threshold = Self::consolidation_threshold(&self.graph_state().await?);
         if !self.aux_at_least(codec::DELETED, threshold).await? {
             return Ok(MergePlan {
+                epoch: self.store().epoch(),
                 pending,
                 through,
                 ..MergePlan::default()
@@ -154,6 +157,7 @@ where
         // affected node, a deleted entry's replacement, what it was.
         affected.sort();
         Ok(MergePlan {
+            epoch: self.store().epoch(),
             pending,
             through,
             deleted,
@@ -172,6 +176,9 @@ where
     /// updated meanwhile is linked as it now is, its newer log entry linking
     /// it again in the next merge.
     pub async fn merge(&mut self, plan: MergePlan) -> Result<()> {
+        if plan.epoch != self.store().epoch() {
+            return Ok(());
+        }
         let Some(trained) = self.trained().await? else {
             return Ok(());
         };

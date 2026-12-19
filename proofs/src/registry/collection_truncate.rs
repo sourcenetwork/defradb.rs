@@ -60,7 +60,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Collection truncate",
         name: "INV_EmptyVectorEpoch",
         axis: Tla,
-        anchor: "crates/database/db/src/collection/ops/truncate/all.rs DB::truncate_metadata_in; crates/database/db/src/index/vector/index.rs clear_index_epoch; crates/database/db/src/index/vector/store/kv.rs KvNodeStore::clear",
+        anchor: "crates/database/db/src/collection/ops/truncate/all.rs DB::truncate_metadata_in; crates/database/db/src/index/vector/epoch_cleanup.rs begin, cleanup; crates/database/db/src/index/vector/store/kv.rs KvNodeStore::remove_page",
         model_ref: "MC_TruncateIndexCleanup_{Green,Red_OmitVectorEpoch}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/collection/truncate.rs truncate_clears_fulltext_and_vector_index_families",
