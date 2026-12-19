@@ -65,10 +65,10 @@ edge = { path = "../../foundation/edge" }
 # The embedded node's in-process method table. The revision is the one
 # `tools/integration-test` pins for `vera-harness`; the native consumer check
 # refuses a difference.
-vera-jsonrpc = { git = "https://github.com/sourcenetwork/vera.rs", rev = "cec1b85dfd0d59013c15975f42cbc41c8fcaadf0" }
+vera-jsonrpc = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
 
 # The node a host starts with the `node` feature, at the same revision.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "cec1b85dfd0d59013c15975f42cbc41c8fcaadf0", optional = true }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb", optional = true }
 # The encoding of the node's consensus key, and of the newest block a
 # header subscription starts with.
 commonware-codec.workspace = true
@@ -101,9 +101,9 @@ identity = { path = "../../building-blocks/identity" }
 # The term certificate the takeover test approves as the deployment's operator.
 vera-client = { version = "0.3.0", default-features = false }
 # The node the tests host in their own process.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "cec1b85dfd0d59013c15975f42cbc41c8fcaadf0" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
 # The genesis record of a home that lists several devices' voter keys.
-vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "cec1b85dfd0d59013c15975f42cbc41c8fcaadf0" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
 commonware-codec.workspace = true
 edge = { path = "../../foundation/edge", features = ["testing"] }
 events = { path = "../../foundation/events" }

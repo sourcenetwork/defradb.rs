@@ -240,6 +240,8 @@ impl HostedNode {
     /// with [`TermRefusal::Approved`](vera_node::TermRefusal::Approved), whose
     /// change is the one it approved. A device whose certified transport key
     /// is enrolled refuses classical approval and uses `approve_hybrid_term`.
+    /// Classical approval requires verified absence of a transport binding at
+    /// or after the cut. An unavailable proof cannot establish that absence.
     /// A refusal fails with [`HostError::Approve`], [`HostError::term_refusal`] says which, and
     /// the node runs on.
     pub async fn approve_term(&self, change: &TermChange) -> crate::Result<DeviceApproval> {

@@ -56,6 +56,7 @@ fn a_closed_hub_confirms_its_members_join_and_a_node_it_refuses_hears_why_its_jo
 }
 
 #[test]
+#[mantra_macros::req_test("defra.cli.hub.relay")]
 fn a_stopped_relay_releases_its_listen_address() {
     run(async {
         let edge = edge::testing::edge();

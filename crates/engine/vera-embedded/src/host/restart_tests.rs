@@ -185,6 +185,15 @@ async fn a_device_with_no_enrolled_transport_can_still_approve_a_classical_term(
         .device_transport_enrolled_at_least(&device.as_ref().try_into().unwrap(), change.cut.height)
         .await
         .unwrap());
+    // A future cut has no proof on this idle home. Refusal must not
+    // consume the vote for the same term at the certified cut.
+    let mut unavailable = change.clone();
+    unavailable.cut.height += 1;
+    assert!(matches!(
+        host.approve_term(&unavailable).await,
+        Err(Error::Host(HostError::Administration(message)))
+            if message.starts_with("vera_getCurrentRecordProof:")
+    ));
     let approval = host.approve_term(&change).await.unwrap();
     assert_eq!(host.approve_term(&change).await.unwrap(), approval);
     let mut conflicting = change;
