@@ -179,17 +179,26 @@ pub enum BackupError {
 /// A chain whose files do not form one: what a verifier finds, each file
 /// named by its place in the chain until its caller, which holds the paths,
 /// names it (`defra.backup.car.verify.chain`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ChainError {
     /// The first file is an incremental, or names parents.
+    #[error("an incremental backup with no parent before it")]
     FirstIncremental,
     /// A later file is a full backup, at `position` in the chain.
+    #[error("a full backup, but the chain before it is not empty")]
     LaterFull(usize),
     /// A file whose parents are not the files before it.
+    #[error("names parents {}, not the files before it", join_cids(&.0.names))]
     Order(ChainOrder),
     /// A later file whose collections differ from the base's.
+    #[error(
+        "covers {}, not those of the base: {}",
+        named(&.0.covered),
+        named(&.0.base)
+    )]
     Collections(ChainCollections),
     /// A later file from another node than the base's.
+    #[error("was made by another node than the base")]
     Node(usize),
 }
 
@@ -227,38 +236,6 @@ impl ChainError {
                 path.display(),
                 base.display()
             ),
-        }
-    }
-}
-
-impl std::error::Error for ChainError {}
-
-impl std::fmt::Display for ChainError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ChainError::FirstIncremental => {
-                f.write_str("an incremental backup with no parent before it")
-            }
-            ChainError::LaterFull(_) => {
-                f.write_str("a full backup, but the chain before it is not empty")
-            }
-            ChainError::Order(order) => write!(
-                f,
-                "names parents {}, not the files before it",
-                order
-                    .names
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            ChainError::Collections(collections) => write!(
-                f,
-                "covers {}, not those of the base: {}",
-                named(&collections.covered),
-                named(&collections.base)
-            ),
-            ChainError::Node(_) => f.write_str("was made by another node than the base"),
         }
     }
 }

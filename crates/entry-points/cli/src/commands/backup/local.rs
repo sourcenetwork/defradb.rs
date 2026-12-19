@@ -412,7 +412,10 @@ mod tests {
                     .await
                     .unwrap();
 
-                let refusal = restore_as(&database, &config, &pool, &None, &backup, &path)
+                check_may_import(&database, &config, &pool, &None)
+                    .await
+                    .expect("a development store may import");
+                let refusal = restore_as(&database, &None, &backup, &path)
                     .await
                     .expect_err("accepted a malformed backup");
                 assert_eq!(refusal.to_string(), "the file is not a DefraDB backup");
