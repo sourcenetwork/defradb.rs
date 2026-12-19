@@ -1,7 +1,7 @@
 use crate::vera_rs::client::ClientError;
-use alloy_primitives::Bytes;
+use alloy_primitives::{Address, Bytes, B256};
 use regolith::sync::OwnedMutexGuard;
-use vera_domain::{ExecutionReceipt, NativeTx};
+use vera_domain::{ExecutionReceipt, NativeRequest};
 use vera_modules::acp::types::PolicyCmd;
 
 use super::{policy_cmd, NativeWorker, ProviderError, VeraRsProvider, ACP_ADDRESS};
@@ -21,6 +21,7 @@ pub(super) enum Note {
 pub(super) struct ConfirmedSubmission {
     pub receipt: ExecutionReceipt,
     pub revision: u64,
+    pub block_hash: B256,
     pub sequence: u64,
 }
 
@@ -103,6 +104,14 @@ impl VeraRsProvider {
     /// Submits `data` and returns its verified receipt, a refusal included,
     /// for a caller that answers a refusal itself.
     pub(super) async fn confirm_tx(&self, data: Bytes) -> crate::Result<ConfirmedSubmission> {
+        self.confirm_module_tx(ACP_ADDRESS, data).await
+    }
+
+    pub(super) async fn confirm_module_tx(
+        &self,
+        target: Address,
+        data: Bytes,
+    ) -> crate::Result<ConfirmedSubmission> {
         self.admitted().await?;
         let mut worker = nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
             .await
@@ -112,8 +121,10 @@ impl VeraRsProvider {
         // changes still to owe again.
         self.follower.admit()?;
         if let Some(wire) = worker.pending().map(<[u8]>::to_vec) {
-            let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
-            let retry = tx.target == ACP_ADDRESS && tx.calldata == data;
+            let tx = NativeRequest::decode_wire(&wire)
+                .map(NativeRequest::into_native)
+                .map_err(unavailable)?;
+            let retry = tx.target == target && tx.calldata == data;
             // Noted even when its bytes are ours: the drainer may have
             // journaled them and know the request by its digest alone.
             let (recovered, confirmed) = self
@@ -127,7 +138,7 @@ impl VeraRsProvider {
         let (worker, wire) = self
             .edge
             .spawn_blocking(move || {
-                let wire = worker.prepare(ACP_ADDRESS, data)?.to_vec();
+                let wire = worker.prepare(target, data)?.to_vec();
                 Ok::<_, ProviderError>((worker, wire))
             })
             .await
@@ -153,9 +164,25 @@ impl VeraRsProvider {
         note: Note,
         start: Start,
     ) -> crate::Result<(OwnedMutexGuard<NativeWorker>, ConfirmedSubmission)> {
-        let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
+        let (worker, wire) = if start == Start::Ask && worker.needs_hybrid_recovery() {
+            self.edge
+                .spawn_blocking(move || {
+                    let mut worker = worker;
+                    let wire = worker.recover_wire(&wire)?;
+                    Ok::<_, ProviderError>((worker, wire))
+                })
+                .await
+                .map_err(unavailable)??
+        } else {
+            (worker, wire)
+        };
+        let tx = NativeRequest::decode_wire(&wire)
+            .map(NativeRequest::into_native)
+            .map_err(unavailable)?;
         let hash = tx.tx_id().0;
-        let (client, trusted, wire) = (&self.client, &self.trusted, &wire);
+        let check_module_term = tx.target != ACP_ADDRESS;
+        let chain = &self.follower.chain;
+        let (client, trusted, wire) = (&self.client, &self.trust, &wire);
         let response = nuclei::time::timeout(
             self.sync_timeout,
             until_receipt(
@@ -163,7 +190,12 @@ impl VeraRsProvider {
                 &self.receipt_fallback,
                 start,
                 move || async move {
-                    match client.receipt(hash, trusted).await {
+                    match client.receipt_with_live_finality(hash, trusted).await {
+                        Ok(Some(response))
+                            if check_module_term && !chain.admitted(&response)? =>
+                        {
+                            Ok(None)
+                        }
                         Ok(found) => Ok(found),
                         Err(error) if error.client_error().is_some_and(ClientError::retryable) => {
                             Ok(None)
@@ -195,18 +227,26 @@ impl VeraRsProvider {
             ))
         })??;
         let revision = response.revision.height;
+        let block_hash = response.revision.block_hash.parse().map_err(unavailable)?;
         edge::compat(
             self.light_client
                 .wait_for_height(revision, self.sync_timeout),
         )
         .await
         .map_err(unavailable)?;
-        let trusted = self.trusted;
+        if check_module_term && !chain.admitted(&response)? {
+            return Err(unavailable(format!(
+                "receipt for {hash:#x} was superseded by a new term; request retained"
+            )));
+        }
+        let trusted = self.trust.clone();
         self.edge
             .spawn_blocking(move || {
                 let mut worker = worker;
-                if note == Note::Keep {
-                    let receipt = response.verify(hash, &trusted).map_err(unavailable)?;
+                if note == Note::Keep && tx.target == ACP_ADDRESS {
+                    let receipt = response
+                        .verify_with_finality(hash, &trusted)
+                        .map_err(unavailable)?;
                     worker.note(Noted {
                         digest: owed_request_digest(&tx.calldata),
                         tx: format!("{hash:#x}"),
@@ -220,6 +260,7 @@ impl VeraRsProvider {
                     ConfirmedSubmission {
                         receipt,
                         revision,
+                        block_hash,
                         sequence: tx.nonce,
                     },
                 ))

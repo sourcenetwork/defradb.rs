@@ -6,7 +6,7 @@ use storage::corekv::{
 use storage::keys::peerstore::{ReplicatorIncarnationKey, ReplicatorKey};
 use storage::stores::peerstore::{decode_retry_marker_generation, encode_retry_marker_generation};
 
-use crate::{P2PError, P2PErrorExt as _, P2PResult};
+use crate::{P2PError, P2PResult};
 
 #[cfg(test)]
 #[path = "../tests/unit/replicator_persist.rs"]

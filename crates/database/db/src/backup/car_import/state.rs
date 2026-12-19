@@ -526,6 +526,7 @@ fn order_fields(fields: &mut [FieldDescription], order: &[String]) {
 pub(super) async fn activate(
     caller: &RequestContext,
     database: &Arc<DB>,
+    header: Cid,
     context: &RequestContext,
     versions: &[VersionState],
 ) -> crate::Result<()> {
@@ -537,6 +538,7 @@ pub(super) async fn activate(
             activate_unserved(
                 caller,
                 database,
+                header,
                 context,
                 &name,
                 &collection_id,
@@ -601,6 +603,7 @@ pub(super) async fn activate(
         for field in encrypted {
             database.add_encrypted_index(&name, field).await?;
         }
+        database.await_index_backfills(&collection_id).await?;
         built(database, &collection_id, &version.indexes).await?;
     }
     Ok(())
@@ -650,6 +653,7 @@ async fn built(database: &Arc<DB>, collection_id: &str, indexes: &[IndexDef]) ->
 async fn activate_unserved(
     caller: &RequestContext,
     database: &Arc<DB>,
+    header: Cid,
     context: &RequestContext,
     name: &str,
     collection_id: &str,
@@ -668,15 +672,37 @@ async fn activate_unserved(
         let activated = database
             .transact_db(move |txn| {
                 let (caller, context) = (staged_caller.clone(), staged_context.clone());
-                let (database, names, inputs) = (
+                let (database, names, inputs, header) = (
                     Arc::clone(&checking),
                     Arc::clone(&names),
                     staged_inputs.clone(),
+                    header,
                 );
                 Box::pin(async move {
                     super::run::allowed_in(&caller, &database, txn).await?;
                     let (name, collection_id, version_id) = &*names;
                     let systemstore = txn.systemstore()?;
+                    let key = CollectionKey::new(version_id).bytes();
+                    let Some(bytes) = systemstore.get(&key).await? else {
+                        return Err(BackupError::Corrupt(format!(
+                            "collection version {version_id} is not stored after its definition merged"
+                        ))
+                        .into());
+                    };
+                    let version: CollectionVersion =
+                        serde_json::from_slice(&bytes).map_err(|error| {
+                            BackupError::Corrupt(format!(
+                                "collection version {version_id} does not decode: {error}"
+                            ))
+                        })?;
+                    if version.collection_id != *collection_id {
+                        return Err(BackupError::CollectionVersionMismatch(Box::new((
+                            version_id.clone(),
+                            collection_id.clone(),
+                            version.collection_id,
+                        )))
+                        .into());
+                    }
                     match served(&systemstore, name).await? {
                         Some(served) if served.collection_id == *collection_id => Ok(false),
                         Some(_) => Err(BackupError::CollectionClash(name.clone()).into()),
@@ -689,6 +715,9 @@ async fn activate_unserved(
                                     Some(&inputs),
                                 )
                                 .await?;
+                            let mark = super::record::collection_mark(&header, collection_id);
+                            let value = super::record::caller_value(&caller);
+                            systemstore.set(&mark, &value).await?;
                             Ok(true)
                         }
                     }
@@ -879,19 +908,22 @@ pub(super) fn revocations(
     Ok(tuples)
 }
 
-/// Whether the document `doc_id` was created by `headers`, the backup's file
+/// Whether the object `object_id` (the document, or the collection with
+/// `collection`) was created for `caller_value` by `headers`, the backup's file
 /// and the chain's before it.
 async fn created(
     systemstore: &datastore::NamespaceView,
     headers: &[Cid],
-    doc_id: &str,
+    collection: bool,
+    object_id: &str,
+    caller_value: &[u8],
 ) -> crate::Result<bool> {
     for header in headers {
-        if systemstore
-            .get(&super::record::doc_mark(header, doc_id))
-            .await?
-            .is_some()
-        {
+        let mark = match collection {
+            true => super::record::collection_mark(header, object_id),
+            false => super::record::doc_mark(header, object_id),
+        };
+        if systemstore.get(&mark).await?.as_deref() == Some(caller_value) {
             return Ok(true);
         }
     }
@@ -976,13 +1008,24 @@ pub(super) async fn store_relationships(
                 super::run::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
                 let store = acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
+                let caller_value = super::record::caller_value(&caller);
                 for (policy_id, collection, relationship) in tuples.iter() {
-                    if !collection
-                        && !created(&systemstore, &headers, &relationship.object_id).await?
+                    if !created(
+                        &systemstore,
+                        &headers,
+                        *collection,
+                        &relationship.object_id,
+                        &caller_value,
+                    )
+                    .await?
                     {
-                        return Err(BackupError::ForeignRelationship(
-                            relationship.object_id.clone(),
-                        )
+                        return Err(if *collection {
+                            BackupError::ForeignCollectionRelationship(
+                                relationship.object_id.clone(),
+                            )
+                        } else {
+                            BackupError::ForeignRelationship(relationship.object_id.clone())
+                        }
                         .into());
                     }
                     let Some(policy) = store.get_policy(policy_id).await.map_err(corrupt)? else {

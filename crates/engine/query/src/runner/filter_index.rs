@@ -14,6 +14,15 @@ use crate::txn::TransactionRegistry;
 
 use super::{DocFetcher, QueryRunner};
 
+/// The documents an index names for a mutation's filter.
+pub(super) struct IndexCandidates {
+    /// The live candidates, in collection order.
+    pub docs: Vec<Document>,
+    /// Whether reading them decided nothing, so the mutation still owes a
+    /// decision read of what its outcome rests on.
+    pub undecided: bool,
+}
+
 impl<F, R> QueryRunner<F, R>
 where
     F: DocFetcher + 'static,
@@ -24,16 +33,23 @@ where
     ///
     /// The index narrows the candidates; the caller still matches `filter`
     /// against each document. The scan is a query read and decides nothing.
-    /// The documents are read as the collection scan this replaces reads
-    /// them: validated over `decided_on` alone when the fetcher can narrow
-    /// the check.
+    /// The candidate read validates the deletion marker and stored version,
+    /// not the candidate fields. A concurrent delete of any candidate fails
+    /// the commit, but a field write to a rejected candidate normally does
+    /// not. An older candidate migrated and written back in a writable
+    /// transaction is an exception: the writeback validates the stored value.
+    /// The caller owes the decision: update, delete and matching upsert
+    /// reread each document they keep, and [`Self::decide_no_match`] covers
+    /// an upsert with no match before ACP filtering. A fetcher with no
+    /// candidate read validates each document, over `decided_on` alone
+    /// when it can narrow the check.
     pub(super) async fn index_filter_candidates(
         &self,
         collection: &CollectionVersion,
         filter: &Filter,
         decided_on: Option<&RapidHashSet<String>>,
         fetcher: &dyn crate::fetcher::DocFetcher,
-    ) -> Result<Option<Vec<Document>>> {
+    ) -> Result<Option<IndexCandidates>> {
         if !fetcher.supports_index_queries() {
             return Ok(None);
         }
@@ -45,7 +61,16 @@ where
         };
         let name = &collection.name;
         if ids.is_empty() {
-            return Ok(Some(Vec::new()));
+            return Ok(Some(IndexCandidates {
+                docs: Vec::new(),
+                undecided: false,
+            }));
+        }
+        if let Some(docs) = fetcher.get_candidates_by_ids(name, &ids).await? {
+            return Ok(Some(IndexCandidates {
+                docs,
+                undecided: true,
+            }));
         }
         let projected = match decided_on {
             Some(fields) => fetcher.get_by_ids_projected(name, &ids, fields).await?,
@@ -55,7 +80,42 @@ where
             Some(found) => found,
             None => fetcher.get_by_ids(name, &ids).await?,
         };
-        Ok(Some(found.into_docs()))
+        Ok(Some(IndexCandidates {
+            docs: found.into_docs(),
+            undecided: false,
+        }))
+    }
+
+    /// Decide that `filter` matches none of `candidates`, for an upsert that
+    /// then adds a document and reads nothing again: each candidate is read
+    /// validated over the fields the filter compares, or whole when the
+    /// fetcher cannot narrow the check, so a concurrent change that makes
+    /// one match fails the commit.
+    pub(super) async fn decide_no_match(
+        &self,
+        collection: &CollectionVersion,
+        filter: &Filter,
+        candidates: &[Document],
+        fetcher: &dyn crate::fetcher::DocFetcher,
+    ) -> Result<()> {
+        let ids: Vec<String> = candidates
+            .iter()
+            .filter_map(|doc| doc.id().map(ToString::to_string))
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let name = &collection.name;
+        let compared = crate::update_parts::compared(collection, filter)
+            .map(|fields| fields.into_iter().collect::<RapidHashSet<String>>());
+        let projected = match &compared {
+            Some(fields) => fetcher.get_by_ids_projected(name, &ids, fields).await?,
+            None => None,
+        };
+        if projected.is_none() {
+            fetcher.get_by_ids(name, &ids).await?;
+        }
+        Ok(())
     }
 }
 

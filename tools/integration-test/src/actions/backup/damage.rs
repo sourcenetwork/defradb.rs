@@ -25,6 +25,8 @@ use crate::test_case::State;
 /// - `end_padding`: that many bytes of blocks no record names, that do not
 ///   compress, just before the trailer;
 /// - `version_policy`: each version record without a policy given this one;
+/// - `version_collection`: each version record's collection replaced by the
+///   collection ID captured under this name;
 /// - `relationship_object`: each relationship record's document replaced by
 ///   the capture of that name;
 /// - `relationship_relation`: each relationship record's relation replaced
@@ -43,13 +45,32 @@ use crate::test_case::State;
 ///   no genesis replaced by a commit merging it with a parent the file does
 ///   not hold, written right after that head; the commit and the parent kept
 ///   as the captures `forged` and `ghost`;
+/// - `forge_parent_later`: the same for the second such document record, so
+///   an earlier document can fail on its own first;
+/// - `missing_head_on_first`: a head no block in the file holds added to the
+///   first document record's heads, kept as the capture `missingHead`, so
+///   its head lookup is awaited while later documents merge;
+/// - `missing_head_on_last`: the same for the last document record, kept as
+///   the capture `missingHeadLast`;
+/// - `missing_later_genesis`: the last document record's genesis replaced by
+///   a block the file does not hold, so its head lookup fails after the
+///   earlier documents' heads are queued to merge;
 /// - `cut_before_trailer`: each section a frame of its own, and the file
 ///   ended before the trailer, the section before it left out with it, so
 ///   an import reads every frame but the last and stops for want of a
 ///   trailer;
 /// - `tamper_seal`: the trailer's seal kept with one bit of its signature
 ///   flipped, so the seal no longer covers the file's claims and nothing
-///   else in the file changes (`defra.backup.car.seal.verify`).
+///   else in the file changes (`defra.backup.car.seal.verify`);
+/// - `cut_after_document_blocks`: each section a frame of its own, and the
+///   file ended after the first document record and this many blocks after
+///   it, before any later record: an import reads those blocks and a full
+///   write batch of them is stored, with the document's genesis mark, while
+///   its head is never merged;
+/// - `two_records_one_head`: the first two document records with a head
+///   past their genesis both name the second's head, whose block is written
+///   just before the trailer, so two records claim a head the file has not
+///   delivered yet; the head is kept as the capture `repeatedHead`.
 ///
 /// Then keeps only its first `keep` bytes, and flips every bit of its middle
 /// byte when `flip_middle` is set. The damaged copy is kept under `into`,
@@ -81,6 +102,8 @@ pub struct DamageBackup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_policy: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_collection: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relationship_object: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relationship_relation: Option<String>,
@@ -95,9 +118,21 @@ pub struct DamageBackup {
     #[serde(default)]
     pub forge_parent: bool,
     #[serde(default)]
+    pub forge_parent_later: bool,
+    #[serde(default)]
+    pub missing_head_on_first: bool,
+    #[serde(default)]
+    pub missing_head_on_last: bool,
+    #[serde(default)]
+    pub missing_later_genesis: bool,
+    #[serde(default)]
     pub cut_before_trailer: bool,
     #[serde(default)]
     pub tamper_seal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_after_document_blocks: Option<usize>,
+    #[serde(default)]
+    pub two_records_one_head: bool,
 }
 
 impl DamageBackup {
@@ -109,14 +144,21 @@ impl DamageBackup {
             || self.late_block
             || self.end_padding > 0
             || self.version_policy.is_some()
+            || self.version_collection.is_some()
             || self.relationship_object.is_some()
             || self.relationship_relation.is_some()
             || self.policy_late
             || self.forge_genesis
             || self.forge_coll
             || self.forge_parent
+            || self.forge_parent_later
+            || self.missing_head_on_first
+            || self.missing_head_on_last
+            || self.missing_later_genesis
             || self.cut_before_trailer
             || self.tamper_seal
+            || self.cut_after_document_blocks.is_some()
+            || self.two_records_one_head
     }
 }
 
@@ -131,16 +173,28 @@ impl Action for DamageBackup {
         let mut bytes =
             std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         if self.rewrites() {
-            let object =
-                self.relationship_object
-                    .as_ref()
-                    .map(|name| match state.captures.get(name) {
-                        Some(Value::String(object)) => object.clone(),
-                        other => panic!("capture {name} is not a document ID: {other:?}"),
-                    });
+            let capture_string = |name: &String, what: &str| match state.captures.get(name) {
+                Some(Value::String(value)) => value.clone(),
+                other => panic!("capture {name} is not a {what}: {other:?}"),
+            };
+            let object = self
+                .relationship_object
+                .as_ref()
+                .map(|name| capture_string(name, "document ID"));
+            let version_collection = self.version_collection.as_ref().map(|name| {
+                let value = capture_string(name, "collection ID");
+                Cid::try_from(value.as_str())
+                    .unwrap_or_else(|e| panic!("capture {name} is not a collection CID: {e}"))
+            });
             let mut captured = Vec::new();
-            bytes = rewrite(self, object.as_deref(), &bytes, &mut captured)
-                .unwrap_or_else(|e| panic!("rewrite {}: {e}", path.display()));
+            bytes = rewrite(
+                self,
+                object.as_deref(),
+                version_collection.as_ref(),
+                &bytes,
+                &mut captured,
+            )
+            .unwrap_or_else(|e| panic!("rewrite {}: {e}", path.display()));
             capture(state, captured);
         }
         if self.tamper_block {
@@ -307,12 +361,14 @@ fn events(bytes: &[u8]) -> car::Result<Vec<Event>> {
 fn rewrite(
     damage: &DamageBackup,
     object: Option<&str>,
+    version_collection: Option<&Cid>,
     bytes: &[u8],
     captured: &mut Vec<(&'static str, Cid)>,
 ) -> car::Result<Vec<u8>> {
     // A cut file has a frame a section, so every section before the cut is a
     // whole frame a reader applies.
-    let options = match damage.cut_before_trailer {
+    let cut = damage.cut_before_trailer || damage.cut_after_document_blocks.is_some();
+    let options = match cut {
         true => WriterOptions {
             frame_target: 1,
             ..WriterOptions::default()
@@ -323,7 +379,24 @@ fn rewrite(
     let mut out = Vec::new();
     let mut late_policies: Vec<Record> = Vec::new();
     let mut first_doc = true;
+    let mut doc_blocks = 0usize;
+    let mut repeated_head: Option<Cid> = None;
+    let mut repeated_block: Option<(Cid, Vec<u8>)> = None;
     let all = events(bytes)?;
+    // Two documents name the second one's head, whose block leaves its place
+    // for the trailer.
+    if damage.two_records_one_head {
+        let mut docs = all.iter().filter_map(|event| match event {
+            Event::Record(Record::Doc(doc)) if !doc.heads.contains(&doc.genesis) => Some(doc),
+            _ => None,
+        });
+        let target = docs.nth(1).map(|doc| doc.heads[0]);
+        repeated_head = target;
+        if let Some(head) = target {
+            captured.push(("repeatedHead", head));
+        }
+    }
+    let mut renamed_first = false;
     // The genesis a forged record names, with its block.
     let fresh: Option<(Cid, Vec<u8>)> = damage
         .forge_genesis
@@ -343,11 +416,36 @@ fn rewrite(
             })
         });
     let mut forged_block: Option<(Cid, Vec<u8>)> = None;
-    let forged = damage.forge_parent.then(|| forge_parent(&all)).flatten();
+    let last_document = all
+        .iter()
+        .filter(|event| matches!(event, Event::Record(Record::Doc(_))))
+        .count();
+    let mut documents = 0usize;
+    let missing_genesis = damage.missing_later_genesis.then(|| {
+        generate_cid_from_bytes(b"a genesis the backup leaves out").expect("a CID for the genesis")
+    });
+    let missing_head = damage.missing_head_on_first.then(|| {
+        generate_cid_from_bytes(b"a head the backup leaves out").expect("a CID for the head")
+    });
+    let missing_head_last = damage.missing_head_on_last.then(|| {
+        generate_cid_from_bytes(b"a last head the backup leaves out")
+            .expect("a CID for the last head")
+    });
+    let forged = (damage.forge_parent || damage.forge_parent_later)
+        .then(|| forge_parent(&all, damage.forge_parent_later))
+        .flatten();
     if let Some(forged) = &forged {
         captured.extend([("forged", forged.cid), ("ghost", forged.ghost)]);
     }
     for event in all {
+        if let Some(limit) = damage.cut_after_document_blocks {
+            if !first_doc
+                && doc_blocks >= limit
+                && !matches!(event, Event::Unknown { .. } | Event::End)
+            {
+                break;
+            }
+        }
         let mut chunks = Vec::new();
         match event {
             Event::Header(header) => {
@@ -358,6 +456,9 @@ fn rewrite(
             }
             Event::Block { bytes, .. } if damage.keys_dropped && is_encryption(&bytes) => continue,
             Event::Block { bytes, .. } if damage.unsigned && is_signature(&bytes) => continue,
+            Event::Block { cid, bytes } if repeated_head == Some(cid) => {
+                repeated_block = Some((cid, bytes));
+            }
             Event::Block { cid, bytes } => {
                 if damage.unsigned
                     && !captured.iter().any(|(name, _)| *name == "unsigned")
@@ -368,6 +469,9 @@ fn rewrite(
                 chunks.extend(writer.block(&cid, &bytes)?);
                 if let Some(forged) = forged.as_ref().filter(|forged| forged.head == cid) {
                     chunks.extend(writer.block(&forged.cid, &forged.bytes)?);
+                }
+                if !first_doc && damage.cut_after_document_blocks.is_some() {
+                    doc_blocks += 1;
                 }
             }
             Event::Record(Record::Doc(doc))
@@ -392,8 +496,35 @@ fn rewrite(
                         *head = forged.cid;
                     }
                 }
+                if let Record::Doc(doc) = &mut record {
+                    documents += 1;
+                    if documents == 1 {
+                        if let Some(ghost) = missing_head {
+                            if !doc.heads.contains(&ghost) {
+                                doc.heads.push(ghost);
+                                doc.heads.sort_by_key(Cid::to_string);
+                                captured.push(("missingHead", ghost));
+                            }
+                        }
+                    }
+                    if documents == last_document {
+                        if let Some(genesis) = missing_genesis {
+                            doc.genesis = genesis;
+                        }
+                        if let Some(ghost) = missing_head_last {
+                            if !doc.heads.contains(&ghost) {
+                                doc.heads.push(ghost);
+                                doc.heads.sort_by_key(Cid::to_string);
+                                captured.push(("missingHeadLast", ghost));
+                            }
+                        }
+                    }
+                }
                 match &mut record {
                     Record::State(StateRecord::Version(version)) => {
+                        if let Some(collection_id) = version_collection {
+                            version.collection_id = *collection_id;
+                        }
                         if let (None, Some((id, resource))) =
                             (&version.policy, &damage.version_policy)
                         {
@@ -413,6 +544,12 @@ fn rewrite(
                     }
                     _ => {}
                 }
+                if let (Record::Doc(doc), Some(head)) = (&mut record, repeated_head) {
+                    if !doc.heads.contains(&doc.genesis) && !renamed_first {
+                        doc.heads = vec![head];
+                        renamed_first = true;
+                    }
+                }
                 let doc = matches!(record, Record::Doc(_));
                 chunks.extend(writer.record(&record)?);
                 if let Some((cid, bytes)) = forged_block.take() {
@@ -428,7 +565,7 @@ fn rewrite(
                     }
                 }
             }
-            Event::Trailer { .. } if damage.cut_before_trailer => break,
+            Event::Trailer { .. } if cut => break,
             Event::Trailer { record, .. } if damage.tamper_seal => {
                 // The trailer written again with its seal's signature one bit
                 // off: the claims are the sections' own, so only the seal
@@ -443,6 +580,9 @@ fn rewrite(
                 chunks.extend(writer.finish_with(Some(&seal))?.chunks);
             }
             Event::Trailer { .. } => {
+                if let Some((cid, bytes)) = repeated_block.take() {
+                    chunks.extend(writer.block(&cid, &bytes)?);
+                }
                 if damage.late_block {
                     let (cid, bytes) = padding(64, 0x1a, false).remove(0);
                     captured.push(("lateBlock", cid));
@@ -470,11 +610,11 @@ struct ForgedParent {
     ghost: Cid,
 }
 
-/// The head of the first document record whose heads hold no genesis, a
-/// document updated since it was created, merged with a parent no file
-/// holds: the head's own commit, one priority higher, naming both as its
-/// parents, unsigned.
-fn forge_parent(all: &[Event]) -> Option<ForgedParent> {
+/// The head of the first (or, with `later`, the second) document record
+/// whose heads hold no genesis, a document updated since it was created,
+/// merged with a parent no file holds: the head's own commit, one priority
+/// higher, naming both as its parents, unsigned.
+fn forge_parent(all: &[Event], later: bool) -> Option<ForgedParent> {
     let block_of = |head: &Cid| {
         all.iter().find_map(|event| match event {
             Event::Block { cid, bytes } if cid == head => Block::from_dag_cbor(bytes).ok(),
@@ -482,13 +622,19 @@ fn forge_parent(all: &[Event]) -> Option<ForgedParent> {
         })
     };
     // A document's composite head past its genesis: its field heads are
-    // merged through it, never on their own.
+    // merged through it, never on their own. `later` skips the first such
+    // document, so an earlier document can fail on its own first.
+    let mut seen = 0usize;
     let (head, mut block) = all.iter().find_map(|event| match event {
-        Event::Record(Record::Doc(doc)) => doc.heads.iter().find_map(|head| {
-            let block = block_of(head)?;
-            (*head != doc.genesis && matches!(block.delta, CrdtDelta::Composite(_)))
-                .then_some((*head, block))
-        }),
+        Event::Record(Record::Doc(doc)) => {
+            let found = doc.heads.iter().find_map(|head| {
+                let block = block_of(head)?;
+                (*head != doc.genesis && matches!(block.delta, CrdtDelta::Composite(_)))
+                    .then_some((*head, block))
+            })?;
+            seen += 1;
+            (seen > usize::from(later)).then_some(found)
+        }
         _ => None,
     })?;
     let ghost = generate_cid_from_bytes(b"a parent the backup leaves out").ok()?;

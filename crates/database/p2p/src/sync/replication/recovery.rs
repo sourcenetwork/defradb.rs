@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 
-use blockstore::Blockstore;
-
 use super::config::ReplicationConfig;
 use super::handlers::handle_block_received;
 use super::result::ReplicationResult;
@@ -35,12 +33,11 @@ use crate::transport::P2PTransport;
 /// Returns an error if:
 /// * The unmerged block list cannot be retrieved
 /// * One or more blocks failed to recover (returns `Error::RecoveryFailed`)
-pub async fn recover_unmerged<B, T, H>(
-    coordinator: Arc<SyncCoordinator<B, T>>,
+pub async fn recover_unmerged<T, H>(
+    coordinator: Arc<SyncCoordinator<T>>,
     handler: Arc<H>,
 ) -> crate::Result<Vec<ReplicationResult>>
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
     H: MergeHandler + 'static,
 {

@@ -274,7 +274,7 @@ async fn keys_under(db: &DB, prefix: Vec<u8>) -> usize {
 struct Node {
     db: Arc<DB>,
     blocks: Arc<DefraBlockstore>,
-    handler: DbMergeHandler<DefraBlockstore>,
+    handler: DbMergeHandler,
     index_id: u32,
 }
 

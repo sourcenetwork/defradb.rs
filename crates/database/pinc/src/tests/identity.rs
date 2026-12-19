@@ -23,16 +23,25 @@ use p2p::signing::sign_with_transport;
 use p2p::transport::{P2PTransport, PeerId, TransportEvent};
 
 #[test]
-fn the_peer_id_is_the_hex_of_the_seed_public_key_and_signatures_verify() {
+fn the_peer_id_is_the_tagged_hybrid_node_id_and_signatures_verify() {
     run(async {
         let seed = seed();
-        let expected = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
+        let expected = crate::identity::PincIdentity::from_ed_seed(&seed).unwrap();
         let node = TestNode::with_config(PincEndpointConfig::new(seed, loopback())).await;
-        assert_eq!(node.id.as_str(), hex::encode(expected.to_bytes()));
-        assert_eq!(node.transport.local_public_key_proto(), expected.to_bytes());
+        assert_eq!(node.id.as_str(), expected.peer_id().as_str());
+        assert!(node.id.as_str().starts_with("04."));
+        assert_eq!(
+            node.transport.local_public_key_proto(),
+            expected.public_key()
+        );
         let signature = node.transport.sign(b"message").unwrap();
-        let signature = ed25519_dalek::Signature::from_slice(&signature).unwrap();
-        expected.verify_strict(b"message", &signature).unwrap();
+        pinc_crypto::identity::verify_node(
+            &expected.keypair().node_id(),
+            expected.public_key(),
+            b"message",
+            &signature,
+        )
+        .unwrap();
         node.shutdown().await;
     });
 }
@@ -189,7 +198,8 @@ fn a_stalled_identity_request_releases_its_caller_and_later_ones_resolve() {
             Arc::new(ReplicatorRegistry::new()),
             Arc::new(PublishCounters::default()),
             Arc::new(FetchStats::default()),
-        );
+        )
+        .unwrap();
         let (peer_identity, did) = node_identity();
         let token = identity::new_token(
             peer_identity.as_ref(),

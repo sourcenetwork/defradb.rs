@@ -191,7 +191,7 @@ fn create_test_coordinator(
     replicators: Arc<ReplicatorRegistry>,
     peer_state: Arc<PeerStateTracker>,
 ) -> (
-    SyncCoordinator<TestBlockstore, NoopTransport>,
+    SyncCoordinator<NoopTransport>,
     crate::sync::SyncEventReceiver,
 ) {
     create_test_coordinator_with_rate_limiter(
@@ -208,7 +208,7 @@ fn create_test_coordinator_with_rate_limiter(
     peer_state: Arc<PeerStateTracker>,
     rate_limiter: Arc<PeerRateLimiter>,
 ) -> (
-    SyncCoordinator<TestBlockstore, NoopTransport>,
+    SyncCoordinator<NoopTransport>,
     crate::sync::SyncEventReceiver,
 ) {
     create_test_coordinator_with_options(
@@ -226,7 +226,7 @@ fn create_test_coordinator_with_sync_config(
     peer_state: Arc<PeerStateTracker>,
     sync_config: SyncConfig,
 ) -> (
-    SyncCoordinator<TestBlockstore, NoopTransport>,
+    SyncCoordinator<NoopTransport>,
     crate::sync::SyncEventReceiver,
 ) {
     create_test_coordinator_with_options(
@@ -245,7 +245,7 @@ fn create_test_coordinator_with_options(
     rate_limiter: Arc<PeerRateLimiter>,
     sync_config: SyncConfig,
 ) -> (
-    SyncCoordinator<TestBlockstore, NoopTransport>,
+    SyncCoordinator<NoopTransport>,
     crate::sync::SyncEventReceiver,
 ) {
     // Most limiter tests exercise one path at a time; share the injected
@@ -268,7 +268,7 @@ fn create_test_coordinator_with_split_limiters(
     rate_limiter: Arc<PeerRateLimiter>,
     request_rate_limiter: Arc<PeerRateLimiter>,
 ) -> (
-    SyncCoordinator<TestBlockstore, NoopTransport>,
+    SyncCoordinator<NoopTransport>,
     crate::sync::SyncEventReceiver,
 ) {
     create_test_coordinator_full(
@@ -289,7 +289,7 @@ fn create_test_coordinator_full(
     request_rate_limiter: Arc<PeerRateLimiter>,
     sync_config: SyncConfig,
 ) -> (
-    SyncCoordinator<TestBlockstore, NoopTransport>,
+    SyncCoordinator<NoopTransport>,
     crate::sync::SyncEventReceiver,
 ) {
     let transport = NoopTransport::new();
@@ -333,7 +333,7 @@ where
 fn create_test_coordinator_with_blockstore<B>(
     params: TestCoordinatorParams<B>,
 ) -> (
-    SyncCoordinator<B, NoopTransport>,
+    SyncCoordinator<NoopTransport>,
     crate::sync::SyncEventReceiver,
 )
 where
@@ -346,7 +346,7 @@ fn create_test_coordinator_with_blockstore_and_head_provider<B>(
     params: TestCoordinatorParams<B>,
     head_provider: Arc<dyn DocumentHeadProvider>,
 ) -> (
-    SyncCoordinator<B, NoopTransport>,
+    SyncCoordinator<NoopTransport>,
     crate::sync::SyncEventReceiver,
 )
 where
@@ -1290,9 +1290,8 @@ async fn recv_block_received(
 
 /// Test coordinators do not spawn the production receiver retry clock. Drive
 /// its single-owner boundary explicitly for a locally complete PushLog head.
-async fn dispatch_complete_pending<B, T>(coordinator: &SyncCoordinator<B, T>)
+async fn dispatch_complete_pending<T>(coordinator: &SyncCoordinator<T>)
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     let roots = coordinator.manager().pending_dag_cids();
@@ -1308,12 +1307,11 @@ where
         .expect("receiver clock dispatch should succeed"));
 }
 
-async fn recv_complete_pushlog<B, T>(
-    coordinator: &SyncCoordinator<B, T>,
+async fn recv_complete_pushlog<T>(
+    coordinator: &SyncCoordinator<T>,
     events: &mut crate::sync::SyncEventReceiver,
 ) -> SyncEvent
 where
-    B: Blockstore + 'static,
     T: P2PTransport,
 {
     dispatch_complete_pending(coordinator).await;
@@ -3502,7 +3500,7 @@ async fn gossip_document_topic_accepted_when_collection_subscribed() {
     assert_eq!(unfollowed_dropped(&coordinator).await, 0);
 }
 
-async fn unfollowed_dropped(coordinator: &SyncCoordinator<TestBlockstore, NoopTransport>) -> u64 {
+async fn unfollowed_dropped(coordinator: &SyncCoordinator<NoopTransport>) -> u64 {
     coordinator
         .sync_status()
         .await
@@ -4801,6 +4799,7 @@ async fn request_intake_uses_paced_limiter_separate_from_gossip_ladder() {
 }
 
 #[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.net.sync.quarantine.status")]
 async fn sync_status_surfaces_quarantine_counters() {
     let replicators = Arc::new(ReplicatorRegistry::new());
     let peer_state = Arc::new(PeerStateTracker::new());

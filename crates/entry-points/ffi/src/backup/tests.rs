@@ -255,8 +255,8 @@ fn a_stranger_is_refused_before_a_missing_file_is_opened() {
 fn the_import_keys_take_the_environment_only_when_no_key_is_named() {
     struct Named(Option<&'static str>);
     impl db::backup::KeyEnvironment for Named {
-        fn passphrase(&self) -> Option<String> {
-            None
+        fn passphrase(&self) -> db::Result<Option<String>> {
+            Ok(None)
         }
 
         fn identity(&self) -> Option<std::path::PathBuf> {
@@ -265,8 +265,23 @@ fn the_import_keys_take_the_environment_only_when_no_key_is_named() {
     }
     let none = super::import::identities_for("", "", &Named(None)).unwrap();
     assert!(none.is_none(), "nothing named, no environment: no keys");
-    let from_env = super::import::identities_for("", "", &Named(Some("/nonexistent/identity.txt")));
-    assert!(from_env.is_err(), "the environment's identity is read");
+    let from_env = super::import::identities_for("", "", &Named(Some("/nonexistent/identity.txt")))
+        .unwrap()
+        .expect("the environment names an identity");
+    assert!(
+        matches!(
+            db::backup::choose(b"not an age file", Some(from_env.clone())).unwrap(),
+            db::backup::Reading::Plaintext
+        ),
+        "a plaintext backup opens no environment identity"
+    );
+    let error = db::backup::decrypt_all(&from_env, db::backup::AGE_MAGIC).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("failed to read the identity file /nonexistent/identity.txt: "),
+        "the environment's identity is read when an encrypted backup opens: {error}"
+    );
     let named = super::import::identities_for("/nonexistent/caller.txt", "", &Named(None));
     assert!(named.is_err(), "the caller's identity is read");
 }
@@ -475,8 +490,8 @@ fn an_export_encrypts_and_an_import_reads_its_identity() {
     // cipher.
     struct Broken;
     impl db::backup::KeyEnvironment for Broken {
-        fn passphrase(&self) -> Option<String> {
-            Some("from the table".to_owned())
+        fn passphrase(&self) -> db::Result<Option<String>> {
+            Ok(Some("from the table".to_owned()))
         }
 
         fn identity(&self) -> Option<std::path::PathBuf> {
@@ -557,4 +572,210 @@ fn an_export_with_no_key_is_refused_naming_the_identity_option() {
     );
     close(target);
     close(node);
+}
+
+/// A second identity, the recipient's stranger.
+const OTHER_SECRET: &str =
+    "AGE-SECRET-KEY-19PYZ7KV5FPZX2AN43JD038V2MTHS7NDHKPWCGDLQEMZ3298ZME2SG5K4QC";
+
+/// An environment naming no key, so tests do not read the process's own.
+struct NoEnvironment;
+
+impl db::backup::KeyEnvironment for NoEnvironment {
+    fn passphrase(&self) -> db::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn identity(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+/// The systemstore keys of `node` under `prefix`.
+fn system_keys(node: usize, prefix: &[u8]) -> Vec<Vec<u8>> {
+    use storage::corekv::Iterator as _;
+    let database = crate::state::NODES
+        .get(node, |state| state.database.clone())
+        .expect("a node handle");
+    workers::block_on(async {
+        let txn = database.new_txn(true).await.unwrap();
+        let mut iterator = txn
+            .systemstore()
+            .unwrap()
+            .iterator(storage::corekv::IterOptions::new().with_prefix(prefix.to_vec()))
+            .await
+            .unwrap();
+        let mut keys = Vec::new();
+        while let Some(pair) = iterator.next().await.unwrap() {
+            keys.push(pair.key);
+        }
+        let _ = txn.discard();
+        keys
+    })
+    .unwrap()
+}
+
+/// A deterministic alphanumeric name of `len` bytes that does not compress to
+/// nothing, so a backup of two of them has more than one plaintext piece.
+fn varied(tag: &str, len: usize) -> String {
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut state = (tag.bytes().fold(0xcbf29ce484222325_u64, |mut hash, byte| {
+        hash ^= u64::from(byte);
+        hash.wrapping_mul(0x100000001b3)
+    })) as u32;
+    let mut value = String::with_capacity(len);
+    value.push_str(tag);
+    while value.len() < len {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        value.push(ALPHABET[(state >> 16) as usize % ALPHABET.len()] as char);
+    }
+    value
+}
+
+/// An import with a readable identity that does not open the archive is
+/// refused before the import turn is written (`defra.backup.car.encrypt`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.encrypt.keys")]
+fn an_import_with_a_wrong_identity_writes_no_import_turn() {
+    let node = development_node();
+    add_collection(node, "type User { name: String }");
+    query(
+        node,
+        r#"mutation { add_User(input: {name: "Alice"}) { _docID } }"#,
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("encrypted.car");
+    let path = cstr(&file.to_string_lossy());
+    let recipient = cstr(RECIPIENT);
+    ok(unsafe {
+        defra_backup_export(
+            node,
+            path.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            recipient.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+        )
+    });
+    let wrong = text_file(&directory, "wrong.txt", OTHER_SECRET);
+    let target = development_node();
+    let error = err(unsafe {
+        super::import::backup_import_with(
+            target,
+            path.as_ptr(),
+            wrong.as_ptr(),
+            ptr::null(),
+            0,
+            &NoEnvironment,
+        )
+    });
+    assert_eq!(error, "the backup's identity does not decrypt it");
+    assert!(
+        system_keys(target, b"/backup/").is_empty(),
+        "a wrong key wrote to the store"
+    );
+    close(target);
+    close(node);
+}
+
+/// A decryption failure after complete documents settles them and returns
+/// the decryption error without recording the archive
+/// (`defra.backup.car.import.batched`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.batched")]
+fn an_encrypted_import_that_fails_midstream_settles_completed_documents() {
+    let source = development_node();
+    add_collection(source, "type User { name: String }");
+    query(
+        source,
+        r#"mutation { add_User(input: {name: "first"}) { _docID } }"#,
+    );
+    let tags = [
+        "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+    ];
+    for tag in tags {
+        let name = varied(tag, 700_000);
+        let added = query(
+            source,
+            &format!(r#"mutation {{ add_User(input: {{name: "{name}"}}) {{ _docID }} }}"#),
+        );
+        assert!(
+            added["data"]["add_User"].is_array(),
+            "the source write failed: {added}"
+        );
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let intact = directory.path().join("intact.car");
+    let path = cstr(&intact.to_string_lossy());
+    let recipient = cstr(RECIPIENT);
+    ok(unsafe {
+        defra_backup_export(
+            source,
+            path.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            recipient.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+        )
+    });
+    close(source);
+    let mut cut_bytes = std::fs::read(&intact).unwrap();
+    cut_bytes.truncate(cut_bytes.len() - 64);
+    let cut = directory.path().join("cut.car");
+    std::fs::write(&cut, &cut_bytes).unwrap();
+    let cut_path = cstr(&cut.to_string_lossy());
+    let identity = text_file(&directory, "identity.txt", SECRET);
+
+    let target = development_node();
+    let error = err(unsafe {
+        super::import::backup_import_with(
+            target,
+            cut_path.as_ptr(),
+            identity.as_ptr(),
+            ptr::null(),
+            0,
+            &NoEnvironment,
+        )
+    });
+    assert_eq!(error, "the encrypted backup is truncated");
+    let restored_query = query(target, "{ User { _docID } }");
+    let restored = restored_query["data"]["User"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the restored query failed: {restored_query}"))
+        .len();
+    assert!(
+        (1..9).contains(&restored),
+        "the completed documents were not settled: {restored}"
+    );
+    assert!(
+        system_keys(target, b"/backup/imported/").is_empty(),
+        "a failed encrypted import recorded the archive"
+    );
+    // The archive was not recorded, so importing the intact file finishes it.
+    ok(unsafe {
+        super::import::backup_import_with(
+            target,
+            path.as_ptr(),
+            identity.as_ptr(),
+            ptr::null(),
+            0,
+            &NoEnvironment,
+        )
+    });
+    assert_eq!(
+        query(target, "{ User { _docID } }")["data"]["User"]
+            .as_array()
+            .unwrap()
+            .len(),
+        9
+    );
+    close(target);
 }

@@ -4,7 +4,7 @@
 use alloy_primitives::{Bytes, B256};
 use alloy_sol_types::SolCall as _;
 use regolith::sync::OwnedMutexGuard;
-use vera_domain::NativeTx;
+use vera_domain::NativeRequest;
 
 use super::submission::Note;
 use super::{policy_cmd, IAcp, NativeWorker, ProviderError, VeraRsProvider, ACP_ADDRESS};
@@ -82,7 +82,9 @@ impl VeraRsProvider {
         let mut worker = self.locked_worker().await?;
         let data = Bytes::copy_from_slice(request);
         if let Some(wire) = worker.pending().map(<[u8]>::to_vec) {
-            let pending = NativeTx::decode_wire(&wire).map_err(unavailable)?;
+            let pending = NativeRequest::decode_wire(&wire)
+                .map(NativeRequest::into_native)
+                .map_err(unavailable)?;
             if pending.target == ACP_ADDRESS && pending.calldata == data {
                 return Ok(format!("{:#x}", pending.tx_id().0));
             }
@@ -99,7 +101,9 @@ impl VeraRsProvider {
             })
             .await
             .map_err(unavailable)??;
-        let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
+        let tx = NativeRequest::decode_wire(&wire)
+            .map(NativeRequest::into_native)
+            .map_err(unavailable)?;
         Ok(format!("{:#x}", tx.tx_id().0))
     }
 
@@ -118,7 +122,9 @@ impl VeraRsProvider {
             .transpose()?;
         let worker = self.locked_worker().await?;
         if let Some(wire) = worker.pending().map(<[u8]>::to_vec) {
-            let pending = NativeTx::decode_wire(&wire).map_err(unavailable)?;
+            let pending = NativeRequest::decode_wire(&wire)
+                .map(NativeRequest::into_native)
+                .map_err(unavailable)?;
             let same_bytes =
                 pending.target == ACP_ADDRESS && owed_request_digest(&pending.calldata) == digest;
             if is_the_request(hash, pending.tx_id().0, same_bytes) {
@@ -139,11 +145,14 @@ impl VeraRsProvider {
         let noted = worker.noted(digest, recorded.as_deref(), floor).cloned();
         drop(worker);
         if let Some(hash) = hash {
-            match self.client.receipt(hash, &self.trusted).await {
+            let trust = &self.trust;
+            match self.client.receipt_with_live_finality(hash, trust).await {
                 // A receipt from blocks the newest term voided is no
                 // outcome: the request is not on the deployment's history.
                 Ok(Some(response)) if self.follower.chain.admitted(&response)? => {
-                    let receipt = response.verify(hash, &self.trusted).map_err(unavailable)?;
+                    let receipt = response
+                        .verify_with_finality(hash, trust)
+                        .map_err(unavailable)?;
                     return Ok(if receipt.success() {
                         OwedRequestOutcome::Applied
                     } else {

@@ -535,7 +535,8 @@ impl P2PTransport for TestTransport {
             completion.defer(query_id);
             return Ok(query_id);
         }
-        if let Some(completion) = self.early_success_completion.load().as_deref().cloned() {
+        let early_success = self.early_success_completion.load().as_deref().cloned();
+        if let Some(completion) = early_success {
             // A transport can report success once it has handed every block
             // on as an event; the coordinator dispatches those events and the
             // completion as independent tasks, so the poll owner can observe
@@ -551,13 +552,20 @@ impl P2PTransport for TestTransport {
                         .map(|data| (*cid, data.clone()))
                 })
                 .collect();
-            crate::rt::spawn(async move {
-                crate::rt::time::sleep(delay).await;
+            let ingest = async move {
                 for (cid, data) in blocks {
                     blockstore.put(&cid, &data).await.unwrap();
                 }
-            })
-            .detach();
+            };
+            if delay.is_zero() {
+                ingest.await;
+            } else {
+                crate::rt::spawn(async move {
+                    crate::rt::time::sleep(delay).await;
+                    ingest.await;
+                })
+                .detach();
+            }
             return Ok(query_id);
         }
         let streamed_blocks = self
@@ -904,7 +912,7 @@ async fn exact_selective_batch_does_not_wait_for_a_lost_completion_signal() {
         &root_cid,
         &[child_cid],
         &transport,
-        &blockstore,
+        blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
         &context,
         ClosureDepth::initial(),
@@ -941,7 +949,7 @@ async fn exact_selective_failure_before_waiter_registration_is_observed_immediat
         &root_cid,
         &[child_cid],
         &transport,
-        &blockstore,
+        blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
         &context,
         ClosureDepth::initial(),
@@ -1634,7 +1642,7 @@ async fn exact_selective_success_completion_waits_for_blocks_still_landing() {
         &root_cid,
         &[child_cid],
         &transport,
-        &blockstore,
+        blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
         &context,
         ClosureDepth::initial(),
@@ -1737,7 +1745,7 @@ async fn late_success_completion_keeps_the_full_landing_grace() {
         &root_cid,
         &[child_cid],
         &transport,
-        &blockstore,
+        blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
         &context,
         ClosureDepth::initial(),
@@ -1993,6 +2001,7 @@ async fn clock_owned_fetch_with_busy_permit(peer_busy: bool) {
             collection_id: "collection".to_string(),
             head_priority: None,
             creator: "creator".to_string(),
+            omitted_links: false,
             missing: RapidHashSet::from_iter([child_cid]),
             source_peer: Some(peer.to_string()),
             alternate_providers: Vec::new(),

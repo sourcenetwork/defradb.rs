@@ -55,10 +55,7 @@ impl FramePayload for defra_core::block::CompositeDeltaPayload {
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// The block and payload an entered frame merges, or `None` for a parent
     /// that is not held, does not decode, or carries another kind of delta:
     /// the walk skips such a parent. A restore has no peer to fetch a parent
@@ -77,7 +74,7 @@ where
             FrameSource::Root(block, payload) => return Ok(Some((block, payload))),
             FrameSource::Parent { child_cid } => child_cid,
         };
-        let data = match self.blockstore.get(cid).await {
+        let data = match self.cached_block_bytes(cid).await {
             Ok(Some(data)) => data,
             Ok(None) if metadata.is_restore => {
                 return Err(MergeError::RestoreMissingParent(Box::new((

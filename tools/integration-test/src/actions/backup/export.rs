@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use super::file::refuse_go;
 use super::files::{backup_failure, identities as keyed, inspect_file_with};
 use crate::clients::{CliRun, HttpRun};
-use crate::scenario::{Common, Failure, Op};
+use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
 use futures::future::{select, Either};
 use serde::{Deserialize, Serialize};
@@ -57,7 +57,7 @@ pub struct ExportBackup {
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_error: Option<String>,
+    pub expected_error: Option<Text>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -72,7 +72,7 @@ impl Op for ExportBackup {
     }
 
     fn expected_error(&self) -> Option<&str> {
-        self.expected_error.as_deref()
+        self.expected_error.as_ref().map(Text::as_str)
     }
 
     fn run(&self, state: &State) -> crate::Result<Value> {
@@ -84,18 +84,21 @@ impl Op for ExportBackup {
             force_unordered: self.force_unordered,
             ..Default::default()
         };
-        let identities = keyed(state, self.identity.as_deref(), self.passphrase.as_deref())?;
+        let identities = if self.parents.is_empty() {
+            None
+        } else {
+            keyed(state, self.identity.as_deref(), self.passphrase.as_deref())?
+        };
         if !self.parents.is_empty() {
             let parents: Vec<PathBuf> = self
                 .parents
                 .iter()
                 .map(|name| state.backups.path(name, false))
                 .collect::<crate::Result<Vec<_>>>()?;
-            let headers = state
-                .block_on(db::backup::read_headers(&parents, identities.as_ref()))
+            let chain = state
+                .block_on(db::backup::read_chain(&parents, identities.as_ref()))
                 .map_err(|e| Failure::operation(e.to_string()))?;
-            let sources = db::backup::file_sources(&parents, identities.clone());
-            options.parent = Some(db::backup::ChainInput::new(headers, sources));
+            options.parent = Some(chain);
         }
         let cipher = self.cipher(state)?;
         // An encrypted file carries the encryption blocks by default: its keys
@@ -238,11 +241,15 @@ impl HttpRun for ExportBackup {
             let file = path.clone();
             let cipher = action.cipher(state)?;
             let include_keys = include_keys || cipher.is_some();
-            let parents_keys = keyed(
-                state,
-                action.identity.as_deref(),
-                action.passphrase.as_deref(),
-            )?;
+            let parents_keys = if parents.is_empty() {
+                None
+            } else {
+                keyed(
+                    state,
+                    action.identity.as_deref(),
+                    action.passphrase.as_deref(),
+                )?
+            };
             state
                 .http_as(action.common.node(), identity, |client| async move {
                     client

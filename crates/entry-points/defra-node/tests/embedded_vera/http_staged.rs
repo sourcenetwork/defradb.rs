@@ -54,8 +54,10 @@ impl Home {
         let node = Node::builder()
             .with_http(defra_node::HttpConfig::with_listener(listener).unwrap())
             .with_embedded_vera(EmbeddedVeraConfig {
+                transport: Default::default(),
                 data_dir: directory.path().join("vera"),
                 deployment: EmbeddedVeraDeployment {
+                    sealed_bulletin: false,
                     chain_id,
                     threshold: 1,
                     operator_keys: vec![ACCOUNT_KEY.to_string()],
@@ -68,7 +70,7 @@ impl Home {
                 dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),
-                actor: EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),
+                actor: EmbeddedVeraActor::Secp256k1Key(vec![42; 32].into()),
                 rpc_listen: None,
                 worker_dir: directory.path().join("worker"),
                 keyring,

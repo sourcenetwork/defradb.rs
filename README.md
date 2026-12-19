@@ -107,8 +107,9 @@ just ci                # Reproduce the CI pipeline locally
 ### FFI release variants
 
 Every release ships FFI families that differ in what they carry: **full**
-(`defra-ffi_*`), with P2P over pinc and Lens migrations; and **lean**
-(`defra-ffi-lean_*`), with P2P over pinc and no Lens migrations. All of them
+(`defra-ffi_*`), with P2P over pinc, Lens migrations and Vera document ACP;
+and **lean** (`defra-ffi-lean_*`), with P2P over pinc and neither Lens
+migrations nor Vera. All of them
 expose the same `defra.h`
 and the same mobile JSON schema, so the choice is a size tradeoff and not an API
 one: configuring a capability the build does not carry fails with an explicit

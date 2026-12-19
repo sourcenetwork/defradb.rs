@@ -56,15 +56,18 @@ assert_present cli pinc
 # transport.
 assert_absent defra-node pinc
 assert_absent db pinc --no-default-features --features native
-# Vera clients stay off arkworks (vera-client default features).
-assert_absent defra-node ark-bls12-381
-assert_absent defra-node ark-ff
-assert_absent defra-node ark-bls12-381 --features embedded-vera
+# Vera 0.3 pulls arkworks through vera-client's default `arkworks` feature
+# (enabled by vera-light-client and vera-node) and ring through vera-jsonrpc's
+# workspace jsonrpsee `ws-client`. Restore the absence checks on these trees
+# once sourcenetwork/vera.rs#451 lands and the Vera pin moves.
+assert_present defra-node ark-bls12-381
+assert_present defra-node ark-ff
+assert_present defra-node ark-bls12-381 --features embedded-vera
 # TLS runs on AWS-LC everywhere; rustls never enables its ring provider, and
 # default defra-node/cli/ffi graphs stay ring-free (postgres/pgwire still pulls
 # ring via x509-certificate).
 assert_absent defra-node ring
-assert_absent defra-node ring --features embedded-vera
+assert_present defra-node ring --features embedded-vera
 assert_absent defra-node ring --no-default-features --features native
 assert_absent defra-node ring --no-default-features --features native,http,p2p
 assert_absent cli ring
@@ -114,10 +117,10 @@ assert_absent  ffi cosmrs "${LEAN_FFI[@]}"
 # No-transport ffi (#1653): no pinc anywhere in the graph.
 assert_absent ffi pinc --no-default-features --features native
 
-# Default ffi carries pinc and Lens migrations, and no Vera client: no FFI
-# option configures one.
+# Default ffi carries pinc, Lens migrations and the Vera client the vera_
+# options configure (#4122). The lean builds above still leave Vera out.
 assert_present ffi pinc
-assert_absent ffi vera
+assert_present ffi vera
 assert_present ffi wasmtime
 
 # Delegation minting (#3038) builds wherever a client runs: no vera.rs client

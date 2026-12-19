@@ -23,7 +23,7 @@ use car::{Event, Record, RecordKind};
 use cid::Cid;
 
 use super::chain::{ChainDocs, ChainEntry, ChainSource};
-use super::file_chain::FileCursor;
+use super::file_chain::{open, replay_cursor};
 use crate::backup::BackupError;
 
 /// A request frame's kind: the JSON request and the parent headers.
@@ -47,21 +47,24 @@ const MAX_FRAME: usize = MAX_RECORD + 1;
 /// so a chain of them keeps each file's range apart.
 pub async fn write_file(
     path: &Path,
+    expected: Option<Cid>,
     identities: Option<&crate::backup::Identities>,
     sink: &mut dyn super::emit::Emit,
 ) -> crate::Result<()> {
     frame(sink, FILE, &[]).await?;
-    write_entries(path, identities, sink).await
+    write_entries(path, expected, identities, sink).await
 }
 
 /// Writes the entries of the parent file at `path` as frames to `sink`: what a
 /// node spools after a file's boundary.
 async fn write_entries(
     path: &Path,
+    expected: Option<Cid>,
     identities: Option<&crate::backup::Identities>,
     sink: &mut dyn super::emit::Emit,
 ) -> crate::Result<()> {
-    let mut file = FileCursor::open(path, identities).await?;
+    let file = open(path).await?;
+    let mut file = replay_cursor(file, path, expected, identities).await?;
     while let Some(event) = file.next().await? {
         match event {
             Event::Record(Record::Doc(doc)) => {
@@ -73,6 +76,35 @@ async fn write_entries(
                 frame(sink, COLL, &bytes).await?;
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Writes the entries of an already-checked source to `sink` as frames: its
+/// boundary, then its entries, from the same open handle the source was
+/// checked from, so a path replaced after the check cannot change the body.
+pub async fn write_source(
+    source: &dyn super::chain::ChainSource,
+    sink: &mut dyn super::emit::Emit,
+) -> crate::Result<()> {
+    frame(sink, FILE, &[]).await?;
+    let mut docs = source.docs();
+    while let Some(entry) = docs.next().await? {
+        match entry {
+            super::chain::ChainEntry::Doc(doc) => {
+                let bytes = Record::Doc(doc).encode().map_err(BackupError::from)?;
+                frame(sink, DOC, &bytes).await?;
+            }
+            super::chain::ChainEntry::Coll {
+                collection_id,
+                heads,
+            } => {
+                let bytes = Record::Coll(car::CollRecord::new(collection_id, heads))
+                    .encode()
+                    .map_err(BackupError::from)?;
+                frame(sink, COLL, &bytes).await?;
+            }
         }
     }
     Ok(())
@@ -158,14 +190,15 @@ impl ChainSpool {
     /// The parent files' entries, one source a file, for as long as the spool
     /// is kept: an export streams its response after the request that spooled
     /// it has answered, so the spool goes with the sources.
-    pub async fn into_sources(self) -> crate::Result<Vec<Arc<dyn ChainSource>>> {
+    pub async fn into_sources(self, parents: usize) -> crate::Result<Vec<Arc<dyn ChainSource>>> {
         // The cursors read through the one handle the spool holds, so the file
         // is never opened again: an unnamed file has no name to open.
         SpoolSource {
             file: Arc::new(self.file),
             range: (0, u64::MAX),
+            length: self.offset,
         }
-        .split()
+        .split(parents)
         .await
     }
 }
@@ -186,6 +219,8 @@ pub struct SpoolSource {
     file: Arc<nuclei::fs::File>,
     /// The frames of the one parent file this source reads.
     range: (u64, u64),
+    /// The spool file's whole length, checked against the frames read.
+    length: u64,
 }
 
 impl SpoolSource {
@@ -194,21 +229,43 @@ impl SpoolSource {
     /// the request frame before the first file left out, and the body must end
     /// with its end frame: one that stops before it is refused, never read as a
     /// chain with fewer entries.
-    async fn split(self) -> crate::Result<Vec<Arc<dyn ChainSource>>> {
+    async fn split(self, parents: usize) -> crate::Result<Vec<Arc<dyn ChainSource>>> {
+        let length = self.length;
         let mut offset = 0u64;
         let mut ranges: Vec<(u64, u64)> = Vec::new();
+        let mut files = 0usize;
         let mut ended = false;
-        while let Some((kind, start, _end)) = skip_frame(&self.file, &mut offset).await? {
+        while let Some((kind, start, end)) = skip_frame(&self.file, &mut offset).await? {
+            if end > length {
+                return Err(
+                    BackupError::Corrupt("a parent entry's frame is cut short".to_owned()).into(),
+                );
+            }
             match kind {
                 FILE => {
-                    // The file before ends where this one's boundary begins;
-                    // this one holds the entries after it.
-                    if let Some((_, file_end)) = ranges.last_mut() {
-                        *file_end = start;
+                    files += 1;
+                    if files <= parents {
+                        // The file before ends where this one's boundary begins;
+                        // this one holds the entries after it.
+                        if let Some((_, file_end)) = ranges.last_mut() {
+                            *file_end = start;
+                        }
+                        ranges.push((offset, u64::MAX));
                     }
-                    ranges.push((offset, u64::MAX));
                 }
                 END => {
+                    if end != start + 5 {
+                        return Err(BackupError::Corrupt(
+                            "a chain body's end frame holds a payload".to_owned(),
+                        )
+                        .into());
+                    }
+                    if end != length {
+                        return Err(BackupError::Corrupt(
+                            "a chain body has bytes after its end".to_owned(),
+                        )
+                        .into());
+                    }
                     if let Some((_, file_end)) = ranges.last_mut() {
                         *file_end = start;
                     }
@@ -224,12 +281,19 @@ impl SpoolSource {
             )
             .into());
         }
+        if files != parents {
+            return Err(BackupError::Corrupt(format!(
+                "an incremental backup names {parents} parents but its body holds {files} files"
+            ))
+            .into());
+        }
         Ok(ranges
             .into_iter()
             .map(|(start, end)| {
                 Arc::new(SpoolSource {
                     file: Arc::clone(&self.file),
                     range: (start, end),
+                    length,
                 }) as Arc<dyn ChainSource>
             })
             .collect())
@@ -485,4 +549,147 @@ async fn read_request(file: &nuclei::fs::File) -> crate::Result<ChainRequest> {
     serde_json::from_slice(&bytes).map_err(|error| {
         BackupError::Corrupt(format!("a chain body's request does not parse: {error}")).into()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame_bytes(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let len = (payload.len() + 1) as u32;
+        let mut bytes = len.to_be_bytes().to_vec();
+        bytes.push(kind);
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    async fn split(
+        body: &[u8],
+        parents: usize,
+    ) -> crate::Result<Vec<std::sync::Arc<dyn ChainSource>>> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chain");
+        std::fs::write(&path, body).unwrap();
+        let file = crate::backup::car_export::file_chain::open(&path)
+            .await
+            .unwrap();
+        let source = SpoolSource {
+            file,
+            range: (0, u64::MAX),
+            length: body.len() as u64,
+        };
+        source.split(parents).await
+    }
+
+    #[test]
+    fn a_body_naming_more_files_than_parents_is_refused_before_storing_them() {
+        workers::block_on(async {
+            let mut body = frame_bytes(REQUEST, b"{}");
+            for _ in 0..3 {
+                body.extend(frame_bytes(FILE, &[]));
+                body.extend(frame_bytes(DOC, b"x"));
+            }
+            body.extend(frame_bytes(END, &[]));
+            let error = split(&body, 1).await.err().expect("the count differs");
+            assert!(
+                error
+                    .to_string()
+                    .contains("names 1 parents but its body holds 3 files"),
+                "unexpected error: {error}"
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn an_end_frame_with_a_payload_or_trailing_bytes_is_refused() {
+        workers::block_on(async {
+            let mut payload_end = frame_bytes(REQUEST, b"{}");
+            payload_end.extend(frame_bytes(FILE, &[]));
+            payload_end.extend(frame_bytes(END, b"x"));
+            assert!(split(&payload_end, 1).await.is_err());
+
+            let mut trailing = frame_bytes(REQUEST, b"{}");
+            trailing.extend(frame_bytes(FILE, &[]));
+            trailing.extend(frame_bytes(END, &[]));
+            trailing.push(0);
+            assert!(split(&trailing, 1).await.is_err());
+        })
+        .unwrap();
+    }
+
+    /// A parent's entries are written from the one open handle whose trailer
+    /// was checked, never a second open that a replaced path could change
+    /// (`defra.backup.car.incremental`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.incremental")]
+    fn write_file_reads_a_parent_through_the_one_handle_it_checked() {
+        workers::block_on(async {
+            use std::sync::atomic::Ordering;
+
+            use cid::multihash::Multihash;
+            use sha2::Digest as _;
+
+            use super::super::file_chain::testing::{ARMED, OPENS, WATCHED};
+
+            let cid = |seed: u8| {
+                let digest = sha2::Sha256::digest([seed]);
+                Cid::new_v1(
+                    car::DAG_CBOR_CODEC,
+                    Multihash::wrap(0x12, &digest).expect("a 32-byte digest"),
+                )
+            };
+            let mut writer = car::ArchiveWriter::new(car::WriterOptions::default()).unwrap();
+            let header = car::HeaderRecord::new(
+                car::BackupKind::Full,
+                0,
+                Vec::new(),
+                "peer".to_owned(),
+                Vec::new(),
+            );
+            let mut file = writer.header(&header).unwrap().concat();
+            file.extend(
+                writer
+                    .record(&Record::Doc(car::DocRecord::new(
+                        cid(1),
+                        cid(2),
+                        vec![cid(1)],
+                        None,
+                    )))
+                    .unwrap()
+                    .concat(),
+            );
+            let finish = writer.finish().unwrap();
+            file.extend(finish.chunks.concat());
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("parent.car");
+            std::fs::write(&path, &file).unwrap();
+
+            struct Sink;
+            #[async_trait::async_trait]
+            impl super::super::emit::Emit for Sink {
+                async fn write(&mut self, _chunk: &[u8]) -> crate::Result<()> {
+                    Ok(())
+                }
+            }
+            struct Clear;
+            impl Drop for Clear {
+                fn drop(&mut self) {
+                    ARMED.store(false, Ordering::Relaxed);
+                    WATCHED.lock().unwrap().take();
+                }
+            }
+            *WATCHED.lock().unwrap() = Some(path.clone());
+            OPENS.store(0, Ordering::Relaxed);
+            ARMED.store(true, Ordering::Relaxed);
+            let _clear = Clear;
+            let mut sink = Sink;
+            write_file(&path, Some(finish.trailer), None, &mut sink)
+                .await
+                .expect("the parent spools");
+            let opened = OPENS.load(Ordering::Relaxed);
+            assert_eq!(opened, 1, "a parent was opened more than once");
+        })
+        .unwrap();
+    }
 }

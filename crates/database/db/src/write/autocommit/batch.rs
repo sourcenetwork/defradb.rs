@@ -503,8 +503,13 @@ impl DocMutator for BatchMutator {
         self.validate_collection_for_write(&collection).await?;
         ensure_collection_is_active(&self.db, collection_name, &collection)?;
         crate::chunk::user_writes::ensure_user_writable(collection.schema())?;
-        let chunk_plans =
-            crate::chunk::sync::plan_chunks(collection.schema(), &doc, None, context.encryption())?;
+        let chunk_plans = crate::chunk::sync::plan_chunks(
+            collection.schema(),
+            &doc,
+            None,
+            context.encryption(),
+            self.db.options().cutters(),
+        )?;
 
         // No per-doc write guard for creates: the DocID is derived from the
         // genesis block inside the txn; the mapping duplicate check is the gate.
@@ -646,6 +651,7 @@ impl DocMutator for BatchMutator {
             &doc,
             Some(&modified_fields),
             context.encryption(),
+            self.db.options().cutters(),
         )?;
         let prepared_inputs = self.prepared_inputs.clone().unwrap_or_default();
 
@@ -673,7 +679,7 @@ impl DocMutator for BatchMutator {
                 .retain_changed_fields(
                     &datastore,
                     doc_short_id,
-                    &doc,
+                    &mut doc,
                     &mut modified_fields,
                     self.update_run,
                 )
@@ -748,7 +754,7 @@ impl DocMutator for BatchMutator {
             &self.db,
             &stores,
             &target,
-            &doc,
+            &mut doc,
             &modified_fields,
             heads,
             context,

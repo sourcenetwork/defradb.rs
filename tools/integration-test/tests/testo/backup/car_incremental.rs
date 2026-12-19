@@ -239,6 +239,7 @@ fn a_chain_with_a_gap_is_refused() {
 
 #[test]
 #[mantra_macros::req_test("defra.backup.car.incremental")]
+#[mantra_macros::req_test("defra.backup.car.incremental.parent")]
 fn an_incremental_needs_its_parent_imported_first() {
     let mut actions = a_library();
     actions.extend([
@@ -250,6 +251,14 @@ fn an_incremental_needs_its_parent_imported_first() {
         ImportBackup {
             file: "inc.car".into(),
             expected_error: Some("imported first".into()),
+            common: on("target"),
+            ..Default::default()
+        }
+        .into(),
+        // The refusal wrote nothing: the fresh target has no User type yet.
+        Request {
+            request: r#"query { __type(name: "User") { name } }"#.into(),
+            expected_data: json!({ "__type": null }),
             common: on("target"),
             ..Default::default()
         }
@@ -311,6 +320,63 @@ fn a_compacted_chain_holds_what_the_chain_holds() {
         ),
     ]);
     run(actions);
+}
+
+/// A compact writes the signature and encryption metadata leaves a document
+/// span holds without decoding them as CRDT blocks, and the compacted file
+/// imports (`defra.backup.car.compact`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.compact")]
+fn a_compacted_chain_with_signing_and_keys_imports() {
+    run(vec![
+        NewNode {
+            enable_signing: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        collection("db0", "type User { name: String }"),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({ "name": "Ada" })),
+            is_doc_encrypted: Some(true),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        ExportBackup {
+            file: "full.car".into(),
+            include_keys: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        CompactBackup {
+            files: vec!["full.car".into()],
+            file: "compacted.car".into(),
+            include_keys: true,
+            expected_data: m::object(json!({
+                "kind": "full",
+                "collections": "all",
+            })),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        node("restored"),
+        ImportBackup {
+            file: "compacted.car".into(),
+            expected_data: json!({}),
+            common: on("restored"),
+            ..Default::default()
+        }
+        .into(),
+        query(
+            "restored",
+            "query { User { name } }",
+            json!({ "User": [{ "name": "Ada" }] }),
+        ),
+    ]);
 }
 
 /// A chain over a collection with a local document ACP policy: the full backup
@@ -403,6 +469,203 @@ resources:
             ..Default::default()
         }
         .into(),
+    ];
+    run(actions);
+}
+
+/// A document purged after the full backup and added again under the same
+/// DocID is not the backup's creation: an unchanged incremental holds a grant
+/// on that DocID in its relationship set, and restoring it is refused rather
+/// than giving the new document an old grant
+/// (`defra.backup.car.import.access_control`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_unchanged_incremental_does_not_restore_a_grant_on_a_recreated_document() {
+    let policy = r#"
+description: a test policy
+name: test
+resources:
+- name: users
+  permissions:
+  - name: delete
+  - name: read
+    expr: reader
+  - name: update
+  relations:
+  - manages:
+    - reader
+    name: admin
+    types:
+    - actor
+  - name: reader
+    types:
+    - actor
+"#;
+    let mut with_policy = as_seed("db0", 1);
+    with_policy.capture = captures([("policy", "/policyID")]);
+    let mut owner = as_seed("db0", 1);
+    owner.capture = captures([("shahzad", "/docID")]);
+    let mut recreated = as_seed("db1", 1);
+    recreated.capture = captures([("shahzad2", "/docID")]);
+    let actions = vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: policy.into(),
+            common: with_policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Shahzad" })),
+            common: owner,
+            ..Default::default()
+        }
+        .into(),
+        AddDACActorRelationship {
+            target_identity_seed: Some(2),
+            collection: "Users".into(),
+            doc_id: Text::reference("shahzad"),
+            relation: "reader".into(),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "full.car").into(),
+        // No change: the incremental names no document and writes none of its
+        // blocks, the relationship records aside.
+        incremental("db0", "inc.car", &["full.car"]),
+        node("db1"),
+        ImportBackup {
+            file: "full.car".into(),
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        PurgeDocs {
+            collection: "Users".into(),
+            doc_ids: vec![Text::reference("shahzad")],
+            expected_count: Some(1),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        // Added again under the same owner and content: same genesis and
+        // DocID, with no grant to seed 2.
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Shahzad" })),
+            expected_data: json!({ "docID": m::r("shahzad") }),
+            common: recreated,
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            file: "inc.car".into(),
+            expected_error: Some(Text::concat([
+                Text::from("backup relationship names document "),
+                Text::reference("shahzad"),
+                Text::from(", which this import did not create"),
+            ])),
+            whole_error: true,
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        // The refused incremental changed no grant: seed 2 reads nothing and
+        // sees no commits of the recreated document.
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [] }),
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: Text::concat([
+                Text::from(r#"query { _commits(docID: ""#),
+                Text::reference("shahzad"),
+                Text::from(r#"") { cid } }"#),
+            ]),
+            expected_data: json!({ "_commits": [] }),
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+        // The owner still reads it and its commits.
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": m::unordered(json!([{ "name": "Shahzad" }])) }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    run(actions);
+}
+
+/// A chunked document purged after the full backup: the incremental carries a
+/// headless entry for the article and its chunk documents. Restore is add-only
+/// and skips those entries, so the base's article and its chunks stay
+/// (`defra.backup.car.incremental.contents`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.incremental")]
+#[mantra_macros::req_test("defra.backup.car.incremental.contents")]
+fn a_chain_restore_keeps_a_purged_chunked_document() {
+    let mut with_body = on("db0");
+    with_body.capture = captures([("article", "/docID")]);
+    let long =
+        "Paragraph one is long enough to be a chunk of its own. Paragraph two is long enough too.";
+    let actions = vec![
+        node("db0"),
+        collection("db0", ARTICLES),
+        AddDoc {
+            collection: "Article".into(),
+            doc_map: Some(json!({ "title": "first", "body": long })),
+            common: with_body,
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "full.car").into(),
+        PurgeDocs {
+            collection: "Article".into(),
+            doc_ids: vec![Text::reference("article")],
+            expected_count: Some(1),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        incremental("db0", "inc.car", &["full.car"]),
+        node("db1"),
+        ImportBackup {
+            files: vec!["full.car".into(), "inc.car".into()],
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        query(
+            "db1",
+            "query { Article { title body } }",
+            json!({ "Article": [{ "title": "first", "body": long }] }),
+        ),
+        query(
+            "db1",
+            "query { Article__body_chunk { text } }",
+            json!({ "Article__body_chunk": m::nonempty() }),
+        ),
     ];
     run(actions);
 }
@@ -774,12 +1037,14 @@ fn an_incremental_over_a_pruned_history_names_the_document() {
     run(actions);
 }
 
-/// A document purged after the full backup is left out by a chain restore, as
-/// it is by a full backup taken now: the incremental supersedes it with an
-/// entry naming no heads (`defra.backup.car.incremental.contents`).
+/// A document purged by the source after the full backup is named by the
+/// incremental with an entry naming no heads. Restore is add-only: the
+/// headless entry deletes nothing, so the chain keeps the document the base
+/// restored, alongside the unchanged Grace (`defra.backup.car.incremental.contents`).
 #[test]
+#[mantra_macros::req_test("defra.backup.car.incremental")]
 #[mantra_macros::req_test("defra.backup.car.incremental.contents")]
-fn a_chain_restore_leaves_out_a_document_purged_since_the_base() {
+fn a_chain_restore_keeps_a_document_purged_since_the_base() {
     let mut actions = a_library();
     actions.extend([
         export("db0", "full.car").into(),
@@ -800,11 +1065,115 @@ fn a_chain_restore_leaves_out_a_document_purged_since_the_base() {
             ..Default::default()
         }
         .into(),
-        // Ada was purged, so the chain restores only Grace.
+        // Add-only restore: the headless entry for Ada deletes nothing, so
+        // the chain restores both Ada and Grace.
         query(
             "chain",
             "query { User { name } }",
-            json!({ "User": m::unordered(json!([{ "name": "Grace" }])) }),
+            json!({ "User": m::unordered(json!([
+                { "name": "Ada" },
+                { "name": "Grace" },
+            ])) }),
+        ),
+    ]);
+    run(actions);
+}
+
+/// A target that updated a document the base restored keeps its local update
+/// when an incremental naming that document with no heads is imported:
+/// restore is add-only and never deletes (`defra.backup.car.incremental.contents`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.incremental")]
+#[mantra_macros::req_test("defra.backup.car.incremental.contents")]
+fn a_headless_entry_keeps_the_targets_local_update() {
+    let mut actions = a_library();
+    actions.extend([
+        export("db0", "full.car").into(),
+        PurgeDocs {
+            collection: "User".into(),
+            doc_ids: vec![Text::reference("ada")],
+            expected_count: Some(1),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        incremental("db0", "inc.car", &["full.car"]),
+        node("target"),
+        ImportBackup {
+            file: "full.car".into(),
+            expected_data: json!({}),
+            common: on("target"),
+            ..Default::default()
+        }
+        .into(),
+        update("target", "User", "ada", json!({ "age": 37 })),
+        ImportBackup {
+            file: "inc.car".into(),
+            expected_data: json!({}),
+            common: on("target"),
+            ..Default::default()
+        }
+        .into(),
+        query(
+            "target",
+            "query { User { _docID name age } }",
+            json!({ "User": m::unordered(json!([
+                { "_docID": m::r("ada"), "name": "Ada", "age": 37 },
+                { "_docID": m::r("grace"), "name": "Grace", "age": null },
+            ])) }),
+        ),
+    ]);
+    run(actions);
+}
+
+/// A document the target no longer holds stays absent when an incremental
+/// naming it with no heads is imported: add-only restore neither deletes nor
+/// resurrects (`defra.backup.car.incremental.contents`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.incremental")]
+#[mantra_macros::req_test("defra.backup.car.incremental.contents")]
+fn a_headless_entry_leaves_an_absent_document_absent() {
+    let mut actions = a_library();
+    actions.extend([
+        export("db0", "full.car").into(),
+        PurgeDocs {
+            collection: "User".into(),
+            doc_ids: vec![Text::reference("ada")],
+            expected_count: Some(1),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        incremental("db0", "inc.car", &["full.car"]),
+        node("target"),
+        ImportBackup {
+            file: "full.car".into(),
+            expected_data: json!({}),
+            common: on("target"),
+            ..Default::default()
+        }
+        .into(),
+        PurgeDocs {
+            collection: "User".into(),
+            doc_ids: vec![Text::reference("ada")],
+            expected_count: Some(1),
+            common: on("target"),
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            file: "inc.car".into(),
+            expected_data: json!({}),
+            common: on("target"),
+            ..Default::default()
+        }
+        .into(),
+        query(
+            "target",
+            "query { User { _docID name age } }",
+            json!({ "User": m::unordered(json!([
+                { "_docID": m::r("grace"), "name": "Grace", "age": null },
+            ])) }),
         ),
     ]);
     run(actions);

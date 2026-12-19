@@ -249,6 +249,80 @@ fn a_key_a_file_no_longer_needs_is_refused() {
     run(actions);
 }
 
+/// An empty passphrase is refused at encryption, whatever names it
+/// (`defra.backup.car.encrypt.passphrase`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.encrypt.passphrase")]
+fn an_empty_passphrase_is_refused_by_an_export() {
+    let mut actions = a_collection();
+    actions.push(
+        ExportBackup {
+            file: "empty.car".into(),
+            passphrase: Some(String::new()),
+            expected_error: Some("the backup passphrase is empty".into()),
+            ..Default::default()
+        }
+        .into(),
+    );
+    run(actions);
+}
+
+/// A full export names no parent, so an identity for parents is never opened
+/// (`defra.backup.car.encrypt.keys`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.encrypt.keys")]
+fn a_full_export_opens_no_parent_key() {
+    let mut actions = a_collection();
+    actions.push(
+        ExportBackup {
+            file: "plain.car".into(),
+            identity: Some("AGE-SECRET-KEY-1INVALID".into()),
+            expected_data: json!({
+                "kind": "full",
+                "collections": "all",
+                "holds": [{ "name": "User", "documents": 1 }],
+            }),
+            ..Default::default()
+        }
+        .into(),
+    );
+    run(actions);
+}
+
+/// An identity given beside a passphrase is the credential read: the
+/// passphrase file is not parsed, even when it holds only its newline
+/// (`defra.backup.car.encrypt.keys`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.encrypt.keys")]
+fn an_identity_wins_over_an_empty_passphrase() {
+    let mut actions = a_collection();
+    actions.extend([
+        ExportBackup {
+            file: "encrypted.car".into(),
+            encrypt_to: vec![RECIPIENT.into()],
+            identity: Some(IDENTITY.into()),
+            ..Default::default()
+        }
+        .into(),
+        VerifyBackup {
+            files: vec!["encrypted.car".into()],
+            identity: Some(IDENTITY.into()),
+            passphrase: Some(String::new()),
+            expected_data: json!({ "verified": 1 }),
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            file: "encrypted.car".into(),
+            identity: Some(IDENTITY.into()),
+            passphrase: Some(String::new()),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    run(actions);
+}
+
 #[test]
 #[mantra_macros::req_test("defra.backup.car.encrypt.passphrase")]
 fn a_passphrase_a_file_does_not_open_is_refused() {
