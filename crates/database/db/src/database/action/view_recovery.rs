@@ -832,6 +832,93 @@ mod tests {
         .unwrap();
     }
 
+    /// A retired batch whose attempt never began has no action record; it is
+    /// acknowledged as completed rather than reported as a missing unattempted
+    /// action record.
+    #[test]
+    fn a_retired_no_attempt_batch_without_an_action_record_acknowledges() {
+        workers::block_on(async {
+            let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+            let batch_id = 13u64;
+            let replacement_batch = 14u64;
+            let txn = db.new_txn(false).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            system
+                .set(&owner_key("view-1"), &replacement_batch.to_be_bytes())
+                .await
+                .unwrap();
+            let batch = serde_json::json!({
+                "ids": ["view-1"],
+                "phase": "NoAttempt",
+                "cleanup": "None",
+            });
+            system
+                .set(&batch_key(batch_id), &serde_json::to_vec(&batch).unwrap())
+                .await
+                .unwrap();
+            drop(system);
+            txn.commit().await.unwrap();
+
+            db.resume_view_actions().await.unwrap();
+
+            let txn = db.new_txn(true).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            assert!(system.get(&batch_key(batch_id)).await.unwrap().is_none());
+            assert_eq!(
+                system.get(&owner_key("view-1")).await.unwrap().as_deref(),
+                Some(&replacement_batch.to_be_bytes()[..])
+            );
+            drop(system);
+            txn.discard().unwrap();
+        })
+        .unwrap();
+    }
+
+    /// A NoAttempt batch that still owns its action key with no record is an
+    /// error; it must not be mistaken for a retired batch.
+    #[test]
+    fn a_no_attempt_batch_that_still_owns_its_action_key_errors() {
+        workers::block_on(async {
+            let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+            let batch_id = 15u64;
+            let txn = db.new_txn(false).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            system
+                .set(&owner_key("view-1"), &batch_id.to_be_bytes())
+                .await
+                .unwrap();
+            let batch = serde_json::json!({
+                "ids": ["view-1"],
+                "phase": "NoAttempt",
+                "cleanup": "None",
+            });
+            system
+                .set(&batch_key(batch_id), &serde_json::to_vec(&batch).unwrap())
+                .await
+                .unwrap();
+            drop(system);
+            txn.commit().await.unwrap();
+
+            let error = db.resume_view_actions().await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("an unattempted view batch is missing its action records"),
+                "{error}"
+            );
+            let txn = db.new_txn(true).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            assert!(system.get(&batch_key(batch_id)).await.unwrap().is_some());
+            assert_eq!(
+                system.get(&owner_key("view-1")).await.unwrap().as_deref(),
+                Some(&batch_id.to_be_bytes()[..])
+            );
+            drop(system);
+            txn.discard().unwrap();
+        })
+        .unwrap();
+    }
+
     /// Recovery of a retired batch whose attempt never began must not be
     /// mistaken for an unattempted commit of the replacement's live record.
     #[test]
@@ -884,6 +971,58 @@ mod tests {
                 Some(&replacement_batch.to_be_bytes()[..])
             );
             assert!(system.get(&batch_key(old_batch)).await.unwrap().is_none());
+            drop(system);
+            txn.discard().unwrap();
+        })
+        .unwrap();
+    }
+
+    /// When a replacement owns the action key, restoring missing records must
+    /// not treat the retired recovery lease as the current claim and publish a
+    /// completion event for the retired batch.
+    #[test]
+    fn a_replacement_owner_does_not_restore_completed_events_for_a_retired_batch() {
+        workers::block_on(async {
+            let mut db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+            db.set_event_bus(Arc::new(events::ChannelBus::new()));
+            let db = Arc::new(db);
+            let mut events = db
+                .event_bus()
+                .unwrap()
+                .subscribe(&[events::EventName::ActionExecution]);
+            let old_batch = 17u64;
+            let replacement_batch = 18u64;
+            let txn = db.new_txn(false).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            system
+                .set(&owner_key("view-1"), &replacement_batch.to_be_bytes())
+                .await
+                .unwrap();
+            let batch = serde_json::json!({
+                "ids": ["view-1"],
+                "phase": "Attempted",
+                "cleanup": "None",
+            });
+            system
+                .set(&batch_key(old_batch), &serde_json::to_vec(&batch).unwrap())
+                .await
+                .unwrap();
+            drop(system);
+            txn.commit().await.unwrap();
+
+            db.resume_view_actions().await.unwrap();
+
+            assert!(
+                events.try_recv().is_err(),
+                "a retired batch must not publish completion when a replacement owns the key"
+            );
+            let txn = db.new_txn(true).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            assert!(system.get(&batch_key(old_batch)).await.unwrap().is_none());
+            assert_eq!(
+                system.get(&owner_key("view-1")).await.unwrap().as_deref(),
+                Some(&replacement_batch.to_be_bytes()[..])
+            );
             drop(system);
             txn.discard().unwrap();
         })

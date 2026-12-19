@@ -33,10 +33,13 @@ Init ==
   /\ replacement = FALSE
   /\ outcome = "unknown"
 \* Retiring the view removes its action record and its owner key atomically.
-\* The RED keep-owner guard models a retirement that leaves the owner key in
-\* place, blocking any replacement.
+\* Only a landed batch can be retired: Rust retirement runs from a patch or
+\* delete of an existing view version, and an autocommit AddView creates that
+\* version only with the commit that deletes its action record. The RED
+\* keep-owner guard models a retirement that leaves the owner key in place,
+\* blocking any replacement.
 Retire ==
-  /\ phase = "queued"
+  /\ phase = "queued" /\ landed
   /\ phase' = "retired" /\ record' = "absent"
   /\ IF Guard = "keep owner" THEN UNCHANGED ownerKey ELSE ownerKey' = 0
   /\ UNCHANGED <<cleanup, replacement, landed, outcome>>

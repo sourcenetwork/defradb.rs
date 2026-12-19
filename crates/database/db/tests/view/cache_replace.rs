@@ -83,6 +83,61 @@ fn initial_refresh(db: &DB, view: &schema::CollectionVersion) -> ReplaceViewCach
 
 #[test]
 #[mantra_macros::req_test("go.collection.delete.recreate")]
+fn deleting_the_last_view_version_frees_the_root_owner_key_for_a_readded_view() {
+    workers::block_on(async {
+        let db = source_db().await;
+        let old = add_view(&db).await;
+        let batch = 7u64;
+        let txn = db.new_txn(false).await.unwrap();
+        let system = txn.systemstore().unwrap();
+        system
+            .set(
+                format!("/view-outcome/owner/{}", old.collection_id).as_bytes(),
+                &batch.to_be_bytes(),
+            )
+            .await
+            .unwrap();
+        let old_batch = serde_json::json!({
+            "ids": [old.collection_id],
+            "phase": "Attempted",
+            "cleanup": "None",
+        });
+        system
+            .set(
+                &[b"/view-outcome/batch/".as_slice(), &batch.to_be_bytes()].concat(),
+                &serde_json::to_vec(&old_batch).unwrap(),
+            )
+            .await
+            .unwrap();
+        drop(system);
+        txn.commit().await.unwrap();
+
+        db.delete_collections(vec!["Cached".into()], false)
+            .await
+            .unwrap();
+        let txn = db.new_txn(true).await.unwrap();
+        assert!(
+            txn.systemstore()
+                .unwrap()
+                .get(format!("/view-outcome/owner/{}", old.collection_id).as_bytes())
+                .await
+                .unwrap()
+                .is_none(),
+            "retiring the last version must release its owner key"
+        );
+        txn.discard().unwrap();
+        let new = add_view(&db).await;
+        assert_eq!(new.collection_id, old.collection_id);
+        assert_ne!(new.root_id, old.root_id);
+        assert!(db.list_actions().await.unwrap().is_empty());
+        db.resume_view_actions().await.unwrap();
+        assert!(db.list_actions().await.unwrap().is_empty());
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("go.collection.delete.recreate")]
 fn prepared_refresh_cannot_repopulate_a_deleted_or_recreated_view() {
     workers::block_on(async {
         let db = source_db().await;

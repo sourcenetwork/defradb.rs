@@ -8,7 +8,8 @@
 \* A public registration may not replace an owed action. Retiring the view
 \* deletes the old action record and owner key in one commit, so a
 \* replacement may start; recovery of the retired batch acknowledges only
-\* itself and drops cleanup a landed commit no longer owes.
+\* itself and releases its claim without touching a replacement. Cleanup
+\* evidence is modeled separately by ViewRetiredBatch.
 \* Rust: database/action/view_outcome.rs DB::reconcile_view_actions,
 \* called by txn/registry/views.rs add_view_collections and view/ops.rs
 \* refresh_views_as; database/action/view_recovery.rs batch_owns_action and
@@ -51,19 +52,20 @@ Take ==
   /\ lease' = "drive"
   /\ UNCHANGED <<step, landed, status, live, sent, ack, announced, owner, retired>>
 \* A new execution cannot recycle action keys while this batch is owed,
-\* unless retirement removed its action record and owner key. The RED
+\* unless retirement removed its action record and owner key. A retired batch
+\* keeps its retired path so AcknowledgeRetired can settle it. The RED
 \* overwrite guard drops that retirement exception.
 Overwrite ==
   /\ lease = "free" /\ (Guard = "overwrite" \/ ack \/ retired)
-  /\ step' = "overwritten"
+  /\ step /= "retired" /\ step' = "overwritten"
   /\ UNCHANGED <<lease, landed, status, live, sent, ack, announced, owner, retired>>
 \* Retirement removes the old action record and owner key in one commit so a
-\* replacement can start; a failed batch still parks its cleanup on
-\* acknowledgment.
+\* replacement can start. Retirement is an external committed mutation; it
+\* does not release recovery's in-process "drive" claim.
 Retire ==
   /\ step /= "done" /\ step /= "retired" /\ ~retired
   /\ step' = "retired" /\ status' = "absent" /\ retired' = TRUE
-  /\ lease' = "free"
+  /\ lease' = IF lease = "drive" THEN "drive" ELSE "free"
   /\ UNCHANGED <<landed, live, sent, ack, announced, owner>>
 \* In a validated transaction, only an intact record proves nonlanding.
 Decide ==
@@ -84,13 +86,14 @@ Notify ==
   /\ (~landed \/ live \/ Guard = "reload")
   /\ sent' = TRUE /\ announced' = TRUE
   /\ UNCHANGED <<step, lease, landed, status, live, ack, owner, retired>>
-\* A landed retired batch's missing old record needs no event; recovery acks
-\* it without parking cleanup. A live owner is left to release itself first.
+\* A retired batch's missing old record needs no event; recovery acknowledges
+\* only its own batch and releases its claim. A live owner is left to release
+\* itself first.
 AcknowledgeRetired ==
   /\ step = "retired" /\ ~ack
   /\ (~owner \/ Guard = "owner")
-  /\ step' = "done" /\ ack' = TRUE /\ announced' = TRUE
-  /\ UNCHANGED <<lease, landed, status, live, sent, owner, retired>>
+  /\ step' = "done" /\ lease' = "free" /\ ack' = TRUE /\ announced' = TRUE
+  /\ UNCHANGED <<landed, status, live, sent, owner, retired>>
 \* A durable ack may retire this event only after the send.
 Acknowledge ==
   /\ step = "decided"
@@ -139,13 +142,17 @@ INV_AckAfterEvent == ack => announced
 INV_LiveOwnerBatchKept == owner => (step /= "done" /\ ~ack)
 \* The healthy suffix permits no further crashes, and enabled recovery work
 \* including its storage and reload steps eventually runs.
-\* Retirement is an external committed mutation, not a recovery step; a healthy
-\* recovery run keeps its batch until acknowledgment.
-HealthyNext == Attempt \/ Abandon \/ Take \/ Overwrite \/ Decide \/ Reload \/ Notify \/ Acknowledge \/ AcknowledgeRetired
+\* Retirement is an external committed mutation, included here as an optional
+\* healthy step so a retired batch can be observed settling; a healthy
+\* recovery run keeps its batch until acknowledgment. Cleaning up the cleanup
+\* evidence itself is modeled by ViewRetiredBatch.
+HealthyNext == Attempt \/ Abandon \/ Take \/ Overwrite \/ Retire \/ Decide \/ Reload \/ Notify \/ Acknowledge \/ AcknowledgeRetired
 HealthySpec == Init /\ [][HealthyNext]_vars
                /\ WF_vars(Abandon) /\ WF_vars(Take) /\ WF_vars(Decide)
                /\ WF_vars(Reload) /\ WF_vars(Notify) /\ WF_vars(Acknowledge)
                /\ WF_vars(AcknowledgeRetired)
 \* Once the request has tried its commit, healthy maintenance must settle it.
 LIVE_RecoveredWhenHealthy == (step \in {"unattempted", "uncertain"}) ~> ack
+\* A retired batch that healthy maintenance has to settle is acknowledged.
+LIVE_RetiredSettled == step = "retired" ~> ack
 ====
