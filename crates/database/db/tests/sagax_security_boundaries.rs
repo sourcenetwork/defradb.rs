@@ -64,11 +64,7 @@ fn stranger_did() -> Did {
     Did::new("did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR").unwrap()
 }
 
-async fn open_db_with_acp() -> (
-    Arc<DB>,
-    Arc<ZanzibarDocumentACP<PersistentZanzibarStore>>,
-    String,
-) {
+async fn open_db_with_acp() -> (Arc<DB>, Arc<ZanzibarDocumentACP>, String) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
     let zanzibar = Arc::new(PersistentZanzibarStore::from_store(store));

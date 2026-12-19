@@ -166,4 +166,4 @@ where
 
 /// The sync coordinator over the pinc transport.
 #[cfg(not(target_arch = "wasm32"))]
-pub type PincSyncCoordinator = p2p::SyncCoordinator<PincTransport>;
+pub type PincSyncCoordinator = p2p::SyncCoordinator;

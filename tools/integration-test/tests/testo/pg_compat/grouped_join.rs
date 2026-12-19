@@ -626,6 +626,8 @@ fn single_table_escape(state: &mut State) {
     let queries = [
         "SELECT team FROM Teams WHERE team LIKE 'a!_%' ESCAPE '!'",
         "SELECT team FROM Teams WHERE team NOT LIKE 'a!_%' ESCAPE '!'",
+        "SELECT COUNT(*) FROM Teams WHERE team LIKE 'a!_%' ESCAPE '!'",
+        "SELECT team, COUNT(*) FROM Teams WHERE team ILIKE 'a!_%' ESCAPE '!' GROUP BY team",
         "UPDATE Teams SET team = 'changed' WHERE team ILIKE 'a!_%' ESCAPE '!'",
         "DELETE FROM Teams WHERE team NOT ILIKE 'a!_%' ESCAPE '!'",
     ];

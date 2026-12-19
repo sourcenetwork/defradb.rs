@@ -18,6 +18,8 @@ mod gossip_deferral;
 mod join;
 mod pending_dag;
 mod pushlog;
+#[cfg(test)]
+pub(crate) use pushlog::tests::BlockingPendingDagStore;
 
 pub(crate) use block_sync::{BlockSyncCompletionTracker, FetchCompletion};
 pub(crate) use pending_dag::PendingDagLease;
