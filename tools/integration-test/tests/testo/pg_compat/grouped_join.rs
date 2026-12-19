@@ -530,6 +530,8 @@ fn refusals(state: &mut State) {
          "42601", "unsupported SQL: WITH with JOIN"),
         ("WITH c AS (UPDATE Teams SET team = 'x' RETURNING team) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
          "42601", "unsupported SQL: WITH with JOIN"),
+        ("WITH c AS ((UPDATE Teams SET team = 'x' RETURNING team)) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: WITH with JOIN"),
         ("WITH Teams AS (SELECT team FROM Scores) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
          "42601", "unsupported SQL: WITH with JOIN"),
         ("WITH Scores AS (SELECT team FROM Teams) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
