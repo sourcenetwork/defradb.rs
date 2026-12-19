@@ -147,6 +147,9 @@ jobs:
         with:
           shared-key: unit
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.group == 'surfaces' || matrix.group == 'all') }}
+      - uses: ./.github/actions/cargo-deps
+        with:
+          save: ${{ github.ref == 'refs/heads/main' && runner.os == 'macOS' && matrix.group == 'all' }}
       - run: |
           read -r -a package_args <<< "$PACKAGES"
           read -r -a feature_args <<< "$FEATURES"

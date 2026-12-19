@@ -192,6 +192,8 @@ jobs:
           just perf-matrix
       - uses: dtolnay/rust-toolchain@stable
       - run: head/.github/scripts/install-linux-ci-deps.sh
+      - if: hashFiles('head/.github/actions/cargo-deps/action.yml') != ''
+        uses: ./head/.github/actions/cargo-deps
       # Each side builds into its own target directory: cargo names a path
       # crate's artifacts by its path inside the workspace, so in one shared
       # directory a crate of one side is taken for the other's.
