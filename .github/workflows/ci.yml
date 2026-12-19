@@ -529,6 +529,9 @@ jobs:
               cargo clippy -p defra-node --features embedded-vera,p2p --all-targets -- -D warnings
               cargo clippy -p cli --features embedded-vera --all-targets -- -D warnings
               cargo clippy -p cli --features model-trace --all-targets -- -D warnings
+              cargo clippy -p vera-delegation --no-default-features --all-targets -- -D warnings
+              cargo test -p vera-delegation --no-default-features --lib
+              cargo test -p vera-delegation --features policy-cmd --lib
           - group: minimal
             commands: |
               cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings
