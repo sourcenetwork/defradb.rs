@@ -183,8 +183,9 @@ impl PlanNode for OrphanNode {
                             child_collection_name,
                             &IndexScanParams {
                                 index_name: child_fk_index_name.clone(),
-                                scan_type: IndexScanType::ExactMatch {
+                                scan_type: IndexScanType::InScan {
                                     values: vec![NormalValue::String(doc_id.to_string())],
+                                    suffix_values: Vec::new(),
                                 },
                                 limit: Some(1),
                                 offset: 0,

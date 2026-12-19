@@ -124,6 +124,13 @@ A view's documents come from its query, so it has no writes to cut chunks on. Ad
 
 Adding the `Article` schema with `body: String @chunk(maxChars: 64)` a second time fails with `collection already exists. Name: Article`, the same error as re-adding a type without `@chunk`.
 
+# `defra.chunk.source_filter`: Chunk filters use the generated source relation
+
+- **Parents:** ["defra.chunk"]
+- **Scenarios:** ["chunk::source_filter::source_doc_id_filters_use_the_source_index_and_parent_fields_join", "db::chunk::read::source_filters_use_the_chunk_source_index"]
+
+A filter on a generated chunk collection's `source` relation selecting parent IDs (`source: {_docID: {_eq: ...}}` or `source: {_docID: {_in: [...]}}`) is the same as filtering `_sourceID`. It plans as an index scan on the chunk collection's required `_sourceID` index, with no parent scan or join. Filtering `source` by another parent field joins through the parent collection and returns the matching chunks. The generated `source` relation has its `_sourceID` foreign key on the chunk side, so planning it never reports the relation as missing a foreign key on the parent.
+
 # `defra.chunk.protect`: Chunks are read-only for users
 
 - **Parents:** ["defra.chunk"]

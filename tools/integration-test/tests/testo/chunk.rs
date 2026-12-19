@@ -83,6 +83,7 @@ mod replicate_saturated;
 mod replicate_signed;
 mod replicate_subscription;
 mod replicate_turns;
+mod source_filter;
 mod support;
 mod write_cleanup;
 mod write_concurrent;
