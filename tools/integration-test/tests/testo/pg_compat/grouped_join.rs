@@ -96,6 +96,8 @@ impl super::Session for BoundPages {
         for query in [
             format!("({sql}) LIMIT $1::bigint OFFSET CAST($2 AS integer)"),
             format!("{sql} LIMIT +$1 OFFSET +($2)"),
+            format!("({sql}) LIMIT +$1::bigint OFFSET + +($2::smallint)"),
+            format!("{sql} LIMIT + +$1 OFFSET (+$2)::integer"),
         ] {
             super::send_describe(&mut client, &query).await?;
             assert_eq!(super::read_rows(&mut client).await?.fields, plain.fields);
@@ -120,18 +122,58 @@ impl super::Session for BoundPages {
                 assert_eq!(page.rows, expected);
             }
         }
-        // Execute without Describe, so the bound value itself must be checked.
-        let query = format!("({sql}) LIMIT $1::smallint");
-        super::send_parse(&mut client, &query).await?;
-        let bind = b"\0\0\0\0\0\x01\0\0\0\x0540000\0\0";
-        super::prepared::send_requests(&mut client, &[(b'B', bind), (b'E', &[0; 5]), (b'S', &[])])
-            .await?;
-        assert_error(
-            super::read_rows(&mut client).await,
-            &query,
-            "42601",
-            "unsupported SQL: invalid LIMIT/OFFSET: 40000::SMALLINT",
-        );
+        let query = format!("({sql} LIMIT -$1) OFFSET +(-$1)::bigint");
+        super::send_describe(&mut client, &query).await?;
+        assert_eq!(super::read_rows(&mut client).await?.fields, plain.fields);
+        let null = b"\0\0\0\0\0\x01\xff\xff\xff\xff\0\0";
+        super::prepared::send_requests(
+            &mut client,
+            &[(b'B', null), (b'D', b"P\0"), (b'E', &[0; 5]), (b'S', &[])],
+        )
+        .await?;
+        let page = super::read_rows(&mut client).await?;
+        assert_eq!(page.fields, plain.fields);
+        assert_eq!(page.rows, plain.rows);
+
+        let overflow = b"\0\0\0\0\0\x01\0\0\0\x0540000\0\0".as_slice();
+        let negative = b"\0\0\0\0\0\x01\0\0\0\x02-1\0\0".as_slice();
+        let positive = b"\0\0\0\0\0\x01\0\0\0\x011\0\0".as_slice();
+        for (page, bind, message) in [
+            (
+                "LIMIT $1::smallint",
+                overflow,
+                "unsupported SQL: invalid LIMIT/OFFSET: 40000::SMALLINT",
+            ),
+            (
+                "LIMIT +$1::smallint",
+                overflow,
+                "unsupported SQL: invalid LIMIT/OFFSET: +40000::SMALLINT",
+            ),
+            (
+                "LIMIT +$1",
+                negative,
+                "unsupported SQL: unsupported LIMIT/OFFSET expression: +-1",
+            ),
+            (
+                "OFFSET -$1",
+                positive,
+                "unsupported SQL: unsupported LIMIT/OFFSET expression: -1",
+            ),
+        ] {
+            let query = format!("({sql}) {page}");
+            // Check Execute independently: a failed portal Describe skips it until Sync.
+            for request in [(b'D', b"P\0".as_slice()), (b'E', &[0; 5])] {
+                super::send_parse(&mut client, &query).await?;
+                super::prepared::send_requests(&mut client, &[(b'B', bind), request, (b'S', &[])])
+                    .await?;
+                assert_error(
+                    super::read_rows(&mut client).await,
+                    &query,
+                    "42601",
+                    message,
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -530,6 +572,10 @@ fn refusals(state: &mut State) {
          "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: col::INT"),
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT (-1)::bigint",
          "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: (-1)::BIGINT"),
+        ("SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team LIMIT + +-1",
+         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: ++-1"),
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) OFFSET +40000::smallint",
+         "42601", "unsupported SQL: invalid LIMIT/OFFSET: +40000::SMALLINT"),
         ("WITH c AS (SELECT 1) SELECT t.team FROM Teams t JOIN Scores s ON",
          "42601", "SQL parse error: sql parser error: Expected: an expression, found: EOF"),
         ("SELECT t.team FROM Teams(1) t JOIN Scores s ON t.team = s.team",

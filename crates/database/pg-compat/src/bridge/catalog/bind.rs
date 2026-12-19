@@ -294,7 +294,7 @@ pub(super) fn ordering_of(
     Some((ordering, placement))
 }
 
-pub(in crate::bridge) fn window_operand(expr: &Expr) -> Option<&Value> {
+fn window_operand(expr: &Expr) -> Option<&Value> {
     let expr = match super::peel_nested(expr) {
         Expr::UnaryOp {
             op: UnaryOperator::Plus,
@@ -314,7 +314,7 @@ pub(in crate::bridge) fn window_value(expr: &Expr) -> Option<usize> {
     row_count(window_operand(expr)?)
 }
 
-pub(in crate::bridge) fn row_count(value: &Value) -> Option<usize> {
+fn row_count(value: &Value) -> Option<usize> {
     let (Value::Number(text, _) | Value::SingleQuotedString(text)) = value else {
         return None;
     };
