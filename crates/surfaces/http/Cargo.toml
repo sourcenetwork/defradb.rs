@@ -26,10 +26,12 @@ server = [
     "net/hybrid-tls",
     "dep:nuclei",
     "dep:hyper",
+    "dep:regolith",
     "dep:telemetry",
     "dep:tower",
     "dep:tower-http",
     "dep:workers",
+    "dep:zstd",
 ]
 # HTTP/2 serving on the HTTP server (pulls `h2` and `tokio-util` via `net`).
 http2 = ["net?/http2"]
@@ -108,8 +110,13 @@ telemetry = { path = "../../building-blocks/telemetry", optional = true }
 net = { path = "../../building-blocks/net", default-features = false, optional = true }
 nuclei = { workspace = true, optional = true }
 db = { path = "../../database/db", default-features = false, features = ["native"] }
-# The mock client's store backup gate (test-utils).
+# The mock client's store backup gate (test-utils) and lazy OpenAPI cache (server).
 regolith = { workspace = true, optional = true }
+# Decompresses the build-time zstd-compressed OpenAPI JSON specs on demand (server).
+zstd = { workspace = true, optional = true }
+
+[build-dependencies]
+zstd.workspace = true
 
 [dev-dependencies]
 mantra-macros = "0.9"

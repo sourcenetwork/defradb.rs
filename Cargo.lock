@@ -3230,6 +3230,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "workers",
+ "zstd 0.14.3",
 ]
 
 [[package]]
