@@ -104,6 +104,148 @@ fn read_only_catalog_enumeration_and_version_lookup_use_the_snapshot() {
 
 #[test]
 #[mantra_macros::req_test("defra.txn.query-snapshot")]
+fn transactional_schema_lookup_honors_the_request_version() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let context = RequestContext::ambient();
+        let original = db
+            .add_collection(&context, "type Users { name: String }")
+            .await
+            .unwrap()
+            .remove(0);
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"email","Kind":"String"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+        let runner = QueryRunner::with_registry_and_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+            DbTransactionRegistry::new(db),
+        );
+        let selected = context
+            .clone()
+            .with_collection_version(Some(original.version_id.clone()));
+        for readonly in [true, false] {
+            let handle = runner.begin_txn(readonly).await.unwrap();
+            let active = runner.collections_in_txn(context.clone(), &handle).unwrap();
+            let pinned = runner
+                .collections_in_txn(selected.clone(), &handle)
+                .unwrap();
+            let current = active.get_collection("Users").await.unwrap().unwrap();
+            assert_ne!(current.version_id, original.version_id);
+            assert!(current.field_by_name("email").is_some());
+
+            let by_name = pinned.get_collection("Users").await.unwrap().unwrap();
+            assert_eq!(by_name.version_id, original.version_id);
+            assert!(by_name.field_by_name("email").is_none());
+            assert_eq!(
+                active
+                    .get_collection("Users")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .version_id,
+                current.version_id
+            );
+
+            let by_id = pinned
+                .get_collection_by_collection_id(&original.collection_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(by_id.version_id, original.version_id);
+            let query = QueryRequest::new("query { Users { email } }");
+            let response = runner.execute_in_txn(query.clone(), &handle).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let mut old_query = query;
+            old_query.context = selected.clone();
+            let refused = runner.execute_in_txn(old_query, &handle).await;
+            assert_eq!(
+                refused.errors[0].message,
+                r#"Cannot query field "email" on type "Users"."#
+            );
+
+            let missing = context
+                .clone()
+                .with_collection_version(Some("missing".into()));
+            let unknown = runner.collections_in_txn(missing, &handle).unwrap();
+            assert_eq!(
+                unknown
+                    .get_collection("Users")
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "collection version 'missing' not found"
+            );
+            assert_eq!(
+                active
+                    .get_collection("Users")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .version_id,
+                current.version_id
+            );
+            runner.discard_txn(&handle).await.unwrap();
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.txn.query-snapshot")]
+fn selected_version_sees_a_patch_only_inside_its_transaction() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let context = RequestContext::ambient();
+        db.add_collection(&context, "type Users { name: String }")
+            .await
+            .unwrap();
+        let registry = Arc::new(DbTransactionRegistry::new(db.clone()));
+        let runner = QueryRunner::with_arc_registry_and_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db),
+            registry.clone(),
+        );
+        let handle = runner.begin_txn(false).await.unwrap();
+        registry
+            .patch_collection_in_txn_as(
+                &context,
+                handle.as_str(),
+                r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"email","Kind":"String"}}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+        let active = runner.collections_in_txn(context.clone(), &handle).unwrap();
+        let staged = active.get_collection("Users").await.unwrap().unwrap();
+        assert!(staged.field_by_name("email").is_some());
+        let selected = context.with_collection_version(Some(staged.version_id.clone()));
+        let pinned = runner.collections_in_txn(selected.clone(), &handle).unwrap();
+        let schema = pinned.get_collection("Users").await.unwrap().unwrap();
+        assert_eq!(schema.version_id, staged.version_id);
+        let mut query = QueryRequest::new("query { Users { email } }");
+        query.context = selected.clone();
+        let response = runner.execute_in_txn(query, &handle).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        runner.discard_txn(&handle).await.unwrap();
+
+        let fresh = runner.begin_txn(false).await.unwrap();
+        let absent = runner.collections_in_txn(selected, &fresh).unwrap();
+        assert_eq!(
+            absent.get_collection("Users").await.unwrap_err().to_string(),
+            format!("collection version '{}' not found", staged.version_id)
+        );
+        runner.discard_txn(&fresh).await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.txn.query-snapshot")]
 fn autocommit_validates_against_its_read_turn() {
     workers::block_on(async {
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
