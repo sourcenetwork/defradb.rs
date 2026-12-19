@@ -343,6 +343,8 @@ where
         rate_limiter,
     } = params;
 
+    let max_car_serves = sync_config.max_active_car_serves;
+    let max_active_completions = sync_config.max_active_completions;
     let (manager, events) = SyncManager::new(blockstore, peer_state.clone(), sync_config);
 
     let transport = crate::transport::DynTransport::from_transport(transport);
@@ -385,7 +387,10 @@ where
                 crate::sync::DEFAULT_BROADCAST_PENDING_BYTES,
             )),
             shutdown: shutdown.clone(),
-            dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::default()),
+            dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::new(
+                max_car_serves,
+                max_active_completions,
+            )),
             filter_matcher: Arc::new(crate::replicator::EqOnlyFilterMatcher),
         },
         manager: Arc::new(manager),
@@ -4801,6 +4806,32 @@ async fn sync_status_surfaces_quarantine_counters() {
     let after = coordinator.sync_status().await;
     assert_eq!(after.pending_dag_terminal_quarantined, 1);
     assert_eq!(after.quarantined_pending_dags, 1);
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.p2p.completion_capacity")]
+async fn sync_status_reports_configured_completion_capacity() {
+    let replicators = Arc::new(ReplicatorRegistry::new());
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (coordinator, _events) = create_test_coordinator_with_sync_config(
+        AccessMode::Open,
+        replicators,
+        peer_state,
+        SyncConfig {
+            max_active_completions: 7,
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(coordinator.max_active_completions(), 7);
+    assert_eq!(
+        coordinator
+            .sync_status()
+            .await
+            .request_dispatch
+            .completion_capacity,
+        7
+    );
 }
 
 #[nuclei::test(threads = 0)]

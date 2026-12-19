@@ -1317,6 +1317,11 @@ impl SyncCoordinator {
         .await;
     }
 
+    /// The configured bound on completion handlers running at once.
+    pub fn max_active_completions(&self) -> usize {
+        self.runtime.dispatch_diagnostics.completion_capacity()
+    }
+
     /// Install the KMS pubsub transport. First-call-wins (OnceCell semantics);
     /// subsequent calls are silently discarded.
     #[cfg(feature = "kms")]
