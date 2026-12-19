@@ -78,10 +78,12 @@ Acknowledge ==
      ELSE cleanup' = "none"
   /\ UNCHANGED <<record, replacement, landed, outcome>>
 \* A landed retired batch whose attempt never began is acknowledged without
-\* failing a replacement and without parking cleanup it no longer owes.
+\* failing a replacement and without parking cleanup it no longer owes. An
+\* owned batch must settle through its attempt instead; the RED ack-owned
+\* guard drops that check.
 AcknowledgeRetired ==
   /\ phase \in {"queued", "retired", "replaced"}
-  /\ ownerKey /= 1
+  /\ (ownerKey /= 1 \/ Guard = "ack owned")
   /\ phase' = "done" /\ outcome' = "completed"
   /\ IF Guard = "park landed" THEN cleanup' = "parked" ELSE cleanup' = "none"
   /\ UNCHANGED <<ownerKey, record, replacement, landed>>
@@ -102,4 +104,7 @@ INV_RetireFreesOwner ==
 \* Only a landed batch reaches the retired phase.
 INV_RetiredLanded ==
   phase = "retired" => landed
+\* A completed retired batch has no owner key still naming it.
+INV_RetiredAckUnowned ==
+  phase = "done" /\ outcome = "completed" => ownerKey /= 1
 ====
