@@ -642,9 +642,9 @@ An unused `WITH` definition whose body is a `SELECT`, `VALUES`, parenthesized qu
 
 Other unsupported forms fail with `42601`, `unsupported SQL: ` followed by `only simple table references in JOIN` (including a table call such as `Teams(1)`), `<clause> with JOIN` (`ORDER BY`, `HAVING`, `GROUP BY ALL`, `FETCH`, `SELECT INTO`, `QUALIFY`, `TABLESAMPLE`, `alias column list`) or `unsupported JOIN aggregate: <expression>` (including `COUNT(ALL *)`, `FILTER` or `OVER`).
 
-A join result with more than 32,767 columns after wildcard expansion fails at binding with `54011`, `too many columns in JOIN result`. The working memory limit includes generated fetch requests, input rows, the current grouping key alongside retained groups, and encoded rows. Fetching a join input stops at the first row that would exceed the remaining budget, even when the output has a `LIMIT`.
-
 Each input's `WHERE` filter, including escaped values, must fit with its request and any rows already held. Filters for separate inputs need not fit simultaneously.
+
+A join result with more than 32,767 columns after wildcard expansion fails at binding with `54011`, `too many columns in JOIN result`. The working memory limit includes generated fetch requests, input rows, the current grouping key alongside retained groups, and encoded rows. Fetching a join input stops at the first row that would exceed the remaining budget, even when the output has a `LIMIT`.
 
 Repeating a `GROUP BY` column counts each occurrence in the key even though the column is fetched once. Repeated output columns keep their select order, including nulls for unmatched `LEFT JOIN` rows. A null `LIMIT` or `OFFSET` is equivalent to omitting that bound. Unquoted aliases compare case-insensitively; quoted aliases preserve case.
 
