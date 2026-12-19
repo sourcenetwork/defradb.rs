@@ -9,6 +9,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use blockstore::Blockstore as _;
+
 use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::Block;
@@ -127,10 +129,7 @@ enum LateChunkRead {
     Encrypted,
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Replaces a late old-generation chunk create block on arrival under the
     /// active embedding generation, committing the active-generation chunk and
     /// marking the old-generation composite CID merged without storing it.
@@ -832,7 +831,8 @@ where
                     field_delta.field_name
                 )));
             }
-            let value = ciborium::from_reader::<NormalValue, _>(field_delta.data)
+            let mut data = field_delta.data;
+            let value = ciborium::from_reader::<NormalValue, _>(&mut data)
                 .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
             let NormalValue::String(s) = value else {
                 return Err(MergeError::ChunkRejected(format!(
@@ -1221,19 +1221,19 @@ mod tests {
         )
     }
 
-    fn handler() -> DbMergeHandler<DefraBlockstore> {
+    fn handler() -> (DbMergeHandler, Arc<DefraBlockstore>) {
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let blocks = Arc::new(DefraBlockstore::new(db.store().clone(), false));
-        DbMergeHandler::new(db, blocks)
+        (DbMergeHandler::new(db, blocks.clone()), blocks)
     }
 
     /// A vector-only later block is judged by the chunk it heads, not refused.
     #[test]
     fn a_vector_only_late_revision_inherits_the_identity_of_the_chunk_it_heads() {
         workers::block_on(async {
-            let handler = handler();
-            let (create_cid, own_links) = create_revision(&handler.blockstore).await;
-            let block = vector_only_revision(&handler.blockstore, create_cid).await;
+            let (handler, blockstore) = handler();
+            let (create_cid, own_links) = create_revision(&blockstore).await;
+            let block = vector_only_revision(&blockstore, create_cid).await;
 
             let fields = match handler.read_late_chunk_fields(&block).await.unwrap() {
                 LateChunkRead::Plain(fields) => fields,
@@ -1265,13 +1265,9 @@ mod tests {
     #[test]
     fn a_late_revision_that_restates_a_field_keeps_its_own_value() {
         workers::block_on(async {
-            let handler = handler();
-            let (create_cid, _) = create_revision(&handler.blockstore).await;
-            let text = put(
-                &handler.blockstore,
-                &string_field(CHUNK_TEXT_FIELD, "rewritten"),
-            )
-            .await;
+            let (handler, blockstore) = handler();
+            let (create_cid, _) = create_revision(&blockstore).await;
+            let text = put(&blockstore, &string_field(CHUNK_TEXT_FIELD, "rewritten")).await;
             let block = Block::new(
                 CrdtDelta::Composite(defra_core::block::CompositeDeltaPayload {
                     collection_version_id: "version".into(),

@@ -6,7 +6,7 @@
 
 use alloy_sol_types::{SolCall, SolEvent};
 use vera_client::random_policy_nonce;
-use vera_domain::{NativeTx, RefusalKind, RefusingModule};
+use vera_domain::{NativeRequest, RefusalKind, RefusingModule};
 use vera_modules::acp::types::PolicyRecord;
 
 use super::submission::{rejected, ConfirmedSubmission};
@@ -46,7 +46,8 @@ impl VeraRsProvider {
         let Some(wire) = worker.pending() else {
             return Ok(false);
         };
-        let tx = NativeTx::decode_wire(wire)
+        let tx = NativeRequest::decode_wire(wire)
+            .map(NativeRequest::into_native)
             .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
         if tx.target != ACP_ADDRESS {
             return Ok(false);
@@ -82,13 +83,8 @@ impl VeraRsProvider {
             vera_client::DelegationScope::CreatePolicy,
         )
         .await?;
-        let call = IAcp::bearerCreatePolicyCall {
-            bearerToken: token,
-            policy: policy_yaml.as_bytes().to_vec().into(),
-            marshalType: 1,
-            nonce: nonce.0.into(),
-        };
-        let confirmed = self.confirm_tx(call.abi_encode().into()).await?;
+        let calldata = vera_delegation::abi::create_policy_calldata(token, policy_yaml, nonce.0);
+        let confirmed = self.confirm_tx(calldata).await?;
         if !confirmed.receipt.success() {
             return self.adopt_existing(policy_yaml, nonce, &confirmed).await;
         }

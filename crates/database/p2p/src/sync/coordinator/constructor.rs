@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::rt::mpsc;
-use blockstore::Blockstore;
+use blockstore::{Blockstore, DynBlockstore};
 
 use super::authorizer::RuntimeAuthorizer;
 use super::{
@@ -26,22 +26,22 @@ use crate::sync::manager::{
 };
 use crate::sync::peer_state::PeerStateTracker;
 use crate::sync::rate_limiter::PeerRateLimiter;
-use crate::transport::P2PTransport;
+use crate::transport::{DynTransport, P2PTransport};
 
-impl<B, T> SyncCoordinator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Create a new sync coordinator with default Open access mode.
     ///
     /// Returns the coordinator and a receiver for sync events.
-    pub async fn new(
+    pub async fn new<T, B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
         config: SyncConfig,
-    ) -> Result<(Self, SyncEventReceiver)> {
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        T: P2PTransport,
+        B: Blockstore + 'static,
+    {
         Self::with_access_control(
             transport,
             blockstore,
@@ -58,14 +58,18 @@ where
     /// Create a new sync coordinator with a collection store for persistence.
     ///
     /// Returns the coordinator and a receiver for sync events.
-    pub async fn with_collection_store(
+    pub async fn with_collection_store<T, B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
         config: SyncConfig,
         access_mode: AccessMode,
         collection_store: Arc<dyn P2PCollectionStorage>,
-    ) -> Result<(Self, SyncEventReceiver)> {
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        T: P2PTransport,
+        B: Blockstore + 'static,
+    {
         Self::with_access_control(
             transport,
             blockstore,
@@ -83,7 +87,7 @@ where
     ///
     /// Returns the coordinator and a receiver for sync events.
     #[allow(clippy::too_many_arguments)]
-    pub async fn with_access_control(
+    pub async fn with_access_control<T, B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
@@ -92,7 +96,11 @@ where
         replicators: Arc<ReplicatorRegistry>,
         collection_store: Arc<dyn P2PCollectionStorage>,
         filter_matcher: Arc<dyn ReplicationFilterMatcher>,
-    ) -> Result<(Self, SyncEventReceiver)> {
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        T: P2PTransport,
+        B: Blockstore + 'static,
+    {
         Self::with_access_control_and_serve_gate(
             transport,
             blockstore,
@@ -111,7 +119,7 @@ where
 
     /// Create a new sync coordinator with access control and explicit serve gate.
     #[allow(clippy::too_many_arguments)]
-    pub async fn with_access_control_and_serve_gate(
+    pub async fn with_access_control_and_serve_gate<T, B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
@@ -122,7 +130,11 @@ where
         filter_matcher: Arc<dyn ReplicationFilterMatcher>,
         classifier: Arc<dyn BlockClassifier>,
         serve_acp: Arc<LateBoundServeAcp>,
-    ) -> Result<(Self, SyncEventReceiver)> {
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        T: P2PTransport,
+        B: Blockstore + 'static,
+    {
         Self::with_head_provider_and_serve_gate(
             transport,
             blockstore,
@@ -143,7 +155,7 @@ where
     ///
     /// Returns the coordinator and a receiver for sync events.
     #[allow(clippy::too_many_arguments)]
-    pub async fn with_head_provider(
+    pub async fn with_head_provider<T, B>(
         transport: T,
         blockstore: Arc<B>,
         network: Network,
@@ -153,7 +165,11 @@ where
         collection_store: Arc<dyn P2PCollectionStorage>,
         head_provider: Arc<dyn DocumentHeadProvider>,
         filter_matcher: Arc<dyn ReplicationFilterMatcher>,
-    ) -> Result<(Self, SyncEventReceiver)> {
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        T: P2PTransport,
+        B: Blockstore + 'static,
+    {
         Self::with_head_provider_and_serve_gate(
             transport,
             blockstore,
@@ -173,9 +189,43 @@ where
 
     /// Create a new sync coordinator with a document head provider and explicit serve gate.
     #[allow(clippy::too_many_arguments)]
-    pub async fn with_head_provider_and_serve_gate(
+    pub async fn with_head_provider_and_serve_gate<T, B>(
         transport: T,
         blockstore: Arc<B>,
+        network: Network,
+        config: SyncConfig,
+        access_mode: AccessMode,
+        replicators: Arc<ReplicatorRegistry>,
+        collection_store: Arc<dyn P2PCollectionStorage>,
+        head_provider: Arc<dyn DocumentHeadProvider>,
+        filter_matcher: Arc<dyn ReplicationFilterMatcher>,
+        classifier: Arc<dyn BlockClassifier>,
+        serve_acp: Arc<LateBoundServeAcp>,
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        T: P2PTransport,
+        B: Blockstore + 'static,
+    {
+        Self::with_head_provider_and_serve_gate_erased(
+            DynTransport::from_transport(transport),
+            DynBlockstore::into_dyn_arc(blockstore),
+            network,
+            config,
+            access_mode,
+            replicators,
+            collection_store,
+            head_provider,
+            filter_matcher,
+            classifier,
+            serve_acp,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn with_head_provider_and_serve_gate_erased(
+        transport: DynTransport,
+        blockstore: Arc<DynBlockstore>,
         network: Network,
         config: SyncConfig,
         access_mode: AccessMode,
@@ -219,12 +269,20 @@ where
         let broadcast_room = Arc::new(super::broadcast_room::BroadcastRoom::new(
             config.broadcast_pending_bytes,
         ));
+        let parked_hints = super::parked_hints::ParkedHeadHints::new(
+            config.gossip_hint_max_per_origin,
+            config.gossip_hint_max_total,
+            config.gossip_hint_max_bytes,
+            config.gossip_hint_ttl,
+        );
         let (manager, events) =
             SyncManager::new(Arc::clone(&blockstore), peer_state.clone(), config);
         manager
             .diagnostics()
             .dag_fetch_logs()
             .use_network(network.clone());
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let manager = Arc::new(manager);
 
         let authorizer = Arc::new(RuntimeAuthorizer::new(
             transport.clone(),
@@ -241,18 +299,17 @@ where
             broadcaster.clone(),
             shutdown.clone(),
         );
-        super::push_worker::spawn_push_workers(
-            Arc::new(super::push_worker::PushWorkerContext {
-                transport: transport.clone(),
-                backlog: Arc::clone(&push_backlog),
-                selective_car_access: Arc::clone(&selective_car_access),
-                failure_tx: Arc::clone(&failure_tx),
-                send_timeout: push_send_timeout,
-                peer_state: Arc::clone(&peer_state),
-                head_provider: Arc::clone(&head_provider),
-            }),
-            &shutdown,
-        );
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let push_worker_context = Arc::new(super::push_worker::PushWorkerContext {
+            transport: transport.clone(),
+            backlog: Arc::clone(&push_backlog),
+            selective_car_access: Arc::clone(&selective_car_access),
+            failure_tx: Arc::clone(&failure_tx),
+            send_timeout: push_send_timeout,
+            peer_state: Arc::clone(&peer_state),
+            head_provider: Arc::clone(&head_provider),
+        });
+        super::push_worker::spawn_push_workers(push_worker_context, &shutdown);
         // The gossip lane is a fixed coordinator task like the push workers,
         // so it is running before the first write, not started by it.
         broadcast_room.start(&shutdown);
@@ -287,7 +344,7 @@ where
                     filter_matcher,
                 },
                 manager,
-                access: SyncAccessState {
+                access: Arc::new(SyncAccessState {
                     peer_state,
                     local_peer_id,
                     access_mode,
@@ -297,21 +354,24 @@ where
                         rapidhash::fast::RandomState::default(),
                     )),
                     gossip_unfollowed_dropped: std::sync::atomic::AtomicU64::new(0),
-                },
+                    parked_hints,
+                }),
                 subscriptions: SyncSubscriptionState {
                     collections,
                     head_provider,
                 },
-                doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable::default(
+                doc_sync_requests: Arc::new(
+                    crate::sync::doc_sync_continuation::DocSyncRequestTable::default(),
                 ),
                 authorizer,
                 classifier,
                 serve_acp,
-                rooted_authorization:
+                rooted_authorization: Arc::new(
                     crate::sync::car_authorization::RootedAuthorizationProgress::new(),
-                document_acp: regolith::sync::OnceCell::new(),
+                ),
+                document_acp: super::new_document_acp_cell(),
                 #[cfg(feature = "kms")]
-                kms_transport: regolith::sync::OnceCell::new(),
+                kms_transport: Arc::new(regolith::sync::OnceCell::new()),
             },
             events,
         ))

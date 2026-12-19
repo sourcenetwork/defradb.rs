@@ -53,10 +53,10 @@ async fn stored_value(blockstore: &NamespaceView, cid: &Cid) -> Result<Option<No
     };
     let block = Block::from_dag_cbor(&bytes)
         .map_err(|error| Error::Other(format!("a head block does not decode: {error}")))?;
-    Ok(block
-        .delta
-        .field()
-        .and_then(|delta| ciborium::from_reader(delta.data).ok()))
+    Ok(block.delta.field().and_then(|delta| {
+        let mut data = delta.data;
+        ciborium::from_reader(&mut data).ok()
+    }))
 }
 
 /// Whether the commit `source` of `parent` has merged here. `merging` is

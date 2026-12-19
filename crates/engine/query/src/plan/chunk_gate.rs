@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use chunk_split::split::Cutters;
 use document::Document;
 use kovan::Atom;
 use kovan_map::HopscotchMap;
@@ -59,6 +60,8 @@ pub(crate) struct ChunkGate {
     parent_app: Option<AppReadCheck>,
     // The node's cut cache; a planner given none cuts each parent afresh.
     cuts: Option<Arc<ChunkCutCache>>,
+    // The node's cutters.
+    cutters: Cutters,
     // Chunks of one parent share its decision, so it is made once per query.
     decided: Arc<HopscotchMap<String, ParentDecision, RandomState>>,
     // The copy of each chunk this query shows, picked once.
@@ -80,6 +83,7 @@ impl ChunkGate {
         parent_acp: Option<AcpReadCheck>,
         parent_app: Option<AppReadCheck>,
         cuts: Option<Arc<ChunkCutCache>>,
+        cutters: Cutters,
     ) -> Self {
         let gate = Self {
             fetcher,
@@ -97,6 +101,7 @@ impl ChunkGate {
             parent_acp,
             parent_app,
             cuts,
+            cutters,
             decided: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             shown: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             copies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
@@ -262,8 +267,8 @@ impl ChunkGate {
             }
         }
         Ok(match &self.cuts {
-            Some(cuts) => cuts.get_or_cut(&doc, chunked),
-            None => parent_hashes(&doc, chunked).map(Arc::new),
+            Some(cuts) => cuts.get_or_cut(&doc, chunked, &self.cutters),
+            None => parent_hashes(&doc, chunked, &self.cutters).map(Arc::new),
         })
     }
 }

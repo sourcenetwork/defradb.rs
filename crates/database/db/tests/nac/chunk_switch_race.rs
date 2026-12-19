@@ -39,10 +39,7 @@ fn acting(value: &str) -> RequestContext {
 }
 
 /// One NAC manager handle over `store`, with `config`.
-fn manager(
-    store: &Arc<RegolithStore>,
-    config: NacConfig,
-) -> Arc<NacManager<PersistentZanzibarStore>> {
+fn manager(store: &Arc<RegolithStore>, config: NacConfig) -> Arc<NacManager> {
     Arc::new(NacManager::new_bound(
         Arc::new(PersistentZanzibarStore::from_store(Arc::clone(store))),
         config,
@@ -181,11 +178,7 @@ fn switched(db: &Arc<DB>) -> bool {
 
 /// A grant on `subject` for each of `permissions`, made by the owner through
 /// the handle that holds the store's committed state.
-async fn grant(
-    nac: &NacManager<PersistentZanzibarStore>,
-    subject: &str,
-    permissions: &[NodePermission],
-) {
+async fn grant(nac: &NacManager, subject: &str, permissions: &[NodePermission]) {
     for &permission in permissions {
         nac.add_permission_grant(&did(OWNER), &did(subject), permission)
             .await
@@ -339,7 +332,7 @@ enum Change {
 }
 
 struct Script {
-    nac: Arc<NacManager<PersistentZanzibarStore>>,
+    nac: Arc<NacManager>,
     change: Change,
     armed: AtomicBool,
 }
@@ -374,7 +367,7 @@ impl Script {
 /// commit `change` at the switch's first allocation. Returns the database and
 /// the model.
 async fn racing_node(
-    owner_nac: Arc<NacManager<PersistentZanzibarStore>>,
+    owner_nac: Arc<NacManager>,
     store: &Arc<RegolithStore>,
     change: Change,
 ) -> (Arc<DB>, HttpServer, Arc<Script>) {

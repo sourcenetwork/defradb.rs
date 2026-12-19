@@ -22,7 +22,7 @@ pub(super) const SDL: &str = r#"
 "#;
 const CHUNKS: &str = "Article__body_chunk";
 
-type Handler = DbMergeHandler<DefraBlockstore>;
+type Handler = DbMergeHandler;
 
 pub(super) struct Node {
     pub(super) db: Arc<DB>,
@@ -50,11 +50,6 @@ pub(super) async fn node_with_bus(bus: Option<Arc<dyn events::Bus>>) -> Node {
 
 pub(super) async fn node_with(sdl: &str, bus: Option<Arc<dyn events::Bus>>) -> Node {
     assemble(sdl, bus, DbOptions::default()).await
-}
-
-/// A node in development mode, the only one that imports a backup.
-pub(super) async fn development_node_with(sdl: &str) -> Node {
-    assemble(sdl, None, DbOptions::new().with_development(true)).await
 }
 
 async fn assemble(sdl: &str, bus: Option<Arc<dyn events::Bus>>, options: DbOptions) -> Node {

@@ -328,6 +328,12 @@ impl DocFetcher for ScopedFetcher {
         self.inner.transaction_outbox(provider).await
     }
 
+    fn transaction_collection_provider(
+        &self,
+    ) -> Result<Option<Arc<dyn crate::CollectionProvider>>> {
+        self.inner.transaction_collection_provider()
+    }
+
     async fn transaction_collection(
         &self,
         name: &str,
@@ -432,6 +438,17 @@ impl DocFetcher for ScopedFetcher {
         self.allowed(collection_name)?;
         self.inner
             .get_by_ids_projected(collection_name, doc_ids, fields)
+            .await
+    }
+
+    async fn get_candidates_by_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> Result<Option<Vec<Document>>> {
+        self.allowed(collection_name)?;
+        self.inner
+            .get_candidates_by_ids(collection_name, doc_ids)
             .await
     }
 

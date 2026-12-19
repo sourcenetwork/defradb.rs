@@ -11,16 +11,16 @@ use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use regolith::sync::{Event, Mutex, SegQueue};
 use serde_json::Value;
-use vera_domain::testing::TestDeployment;
 use vera_domain::Block;
 
 use super::*;
+use crate::vera_rs::test_home::TestHome;
 
 const ACTOR: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
 
 /// A home that serves `history` by height and refuses permission proofs.
 struct Home {
-    deployment: TestDeployment,
+    deployment: TestHome,
     history: Vec<Block>,
     /// The history served from now on, once a test has the home change.
     served: Mutex<Option<Vec<Block>>>,
@@ -135,7 +135,7 @@ fn now() -> u64 {
 }
 
 /// The blocks at heights `0..=length` of one history, finalized now.
-fn history(deployment: &TestDeployment, genesis_root: u8, length: usize) -> Vec<Block> {
+fn history(deployment: &TestHome, genesis_root: u8, length: usize) -> Vec<Block> {
     let mut blocks = vec![deployment.block(0, B256::ZERO, 0, B256::repeat_byte(genesis_root))];
     for _ in 0..length {
         let mut next = deployment.child(&blocks[blocks.len() - 1], 0, B256::repeat_byte(0x11));
@@ -153,8 +153,8 @@ struct Fixture {
 
 impl Fixture {
     async fn new(history: Vec<Block>, genesis: &Block) -> Self {
-        let deployment = TestDeployment::new(7);
-        let key = hex::encode(commonware_codec::Encode::encode(&deployment.key()));
+        let deployment = TestHome::new(7);
+        let schedule = deployment.schedule(genesis);
         let (headers, receiver) = mpsc::unbounded();
         let home = Arc::new(Home {
             deployment,
@@ -168,8 +168,7 @@ impl Fixture {
         });
         let provider = ForeignProvider::connect(
             home.clone(),
-            &key,
-            genesis.id().0 .0,
+            schedule,
             Arc::new(Quiet),
             &edge::testing::edge(),
         )
@@ -219,7 +218,7 @@ impl Fixture {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_home_serving_another_history_is_refused_before_any_evidence() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let configured = history(&deployment, 0x0a, 1);
     let other = history(&deployment, 0x0b, 3);
     let fixture = Fixture::new(other, &configured[0]).await;
@@ -245,7 +244,7 @@ async fn a_home_serving_another_history_is_refused_before_any_evidence() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_home_on_the_configured_history_is_read_at_each_new_revision() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let configured = history(&deployment, 0x0a, 3);
     let genesis = configured[0].clone();
     let fixture = Fixture::new(configured, &genesis).await;
@@ -267,14 +266,14 @@ async fn a_home_on_the_configured_history_is_read_at_each_new_revision() {
 
 /// The blocks at heights `0..=steps.len()` of one history, each above the
 /// genesis in the term and finalized at the time its step names.
-fn history_of(deployment: &TestDeployment, genesis_root: u8, steps: &[(u64, u64)]) -> Vec<Block> {
+fn history_of(deployment: &TestHome, genesis_root: u8, steps: &[(u64, u64)]) -> Vec<Block> {
     history_at(deployment, genesis_root, 0x11, steps)
 }
 
 /// [`history_of`], the children of every step above `child_root` so another
 /// history of the deployment has other roots at the same heights.
 fn history_at(
-    deployment: &TestDeployment,
+    deployment: &TestHome,
     genesis_root: u8,
     child_root: u8,
     steps: &[(u64, u64)],
@@ -318,7 +317,7 @@ fn revision_of(block: &Block) -> Revision {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn an_answer_at_another_historys_revision_never_counts() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let fresh = now();
     let configured = history_of(&deployment, 0x0a, &[(0, fresh); 3]);
     let other = history_at(&deployment, 0x0b, 0x31, &[(0, fresh); 3]);
@@ -354,7 +353,7 @@ async fn an_answer_at_another_historys_revision_never_counts() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_home_that_changes_to_another_history_is_refused_for_good() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let fresh = now();
     let configured = history_of(&deployment, 0x0a, &[(0, fresh); 3]);
     let switched = history_of(&deployment, 0x0b, &[(0, fresh); 3]);
@@ -380,7 +379,7 @@ async fn a_home_that_changes_to_another_history_is_refused_for_good() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_home_that_changes_history_during_a_read_refuses_the_answer() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let fresh = now();
     let configured = history_of(&deployment, 0x0a, &[(0, fresh); 3]);
     let genesis = configured[0].clone();
@@ -408,7 +407,7 @@ async fn a_home_that_changes_history_during_a_read_refuses_the_answer() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn an_answer_in_another_term_is_asked_again_and_never_counts() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let fresh = now();
     let configured = history_of(&deployment, 0x0a, &[(0, fresh), (1, fresh), (1, fresh)]);
     let genesis = configured[0].clone();
@@ -427,7 +426,7 @@ async fn an_answer_in_another_term_is_asked_again_and_never_counts() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn an_answer_at_a_superseded_root_is_asked_again() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let fresh = now();
     let configured = history_of(&deployment, 0x0a, &[(0, fresh); 3]);
     let fixture = Fixture::new(configured.clone(), &configured[0]).await;
@@ -443,7 +442,7 @@ async fn an_answer_at_a_superseded_root_is_asked_again() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn an_answer_at_a_newer_proven_revision_counts() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let fresh = now();
     let configured = history_of(&deployment, 0x0a, &[(0, fresh); 3]);
     let fixture = Fixture::new(configured.clone(), &configured[0]).await;
@@ -460,7 +459,7 @@ async fn an_answer_at_a_newer_proven_revision_counts() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_newer_answer_keeps_the_held_revision_readable() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let fresh = now();
     let configured = history_of(&deployment, 0x0a, &[(0, fresh); 4]);
     let genesis = configured[0].clone();
@@ -490,7 +489,7 @@ async fn a_newer_answer_keeps_the_held_revision_readable() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn an_owner_answer_is_reused_within_its_verified_state() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let fresh = now();
     let configured = history_of(&deployment, 0x0a, &[(0, fresh); 3]);
     let fixture = Fixture::new(configured.clone(), &configured[0]).await;
@@ -538,7 +537,7 @@ async fn an_owner_answer_is_reused_within_its_verified_state() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_newer_owner_answer_is_not_cached_under_the_requested_state() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let fresh = now();
     let configured = history_of(&deployment, 0x0a, &[(0, fresh); 3]);
     let fixture = Fixture::new(configured.clone(), &configured[0]).await;
@@ -573,7 +572,7 @@ async fn a_newer_owner_answer_is_not_cached_under_the_requested_state() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn an_answer_at_a_stale_revision_is_unavailable() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let fresh = now();
     let stale = fresh - 3_600;
     let mut configured = history_of(&deployment, 0x0a, &[(0, stale), (0, stale), (0, fresh)]);
@@ -594,7 +593,7 @@ async fn an_answer_at_a_stale_revision_is_unavailable() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_cached_record_at_an_unchanged_root_is_read_at_the_fresh_height() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let stale = now() - 3_600;
     let mut configured = vec![deployment.block(0, B256::ZERO, 0, B256::repeat_byte(0x0a))];
     for timestamp in [stale, stale, now(), now()] {
@@ -633,7 +632,7 @@ async fn a_cached_record_at_an_unchanged_root_is_read_at_the_fresh_height() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn the_observer_keeps_an_unread_home_provable() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let height = super::observer::ANCHOR_STRIDE as usize + 1;
     let configured = history_of(&deployment, 0x0a, &vec![(0, now()); height]);
     let genesis = configured[0].clone();
@@ -659,7 +658,7 @@ async fn the_observer_keeps_an_unread_home_provable() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn the_observer_keeps_the_anchor_a_read_recorded_while_it_proved() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let stride = super::observer::ANCHOR_STRIDE as usize;
     // One state root throughout, as empty blocks keep it: the reads below are
     // all answered at the revision the light client holds.
@@ -745,7 +744,7 @@ async fn the_observer_keeps_the_anchor_a_read_recorded_while_it_proved() {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 async fn a_record_of_the_home_stays_cached_while_its_root_is_unchanged() {
-    let deployment = TestDeployment::new(7);
+    let deployment = TestHome::new(7);
     let configured = history(&deployment, 0x0a, 1);
     let genesis = configured[0].clone();
     let fixture = Fixture::new(configured, &genesis).await;

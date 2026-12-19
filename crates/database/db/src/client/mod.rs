@@ -15,7 +15,6 @@ use defra_core::RequestContext;
 use identity::Did;
 use schema::{CollectionSelector, CollectionVersion};
 
-use crate::backup::{ImportHost, ImportStats};
 use crate::{DocRelationship, RelationshipChange};
 
 pub use db_client::DbClient;
@@ -65,24 +64,47 @@ pub trait Client: MaybeSendSync {
         name: &str,
     ) -> crate::Result<crate::chunk::embed::EmbeddingStatus>;
 
-    /// Go's `BasicExport`: the documents of `collections`, or of every
-    /// collection when it is empty, as JSON.
+    /// A block backup of `options.collections`, or of every collection when
+    /// it is empty (`defra.backup.car.export`): the file's bytes as the
+    /// export writes them. Every refusal comes back here, before any byte.
+    #[cfg(not(target_arch = "wasm32"))]
     async fn export_backup(
         &self,
         context: &RequestContext,
-        collections: &[String],
-        pretty: bool,
-    ) -> crate::Result<String>;
+        options: crate::backup::ExportOptions,
+    ) -> crate::Result<crate::backup::BackupStream>;
 
-    /// Go's `BasicImport` of `data`: every create and relation patch is a
-    /// request sent through `host`, the request path of the edge the import
-    /// came in by.
+    /// Starts restoring a block backup (`defra.backup.car.import`): the
+    /// caller pushes the file's bytes into the upload and finishes it. Every
+    /// refusal comes back here, before any byte is read.
+    #[cfg(not(target_arch = "wasm32"))]
     async fn import_backup(
         &self,
         context: &RequestContext,
-        host: &dyn ImportHost,
-        data: &str,
-    ) -> crate::Result<ImportStats>;
+    ) -> crate::Result<crate::backup::BackupUpload>;
+
+    /// Backs the node's store up into its backup directory
+    /// (`defra.backup.store.create`), and describes the backup, or names it
+    /// when its description cannot be read.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn create_store_backup(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<crate::backup::ListedStoreBackup>;
+
+    /// Every backup in the node's backup directory, oldest first
+    /// (`defra.backup.store.list`).
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn list_store_backups(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<Vec<crate::backup::ListedStoreBackup>>;
+
+    /// Deletes every backup in the node's backup directory but the `keep`
+    /// newest (`defra.backup.store.purge`).
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn purge_store_backups(&self, context: &RequestContext, keep: usize)
+        -> crate::Result<()>;
 
     /// Go's `PrintDump`: every key and value of the store, one line each.
     async fn print_dump(&self, context: &RequestContext) -> crate::Result<Vec<String>>;

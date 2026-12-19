@@ -1,9 +1,9 @@
 ------------------------- MODULE PgRegclass -------------------------
 \* A client sends a quoted table name and a cast. A comment or a string
 \* can contain the same spelling as the cast, but not a cast token pair.
-\* The lookup must use the first real cast and preserve the original name.
-\* Rust: crates/database/pg-compat/src/handler/mod.rs extract_regclass_table.
-\* The SQL tokenizer supplies eligible pairs. Operand parsing is outside this model.
+\* The bound comparison must preserve the original name despite decoys.
+\* Rust: crates/database/pg-compat/src/bridge/catalog/predicates.rs regclass_of.
+\* Parsing and binding the index relation are outside this model.
 CONSTANT Mode                                  \* Each red run plants a lookup error.
 VARIABLES name, decoy, result                   \* Track the input and the returned table name.
 vars == <<name, decoy, result>>                 \* All state in this lookup.

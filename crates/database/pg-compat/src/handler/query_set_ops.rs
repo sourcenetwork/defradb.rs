@@ -10,6 +10,19 @@ use crate::encode;
 use super::{pg_error, DefraQueryHandler};
 
 impl DefraQueryHandler {
+    async fn translate_set_arm(&self, query: &sqlparser::ast::Query) -> PgWireResult<String> {
+        let types = match bridge::extract_table_from_set_expr(&query.body) {
+            Some(name) => self.field_types_for(&name).await,
+            None => None,
+        };
+        match bridge::dml::translate_query(query, types.as_ref(), &[])
+            .map_err(|e| pg_error("42601", e.to_string()))?
+        {
+            SqlStatement::Query(graphql) => Ok(graphql),
+            _ => Err(pg_error("0A000", "set operation requires SELECT".into())),
+        }
+    }
+
     pub(super) async fn handle_set_operation(
         &self,
         left_query: &sqlparser::ast::Query,
@@ -18,21 +31,8 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
-        // Translate both sides to SqlStatements
-        let left_stmt = bridge::dml::translate_query(left_query)
-            .map_err(|e| pg_error("42601", e.to_string()))?;
-        let right_stmt = bridge::dml::translate_query(right_query)
-            .map_err(|e| pg_error("42601", e.to_string()))?;
-
-        let left_graphql = match &left_stmt {
-            SqlStatement::Query(g) => g.clone(),
-            _ => return Err(pg_error("0A000", "set operation requires SELECT".into())),
-        };
-        let right_graphql = match &right_stmt {
-            SqlStatement::Query(g) => g.clone(),
-            _ => return Err(pg_error("0A000", "set operation requires SELECT".into())),
-        };
-
+        let left_graphql = self.translate_set_arm(left_query).await?;
+        let right_graphql = self.translate_set_arm(right_query).await?;
         debug!(left = %left_graphql, right = %right_graphql, "Executing set operation");
 
         // Execute both
