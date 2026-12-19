@@ -70,6 +70,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
+        name: "INV_ServedNeedsInstalledHandler / INV_ContextNeedsLiveNode / INV_DropFreesHandler: a pre-install stream resets, the weak context stops upgrading at shutdown, and dropping the node frees a weak handler",
+        axis: Tla,
+        anchor: "crates/entry-points/defra-node/src/stream_protocols.rs NodeHandle, StreamContext, StreamContext::node, StreamContext::local_peer_id, PendingStreamHandler, BuilderStreamProtocol, DeferredStreamProtocol, BuiltStreamProtocol; crates/entry-points/defra-node/src/node_builder.rs NodeBuilder::with_stream_protocol_with, NodeBuilder::build; crates/entry-points/defra-node/src/assemble.rs Node.stream_node; crates/database/pinc/src/stream_protocols.rs InboundStream::local",
+        model_ref: "MC_StreamHandlerContext_{Green,Red_Cycle,Red_PendingServed}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/defra-node/tests/integration/stream_protocols.rs stream_context_names_the_node_and_its_handler_is_freed_with_the_node; tools/integration-test/tests/testo/net/stream_protocols.rs a_handler_gets_its_node_and_local_peer_id",
+    },
+    Property {
+        family: "Inbound stream admission",
         name: "INV_FinishTruthful / INV_ReasonKept / INV_CountBounded / INV_BytesBounded",
         axis: Tla,
         anchor: "crates/database/pinc/src/protocol_stream.rs ProtocolSendStream::run, ProtocolSendStream::finish_ops, ProtocolSendStream::flush, ProtocolSendStream::answer, pump_send, bridge, HANDLER_SEND_AHEAD",

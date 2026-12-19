@@ -20,16 +20,16 @@ pub use unblock::UnblockStreamHandlers;
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use defra_node::{Node, NodeBuilder, PincConfig};
+use defra_node::{Node, NodeBuilder, PincConfig, StreamContext};
 use defra_pinc::{
     InboundStream, Priority, ProtocolRecvStream, ProtocolSendStream, StreamHandler, StreamProtocol,
 };
 use rapidhash::fast::RandomState;
-use regolith::sync::{HopscotchMap, OnceCell, SegQueue};
+use regolith::sync::{HopscotchMap, SegQueue};
 use serde::{Deserialize, Serialize};
 
 use crate::scenario::Failure;
@@ -85,6 +85,9 @@ pub enum Handler {
     /// Releases its request, writes `started`, finishes and returns without
     /// reading past its request.
     Returns,
+    /// Runs its request on the context's node and replies with the query data
+    /// and `peer: "match"` when the stream and context name the serving node.
+    Local,
 }
 
 /// A request limit: bytes, or a peer's share of the priority's budget.
@@ -173,7 +176,6 @@ pub fn build(spec: &StreamNodeSpec) -> crate::Result<Arc<Node>> {
     {
         block_handlers();
     }
-    let slot: Arc<OnceCell<Weak<Node>>> = Arc::new(OnceCell::new());
     let mut builder = NodeBuilder::default();
     if !spec.without_network {
         builder = builder.with_pinc(PincConfig {
@@ -186,25 +188,22 @@ pub fn build(spec: &StreamNodeSpec) -> crate::Result<Arc<Node>> {
         });
     }
     for protocol in &spec.protocols {
-        let handler = Arc::new(TestHandler {
-            behaviour: protocol.handler,
-            node: Arc::clone(&slot),
-        });
         let built = protocol.protocol()?;
-        builder = builder.with_stream_protocol(built, handler);
+        let behaviour = protocol.handler;
+        builder = builder.with_stream_protocol_with(built, move |context| {
+            Arc::new(TestHandler { behaviour, context })
+        });
     }
-    let node = Arc::new(
+    Ok(Arc::new(
         workers::block_on(builder.build())
             .map_err(|error| Failure::operation(error.to_string()))?
             .map_err(|error| Failure::operation(error.to_string()))?,
-    );
-    let _ = slot.set(Arc::downgrade(&node));
-    Ok(node)
+    ))
 }
 
 struct TestHandler {
     behaviour: Handler,
-    node: Arc<OnceCell<Weak<Node>>>,
+    context: StreamContext,
 }
 
 #[async_trait]
@@ -223,8 +222,7 @@ impl StreamHandler for TestHandler {
                 }
             }
             Handler::Query => {
-                // Returning with `send` unfinished resets the stream: the node is gone.
-                let Some(node) = self.node.get().and_then(Weak::upgrade) else {
+                let Some(node) = self.context.node() else {
                     return;
                 };
                 let query = String::from_utf8_lossy(&stream.request.release()).into_owned();
@@ -268,6 +266,20 @@ impl StreamHandler for TestHandler {
             Handler::Returns => {
                 stream.request.release();
                 if stream.send.write_all(STARTED).await.is_ok() {
+                    let _ = stream.send.finish().await;
+                }
+            }
+            Handler::Local => {
+                let query = String::from_utf8_lossy(&stream.request.release()).into_owned();
+                let reply = match self.context.node() {
+                    Some(node) if self.context.local_peer_id() == &stream.local => {
+                        let response = node.execute(&query).await;
+                        serde_json::json!({ "peer": "match", "data": response.data })
+                    }
+                    _ => serde_json::json!({ "peer": "mismatch" }),
+                };
+                let reply = serde_json::to_vec(&reply).unwrap_or_default();
+                if stream.send.write_all(&reply).await.is_ok() {
                     let _ = stream.send.finish().await;
                 }
             }

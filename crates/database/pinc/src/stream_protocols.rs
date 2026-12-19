@@ -155,6 +155,8 @@ impl std::ops::Deref for ProtocolRequest {
 /// already read and admitted.
 #[non_exhaustive]
 pub struct InboundStream {
+    /// The peer ID of the node serving this stream.
+    pub local: PeerId,
     /// The peer that opened the stream, authenticated by its connection.
     pub peer: PeerId,
     /// The stream's first message, holding its room in the budget.

@@ -2,7 +2,7 @@
 
 - **Parents:** ["defra"]
 
-An application embedding a node registers stream protocols on `NodeBuilder::with_stream_protocol` and opens them with `Node::open_p2p_stream`. Their streams ride the pinc connection the node already shares with each peer, under the same inbound allowlist, revocations and per-priority budgets as Defra's own protocols. The pinc pumps and deadline race stay on the endpoint thread; handler tasks run on the edge pool through bounded channels in both directions. It is an embedder API with no HTTP, CLI or Go surface, so its scenarios run under the in-process client.
+An application embedding a node registers stream protocols on `NodeBuilder::with_stream_protocol` (or `with_stream_protocol_with` when the handler needs the node) and opens them with `Node::open_p2p_stream`. Their streams ride the pinc connection the node already shares with each peer, under the same inbound allowlist, revocations and per-priority budgets as Defra's own protocols. The pinc pumps and deadline race stay on the endpoint thread; handler tasks run on the edge pool through bounded channels in both directions. It is an embedder API with no HTTP, CLI or Go surface, so its scenarios run under the in-process client.
 
 # `defra.stream_protocols.registration`: Only a protocol the node can serve is registered or opened
 
@@ -101,3 +101,10 @@ After `deny_p2p_peer`, a stream the revoked peer holds open to a hung handler en
 - **Scenarios:** ["net::stream_protocols::closing_the_serving_node_cuts_its_open_streams"]
 
 When the serving node shuts down, a stream an opener holds open to a hung handler ends with an error on the opener's side.
+
+# `defra.stream_protocols.handler_context`: A handler gets its node and local peer ID without a cell
+
+- **Parents:** ["defra.stream_protocols"]
+- **Scenarios:** ["net::stream_protocols::a_handler_gets_its_node_and_local_peer_id", "stream_protocols::stream_context_names_the_node_and_its_handler_is_freed_with_the_node"]
+
+`NodeBuilder::with_stream_protocol_with(protocol, make)` builds the handler inside `build`, after the node is assembled, and gives `make` a `StreamContext`. The context holds a `NodeHandle` weakly, so `StreamContext::node` returns a handle to the node's request path while it is alive and `None` once shutdown starts or the node is dropped; `NodeHandle::execute` and `NodeHandle::execute_request` run queries through that path, and `StreamContext::local_peer_id` names the serving node and matches `InboundStream::local`. A handler needs no caller-filled cell. Streams arriving before the handler is installed are reset. The endpoint owns the handler and a handler must not retain an `Arc<Node>`: the node owns the endpoint that owns the handler, so a strong handle forms a cycle. Dropping a correctly built node frees its handler.

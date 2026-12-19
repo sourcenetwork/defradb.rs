@@ -112,6 +112,7 @@ where
         let Some((payload, lease)) = self.admit(&peer_id, share, service, &mut recv).await else {
             return;
         };
+        let local = node_to_peer_id(&self.ep.id());
         // The reply leaves at the class of its request.
         let _ = send.set_urgency(service.priority.urgency()).await;
         match (defra, embedder) {
@@ -128,6 +129,7 @@ where
                     registered,
                     &self.edge,
                     &connection,
+                    local,
                     peer_id,
                     send,
                     recv,
@@ -486,6 +488,7 @@ async fn serve_protocol<H>(
     registered: &Registered,
     edge: &edge::Edge,
     connection: &Connection<H>,
+    local: PeerId,
     peer: PeerId,
     send: SendStream<H>,
     recv: RecvStream<H>,
@@ -497,6 +500,7 @@ async fn serve_protocol<H>(
     let deadline = registered.protocol.deadline;
     let (send, recv, pump_send, pump_recv, cancel) = bridge(send, recv, HANDLER_SEND_AHEAD);
     let mut stream = InboundStream {
+        local,
         peer: peer.clone(),
         request: ProtocolRequest::new(request, lease),
         deadline: Instant::now() + deadline,

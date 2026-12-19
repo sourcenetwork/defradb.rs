@@ -80,6 +80,9 @@ mod relation_identity;
 mod se_owner;
 #[path = "integration/shutdown.rs"]
 mod shutdown;
+#[cfg(feature = "p2p")]
+#[path = "integration/stream_protocols.rs"]
+mod stream_protocols;
 #[cfg(feature = "http")]
 #[path = "integration/subscription_shutdown.rs"]
 mod subscription_shutdown;
