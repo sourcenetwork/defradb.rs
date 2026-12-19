@@ -4,12 +4,8 @@ use cid::Cid;
 
 use super::super::SyncCoordinator;
 use crate::error::Result;
-use crate::transport::P2PTransport;
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     pub(crate) async fn handle_car_size_limit(
         &self,
         query_id: crate::QueryId,
