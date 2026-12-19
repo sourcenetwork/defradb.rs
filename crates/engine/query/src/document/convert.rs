@@ -5,7 +5,7 @@ use serde_json::Value as JsonValue;
 
 use crate::doc::{Doc, DocStatus};
 use crate::error::Result;
-use crate::json_convert::normal_value_to_json;
+use crate::json_convert::{float32_array_exact_to_json, normal_value_to_json};
 
 use crate::document::DocumentMapping;
 
@@ -76,8 +76,9 @@ pub fn document_to_plan_doc_with_status(
     }
 
     // Set other fields from the document.
-    // Count ALL stored fields (matching Go's KV-pair counting), not just those in the mapping.
-    let stored_field_count = doc.field_names().count();
+    // Count ALL stored fields (matching Go's KV-pair counting), not just those in the
+    // mapping: the ones a projected read left undecoded count as well.
+    let stored_field_count = doc.field_names().count() + doc.unread_fields();
     let mut unrenderable_json = false;
     for field_name in doc.field_names() {
         if let Some(index) = mapping.first_index_of_name(field_name) {
@@ -88,7 +89,14 @@ pub fn document_to_plan_doc_with_status(
                     unrenderable_json = true;
                     continue;
                 }
-                let json = normal_value_to_json(value)?;
+                let json = match value {
+                    // The shortest-decimal widening exists for rendering. A
+                    // vector only a similarity search reads takes its stored values.
+                    document::NormalValue::Float32Array(arr) if mapping.is_scoring_only(index) => {
+                        float32_array_exact_to_json(arr)?
+                    }
+                    _ => normal_value_to_json(value)?,
+                };
                 fields[index] = Some(json);
             }
         }

@@ -1,5 +1,8 @@
 use crdt::field::{CounterField, LwwField, TextField};
-use crdt::stored::{document_from_storage, encode_parts, Part, StoredDocument, ValueKind};
+use crdt::stored::{
+    document_from_storage, document_from_storage_projected, encode_parts, Part, StoredDocument,
+    ValueKind,
+};
 use crdt::Crdts;
 use document::NormalValue;
 use schema::CollectionVersion;
@@ -229,4 +232,156 @@ fn a_text_operand_replaces_the_stored_text_whatever_its_priority() {
         LwwField::stored("body".to_owned(), 9, &NormalValue::String("x".to_owned())).unwrap(),
     );
     assert!(text(1, "a").apply(lww, &Crdts::default()).is_none());
+}
+
+/// A stored document of `(field ID, name, kind tag, state)` parts, written as
+/// the store writes them but without checking the states.
+fn raw_document(parts: &[(u32, &str, u8, &[u8])]) -> Vec<u8> {
+    let mut bytes = MAGIC.to_vec();
+    bytes.extend_from_slice(&(parts.len() as u32).to_be_bytes());
+    for (id, name, kind, state) in parts {
+        bytes.extend_from_slice(&id.to_be_bytes());
+        bytes.push(*kind);
+        bytes.extend_from_slice(&1_u64.to_be_bytes());
+        bytes.extend_from_slice(&(name.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.extend_from_slice(&(state.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(state);
+    }
+    bytes
+}
+
+const LWW: u8 = 0;
+const INT64: u8 = 1;
+const ADA: &[u8] = &[0x63, b'A', b'd', b'a'];
+
+/// A field the read does not keep is not decoded: a state that is not CBOR
+/// fails a whole read and is no trouble to a read that leaves it.
+#[test]
+fn a_projected_read_does_not_decode_the_fields_it_leaves() {
+    let bytes = raw_document(&[(1, "name", LWW, ADA), (2, "same", LWW, &[0xff])]);
+    assert!(document_from_storage(&bytes, test_collection(), &Crdts::default()).is_err());
+
+    let keep_name = |name: &str| name == "name";
+    let document = document_from_storage_projected(
+        &bytes,
+        test_collection(),
+        &Crdts::default(),
+        Some(keep_name),
+    )
+    .unwrap();
+    assert_eq!(
+        document.get("name").and_then(NormalValue::as_str),
+        Some("Ada")
+    );
+    assert!(document.get("same").is_none());
+    assert_eq!(document.unread_fields(), 1);
+
+    let whole = document_from_storage_projected(
+        &bytes,
+        test_collection(),
+        &Crdts::default(),
+        None::<fn(&str) -> bool>,
+    );
+    assert!(whole.is_err(), "no projection reads every field");
+}
+
+/// A scan counts the fields a document stores, as Go counts the pairs it
+/// fetches. A projected read adds the fields it left to those it kept, and
+/// agrees with the whole read on which fields count: one that reads as nil does
+/// not, however it is stored.
+#[test]
+fn a_projected_read_counts_the_fields_a_whole_read_counts() {
+    let value = 7_i64.to_be_bytes();
+    let documents = [
+        raw_document(&[
+            (1, "name", LWW, ADA),
+            (2, "same", LWW, ADA),
+            (3, "count", INT64, &value),
+        ]),
+        // An emptied register and a legacy CBOR null read as nil.
+        raw_document(&[
+            (1, "name", LWW, ADA),
+            (2, "same", LWW, &[]),
+            (3, "count", LWW, &[0xf6]),
+        ]),
+        raw_document(&[
+            (1, "name", LWW, &[]),
+            (2, "same", LWW, &[0xf6]),
+            (3, "count", LWW, &[]),
+        ]),
+    ];
+    let crdts = Crdts::default();
+    for bytes in &documents {
+        let whole = document_from_storage(bytes, test_collection(), &crdts).unwrap();
+        let kept_sets: [&[&str]; 5] = [
+            &[],
+            &["name"],
+            &["same"],
+            &["count"],
+            &["name", "same", "count"],
+        ];
+        for kept in kept_sets {
+            let projected = document_from_storage_projected(
+                bytes,
+                test_collection(),
+                &crdts,
+                Some(|name: &str| kept.contains(&name)),
+            )
+            .unwrap();
+            assert_eq!(
+                projected.field_names().count() + projected.unread_fields(),
+                whole.field_names().count(),
+                "keeping {kept:?}"
+            );
+            for name in projected.field_names() {
+                assert_eq!(projected.get(name), whole.get(name), "{name}");
+            }
+        }
+    }
+}
+
+/// A JSON field reads by its frontier, not its bytes: one set to a value
+/// reads as it, and one deleted or set to null reads as a nil that a whole read
+/// leaves out of the document. A projected read counts the same fields.
+#[test]
+fn a_projected_read_counts_json_fields_as_a_whole_read_does() {
+    use defra_core::json_crdt::{Frontier, JsonEdit, JsonOp};
+
+    let root = |edit| {
+        vec![JsonOp {
+            path: Vec::new(),
+            edit,
+        }]
+    };
+    let set = |value: serde_json::Value, priority| {
+        Frontier::default().local_delta(&root(JsonEdit::Set(value)), b"set", priority)
+    };
+    let mut cleared = set(serde_json::json!([1, 2]), 1);
+    cleared.compose(Frontier::default().local_delta(&root(JsonEdit::Delete), b"del", 2));
+    let states = [
+        ("a value", set(serde_json::json!([1, 2]), 1)),
+        ("a json null", set(serde_json::Value::Null, 1)),
+        ("a deleted value", cleared),
+    ];
+
+    const JSON: u8 = 5;
+    let crdts = Crdts::default();
+    for (label, frontier) in states {
+        let state = frontier.encode().unwrap();
+        let bytes = raw_document(&[(1, "name", LWW, ADA), (2, "same", JSON, &state)]);
+        let whole = document_from_storage(&bytes, test_collection(), &crdts).unwrap();
+        let projected = document_from_storage_projected(
+            &bytes,
+            test_collection(),
+            &crdts,
+            Some(|name: &str| name == "name"),
+        )
+        .unwrap();
+        assert_eq!(
+            projected.field_names().count() + projected.unread_fields(),
+            whole.field_names().count(),
+            "{label}"
+        );
+    }
 }

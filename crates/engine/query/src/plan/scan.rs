@@ -15,7 +15,7 @@ use tracing::debug;
 use crate::doc_stream::DocStream;
 use crate::document::{document_to_plan_doc_with_status, DocumentMapping};
 use crate::error::Result;
-use crate::fetcher::DocFetcher;
+use crate::fetcher::{DocFetcher, FieldProjection};
 use crate::mapper::Filter;
 use crate::planner::vector_routing::VectorRoute;
 use crate::planner::{Doc, ExecInfo, PlanNode};
@@ -132,6 +132,8 @@ pub struct ScanNode {
     /// Number of fields per document (for fieldFetches calculation)
     #[allow(dead_code)]
     fields_per_doc: usize,
+    /// The fields this scan reads from a stored document, for every stream it opens.
+    projection: FieldProjection,
 }
 
 impl ScanNode {
@@ -147,6 +149,7 @@ impl ScanNode {
             .count();
         Self {
             collection,
+            projection: document_mapping.field_projection(),
             document_mapping,
             filter: None,
             doc_ids: None,
@@ -176,6 +179,12 @@ impl ScanNode {
             exec_info: ExecInfo::default(),
             fields_per_doc,
         }
+    }
+
+    /// `stream`, told which fields this scan reads so it decodes no others.
+    fn projected(&self, mut stream: Box<dyn DocStream>) -> Box<dyn DocStream> {
+        stream.set_projection(self.projection.clone());
+        stream
     }
 
     /// Set the filter for this scan
@@ -294,11 +303,10 @@ impl ScanNode {
         if let Some(mut previous) = self.stream.take() {
             previous.close().await?;
         }
-        self.stream = Some(
-            fetcher
-                .stream_by_doc_short_ids(&self.collection.name, &fresh, self.show_deleted)
-                .await?,
-        );
+        let stream = fetcher
+            .stream_by_doc_short_ids(&self.collection.name, &fresh, self.show_deleted)
+            .await?;
+        self.stream = Some(self.projected(stream));
 
         // Only once a stream is actually open, so an explain never names an
         // index for a scan that fell through to reading the whole collection.
@@ -340,11 +348,10 @@ impl ScanNode {
         if let Some(mut previous) = self.stream.take() {
             previous.close().await?;
         }
-        self.stream = Some(
-            fetcher
-                .stream_all_with_deleted(&self.collection.name, self.show_deleted)
-                .await?,
-        );
+        let stream = fetcher
+            .stream_all_with_deleted(&self.collection.name, self.show_deleted)
+            .await?;
+        self.stream = Some(self.projected(stream));
         self.vector_fell_back = true;
         Ok(true)
     }
@@ -531,12 +538,12 @@ impl PlanNode for ScanNode {
                     )
                     .await?
                     {
-                        self.stream = Some(stream);
+                        self.stream = Some(self.projected(stream));
                         self.initialized = true;
                         return Ok(());
                     }
                 }
-                self.stream = Some(match self.doc_short_ids.as_deref() {
+                let stream = match self.doc_short_ids.as_deref() {
                     Some(ids) => {
                         fetcher
                             .stream_by_doc_short_ids(&self.collection.name, ids, self.show_deleted)
@@ -547,7 +554,8 @@ impl PlanNode for ScanNode {
                             .stream_all_with_deleted(&self.collection.name, self.show_deleted)
                             .await?
                     }
-                });
+                };
+                self.stream = Some(self.projected(stream));
                 self.vector_fell_back = self.vector_route.is_some();
             } else {
                 // No docs provided and no fetcher - this is a programming error.

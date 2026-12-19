@@ -199,6 +199,16 @@ fn float32_array_to_json(arr: &[f32]) -> Result<JsonValue> {
     Ok(JsonValue::Array(values?))
 }
 
+/// A `Float32` array at the values it stores. [`normal_value_to_json`] widens
+/// each to the `f64` nearest its shortest decimal form so a render shows
+/// `0.1`; a value no render shows is read as it is stored, which is how the
+/// reference reads a `float32` it scores, and costs no decimal round trip per
+/// element.
+pub(crate) fn float32_array_exact_to_json(arr: &[f32]) -> Result<JsonValue> {
+    let values: Result<Vec<_>> = arr.iter().map(|f| float64_to_json(f64::from(*f))).collect();
+    Ok(JsonValue::Array(values?))
+}
+
 fn nillable_float64_array_to_json(opt: Option<&Vec<f64>>) -> Result<JsonValue> {
     match opt {
         Some(arr) => float64_array_to_json(arr),
