@@ -42,6 +42,19 @@ impl HostedNode {
         Ok(running(&*self.held.read().await)?.identity().clone())
     }
 
+    /// Whether the verified committee after `cut` lists this device.
+    /// An unknown committee cannot authorize a switch.
+    pub async fn successor_voter(
+        &self,
+        device: &PublicKey,
+        cut: u64,
+    ) -> crate::Result<Option<bool>> {
+        let slot = self.held.read().await;
+        Ok(running(&slot)?
+            .successor_voter(device, cut)
+            .map_err(HostError::refused)?)
+    }
+
     /// Wait for a verified successor that prevents this host from serving as active.
     pub async fn superseded_at_start(&self) -> TermCertificate {
         if !self.is_active().await {
