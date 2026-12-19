@@ -2,7 +2,7 @@
 
 - **Parents:** ["defra"]
 
-A `@chunk` String field is split into a generated read-only chunk collection. The parent gets no generated field: readers cut its text to find the chunks it uses. A String field may use the default LWW register or the Text CRDT; a Text CRDT field's chunks are rebuilt from the text its merged blocks produce.
+A `@chunk` String field is split into a generated read-only chunk collection. The parent gets no generated field: readers cut its text to find the chunks it uses. A String field may use the default LWW register or the Text CRDT; a Text CRDT field's chunks are rebuilt from the text its merged blocks produce. When the field's store is `COLLECTION` (`defra.chunk.store`), a Text CRDT field leaves the text off the parent altogether: the parent stores only the ordered list of its chunks' IDs and every read joins the chunks in that order (`defra.chunk.only`).
 
 # `defra.chunk.cutter`: The cutter interface
 
@@ -80,7 +80,7 @@ Adding `type Note { _x: String @chunk }` creates the collection `Note___x_chunk`
 - **Parents:** ["defra.chunk.declare"]
 - **Scenarios:** ["chunk::declare_unknown_argument::chunk_is_refused_with_an_unknown_argument"]
 
-Adding `type Note { body: String @chunk(size: 100) }` fails with `@chunk has no argument size. It takes maxChars, overlap and cutter. Field: Note.body`. Nothing is stored: `type Note { body: String }` can be added afterwards.
+Adding `type Note { body: String @chunk(size: 100) }` fails with `@chunk has no argument size. It takes maxChars, overlap, cutter and store. Field: Note.body`. Nothing is stored: `type Note { body: String }` can be added afterwards.
 
 # `defra.chunk.declare.repeated_argument`: `@chunk` refuses an argument given twice
 
@@ -172,6 +172,8 @@ For a chunk document of an existing article, updating it or deleting it fails wi
 Every write to an `Article` writes, replaces or removes its chunks in the same transaction, and `Article__body_chunk` shows exactly the chunks of the current text: a chunk the new text no longer uses is deleted, so storage follows the size of the text, not the number of edits.
 
 A chunk's `sourceCID` is the CID of the `body` commit that set the text it was first cut from. A chunk's `_docID` is made from its chunk collection, its embedding generation, its article's docID, its `sourceCID` and its text, never from its vector, so every node that holds that commit gives the chunk the same `_docID` whatever its model answers, and a switch to a new embedding generation gives each replacement chunk a new `_docID` (`defra.chunk.embed.switch`). Two chunks are the exception. A chunk of an encrypted text: another node can't read its fields, so its `_docID` comes from its first block, vector included. And a chunk of a protected parent: its writer signs it, so two writers of equal text each produce a chunk document under their own first block's `_docID`. A chunk the next text still uses keeps its document, so it keeps that `sourceCID`. While the `body` history has one head, a new chunk names that head. When edits made apart leave several heads, every chunk moves to the winning one: the head with the highest priority, then the winning text, then the largest CID. So every node that holds the same `body` history holds the same chunk documents, and a text written again is a new commit, so its chunks never take the `_docID` of a deleted one. Chunks with vectors and chunks of an encrypted text don't move, since a merge can't make them.
+
+For a Text CRDT field, whichever store it uses, a chunk's `_docID` is as `defra.chunk.only.id` says: the parent's docID and the item ID of the chunk's first character, and nothing else. With store `COLLECTION` the parent stores no text, only its chunk list (`defra.chunk.only.list`); with store `INDEX` it keeps the text and cuts its chunks from it (`defra.chunk.store.index`). The rule in the paragraph above is what every LWW register chunked field does, under either store: with store `INDEX` the generation in the tuple is the one the node's own index holds, so an embedding switch re-keys that index's chunks exactly as it replaces a collection's chunks (`defra.chunk.embed.switch`), and no peer ever sees those IDs.
 
 # `defra.chunk.write.graphql`: GraphQL create, update and delete keep the chunks exact
 
@@ -555,7 +557,7 @@ On a node that signs its blocks, Alice adds an article with five paragraphs unde
 
 - **Parents:** ["defra.chunk"]
 
-An `@embedding` of a `@chunk` field gives every chunk its own vector, made from the chunk's text before the write's transaction.
+An `@embedding` of a `@chunk` field gives every chunk its own vector, made from the chunk's text before the write's transaction. With store `INDEX` (`defra.chunk.store`) the chunks are a node's own index and not stored documents, so the embedding belongs to that index too: the parent keeps the text, each node embeds the chunks it cuts for itself, and the local index holds that node's own vector for each embedding generation, one generation live at a time, as `defra.chunk.embed.switch` says. No vector of a local index is replicated: a peer that receives the text embeds it itself. A Text CRDT chunked field takes no `@embedding` at all (`defra.chunk.declare.text_shared`), so an embedding under store `INDEX` is one on an LWW register field.
 
 # `defra.chunk.embed.declare`: The embedding lives on the chunks
 
@@ -600,6 +602,7 @@ Two unconnected nodes hold the same `Article`, whose `@embedding` names a model 
 Patching a generated chunk collection's `VectorEmbeddings` (provider, model, or URL) and, when dimensions change, its existing vector indexes' `Dimensions` switches the collection to a new embedding generation atomically. Replacement vectors are prepared outside the transaction, validated against the new vector index dimensions, and committed together with deleting old-generation chunks, retiring old vector indexes, storing the new version with its deterministic `EmbeddingGeneration`, and writing replacement chunks that preserve `_sourceID`, `sourceCID`, `text`, and `hash`. A dimension mismatch or model failure aborts the switch without changing the active version or old chunks.
 
 The whole switch is one transaction, so the new generation is not visible until it commits and a refusal leaves the collection entirely on the old generation: the active version, every old chunk and its vector are unchanged, and the error is reported. That makes the switch's memory the transaction's write buffer, about 50-55 KB per live chunk at 2 vector dimensions (more at a real model's dimensions: the vector is held as f64s and written into each replacement chunk's block and row), so a collection is supported up to what one transaction's buffer holds — well under regolith's 1 GiB write-record ceiling at thousands of chunks. Past it the commit is refused rather than the process dying for memory, and nothing of the switch survives. Bounding the memory with a shadow generation is #4079. For a chunk collection whose parent is under a policy, the caller must be the node identity or hold NAC `bypass-dac`. That decision reads NAC's status and the caller's grant from the switch transaction's own snapshot, and the commit validates both reads: a NAC status change or a grant or revoke that commits first fails the switch's commit and it runs again, deciding on what committed. The node identity passes; anyone else needs the `bypass-dac` grant itself, which no other node permission implies, so a `patch-collection` and `read-document` holder without it is refused. A snapshot whose NAC is not enabled answers no `bypass-dac` at all and the switch is refused there, as Go's DAC bypass is off whenever NAC is off; every other node permission read in a transaction grants while NAC is off, and `bypass-dac` is the one it may not, since it stands in for a document policy's own decision. An actor without node or `bypass-dac` authority is refused with `not authorized to perform operation. Permission: bypass-dac` before any embedding request is sent.
+Under store `INDEX` (`defra.chunk.store`) the same switch runs on a node's own index rather than on stored chunk documents. The parent's text is not touched: the switch stores the new version with its new `EmbeddingGeneration` and replaces every chunk of the node's local index with one embedding that generation's vector, so the index holds one generation of vectors at a time, as the collection does, and the old generation's vectors are dropped with the chunks that held them. Each node switches its own index, since no index vector replicates (`defra.chunk.embed`); the memory bound and the policy check above are the same, on the same chunks. An index rebuilt from the text after a restart, a backup import or a merge embeds with the generation active when the rebuild runs.
 
 # `defra.chunk.embed.switch.refused`: Invalid chunk embedding switch patches are refused
 
@@ -954,3 +957,118 @@ Books with no scored passages are omitted. Both limits apply even when one book
 has enough passages to fill the entire result by itself.
 The exact scan reads all visible chunks twice: once to select the books and
 once to fill their passages.
+
+# `defra.chunk.only`: A chunked text stored only as its chunks
+
+- **Parents:** ["defra.chunk"]
+
+A Text CRDT field with `@chunk(store: COLLECTION)`, which is what a bare `@chunk` on such a field means, stores no copy of its text on the parent: the parent holds only the ordered list of its chunks' IDs, and each chunk is a Text CRDT document of its own. The same field with store `INDEX` (`defra.chunk.store`) keeps its text on the parent and cuts its chunks into a node's own index; it converges, cuts, packs and names its chunks by the same rules below, since those follow from the text, and only keeps the text instead of the list. Here, the list is derived, never merged on its own:
+
+**Convergence rule.** The chunk boundaries are a deterministic function of the merged text and its characters' item IDs. Every node cuts the text it holds with the field's cutter, at the same places, and names each chunk by the parent's DocID and the item ID of the chunk's first character. After a merge a node recomputes its chunks and its list from the merged text, so no node ever holds a list that disagrees with its text, and two nodes that hold the same text hold the same chunks under the same IDs. No last writer wins, no timestamp and no extra round trip take part, which is why two nodes that cut or pack a chunk at different points still converge: they both recut the merged text.
+
+Existing stored chunked text is not migrated: chunks already written keep the `_docID` they were written with and the text already on a parent stays there, since re-keying a chunk to the item ID of its first character would need that character, which a stored chunk does not record. A field declared with this store starts with the new rule from its first write.
+
+# `defra.chunk.only.list`: The parent stores only the ordered chunk IDs
+
+- **Parents:** ["defra.chunk.only"]
+- **Scenarios:** ["chunk::only_list::the_parent_stores_its_chunk_ids_and_no_text"]
+
+Adding `Note { body: String @chunk @crdt(type: text) }` and writing `body` stores the field as the ordered list of its chunks' IDs: `Note(docID: [<id>]) { body _commits(fieldName: "body") { delta } }` shows the list of chunk IDs and no text, and `Note(docID: [<id>]) { body }` still returns the text. `Note__body_chunk { _docID text }` names one document per ID of the list, in the same order. The list is the only copy of the field on the parent: a node that has the parent and not its chunks returns the text it can join, never the missing part from a stored copy.
+
+# `defra.chunk.only.read`: Reading the field joins the chunks in list order
+
+- **Parents:** ["defra.chunk.only"]
+- **Scenarios:** ["chunk::only_read::a_read_joins_the_chunks_in_list_order"]
+
+After a write of a three-chunk text, `Note(docID: [<id>]) { body }` returns the text the three chunks' `text` fields give when joined in the order of the parent's list, character for character. The same holds after a restart and for a node that received the parent and the chunks from a peer in any order.
+
+# `defra.chunk.only.page`: A chunk query still pages over chunks
+
+- **Parents:** ["defra.chunk.only"]
+- **Scenarios:** ["chunk::only_page::chunk_queries_still_page_and_order"]
+
+`Note__body_chunk(order: {_docID: ASC}, limit: 2, offset: 1) { text }` returns the second and third chunks of a three-chunk text, and every chunk query of `defra.chunk` answers as it does for any other chunked field, since a chunk is still what the chunk collection shows, whether it is a stored document (`store: COLLECTION`) or an entry of the node's own index (`defra.chunk.store.index_answers`).
+
+# `defra.chunk.only.chunk`: A chunk is a Text CRDT document
+
+- **Parents:** ["defra.chunk.only"]
+- **Scenarios:** ["chunk::only_chunk::a_chunk_is_a_text_crdt_document"]
+
+`Note__body_chunk(docID: [<chunk id>]) { text }` returns a chunk whose `text` merges with the same Text CRDT rules as the parent's field did: two nodes that edit the same chunk apart keep every character of both edits in the merged chunk text, in one order both compute alike.
+
+# `defra.chunk.only.edit`: An edit changes only the chunks it touches
+
+- **Parents:** ["defra.chunk.only"]
+- **Scenarios:** ["chunk::only_edit::an_edit_changes_only_the_chunks_it_touches"]
+
+Editing one paragraph of a ten-chunk text leaves the parent's list equal before and after except for the IDs of the chunks the edit changed, keeps the `_docID` and `text` of every other chunk of `Note__body_chunk`, and writes no new commit to them. Two edits in the same paragraph change the same chunk or chunks.
+
+# `defra.chunk.only.concurrent`: Concurrent edits all survive
+
+- **Parents:** ["defra.chunk.only"]
+- **Scenarios:** ["chunk::only_concurrent::concurrent_edits_to_one_chunk_survive", "chunk::only_concurrent::concurrent_edits_to_different_chunks_survive"]
+
+Two nodes add the same note, edit it apart, and replicate. Editing the same chunk on both nodes keeps both edits' characters in the merged chunk text and in the parent's joined text. Editing different chunks on each node keeps both chunks and both edits, and both nodes end with the same list and the same chunk IDs.
+
+# `defra.chunk.only.id`: A chunk's ID is the parent and its first character's item ID
+
+- **Parents:** ["defra.chunk.only"]
+- **Scenarios:** ["chunk::only_id::a_chunk_id_names_its_parent_and_first_character"]
+
+The `_docID` of a chunk of a Text CRDT field is derived from the parent's docID and the Text CRDT item ID of the chunk's first character, and from nothing else: no writer, no write, no time, no `sourceCID` and no store. Two nodes that cut the same text give each chunk the same `_docID` whatever order their edits arrived in, and a chunk of a text written again after a revert is the same chunk while its first character and the text it starts are unchanged. This is the rule for every Text CRDT chunked field, under store `COLLECTION` and store `INDEX` alike; the 5-tuple rule of `defra.chunk.write` is what the chunks of an LWW register field get, whichever store it uses.
+
+# `defra.chunk.only.split`: A chunk is cut when it passes the cutter's max size
+
+- **Parents:** ["defra.chunk.only"]
+- **Scenarios:** ["chunk::only_split::a_long_chunk_is_cut_at_the_cutters_max_size"]
+
+A text cut into chunks with `@chunk(maxChars: 64)` gives no chunk whose `text` is longer than 64 characters, and a chunk that passes 64 characters is cut where the field's cutter cuts it, as `defra.chunk.cutter` says.
+
+# `defra.chunk.only.pack`: A small chunk is packed with its neighbour
+
+- **Parents:** ["defra.chunk.only"]
+- **Scenarios:** ["chunk::only_pack::no_two_neighbours_would_fit_in_one_chunk"]
+
+No two neighbouring chunks of the parent's list have `text` fields that together fit in `maxChars`: a text that fits in `maxChars` is one chunk, and a chunk too small to keep is put together with its neighbour.
+
+# `defra.chunk.only.delete`: Deleting the parent deletes its chunks
+
+- **Parents:** ["defra.chunk.only"]
+- **Scenarios:** ["chunk::only_delete::deleting_the_parent_deletes_its_chunks"]
+
+Deleting the note leaves the note and every chunk of its list gone from `Note__body_chunk` on the node and, after replication, on the other node.
+
+# `defra.chunk.store`: `@chunk(store:)` chooses per field
+
+- **Parents:** ["defra.chunk"]
+- **Scenarios:** ["chunk::store_default::a_bare_chunk_keeps_the_chunk_collection"]
+
+`@chunk` takes a `store` argument beside `maxChars`, `overlap` and `cutter`: `COLLECTION` or `INDEX`, chosen per field, and a field that names no `store` is `COLLECTION`. `COLLECTION` is what every chunked field does today: chunks are documents of the generated chunk collection, replicate as documents of their own, and are what a query on the chunk collection reads, whether the parent holds the text (a LWW register field) or only its chunk IDs (a Text CRDT field, `defra.chunk.only`). `INDEX` keeps the whole text on the parent and cuts a local chunk index from it on each node: the text replicates as one field, the index is never replicated, is never written by hand, is rebuilt from the text after a restart, a backup import, or when a merge changes the text, and a query on the chunk collection is answered from the node's own index.
+
+# `defra.chunk.store.index`: With store INDEX the chunks are a local index
+
+- **Parents:** ["defra.chunk.store"]
+- **Scenarios:** ["chunk::store_index::chunks_are_a_local_index_beside_one_text", "chunk::store_index::a_second_node_indexes_the_text_it_receives"]
+
+With `@chunk(store: INDEX)` on a Text CRDT field, `Note { body }` returns the text the node holds, `Note__body_chunk { _docID text hash }` returns the chunks that node cut from that text, and the parent's `_commits` delta holds the text, not a chunk list. A second node that receives the note's text cuts the same chunks itself, under the same `_docID`s, without receiving chunks from the peer. Deleting the note removes the parent and its chunks from the index. The same store on an LWW register field keeps the text in that field and cuts the index from it, so a write to the text rebuilds that node's chunks.
+
+# `defra.chunk.store.index_answers`: With store INDEX every chunk query is answered from the local index
+
+- **Parents:** ["defra.chunk.store"]
+- **Scenarios:** ["chunk::store_index_answers::a_passage_search_reads_the_local_index", "chunk::store_index_answers::a_grouped_ranking_reads_the_local_index", "chunk::store_index_answers::a_chunk_page_reads_the_local_index", "chunk::store_index_answers::a_bm25_search_scores_from_the_text_the_node_holds"]
+
+With `@chunk(store: INDEX)`, every query on the chunk collection is answered from the node's own index, rebuilt from the text, and gives the answers the same field under store `COLLECTION` gives for the same text: a similarity page reads the chunks the index returned (`defra.chunk.passage.index_answers`, `defra.chunk.passage.source`, `defra.chunk.passage.offset`, `defra.chunk.passage.order_ties`), a ranked page over the parent keeps only each article's best chunk (`defra.chunk.rank.index_answers`), a grouped ranking limits books and their passages together (`defra.chunk.rank.grouped`), and a page with no score reads the chunks in their order (`defra.chunk.only.page`). `BM25` matches the text the parent keeps, which this store stores whole: `@fulltext` on the chunked field indexes that text, and a chunk the node cuts is scored from the text it was cut from, so no stored chunk is needed to answer the search. An index that cannot fill the page falls back over every chunk of the text as a chunk collection's does (`defra.chunk.passage.fallback`, `defra.chunk.rank.fallback`), including the chunks a vector index does not hold (`defra.chunk.rank.unindexed`). Nothing is refused for want of a stored chunk: where the text does not yet name a chunk a query needs, the node cuts its index from the text, and where the index is owed a rebuild the query waits for it as `defra.bm25.owed_reindex` says. Adding an index to the chunk collection by hand is still refused, as for any chunk collection (`defra.chunk.protect.admin_ops`).
+
+# `defra.chunk.store.invalid`: `@chunk` refuses a store it does not know
+
+- **Parents:** ["defra.chunk.store"]
+- **Scenarios:** ["chunk::store_invalid::an_unknown_store_is_refused"]
+
+Adding `type Note { body: String @chunk(store: PARTS) }` fails with `@chunk store must be COLLECTION or INDEX. Field: Note.body`. Nothing is stored: `type Note { body: String }` can be added afterwards.
+
+# `defra.chunk.store.immutable`: A field's store cannot change between versions
+
+- **Parents:** ["defra.chunk.store"]
+- **Scenarios:** ["chunk::store_immutable::a_patch_that_changes_the_store_is_refused"]
+
+A collection patch that sets `store: INDEX` on a field that was `COLLECTION`, or the other way, fails with an error containing `Changed: the @chunk store`: another store is a new field or a new collection.
