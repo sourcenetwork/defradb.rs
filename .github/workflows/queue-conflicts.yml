@@ -39,6 +39,7 @@ jobs:
           filter: blob:none
       - uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const { owner, repo } = context.repo;
             const q = await github.graphql(`query($owner: String!, $repo: String!) {
