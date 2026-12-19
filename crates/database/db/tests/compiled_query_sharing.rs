@@ -21,11 +21,13 @@ use serde_json::Value as JsonValue;
 use storage::RegolithStore;
 
 const SDL: &str = r#"
-    type User { name: String age: Int }
+    type User { name: String age: Int b: Int c: Int d: Int e: Int }
     type Item { label: String weight: Int }
 "#;
 
-const SHAPE: &str = "query { User(filter: {_and: [{age: {_gt: 2}}, {age: {_lt: 15}}]}, order: {name: ASC}) { name age } }";
+/// Five integer comparisons: the multi-filter gate picks a native stage on every SIMD tier, so a
+/// node compiles the shape on its first run under default options.
+const SHAPE: &str = "query { User(filter: {_and: [{age: {_gt: 2}}, {b: {_gt: 2}}, {c: {_gt: 2}}, {d: {_gt: 2}}, {e: {_lt: 15}}]}, order: {name: ASC}) { name age } }";
 const OTHER: &str = "query { Item(order: {label: ASC}) { label weight } }";
 
 type Runner = QueryRunner;
@@ -48,6 +50,11 @@ async fn seeded(docs: i64) -> (Arc<DB>, Vec<CollectionVersion>) {
             doc.set(text, NormalValue::String(format!("n-{seq:02}")))
                 .unwrap();
             doc.set(number, NormalValue::Int(seq)).unwrap();
+            if version.name == "User" {
+                for field in ["b", "c", "d", "e"] {
+                    doc.set(field, NormalValue::Int(seq)).unwrap();
+                }
+            }
             mutator.create(&version.name, doc).await.unwrap();
         }
     }
