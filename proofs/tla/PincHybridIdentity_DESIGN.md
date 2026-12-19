@@ -25,16 +25,22 @@ and use its node-id bytes; if it carries a key, that key must bind to the ID.
 
 ## Model
 
-`PincHybridIdentity.tla` models one origin proof, the two signature checks, the
-source-key presence and binding checks, and the two accepted origin forms. The
-RED configurations remove each signature, key-presence, hybrid-binding or
-legacy-binding check separately. The GREEN configuration keeps every check;
-a valid legacy origin needs no ML-DSA signature and may omit its public key.
+`PincHybridIdentity.tla` models the concrete `NodeId::matches` and
+`verify_node` rules: exact key lengths (32 bytes for Ed25519, 1,984 for the
+hybrid key), mismatch before length/signature checks, both signature halves
+(64-byte Ed25519, 3,373-byte hybrid signature), `04.` plus 64 lowercase hex for
+hybrid node ids, and the 64- or 5,357-byte local-link proof forms. Acceptance is
+computed from these operators over representative node, key and signature
+records. The RED configurations plant one concrete regression each (skip the
+Ed25519 half, skip ML-DSA-65, accept a missing hybrid key, skip key binding, or
+skip legacy key binding); the GREEN configuration keeps every check.
 
-`proofs/lean/PincHybridIdentity.lean` proves the branch conditions and records
-the exact domain separator. It deliberately treats the SHA-256 digest as an
-input: the proof covers identity derivation structure and origin acceptance,
-not the cryptographic hash primitive.
+`proofs/lean/PincHybridIdentity.lean` models `NodeId::matches`, `verify`,
+`verify_node`, `verify_origin`, exact key/signature lengths, the hybrid node-id
+encoding, and the current deterministic one-seed identity. It treats the hash
+digest and signature half outcomes as crypto boundaries. The independent
+ML-DSA-65 seed and stolen-Ed25519-seed property are tracked by #4443 and will
+replace this one-seed section when that change lands.
 
 `PincLocalLinkIdentity.lean` proves the local-link kind/payload round trip,
 that the tag alone determines the decoded kind, and that a legacy-sized
@@ -45,7 +51,30 @@ above. The actual radio-link tests exercise both laws together.
 ## Boundary
 
 The model does not prove Ed25519 or ML-DSA-65 soundness, SHA-256 collision
-resistance, wire encoding, or transport authentication. Those are properties of
-the cryptographic libraries and their call sites. The bounded TLA+ instances
-exhaust the branch combinations for one proof; they are not a proof of key
-generation for every byte string.
+resistance, BLAKE3 collision resistance, the pinc wire handshake, or transport
+authentication. Those are properties of the cryptographic libraries and
+upstream pinc.
+
+## Upstream pinc proofs
+
+DefraDB consumes pinc 0.1.0 rather than implementing its handshake. The
+upstream repository carries the handshake and identity proofs this layer relies
+on:
+
+- [Handshake.tla](https://github.com/sourcenetwork/pinc/blob/master/proofs/tla/Handshake.tla)
+  with `Handshake_xbroken.cfg`, `Handshake_pskleak.cfg` and
+  `Handshake_bothbroken.cfg` cover broken signature halves, pre-shared-secret
+  leakage and both halves;
+- [TraceHandshake.tla](https://github.com/sourcenetwork/pinc/blob/master/proofs/tla/TraceHandshake.tla)
+  validates a recorded handshake trace;
+- [CryptoIdentity.tla](https://github.com/sourcenetwork/pinc/blob/master/proofs/tla/CryptoIdentity.tla)
+  and [CryptoIdentity.lean](https://github.com/sourcenetwork/pinc/blob/master/proofs/lean/Pinc/CryptoIdentity.lean)
+  model the identity primitives;
+- [HandshakeHybrid.lean](https://github.com/sourcenetwork/pinc/blob/master/proofs/lean/Pinc/HandshakeHybrid.lean)
+  proves the hybrid handshake case.
+
+DefraDB does not copy those proofs here. This model covers the extra checks
+DefraDB applies when it turns a pinc transport identity into an origin, a
+signed-sender authority or a local-link peer: exact lengths, `04.`+64-hex
+text, and mismatch-first node-id binding. Pinc's `verify_node` and `NodeId`
+are the shared pinned dependency.
