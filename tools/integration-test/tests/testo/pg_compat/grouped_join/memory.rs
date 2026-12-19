@@ -86,7 +86,7 @@ impl Session for Memory {
         )
         .await?;
         let left = "FROM Labels l LEFT JOIN Labels r ON l.bucket = r.bucket";
-        // The null fields fit on the wire without a second, wider projection buffer.
+        // Check column order and NULLs across a wide projection.
         let wide = format!("SELECT l.label, {}l.label {left}", "r.label,".repeat(6000));
         let page = sql(&mut client, &wide).await?;
         assert_eq!(page.rows.len(), 1);
