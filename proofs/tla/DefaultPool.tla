@@ -73,8 +73,8 @@
 \* consistent. The Rust orderings give each step the order it has here: the
 \* slot is loaded with Acquire and swapped with AcqRel (Atom::load and
 \* Atom::compare_and_swap, kovan:src/atom.rs:340-349, 473-522); closing is set
-\* with an AcqRel swap (mod.rs:194) and read with Acquire (mod.rs:276); the
-\* cell's pointer
+\* with an AcqRel swap (mod.rs PoolShared::shutdown) and read with Acquire
+\* (mod.rs Pool::is_closing); the cell's pointer
 \* is loaded with Acquire and published with an AcqRel compare-and-swap
 \* (regolith:src/sync/once_cell.rs:78, 166-171).
 \*
@@ -94,15 +94,15 @@
 \*   | cell              | default.rs:27 DefaultPool.started, OnceCell<Pool>           |
 \*   | turn              | regolith:src/sync/once_cell.rs:51 init, the one-permit      |
 \*   |                   | RawSemaphore                                                |
-\*   | state             | mod.rs:95 PoolShared.closing ("closing"), and whether any   |
+\*   | state             | mod.rs PoolShared.closing ("closing"), and whether any      |
 \*   |                   | Arc<Handle> is left ("gone": Weak::upgrade fails)           |
-\*   | ownerHolds        | the owner's Pool handle (mod.rs:226-228)                    |
+\*   | ownerHolds        | the owner's Pool handle (mod.rs Pool)                       |
 \*   | regPc, regSeen,   | default.rs:90-101 DefaultPool::register: where the loop is,  |
 \*   | regResult         | the `current` it loaded, what it returned                   |
 \*   | pc, seen, result  | default.rs:103-125 DefaultPool::get and started: where a    |
 \*   |                   | call is, the slot it loaded (default.rs:87), its answer     |
-\*   | onWorker          | worker/mod.rs:72-74 on_worker()                             |
-\*   | stopping          | the pool a Pool::stop caller shut down (mod.rs:505-510)     |
+\*   | onWorker          | worker/mod.rs on_worker()                                   |
+\*   | stopping          | the pool a Pool::stop caller shut down (mod.rs Pool::stop)  |
 \*   | regHonest,        | ghosts: no Rust value; each records, at the step it is set, |
 \*   | handedRunning,    | the fact one invariant judges                               |
 \*   | named, errHonest, |                                                             |
@@ -111,25 +111,25 @@
 \*   | RegLoad           | default.rs:92-95: load, running(&current), Arc::ptr_eq      |
 \*   | RegCas            | default.rs:96-99: Arc::downgrade, compare_and_swap          |
 \*   | Release           | the owner's last handle dropped: Handle::drop,              |
-\*   |                   | mod.rs:238-243 (shutdown, abandon); the slot's Weak never   |
-\*   |                   | holds it (default.rs:26, 96)                                |
-\*   | MayShut, Stop     | Pool::stop: mod.rs:507-519 (on_worker at :508, shutdown at  |
-\*   |                   | :511: the closing swap, mod.rs:193-196), then mod.rs:512    |
-\*   |                   | -> wait_for_stop, mod.rs:523-538: a dedicated thread waits   |
+\*   |                   | mod.rs Handle::drop (shutdown, abandon); the slot's Weak    |
+\*   |                   | never holds it (default.rs:26, 96)                          |
+\*   | MayShut, Stop     | Pool::stop (mod.rs Pool::stop: on_worker, shutdown -> the   |
+\*   |                   | closing swap in mod.rs PoolShared::shutdown), then          |
+\*   |                   | mod.rs Pool::wait_for_stop: a dedicated thread waits        |
 \*   |                   | on the pool's latch and asks no default pool. In a browser  |
 \*   |                   | that thread cannot start, so wait_for_stop is crate::timeout |
 \*   |                   | -> deadline.rs:101 -> deadline.rs:59 default_pool (the ask;  |
 \*   |                   | deadline.rs:114 returns its NotOnWorker). A bare           |
-\*   |                   | Pool::shutdown (mod.rs:487-489) is a Stop whose caller      |
-\*   |                   | never asks                                                  |
+\*   |                   | Pool::shutdown (mod.rs Pool::shutdown) is a Stop whose      |
+\*   |                   | caller never asks                                           |
 \*   | Ask               | default.rs:43-45 default_pool -> get (default.rs:107) ->    |
 \*   |                   | registered (default.rs:87): the slot's load                 |
 \*   | Check             | default.rs:138-142 running(): upgrade, then !is_closing;    |
 \*   |                   | default.rs:107-109 answers it, else default.rs:110          |
 \*   | Fast              | default.rs:120 started.get() and                            |
 \*   |                   | regolith:src/sync/once_cell.rs:139 get(), then              |
-\*   |                   | default.rs:123 block_on -> completion.rs:278-279 refuses on |
-\*   |                   | a worker                                                    |
+\*   |                   | default.rs:123 block_on -> completion.rs park_loop refuses  |
+\*   |                   | on a worker                                                 |
 \*   | Turn              | regolith:src/sync/once_cell.rs:144 init.acquire(1),         |
 \*   |                   | regolith:src/sync/once_cell.rs:145-147 the look again       |
 \*   | StartOk           | regolith:src/sync/once_cell.rs:148 init.await               |
@@ -153,11 +153,11 @@
 \*   | AnswerCompares    | default.rs:94 Arc::ptr_eq (RED: "yes" whenever a pool runs) |
 \*   | RetryOnMoved      | default.rs:91 the loop around a failed swap (RED: one try,  |
 \*   |                   | a failed swap answers "no")                                 |
-\*   | WorkerRefused     | default.rs:123 block_on -> completion.rs:278-279 (RED: a    |
+\*   | WorkerRefused     | default.rs:123 block_on -> completion.rs park_loop (RED: a  |
 \*   |                   | worker waits for the turn like a plain thread; its own      |
 \*   |                   | start is refused, start.rs:58-60)                           |
-\*   | FastPathFirst     | default.rs:120 before completion.rs:278 (RED: a worker is   |
-\*   |                   | refused before the cell is read)                            |
+\*   | FastPathFirst     | default.rs:120 before completion.rs park_loop (RED: a       |
+\*   |                   | worker is refused before the cell is read)                  |
 \*   | InitTurn          | regolith:src/sync/once_cell.rs:144 one initializer at a     |
 \*   |                   | time (RED: none)                                            |
 \*   | Recheck           | regolith:src/sync/once_cell.rs:145-147 (RED: no second      |
@@ -166,17 +166,18 @@
 \*   |                   | on an error (RED: kept)                                     |
 \*   | PublishCas        | regolith:src/sync/once_cell.rs:166-171, 155 the loser gets  |
 \*   |                   | the winner (RED, with InitTurn: a check-then-store cell)    |
-\*   | StopShutsFirst    | mod.rs:507-538 native Pool::stop never asks for the default  |
-\*   |                   | (RED: the old shared timeout path asks after closing); wasm  |
-\*   |                   | timeout asks default_pool for its timer and can return       |
-\*   |                   | NotOnWorker when no default can answer                       |
+\*   | StopShutsFirst    | mod.rs Pool::stop native Pool::stop never asks for the      |
+\*   |                   | default (RED: the old shared timeout path asks after        |
+\*   |                   | closing); wasm timeout asks default_pool for its timer and  |
+\*   |                   | can return NotOnWorker when no default can answer           |
 \*   | StartedKept       | default.rs:5-8, 32-33 kept for the life of the process      |
 \*   |                   | (RED: a caller shuts it down)                               |
 \*   | RegisterOwnRunning| crates/engine/storage/src/backends/regolith/worker_io/mod.rs:92-93 |
 \*   |                   | start_pool registers the pool it just started (RED: a       |
 \*   |                   | closing pool registers)                                     |
-\*   | INV_NeverHands-   | default.rs:142 with mod.rs:274 for a registered answer; for |
-\*   | OutClosing        | the started one, contract C2 (nothing in the code checks)   |
+\*   | INV_NeverHands-   | default.rs:142 with mod.rs Pool::is_closing for a           |
+\*   | OutClosing        | registered answer; for the started one, contract C2         |
+\*   |                   | (nothing in the code checks)                                |
 \*   | INV_FirstRunning- | default.rs:93-99: the swap happens only after the look      |
 \*   | Wins              | found no running pool, against the node that look loaded    |
 \*   | INV_Registered-   | default.rs:107-110, with the load (default.rs:87) before    |
@@ -184,18 +185,18 @@
 \*   | INV_OneStart      | regolith:src/sync/once_cell.rs:144-148 through              |
 \*   |                   | default.rs:123                                              |
 \*   | INV_OneDefault    | regolith:src/sync/once_cell.rs:144-148, 152-157, 166-171    |
-\*   | INV_ErrorHonest   | default.rs:120 before completion.rs:278-279                 |
-\*   | INV_WorkerNever-  | default.rs:123 block_on -> completion.rs:278-279            |
+\*   | INV_ErrorHonest   | default.rs:120 before completion.rs park_loop               |
+\*   | INV_WorkerNever-  | default.rs:123 block_on -> completion.rs park_loop          |
 \*   | Waits             |                                                             |
-\*   | INV_StopDeadline- | mod.rs:507-538 native Pool::stop returns no default pool      |
-\*   | Elsewhere         | answer; its dedicated thread waits on the pool's latch       |
+\*   | INV_StopDeadline- | mod.rs Pool::stop native Pool::stop returns no default pool |
+\*   | Elsewhere         | answer; its dedicated thread waits on the pool's latch      |
 \*   | INV_MakeDefault-  | default.rs:68-74 ("Returns whether this pool is the default |
 \*   | TellsTruth        | now"), default.rs:91-99 (the look, Arc::ptr_eq, the swap,   |
 \*   |                   | the loop); contract C3                                      |
 \*   | INV_Registration- | default.rs:70-71 ("The registration does not keep the pool  |
 \*   | KeepsNothingAlive | alive"), default.rs:26, 96                                  |
 \*   | LIVE_EveryCall-   | default.rs:120-124; regolith:src/sync/once_cell.rs:142-148  |
-\*   | Returns           | (the permit always returns); completion.rs:278-279 (a       |
+\*   | Returns           | (the permit always returns); completion.rs park_loop (a     |
 \*   |                   | worker never waits)                                         |
 \*   | LIVE_Every-       | default.rs:91-100: a swap fails only after another call's    |
 \*   | RegisterReturns   | swap worked, and each pool registers a bounded number of    |
@@ -526,13 +527,13 @@ Release(p) ==
 \* ------------------------------------------------------- the callers
 
 Stop(c, x) ==
-  \* Caller c stops pool x (Pool::stop, mod.rs:505-537): it shuts x down and
+  \* Caller c stops pool x (mod.rs Pool::stop): it shuts x down and
   \* waits on x's latch from a dedicated thread. The RED path models the old
   \* behavior, where stop asked for the default to time its deadline.
   /\ pc[c] = "idle"
   \* a caller that has not begun;
   /\ ~onWorker[c]
-  \* stop on a worker returns OnWorker at once (mod.rs:506-508);
+  \* stop on a worker returns OnWorker at once (mod.rs Pool::stop);
   /\ MayShut(x)
   \* x runs and may be shut down now;
   /\ stopping' = [stopping EXCEPT ![c] = x]
@@ -613,7 +614,7 @@ Fast(c) ==
   \* The call reads the started cell (default.rs:120,
   \* regolith:src/sync/once_cell.rs:139). A pool there is the answer. An empty
   \* cell means a start: a worker cannot wait for one, so block_on refuses it
-  \* (completion.rs:278-279); a plain thread goes to wait for the turn. (RED
+  \* (completion.rs park_loop); a plain thread goes to wait for the turn. (RED
   \* FastPathFirst: a worker is refused before the cell is read. RED
   \* WorkerRefused: a worker is never refused and goes to wait like a plain
   \* thread.)
