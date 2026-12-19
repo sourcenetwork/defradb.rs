@@ -38,7 +38,7 @@ edge = { path = "../../foundation/edge" }
 # The worker pool the node's data path runs on.
 workers = { path = "../../foundation/workers" }
 query = { path = "../../engine/query" }
-db = { path = "../../database/db" }
+db = { path = "../../database/db", features = ["p2p"] }
 schema = { path = "../../foundation/schema" }
 events = { path = "../../foundation/events" }
 lens = { path = "../../foundation/lens" }

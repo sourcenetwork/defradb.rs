@@ -340,3 +340,51 @@ fn a_collection_added_after_the_start_is_known_to_the_shapes_peers_tell() {
     wait_until("the shape to be prepared", || handle.stats().received == 1);
     assert_eq!(handle.stats().refused, 0);
 }
+
+#[test]
+fn dropping_sharing_ends_counts_compiled_shapes_as_unsent() {
+    let (db, versions) = workers::block_on(seeded(20)).unwrap();
+    let handle = workers::block_on(CompiledQueries::start(
+        &db,
+        CompiledQueryOptions::default().with_sharing(true),
+    ))
+    .unwrap()
+    .unwrap();
+    let ends = handle.share().expect("sharing is on");
+    drop(ends);
+
+    let runner =
+        Runner::new(db::AutoCommitFetcher::new(db), versions).with_sagax(handle.runtime().clone());
+    let response = workers::block_on(runner.execute(QueryRequest::new(SHAPE))).unwrap();
+    assert!(!response.has_errors(), "{:?}", response.errors);
+    wait_until("the dropped ends to refuse the compiled shape", || {
+        handle.stats().unsent >= 1
+    });
+    assert_eq!(handle.stats().shared, 0);
+}
+
+#[test]
+fn compiled_shapes_reach_the_sharing_outbox() {
+    let (db, versions) = workers::block_on(seeded(20)).unwrap();
+    let handle = workers::block_on(CompiledQueries::start(
+        &db,
+        CompiledQueryOptions::default().with_sharing(true),
+    ))
+    .unwrap()
+    .unwrap();
+    let mut ends = handle.share().expect("sharing is on");
+
+    let runner =
+        Runner::new(db::AutoCommitFetcher::new(db), versions).with_sagax(handle.runtime().clone());
+    let response = workers::block_on(runner.execute(QueryRequest::new(SHAPE))).unwrap();
+    assert!(!response.has_errors(), "{:?}", response.errors);
+
+    let message = workers::block_on(workers::timeout(
+        Duration::from_secs(10),
+        ends.outbox.recv(),
+    ))
+    .unwrap()
+    .expect("compiled shape arrived in outbox")
+    .expect("outbox stayed open");
+    assert!(decode_shared_plan(&message).is_some());
+}

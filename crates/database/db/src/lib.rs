@@ -70,6 +70,7 @@ pub mod merge;
 pub mod nac;
 pub mod owed;
 pub mod read;
+#[cfg(feature = "p2p")]
 pub mod receive_gate;
 pub(crate) mod remote_inputs;
 pub mod replication_filter;
