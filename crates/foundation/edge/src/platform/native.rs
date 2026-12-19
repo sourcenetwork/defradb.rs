@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::thread;
 
+use futures::channel::oneshot;
 use nuclei::task::{AbortHandle, Join};
 use nuclei::{Runtime, RuntimeHandle};
 use regolith::sync::{Event, OnceCell};
@@ -39,7 +40,13 @@ impl Rt {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        JoinHandle::new(self.handle.spawn(future))
+        let (sender, completion) = oneshot::channel();
+        // One concrete task type at nuclei keeps its task machinery from
+        // monomorphizing for every future the edge spawns.
+        let task: Pin<Box<dyn Future<Output = ()> + Send + 'static>> = Box::pin(async move {
+            let _ = sender.send(future.await);
+        });
+        JoinHandle::new(self.handle.spawn(task), completion)
     }
 
     pub(crate) fn blocking<F, T>(&self, work: F) -> JoinHandle<T>
@@ -47,7 +54,12 @@ impl Rt {
         F: BlockingCallback<T> + Send + 'static,
         T: Send + 'static,
     {
-        JoinHandle::new(self.handle.spawn_blocking(work))
+        let (sender, completion) = oneshot::channel();
+        // The same erasure keeps one blocking callback type at nuclei.
+        let callback: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
+            let _ = sender.send(work());
+        });
+        JoinHandle::new(self.handle.spawn_blocking(callback), completion)
     }
 
     /// Drives `future` on the calling thread. Inside a nuclei task the wait
@@ -77,14 +89,16 @@ impl Rt {
 /// cancels a task whose handle is dropped, so the handle detaches it first.
 pub(crate) struct JoinHandle<T> {
     abort: AbortHandle,
-    join: Option<Join<T>>,
+    join: Option<Join<()>>,
+    completion: Option<oneshot::Receiver<T>>,
 }
 
 impl<T> JoinHandle<T> {
-    fn new(task: nuclei::Task<T>) -> Self {
+    fn new(task: nuclei::Task<()>, completion: oneshot::Receiver<T>) -> Self {
         Self {
             abort: task.abort_handle(),
             join: Some(task.join()),
+            completion: Some(completion),
         }
     }
 
@@ -101,17 +115,27 @@ impl<T> Future for JoinHandle<T> {
     type Output = crate::Result<T>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Some(completion) = self.completion.as_mut() {
+            match Pin::new(completion).poll(cx) {
+                Poll::Ready(Ok(value)) => return Poll::Ready(Ok(value)),
+                Poll::Ready(Err(_)) => self.completion = None,
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+
         let Some(join) = self.join.as_mut() else {
             return Poll::Ready(Err(EdgeError::Cancelled));
         };
         Pin::new(join).poll(cx).map(|joined| {
-            joined.map_err(|error| {
-                if error.is_panic() {
-                    EdgeError::Panicked(error.to_string())
-                } else {
-                    EdgeError::Cancelled
-                }
-            })
+            joined
+                .map(|()| Err(EdgeError::Cancelled))
+                .unwrap_or_else(|error| {
+                    if error.is_panic() {
+                        Err(EdgeError::Panicked(error.to_string()))
+                    } else {
+                        Err(EdgeError::Cancelled)
+                    }
+                })
         })
     }
 }
