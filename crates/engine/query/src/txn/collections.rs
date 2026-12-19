@@ -14,15 +14,39 @@ use defra_core::RequestContext;
 use schema::{CollectionVersion, PolicyDescription};
 use storage::corekv::MaybeSend;
 
-use crate::collection_provider::CollectionProvider;
+use crate::collection_provider::{with_effective_policy, CollectionProvider};
 use crate::error::{QueryError, Result};
 
 use super::{txn_job, TransactionContext, TransactionHandle, TransactionRegistry, TxnTurn};
 
 type Selection = Option<Arc<CollectionVersion>>;
 
-/// Schema lookups and execution run on separate turns. Both must pin before
-/// lending the transaction and clear the pin even when lending or work fails
+/// The work future must drop its borrowed handles before this guard clears
+/// the pin, including when the registry drops a pending turn at its deadline.
+struct VersionPin<'turn> {
+    turn: &'turn mut dyn TxnTurn,
+    armed: bool,
+}
+
+impl VersionPin<'_> {
+    fn clear(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.armed) {
+            self.turn.pin_collection(None)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for VersionPin<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.clear() {
+            tracing::error!(%error, "failed to clear the selected collection version");
+        }
+    }
+}
+
+/// Schema lookups and execution run on separate turns. Both pin before
+/// lending the transaction and clear on return, error or cancellation
 /// (proofs/tla/VersionPin.tla).
 pub(crate) async fn with_selected_version<T, Run, Fut>(
     turn: &mut dyn TxnTurn,
@@ -49,16 +73,14 @@ where
         })?;
     drop(provider);
     turn.pin_collection(Some((*version).clone()))?;
-    let result = match turn.context() {
-        Ok(context) => run(context, Some(version)).await,
-        Err(error) => Err(error),
-    };
-    turn.pin_collection(None).map_err(|error| {
+    let mut pin = VersionPin { turn, armed: true };
+    let value = run(pin.turn.context()?, Some(version)).await?;
+    pin.clear().map_err(|error| {
         QueryError::execution(format!(
             "failed to clear the selected collection version: {error}"
         ))
     })?;
-    result
+    Ok(value)
 }
 
 pub(crate) trait SelectedOperation<Fut>:
@@ -139,8 +161,15 @@ where
 {
     async fn get_collection(&self, name: &str) -> Result<Option<Arc<CollectionVersion>>> {
         let name = name.to_owned();
-        self.lookup(move |provider, _| {
-            Box::pin(async move { provider.get_collection(&name).await })
+        self.lookup(move |provider, selected| {
+            Box::pin(async move {
+                if let Some(version) = selected.filter(|v| v.name == name) {
+                    return with_effective_policy(provider.as_ref(), version)
+                        .await
+                        .map(Some);
+                }
+                provider.get_collection(&name).await
+            })
         })
         .await
     }
@@ -157,9 +186,10 @@ where
         let collection_id = collection_id.to_owned();
         self.lookup(move |provider, selected| {
             Box::pin(async move {
-                // The catalog pin answers names, not collection IDs.
                 if let Some(version) = selected.filter(|v| v.collection_id == collection_id) {
-                    return Ok(Some(version));
+                    return with_effective_policy(provider.as_ref(), version)
+                        .await
+                        .map(Some);
                 }
                 provider
                     .get_collection_by_collection_id(&collection_id)
