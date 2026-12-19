@@ -402,11 +402,12 @@ where
         let Some(node_identity) = self.identity.as_deref() else {
             return p2p::message::IdentityResponse::identity_unconfigured(&request.message_id);
         };
-        match identity::new_token(
+        match identity::new_token_with_format(
             node_identity,
             std::time::Duration::from_secs(60 * 60 * 24),
             Some(peer_id.to_string()),
             None,
+            identity::TokenFormat::FullKey,
         ) {
             Ok(token) => p2p::message::IdentityResponse::success(&request.message_id, token),
             Err(error) => p2p::message::IdentityResponse::error(
