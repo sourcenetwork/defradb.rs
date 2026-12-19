@@ -117,8 +117,8 @@ impl TextEdits {
     }
 
     /// The edits a Text block's `data` holds.
-    pub fn decode(bytes: &[u8]) -> Result<TextEdits> {
-        ciborium::from_reader(bytes)
+    pub fn decode(mut bytes: &[u8]) -> Result<TextEdits> {
+        ciborium::from_reader(&mut bytes)
             .map_err(|error| Error::Serialization(format!("text ops: {error}")))
     }
 }

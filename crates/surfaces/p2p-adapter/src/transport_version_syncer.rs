@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use blockstore::{Blockstore, DynBlockstore};
 use p2p::transport::PeerId;
-use p2p::P2PTransport;
+use p2p::{DynTransport, P2PTransport};
 use rapidhash::{HashSetExt, RapidHashSet};
 
 use crate::{P2PError, P2PResult};
@@ -24,40 +24,21 @@ pub trait TransportVersionSyncer: defra_core::thread_bounds::MaybeSendSync {
 /// A sync is storage work (block reads, merges, lens registrations): it runs
 /// on the database's worker pool, its requests to peers and its waits on the
 /// node's network edge (`db::DB::network`).
-pub struct DbTransportVersionSyncer<T>
-where
-    T: P2PTransport,
-{
+#[derive(Clone)]
+pub struct DbTransportVersionSyncer {
     blockstore: Arc<DynBlockstore>,
     merge_handler: Arc<db::merge::DbMergeHandler>,
     db: Arc<db::DB>,
-    transport: T,
-}
-
-impl<T> Clone for DbTransportVersionSyncer<T>
-where
-    T: P2PTransport,
-{
-    fn clone(&self) -> Self {
-        Self {
-            blockstore: Arc::clone(&self.blockstore),
-            merge_handler: Arc::clone(&self.merge_handler),
-            db: Arc::clone(&self.db),
-            transport: self.transport.clone(),
-        }
-    }
+    transport: DynTransport,
 }
 
 /// Asks `peers` for `cid` through `transport`, on the network edge.
-async fn request_block<T>(
+async fn request_block(
     network: &p2p::network::Network,
-    transport: &T,
+    transport: &DynTransport,
     cid: cid::Cid,
     peers: &[PeerId],
-) -> p2p::Result<p2p::QueryId>
-where
-    T: P2PTransport,
-{
+) -> p2p::Result<p2p::QueryId> {
     let (transport, peers) = (transport.clone(), peers.to_vec());
     network
         .hand_off(move || async move { transport.sync_blocks(cid, peers, vec![cid]).await })
@@ -65,15 +46,12 @@ where
         .unwrap_or_else(|| Err(p2p::Error::Transport("the network is shutting down".into())))
 }
 
-impl<T> DbTransportVersionSyncer<T>
-where
-    T: P2PTransport,
-{
+impl DbTransportVersionSyncer {
     pub fn new<B>(
         blockstore: Arc<B>,
         merge_handler: Arc<db::merge::DbMergeHandler>,
         db: Arc<db::DB>,
-        transport: T,
+        transport: DynTransport,
     ) -> Self
     where
         B: Blockstore + 'static,
@@ -90,7 +68,7 @@ where
         blockstore: Arc<B>,
         merge_handler: Arc<db::merge::DbMergeHandler>,
         db: Arc<db::DB>,
-        transport: T,
+        transport: DynTransport,
     ) -> Arc<dyn TransportVersionSyncer>
     where
         B: Blockstore + 'static,
@@ -99,17 +77,14 @@ where
     }
 }
 
-async fn fetch_block<T>(
+async fn fetch_block(
     target_cid: cid::Cid,
     blockstore: &dyn Blockstore,
     network: &p2p::network::Network,
-    transport: &T,
+    transport: &DynTransport,
     peers: &[PeerId],
     timeout_secs: u64,
-) -> P2PResult<bytes::Bytes>
-where
-    T: P2PTransport,
-{
+) -> P2PResult<bytes::Bytes> {
     if let Ok(Some(data)) = blockstore.get(&target_cid).await {
         return Ok(data);
     }
@@ -132,16 +107,13 @@ where
     )))
 }
 
-async fn sync_lens<T>(
+async fn sync_lens(
     transform_cid: &cid::Cid,
     blockstore: &dyn Blockstore,
-    transport: &T,
+    transport: &DynTransport,
     db: &Arc<db::DB>,
     connected_peers: &[PeerId],
-) -> P2PResult<()>
-where
-    T: P2PTransport,
-{
+) -> P2PResult<()> {
     use defra_core::{LensConfigBlock, LensModuleBlock, LensWasmBlock};
 
     let network = db
@@ -248,10 +220,7 @@ where
 }
 
 #[async_trait]
-impl<T> TransportVersionSyncer for DbTransportVersionSyncer<T>
-where
-    T: P2PTransport,
-{
+impl TransportVersionSyncer for DbTransportVersionSyncer {
     async fn sync_versions(
         &self,
         version_ids: Vec<String>,
@@ -267,10 +236,7 @@ where
     }
 }
 
-impl<T> DbTransportVersionSyncer<T>
-where
-    T: P2PTransport,
-{
+impl DbTransportVersionSyncer {
     async fn sync(&self, version_ids: Vec<String>, connected_peers: Vec<PeerId>) -> P2PResult<()> {
         let network = self
             .db

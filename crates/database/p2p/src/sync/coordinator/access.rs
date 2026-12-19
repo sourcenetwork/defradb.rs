@@ -13,12 +13,9 @@ use super::authorizer::AccessAuthorizer;
 use super::SyncCoordinator;
 use crate::access::AccessMode;
 use crate::error::{Error, Result};
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::PeerId;
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Returns true when this node has joined the collection's sync topic.
     pub(super) fn is_locally_subscribed_collection(&self, collection_id: &str) -> bool {
         self.subscriptions.collections.is_live(collection_id)

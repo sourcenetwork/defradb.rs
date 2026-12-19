@@ -22,7 +22,6 @@ use document::{DocID, Document};
 use kovan::Atom;
 use p2p::message::SEArtifact;
 use p2p::sync::SyncCoordinator;
-use p2p::transport::P2PTransport;
 use query::mutator::{
     BroadcastStatus, CreateResult, DeleteResult, DocMutator, MutationBatch,
     MutationBatchController, UpdateResult,
@@ -136,22 +135,16 @@ pub trait SeArtifactRepusher: defra_core::thread_bounds::MaybeSendSync {
 /// registered synchronously after commit; a terminal registration failure is
 /// returned in the mutation's broadcast status. Gossip delivery then runs in a
 /// coordinator-owned background task.
-pub struct BroadcastMutator<T>
-where
-    T: P2PTransport,
-{
+pub struct BroadcastMutator {
     inner: AutoCommitMutator,
-    sync: Arc<SyncCoordinator<T>>,
+    sync: Arc<SyncCoordinator>,
     db: Arc<DB>,
     se_options: Atom<BroadcastSeOptions>,
 }
 
-impl<T> BroadcastMutator<T>
-where
-    T: P2PTransport,
-{
+impl BroadcastMutator {
     /// Create a new broadcast-enabled mutator.
-    pub fn new(db: Arc<DB>, sync: Arc<SyncCoordinator<T>>) -> Self {
+    pub fn new(db: Arc<DB>, sync: Arc<SyncCoordinator>) -> Self {
         Self {
             inner: AutoCommitMutator::new(db.clone()),
             sync,
@@ -244,10 +237,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<T> SeArtifactRepusher for BroadcastMutator<T>
-where
-    T: P2PTransport,
-{
+impl SeArtifactRepusher for BroadcastMutator {
     async fn regenerate_and_push_se_artifacts(&self, collection_id: &str, doc_id: &str) {
         // Durable retry markers may be doc-scoped with no collection id; resolve
         // it from the document the same way `retry_doc` does.
@@ -318,10 +308,7 @@ where
     }
 }
 
-impl<T> BroadcastMutator<T>
-where
-    T: P2PTransport,
-{
+impl BroadcastMutator {
     /// Registers one write's heads: its own, its branchable collection's, then
     /// its derived writes'. Returns every registration error, joined.
     async fn register_write_heads(
@@ -576,10 +563,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<T> DocMutator for BroadcastMutator<T>
-where
-    T: P2PTransport,
-{
+impl DocMutator for BroadcastMutator {
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }

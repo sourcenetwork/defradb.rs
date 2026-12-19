@@ -239,7 +239,7 @@ async fn each_window_ending_is_classified_by_what_ended_it() {
         let outcome = poll_fetch_blocks(
             &fetch.root_cid,
             &[fetch.child_cid],
-            &fetch.transport,
+            &DynTransport::from_transport(fetch.transport.clone()),
             fetch.blockstore.as_ref(),
             &PeerId::new("hub".to_string()),
             &fetch.context,
@@ -270,7 +270,7 @@ async fn refusing_providers_rotate_and_are_reported_as_refused() {
     let outcome = poll_fetch_blocks_rotating(
         &fetch.root_cid,
         &[fetch.child_cid],
-        &fetch.transport,
+        &DynTransport::from_transport(fetch.transport.clone()),
         fetch.blockstore.as_ref(),
         &mut state,
         &fetch.context,
