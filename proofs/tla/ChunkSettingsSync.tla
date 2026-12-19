@@ -45,7 +45,8 @@
 \*   `chunk_settings_change`, whose `ChunkSettingsChange::Name` branch
 \*   refuses a rename (NameCheck) and whose `ChunkSettingsChange::FullText`
 \*   branch refuses a change to a chunk collection's `fulltext_indexes`,
-\*   compared by field name in `chunk_fulltext` (the settings branch above).
+\*   compared whole after sorting by field name in `chunk_fulltext` (the
+\*   settings branch above).
 \*   A block that names a collection and has
 \*   heads is a renaming patch, never a first version, so it meets the same
 \*   guard. Modeled by `MergeFirst` and `MergePatch`.

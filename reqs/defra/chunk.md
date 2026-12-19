@@ -1194,7 +1194,7 @@ selecting `one` returns its passage first.
 # `defra.chunk.fts.grouped`: Rank a page of articles and their passages
 
 - **Parents:** ["defra.chunk.fts"]
-- **Scenarios:** ["chunk::fts_grouped::grouped_bm25_limits_the_articles_and_orders_their_passages", "chunk::fts_grouped::grouped_bm25_shows_a_matching_passage_for_each_article"]
+- **Scenarios:** ["chunk::fts_grouped::grouped_bm25_limits_the_articles_and_orders_their_passages", "chunk::fts_grouped::grouped_bm25_shows_a_matching_passage_for_each_article", "chunk::fts_grouped::grouped_bm25_leaves_a_passage_without_the_term_out_of_the_page"]
 
 On a chunk collection, `groupBy: [_sourceID]` with a positive outer `limit` and
 a single `GROUP` selection with its own positive `limit` and
@@ -1227,9 +1227,10 @@ public one again. `COUNT` with the same selection gives the same numbers.
 With an article of forty paragraphs where paragraph 20 says `talks`, a
 `BM25(query: "talks", fields: ["text"])` selection scores it. After the article
 is rewritten so that paragraph 20 says `walks`, a `talks` query scores no
-passage and a `walks` query scores that one. The other thirty-nine passages keep
-the `_docID` they had, and a `walks` query still returns one passage, so the
-index holds no entry for a chunk the edit removed.
+passage, a `walks` query scores that one, and the other thirty-nine passages
+keep the `_docID` they had. The chunk index keeps no entry for `talks`
+anymore: an edit re-indexes the passages it changes, and the postings a search
+reads hold no `talks` term for the removed chunk.
 
 # `defra.chunk.fts.replicate`: A peer searches the chunks it is sent
 

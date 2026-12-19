@@ -13,29 +13,32 @@
 \*
 \* A score may also come from a `BM25` over a chunk's text. Its scores are read
 \* from the inverted index for every document ahead of the plan, so that read
-\* never learns whether the reader may see the document. In the plan the BM25
-\* node sits below the access filter, which wraps it: the score goes on the row
-\* first, and the filter above drops the hidden row. Nobody reads a dropped
-\* row's score, so no hidden document's score is returned, ordered by or
-\* filtered on.
+\* never learns whether the reader may see the document. In the plan the access
+\* filter wraps the scan first and the BM25 node is added above it: a hidden
+\* row is dropped below the node, so the node looks up a score only for the rows
+\* that reach it, and its report of the scored rows is the reader's own. Nobody
+\* reads a dropped row's score, so no hidden document's score is returned,
+\* ordered by or filtered on. The `scored` set and INV_HiddenNeverScored cover
+\* the plan's score step on a row, not the precompute map read ahead of the plan
+\* (see the anchors below for both).
 \*
 \* What must never happen:
-\*   - a document the reader may not read is scored (INV_HiddenNeverScored);
+\*   - the plan scores a document the reader may not read (INV_HiddenNeverScored);
 \*   - a finished query returns other rows than the readable, matching
 \*     documents whose score passes the alias filter (INV_AnswerIsExact).
 \*
 \* Code it models:
-\*   crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info (maybe_wrap_with_acp_filter,
-\*                                          then add_similarity_nodes and add_chunk_similarity_nodes,
-\*                                          then apply_similarity_alias_filter)
+\*   crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info (wrap_reporting_gate,
+\*                                          then add_bm25_nodes, then add_similarity_nodes and
+\*                                          add_chunk_similarity_nodes, then apply_similarity_alias_filter)
 \*   crates/engine/query/src/plan/chunk_similarity/passages.rs Passages::best_of (a passage scan scores only the
 \*                                          chunks its own access check let through)
 \*   crates/engine/query/src/planner/joins/sub_joins.rs Planner::apply_relation_sub_joins (split_for_scores, the row
 \*                                          filter, maybe_wrap_with_acp_filter, the scoring nodes, then
 \*                                          the alias filter)
 \*   crates/engine/query/src/mapper/filter/split.rs Filter::split_for_scores (the row part and the alias part)
-\*   crates/engine/query/src/planner/aggregates.rs Planner::add_bm25_nodes (the score is set on the row below the
-\*                                          access filter, which drops the hidden row after the score is on it)
+\*   crates/engine/query/src/planner/aggregates.rs Planner::add_bm25_nodes (the score is looked up on the row above
+\*                                          the access filter, which has already dropped the hidden row)
 \*   crates/engine/query/src/runner/query/nested_fulltext.rs precompute_fulltext_scores (the index is read for every
 \*                                          document, and only the kept rows carry a score)
 EXTENDS Naturals, Sequences, FiniteSets  \* numbers, the step order, and sets
@@ -126,7 +129,9 @@ Spec == Init /\ [][Next]_vars
 \* Whether the query is over: every document was dropped or returned.
 Finished == \A d \in Docs : ~alive[d] \/ d \in out
 
-\* A document the reader may not read is never scored, so nothing about its vector shows.
+\* A document the reader may not read is never scored by the plan, so nothing about its vector shows. The scores
+\* `precompute_fulltext_scores` reads ahead of the plan are outside `scored`: they are only looked up for rows the
+\* plan reaches, and none of them carries a hidden row's score out.
 INV_HiddenNeverScored == \A d \in scored : ~hidden[d]
 
 \* A finished query returns exactly the readable, matching documents whose score passes the alias filter.

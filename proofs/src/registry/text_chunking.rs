@@ -233,7 +233,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info; crates/engine/query/src/planner/joins/sub_joins.rs Planner::apply_relation_sub_joins; crates/engine/query/src/mapper/filter/split.rs Filter::split_for_scores; crates/engine/query/src/plan/chunk_similarity/passages.rs Passages::best_of; crates/engine/query/src/planner/aggregates.rs Planner::add_bm25_nodes; crates/engine/query/src/runner/query/nested_fulltext.rs precompute_fulltext_scores",
         model_ref: "MC_SimilarityOrder_Green.cfg / MC_SimilarityOrder_Red_ScoreBeforeAccess.cfg / MC_SimilarityOrder_Red_AliasBeforeScore.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/chunk/rank_nested.rs a_nested_ranking_scores_only_the_articles_the_reader_may_read",
+        bound_by: "tools/integration-test/tests/testo/chunk/rank_nested.rs a_nested_ranking_scores_only_the_articles_the_reader_may_read; tools/integration-test/tests/testo/chunk/fts_access.rs a_reader_scores_only_the_passages_of_documents_they_may_read",
     },
     Property {
         family: "Text chunking",

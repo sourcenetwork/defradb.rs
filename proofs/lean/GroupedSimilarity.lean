@@ -52,7 +52,10 @@ theorem precedes_of_not {a b : Passage} (h : ¬ precedes a b) : precedes b a := 
 -- whose score is not positive holds none of the query's terms: the select never
 -- scored it, so it may not compete for a place on the page. Under
 -- `ZeroScore::Ranked`, which is what a vector similarity uses, a zero is a score
--- like any other, so every row competes.
+-- like any other, so every row competes. Rust writes the test as `score <= 0.0`,
+-- which `0 < p.score` mirrors for every score a BM25 returns (a finite number,
+-- never NaN): the integer scores here only stand for rank order, so the model has
+-- no NaN to admit.
 def admits (notScored : Bool) (p : Passage) : Bool :=
   !notScored || decide (0 < p.score)
 
