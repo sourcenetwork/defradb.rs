@@ -150,7 +150,7 @@ pub(super) fn translate_group_by(
     })
 }
 
-fn aggregate_function(expr: &Expr) -> Option<(AggFunc, &Function)> {
+pub(super) fn aggregate_function(expr: &Expr) -> Option<(AggFunc, &Function)> {
     let Expr::Function(func) = expr else {
         return None;
     };
@@ -165,7 +165,7 @@ fn aggregate_function(expr: &Expr) -> Option<(AggFunc, &Function)> {
     Some((kind, func))
 }
 
-pub(super) fn parse_aggregate_function(expr: &Expr) -> Option<AggregateExpr> {
+fn parse_aggregate_function(expr: &Expr) -> Option<AggregateExpr> {
     let (kind, func) = aggregate_function(expr)?;
     let (field, distinct) = match &func.args {
         FunctionArguments::List(args) => {
@@ -183,7 +183,11 @@ pub(super) fn parse_aggregate_function(expr: &Expr) -> Option<AggregateExpr> {
     Some(aggregate_expr(kind, field, distinct))
 }
 
-fn aggregate_expr(func: AggFunc, field: Option<String>, distinct: bool) -> AggregateExpr {
+pub(super) fn aggregate_expr(
+    func: AggFunc,
+    field: Option<String>,
+    distinct: bool,
+) -> AggregateExpr {
     let column = field.as_deref().unwrap_or("all");
     let alias = match func {
         AggFunc::Count => "count".to_string(),

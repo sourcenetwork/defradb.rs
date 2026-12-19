@@ -148,6 +148,8 @@ fn names_and_pages(state: &mut State) {
 }
 
 fn aggregates(state: &mut State) {
+    let nested = "SELECT SUM((s.points)), SUM(((t.points))) AS base, COUNT(DISTINCT ((division))), COUNT(*) \
+                  FROM Teams t JOIN Scores s ON t.team = s.team";
     let mut responses = run(state, &TEAMS, [
             "SELECT t.bucket, COUNT(*), COUNT(s.points), SUM(s.points), AVG(s.points), \
              MIN(s.points), MAX(s.points) FROM Teams t JOIN Scores s ON t.team = s.team \
@@ -161,7 +163,9 @@ fn aggregates(state: &mut State) {
              ON t.team = s.team WHERE s.points > 5 GROUP BY club LIMIT 1 OFFSET 1",
             "SELECT COUNT(*) AS n, SUM(s.points) AS total FROM Teams t JOIN Scores s ON t.team = s.team WHERE t.team = 'd'",
             "SELECT s.division FROM Teams t LEFT JOIN Scores s ON t.team = s.team GROUP BY s.division",
+            nested,
         ], [
+            nested,
             "SELECT t.team AS club, COUNT(*) AS n, SUM(s.points) AS total FROM Teams t JOIN Scores s \
              ON t.team = s.team WHERE t.team = $1 GROUP BY club LIMIT $2 OFFSET $3",
         ]);
@@ -229,6 +233,16 @@ fn aggregates(state: &mut State) {
             [Some("south".to_owned())]
         ]
     );
+    let totals = responses.next().unwrap().unwrap();
+    assert_eq!(
+        totals.rows,
+        [["30", "4", "2", "3"].map(|value| Some(value.to_owned()))]
+    );
+    assert_eq!(
+        totals.fields,
+        ["sum_points", "base", "count", "count"].map(|name| (name.to_owned(), 20))
+    );
+    assert_eq!(responses.next().unwrap().unwrap().fields, totals.fields);
     let described = responses.next().unwrap().unwrap();
     assert_eq!(described.fields, filtered.fields);
     assert_eq!(
@@ -534,6 +548,14 @@ fn refusals(state: &mut State) {
          "42703", "column \"s.nonexistent\" does not exist"),
         ("SELECT SUM(s.nonexistent) FROM Teams t JOIN Scores s ON t.team = s.team",
          "42703", "column \"s.nonexistent\" does not exist"),
+        ("SELECT SUM((points)) FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42702", "column reference \"points\" is ambiguous"),
+        ("SELECT SUM((z.points)) FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42P01", "missing FROM-clause entry for table \"z\""),
+        ("SELECT SUM((s.points + 1)) FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: unsupported JOIN aggregate: SUM((s.points + 1))"),
+        ("SELECT COUNT((1)) FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: unsupported JOIN aggregate: COUNT((1))"),
         ("SELECT COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.team GROUP BY nonexistent",
          "42703", "column \"nonexistent\" does not exist"),
         ("SELECT t.bucket AS division, COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.team GROUP BY division",

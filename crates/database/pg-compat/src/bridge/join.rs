@@ -3,9 +3,9 @@ use std::ops::ControlFlow;
 
 use rapidhash::{HashMapExt, RapidHashMap};
 use sqlparser::ast::{
-    visit_expressions_mut, BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
-    GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, Query, Select, SelectItem,
-    SetExpr, TableFactor, Value,
+    visit_expressions_mut, BinaryOperator, DuplicateTreatment, Expr, FunctionArg, FunctionArgExpr,
+    FunctionArguments, GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, Query, Select,
+    SelectItem, SetExpr, TableFactor, Value,
 };
 
 use crate::error::PgCompatError;
@@ -438,21 +438,27 @@ pub(super) fn translate_join(select: &Select, query: &Query) -> crate::Result<Jo
             if aggregate::has_function_modifiers(func) {
                 return Err(unsupported());
             }
-            let mut agg = aggregate::parse_aggregate_function(expr).ok_or_else(unsupported)?;
+            let (kind, _) = aggregate::aggregate_function(expr).ok_or_else(unsupported)?;
             let FunctionArguments::List(args) = &func.args else {
                 return Err(unsupported());
             };
-            let table = match args.args.as_slice() {
-                [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))] if agg.field.is_some() => {
-                    qualifier(arg, names, false)?
+            let (table, field) = match args.args.as_slice() {
+                [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))] => {
+                    let source = column(arg, names, false).map_err(|err| match err {
+                        PgCompatError::UnsupportedSql(_) => unsupported(),
+                        other => other,
+                    })?;
+                    (source.table, Some(source.field))
                 }
                 [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)]
-                    if agg.func == AggFunc::Count && args.duplicate_treatment.is_none() =>
+                    if kind == AggFunc::Count && args.duplicate_treatment.is_none() =>
                 {
-                    None
+                    (None, None)
                 }
                 _ => return Err(unsupported()),
             };
+            let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
+            let mut agg = aggregate::aggregate_expr(kind, field, distinct);
             let explicit_alias = alias.is_some();
             if let Some(name) = alias {
                 agg.alias = name;
