@@ -98,10 +98,15 @@ impl Session for Memory {
 
         // Only one input field is fetched, but the grouping key occurs twice
         // in memory while the first group is retained.
-        let grouped = format!(
-            "SELECT COUNT(*) {left} GROUP BY {}l.label",
-            "l.label,".repeat(3599)
-        );
+        let skipped_group = |width: usize| {
+            format!(
+                "SELECT COUNT(*) {left} GROUP BY {}l.label OFFSET 1",
+                "l.label,".repeat(width - 1)
+            )
+        };
+        let small = skipped_group(1500);
+        assert!(sql(&mut client, &small).await?.rows.is_empty());
+        let grouped = skipped_group(3000);
         assert_error(
             sql(&mut client, &grouped).await,
             &grouped,
