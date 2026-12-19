@@ -65,7 +65,7 @@ ed25519-dalek = { workspace = true }
 # A local link's identity proof nonce.
 rand = { workspace = true }
 # The host's interface addresses, which a node bound to a wildcard lists.
-if-addrs = "0.15"
+if-addrs = "0.16"
 
 [dev-dependencies]
 # `req_test` tags the requirements the core's tests check on either target.
