@@ -32,20 +32,31 @@
 \* claim table runs unguarded and never records its completed roots (counted
 \* by dag_fetch_doc_claims_full).
 \*
+\* Not modelled: local deletion. The model has no delete step and names
+\* Known = completed \cup merged unconditionally, while a history prune,
+\* purge or orphan sweep can remove a root's closure locally. The code names
+\* a have only after held_completed_roots / closure_is_held confirm the root
+\* and every reachable unmerged link are held (stopping at merged blocks, as
+\* the local missing-link walk does), for both handed roots and caller haves.
+\* Hence INV_HeldNotResent also depends on that validation, which is not
+\* modelled.
+\*
 \* Known models only completed \cup merged. The code also names merged heads
 \* and haves_from_heads through held_below_root, and the closed exit is not
 \* modelled: a closed coordinator stops claiming and wakes waiters without a
 \* result. INV_OneFetchPerDoc and INV_NoLostWakeup hold unconditionally
 \* (excepting the past-cap unguarded fetch); INV_HeldNotResent holds only
-\* while the caps above are not hit.
+\* while the caps above are not hit and local deletion does not remove a
+\* named root's closure.
 \*
 \* Rust: crates/database/p2p/src/sync/coordinator/doc_claim.rs DagFetchLimiter::
 \* claim_doc (the claim, the wait on the running fetch's Event, the read of
 \* doc_completed once the claim is held) and DocClaim's Drop (record the
 \* completed roots, remove the claim, set the Event);
 \* crates/database/p2p/src/sync/coordinator/dag_fetcher.rs poll_fetch_dag (claim,
-\* name the handed roots as haves, record a Complete root); the provider
-\* side is ExactDagFetch.tla.
+\* name the handed roots as haves, record a Complete root),
+\* held_completed_roots, closure_is_held; the provider side is
+\* ExactDagFetch.tla.
 EXTENDS Naturals, FiniteSets
 
 \* Bug: "none" keeps every guard (GREEN); each other value removes one:

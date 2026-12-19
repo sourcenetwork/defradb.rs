@@ -14,17 +14,20 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     // INV_OneFetchPerDoc and INV_NoLostWakeup hold unconditionally.
-    // INV_HeldNotResent holds while the unmodelled caps are not hit: each
-    // document remembers at most MAX_HAVE_CIDS (16) completed roots (and
-    // held_below_root caps haves and present blocks at 16/64), the claim and
-    // completed-root tables hold at most MAX_DOC_CLAIMS (4096) documents, and
-    // a fetch past a full claim table runs unguarded and never records its
-    // completed roots.
+    // INV_HeldNotResent holds while the unmodelled caps are not hit and no
+    // local deletion removes a named root's closure: each document remembers
+    // at most MAX_HAVE_CIDS (16) completed roots (and held_below_root caps
+    // haves and present blocks at 16/64), the claim and completed-root tables
+    // hold at most MAX_DOC_CLAIMS (4096) documents, and a fetch past a full
+    // claim table runs unguarded and never records its completed roots. The
+    // model has no delete step and names Known = completed ∪ merged
+    // unconditionally; the code validates handed roots and caller haves
+    // through held_completed_roots / closure_is_held before naming them.
     Property {
         family: "Have-set DAG fetch",
         name: "INV_OneFetchPerDoc / INV_HeldNotResent / INV_NoLostWakeup",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync/coordinator/doc_claim.rs DagFetchLimiter::claim_doc, DocClaim::drop; crates/database/p2p/src/sync/coordinator/dag_fetcher.rs poll_fetch_dag",
+        anchor: "crates/database/p2p/src/sync/coordinator/doc_claim.rs DagFetchLimiter::claim_doc, DocClaim::drop; crates/database/p2p/src/sync/coordinator/dag_fetcher.rs poll_fetch_dag, held_completed_roots, closure_is_held",
         model_ref: "MC_DocFetchClaim_{Green,Red_*}.cfg",
         tiers: &[Boundary],
         bound_by: "",

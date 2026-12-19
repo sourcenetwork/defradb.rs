@@ -263,3 +263,62 @@ async fn a_completed_root_deleted_by_a_prune_is_not_named_as_a_have() {
         assert!(receiver.has(&r3).await.unwrap());
     }
 }
+
+/// A caller have captured before a local prune (as DocSync's haves name the
+/// local head and its parents) is not named once its closure is gone, even
+/// when the document claim hands no completed roots of its own.
+#[nuclei::test(start_paused = true)]
+async fn probe_caller_have_pruned_while_waiting_is_not_named() {
+    let store = || {
+        Arc::new(DefraBlockstore::new(
+            Arc::new(RegolithStore::in_memory().unwrap()),
+            true,
+        ))
+    };
+    let (provider, receiver) = (store(), store());
+    let mut base = DocDag::default();
+    let history = updates(&mut base, 3, 1);
+    let r3 = history[7].0;
+    let pruned_blocks = history[5..8].to_vec();
+    let mut their_dag = base.clone();
+    let newer = updates(&mut their_dag, 1, 2);
+    let r4 = newer.last().unwrap().0;
+    let mut local_dag = base.clone();
+    let local = updates(&mut local_dag, 1, 9);
+    for (cid, data) in history.iter().chain(&newer) {
+        provider.put(cid, data).await.unwrap();
+    }
+    for (cid, data) in history.iter().chain(&local) {
+        receiver.put(cid, data).await.unwrap();
+    }
+    // DocSync captured haves before the claim (local head and its parents).
+    let haves = haves_from_heads(receiver.as_ref(), local_dag.heads()).await;
+    assert!(haves.contains(&r3), "caller haves name r3: {haves:?}");
+    // Prune r3's composite and fields while the fetch waits for the claim.
+    for (cid, _) in &pruned_blocks {
+        receiver.delete(cid).await.unwrap();
+    }
+    let transport = TestTransport::new(receiver.clone(), RapidHashMap::new());
+    transport.set_closure_provider(provider);
+    let (event_tx, mut event_rx) = mpsc::channel(1);
+    poll_fetch_dag(
+        transport.clone(),
+        receiver.clone(),
+        event_tx,
+        r4,
+        DagFetchContext::new(
+            "doc-id".to_string(),
+            "collection-id".to_string(),
+            "creator-id".to_string(),
+            PeerId::new("remote-peer".to_string()),
+        )
+        .with_haves(haves),
+        DagFetchLimiter::new(2),
+        diagnostics(),
+    )
+    .await;
+    assert!(
+        matches!(event_rx.recv().await, Some(SyncEvent::DagReady { root_cid, .. }) if root_cid == r4),
+        "r4 must complete even when a caller have was pruned while waiting"
+    );
+}

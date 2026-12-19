@@ -31,7 +31,7 @@ use super::rooted_request::rooted_request;
 use super::DagFetchLimiter;
 use crate::message::HeldCids;
 use crate::sync::arbitration::AttemptSample;
-use crate::sync::car::{extract_links, MAX_HAVE_CIDS, MAX_PRESENT_CIDS};
+use crate::sync::car::{extract_links, CAR_MAX_BLOCKS, MAX_HAVE_CIDS, MAX_PRESENT_CIDS};
 use crate::sync::manager::links::{
     extract_ipld_links, find_all_missing_links, frontier_or_unknown, walk_missing_links, WalkEnd,
 };
@@ -202,30 +202,23 @@ where
         );
         return (FetchTaskEnd::Settled, AttemptSample::Skipped);
     }
-    if !claim.handed().is_empty() {
+    if !claim.handed().is_empty() || !context.haves().is_empty() {
         // Handed roots go first within MAX_HAVE_CIDS; the context's own haves
-        // fill the remaining slots. A completed root can lose part of its
-        // closure locally afterwards (history prune, purge, orphan
+        // fill the remaining slots. A completed root or caller have can lose
+        // part of its closure locally afterwards (history prune, purge, orphan
         // collection), sometimes while its composite remains, so name only
-        // roots whose whole closure is still held.
-        let roots = held_completed_roots(blockstore.as_ref(), claim.handed()).await;
-        let mut haves = Vec::with_capacity(MAX_HAVE_CIDS);
-        for root in roots {
-            if haves.len() >= MAX_HAVE_CIDS {
-                break;
-            }
-            if !haves.contains(&root) {
-                haves.push(root);
-            }
-        }
-        for have in context.haves() {
-            if haves.len() >= MAX_HAVE_CIDS {
-                break;
-            }
-            if !haves.contains(have) {
-                haves.push(*have);
-            }
-        }
+        // roots whose needed closure is still held. One memoized, bounded walk
+        // serves both lists.
+        let mut known_held = rapidhash::RapidHashSet::new();
+        let mut examined = 0usize;
+        let haves = held_completed_roots(
+            blockstore.as_ref(),
+            claim.handed(),
+            context.haves(),
+            &mut known_held,
+            &mut examined,
+        )
+        .await;
         context = context.with_haves(haves);
     }
     let end = poll_fetch_dag_claimed(
@@ -244,38 +237,62 @@ where
     end
 }
 
-/// Handed roots whose whole served closure is still held locally.
+/// Roots whose needed closure is still held locally, handed completed roots
+/// first within [`MAX_HAVE_CIDS`], then the caller's own haves.
 ///
 /// A provider treats each named have as held with its whole closure and sends
-/// none of it, so a remembered root whose block or any link reachable from it
-/// was deleted locally cannot be named. Traversal uses `extract_ipld_links`
-/// (which leaves out encryption links no provider serves), reads every block,
-/// and accepts only stored, parseable blocks. It does not trust merge markers:
-/// a prune can keep a merged composite while deleting a field or ancestor.
-async fn held_completed_roots(blockstore: &dyn Blockstore, roots: &[Cid]) -> Vec<Cid> {
-    let mut known_held = rapidhash::RapidHashSet::new();
-    let mut valid = Vec::new();
-    for root in roots {
-        if valid.contains(root) {
+/// none of it, so a remembered or caller-supplied root whose block or any
+/// needed link reachable from it was deleted locally cannot be named. The walk
+/// mirrors the local missing-link walk: a merged block ends it, since both
+/// sides already treat that subtree as complete, so an all-merged history costs
+/// no block reads. Every other reachable link `extract_ipld_links` reports
+/// (which leaves out encryption links no provider serves) must be stored and
+/// parseable. Memoization through `known_held` shares one walk across the whole
+/// list, and [`CAR_MAX_BLOCKS`] caps the blocks examined per fetch; roots that
+/// reach the cap are left out, which only loses deduplication. Blockstore
+/// errors are logged and leave the root out.
+async fn held_completed_roots(
+    blockstore: &dyn Blockstore,
+    handed: &[Cid],
+    caller: &[Cid],
+    known_held: &mut rapidhash::RapidHashSet<Cid>,
+    examined: &mut usize,
+) -> Vec<Cid> {
+    let mut valid = Vec::with_capacity(MAX_HAVE_CIDS);
+    let mut considered = rapidhash::RapidHashSet::new();
+    for root in handed.iter().chain(caller) {
+        if valid.len() >= MAX_HAVE_CIDS {
+            break;
+        }
+        if !considered.insert(*root) {
             continue;
         }
-        if closure_is_held(blockstore, *root, &mut known_held).await {
-            valid.push(*root);
+        match closure_is_held(blockstore, *root, known_held, examined).await {
+            Ok(true) => valid.push(*root),
+            Ok(false) => {}
+            Err(error) => debug!(
+                root_cid = %root,
+                error = %error,
+                "Could not validate DAG fetch have; leaving it out"
+            ),
         }
     }
     valid
 }
 
-/// Whether `root` and every link reachable from it are stored and parseable.
-/// Only blocks confirmed by a complete walk are added to `known_held`, so a
-/// failed walk never makes a later root skip the missing part.
+/// Whether `root` and every unmerged link reachable from it are stored and
+/// parseable. Traversal stops at merged blocks, which the local missing-link
+/// walk also treats as complete. Only blocks from a completed walk, including
+/// merged stops, enter `known_held`, so a failed walk never makes a later root
+/// skip its part.
 async fn closure_is_held(
     blockstore: &dyn Blockstore,
     root: Cid,
     known_held: &mut rapidhash::RapidHashSet<Cid>,
-) -> bool {
+    examined: &mut usize,
+) -> Result<bool, blockstore::Error> {
     if known_held.contains(&root) {
-        return true;
+        return Ok(true);
     }
     let mut seen = rapidhash::RapidHashSet::new();
     let mut stack = vec![root];
@@ -283,16 +300,23 @@ async fn closure_is_held(
         if known_held.contains(&cid) || !seen.insert(cid) {
             continue;
         }
-        let Some(data) = blockstore.get(&cid).await.ok().flatten() else {
-            return false;
+        if *examined >= CAR_MAX_BLOCKS {
+            return Ok(false);
+        }
+        *examined += 1;
+        if blockstore.is_merged(&cid).await? {
+            continue;
+        }
+        let Some(data) = blockstore.get(&cid).await? else {
+            return Ok(false);
         };
         let Ok(links) = extract_ipld_links(&data) else {
-            return false;
+            return Ok(false);
         };
         stack.extend(links);
     }
     known_held.extend(seen);
-    true
+    Ok(true)
 }
 
 async fn poll_fetch_dag_claimed<T>(

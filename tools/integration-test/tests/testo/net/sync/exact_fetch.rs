@@ -377,12 +377,14 @@ fn a_burst_of_heads_for_one_document_is_fetched_without_overlap() {
     );
     actions.push(sync_doc("db2"));
     actions.push(holds_both("db2", "right", 7));
-    actions.push(SyncCounters {
-        at_most: counters(&[("car_received_already_held", 0)]),
-        at_least: counters(&[("dag_fetch_doc_waits", 1)]),
-        common: on("db2"),
-        ..Default::default()
-    }
-    .into());
+    actions.push(
+        SyncCounters {
+            at_most: counters(&[("car_received_already_held", 0)]),
+            at_least: counters(&[("dag_fetch_doc_waits", 1)]),
+            common: on("db2"),
+            ..Default::default()
+        }
+        .into(),
+    );
     case(integration_test::scenario_id!(), actions);
 }
