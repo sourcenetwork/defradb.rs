@@ -18,7 +18,7 @@ Property {
     anchor: "crates/database/db/src/database/action.rs retire_active_refresh, retire_root_refresh; crates/database/db/src/database/action/view_recovery.rs batch_owns_action, acknowledge_view_action_batch; crates/database/db/src/database/action/view_outcome.rs reconcile_view_action_batch, restore_completed_view_actions, view_batch_is_retired",
     model_ref: "MC_ViewRetiredBatch_{Green,Red_KeepOwner,Red_Settle,Red_DropCleanup,Red_ParkLanded}.cfg",
     tiers: &[Boundary],
-    bound_by: "crates/database/db/src/database/action/view_recovery.rs a_retired_batch_keeps_a_replacements_action_and_drops_landed_cleanup, a_landed_retired_batch_does_not_park_its_cleanup, a_retired_unattempted_batch_acknowledges_under_a_replacement_record",
+    bound_by: "crates/database/db/src/database/action/view_recovery.rs a_retired_batch_keeps_a_replacements_action_and_drops_landed_cleanup, a_landed_retired_batch_does_not_park_its_cleanup, a_retired_unattempted_batch_acknowledges_under_a_replacement_record, a_retired_no_attempt_batch_without_an_action_record_acknowledges, a_no_attempt_batch_that_still_owns_its_action_key_errors, a_replacement_owner_does_not_restore_completed_events_for_a_retired_batch; crates/database/db/tests/view/cache_replace.rs deleting_the_last_view_version_frees_the_root_owner_key_for_a_readded_view",
 },
 Property {
     family: "Durable view action outcome recovery",
@@ -27,6 +27,6 @@ Property {
     anchor: "crates/database/db/src/database/action.rs retire_active_refresh, retire_root_refresh; crates/database/db/src/database/action/view_recovery.rs batch_owns_action, acknowledge_view_action_batch; crates/database/db/src/database/action/view_outcome.rs reconcile_view_action_batch, restore_completed_view_actions",
     model_ref: "ViewRetiredBatch.retired_batch_never_settles_replacement / ViewRetiredBatch.ack_preserves_replacement / ViewRetiredBatch.failed_cleanup_is_parked / ViewRetiredBatch.landed_cleanup_is_dropped / ViewRetiredBatch.retired_no_attempt_reaches_ack",
     tiers: &[Contract],
-    bound_by: "crates/database/db/src/database/action/view_recovery.rs a_retired_batch_keeps_a_replacements_action_and_drops_landed_cleanup, a_landed_retired_batch_does_not_park_its_cleanup, a_retired_unattempted_batch_acknowledges_under_a_replacement_record",
+    bound_by: "crates/database/db/src/database/action/view_recovery.rs a_retired_batch_keeps_a_replacements_action_and_drops_landed_cleanup, a_landed_retired_batch_does_not_park_its_cleanup, a_retired_unattempted_batch_acknowledges_under_a_replacement_record, a_retired_no_attempt_batch_without_an_action_record_acknowledges, a_no_attempt_batch_that_still_owns_its_action_key_errors, a_replacement_owner_does_not_restore_completed_events_for_a_retired_batch; crates/database/db/tests/view/cache_replace.rs deleting_the_last_view_version_frees_the_root_owner_key_for_a_readded_view",
 },
 ];

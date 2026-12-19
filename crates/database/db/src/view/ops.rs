@@ -6,8 +6,9 @@
 use crate::database::action::{ActionExecutionLease, ViewActionOutcome, ViewCleanupCheckpoint};
 use crate::error::{Error, Result};
 use crate::txn::LentTxn;
+use rapidhash::RapidHashSet;
 #[cfg(not(target_arch = "wasm32"))]
-use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
+use rapidhash::{HashMapExt, RapidHashMap};
 use schema::CollectionSelector;
 use schema::CollectionVersion;
 use std::sync::Arc;
@@ -146,6 +147,12 @@ fn legacy_downsample_refresh_interval(raw: &str) -> Option<Duration> {
         .parse::<u64>()
         .ok()?;
     Some(Duration::from_secs(secs))
+}
+
+async fn registered_version_ids(txn: &LentTxn) -> Result<RapidHashSet<String>> {
+    let systemstore = txn.systemstore()?;
+    let registered = crate::collection::ops::registered_collection_names(&systemstore).await?;
+    Ok(registered.values().cloned().collect())
 }
 
 impl crate::database::DB {
@@ -331,6 +338,7 @@ impl crate::database::DB {
         lenses: Arc<dyn lens::TransformStore>,
     ) -> Result<()> {
         let collections = self.get_all_collection_versions_with_txn(txn).await?;
+        let registered = registered_version_ids(txn).await?;
         for view in targets {
             let action = claimed
                 .iter()
@@ -340,7 +348,7 @@ impl crate::database::DB {
             // fence publication: a query error from a displaced refresh is
             // reported as itself, while a successful build by a retired one
             // names the selected version.
-            self.build_view_cache(txn, view, &collections, lenses.clone())
+            self.build_view_cache(txn, view, &collections, &registered, lenses.clone())
                 .await?;
             if !action
                 .owns_view_refresh(&txn.systemstore()?, view.root_id, &view.version_id)
@@ -359,6 +367,7 @@ impl crate::database::DB {
         lenses: Arc<dyn lens::TransformStore>,
     ) -> Result<()> {
         let collections = self.refresh_collections(txn, options).await?;
+        let registered = registered_version_ids(txn).await?;
         for view in refresh_targets(&collections, options)? {
             // The action reports the statement's outcome, independently of
             // whether the caller later commits or discards the rebuilt cache.
@@ -381,7 +390,7 @@ impl crate::database::DB {
                 .await?
             };
             let result = match self
-                .build_view_cache(txn, view, &collections, lenses.clone())
+                .build_view_cache(txn, view, &collections, &registered, lenses.clone())
                 .await
             {
                 Ok(()) => {
@@ -537,6 +546,7 @@ impl crate::database::DB {
         txn: &crate::txn::LentTxn,
         collection: &CollectionVersion,
         collections: &[CollectionVersion],
+        registered: &RapidHashSet<String>,
         lenses: Arc<dyn lens::TransformStore>,
     ) -> Result<()> {
         let query_source = match &collection.query {
@@ -547,17 +557,9 @@ impl crate::database::DB {
         // A patch derived from an inactive sibling can leave the displaced
         // definition marked active. Only versions bound to a registered name
         // are active for queries; the registered sibling decides the schema.
-        let systemstore = txn.systemstore()?;
-        let registered = crate::collection::ops::registered_collection_names(&systemstore).await?;
         let modified_collections: Vec<CollectionVersion> = collections
             .iter()
-            .filter(|col| {
-                col.is_active
-                    && (registered
-                        .get(&col.name)
-                        .is_some_and(|id| id == &col.version_id)
-                        || registered.values().any(|id| id == &col.version_id))
-            })
+            .filter(|col| col.is_active && registered.contains(&col.version_id))
             .cloned()
             .map(|mut col| {
                 if col.name == collection.name {
