@@ -320,6 +320,9 @@ pub struct SyncTuning {
     /// request past it waits briefly, then is answered busy. Each serve holds
     /// up to 32 MiB. Default: 16.
     pub max_active_car_serves: usize,
+    /// Maximum completion handlers the sync event dispatcher runs at once.
+    /// Values below 1 are normalized to 1. Default: 16.
+    pub max_active_completions: usize,
     /// Maximum document IDs accepted in a single DocSync request. Default: 1000.
     pub max_doc_sync_request_doc_ids: usize,
     /// Per-peer rate limit burst capacity (max tokens in bucket). Default: 500.
@@ -359,6 +362,7 @@ impl Default for SyncTuning {
             max_concurrent_dag_fetches: defaults.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: defaults.max_concurrent_push_tasks,
             max_active_car_serves: defaults.max_active_car_serves,
+            max_active_completions: defaults.max_active_completions,
             max_doc_sync_request_doc_ids: defaults.max_doc_sync_request_doc_ids,
             rate_limit_burst: defaults.rate_limit_burst,
             rate_limit_rate: defaults.rate_limit_rate,
@@ -380,6 +384,7 @@ impl SyncTuning {
             max_concurrent_dag_fetches: self.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: self.max_concurrent_push_tasks,
             max_active_car_serves: self.max_active_car_serves,
+            max_active_completions: self.max_active_completions,
             max_doc_sync_request_doc_ids: self.max_doc_sync_request_doc_ids,
             rate_limit_burst: self.rate_limit_burst,
             rate_limit_rate: self.rate_limit_rate,
@@ -396,6 +401,22 @@ impl SyncTuning {
                 .map_err(crate::Error::InvalidRetrySchedule),
             None => Ok(storage::stores::RetrySchedule::default()),
         }
+    }
+}
+
+#[cfg(all(test, feature = "p2p"))]
+mod tests {
+    use super::SyncTuning;
+
+    #[test]
+    fn completion_capacity_defaults_and_maps_to_sync_config() {
+        let tuning = SyncTuning {
+            max_active_completions: 7,
+            ..SyncTuning::default()
+        };
+
+        assert_eq!(SyncTuning::default().max_active_completions, 16);
+        assert_eq!(tuning.sync_config().max_active_completions, 7);
     }
 }
 

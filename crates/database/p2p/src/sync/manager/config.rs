@@ -43,6 +43,9 @@ pub const DEFAULT_MAX_ACTIVE_PUSHES_PER_PEER: usize = 4;
 /// `max_concurrent_dag_fetches` fit without waiting.
 pub const DEFAULT_MAX_ACTIVE_CAR_SERVES: usize = 16;
 
+/// Default number of completion handlers the event dispatcher runs at once.
+pub const DEFAULT_MAX_ACTIVE_COMPLETIONS: usize = 16;
+
 /// Default maximum document IDs accepted in one DocSync request.
 pub const DEFAULT_MAX_DOC_SYNC_REQUEST_DOC_IDS: usize = MAX_DOC_IDS;
 
@@ -147,6 +150,10 @@ pub struct SyncConfig {
     /// and is answered busy past that wait. Values below 1 are normalized to 1.
     pub max_active_car_serves: usize,
 
+    /// Maximum completion handlers the event dispatcher runs at once.
+    /// Values below 1 are normalized to 1.
+    pub max_active_completions: usize,
+
     /// Maximum document IDs accepted in a single DocSync request.
     ///
     /// Keeps pull-based document sync bounded while allowing deployments to tune
@@ -231,6 +238,7 @@ impl Default for SyncConfig {
             push_queue_byte_capacity: DEFAULT_PUSH_QUEUE_BYTE_CAPACITY,
             max_active_pushes_per_peer: DEFAULT_MAX_ACTIVE_PUSHES_PER_PEER,
             max_active_car_serves: DEFAULT_MAX_ACTIVE_CAR_SERVES,
+            max_active_completions: DEFAULT_MAX_ACTIVE_COMPLETIONS,
             max_doc_sync_request_doc_ids: DEFAULT_MAX_DOC_SYNC_REQUEST_DOC_IDS,
             rate_limit_burst: DEFAULT_RATE_LIMIT_BURST,
             rate_limit_rate: DEFAULT_RATE_LIMIT_RATE,

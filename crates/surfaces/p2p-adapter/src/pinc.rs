@@ -25,11 +25,6 @@ mod branchable_sync;
 
 use branchable_sync::{BranchableSyncError, PeerAnswer};
 
-/// The most peers a sync asks at once, each with its reply's handling: the
-/// event dispatcher's completion bound (`MAX_ACTIVE_COMPLETIONS` in
-/// `crates/database/p2p/src/sync/event_dispatcher.rs`).
-const SYNC_DISPATCH_PARALLELISM: usize = 16;
-
 /// Wait for `collection_id`'s merges until none came for `idle_timeout`, or
 /// `overall_timeout` from `start` passed.
 async fn wait_for_branchable_merges(
@@ -1150,6 +1145,12 @@ impl P2POperations for PincP2PAdapter {
             .as_ref()
             .ok_or_else(|| P2PError::unsupported("no event bus for sync"))?;
 
+        let dispatch_parallelism = self
+            .sync_coordinator
+            .as_ref()
+            .map_or(p2p::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS, |coordinator| {
+                coordinator.max_active_completions()
+            });
         let coordinator = self.sync_coordinator.clone();
         crate::doc_sync::sync::sync_documents_tracked(
             Arc::new(self.transport.clone()),
@@ -1157,7 +1158,7 @@ impl P2POperations for PincP2PAdapter {
             &self.network,
             doc_ids,
             timeout.unwrap_or(crate::doc_sync::DEFAULT_DOC_SYNC_TIMEOUT),
-            SYNC_DISPATCH_PARALLELISM,
+            dispatch_parallelism,
             Arc::new(move |peer, request| {
                 if let Some(coordinator) = coordinator.as_ref() {
                     coordinator.track_doc_sync_request(peer, request);
@@ -1188,6 +1189,7 @@ impl P2POperations for PincP2PAdapter {
             .sync_coordinator
             .as_ref()
             .ok_or_else(|| P2PError::unsupported("no sync coordinator for sync"))?;
+        let dispatch_parallelism = coordinator.max_active_completions();
 
         let mut request = p2p::message::BranchableSyncRequest::new(collection_id.to_string());
         p2p::signing::sign_with_transport(&self.transport, &mut request).map_err(|error| {
@@ -1204,8 +1206,8 @@ impl P2POperations for PincP2PAdapter {
                 bus.subscribe(&[events::EventName::MergeComplete]),
             )
         });
-        // Each peer is asked on its own, at most SYNC_DISPATCH_PARALLELISM at
-        // a time, and the answers are taken as they come, so a silent peer
+        // Each peer is asked on its own, at most the configured completion
+        // bound at a time, and the answers are taken as they come, so a silent peer
         // holds neither the others' replies nor a free slot back; each
         // request ends on pinc's dial, stream-open, request-write and reply
         // timeouts. `conclude` reads the answers in that order.
@@ -1218,7 +1220,7 @@ impl P2POperations for PincP2PAdapter {
             });
             async move { asked.await.unwrap_or(PeerAnswer::NotSent) }
         });
-        let answers = branchable_sync::gather(asks, SYNC_DISPATCH_PARALLELISM).await;
+        let answers = branchable_sync::gather(asks, dispatch_parallelism).await;
 
         let tally = match branchable_sync::conclude(&answers) {
             Ok(tally) => tally,

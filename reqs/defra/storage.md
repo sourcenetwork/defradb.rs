@@ -686,6 +686,13 @@ A document whose rooted DAG carries more than the 60 MiB single-reply budget rep
 
 A node serves at most `max_active_car_serves` CAR requests at once. A request that finds the lane full waits up to 500 ms in a room the size of the lane; one requester may fill at most one quarter of that room, with a minimum of one place. A freed slot goes to the waiting request whose requester has the fewest active serves, oldest first among equals. A request past its wait, or with no room, is answered busy, or has its stream closed if no rejection worker is free, and the requester retries another provider. Active serves are not capped per requester: the requester's `max_concurrent_dag_fetches` (four by default) bounds how many it starts, and only a released slot is granted fairly. With a one-serve hub and several spokes catching up together, every spoke converges and the hub reports a CAR-serve capacity of one.
 
+# `defra.p2p.completion_capacity`: Completion concurrency is configurable
+
+- **Parents:** ["defra.p2p"]
+- **Scenarios:** ["p2p::sync::event_dispatcher::tests::configured_completion_capacity_bounds_concurrent_workers", "p2p::sync::coordinator::access_tests::sync_status_reports_configured_completion_capacity"]
+
+`SyncTuning` exposes `max_active_completions`, defaulting to 16, for the number of completion events the sync event dispatcher handles at once. Values below 1 are treated as 1. `sync_status` reports the configured bound as `request_dispatch.completion_capacity`, and the pinc adapter uses the same bound when dispatching document and branchable sync requests.
+
 # `defra.p2p.large_update`: An update too large for gossip still replicates
 
 - **Parents:** ["defra"]

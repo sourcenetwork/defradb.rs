@@ -242,6 +242,7 @@ impl SyncCoordinator {
         let max_dag_fetches = config.max_concurrent_dag_fetches.max(1);
         let max_push_tasks = config.max_concurrent_push_tasks.max(1);
         let max_car_serves = config.max_active_car_serves.max(1);
+        let max_active_completions = config.max_active_completions.max(1);
         let push_backlog = crate::sync::push_backlog::PushBacklog::new(
             config.push_queue_capacity,
             config.push_queue_byte_capacity,
@@ -340,6 +341,7 @@ impl SyncCoordinator {
                     shutdown,
                     dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::new(
                         max_car_serves,
+                        max_active_completions,
                     )),
                     filter_matcher,
                 },
