@@ -122,7 +122,7 @@ Adding a `Boolean`, `String`, `DateTime` or `ID` (DocID) field by kind ID or by 
 - **Parents:** ["go.collection_version.patch.add_field.kind"]
 - **Scenarios:** ["collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-blob", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-blob-substitution-with-add", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-blob-with-add", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-json", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-json-substitution-with-add", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-json-with-add"]
 
-Adding a `Blob` or `JSON` field by kind ID or by name makes it queryable, and documents created afterwards store and return hex blobs and JSON values.
+Adding a `JSON` field by kind ID or by name makes it queryable, and documents created afterwards store and return JSON values. A patch adding a `Blob` field without piece settings is refused: every `Blob` field states how it is cut (`defra.blob.pieces.enforced`), so a patch naming one with no `Pieces` fails with `@pieces is required on a Blob field` and nothing is stored.
 
 # `go.collection_version.patch.add_field.kind.invalid`: Invalid kinds
 
