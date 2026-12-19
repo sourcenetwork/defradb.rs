@@ -61,12 +61,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
-        name: "INV_BusyDeliversNothing",
+        name: "INV_BusyDeliversNothing / INV_OpenerBounded / INV_TimeoutResetsWire / LIVE_OpenerEnds: an attempt refused busy delivers nothing, and an opened stream stops waiting and resets the serving handler at its protocol deadline",
         axis: Tla,
-        anchor: "crates/database/pinc/src/stream_open.rs open_protocol_stream; crates/database/pinc/src/protocol_stream.rs bridge, pump_send",
-        model_ref: "MC_EmbedderStreamOpen_{Green,Red_WriteFirst}.cfg",
+        anchor: "crates/database/pinc/src/stream_open.rs open_protocol_stream, OPEN_DEADLINE_MARGIN; crates/database/pinc/src/protocol_stream.rs bridge, bridge_with_timeout, pump_send, ProtocolSendStream::run, ProtocolRecvStream::read; crates/entry-points/defra-node/src/lib.rs Node::open_p2p_stream",
+        model_ref: "MC_EmbedderStreamOpen_{Green,Green_Deadline,Red_WriteFirst,Red_NoDeadline,Red_NoReset}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "crates/database/pinc/src/tests/protocol_streams.rs an_opener_read_and_write_fail_at_the_protocol_deadline",
     },
     Property {
         family: "Inbound stream admission",

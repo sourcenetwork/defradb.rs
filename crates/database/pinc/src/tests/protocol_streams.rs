@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
@@ -503,6 +503,79 @@ fn a_finish_after_the_handler_returned_holds() {
         send.finish()
             .await
             .expect("a finish after the handler returned holds");
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
+/// Waits for the opener to stop its upload and reports the reset it saw.
+struct ObserveStop {
+    stopped: mpsc::Sender<crate::Error>,
+}
+
+#[async_trait]
+impl StreamHandler for ObserveStop {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        let error = stream
+            .recv
+            .read(&mut [0; 1])
+            .await
+            .expect_err("the handler's receive half ended cleanly");
+        let _ = self.stopped.send(error).await;
+    }
+}
+
+/// The opener's own protocol deadline bounds a read from a peer that never
+/// answers and a write to it, and the serving handler sees the reset.
+#[test]
+fn an_opener_read_and_write_fail_at_the_protocol_deadline() {
+    run(async {
+        let tag: &'static [u8] = b"/test/silent/1";
+        let (stopped, mut observed) = mpsc::channel(1);
+        let server = serving(
+            protocol(tag, Duration::from_secs(5)),
+            Arc::new(ObserveStop { stopped }) as Arc<dyn StreamHandler>,
+        )
+        .await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let start = Instant::now();
+        let (mut send, mut recv) = opener
+            .transport
+            .open_stream(
+                &server.id,
+                addrs,
+                &protocol(tag, Duration::from_millis(200)),
+                b"go".to_vec(),
+            )
+            .await
+            .unwrap();
+        let error = p2p::rt::time::timeout(IO_TIMEOUT, recv.read(&mut [0; 1]))
+            .await
+            .expect("the opener outlived its protocol deadline")
+            .expect_err("a silent peer read as a clean end");
+        assert!(matches!(error, crate::Error::StreamDeadline), "{error:?}");
+        assert!(start.elapsed() < Duration::from_secs(2));
+        let write = send
+            .write_all(b"more")
+            .await
+            .expect_err("a write after the deadline succeeded");
+        assert!(matches!(write, crate::Error::StreamDeadline), "{write:?}");
+        let observed = p2p::rt::time::timeout(IO_TIMEOUT, observed.recv())
+            .await
+            .expect("the handler did not observe the opener's reset")
+            .expect("the handler stopped before reporting");
+        assert!(
+            matches!(
+                observed,
+                crate::Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    ..
+                }
+            ),
+            "{observed:?}"
+        );
         opener.shutdown().await;
         server.shutdown().await;
     });

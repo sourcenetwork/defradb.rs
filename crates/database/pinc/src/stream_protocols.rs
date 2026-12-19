@@ -64,10 +64,14 @@ pub struct StreamProtocol {
     /// The largest request accepted, in bytes: at most one peer's share of
     /// the priority's inbound budget.
     pub max_message: usize,
-    /// How long the serving node gives its handler for one stream, counted
-    /// from the request's admission: more than zero, at most
-    /// [`MAX_STREAM_DEADLINE`]. A handler still running then is dropped and
-    /// both halves of its stream are reset.
+    /// How long one stream may remain open: more than zero, at most
+    /// [`MAX_STREAM_DEADLINE`]. The serving node gives its handler this long
+    /// from the request's admission; once it passes the handler is dropped
+    /// and both halves of the stream are reset. The opener applies the same
+    /// deadline from opening the stream, with a small scheduling margin: once
+    /// it passes, its pumps stop the receive half and reset the send half with
+    /// [`RESET_CANCELLED`], and pending reads and writes fail with
+    /// [`crate::Error::StreamDeadline`].
     pub deadline: Duration,
 }
 

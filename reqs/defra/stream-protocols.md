@@ -60,6 +60,13 @@ A handler still running at its protocol's deadline is dropped, and the opener's 
 
 A handler runs until its protocol's deadline, however short the edge runtime's own task deadline: a protocol may allow a handler up to a day, and nothing cuts it sooner. testo cannot configure the edge runtime's task deadline, so a pinc test covers it.
 
+# `defra.stream_protocols.deadline.opener`: The protocol deadline bounds the opener too
+
+- **Parents:** ["defra.stream_protocols.deadline"]
+- **Scenarios:** ["net::stream_protocols::an_opener_read_from_a_silent_peer_fails_at_the_protocol_deadline", "tests::protocol_streams::an_opener_read_and_write_fail_at_the_protocol_deadline"]
+
+The opener applies the protocol's deadline from `open_p2p_stream`. When it passes, the opener's pumps stop the receive half and reset the send half with `RESET_CANCELLED` (code 7), pending reads and writes fail with `stream deadline exceeded`, and the serving handler observes the reset. A peer that never answers no longer holds the opener past the protocol's deadline.
+
 # `defra.stream_protocols.deadline.blocked`: A handler stuck in synchronous code is cut at its deadline too
 
 - **Parents:** ["defra.stream_protocols.deadline"]

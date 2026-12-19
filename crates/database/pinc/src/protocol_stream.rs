@@ -19,8 +19,11 @@
 //! fails a finish that meets it, so data the handler never took does not
 //! read as delivered.
 
+use std::sync::Arc;
+
 use futures::FutureExt;
 use pinc::{Hosted, RecvStream, SendStream};
+use regolith::sync::Event;
 
 use p2p::rt::{mpsc, oneshot};
 
@@ -68,7 +71,15 @@ pub(crate) struct SendPumpEnd {
 
 /// A send half that may leave up to `send_ahead` bytes of writes
 /// unanswered, and the end its pump holds.
+#[cfg(test)]
 pub(crate) fn send_half(send_ahead: usize) -> (ProtocolSendStream, SendPumpEnd) {
+    send_half_with_timeout(send_ahead, Arc::new(Event::new()))
+}
+
+fn send_half_with_timeout(
+    send_ahead: usize,
+    timed_out: Arc<Event>,
+) -> (ProtocolSendStream, SendPumpEnd) {
     let (ops, ops_rx) = mpsc::channel(SEND_QUEUE);
     let (done_tx, done) = mpsc::channel(SEND_QUEUE);
     let (dropped, dropped_rx) = oneshot::channel();
@@ -79,6 +90,7 @@ pub(crate) fn send_half(send_ahead: usize) -> (ProtocolSendStream, SendPumpEnd) 
             unanswered: std::collections::VecDeque::with_capacity(SEND_QUEUE),
             ahead: 0,
             ahead_limit: send_ahead,
+            timed_out,
             _dropped: dropped,
         },
         SendPumpEnd {
@@ -103,6 +115,8 @@ pub struct ProtocolSendStream {
     ahead: usize,
     /// The most `ahead` may stay at once a write returns.
     ahead_limit: usize,
+    /// Set when the opener's protocol deadline cancels this stream.
+    timed_out: Arc<Event>,
     /// Dropped with this half, which tells its pump to reset the stream
     /// even while it waits on the peer.
     _dropped: oneshot::Sender<()>,
@@ -137,6 +151,9 @@ impl ProtocolSendStream {
     }
 
     async fn run(&mut self, op: SendOp) -> Result<()> {
+        if self.timed_out.is_set() {
+            return Err(Error::StreamDeadline);
+        }
         let bytes = match &op {
             SendOp::Write(bytes) => bytes.len(),
             SendOp::Finish => 0,
@@ -151,7 +168,7 @@ impl ProtocolSendStream {
         if ops.send(op).await.is_err() {
             // The pump ended: a write queued before says why.
             self.flush().await?;
-            return Err(Error::ConnectionClosed { source: None });
+            return Err(self.pump_ended());
         }
         self.unanswered.push_back(bytes);
         self.ahead += bytes;
@@ -171,15 +188,19 @@ impl ProtocolSendStream {
 
     /// Reads the oldest unread answer.
     async fn answer(&mut self) -> Result<()> {
-        let answer = self
-            .done
-            .recv()
-            .await
-            .ok_or(Error::ConnectionClosed { source: None })?;
+        let answer = self.done.recv().await.ok_or_else(|| self.pump_ended())?;
         if let Some(bytes) = self.unanswered.pop_front() {
             self.ahead -= bytes;
         }
         answer
+    }
+
+    fn pump_ended(&self) -> Error {
+        if self.timed_out.is_set() {
+            Error::StreamDeadline
+        } else {
+            Error::ConnectionClosed { source: None }
+        }
     }
 }
 
@@ -193,11 +214,16 @@ pub struct ProtocolRecvStream {
     /// half, it tells the pump to stop with [`RESET_CANCELLED`] even while
     /// it waits on the peer.
     stop: Option<oneshot::Sender<u64>>,
+    /// Set when the opener's protocol deadline cancels this stream.
+    timed_out: Arc<Event>,
 }
 
 impl ProtocolRecvStream {
     /// Reads into `buf`: how many bytes, or `None` once the stream ended.
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<Option<usize>> {
+        if self.timed_out.is_set() {
+            return Err(Error::StreamDeadline);
+        }
         if self.read == self.pending.len() {
             match self.chunks.recv().await {
                 Some(Ok(chunk)) => {
@@ -205,6 +231,7 @@ impl ProtocolRecvStream {
                     self.read = 0;
                 }
                 Some(Err(error)) => return Err(error),
+                None if self.timed_out.is_set() => return Err(Error::StreamDeadline),
                 None => return Ok(None),
             }
         }
@@ -218,6 +245,9 @@ impl ProtocolRecvStream {
     /// [`read`](Self::read) would hand out next, or `None` once the stream
     /// ended.
     pub async fn read_chunk(&mut self) -> Result<Option<Vec<u8>>> {
+        if self.timed_out.is_set() {
+            return Err(Error::StreamDeadline);
+        }
         if self.read < self.pending.len() {
             let rest = self.pending.split_off(self.read);
             self.pending.clear();
@@ -227,6 +257,7 @@ impl ProtocolRecvStream {
         match self.chunks.recv().await {
             Some(Ok(chunk)) => Ok(Some(chunk)),
             Some(Err(error)) => Err(error),
+            None if self.timed_out.is_set() => Err(Error::StreamDeadline),
             None => Ok(None),
         }
     }
@@ -301,7 +332,29 @@ pub(super) fn bridge<H>(
 where
     H: Hosted,
 {
-    let (send_half, pump_end) = send_half(send_ahead);
+    let (send_half, recv_half, pump_send, pump_recv, cancel, _) =
+        bridge_with_timeout(send, recv, send_ahead);
+    (send_half, recv_half, pump_send, pump_recv, cancel)
+}
+
+/// [`bridge`], also returning the event that marks the opener's deadline.
+pub(super) fn bridge_with_timeout<H>(
+    send: SendStream<H>,
+    recv: RecvStream<H>,
+    send_ahead: usize,
+) -> (
+    ProtocolSendStream,
+    ProtocolRecvStream,
+    impl std::future::Future<Output = ()>,
+    impl std::future::Future<Output = ()>,
+    StreamCancel,
+    Arc<Event>,
+)
+where
+    H: Hosted,
+{
+    let timed_out = Arc::new(Event::new());
+    let (send_half, pump_end) = send_half_with_timeout(send_ahead, Arc::clone(&timed_out));
     let (chunks_tx, chunks) = mpsc::channel(RECV_QUEUE);
     let (stop, stop_rx) = oneshot::channel();
     let (cancel_send, cancel_send_rx) = oneshot::channel();
@@ -316,6 +369,7 @@ where
             pending: Vec::new(),
             read: 0,
             stop: Some(stop),
+            timed_out: Arc::clone(&timed_out),
         },
         pump_send(send, pump_end, cancel_send_rx, stopped_rx),
         pump_recv(recv, chunks_tx, stop_rx, cancel_recv_rx, stopped),
@@ -323,6 +377,7 @@ where
             send: cancel_send,
             recv: cancel_recv,
         },
+        timed_out,
     )
 }
 
