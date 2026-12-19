@@ -5,6 +5,7 @@ mod common;
 
 mod acp_merge_handler;
 mod acp_protected_update;
+mod blob_pieces;
 mod broadcast_chunk_filter;
 mod broadcast_marker_handoff;
 mod broadcast_mutator_broadcast;
