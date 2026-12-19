@@ -161,17 +161,18 @@ fn page(query: &Query) -> crate::Result<(usize, usize)> {
             });
             operand = peel_nested(inner);
         }
-        if matches!(operand, Expr::Value(v) if v.value == Value::Null) {
+        let bound = super::catalog::bind::window_operand(operand);
+        if matches!(bound, Some(Value::Null)) {
             return Ok(default);
         }
-        if let Some(value) = super::catalog::bind::window_value(operand) {
+        if let Some(value) = bound.and_then(super::catalog::bind::row_count) {
             if value as u64 <= max {
                 return Ok(value);
             }
         } else {
             // A cast can overflow bigint before we get to the narrower limits.
             let overflow = matches!(peel_nested(expr), Expr::Cast { .. })
-                && matches!(super::catalog::bind::window_operand(operand),
+                && matches!(bound,
                     Some(Value::Number(text, _) | Value::SingleQuotedString(text))
                         if text.parse::<i64>().is_err_and(|e| *e.kind() == std::num::IntErrorKind::PosOverflow));
             if !overflow {
@@ -677,6 +678,8 @@ fn null_join_pages_are_omitted_even_when_bound() {
     let limited = super::sql_to_graphql(&format!("{sql} LIMIT 3 OFFSET 1")).unwrap();
     for (query, expected) in [
         (format!("{sql} LIMIT NULL OFFSET NULL"), &plain),
+        (format!("{sql} LIMIT +NULL OFFSET +(NULL)"), &plain),
+        (format!("({sql}) LIMIT +3 OFFSET +(1)"), &limited),
         (format!("({sql}) LIMIT ((NULL)) OFFSET (NULL)"), &plain),
         (
             format!("({sql}) LIMIT NULL::bigint OFFSET CAST(NULL AS bigint)"),
