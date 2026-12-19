@@ -636,7 +636,9 @@ An explicit table alias must be unique (`42712`, `table name "<name>" specified 
 
 With PostgreSQL enabled, `defradb start --pg-join-memory-bytes <bytes>` overrides `DEFRA_PG_JOIN_MEMORY_BYTES`, which overrides `api.pg_join_memory_bytes` in the configuration file. Unlike `--query-max-join-rows`, zero is a hard limit, not an unlimited budget.
 
-An unused read-only `WITH` definition does not change the join result. A data-modifying CTE or a join referencing a CTE on either side fails during Describe and execution with `42601`, `unsupported SQL: WITH with JOIN`, even if a collection has the same name. `WHERE` conditions on separate tables may be combined with `AND`. A filter on the nullable side of a `LEFT JOIN` must exclude unmatched rows. See `defra.pg_compat.joins` for the errors on extra `FROM` inputs, invalid `ON` conditions, unsupported predicates, `SELECT DISTINCT` and ordering or fetching from a parenthesized join.
+An unused `WITH` definition whose body is a `SELECT`, `VALUES`, parenthesized query or set operation does not change the join result. Other parsed bodies, including data-modifying statements and `TABLE public.Teams`, fail during Describe and execution with `42601`, `unsupported SQL: WITH with JOIN`. Referencing a CTE on either side of a join produces the same error, even if a collection has the same name.
+
+`WHERE` conditions on separate tables may be combined with `AND`. A filter on the nullable side of a `LEFT JOIN` must exclude unmatched rows. See `defra.pg_compat.joins` for the errors on extra `FROM` inputs, invalid `ON` conditions, unsupported predicates, `SELECT DISTINCT` and ordering or fetching from a parenthesized join.
 
 Other unsupported forms fail with `42601`, `unsupported SQL: ` followed by `only simple table references in JOIN` (including a table call such as `Teams(1)`), `<clause> with JOIN` (`ORDER BY`, `HAVING`, `GROUP BY ALL`, `FETCH`, `SELECT INTO`, `QUALIFY`, `TABLESAMPLE`, `alias column list`) or `unsupported JOIN aggregate: <expression>` (including `COUNT(ALL *)`, `FILTER` or `OVER`).
 
