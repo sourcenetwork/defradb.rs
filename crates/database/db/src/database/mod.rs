@@ -411,6 +411,7 @@ pub struct DB {
     remote_inputs: crate::remote_inputs::RemoteInputs,
     /// Where the database's P2P work (pushes, replays, retries) runs its
     /// network waits: the node's network runtime. Set once at startup.
+    #[cfg(feature = "p2p")]
     network: regolith::sync::OnceCell<p2p::network::Network>,
     /// Owning handle to the KMS durable blockstore. The KMS adapter
     /// (`DbEncBlockStore`) references this weakly to avoid the
@@ -628,6 +629,7 @@ impl DB {
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
+            #[cfg(feature = "p2p")]
             network: regolith::sync::OnceCell::new(),
             kms_blockstore: regolith::sync::OnceCell::new(),
             nac_manager: regolith::sync::OnceCell::new(),
@@ -874,17 +876,21 @@ impl DB {
     /// on-demand network runtime, and P2P work is refused
     /// ([`Error::NetworkNotSet`]).
     pub fn set_network(&self, edge: edge::Edge) {
-        let p2p = self
+        #[cfg(feature = "p2p")]
+        let already_set = self
             .network
             .set(p2p::network::Network::on(edge.clone()))
-            .is_ok();
-        if !self.remote_inputs.set_edge(edge) || !p2p {
+            .is_err();
+        #[cfg(not(feature = "p2p"))]
+        let already_set = false;
+        if !self.remote_inputs.set_edge(edge) || already_set {
             tracing::warn!("the database's network runtime was already set; keeping the first");
         }
     }
 
     /// Where the database's P2P work runs its network waits: the runtime
     /// [`set_network`](Self::set_network) set.
+    #[cfg(feature = "p2p")]
     pub fn network(&self) -> Result<p2p::network::Network> {
         self.network.get().cloned().ok_or(Error::NetworkNotSet)
     }

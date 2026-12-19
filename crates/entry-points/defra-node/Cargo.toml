@@ -17,6 +17,7 @@ managed-p2p = ["dep:defra-p2p-adapter", "dep:kms", "dep:blockstore"]
 p2p = [
     "native",
     "managed-p2p",
+    "db/p2p",
     "dep:p2p",
     "dep:defra-pinc",
     "p2p/kms",
@@ -87,7 +88,6 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 axum = { workspace = true, optional = true }
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # Optional — HTTP server
 defra-http = { path = "../../surfaces/http", default-features = false, optional = true }
@@ -142,6 +142,7 @@ zstd.workspace = true
 tar = "0.4"
 # Per-thread CPU time in the p2p_bench concurrent-writers benchmark.
 libc = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [lints]
 workspace = true

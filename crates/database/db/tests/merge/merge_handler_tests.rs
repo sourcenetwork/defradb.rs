@@ -579,7 +579,7 @@ fn validate_explicit_replay_authorization_checks_collection_and_creator() {
             explicit_replay_authorization: None,
             verified_creator: None,
         };
-        let valid_authorization = p2p::ExplicitReplayAuthorization {
+        let valid_authorization = ExplicitReplayAuthorization {
             source_peer_id: "source-peer".to_string(),
             target_peer_id: "target-peer".to_string(),
             collection_id: users_version_id().to_string(),
@@ -593,7 +593,7 @@ fn validate_explicit_replay_authorization_checks_collection_and_creator() {
             .await
             .expect("matching explicit replay authorization should validate");
 
-        let wrong_creator = p2p::ExplicitReplayAuthorization {
+        let wrong_creator = ExplicitReplayAuthorization {
             authorizer_did: "did:key:z6MkWrongCreator".to_string(),
             ..valid_authorization.clone()
         };

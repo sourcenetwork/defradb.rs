@@ -28,22 +28,25 @@ pub enum Error {
     NoP2P,
 }
 
+fn null_as_empty_vec<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// A peer this node pushes collections to: Go's `client.Replicator`, whose
 /// fields marshal capitalised.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Replicator {
     #[serde(rename = "ID")]
     pub id: String,
-    #[serde(
-        rename = "Addresses",
-        default,
-        deserialize_with = "p2p::replicator::null_as_empty_vec"
-    )]
+    #[serde(rename = "Addresses", default, deserialize_with = "null_as_empty_vec")]
     pub addresses: Vec<String>,
     #[serde(
         rename = "CollectionIDs",
         default,
-        deserialize_with = "p2p::replicator::null_as_empty_vec"
+        deserialize_with = "null_as_empty_vec"
     )]
     pub collection_ids: Vec<String>,
     /// Active is 0, inactive is 1, as Go's `client.ReplicatorStatus`.
@@ -353,6 +356,7 @@ where
 mod tests {
     use super::*;
 
+    #[cfg(feature = "pinc")]
     #[test]
     fn typed_network_cause_survives_peer_mapping() {
         let error = refused(P2PError::from(p2p::Error::ResponseTimeout));

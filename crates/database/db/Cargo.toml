@@ -8,15 +8,13 @@ license.workspace = true
 repository.workspace = true
 description = "DefraDB database and collection management"
 
-[package.metadata.cargo-machete]
-ignored = ["bytes", "multihash", "rand", "serde", "serde_bytes", "serde_cbor", "zeroize"]
-
 [features]
 default = ["native", "wasmtime-runtime", "machine-code"]
 native = ["acp/native"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
 # Compile hot queries to machine code. Default-on; without it they run vectorized.
 machine-code = ["query/machine-code"]
+p2p = ["dep:p2p"]
 testing = []
 
 [lib]
@@ -99,7 +97,7 @@ events = { path = "../../foundation/events", default-features = false, features 
 lens = { path = "../../foundation/lens", default-features = false }
 telemetry = { path = "../../building-blocks/telemetry" }
 
-p2p = { path = "../../database/p2p", default-features = false }
+p2p = { path = "../../database/p2p", default-features = false, optional = true }
 
 # Block backups: the archive codec, whose zstd framing is native-only, and
 # the relationship records a backup reads out of the ACP store; also the
