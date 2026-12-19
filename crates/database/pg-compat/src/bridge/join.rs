@@ -3,9 +3,9 @@ use std::ops::ControlFlow;
 
 use rapidhash::{HashMapExt, RapidHashMap};
 use sqlparser::ast::{
-    visit_expressions_mut, BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments,
-    GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, Query, Select, SelectItem,
-    SetExpr, TableFactor, Value,
+    visit_expressions_mut, BinaryOperator, CastKind, DataType, Expr, FunctionArg, FunctionArgExpr,
+    FunctionArguments, GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, Query, Select,
+    SelectItem, SetExpr, TableFactor, Value,
 };
 
 use crate::error::PgCompatError;
@@ -142,12 +142,47 @@ fn page(query: &Query) -> crate::Result<(usize, usize)> {
         let Some(expr) = expr else {
             return Ok(default);
         };
-        if matches!(peel_nested(expr), Expr::Value(v) if v.value == Value::Null) {
+        let mut operand = peel_nested(expr);
+        let mut max = i64::MAX as u64;
+        while let Expr::Cast {
+            kind: CastKind::Cast | CastKind::DoubleColon,
+            expr: inner,
+            data_type,
+            ..
+        } = operand
+        {
+            max = max.min(match data_type {
+                DataType::SmallInt(None) | DataType::Int2(None) => i16::MAX as u64,
+                DataType::Int(None) | DataType::Integer(None) | DataType::Int4(None) => {
+                    i32::MAX as u64
+                }
+                DataType::BigInt(None) | DataType::Int8(None) => i64::MAX as u64,
+                _ => break,
+            });
+            operand = peel_nested(inner);
+        }
+        if matches!(operand, Expr::Value(v) if v.value == Value::Null) {
             return Ok(default);
         }
-        super::catalog::bind::window_value(expr).ok_or_else(|| {
-            PgCompatError::UnsupportedSql(format!("unsupported LIMIT/OFFSET expression: {expr}"))
-        })
+        if let Some(value) = super::catalog::bind::window_value(operand) {
+            if value as u64 <= max {
+                return Ok(value);
+            }
+        } else {
+            // A cast can overflow bigint before we get to the narrower limits.
+            let overflow = matches!(peel_nested(expr), Expr::Cast { .. })
+                && matches!(super::catalog::bind::window_operand(operand),
+                    Some(Value::Number(text, _) | Value::SingleQuotedString(text))
+                        if text.parse::<i64>().is_err_and(|e| *e.kind() == std::num::IntErrorKind::PosOverflow));
+            if !overflow {
+                return Err(PgCompatError::UnsupportedSql(format!(
+                    "unsupported LIMIT/OFFSET expression: {expr}"
+                )));
+            }
+        }
+        Err(PgCompatError::UnsupportedSql(format!(
+            "invalid LIMIT/OFFSET: {expr}"
+        )))
     };
     let limit = size(query.limit.as_ref(), usize::MAX)?;
     let offset = size(query.offset.as_ref().map(|o| &o.value), 0)?;
@@ -619,6 +654,23 @@ fn parse_join_clause(
 }
 
 #[test]
+fn empty_parse_has_no_description_or_translatable_statement() {
+    for sql in ["", " ; -- no statement\n", "/* comment */"] {
+        assert!(matches!(
+            super::dml::describe_target(sql),
+            Ok(super::dml::DescribeTarget::NoData)
+        ));
+        assert!(
+            matches!(super::sql_to_graphql(sql), Err(PgCompatError::SqlParse(message)) if message == "empty query")
+        );
+    }
+    assert!(matches!(
+        super::dml::describe_target("SELECT ("),
+        Err(PgCompatError::SqlParse(_))
+    ));
+}
+
+#[test]
 fn null_join_pages_are_omitted_even_when_bound() {
     let sql = "SELECT a.id FROM Accounts a JOIN Entries e ON a.id = e.owner";
     let plain = super::sql_to_graphql(sql).unwrap();
@@ -626,6 +678,22 @@ fn null_join_pages_are_omitted_even_when_bound() {
     for (query, expected) in [
         (format!("{sql} LIMIT NULL OFFSET NULL"), &plain),
         (format!("({sql}) LIMIT ((NULL)) OFFSET (NULL)"), &plain),
+        (
+            format!("({sql}) LIMIT NULL::bigint OFFSET CAST(NULL AS bigint)"),
+            &plain,
+        ),
+        (
+            format!("{sql} LIMIT (NULL::int2)::integer OFFSET NULL::int4"),
+            &plain,
+        ),
+        (
+            format!("{sql} LIMIT NULL::smallint OFFSET NULL::int8"),
+            &plain,
+        ),
+        (
+            format!("({sql}) LIMIT (3::bigint)::smallint OFFSET ((1::smallint)::bigint)"),
+            &limited,
+        ),
         (format!("({sql}) LIMIT (3) OFFSET ((1))"), &limited),
         (
             format!("({sql} LIMIT NULL OFFSET NULL) LIMIT 3 OFFSET 1"),
@@ -640,6 +708,55 @@ fn null_join_pages_are_omitted_even_when_bound() {
         let described = describe_plan(&query).unwrap().unwrap();
         assert_eq!(&super::SqlStatement::Join(described), expected);
     }
+    for (digits, ty) in [
+        ("32767", "smallint"),
+        ("2147483647", "integer"),
+        ("9223372036854775807", "bigint"),
+    ] {
+        let query = format!("({sql}) LIMIT {digits}::{ty}");
+        let expected = super::sql_to_graphql(&format!("{sql} LIMIT {digits}")).unwrap();
+        assert_eq!(super::sql_to_graphql(&query).unwrap(), expected);
+        let described = describe_plan(&query).unwrap().unwrap();
+        assert_eq!(super::SqlStatement::Join(described), expected);
+    }
+    for bound in [
+        "NULL::text",
+        "CAST(NULL AS numeric)",
+        "NULL::text::int",
+        "TRY_CAST(NULL AS bigint)",
+        "SAFE_CAST(NULL AS bigint)",
+        "(32768::smallint)::bigint",
+        "(40000::bigint)::smallint",
+        "((40000::bigint)::smallint)::integer",
+        "2147483648::int",
+        "9223372036854775808::bigint",
+        "5::text",
+        "-1",
+    ] {
+        let query = format!("({sql}) LIMIT {bound}");
+        assert!(matches!(
+            super::sql_to_graphql(&query),
+            Err(PgCompatError::UnsupportedSql(_))
+        ));
+        assert!(matches!(
+            describe_plan(&query),
+            Err(PgCompatError::UnsupportedSql(_))
+        ));
+    }
+    let typed = format!("({sql} LIMIT $1::bigint) OFFSET CAST($2 AS integer)");
+    let described = describe_plan(&typed).unwrap().unwrap();
+    let bound = super::substitute_params(&typed, &[None, None]);
+    let super::SqlStatement::Join(ref expected) = plain else {
+        panic!("expected a join")
+    };
+    assert_eq!(described.projection, expected.projection);
+    assert_eq!(super::sql_to_graphql(&bound).unwrap(), plain);
+    let bound = super::substitute_params(&typed, &[Some("5".into()), Some("1".into())]);
+    assert_eq!(
+        super::sql_to_graphql(&bound).unwrap(),
+        super::sql_to_graphql(&format!("{sql} LIMIT 4 OFFSET 1")).unwrap()
+    );
+    assert!(describe_plan(&format!("{sql} LIMIT $1::text")).is_err());
     let prepared = format!("({sql} LIMIT ($1) OFFSET $2) LIMIT $3 OFFSET (($4))");
     let described = describe_plan(&prepared).unwrap().unwrap();
     let bound = super::substitute_params(&prepared, &[None, None, None, None]);
