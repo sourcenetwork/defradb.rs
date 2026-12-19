@@ -200,19 +200,22 @@ fn aggregate_expr(func: AggFunc, field: Option<String>, distinct: bool) -> Aggre
     }
 }
 
+pub(super) fn has_function_modifiers(func: &Function) -> bool {
+    func.uses_odbc_syntax
+        || !matches!(func.parameters, FunctionArguments::None)
+        || func.filter.is_some()
+        || func.null_treatment.is_some()
+        || func.over.is_some()
+        || !func.within_group.is_empty()
+        || matches!(&func.args, FunctionArguments::List(args) if !args.clauses.is_empty())
+}
 // Unlike the legacy aggregate parser, this only accepts AST shapes that the
 // grouped result can represent without losing arguments or modifiers.
 fn parse_having_aggregate(expr: &Expr) -> Result<Option<(AggFunc, Option<&str>)>, PgCompatError> {
     let Some((kind, func)) = aggregate_function(peel_nested(expr)) else {
         return Ok(None);
     };
-    if func.uses_odbc_syntax
-        || !matches!(func.parameters, FunctionArguments::None)
-        || func.filter.is_some()
-        || func.null_treatment.is_some()
-        || func.over.is_some()
-        || !func.within_group.is_empty()
-    {
+    if has_function_modifiers(func) {
         return Err(unsupported_having_modifiers());
     }
 
@@ -224,7 +227,7 @@ fn parse_having_aggregate(expr: &Expr) -> Result<Option<(AggFunc, Option<&str>)>
     let FunctionArguments::List(args) = &func.args else {
         return Err(invalid_args());
     };
-    if args.duplicate_treatment.is_some() || !args.clauses.is_empty() {
+    if args.duplicate_treatment.is_some() {
         return Err(unsupported_having_modifiers());
     }
     let field = match args.args.as_slice() {
