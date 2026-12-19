@@ -1045,6 +1045,7 @@ mod stream_tests {
     }
 
     #[test]
+    #[mantra_macros::req_test("defra.query.pg_grouped_join")]
     fn bounded_select_stops_at_first_row_that_exceeds_result_memory() {
         use crate::{QueryExecutor, QueryRequest, QueryRunner};
 

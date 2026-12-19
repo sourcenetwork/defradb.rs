@@ -154,7 +154,7 @@ impl DefraQueryHandler {
                 let graphql = join_request(table, &predicates, &fields, scratch)?;
                 drop(fields);
                 drop(predicates);
-                let result_bytes = budget.0 - graphql.capacity();
+                let result_bytes = budget.0.saturating_sub(graphql.capacity());
                 debug!(%graphql, "JOIN: querying table");
                 #[cfg(test)]
                 self.join_reads

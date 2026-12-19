@@ -11,7 +11,7 @@ use crate::sync::car::{
     encode_car_response, CarCollectOutcome,
 };
 use crate::sync::coordinator::SyncCoordinator;
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::{DynResponseToken, P2PTransport, PeerId};
 
 use super::super::authorizer::AccessAuthorizer;
 
@@ -40,16 +40,13 @@ async fn sample_cid_presence(
     presence
 }
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Handle an inbound CAR fetch request: collect the DAG and send CARv1 response.
     pub(crate) async fn handle_car_fetch_request(
         &self,
         peer_id: PeerId,
         request: CarFetchRequest,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
     ) -> Result<()> {
         let root_present = match self.manager.blockstore().has(&request.root_cid).await {
             Ok(present) => Some(present),
