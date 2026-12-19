@@ -549,16 +549,13 @@ where
 
 /// Sets each lens migration a record names whose destination version has no
 /// transform yet, its modules read from the lens blocks the backup stored.
-pub(super) async fn set_lenses<B>(
+pub(super) async fn set_lenses(
     database: &Arc<DB>,
-    blockstore: &B,
+    blockstore: &dyn Blockstore,
     caller: &RequestContext,
     context: &RequestContext,
     lenses: Vec<LensState>,
-) -> crate::Result<()>
-where
-    B: Blockstore,
-{
+) -> crate::Result<()> {
     for lens in lenses {
         let destination = lens.destination.to_string();
         let transformed = database
@@ -628,11 +625,8 @@ where
 }
 
 /// The bytes of the lens module whose block is `cid`, its chunks joined.
-async fn wasm<B>(blockstore: &B, cid: &Cid) -> crate::Result<Vec<u8>>
-where
-    B: Blockstore,
-{
-    match decode::<LensWasmBlock, _>(blockstore, cid).await? {
+async fn wasm(blockstore: &dyn Blockstore, cid: &Cid) -> crate::Result<Vec<u8>> {
+    match decode::<LensWasmBlock>(blockstore, cid).await? {
         LensWasmBlock::Direct { wasm_bytes } => Ok(wasm_bytes),
         LensWasmBlock::Chunked { chunks } => {
             let mut bytes = Vec::new();
@@ -646,10 +640,9 @@ where
     }
 }
 
-async fn decode<T, B>(blockstore: &B, cid: &Cid) -> crate::Result<T>
+async fn decode<T>(blockstore: &dyn Blockstore, cid: &Cid) -> crate::Result<T>
 where
     T: serde::de::DeserializeOwned,
-    B: Blockstore,
 {
     let Some(bytes) = blockstore.get(cid).await.map_err(BackupError::from)? else {
         return Err(BackupError::MissingBlock(*cid).into());
