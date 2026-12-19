@@ -1,14 +1,13 @@
 //! Logging initialization
 
-use tracing::Level;
+mod filter;
+
 use tracing_subscriber::fmt::{self, format::FmtSpan};
 use tracing_subscriber::layer::SubscriberExt;
 #[cfg(feature = "profiling")]
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
-#[cfg(feature = "otel")]
-use tracing_subscriber::Layer;
-use tracing_subscriber::{EnvFilter, Registry};
+use tracing_subscriber::{Layer, Registry};
 
 #[cfg(feature = "profiling")]
 use std::fs::File;
@@ -19,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(feature = "profiling")]
 use tracing_chrome::{ChromeLayerBuilder, FlushGuard};
 
-use crate::config::{Config, LogFormat, LogLevel, LogOutput};
+use crate::config::{Config, LogFormat, LogOutput};
 use crate::error::{Error, Result};
 
 /// Build the OTLP bridge layer paired with a fresh dedup filter, for a given
@@ -89,15 +88,18 @@ pub fn init(
     enable_profiling: bool,
     enable_telemetry: bool,
 ) -> Result<LoggingHandle> {
-    let level = match config.log.level {
-        LogLevel::Debug => Level::DEBUG,
-        LogLevel::Info => Level::INFO,
-        LogLevel::Error => Level::ERROR,
-        LogLevel::Fatal => Level::ERROR,
+    let rust_log = std::env::var("RUST_LOG").ok();
+    let targets = match rust_log.as_deref().map(filter::parse_rust_log) {
+        Some(Ok(targets)) => targets,
+        Some(Err(err)) => {
+            eprintln!(
+                "warning: {err}; falling back to --log-level {}",
+                config.log.level
+            );
+            filter::default_targets(config.log.level)
+        }
+        None => filter::default_targets(config.log.level),
     };
-
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level.to_string()));
 
     let builder = fmt::layer()
         .with_target(true)
@@ -113,53 +115,36 @@ pub fn init(
         builder.with_span_events(FmtSpan::NONE)
     };
 
-    match (config.log.format, config.log.output) {
-        (LogFormat::Json, LogOutput::Stdout) => init_subscriber(
-            filter,
-            builder.json().with_writer(std::io::stdout),
-            enable_profiling,
-            enable_telemetry,
-            config,
-            edge,
-        ),
-        (LogFormat::Json, LogOutput::Stderr) => init_subscriber(
-            filter,
-            builder.json().with_writer(std::io::stderr),
-            enable_profiling,
-            enable_telemetry,
-            config,
-            edge,
-        ),
-        (LogFormat::Text, LogOutput::Stdout) => init_subscriber(
-            filter,
-            builder.with_writer(std::io::stdout),
-            enable_profiling,
-            enable_telemetry,
-            config,
-            edge,
-        ),
-        (LogFormat::Text, LogOutput::Stderr) => init_subscriber(
-            filter,
-            builder.with_writer(std::io::stderr),
-            enable_profiling,
-            enable_telemetry,
-            config,
-            edge,
-        ),
-    }
+    let fmt_layer: Box<dyn Layer<Registry> + Send + Sync> =
+        match (config.log.format, config.log.output) {
+            (LogFormat::Json, LogOutput::Stdout) => {
+                builder.json().with_writer(std::io::stdout).boxed()
+            }
+            (LogFormat::Json, LogOutput::Stderr) => {
+                builder.json().with_writer(std::io::stderr).boxed()
+            }
+            (LogFormat::Text, LogOutput::Stdout) => builder.with_writer(std::io::stdout).boxed(),
+            (LogFormat::Text, LogOutput::Stderr) => builder.with_writer(std::io::stderr).boxed(),
+        };
+
+    init_subscriber(
+        targets,
+        fmt_layer,
+        enable_profiling,
+        enable_telemetry,
+        config,
+        edge,
+    )
 }
 
-fn init_subscriber<L>(
-    filter: EnvFilter,
-    fmt_layer: L,
+fn init_subscriber(
+    filter: tracing_subscriber::filter::Targets,
+    fmt_layer: Box<dyn Layer<Registry> + Send + Sync>,
     enable_profiling: bool,
     enable_telemetry: bool,
     config: &Config,
     edge: &edge::Edge,
-) -> Result<LoggingHandle>
-where
-    L: tracing_subscriber::Layer<Registry> + Send + Sync + 'static,
-{
+) -> Result<LoggingHandle> {
     #[cfg(not(feature = "profiling"))]
     if enable_profiling {
         return Err(Error::LoggingInit(
