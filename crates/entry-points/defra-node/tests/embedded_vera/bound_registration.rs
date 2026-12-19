@@ -6,9 +6,8 @@ use acp::{
 };
 use identity::Did;
 
-use super::switching::{approved_by, device, listing, pair, until_settled, vera as hosted};
+use super::switching::{approved_by, pair, paired_devices, until_settled, vera as hosted};
 use super::{node, POLICY};
-use defra_node::EmbeddedVeraDevice;
 
 fn id(byte: u8) -> AppAttemptId {
     AppAttemptId::from_bytes([byte; 16])
@@ -127,29 +126,16 @@ fn certified_handoffs_survive_reopen_and_acknowledge_independently() {
 fn a_later_term_certifies_its_own_receipt_without_changing_a_retained_execution() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-        let [first_device, next_device] = pair();
-        let deployment = listing(&[&first_device.key, &next_device.key])
-            .deal(first_device.listen)
-            .unwrap();
-        let first = device(
-            directories[0].path(),
-            42,
-            first_device.listen,
-            EmbeddedVeraDevice::Active {
-                deployment: Box::new(deployment.clone()),
-                switching: first_device.switching(),
-            },
-        )
-        .await;
-        let next = device(
-            directories[1].path(),
-            43,
-            next_device.listen,
-            EmbeddedVeraDevice::Backup {
-                record: deployment.record().to_vec(),
-                active: first_device.listen,
-                switching: next_device.switching(),
-            },
+        let mut devices = pair();
+        let deployment = super::home::deal(&[
+            (&devices[0].key, directories[0].path()),
+            (&devices[1].key, directories[1].path()),
+        ]);
+        let [first, next] = paired_devices(
+            [directories[0].path(), directories[1].path()],
+            &mut devices,
+            &deployment,
+            vera::AcpTuning::default(),
         )
         .await;
         let provider = first.vera_acp().unwrap();
@@ -161,13 +147,10 @@ fn a_later_term_certifies_its_own_receipt_without_changing_a_retained_execution(
         let first_acp = first.document_acp();
         let before = register(first_acp.as_ref(), &owner, &policy, "before", id(3)).await;
 
-        let successor = next_device.key.public_key();
+        let successor = devices[1].key.public_key();
         let change = until_settled(|| hosted(&first).hand_over(&successor)).await;
         let certificate = approved_by(change, &[&first, &next]).await;
-        hosted(&next)
-            .take_over(deployment.keys().clone(), certificate.clone())
-            .await
-            .unwrap();
+        hosted(&next).take_over(certificate.clone()).await.unwrap();
         let discarded = hosted(&first).follow(certificate).await.unwrap();
         assert!(
             discarded.is_empty(),
