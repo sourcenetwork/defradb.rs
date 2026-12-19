@@ -62,9 +62,11 @@ Overwrite ==
   /\ UNCHANGED <<lease, landed, status, live, sent, ack, announced, owner, retired>>
 \* Retirement removes the old action record and owner key in one commit so a
 \* replacement can start. Retirement is an external committed mutation; it
-\* does not release the live request's or recovery's in-process lease.
+\* does not release the live request's or recovery's in-process lease. An
+\* acknowledged batch has no keys left to retire; the RED retire-ack guard
+\* drops that check. The RED retire-lease guard frees a held lease.
 Retire ==
-  /\ step /= "done" /\ step /= "retired" /\ ~retired /\ ~ack
+  /\ step /= "done" /\ step /= "retired" /\ ~retired /\ (~ack \/ Guard = "retire ack")
   /\ step' = "retired" /\ status' = "absent" /\ retired' = TRUE
   /\ lease' = IF Guard = "retire lease" THEN "free" ELSE lease
   /\ UNCHANGED <<landed, live, sent, ack, announced, owner>>
@@ -91,7 +93,7 @@ Notify ==
 \* only its own batch and releases its claim. A live owner is left to release
 \* itself first.
 AcknowledgeRetired ==
-  /\ step = "retired" /\ ~ack /\ lease /= "request"
+  /\ step = "retired" /\ ~ack /\ (lease /= "request" \/ Guard = "ack request")
   /\ (~owner \/ Guard = "owner")
   /\ step' = "done" /\ lease' = "free" /\ ack' = TRUE /\ announced' = TRUE
   /\ UNCHANGED <<landed, status, live, sent, owner, retired>>
@@ -158,4 +160,9 @@ LIVE_RecoveredWhenHealthy == (step \in {"unattempted", "uncertain"}) ~> ack
 LIVE_RetiredSettled == step = "retired" ~> ack
 \* Retirement never releases a live request's or recovery's lease.
 RetireKeepsLease == [][Retire => lease' = lease]_vars
+\* Only unacknowledged batches are retired.
+INV_RetiredUnacked ==
+  step = "retired" => ~ack
+\* Recovery never releases a live request's lease through AcknowledgeRetired.
+AckRetiredOnlyReleasesOwnClaim == [][AcknowledgeRetired => lease = "drive" \/ lease' = lease]_vars
 ====

@@ -368,7 +368,11 @@ impl crate::database::DB {
     ) -> Result<()> {
         let collections = self.refresh_collections(txn, options).await?;
         let targets = refresh_targets(&collections, options)?;
-        let registered = registered_version_ids(txn).await?;
+        let registered = if targets.is_empty() {
+            Default::default()
+        } else {
+            registered_version_ids(txn).await?
+        };
         for view in targets {
             // The action reports the statement's outcome, independently of
             // whether the caller later commits or discards the rebuilt cache.
