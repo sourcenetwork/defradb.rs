@@ -242,6 +242,63 @@ fn refresh_registration_failure_preserves_previous_action() {
     .unwrap();
 }
 
+/// Deactivation forgets the transaction's cached collection under the name
+/// the store registers it by, which a placeholder rename can leave different
+/// from the definition's own name.
+#[test]
+fn deactivating_a_renamed_view_forgets_the_cached_collection_under_its_registered_name() {
+    use query::txn::TransactionRegistry;
+
+    workers::block_on(async {
+        let db = with_view("Rollup").await;
+        let context = defra_core::RequestContext::ambient();
+        db.patch_collection(
+            &context,
+            r#"[{"op":"replace","path":"/Rollup/IsPlaceholder","value":true}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+        db.patch_collection(
+            &context,
+            r#"[{"op":"replace","path":"/Rollup/Name","value":"Shifted"},{"op":"replace","path":"/Rollup/IsPlaceholder","value":false}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+        let view = db
+            .get_collection("Rollup")
+            .unwrap()
+            .expect("the registered name answers");
+        assert_eq!(view.name(), "Shifted");
+
+        let registry = db::DbTransactionRegistry::new(db.clone());
+        let handle = registry.begin_as(&context, false).await.unwrap();
+        registry
+            .indexes_in_txn(&context, handle.as_str(), "Rollup")
+            .await
+            .unwrap();
+        registry
+            .set_collection_active_in_txn_as(
+                &context,
+                handle.as_str(),
+                view.version_id(),
+                false,
+            )
+            .await
+            .unwrap();
+        let listed = registry
+            .indexes_in_txn(&context, handle.as_str(), "Rollup")
+            .await;
+        assert!(
+            matches!(&listed, Err(db::Error::CollectionNotFound(name)) if name == "Rollup"),
+            "the deactivated view still answers from the transaction cache: {listed:?}"
+        );
+        registry.discard(&handle).await.unwrap();
+    })
+    .unwrap();
+}
+
 #[test]
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions.refusal")]
 fn a_refused_inactive_selection_keeps_the_previous_action_record() {

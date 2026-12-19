@@ -181,6 +181,7 @@ pub(crate) struct OwedAcpRegistration {
     acp: Arc<dyn acp::DocumentACP>,
     creator: identity::Did,
     request_bearer_token: Option<String>,
+    request_bearer_bound: bool,
     shared_transport_sentinel: Option<defra_core::SharedTransportSentinel>,
     schemas: Vec<CollectionVersion>,
 }
@@ -277,6 +278,7 @@ impl OwedAcpRegistration {
             acp,
             creator,
             request_bearer_token,
+            request_bearer_bound: context.bearer_names_request(),
             shared_transport_sentinel: context.shared_transport_sentinel().cloned(),
             schemas,
         }
@@ -323,14 +325,22 @@ impl OwedAcpRegistration {
         Checkpoint: ViewRegistrationCheckpoint<Future>,
         Future: std::future::Future<Output = Result<()>>,
     {
-        let creator = self.creator;
-        let schemas = self.schemas;
-        let restoration = self.shared_transport_sentinel;
-        acp::with_request_bearer(
-            &self.acp,
+        let OwedAcpRegistration {
+            acp,
+            creator,
+            request_bearer_token,
+            request_bearer_bound,
+            shared_transport_sentinel: restoration,
+            schemas,
+        } = self;
+        let request = view_acp_request_context(
             Some(creator.to_string()),
-            self.request_bearer_token,
-            |acp| async move {
+            request_bearer_token,
+            request_bearer_bound,
+        );
+        let acp = acp::bound_to_request(&acp, &request);
+        request
+            .mirror(async move {
                 // Each collection is decided first, then those still owed are
                 // registered together: an external provider applies them as
                 // one list. One that two schemas name is registered once.
@@ -448,10 +458,9 @@ impl OwedAcpRegistration {
                         .map(|()| ViewRegistrationEvidence::default())
                         .map_err(|error| (Error::from(error), ViewRegistrationEvidence::default()))
                 }
-            },
-        )
-        .await
-        .map_err(|(error, evidence)| Box::new(PartialRegistration { error, evidence }))
+            })
+            .await
+            .map_err(|(error, evidence)| Box::new(PartialRegistration { error, evidence }))
     }
 
     pub(crate) async fn unregister(
@@ -464,11 +473,14 @@ impl OwedAcpRegistration {
             return Ok(());
         }
         let request_bearer_token = context.bearer_token_for(creator.as_str());
-        acp::with_request_bearer(
-            &acp,
+        let request = view_acp_request_context(
             Some(creator.to_string()),
             request_bearer_token,
-            |acp| async move {
+            context.bearer_names_request(),
+        );
+        let acp = acp::bound_to_request(&acp, &request);
+        request
+            .mirror(async move {
                 let mut first_error = None;
                 for object in objects {
                     if let Err(error) = acp
@@ -489,10 +501,21 @@ impl OwedAcpRegistration {
                     Some(error) => Err(error),
                     None => Ok(()),
                 }
-            },
-        )
-        .await
-        .map_err(Error::from)
+            })
+            .await
+            .map_err(Error::from)
+    }
+}
+
+fn view_acp_request_context(
+    did: Option<String>,
+    token: Option<String>,
+    request_bound: bool,
+) -> defra_core::RequestContext {
+    let context = defra_core::RequestContext::ambient();
+    match (request_bound, did, token) {
+        (true, Some(did), Some(token)) => context.with_request_delegation(did, token),
+        (_, did, token) => context.with_bearer(did, token),
     }
 }
 
@@ -1303,11 +1326,21 @@ impl DbTxn {
         self.catalog.add_named(name, collection);
     }
 
-    /// Remove a collection from the transaction-scoped cache.
-    ///
-    /// Called by delete_collection to update the cache after writing to store.
+    /// Invalidate a cached definition without deleting its staged creation.
     pub fn uncache_collection(&self, name: &str) {
-        self.catalog.remove(name);
+        self.catalog.uncache(name);
+    }
+
+    /// Forget a collection that the transaction deleted or deactivated. `name`
+    /// is its registered lookup name, while `collection_id` is its identity,
+    /// which a rename does not change.
+    pub(crate) fn forget_collection(&self, name: &str, collection_id: &str) {
+        self.catalog.remove(name, collection_id);
+    }
+
+    /// Invalidate cached definitions while retaining live staged creations.
+    pub(crate) fn invalidate_cached_collections(&self) {
+        self.catalog.invalidate();
     }
 
     /// The collection `name` as this transaction has it cached, without
@@ -1347,7 +1380,11 @@ impl DbTxn {
 
     /// Mark a collection as created inside this transaction.
     pub fn mark_collection_created(&self, collection: &CollectionVersion) {
-        self.catalog.mark_created(collection);
+        let definition = self
+            .cached_collection(&collection.name)
+            .filter(|cached| cached.version_id() == collection.version_id)
+            .unwrap_or_else(|| Collection::new(collection.clone(), self.crdts().clone()));
+        self.catalog.mark_created(&definition);
     }
 
     /// Check whether a collection was created inside this transaction.
