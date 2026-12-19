@@ -239,14 +239,79 @@ opt-level = 2
 debug = false
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
 overflow-checks = true
 
+# Keep the storage, execution, SIMD, compression and cryptography kernels at
+# full speed while the surrounding code optimizes for size.
+[profile.release.package.regolith]
+opt-level = 3
+[profile.release.package.storage]
+opt-level = 3
+[profile.release.package.crdt]
+opt-level = 3
+[profile.release.package.prolly]
+opt-level = 3
+[profile.release.package.chunk-split]
+opt-level = 3
+[profile.release.package.mimalloc]
+opt-level = 3
+[profile.release.package.rapidhash]
+opt-level = 3
+[profile.release.package.kovan]
+opt-level = 3
+[profile.release.package.kovan-map]
+opt-level = 3
+[profile.release.package.defra-core]
+opt-level = 3
+[profile.release.package.sagax]
+opt-level = 3
+[profile.release.package.sagax-cache]
+opt-level = 3
+[profile.release.package.sagax-core]
+opt-level = 3
+[profile.release.package.sagax-data]
+opt-level = 3
+[profile.release.package.sagax-jit]
+opt-level = 3
+[profile.release.package.sagax-plan]
+opt-level = 3
+[profile.release.package.sagax-simd]
+opt-level = 3
+[profile.release.package.sagax-vm]
+opt-level = 3
+[profile.release.package.bm25]
+opt-level = 3
+[profile.release.package.crypto]
+opt-level = 3
+[profile.release.package.blst]
+opt-level = 3
+[profile.release.package.aws-lc-rs]
+opt-level = 3
+[profile.release.package.aws-lc-sys]
+opt-level = 3
+[profile.release.package.ed25519-dalek]
+opt-level = 3
+[profile.release.package.k256]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.sha1]
+opt-level = 3
+[profile.release.package.aes-gcm]
+opt-level = 3
+[profile.release.package.zstd]
+opt-level = 3
+[profile.release.package.zstd-safe]
+opt-level = 3
+[profile.release.package.zstd-sys]
+opt-level = 3
+
 # `bench` inherits `release`, including its lto/codegen-units/strip/
-# overflow-checks. It carried an `opt-level = 3` that release already sets.
+# overflow-checks and package overrides.
 
 # Symbols for profiling bench targets: `just bench-profile`.
 [profile.profile]
