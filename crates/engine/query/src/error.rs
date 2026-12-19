@@ -210,6 +210,9 @@ pub enum QueryError {
     #[error("the compiled query tracks fewer documents than this index scan returns")]
     IndexScanOutgrown,
 
+    #[error("query result memory limit exceeded")]
+    ResultMemoryExceeded,
+
     #[error(transparent)]
     Documents(#[from] crate::documents::Error),
 
@@ -489,6 +492,7 @@ impl QueryError {
             | Self::Deadline(_)
             | Self::VectorRouting(_)
             | Self::IndexScanOutgrown
+            | Self::ResultMemoryExceeded
             | Self::Documents(_)
             | Self::Document(_)
             | Self::FragmentNesting(_)
@@ -525,6 +529,7 @@ impl QueryError {
             }
             Self::DocumentDeleted(_) => Some(crate::executor::DOCUMENT_DELETED_ERROR_CODE),
             Self::VectorPendingLimit(_) => Some(crate::executor::VECTOR_PENDING_LIMIT_ERROR_CODE),
+            Self::ResultMemoryExceeded => Some(crate::limits::RESULT_MEMORY_EXCEEDED),
             _ => None,
         }
     }
