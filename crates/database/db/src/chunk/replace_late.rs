@@ -808,7 +808,8 @@ impl DbMergeHandler {
                     link.name, field_delta.field_name
                 )));
             }
-            let value = ciborium::from_reader::<NormalValue, _>(field_delta.data)
+            let mut data = field_delta.data;
+            let value = ciborium::from_reader::<NormalValue, _>(&mut data)
                 .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
             let NormalValue::String(s) = value else {
                 return Err(MergeError::ChunkRejected(format!(
