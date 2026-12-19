@@ -96,8 +96,8 @@ fn intended_fields(doc: &Document) -> Vec<Value> {
     result
 }
 
-fn decoded_field(name: &str, data: &[u8], immutable: bool) -> Value {
-    let cbor = ciborium::from_reader(data).unwrap();
+fn decoded_field(name: &str, mut data: &[u8], immutable: bool) -> Value {
+    let cbor = ciborium::from_reader(&mut data).unwrap();
     let value = document::encoding::cbor_to_normal_value(cbor).unwrap();
     json!({"name": name, "value": document::encoding::normal_value_to_json(&value).unwrap(), "immutable": immutable})
 }
