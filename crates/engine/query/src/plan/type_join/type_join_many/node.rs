@@ -15,6 +15,11 @@ pub(super) struct IndexedChildFetch {
     pub collection_name: String,
     pub fk_field_name: String,
     pub index_name: String,
+    /// How many fields the child's FK index keys an entry by. One field means
+    /// an equal foreign key is read by exact match, more means its later
+    /// fields sit between the key and the document's short ID, so the read is
+    /// a prefix scan.
+    pub index_field_count: usize,
 }
 
 /// TypeJoinMany implements one-to-many relation joins.
@@ -327,12 +332,14 @@ impl TypeJoinMany {
         collection_name: impl Into<String>,
         fk_field_name: impl Into<String>,
         index_name: impl Into<String>,
+        index_field_count: usize,
     ) -> Self {
         self.indexed_child_fetch = Some(IndexedChildFetch {
             fetcher,
             collection_name: collection_name.into(),
             fk_field_name: fk_field_name.into(),
             index_name: index_name.into(),
+            index_field_count,
         });
         self
     }

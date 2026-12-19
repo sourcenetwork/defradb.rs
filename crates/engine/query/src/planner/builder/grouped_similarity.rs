@@ -4,7 +4,7 @@ use super::{PlanResult, Planner};
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::mapper::{OrderDirection, Requestable, Select};
-use crate::plan::grouped_similarity::GroupedSimilarityNode;
+use crate::plan::grouped_similarity::{GroupedSimilarityNode, PageLimits, ZeroScore};
 
 impl Planner {
     pub(super) fn plan_grouped_similarity(
@@ -55,32 +55,45 @@ impl Planner {
             return Ok(None);
         }
 
-        let mut similarities = group.fields.iter().filter_map(|field| match field {
-            Requestable::Similarity(similarity) => Some(similarity),
+        let mut scores = group.fields.iter().filter_map(|field| match field {
+            Requestable::Similarity(similarity) => {
+                Some((similarity.output_name(), ZeroScore::Ranked))
+            }
+            Requestable::FullTextSearch(fulltext) => {
+                Some((fulltext.output_name(), ZeroScore::NotScored))
+            }
             _ => None,
         });
-        let Some(similarity) = similarities.next() else {
+        let Some((score_name, zero_score)) = scores.next() else {
             return Ok(None);
         };
-        if similarities.next().is_some()
-            || group
-                .fields
-                .iter()
-                .any(|field| !matches!(field, Requestable::Field(_) | Requestable::Similarity(_)))
+        if scores.next().is_some()
+            || group.fields.iter().any(|field| {
+                !matches!(
+                    field,
+                    Requestable::Field(_)
+                        | Requestable::Similarity(_)
+                        | Requestable::FullTextSearch(_)
+                )
+            })
             || !group.order_by.as_ref().is_some_and(|order| {
                 matches!(order.conditions.as_slice(), [key]
-                    if key.fields.as_slice() == [similarity.output_name()]
+                    if key.fields.as_slice() == [score_name]
                         && key.direction == OrderDirection::Desc)
             })
         {
             return Ok(None);
         }
 
-        if collection.field_by_name(&similarity.target_field).is_none() {
-            return Err(QueryError::execution(format!(
-                "Unknown argument \"{}\" on field \"SIMILARITY\" of type \"{}\".",
-                similarity.target_field, collection.name
-            )));
+        for field in &group.fields {
+            if let Requestable::Similarity(similarity) = field {
+                if collection.field_by_name(&similarity.target_field).is_none() {
+                    return Err(QueryError::execution(format!(
+                        "Unknown argument \"{}\" on field \"SIMILARITY\" of type \"{}\".",
+                        similarity.target_field, collection.name
+                    )));
+                }
+            }
         }
 
         let mut members = select.clone();
@@ -93,7 +106,7 @@ impl Planner {
             .first_index_of_name(CHUNK_SOURCE_ID_FIELD)
             .ok_or_else(|| QueryError::internal("chunk source ID missing from scan mapping"))?;
         let score_index = mapping
-            .try_find_index_from_render_key(similarity.output_name())
+            .try_find_index_from_render_key(score_name)
             .ok_or_else(|| QueryError::internal("chunk score missing from scan mapping"))?;
         let list_index = mapping.next_index();
         let mut output = DocumentMapping::new();
@@ -111,8 +124,11 @@ impl Planner {
             parent_index,
             score_index,
             list_index,
-            group_limit,
-            member_limit,
+            PageLimits {
+                groups: group_limit,
+                members: member_limit,
+            },
+            zero_score,
         ));
         Ok(Some(plan))
     }

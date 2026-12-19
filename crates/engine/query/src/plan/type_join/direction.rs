@@ -27,6 +27,9 @@ pub enum JoinDirection {
     InvertedIndex {
         /// Name of the index on the parent's FK field
         parent_fk_index_name: String,
+        /// How many fields that index keys an entry by: one field is read by
+        /// an exact match on the foreign key, more by a prefix scan.
+        parent_fk_index_field_count: usize,
         /// Index of the FK field in the parent's document mapping
         parent_fk_field_index: usize,
         /// Sort direction for orphan placement in sequenceNode debug explain

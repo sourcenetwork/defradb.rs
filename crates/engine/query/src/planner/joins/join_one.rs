@@ -231,14 +231,12 @@ impl Planner {
                         .as_ref()
                         .map(|f| schema::CollectionVersion::relation_id_field_name(&f.name))
                         .unwrap_or_default();
-                    let child_fk_index_name = target_collection
-                        .indexes
-                        .iter()
-                        .find(|idx| {
-                            idx.fields
-                                .first()
-                                .is_some_and(|f| f.name == child_fk_field_name)
-                        })
+                    let child_fk_index = target_collection.indexes.iter().find(|idx| {
+                        idx.fields
+                            .first()
+                            .is_some_and(|f| f.name == child_fk_field_name)
+                    });
+                    let child_fk_index_name = child_fk_index
                         .map(|idx| idx.name.clone())
                         .unwrap_or_else(|| {
                             format!(
@@ -247,6 +245,10 @@ impl Planner {
                                 child_fk_field_name.trim_start_matches('_')
                             )
                         });
+                    // A missing index falls back to a single-field lookup, the
+                    // only shape an auto-generated FK index has.
+                    let child_fk_index_field_count =
+                        child_fk_index.map_or(1, |idx| idx.fields.len());
                     let mut orphan_scan = ScanNode::new(orphan_col, orphan_mapping);
                     if let Some(fetcher) = orphan_fetcher {
                         orphan_scan = orphan_scan.with_fetcher(fetcher);
@@ -260,6 +262,7 @@ impl Planner {
                         self.fetcher.clone(),
                         target_collection.name.clone(),
                         child_fk_index_name,
+                        child_fk_index_field_count,
                         child_fk_field_name,
                         mapping.clone(),
                     );
@@ -288,6 +291,7 @@ impl Planner {
 
                 if let Some(fk_index) = parent_fk_index {
                     let fk_index_name = fk_index.name.clone();
+                    let fk_index_field_count = fk_index.fields.len();
                     let parent_scan_mapping = plan.document_map().clone();
                     let parent_col = parent_collection.clone();
                     let fk_field_index = parent_scan_mapping
@@ -314,6 +318,7 @@ impl Planner {
                     )
                     .with_inverted_index(
                         fk_index_name,
+                        fk_index_field_count,
                         fk_field_index,
                         parent_col,
                         parent_scan_mapping,
@@ -387,20 +392,17 @@ impl Planner {
                     let child_fk_field_name = schema::CollectionVersion::relation_id_field_name(
                         &target_relation_field.name,
                     );
-                    if let Some(child_fk_index_name) = target_collection
-                        .indexes
-                        .iter()
-                        .find(|idx| {
-                            idx.fields
-                                .first()
-                                .is_some_and(|f| f.name == child_fk_field_name)
-                        })
-                        .map(|idx| idx.name.clone())
-                    {
+                    let child_fk_index = target_collection.indexes.iter().find(|idx| {
+                        idx.fields
+                            .first()
+                            .is_some_and(|f| f.name == child_fk_field_name)
+                    });
+                    if let Some(child_fk_index) = child_fk_index {
                         join = join.with_indexed_inverted_child_fetch(
                             fetcher,
                             target_collection.name.clone(),
-                            child_fk_index_name,
+                            child_fk_index.name.clone(),
+                            child_fk_index.fields.len(),
                         );
                     }
                 }

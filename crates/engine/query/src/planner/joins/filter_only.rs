@@ -211,6 +211,7 @@ impl Planner {
                 if let Some(fk_index) = parent_fk_index {
                     // Inverted index join: child scanned with index, parent looked up per-child
                     let fk_index_name = fk_index.name.clone();
+                    let fk_index_field_count = fk_index.fields.len();
                     let parent_scan_mapping = plan.document_map().clone();
                     let parent_col = parent_collection.clone();
                     let fk_field_index = parent_scan_mapping
@@ -234,6 +235,7 @@ impl Planner {
                     .with_relation_filter(rel_filter)
                     .with_inverted_index(
                         fk_index_name,
+                        fk_index_field_count,
                         fk_field_index,
                         parent_col,
                         parent_scan_mapping,

@@ -32,6 +32,7 @@ enum Inner {
         fetcher: Option<Arc<dyn DocFetcher>>,
         child_collection_name: String,
         child_fk_index_name: String,
+        child_fk_index_field_count: usize,
         child_fk_field_name: String,
     },
 }
@@ -60,12 +61,14 @@ impl OrphanNode {
     /// Create an orphan node for the secondary side (parent doesn't store FK).
     ///
     /// Iterates the parent scan, skipping any document whose docID appears in `yielded_ids`.
+    #[allow(clippy::too_many_arguments)]
     pub fn secondary_side(
         parent_scan: Box<dyn PlanNode>,
         yielded_ids: SharedYieldedIds,
         fetcher: Option<Arc<dyn DocFetcher>>,
         child_collection_name: String,
         child_fk_index_name: String,
+        child_fk_index_field_count: usize,
         child_fk_field_name: String,
         document_mapping: DocumentMapping,
     ) -> Self {
@@ -76,6 +79,7 @@ impl OrphanNode {
                 fetcher,
                 child_collection_name,
                 child_fk_index_name,
+                child_fk_index_field_count,
                 child_fk_field_name,
             },
             document_mapping,
@@ -150,6 +154,7 @@ impl PlanNode for OrphanNode {
                 fetcher,
                 child_collection_name,
                 child_fk_index_name,
+                child_fk_index_field_count,
                 child_fk_field_name,
             } => loop {
                 if !parent_scan.next().await? {
@@ -183,9 +188,10 @@ impl PlanNode for OrphanNode {
                             child_collection_name,
                             &IndexScanParams {
                                 index_name: child_fk_index_name.clone(),
-                                scan_type: IndexScanType::ExactMatch {
-                                    values: vec![NormalValue::String(doc_id.to_string())],
-                                },
+                                scan_type: IndexScanType::equality(
+                                    NormalValue::String(doc_id.to_string()),
+                                    *child_fk_index_field_count,
+                                ),
                                 limit: Some(1),
                                 offset: 0,
                                 value_filter: None,

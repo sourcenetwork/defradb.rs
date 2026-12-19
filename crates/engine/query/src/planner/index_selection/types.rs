@@ -152,6 +152,28 @@ pub enum IndexScanType {
     OrScan { branches: Vec<IndexScanType> },
 }
 
+impl IndexScanType {
+    /// The scan that reads every entry whose first indexed field equals `value`.
+    ///
+    /// A one-field index keys an entry by that value followed by the document's
+    /// short ID, so an exact match reads the whole equal-key set. A composite
+    /// index puts its later fields between the value and the short ID, so the
+    /// same lookup is a prefix scan: an exact match on the first value alone
+    /// would look for the short ID where the second field's bytes are.
+    pub fn equality(value: NormalValue, index_field_count: usize) -> Self {
+        if index_field_count > 1 {
+            IndexScanType::PrefixScan {
+                prefix_values: vec![value],
+                reverse: false,
+            }
+        } else {
+            IndexScanType::ExactMatch {
+                values: vec![value],
+            }
+        }
+    }
+}
+
 /// A parsed filter condition on a single field.
 #[derive(Debug, Clone)]
 pub struct FieldCondition {
