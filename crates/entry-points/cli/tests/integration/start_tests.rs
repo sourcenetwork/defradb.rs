@@ -106,6 +106,7 @@ fn test_apply_to_config_invalid_store_returns_error() {
 
 #[cfg(feature = "postgres")]
 #[test]
+#[mantra_macros::req_test("defra.query.pg_grouped_join")]
 fn pg_join_memory_flag_preserves_an_explicit_zero() {
     // Parse in a child so no parallel test can see the environment override.
     if std::env::var_os("DEFRA_TEST_PG_JOIN_MEMORY").is_none() {
