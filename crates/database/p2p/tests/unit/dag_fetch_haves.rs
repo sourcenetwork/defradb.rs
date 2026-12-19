@@ -129,3 +129,137 @@ async fn a_held_root_is_named_present_and_not_sent_back() {
         "the gossiped blocks are named present and not sent"
     );
 }
+
+/// A root the document claim remembered as completed, then deleted locally
+/// (as a history prune deletes an old composite and its field blocks, or only
+/// a field block while the composite stays), is still named as a have. The
+/// provider leaves out its closure and the next head above it can never
+/// complete.
+#[nuclei::test(start_paused = true)]
+async fn a_completed_root_deleted_by_a_prune_is_not_named_as_a_have() {
+    let store = || {
+        Arc::new(DefraBlockstore::new(
+            Arc::new(RegolithStore::in_memory().unwrap()),
+            true,
+        ))
+    };
+    // Full prune deletes r3's composite and fields; partial prune keeps r3's
+    // composite and deletes only one field, so root existence alone passes.
+    for delete_composite in [true, false] {
+        let (provider, receiver) = (store(), store());
+        let mut base = DocDag::default();
+        let history = updates(&mut base, 3, 1);
+        // Third update: two field blocks and its composite, the root first fetched.
+        let pruned_blocks = if delete_composite {
+            history[5..8].to_vec()
+        } else {
+            history[5..6].to_vec()
+        };
+        let case = if delete_composite {
+            "full prune"
+        } else {
+            "field prune"
+        };
+        let r3 = history[7].0;
+        let mut their_dag = base.clone();
+        let newer = updates(&mut their_dag, 1, 2);
+        let r4 = newer.last().unwrap().0;
+        let mut local_dag = base.clone();
+        let local = updates(&mut local_dag, 1, 9);
+        let r5 = local.last().unwrap().0;
+        for (cid, data) in history.iter().chain(&newer) {
+            provider.put(cid, data).await.unwrap();
+        }
+        let limiter = DagFetchLimiter::new(2);
+        let diagnostics = diagnostics();
+        let transport = TestTransport::new(receiver.clone(), RapidHashMap::new());
+        transport.set_closure_provider(provider.clone());
+        let context = || {
+            DagFetchContext::new(
+                "doc-id".to_string(),
+                "collection-id".to_string(),
+                "creator-id".to_string(),
+                PeerId::new("remote-peer".to_string()),
+            )
+        };
+
+        // The first fetch of r3 completes and the claim remembers r3.
+        let (event_tx, mut event_rx) = mpsc::channel(1);
+        poll_fetch_dag(
+            transport.clone(),
+            receiver.clone(),
+            event_tx,
+            r3,
+            context(),
+            limiter.clone(),
+            diagnostics.clone(),
+        )
+        .await;
+        assert!(matches!(
+            event_rx.recv().await,
+            Some(SyncEvent::DagReady { root_cid, .. }) if root_cid == r3
+        ));
+
+        // A local update supersedes r3 and a prune deletes r3's blocks (or
+        // just a field block while keeping its composite).
+        for (cid, data) in &local {
+            receiver.put(cid, data).await.unwrap();
+        }
+        for (cid, _) in &pruned_blocks {
+            receiver.delete(cid).await.unwrap();
+        }
+        if !delete_composite {
+            assert!(receiver.has(&r3).await.unwrap());
+        }
+
+        // Sanity: with a fresh limiter (no stale completed root) the same fetch
+        // completes. Then delete r3's blocks again and fetch with the limiter
+        // that remembers r3.
+        let (event_tx, mut event_rx) = mpsc::channel(1);
+        poll_fetch_dag(
+            transport.clone(),
+            receiver.clone(),
+            event_tx,
+            r4,
+            context().with_haves(vec![r5]),
+            DagFetchLimiter::new(2),
+            diagnostics.clone(),
+        )
+        .await;
+        assert!(
+            matches!(
+                event_rx.recv().await,
+                Some(SyncEvent::DagReady { root_cid, .. }) if root_cid == r4
+            ),
+            "{case}: r4 must complete from the provider even after a local prune of r3"
+        );
+        assert!(receiver.has(&r3).await.unwrap());
+        for (cid, _) in &pruned_blocks {
+            receiver.delete(cid).await.unwrap();
+        }
+        if !delete_composite {
+            assert!(receiver.has(&r3).await.unwrap());
+        }
+
+        // The reused limiter hands the pruned r3 on as a have.
+        let (event_tx, mut event_rx) = mpsc::channel(1);
+        poll_fetch_dag(
+            transport.clone(),
+            receiver.clone(),
+            event_tx,
+            r4,
+            context().with_haves(vec![r5]),
+            limiter.clone(),
+            diagnostics.clone(),
+        )
+        .await;
+        assert!(
+            matches!(
+                event_rx.recv().await,
+                Some(SyncEvent::DagReady { root_cid, .. }) if root_cid == r4
+            ),
+            "{case}: r4 must complete from the provider even after a local prune of r3"
+        );
+        assert!(receiver.has(&r3).await.unwrap());
+    }
+}

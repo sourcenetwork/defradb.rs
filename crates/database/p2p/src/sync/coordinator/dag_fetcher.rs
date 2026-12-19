@@ -15,6 +15,7 @@ use crate::rt::time::Instant;
 use blockstore::{Blockstore, DynBlockstore};
 use cid::Cid;
 use futures::FutureExt;
+use rapidhash::HashSetExt;
 use tracing::{debug, error, info, warn};
 
 use super::closure_depth::ClosureDepth;
@@ -32,7 +33,7 @@ use crate::message::HeldCids;
 use crate::sync::arbitration::AttemptSample;
 use crate::sync::car::{extract_links, MAX_HAVE_CIDS, MAX_PRESENT_CIDS};
 use crate::sync::manager::links::{
-    find_all_missing_links, frontier_or_unknown, walk_missing_links, WalkEnd,
+    extract_ipld_links, find_all_missing_links, frontier_or_unknown, walk_missing_links, WalkEnd,
 };
 use crate::sync::manager::SyncEvent;
 use crate::sync::manager::{FetchCompletion, SyncDiagnostics};
@@ -202,13 +203,29 @@ where
         return (FetchTaskEnd::Settled, AttemptSample::Skipped);
     }
     if !claim.handed().is_empty() {
-        let mut haves = claim.handed().to_vec();
+        // Handed roots go first within MAX_HAVE_CIDS; the context's own haves
+        // fill the remaining slots. A completed root can lose part of its
+        // closure locally afterwards (history prune, purge, orphan
+        // collection), sometimes while its composite remains, so name only
+        // roots whose whole closure is still held.
+        let roots = held_completed_roots(blockstore.as_ref(), claim.handed()).await;
+        let mut haves = Vec::with_capacity(MAX_HAVE_CIDS);
+        for root in roots {
+            if haves.len() >= MAX_HAVE_CIDS {
+                break;
+            }
+            if !haves.contains(&root) {
+                haves.push(root);
+            }
+        }
         for have in context.haves() {
+            if haves.len() >= MAX_HAVE_CIDS {
+                break;
+            }
             if !haves.contains(have) {
                 haves.push(*have);
             }
         }
-        haves.truncate(MAX_HAVE_CIDS);
         context = context.with_haves(haves);
     }
     let end = poll_fetch_dag_claimed(
@@ -225,6 +242,57 @@ where
         claim.completed(root_cid);
     }
     end
+}
+
+/// Handed roots whose whole served closure is still held locally.
+///
+/// A provider treats each named have as held with its whole closure and sends
+/// none of it, so a remembered root whose block or any link reachable from it
+/// was deleted locally cannot be named. Traversal uses `extract_ipld_links`
+/// (which leaves out encryption links no provider serves), reads every block,
+/// and accepts only stored, parseable blocks. It does not trust merge markers:
+/// a prune can keep a merged composite while deleting a field or ancestor.
+async fn held_completed_roots(blockstore: &dyn Blockstore, roots: &[Cid]) -> Vec<Cid> {
+    let mut known_held = rapidhash::RapidHashSet::new();
+    let mut valid = Vec::new();
+    for root in roots {
+        if valid.contains(root) {
+            continue;
+        }
+        if closure_is_held(blockstore, *root, &mut known_held).await {
+            valid.push(*root);
+        }
+    }
+    valid
+}
+
+/// Whether `root` and every link reachable from it are stored and parseable.
+/// Only blocks confirmed by a complete walk are added to `known_held`, so a
+/// failed walk never makes a later root skip the missing part.
+async fn closure_is_held(
+    blockstore: &dyn Blockstore,
+    root: Cid,
+    known_held: &mut rapidhash::RapidHashSet<Cid>,
+) -> bool {
+    if known_held.contains(&root) {
+        return true;
+    }
+    let mut seen = rapidhash::RapidHashSet::new();
+    let mut stack = vec![root];
+    while let Some(cid) = stack.pop() {
+        if known_held.contains(&cid) || !seen.insert(cid) {
+            continue;
+        }
+        let Some(data) = blockstore.get(&cid).await.ok().flatten() else {
+            return false;
+        };
+        let Ok(links) = extract_ipld_links(&data) else {
+            return false;
+        };
+        stack.extend(links);
+    }
+    known_held.extend(seen);
+    true
 }
 
 async fn poll_fetch_dag_claimed<T>(
