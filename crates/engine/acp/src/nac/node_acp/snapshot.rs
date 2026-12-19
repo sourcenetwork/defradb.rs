@@ -10,19 +10,13 @@ use crate::error::Result;
 use crate::nac::permission::NodePermission;
 use crate::nac::policy::{ADMIN_RELATION, NODE_POLICY_ID, NODE_RESOURCE_NAME, OWNER_RELATION};
 
-impl<S> NodeACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NodeACP {
     /// Copy the node policy and every relationship a node permission check
     /// can reach into `target`: the node object's, and those of every source
     /// object a grant names, transitively. Nothing is copied when NAC was
     /// never configured. Returns every identity a copied relationship names
     /// directly, so a caller can decide each of them ahead of time.
-    pub async fn copy_into<T>(&self, target: &T) -> Result<Vec<Did>>
-    where
-        T: ZanzibarStore + ?Sized,
-    {
+    pub async fn copy_into(&self, target: &dyn ZanzibarStore) -> Result<Vec<Did>> {
         let Some(policy) = self.store.get_policy(NODE_POLICY_ID).await? else {
             return Ok(Vec::new());
         };
