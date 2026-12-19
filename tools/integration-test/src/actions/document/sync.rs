@@ -19,6 +19,10 @@ pub struct SyncDocs {
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error: Option<String>,
+    /// When set, the in-process sync outcome must name exactly these IDs as
+    /// missing. HTTP, CLI and FFI replies do not carry this list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_missing: Option<Vec<Text>>,
     /// The call fails unless it returns within this many milliseconds, so a
     /// sync that waits out its timeouts is caught.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,7 +47,7 @@ impl Op for SyncDocs {
     fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let started = Instant::now();
-        state
+        let outcome = state
             .block_on(
                 state
                     .scope_as(None, identity)
@@ -51,6 +55,18 @@ impl Op for SyncDocs {
                     .sync_documents(&self.collection, &self.ids()),
             )
             .map_err(|e| Failure::operation(e.to_string()))?;
+        if let Some(expected) = &self.expected_missing {
+            let expected: Vec<String> = expected
+                .iter()
+                .map(|doc_id| doc_id.as_str().to_owned())
+                .collect();
+            if outcome.missing != expected {
+                return Err(Failure::operation(format!(
+                    "document sync reported missing {:?}, expected {:?}",
+                    outcome.missing, expected
+                )));
+            }
+        }
         self.returned_in_time(started)
     }
 }

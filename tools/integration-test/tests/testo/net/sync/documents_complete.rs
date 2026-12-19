@@ -128,3 +128,74 @@ fn a_document_already_held_does_not_hold_up_the_sync() {
     actions.push(all_docs_on_receiver());
     TestCase::from_actions(actions).execute();
 }
+
+/// The receiver asks for one document the sender holds and one no peer holds.
+/// The sync returns Ok after its timeout and names only the second as missing.
+#[test]
+#[mantra_macros::req_test("defra.net.sync.documents_complete")]
+fn a_partial_document_sync_reports_the_missing_ids() {
+    let mut actions = connected_peers();
+    actions.push(
+        NewNode {
+            common: on("db2"),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        AddCollection {
+            sdl: "type Users { name: String }".into(),
+            common: on("db2"),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "missing" })),
+            common: Common {
+                node: Some("db2".into()),
+                capture: captures([("missing", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "present" })),
+            common: Common {
+                node: Some(SENDER.into()),
+                capture: captures([("present", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        SyncDocs {
+            collection: "Users".into(),
+            concurrency: 1,
+            doc_ids: vec![Text::reference("present"), Text::reference("missing")],
+            expected_missing: Some(vec![Text::reference("missing")]),
+            within_millis: Some(6_000),
+            common: on(RECEIVER),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [{ "name": "present" }] }),
+            common: on(RECEIVER),
+            ..Default::default()
+        }
+        .into(),
+    );
+    TestCase::from_actions(actions).execute();
+}

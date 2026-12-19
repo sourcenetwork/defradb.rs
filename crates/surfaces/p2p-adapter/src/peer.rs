@@ -8,7 +8,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ExplicitReplayCapabilityInput, P2PError, P2POperations, P2pDocumentRequest, ReplicationFilters,
+    DocSyncOutcome, ExplicitReplayCapabilityInput, P2PError, P2POperations, P2pDocumentRequest,
+    ReplicationFilters,
 };
 
 /// Why a peer operation was refused. Each variant's text is Go's, or the
@@ -270,13 +271,14 @@ where
 }
 
 /// Go's `SyncDocuments`: fetch the heads of `doc_ids` from connected peers
-/// within `timeout`, or the adapter's default when none is given.
+/// within `timeout`, or the adapter's default when none is given. The outcome
+/// names the requested documents that did not merge before the call returned.
 pub async fn sync_documents<P>(
     p2p: &P,
     collection: &str,
     doc_ids: &[String],
     timeout: Option<Duration>,
-) -> crate::Result<()>
+) -> crate::Result<DocSyncOutcome>
 where
     P: P2POperations + ?Sized,
 {

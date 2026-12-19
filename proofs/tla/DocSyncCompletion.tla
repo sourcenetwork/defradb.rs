@@ -31,13 +31,14 @@
 \* caller is told Ok, except that a transport whose send confirms a reply
 \* (pinc: DocSyncDispatch::SEND_CONFIRMS_REPLY in
 \* crates/surfaces/p2p-adapter/src/doc_sync/dispatch.rs) says "timeout" when a
-\* peer never answered and nothing asked for merged. So Ok does not mean
-\* every document merged: after a timeout it
-\* means only that the sync stopped waiting. The fetches the replies start
-\* are best effort and a failed one is not driven again (the "Reply-driven
-\* DAG fetch" family); the caller owns completion and reads back what it
-\* needs. That is the contract before and after the fix, and the model
-\* states it as it is.
+\* peer never answered and nothing asked for merged. The returned
+\* DocSyncOutcome also names every asked document for which no merge was
+\* observed: it is empty on an early complete, and after a timeout it is the
+\* asked documents that did not merge. A peer's refused answer still lets the
+\* sync return Ok, with those documents in missing. The fetches the replies
+\* start are best effort and a failed one is not driven again (the
+\* "Reply-driven DAG fetch" family); the caller can retry the IDs the outcome
+\* names without looking every document up first.
 \*
 \* A peer may also answer with heads of an asked document that the node
 \* already holds and has merged: nothing is fetched or merged for it, so no
@@ -58,9 +59,11 @@
 \*   3. the sync keeps waiting after every peer's answer for every asked
 \*      document was handled and every report was read, when each asked
 \*      document was in some peer's answer - INV_NoWaitOnceEveryAnswerHandled.
+\*   4. the returned missing list differs from the asked documents that had
+\*      not merged when the sync returned - INV_OutcomeNamesMissing.
 \* What may happen, shown by a witness configuration: a timeout ends the sync
 \* with documents missing and the caller is told Ok (INV_OkMeansEveryDocMerged
-\* is not promised).
+\* is not promised); the missing list names those documents.
 \*
 \* The sync sends its requests in up to three rounds; a round that ends on
 \* its idle timeout sends them again. Here the rounds are one wait: sending
@@ -83,6 +86,9 @@
 \*                 reported nothing, so the sync waited out its timeouts.
 \*   Reject        models a terminal refusal that is reported without merging;
 \*                 RejectSpec includes it, while the fixed Spec does not.
+\*   OutcomeMode   "Missing": the returned missing list is the asked documents
+\*                 not merged at return; "Empty": the bug that always returns
+\*                 an empty list, so a partial timeout looks complete.
 
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -93,7 +99,8 @@ CONSTANTS
   CountReports,  \* TRUE: the code before the fix, counting reports
   FilterAsked,   \* TRUE: reports for documents not asked for are ignored
   HeldDocs,      \* the documents a peer may answer for with heads the node already merged
-  ReportHeld     \* TRUE: a document already merged here is reported when a peer's answer names it
+  ReportHeld,    \* TRUE: a document already merged here is reported when a peer's answer names it
+  OutcomeMode    \* "Missing": report asked-minus-merged; "Empty": the bug that drops it
 
 VARIABLES
   asked,      \* the documents the sync asked for (fixed for the run)
@@ -107,9 +114,10 @@ VARIABLES
   seen,       \* the sync's set of documents it read a report for and kept
   count,      \* the sync's count of reports it read and kept (the code before)
   state,      \* "waiting", "complete" (its rule said done, before any timeout) or "timedout"
-  result      \* what the caller is told: "none" yet, "ok" or "error" (the timeout error)
+  result,     \* what the caller is told: "none" yet, "ok" or "error" (the timeout error)
+  missing     \* the asked documents the returned outcome names as not merged
 
-vars == <<asked, holds, current, answered, arrived, merged, queue, published, seen, count, state, result>>  \* every variable
+vars == <<asked, holds, current, answered, arrived, merged, queue, published, seen, count, state, result, missing>>  \* every variable
 
 \* The sync's completion rule: the fix compares the set of documents it read
 \* reports for with the set it asked for; the code before compared a count of
@@ -133,9 +141,11 @@ Init ==                                   \* at the start:
   /\ count = 0                            \* nor counted anything
   /\ state = "waiting"                    \* the sync waits
   /\ result = "none"                      \* and has told the caller nothing
+  /\ missing = {}                         \* no outcome has been returned yet
 
 \* Peer p's head of document d arrives and merges; the merge handler reports it.
 Merge(p, d) ==
+  /\ state = "waiting"                    \* only before the sync returns
   /\ d \in holds[p]                       \* the peer holds a head the node lacks
   /\ <<p, d>> \notin arrived              \* and has not sent it yet
   /\ published < MaxReports               \* within the run's bound
@@ -143,38 +153,41 @@ Merge(p, d) ==
   /\ merged' = merged \cup {d}            \* the document merged
   /\ queue' = Append(queue, d)            \* its report is published
   /\ published' = published + 1           \* one more report
-  /\ UNCHANGED <<asked, holds, current, answered, seen, count, state, result>>  \* the sync has not read it yet
+  /\ UNCHANGED <<asked, holds, current, answered, seen, count, state, result, missing>>  \* the sync has not read it yet
 
 \* Peer p's answer names document d, and every head it names is merged here
 \* already: nothing is fetched or merged. With the fix the reply handler
 \* reports d; the code before reported nothing.
 AnswerHeld(p, d) ==
+  /\ state = "waiting"                    \* only before the sync returns
   /\ d \in current[p]                     \* every head p names for d is merged here
   /\ <<p, d>> \notin answered             \* and this answer was not handled yet
   /\ published < MaxReports               \* within the run's bound
   /\ answered' = answered \cup {<<p, d>>} \* the answer is handled
   /\ queue' = IF ReportHeld THEN Append(queue, d) ELSE queue  \* MUTATION report_held: no report
   /\ published' = IF ReportHeld THEN published + 1 ELSE published  \* one more report, if any
-  /\ UNCHANGED <<asked, holds, current, arrived, merged, seen, count, state, result>>  \* nothing merged
+  /\ UNCHANGED <<asked, holds, current, arrived, merged, seen, count, state, result, missing>>  \* nothing merged
 
 \* A merge already reported is reported again: the replication loop's own
 \* report of it, or a second peer's copy of a head the node already holds.
 Echo(d) ==
+  /\ state = "waiting"                    \* only before the sync returns
   /\ d \in merged                         \* only a document that merged
   /\ published < MaxReports               \* within the run's bound
   /\ queue' = Append(queue, d)            \* another report of it
   /\ published' = published + 1           \* one more report
-  /\ UNCHANGED <<asked, holds, current, answered, arrived, merged, seen, count, state, result>>  \* nothing else happened
+  /\ UNCHANGED <<asked, holds, current, answered, arrived, merged, seen, count, state, result, missing>>  \* nothing else happened
 
 \* Peer p's head of document d is terminally refused, and the old merge handler
 \* reports it anyway. Nothing merged, but the report can still complete the sync.
 Reject(p, d) ==
+  /\ state = "waiting"                    \* only before the sync returns
   /\ d \in holds[p]                       \* the peer holds a head the node lacks
   /\ <<p, d>> \notin arrived              \* that head has not merged
   /\ published < MaxReports               \* within the run's bound
   /\ queue' = Append(queue, d)            \* the false report is published
   /\ published' = published + 1           \* one more report
-  /\ UNCHANGED <<asked, holds, current, answered, arrived, merged, seen, count, state, result>>  \* nothing merged
+  /\ UNCHANGED <<asked, holds, current, answered, arrived, merged, seen, count, state, result, missing>>  \* nothing merged
 
 \* The sync reads the oldest report while its rule does not say done.
 Read ==
@@ -186,7 +199,7 @@ Read ==
      IN /\ seen' = IF keep THEN seen \cup {d} ELSE seen  \* the fix: the document joins the set
         /\ count' = IF keep THEN count + 1 ELSE count     \* the code before: one more report counted
   /\ queue' = Tail(queue)                 \* read
-  /\ UNCHANGED <<asked, holds, current, answered, arrived, merged, published, state, result>>  \* the rest stays
+  /\ UNCHANGED <<asked, holds, current, answered, arrived, merged, published, state, result, missing>>  \* the rest stays
 
 \* The rule says done: the sync stops waiting and returns.
 Finish ==
@@ -194,6 +207,7 @@ Finish ==
   /\ Done                                 \* the rule holds (at once when nothing was asked)
   /\ state' = "complete"                  \* complete
   /\ result' = "ok"                       \* the caller is told Ok
+  /\ missing' = IF OutcomeMode = "Missing" THEN asked \ merged ELSE {}  \* the unmerged asked documents
   /\ UNCHANGED <<asked, holds, current, answered, arrived, merged, queue, published, seen, count>>  \* the rest stays
 
 \* The idle timeout of its last round or the overall timeout fires, at any moment.
@@ -203,6 +217,7 @@ Timeout ==
   /\ result' \in IF seen \cap asked = {}  \* nothing asked for merged: on pinc, with a peer
                  THEN {"ok", "error"}     \* that never answered, the timeout error; else Ok
                  ELSE {"ok"}              \* something merged: Ok, with or without the rest
+  /\ missing' = IF OutcomeMode = "Missing" THEN asked \ merged ELSE {}  \* the unmerged asked documents
   /\ UNCHANGED <<asked, holds, current, answered, arrived, merged, queue, published, seen, count>>  \* the rest stays
 
 Next ==                                   \* any of these, in any order:
@@ -231,10 +246,15 @@ TypeOK ==                                 \* every variable holds what it should
   /\ count \in 0..MaxReports
   /\ state \in {"waiting", "complete", "timedout"}
   /\ result \in {"none", "ok", "error"}
+  /\ missing \subseteq Docs
 
 \* A sync that returns early, before any timeout, has every document it asked for merged.
 INV_CompleteMeansEveryDocMerged ==
   state = "complete" => asked \subseteq merged
+
+\* The returned outcome names exactly the asked documents that had not merged.
+INV_OutcomeNamesMissing ==
+  state # "waiting" => missing = asked \ merged
 
 \* A sync that has read a report for every document it asked for does not wait for more.
 INV_DoneOnceEveryDocReported ==

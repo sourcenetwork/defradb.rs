@@ -113,11 +113,11 @@ pub use transport_doc_pusher::{DbTransportDocPusher, TransportDocPusher};
 pub use transport_version_syncer::{DbTransportVersionSyncer, TransportVersionSyncer};
 
 pub use operations::{
-    ExplicitReplayCapabilityInput, ManageRequester, P2PError, P2POperations, P2PResult,
-    P2pDocumentInfo, P2pDocumentRequest, RemoteManageDocRef, RemoteManageOp, RemoteManageQueryOp,
-    RemoteManageQueryResult, ReplicationFilter, ReplicationFilters, ReplicatorInfo,
-    SyncBranchableRequest, SyncDocumentsRequest, SyncVersionsRequest, TransportPeerId,
-    MANAGE_UNAUTHORIZED,
+    DocSyncOutcome, ExplicitReplayCapabilityInput, ManageRequester, P2PError, P2POperations,
+    P2PResult, P2pDocumentInfo, P2pDocumentRequest, RemoteManageDocRef, RemoteManageOp,
+    RemoteManageQueryOp, RemoteManageQueryResult, ReplicationFilter, ReplicationFilters,
+    ReplicatorInfo, SyncBranchableRequest, SyncDocumentsRequest, SyncVersionsRequest,
+    TransportPeerId, MANAGE_UNAUTHORIZED,
 };
 pub use operations::{P2PError as Error, P2PResult as Result};
 

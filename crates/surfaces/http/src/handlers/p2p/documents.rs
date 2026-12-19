@@ -69,6 +69,7 @@ pub async fn sync_documents(
 
     peer::sync_documents(&*p2p, &body.collection_name, &body.doc_ids, timeout)
         .await
+        .map(|_| ())
         .map_err(sync_refused)?;
 
     Ok(Json(()))

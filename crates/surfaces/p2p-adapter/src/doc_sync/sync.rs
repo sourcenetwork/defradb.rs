@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::P2PResult;
+use crate::{DocSyncOutcome, P2PResult};
 use rapidhash::RapidHashSet;
 
 use crate::doc_sync::dispatch::DocSyncDispatch;
@@ -15,9 +15,11 @@ type DocSyncRequestObserver<P> = dyn Fn(&P, &p2p::message::DocSyncRequest) + Sen
 /// dispatches up to 16 sends at once. A send confirms a reply, so a silent peer
 /// with nothing merged is reported as a timeout.
 ///
-/// `Ok` returned before the timeouts means every asked document merged. `Ok`
-/// after the idle or overall timeout means only that the sync stopped
-/// waiting.
+/// The returned [`DocSyncOutcome`] names every asked document for which no
+/// merge was observed before the call stopped waiting. `missing` is empty only
+/// when every asked document merged. A peer that answers with an error, such
+/// as a rate-limit refusal, produces no merge events, so its documents appear
+/// in `missing`.
 #[cfg(test)]
 pub(crate) async fn sync_documents<D>(
     dispatch: Arc<D>,
@@ -26,7 +28,7 @@ pub(crate) async fn sync_documents<D>(
     doc_ids: Vec<String>,
     overall_timeout: std::time::Duration,
     parallelism: usize,
-) -> P2PResult<()>
+) -> P2PResult<DocSyncOutcome>
 where
     D: DocSyncDispatch + 'static,
     D::Peer: Clone + std::fmt::Display + 'static,
@@ -53,7 +55,7 @@ pub(crate) async fn sync_documents_tracked<D>(
     overall_timeout: std::time::Duration,
     parallelism: usize,
     on_request: Arc<DocSyncRequestObserver<D::Peer>>,
-) -> P2PResult<()>
+) -> P2PResult<DocSyncOutcome>
 where
     D: DocSyncDispatch + 'static,
     D::Peer: Clone + std::fmt::Display + 'static,
@@ -159,7 +161,12 @@ where
     if last_unanswered > 0 && merged.is_empty() {
         return Err(P2PError::transport("timeout while syncing doc"));
     }
-    Ok(())
+    let mut missing_seen = RapidHashSet::default();
+    let missing = doc_ids
+        .into_iter()
+        .filter(|doc_id| !merged.contains(doc_id) && missing_seen.insert(doc_id.clone()))
+        .collect();
+    Ok(DocSyncOutcome { missing })
 }
 
 /// What one dispatch round achieved.
@@ -406,9 +413,58 @@ mod tests {
 
         bus.publish(merge_report("bae-second"));
         match select(sync, window()).await {
-            Either::Left((result, _)) => result.expect("both documents merged"),
+            Either::Left((result, _)) => {
+                let outcome = result.expect("both documents merged");
+                assert!(outcome.missing.is_empty());
+            }
             Either::Right(_) => panic!("the sync kept waiting after both documents merged"),
         }
+    }
+
+    /// A sync that gets one of two asked documents back reports only the one
+    /// that did not merge.
+    #[nuclei::test]
+    async fn partial_merge_reports_only_the_missing_document() {
+        let bus = Arc::new(events::ChannelBus::default());
+        let dispatch = Arc::new(ReportingDispatch::new(Arc::clone(&bus), &["bae-first"]));
+
+        let outcome = super::sync_documents(
+            Arc::clone(&dispatch),
+            bus.as_ref(),
+            &p2p::network::Network::on(edge::testing::edge()),
+            vec!["bae-first".to_string(), "bae-second".to_string()],
+            Duration::from_millis(200),
+            1,
+        )
+        .await
+        .expect("one document merged");
+
+        assert_eq!(outcome.missing, vec!["bae-second".to_string()]);
+    }
+
+    /// A refused request is answered with an error reply, which completes the
+    /// send without publishing a merge report. All asked documents must still
+    /// be reported as missing, rather than reported as successfully synced.
+    #[nuclei::test]
+    async fn refused_request_reports_every_asked_document_missing() {
+        let dispatch = Arc::new(MixedDispatch::new(1, 0));
+        let bus = Arc::new(events::ChannelBus::default());
+
+        let outcome = super::sync_documents(
+            Arc::clone(&dispatch),
+            bus.as_ref(),
+            &p2p::network::Network::on(edge::testing::edge()),
+            vec!["bae-first".to_string(), "bae-second".to_string()],
+            Duration::from_millis(200),
+            1,
+        )
+        .await
+        .expect("the peer answered the request");
+
+        assert_eq!(
+            outcome.missing,
+            vec!["bae-first".to_string(), "bae-second".to_string()]
+        );
     }
 
     /// #1314 review: `timeout: "0"` is valid Go input. With peers and
@@ -445,7 +501,7 @@ mod tests {
         let dispatch = Arc::new(MixedDispatch::new(1, 0));
         let bus = Arc::new(events::ChannelBus::default());
 
-        super::sync_documents(
+        let outcome = super::sync_documents(
             Arc::clone(&dispatch),
             bus.as_ref(),
             &p2p::network::Network::on(edge::testing::edge()),
@@ -455,6 +511,7 @@ mod tests {
         )
         .await
         .expect("nothing was asked for, so nothing failed");
+        assert!(outcome.missing.is_empty());
     }
 
     /// The benign case the narrow rule protects: requests went out, peers had
@@ -466,7 +523,7 @@ mod tests {
         let dispatch = Arc::new(MixedDispatch::new(1, 0));
         let bus = Arc::new(events::ChannelBus::default());
 
-        super::sync_documents(
+        let outcome = super::sync_documents(
             Arc::clone(&dispatch),
             bus.as_ref(),
             &p2p::network::Network::on(edge::testing::edge()),
@@ -476,5 +533,6 @@ mod tests {
         )
         .await
         .expect("dispatch succeeded and the peer had nothing to send");
+        assert_eq!(outcome.missing, vec!["bae-does-not-matter".to_string()]);
     }
 }

@@ -82,6 +82,14 @@ pub struct ExplicitReplayCapabilityInput {
 
 pub use crate::error::{P2PError, P2PResult};
 
+/// The documents an explicit sync asked for that did not merge before it
+/// returned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DocSyncOutcome {
+    /// Requested document IDs for which no merge was observed.
+    pub missing: Vec<String>,
+}
+
 /// Raw transport-specific peer identifier.
 ///
 /// This is intentionally distinct from the address strings returned by
@@ -309,13 +317,15 @@ pub trait P2POperations: defra_core::thread_bounds::MaybeSendSync {
     ///
     /// `timeout` is the caller's deadline for the whole operation. `None` means
     /// `DEFAULT_DOC_SYNC_TIMEOUT`, matching the 5s Go falls back to when its
-    /// inherited context carries no deadline.
+    /// inherited context carries no deadline. The returned outcome names every
+    /// requested document for which no merge was observed before the operation
+    /// returned.
     async fn sync_documents(
         &self,
         collection_name: &str,
         doc_ids: Vec<String>,
         timeout: Option<std::time::Duration>,
-    ) -> P2PResult<()>;
+    ) -> P2PResult<DocSyncOutcome>;
 
     /// For each of `doc_ids`, whether replicator `peer_id` acknowledged the
     /// heads this node currently holds for it, with no retry outstanding. A

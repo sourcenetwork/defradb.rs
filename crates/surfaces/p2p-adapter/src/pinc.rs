@@ -8,8 +8,8 @@ use rapidhash::RapidHashSet;
 use crate::transport_doc_pusher::TransportDocPusher;
 use crate::transport_version_syncer::TransportVersionSyncer;
 use crate::{
-    ExplicitReplayCapabilityInput, P2PError, P2POperations, P2PResult, P2pDocumentInfo,
-    P2pDocumentRequest, ReplicationFilters, ReplicatorInfo, ReplicatorPushOptions,
+    DocSyncOutcome, ExplicitReplayCapabilityInput, P2PError, P2POperations, P2PResult,
+    P2pDocumentInfo, P2pDocumentRequest, ReplicationFilters, ReplicatorInfo, ReplicatorPushOptions,
     ReplicatorPushOptionsState, TransportPeerId,
 };
 
@@ -1136,7 +1136,7 @@ impl P2POperations for PincP2PAdapter {
         collection_name: &str,
         doc_ids: Vec<String>,
         timeout: Option<std::time::Duration>,
-    ) -> P2PResult<()> {
+    ) -> P2PResult<DocSyncOutcome> {
         self.check_nac(acp::nac::NodePermission::P2pSyncDocuments)
             .await?;
         let pusher = self

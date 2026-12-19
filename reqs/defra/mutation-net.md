@@ -510,11 +510,11 @@ A node that holds none of a document with 31 updates, told of its next head, fet
 # `defra.net.sync.documents_complete`: A document sync returns once every asked document merged
 
 - **Parents:** ["go.net.sync.documents"]
-- **Scenarios:** ["net::sync::documents_complete::a_document_sync_returns_once_every_asked_document_merged"]
+- **Scenarios:** ["net::sync::documents_complete::a_document_sync_returns_once_every_asked_document_merged", "net::sync::documents_complete::a_partial_document_sync_reports_the_missing_ids"]
 
 `SyncDocuments` on a node, asking one peer over pinc for six documents the node lacks, returns only after all six have merged: a query on the node right after the call returns all six. A merge reported more than once does not stand in for another document, and once every asked document has merged the call does not wait for more reports. A composite terminally refused without being applied is not reported as merged, so it cannot complete the sync early.
 
-The wait is per document, not per head, and in that it differs from Go. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync returns once each asked document has merged at least one head, so when two peers hold different heads of one document it can return after the first merges, with the second still on its way. A sync that ends on its timeout returns `Ok` with documents still missing, as before.
+The wait is per document, not per head, and in that it differs from Go. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync returns once each asked document has merged at least one head, so when two peers hold different heads of one document it can return after the first merges, with the second still on its way. A sync that ends on its timeout returns `Ok` with documents still missing, as before; the returned `DocSyncOutcome::missing` list names exactly the asked documents that did not merge, in request order, with no merged document in it. A request a peer refuses (for example under its rate limiter) merges nothing and likewise reports every asked document it did not get. The HTTP, CLI and C APIs keep their existing replies.
 
 # `defra.net.sync.documents_already_held`: A document already held does not hold up a sync
 
