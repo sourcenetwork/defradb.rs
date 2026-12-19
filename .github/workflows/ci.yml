@@ -240,11 +240,11 @@ jobs:
             // included. queue-failure-labels.yml adds the label of each job that
             // ejected the pull request from the queue.
             const labels = pr && !lower ? context.payload.pull_request.labels.map((l) => l.name) : [];
-            // A pull request runs only Merge gate's own review checks, plus the jobs
-            // its ci:<job> labels name. The merge queue runs the suite for it, once per
-            // stack; ci:full brings it back on the pull request, at the top of its stack
-            // or in none. perf-pr.yml and native-consumer.yml repeat this predicate for
-            // their own suites.
+            // A pull request runs Merge gate's own review checks and the cheap hosted
+            // checks every pull request gets, plus the jobs its ci:<job> labels name.
+            // The merge queue runs the suite for it, once per stack; ci:full brings it
+            // back on the pull request, at the top of its stack or in none. perf-pr.yml
+            // and native-consumer.yml repeat this predicate for their own suites.
             const single = pr && (lower || !labels.includes('ci:full'));
             // The tree this run tests. A pull request run tests its head merged with
             // its base, which is not always the head's own tree.
@@ -336,13 +336,15 @@ jobs:
             // name; one below the top of a stack reads no labels at all.
             const full = !reused && !single;
             // Every gate below is a plain boolean, so a skipped job is a job the
-            // scope did not ask for, whenever it was skipped. `fast` is the cheap
-            // checks (lint, dependency checks, docs, OpenAPI); `full` is the tree
-            // jobs (unit tests, binaries, testo), with `binaries`, `go` and `testo`
-            // set below for a labelled job too; `code_shape` the lint tools. A
-            // single pull request asks for none of them: only Merge gate's own
-            // checks, Format and scripts, C API compatibility, which all compile
-            // nothing, and the jobs its ci:<job> labels name.
+            // scope did not ask for, whenever it was skipped. `fast` is the suite's
+            // quick checks (lint, dependency checks, docs, OpenAPI); `full` is the
+            // tree jobs (unit tests, binaries, testo), with `binaries`, `go` and
+            // `testo` set below for a labelled job too; `code_shape` the lint tools.
+            // A single pull request asks for none of them: besides Merge gate's own
+            // checks, Format and scripts, C API compatibility and the cheap CAR
+            // format check, it runs only the jobs its ci:<job> labels name. A pull
+            // request below the top of a stack reads no labels, so it runs those
+            // same checks and nothing else.
             const fast = !reused && !single;
             const codeShape = !codeShapeReused && !single;
             core.setOutput('single', single ? 'true' : 'false');
@@ -357,11 +359,14 @@ jobs:
             // instead of sccache; the COMPILER_CACHE variable switches every run.
             core.setOutput('compiler_cache', labels.includes('cache:kache') ? 'kache' : (process.env.COMPILER_CACHE || 'sccache'));
             core.setOutput('heavy', heavy ? 'true' : 'false');
+            // Every pull request, including one below the top of its stack, checks
+            // the CAR backup sample on a hosted runner, so a stale sample fails the
+            // pull request rather than ejecting a queue group.
             const run = {
               feature_checks: want('feature-checks'),
               feature_tests: want('feature-tests'),
               wasm: want('wasm'),
-              car_format: want('car-format'),
+              car_format: want('car-format') || pr,
               lean: want('lean'),
               // The io variants are Conformance lanes, so their label runs Conformance.
               conformance: want('conformance') || want('io-variants'),
@@ -1029,7 +1034,8 @@ jobs:
   # A backup file is a CAR a go-car reader must accept and a zstd reader must
   # decompress: the sample the crate writes is decompressed with `zstd -d` and
   # listed with go-car's `car`, and the block count must be the one the sample
-  # test asserts. Cheap on purpose: one test, one Go install, no node.
+  # test asserts. Cheap on purpose: one test, one Go install, no node, so every
+  # pull request runs it, a single one included.
   car-format:
     name: CAR format check
     needs: ci-scope

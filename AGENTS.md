@@ -619,8 +619,9 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
 
 - **A single PR runs no suite.** A single PR is one that carries no `ci:full`
   label. It runs only `Validate title`, `Merge gate`'s own review checks,
-  `Format and scripts` (formatting and CI's own script tests) and `C API
-  compatibility`: nothing that compiles the workspace. The merge
+  `Format and scripts` (formatting and CI's own script tests), `C API
+  compatibility` and the cheap `CAR format check`: nothing that compiles the
+  workspace. The merge
   queue runs the suite for it, once for the stack carrying it. Single-PR CI was
   most of the runner-hours CI spent. The one exception is a single PR touching
   the Vera provider, its `vera` test binary or the native consumer driver: that
@@ -630,16 +631,18 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   native consumer included. `ci:<job>` runs only the named queue job, with the
   builds it needs (integration binaries, the Go binary), and leaves the PR
   single otherwise: no fast checks, unit tests, in-process testo, benchmark or
-  native consumer. `ci:macos` runs the macOS unit tests.
+  native consumer. Every pull request still runs `Format and scripts`, `C API
+  compatibility` and `CAR format check`. `ci:macos` runs the macOS unit tests.
   `cache:kache` compiles the PR's Linux jobs through kache instead of sccache
   (the `COMPILER_CACHE` repository variable switches every run); it adds no
   jobs, so it leaves a single PR single.
 - **Only the top of a stack runs CI.** A PR below the top of its stack runs as
-  a single PR whatever its labels, on every push and label event: no suite, no
-  quick benchmark, no native consumer, no macOS tests, and no `ci-approval`
-  wait. The top's run holds every commit below it, and the native consumer at
-  the top reads the whole stack's diff against main, so a Vera provider change
-  low in the stack is still qualified once. Put `ci:` labels on the top.
+  a single PR whatever its labels, on every push and label event: the single
+  PR's own checks, no suite, no quick benchmark, no native consumer, no macOS
+  tests, and no `ci-approval` wait. The top's run holds every commit below it,
+  and the native consumer at the top reads the whole stack's diff against main,
+  so a Vera provider change low in the stack is still qualified once. Put `ci:`
+  labels on the top.
 - **A run that bills runners waits for a maintainer.** A single PR's CI runs
   only on GitHub's hosted runners and starts at once. A PR with a `ci:` label,
   or a batch's branch, starts CI only once a member of
