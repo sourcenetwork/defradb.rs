@@ -141,6 +141,7 @@ pub use ::zanzibar::{
 // Re-export NAC types
 pub use nac::{
     create_node_policy, is_valid_nac_relation, validate_node_policy, NacStatus, NodeACP,
-    NodeAcpOperations, NodePermission, ADMIN_RELATION as NAC_ADMIN_RELATION, NODE_OBJECT_ID,
-    NODE_POLICY_ID, NODE_RESOURCE_NAME, OWNER_RELATION as NAC_OWNER_RELATION, VALID_NAC_RELATIONS,
+    NodeAcpOperations, NodePermission, TransactionNodeACP, ADMIN_RELATION as NAC_ADMIN_RELATION,
+    NODE_OBJECT_ID, NODE_POLICY_ID, NODE_RESOURCE_NAME, OWNER_RELATION as NAC_OWNER_RELATION,
+    VALID_NAC_RELATIONS,
 };

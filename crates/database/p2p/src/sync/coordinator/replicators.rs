@@ -6,10 +6,7 @@ use crate::error::Result;
 use crate::replicator::{ReplicationFilters, ReplicatorInfo};
 use crate::transport::{P2PTransport, PeerId};
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Set (add/update) a replicator for the specified collections.
     pub async fn create_replicator(
         &self,

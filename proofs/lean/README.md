@@ -271,4 +271,5 @@ shows that re-seeding the view to the committed priority before merging
 guarantees no delta can drop the field below its committed priority (no clobber);
 `unreconciled_merge_can_clobber` is the constructive witness that, without the
 reconcile, the bug is reachable — the live repro, encoded in Lean. The fix lives
+| `ParkedHeadHints.per_origin_bounded`, `total_bounded`, `bytes_bounded`, `duplicate_not_parked`, `expired_not_replayed`, `oversized_refused`, `take_origin_only`, `oversized_outcome`, `duplicate_outcome`, `inserted_outcome` | Relayed head hints parked for an unroutable origin stay within their per-origin, total and byte bounds, never park a duplicate, expire without replay, report oversized, duplicate and inserted outcomes explicitly, and replay removes only the connecting origin. | `crates/database/p2p/src/sync/coordinator/parked_hints.rs` |
 in `crates/database/db/src/merge/merge_handler/field_state.rs` (`reseed_from_document`).

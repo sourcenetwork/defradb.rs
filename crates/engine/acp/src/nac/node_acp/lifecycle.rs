@@ -5,12 +5,9 @@ use identity::Did;
 use super::{NacStatus, NodeACP, DISABLED_RELATION, NODE_OBJECT_ID};
 use crate::error::{Error, Result};
 use crate::nac::policy::{create_node_policy, NODE_POLICY_ID, NODE_RESOURCE_NAME, OWNER_RELATION};
-use zanzibar::{Relationship, ZanzibarStore};
+use zanzibar::Relationship;
 
-impl<S> NodeACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NodeACP {
     /// Enable NAC with the given owner identity.
     ///
     /// The owner identity has full control over the node and can grant
