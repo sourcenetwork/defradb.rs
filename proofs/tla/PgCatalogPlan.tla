@@ -61,8 +61,8 @@ INV_Columns == \A i \in DOMAIN replies : replies[i][1] = header \* The first par
 INV_Limit == \A i \in DOMAIN replies : replies[i][2] = i - 1 \* Reply numbers start at one; the limits are zero then one.
 \* A client describes a JOIN filter and then runs it. Both must resolve each name
 \* using the full schema before choosing type hints, even if no rows exist.
-\* Rust: handler/query_join/predicate.rs hints, query_join/bind.rs qualified_source,
-\* unqualified_source and resolve_field; bridge/params.rs parameter_literal.
+\* Rust: handler/query_join/predicate.rs PredicateScope::resolve, query_join/bind.rs
+\* Column::find and Column::resolve; bridge/params.rs parameter_literal.
 \* This second specification uses two input slots and one identifier at a time.
 Slots == {"Left", "Right"}                               \* Left and right input occurrences.
 BindingInit == /\ fields \in SUBSET Slots                 \* Which inputs have the requested field?
