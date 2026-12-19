@@ -254,13 +254,8 @@ pub(super) fn parse_field_to_mutation<'source>(
         return Ok(mutation);
     }
 
-    let (fields, mapping) = parse_selection_set(
-        &field.selection_set,
-        &collection_name,
-        variables,
-        fragments,
-        visiting,
-    )?;
+    let (fields, mapping) =
+        parse_selection_set(&field.selection_set, variables, fragments, visiting)?;
 
     // All mutations return [TypeName], which is an object type requiring a sub selection.
     if fields.is_empty() {

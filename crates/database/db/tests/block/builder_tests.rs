@@ -9,6 +9,7 @@ use defra_core::block::Block;
 use defra_core::block::CompositeDeltaPayload;
 use defra_core::block::CrdtDelta;
 use defra_core::encryption::EncryptionConfig;
+use defra_core::{BlobValue, PieceHash};
 use document::Document;
 use document::NormalValue;
 use std::sync::Arc;
@@ -56,6 +57,44 @@ fn test_build_blocks_creates_proper_structure() {
     .unwrap()
 }
 
+/// A block's statement that its document has no owner is part of the block,
+/// so the CID a DocID derives from carries it too.
+#[test]
+fn test_no_owner_stays_in_the_identity_view() {
+    let composite = |no_owner: bool| {
+        let mut block = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: "schema-v1".to_string(),
+                status: 1,
+                priority: 1,
+            }),
+            Vec::new(),
+            Vec::new(),
+        );
+        block.no_owner = no_owner;
+        block
+    };
+
+    let owned = composite(false);
+    let ownerless = composite(true);
+
+    assert!(ownerless
+        .identity_view(|_| None)
+        .to_dag_cbor()
+        .unwrap()
+        .windows(b"noOwner".len())
+        .any(|window| window == b"noOwner"));
+    assert_ne!(
+        identity_cid(&ownerless),
+        identity_cid(&owned),
+        "the CID the DocID derives from must tell the two blocks apart"
+    );
+    assert_ne!(
+        derive_genesis_doc_id(&ownerless.generate_cid().unwrap(), &ownerless, []),
+        derive_genesis_doc_id(&owned.generate_cid().unwrap(), &owned, [])
+    );
+}
+
 #[test]
 fn test_build_blocks_derives_doc_id_from_genesis_cid() {
     workers::block_on(async {
@@ -74,6 +113,79 @@ fn test_build_blocks_derives_doc_id_from_genesis_cid() {
         .unwrap();
         assert_eq!(result.doc_id, derive_doc_id(&result.cid));
         assert!(result.doc_id.starts_with("bae-"));
+    })
+    .unwrap()
+}
+
+/// A Blob field's document ID comes from `{hash, size}`, so the same bytes
+/// stored inline and cut into pieces give one ID, and other bytes another.
+#[test]
+fn test_blob_doc_id_uses_identity_not_storage_form() {
+    workers::block_on(async {
+        let bytes = b"talk.wav".to_vec();
+        let inline = BlobValue::inline(bytes.clone());
+        let pieces = BlobValue::with_body(
+            inline.id(),
+            defra_core::BlobBody::Pieces(PieceHash::of(&bytes)),
+        )
+        .expect("a root names any value");
+        let other = BlobValue::inline(b"talk.wav ".to_vec());
+
+        async fn doc_id_of(blob: BlobValue) -> String {
+            let mut doc = Document::new(crate::common::schema::open_collection(&["audio"]));
+            doc.set("audio", NormalValue::Blob(blob)).unwrap();
+            let blockstore = make_test_blockstore();
+            build_blocks_from_document(
+                &storage::Crdts::default(),
+                &doc,
+                &crate::common::schema::version("schema-v1"),
+                &blockstore,
+            )
+            .await
+            .unwrap()
+            .doc_id
+        }
+
+        assert_eq!(doc_id_of(inline).await, doc_id_of(pieces).await);
+        assert_ne!(
+            doc_id_of(BlobValue::inline(bytes)).await,
+            doc_id_of(other).await
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn test_blob_block_data_keeps_its_bytes() {
+    workers::block_on(async {
+        let bytes = b"talk.wav".to_vec();
+        let mut doc = Document::new(crate::common::schema::open_collection(&["audio"]));
+        doc.set("audio", NormalValue::Blob(BlobValue::inline(bytes.clone())))
+            .unwrap();
+        let blockstore = make_test_blockstore();
+        let result = build_blocks_from_document(
+            &storage::Crdts::default(),
+            &doc,
+            &crate::common::schema::version("schema-v1"),
+            &blockstore,
+        )
+        .await
+        .unwrap();
+
+        // A block carries the value whole, so a peer that receives it has the
+        // bytes and needs no other block to read them.
+        let field_bytes = blockstore
+            .get(&result.field_cids[0])
+            .await
+            .unwrap()
+            .unwrap();
+        let field_block = Block::from_dag_cbor(&field_bytes).unwrap();
+        let CrdtDelta::Lww(delta) = &field_block.delta else {
+            panic!("a Blob field is an LWW block: {:?}", field_block.delta);
+        };
+        let blob = BlobValue::from_cbor(&delta.data).unwrap();
+        assert_eq!(blob.inline_bytes(), Some(bytes.as_slice()));
+        assert_eq!(blob, BlobValue::inline(bytes));
     })
     .unwrap()
 }

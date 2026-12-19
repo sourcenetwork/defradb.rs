@@ -98,7 +98,11 @@ fn whole_document_put_preserves_only_untouched_legacy_registers() {
         let collection = db.get_collection("Parted").unwrap().unwrap();
         let mut doc = Document::new(collection.schema_arc());
         doc.set("numbers", NormalValue::IntArray(vec![1])).unwrap();
-        doc.set("content", NormalValue::Bytes(vec![2])).unwrap();
+        doc.set(
+            "content",
+            NormalValue::Blob(defra_core::BlobValue::inline(vec![2])),
+        )
+        .unwrap();
         doc.set("score", NormalValue::Float32(1.5)).unwrap();
         for field in ["xs", "ys"] {
             doc.set(field, NormalValue::Float32Array(vec![1.0])).unwrap();

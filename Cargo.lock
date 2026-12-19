@@ -3176,6 +3176,7 @@ dependencies = [
  "multihash",
  "multihash-codetable",
  "nuclei",
+ "pieces",
  "proptest",
  "rand 0.10.3",
  "rapidhash",

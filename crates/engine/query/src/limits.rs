@@ -24,6 +24,9 @@ pub const DEFAULT_MAX_FRAGMENT_NESTING: usize = 32;
 /// indexes before its query is refused.
 pub const DEFAULT_MAX_JOIN_ROWS: usize = 1_000_000;
 
+/// Default cap on the value bytes one Blob response carries, in bytes.
+pub const DEFAULT_MAX_BLOB_RESPONSE_BYTES: u64 = 1_048_576;
+
 /// Configurable limits applied while parsing and executing queries.
 ///
 /// A value of `0` disables the depth, width, filter and join-row limits; the fragment
@@ -37,6 +40,8 @@ pub struct QueryLimits {
     /// The most target documents one general join (`_join`) indexes before
     /// its query is refused.
     pub max_join_rows: usize,
+    /// The most Blob value bytes one response carries (`0` caps nothing).
+    pub max_blob_response_bytes: u64,
 }
 
 impl Default for QueryLimits {
@@ -47,6 +52,7 @@ impl Default for QueryLimits {
             max_filter_depth: DEFAULT_MAX_FILTER_DEPTH,
             max_fragment_nesting: DEFAULT_MAX_FRAGMENT_NESTING,
             max_join_rows: DEFAULT_MAX_JOIN_ROWS,
+            max_blob_response_bytes: DEFAULT_MAX_BLOB_RESPONSE_BYTES,
         }
     }
 }

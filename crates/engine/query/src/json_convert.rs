@@ -18,6 +18,7 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<JsonValue> {
         NormalValue::Float32(f) => float32_to_json(*f),
         NormalValue::String(s) => Ok(JsonValue::String(s.clone())),
         NormalValue::Bytes(b) => bytes_to_json(b),
+        NormalValue::Blob(blob) => Ok(document::encoding::blob_to_json(blob)),
         NormalValue::Time(t) => Ok(JsonValue::String(format_time_rfc3339_nano(t))),
         NormalValue::Json(j) => Ok(j.clone()),
         NormalValue::UnrenderableJson(_) => Err(document::Error::StoredJsonTooDeep.into()),
@@ -426,5 +427,37 @@ mod tests {
             normal_value_to_json(&NormalValue::String("hello".to_string())).unwrap(),
             JsonValue::String("hello".to_string())
         );
+    }
+
+    /// A Blob reads as its identity and base64 bytes, the object `defra.blob.read` names.
+    #[test]
+    fn test_normal_value_blob_is_its_identity_and_base64_bytes() {
+        let blob = NormalValue::Blob(defra_core::BlobValue::inline(b"hello".to_vec()));
+        assert_eq!(
+            normal_value_to_json(&blob).unwrap(),
+            serde_json::json!({
+                "hash": defra_core::BlobValue::inline(b"hello".to_vec())
+                    .id()
+                    .to_cid()
+                    .to_string(),
+                "size": 5,
+                "bytes": "aGVsbG8=",
+            })
+        );
+    }
+
+    /// A Blob whose bytes the node does not hold reports its identity alone,
+    /// never bytes it has not read.
+    #[test]
+    fn test_normal_value_blob_without_bytes_is_its_identity() {
+        let inline = defra_core::BlobValue::inline(b"hello".to_vec());
+        let identity = NormalValue::Blob(inline.identity_only());
+        let json = normal_value_to_json(&identity).unwrap();
+        assert_eq!(json["size"], serde_json::json!(5));
+        assert_eq!(
+            json["hash"],
+            JsonValue::String(inline.id().to_cid().to_string())
+        );
+        assert!(json.get("bytes").is_none(), "{json:?}");
     }
 }

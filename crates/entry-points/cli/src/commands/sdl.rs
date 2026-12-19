@@ -101,6 +101,12 @@ impl SdlGenerateArgs {
         let cursor_query_type = query::schema_gen::generate_cursor_query_type(&collection_refs);
         let query_type = query::schema_gen::generate_query_type(&collection_refs);
         let mutation_type = query::schema_gen::generate_mutation_type(&collection_refs);
+        let has_blob = collections
+            .iter()
+            .any(|collection| collection.fields.iter().any(|field| field.kind.is_blob()));
+        if has_blob {
+            output_parts.push(query::schema_gen::generate_blob_type().to_sdl());
+        }
         output_parts.push(page_info_type.to_sdl());
         output_parts.push(cursor_query_type.to_sdl());
         output_parts.push(query_type.to_sdl());

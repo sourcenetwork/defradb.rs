@@ -510,6 +510,7 @@ impl<'a> ScopeCollector<'a> {
                         }
                     }
                     Requestable::Similarity(_) => {}
+                    Requestable::Blob(_) => {}
                 }
             }
             Ok(())

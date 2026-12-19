@@ -40,6 +40,9 @@ async fn build_blocks_from_document_erased(
     let collection_version_id = schema.version_id.as_str();
     let mut field_links: Vec<DAGLink> = Vec::new();
     let mut field_cids: Vec<Cid> = Vec::new();
+    // Each linked block's identity view CID, which the document's ID reads in
+    // place of the stored one so a Blob's storage form never reaches the ID.
+    let mut identity_links: Vec<(Cid, Cid)> = Vec::new();
 
     let immutable = compute_immutable_block(doc, schema, None, None, None)
         .map_err(|error| error.to_string())?;
@@ -97,6 +100,9 @@ async fn build_blocks_from_document_erased(
         // Add link to composite
         field_links.push(DAGLink::new(field_name.clone(), field_cid));
         field_cids.push(field_cid);
+        if let Some(identity) = identity_cid(&field_block) {
+            identity_links.push((field_cid, identity));
+        }
     }
 
     if let Some(block) = immutable {
@@ -106,6 +112,12 @@ async fn build_blocks_from_document_erased(
             .map_err(|e| format!("Failed to store immutable block: {}", e))?;
         field_links.push(block.link());
         field_cids.push(block.cid);
+        if let Some(identity) = Block::from_dag_cbor(&block.bytes)
+            .ok()
+            .and_then(|parsed| identity_cid(&parsed))
+        {
+            identity_links.push((block.cid, identity));
+        }
     }
 
     // Create the Composite delta payload
@@ -140,7 +152,7 @@ async fn build_blocks_from_document_erased(
     Ok(BlockResult {
         cid: composite_cid,
         block: composite_bytes.into(),
-        doc_id: derive_doc_id(&composite_cid),
+        doc_id: derive_genesis_doc_id(&composite_cid, &composite_block, identity_links),
         field_cids,
         encryption_cids: vec![],
     })

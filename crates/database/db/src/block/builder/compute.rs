@@ -83,6 +83,9 @@ pub(crate) fn compute_document_blocks_with_inputs(
     let mut field_links: Vec<DAGLink> = Vec::with_capacity(field_count);
     let mut field_cids: Vec<Cid> = Vec::with_capacity(field_count);
     let mut encryption_cids: Vec<Cid> = Vec::new();
+    // Each linked block's identity view CID, which the document's ID reads in
+    // place of the stored one so a Blob's storage form never reaches the ID.
+    let mut identity_links: Vec<(Cid, Cid)> = Vec::with_capacity(field_count.saturating_add(1));
 
     let priority: u64 = 1; // Always 1 for creates
                            // The first input this pass is missing. The pass goes on past it, so
@@ -257,6 +260,9 @@ pub(crate) fn compute_document_blocks_with_inputs(
 
         field_links.push(DAGLink::new(field_name.clone(), field_cid));
         field_cids.push(field_cid);
+        if let Some(identity) = identity_cid(&field_block) {
+            identity_links.push((field_cid, identity));
+        }
     }
 
     // The composite links every field block, so it waits for all of them.
@@ -276,6 +282,12 @@ pub(crate) fn compute_document_blocks_with_inputs(
         ));
         field_links.push(block.link());
         field_cids.push(block.cid);
+        if let Some(identity) = Block::from_dag_cbor(&block.bytes)
+            .ok()
+            .and_then(|parsed| identity_cid(&parsed))
+        {
+            identity_links.push((block.cid, identity));
+        }
     }
 
     let composite_payload = CompositeDeltaPayload {
@@ -337,7 +349,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
         block_result: BlockResult {
             cid: composite_cid,
             block: composite_bytes,
-            doc_id: derive_doc_id(&composite_cid),
+            doc_id: derive_genesis_doc_id(&composite_cid, &composite_block, identity_links),
             field_cids,
             encryption_cids,
         },

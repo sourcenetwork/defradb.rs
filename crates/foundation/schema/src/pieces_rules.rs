@@ -4,8 +4,8 @@
 use thiserror::Error;
 
 use crate::{
-    CollectionVersion, FieldDescription, FieldKind, PieceSettings, ScalarKind,
-    DEFAULT_PIECE_CUTTER, DEFAULT_PIECE_CUTTER_VERSION,
+    CollectionVersion, FieldDescription, FieldKind, PieceSettings, DEFAULT_PIECE_CUTTER,
+    DEFAULT_PIECE_CUTTER_VERSION,
 };
 
 /// The smallest piece a `Blob` field may cut, in KiB.
@@ -188,8 +188,5 @@ pub fn ensure_piece_settings_kept(
 
 /// Whether `field` holds a `Blob`'s bytes, and so may carry `@pieces`.
 pub fn is_blob_field(field: &FieldKind) -> bool {
-    matches!(
-        field.as_scalar(),
-        Some(ScalarKind::Blob | ScalarKind::NillableBlob)
-    )
+    field.is_blob()
 }

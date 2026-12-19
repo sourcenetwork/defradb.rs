@@ -2,7 +2,7 @@
 
 use schema::CollectionVersion;
 
-use crate::document::DocumentMapping;
+use crate::document::{BlobRead, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::mapper::cursor::{CursorAliases, CursorPageInfoFields, CursorParams};
 use crate::mapper::filter::Filter;
@@ -297,6 +297,79 @@ impl FullTextSearch {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlobSlice {
+    /// Signed so a negative argument is refused by name, at projection.
+    pub offset: i64,
+    /// `None` reads the rest of the value.
+    pub length: Option<i64>,
+}
+
+impl BlobSlice {
+    pub fn new(offset: i64, length: Option<i64>) -> Self {
+        Self { offset, length }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlobSelection {
+    pub field: Field,
+    pub hash: bool,
+    pub size: bool,
+    pub bytes: bool,
+    pub slice: Option<BlobSlice>,
+    /// The most bytes one response carries; `0` caps nothing.
+    pub cap: u64,
+}
+
+impl BlobSelection {
+    pub fn new(field: Field) -> Self {
+        Self {
+            field,
+            hash: false,
+            size: false,
+            bytes: false,
+            slice: None,
+            cap: crate::limits::DEFAULT_MAX_BLOB_RESPONSE_BYTES,
+        }
+    }
+
+    pub fn with_hash(mut self) -> Self {
+        self.hash = true;
+        self
+    }
+
+    pub fn with_size(mut self) -> Self {
+        self.size = true;
+        self
+    }
+
+    pub fn with_bytes(mut self, slice: Option<BlobSlice>) -> Self {
+        self.bytes = slice.is_none();
+        self.slice = slice;
+        self
+    }
+
+    pub fn read(&self, collection: &str) -> BlobRead {
+        BlobRead::of(self, collection)
+    }
+
+    pub fn into_nested_select(self) -> Select {
+        let mut select = Select::new(self.field.name.clone());
+        select.field = self.field;
+        if self.hash {
+            select.fields.push(Requestable::Field(Field::new("hash")));
+        }
+        if self.size {
+            select.fields.push(Requestable::Field(Field::new("size")));
+        }
+        if self.bytes || self.slice.is_some() {
+            select.fields.push(Requestable::Field(Field::new("bytes")));
+        }
+        select
+    }
+}
+
 /// Requestable items in a select (field, aggregate, sub-select, similarity, or full-text search)
 #[derive(Debug, Clone, PartialEq)]
 pub enum Requestable {
@@ -304,12 +377,27 @@ pub enum Requestable {
     Field(Field),
     /// Nested select (for relations)
     Select(Box<Select>),
+    /// A Blob field, read as `{hash size bytes}` rather than as a scalar.
+    Blob(Box<BlobSelection>),
     /// Aggregate function
     Aggregate(Aggregate),
     /// Similarity computation (dot product)
     Similarity(Similarity),
     /// Full-text search scoring (BM25)
     FullTextSearch(FullTextSearch),
+}
+
+impl Requestable {
+    pub fn field_name(&self) -> &str {
+        match self {
+            Self::Field(field) => &field.name,
+            Self::Select(select) => &select.field.name,
+            Self::Blob(blob) => &blob.field.name,
+            Self::Aggregate(aggregate) => aggregate.aggregate_type.as_str(),
+            Self::Similarity(similarity) => &similarity.target_field,
+            Self::FullTextSearch(fts) => fts.output_name(),
+        }
+    }
 }
 
 /// Aggregate function type

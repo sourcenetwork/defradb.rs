@@ -43,7 +43,14 @@ impl QueryRunner {
             .get_collection(&select.collection_name)
             .await?
             .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?;
-        plan::validate_root_select(select, &collection)?;
+        // A nested select's filter and order read their own collection, so the
+        // loaded collections are needed to check them here as a run would.
+        if plan::validation_needs_collections(select) {
+            let collections = self.prediction_collections().await?;
+            plan::validate_root_select_in(select, &collection, &collections)?;
+        } else {
+            plan::validate_root_select(select, &collection)?;
+        }
 
         // Check if this query has nested selections (relations)
         let has_nested = select

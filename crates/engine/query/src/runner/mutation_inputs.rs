@@ -56,8 +56,15 @@ impl QueryRunner {
         select.show_deleted = show_deleted;
 
         let mut warnings = Vec::new();
+        let mut refusals = Vec::new();
         let result = self
-            .execute_select_internal(&select, fetcher, caller_identity, &mut warnings)
+            .execute_select_internal(
+                &select,
+                fetcher,
+                caller_identity,
+                &mut warnings,
+                &mut refusals,
+            )
             .await?;
         let items = result.as_array().ok_or_else(|| {
             crate::error::QueryError::internal("filtered document selection returned a non-list")
@@ -202,7 +209,11 @@ impl QueryRunner {
     }
 
     /// Build document mapping for mutation result fields.
-    pub(crate) fn build_mutation_mapping(&self, mutation: &Mutation) -> Result<DocumentMapping> {
+    pub(crate) fn build_mutation_mapping(
+        &self,
+        mutation: &Mutation,
+        collection: &schema::CollectionVersion,
+    ) -> Result<DocumentMapping> {
         let mut mapping = DocumentMapping::new();
 
         // Always reserve index 0 for _docID (matches Go DefraDB DocumentMapping pattern).
@@ -211,16 +222,55 @@ impl QueryRunner {
 
         // Add requested fields (starting at index 1+ since 0 is reserved for _docID)
         let mut has_docid_render = false;
-        for field in mutation.requested_fields() {
-            if field.name == "_docID" {
-                // _docID is already at index 0, just add render key
-                mapping.add_render_key(0, field.output_name());
-                has_docid_render = true;
-                continue;
+        for requestable in &mutation.fields {
+            match requestable {
+                Requestable::Field(field) => {
+                    if field.name == "_docID" {
+                        // _docID is already at index 0, just add render key
+                        mapping.add_render_key(0, field.output_name());
+                        has_docid_render = true;
+                        continue;
+                    }
+                    let index = mapping.next_index();
+                    mapping.add_schema_field_named(collection, index, &field.name);
+                    mapping.add_render_key(index, field.output_name());
+                }
+                Requestable::Blob(blob) => {
+                    let index = mapping.next_index();
+                    mapping.add_schema_field_named(collection, index, &blob.field.name);
+                    if collection
+                        .field_by_name(&blob.field.name)
+                        .is_some_and(|field| field.kind.is_blob())
+                    {
+                        mapping.add_blob_render_key(
+                            index,
+                            blob.field.output_name(),
+                            blob.read(&collection.name),
+                        );
+                    } else {
+                        mapping.add_render_key(index, blob.field.output_name());
+                    }
+                }
+                _ => {}
             }
-            let index = mapping.next_index();
-            mapping.add(index, &field.name);
-            mapping.add_render_key(index, field.output_name());
+        }
+
+        // The filter is re-checked against the document the write decides on,
+        // so its fields must be present, and a Blob among them marked, or the
+        // whole stored object is compared instead of its identity.
+        if let Some(ref filter) = mutation.filter {
+            for field_name in filter.referenced_fields() {
+                if mapping.first_index_of_name(&field_name).is_none() {
+                    let index = mapping.next_index();
+                    mapping.add(index, &field_name);
+                }
+                if collection
+                    .field_by_name(&field_name)
+                    .is_some_and(|field| field.kind.is_blob())
+                {
+                    mapping.add_blob_field(&field_name);
+                }
+            }
         }
 
         // When _version or relation sub-selects are requested, ensure _docID

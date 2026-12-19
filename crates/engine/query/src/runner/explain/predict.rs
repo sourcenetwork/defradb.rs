@@ -141,7 +141,7 @@ impl QueryRunner {
 
     /// Every collection, for resolving relation targets and for the
     /// planner's index selection.
-    async fn prediction_collections(&self) -> Result<Vec<CollectionVersion>> {
+    pub(super) async fn prediction_collections(&self) -> Result<Vec<CollectionVersion>> {
         let provider = self.effective_provider();
         let mut collections = Vec::new();
         for name in provider.list_collections().await? {
@@ -227,7 +227,7 @@ impl QueryRunner {
             .ok_or_else(|| {
                 crate::error::QueryError::collection_not_found(&select.collection_name)
             })?;
-        crate::runner::plan::validate_root_select(select, &collection)?;
+        crate::runner::plan::validate_root_select_in(select, &collection, collections)?;
 
         let mut prediction = self
             .predict_scan(select, &collection, collections, caller_identity.clone())

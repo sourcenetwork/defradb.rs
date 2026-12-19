@@ -10,11 +10,12 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use serde_json::Value as JsonValue;
 use tracing::instrument;
 
-use crate::document::DocumentMapping;
+use crate::document::{BlobRead, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::limits::QueryLimits;
 use crate::mapper::{
-    AggregateType, Field as SelectField, GeneralJoin, Limit, Mutation, Requestable, Select,
+    AggregateType, BlobSelection, BlobSlice, Field as SelectField, GeneralJoin, Limit, Mutation,
+    Requestable, Select,
 };
 
 use super::aggregates::{parse_aggregate_field, parse_group_by_value, parse_top_level_aggregate};
@@ -901,6 +902,7 @@ fn apply_limits_to_requestable(requestable: &mut Requestable, limits: QueryLimit
             }
         }
         Requestable::Field(_) | Requestable::Similarity(_) | Requestable::FullTextSearch(_) => {}
+        Requestable::Blob(blob) => blob.cap = limits.max_blob_response_bytes,
     }
 
     Ok(())
@@ -1126,13 +1128,8 @@ pub(super) fn parse_field_to_select<'source>(
     }
 
     // Parse selection set (child fields)
-    let (fields, mapping) = parse_selection_set(
-        &field.selection_set,
-        &collection_name,
-        variables,
-        fragments,
-        visiting,
-    )?;
+    let (fields, mapping) =
+        parse_selection_set(&field.selection_set, variables, fragments, visiting)?;
     select.fields = fields;
     select.document_mapping = mapping;
 
@@ -1244,6 +1241,10 @@ fn push_unique(
             mapping.add(index, "SIMILARITY");
             mapping.add_render_key(index, sim.output_name());
         }
+        Requestable::Blob(b) => {
+            mapping.add(index, &b.field.name);
+            mapping.add_blob_render_key(index, b.field.output_name(), BlobRead::of_field_only(b));
+        }
         Requestable::FullTextSearch(fts) => {
             mapping.add(index, "BM25");
             mapping.add_render_key(index, fts.output_name());
@@ -1252,10 +1253,73 @@ fn push_unique(
     fields.push(requestable);
 }
 
+fn parse_blob_field(
+    field: &graphql_parser::query::Field<'_, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+) -> Result<Option<BlobSelection>> {
+    let mut blob = BlobSelection::new(blob_member_field(field));
+    for member in &field.selection_set.items {
+        let Selection::Field(member) = member else {
+            continue;
+        };
+        match member.name.as_str() {
+            "hash" if member.selection_set.items.is_empty() => blob = blob.with_hash(),
+            "size" if member.selection_set.items.is_empty() => blob = blob.with_size(),
+            "bytes" if member.selection_set.items.is_empty() => {
+                blob = blob.with_bytes(parse_blob_slice(member, variables)?)
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok((blob.hash || blob.size || blob.bytes || blob.slice.is_some()).then_some(blob))
+}
+
+fn blob_member_field(field: &graphql_parser::query::Field<'_, String>) -> SelectField {
+    match &field.alias {
+        Some(alias) => SelectField::with_alias(&field.name, alias),
+        None => SelectField::new(&field.name),
+    }
+}
+
+fn parse_blob_slice(
+    field: &graphql_parser::query::Field<'_, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+) -> Result<Option<BlobSlice>> {
+    let Some((_, offset)) = field.arguments.iter().find(|(name, _)| name == "offset") else {
+        return Ok(None);
+    };
+    let offset = blob_count(offset, variables, "offset")?;
+    let length = field
+        .arguments
+        .iter()
+        .find(|(name, _)| name == "length")
+        .map(|(_, length)| blob_count(length, variables, "length"))
+        .transpose()?;
+    Ok(Some(BlobSlice::new(offset, length)))
+}
+
+fn blob_count(
+    value: &graphql_parser::query::Value<'_, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    argument: &str,
+) -> Result<i64> {
+    let count = match value {
+        graphql_parser::query::Value::Int(int) => int.as_i64(),
+        graphql_parser::query::Value::Variable(name) => variables
+            .and_then(|variables| variables.get(name))
+            .and_then(JsonValue::as_i64),
+        _ => None,
+    };
+    count.ok_or_else(|| {
+        QueryError::parse(format!(
+            "Invalid value for argument \"{argument}\", expected type \"Int\""
+        ))
+    })
+}
+
 /// Parse a selection set into fields and document mapping.
 pub(super) fn parse_selection_set<'source>(
     selection_set: &SelectionSet<'source, String>,
-    _collection_name: &str,
     variables: Option<&RapidHashMap<String, JsonValue>>,
     fragments: &FragmentMap<'_, 'source>,
     visiting: &mut FragmentPath,
@@ -1305,6 +1369,8 @@ pub(super) fn parse_selection_set<'source>(
                     }
 
                     push_unique(&mut fields, &mut mapping, Requestable::Aggregate(aggregate));
+                } else if let Some(blob) = parse_blob_field(field, variables)? {
+                    push_unique(&mut fields, &mut mapping, Requestable::Blob(Box::new(blob)));
                 } else if !field.selection_set.items.is_empty() {
                     // This is a nested select (relation)
                     let nested = parse_field_to_select(field, variables, fragments, visiting)?;
@@ -1344,13 +1410,8 @@ pub(super) fn parse_selection_set<'source>(
                 visiting.insert(spread.fragment_name.clone());
 
                 // Recursively parse the fragment's selection set
-                let (frag_fields, _frag_mapping) = parse_selection_set(
-                    &frag.selection_set,
-                    _collection_name,
-                    variables,
-                    fragments,
-                    visiting,
-                )?;
+                let (frag_fields, _frag_mapping) =
+                    parse_selection_set(&frag.selection_set, variables, fragments, visiting)?;
 
                 // Unmark after processing
                 visiting.remove(&spread.fragment_name);
@@ -1364,13 +1425,8 @@ pub(super) fn parse_selection_set<'source>(
                 // Inline fragments: ... on Type { fields }
                 // For now, we ignore the type condition and just expand the fields
                 // (DefraDB doesn't have interface/union types yet)
-                let (inline_fields, _inline_mapping) = parse_selection_set(
-                    &inline.selection_set,
-                    _collection_name,
-                    variables,
-                    fragments,
-                    visiting,
-                )?;
+                let (inline_fields, _inline_mapping) =
+                    parse_selection_set(&inline.selection_set, variables, fragments, visiting)?;
 
                 // Merge inline fragment fields into our current sets
                 for inline_field in inline_fields {

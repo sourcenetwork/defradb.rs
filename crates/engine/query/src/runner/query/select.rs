@@ -29,25 +29,28 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         // Index scans can materialize all candidates before yielding a row.
         // Keep bounded reads on the streaming scan (including point reads).
         if self.context().result_memory_bytes().is_some() && fetcher.supports_index_queries() {
             let unindexed = super::super::fetcher::FetcherWrapper::without_indexes(fetcher);
             return self
-                .execute_select_attempt(select, &unindexed, caller_identity, warnings)
+                .execute_select_attempt(select, &unindexed, caller_identity, warnings, refusals)
                 .await;
         }
         let warnings_before = warnings.len();
+        let refusals_before = refusals.len();
         match self
-            .execute_select_attempt(select, fetcher, caller_identity.clone(), warnings)
+            .execute_select_attempt(select, fetcher, caller_identity.clone(), warnings, refusals)
             .await
         {
             Err(QueryError::IndexOwed(collection)) => {
                 tracing::debug!(%collection, "index owes a reindex since planning; scanning instead");
                 warnings.truncate(warnings_before);
+                refusals.truncate(refusals_before);
                 let unindexed = super::super::fetcher::FetcherWrapper::without_indexes(fetcher);
-                self.execute_select_attempt(select, &unindexed, caller_identity, warnings)
+                self.execute_select_attempt(select, &unindexed, caller_identity, warnings, refusals)
                     .await
             }
             outcome => outcome,
@@ -60,6 +63,7 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         if select.collection_name == "_documentArrivals"
             || select.collection_name == "_documentUpdates"
@@ -115,6 +119,7 @@ impl QueryRunner {
                     caller_identity,
                     version_selection,
                     warnings,
+                    refusals,
                 )
                 .await;
         }
@@ -344,6 +349,9 @@ impl QueryRunner {
             .iter()
             .any(|f| matches!(f, Requestable::FullTextSearch(_)));
 
+        let has_relation_blob_candidate =
+            crate::planner::has_relation_blob_candidate(select, &collection);
+
         // Validate similarity fields against the collection schema
         if has_similarity {
             let mut chunk_collections = None;
@@ -447,6 +455,7 @@ impl QueryRunner {
             || has_or_filter_index
             || has_similarity
             || has_fulltext_search
+            || has_relation_blob_candidate
             // Only the planner can check a `@chunk` chunk against its parent,
             // through its shared fetcher.
             || collection.chunk_of.is_some()
@@ -455,11 +464,17 @@ impl QueryRunner {
 
         if needs_planner {
             // Use the Planner for queries with nested selections (joins) or relation filters.
-            self.execute_nested_select_with_planner(select, fetcher, caller_identity, warnings)
-                .await
+            self.execute_nested_select_with_planner(
+                select,
+                fetcher,
+                caller_identity,
+                warnings,
+                refusals,
+            )
+            .await
         } else {
             // Use the optimized path for simple queries
-            self.execute_simple_select(select, fetcher, &collection, caller_identity)
+            self.execute_simple_select(select, fetcher, &collection, caller_identity, refusals)
                 .await
         }
     }

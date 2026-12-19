@@ -236,6 +236,43 @@ pub enum QueryError {
         source: defra_core::Error,
     },
 
+    #[error(
+        "bytes response size exceeds the cap. Field: {field}, Size: {size}, Cap: {cap}; \
+         read it with bytes(offset:, length:)"
+    )]
+    BlobOverCap { field: String, size: u64, cap: u64 },
+
+    #[error("bytes offset is past the end. Field: {field}, Offset: {offset}, Size: {size}")]
+    BlobOffsetPastEnd {
+        field: String,
+        offset: u64,
+        size: u64,
+    },
+
+    #[error("bytes offset must not be negative. Field: {field}, Offset: {offset}")]
+    BlobOffsetNegative { field: String, offset: i64 },
+
+    #[error("bytes length must not be negative. Field: {field}, Length: {length}")]
+    BlobLengthNegative { field: String, length: i64 },
+
+    #[error("bytes are held in pieces and cannot be read yet. Field: {field}")]
+    BlobBytesInPieces { field: String },
+
+    /// graphql-go's ScalarLeafs, for a Blob field selected without its members.
+    #[error(
+        "Field \"{field}\" of type \"Blob\" must have a selection of subfields. \
+         Did you mean \"{field} {{ ... }}\"?"
+    )]
+    BlobNeedsSubfields { field: String },
+
+    /// A Blob has no text form for the pattern operators to match.
+    #[error("{operator} is not supported on a Blob field. Field: {field}")]
+    BlobPatternUnsupported { operator: String, field: String },
+
+    /// A Blob's order would come from where it is stored, not what it is.
+    #[error("ordering is not supported on a Blob field. Field: {field}")]
+    BlobOrderUnsupported { field: String },
+
     /// GraphQL parse error
     #[error("parse error: {0}")]
     Parse(String),
@@ -457,6 +494,56 @@ pub enum QueryError {
     Introspection(String),
 }
 
+/// What a Blob read refused; `Clone` so a `Doc` holding it can be cloned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobRefusal {
+    OverCap {
+        field: String,
+        size: u64,
+        cap: u64,
+    },
+    OffsetPastEnd {
+        field: String,
+        offset: u64,
+        size: u64,
+    },
+    OffsetNegative {
+        field: String,
+        offset: i64,
+    },
+    LengthNegative {
+        field: String,
+        length: i64,
+    },
+    BytesInPieces {
+        field: String,
+    },
+}
+
+impl From<BlobRefusal> for QueryError {
+    fn from(refusal: BlobRefusal) -> Self {
+        match refusal {
+            BlobRefusal::OverCap { field, size, cap } => Self::BlobOverCap { field, size, cap },
+            BlobRefusal::OffsetPastEnd {
+                field,
+                offset,
+                size,
+            } => Self::BlobOffsetPastEnd {
+                field,
+                offset,
+                size,
+            },
+            BlobRefusal::OffsetNegative { field, offset } => {
+                Self::BlobOffsetNegative { field, offset }
+            }
+            BlobRefusal::LengthNegative { field, length } => {
+                Self::BlobLengthNegative { field, length }
+            }
+            BlobRefusal::BytesInPieces { field } => Self::BlobBytesInPieces { field },
+        }
+    }
+}
+
 impl QueryError {
     /// Whether this error says the request itself is invalid, so running it
     /// again unchanged can only fail the same way: it does not parse or
@@ -493,7 +580,14 @@ impl QueryError {
             | Self::DelegationOutsideWindow { .. }
             | Self::Introspection(_)
             | Self::DocumentAlreadyExists(_)
-            | Self::DocumentDeleted(_) => true,
+            | Self::DocumentDeleted(_)
+            | Self::BlobOverCap { .. }
+            | Self::BlobOffsetPastEnd { .. }
+            | Self::BlobOffsetNegative { .. }
+            | Self::BlobLengthNegative { .. }
+            | Self::BlobNeedsSubfields { .. }
+            | Self::BlobPatternUnsupported { .. }
+            | Self::BlobOrderUnsupported { .. } => true,
             Self::Storage(_)
             | Self::Rest(_)
             | Self::Acp(_)
@@ -524,6 +618,7 @@ impl QueryError {
             | Self::AcpRegistrationFailed { .. }
             | Self::AcpCheckFailed { .. }
             | Self::CommitAccessCheckFailed(_)
+            | Self::BlobBytesInPieces { .. }
             | Self::AcpRegistrationCheckFailed { .. }
             | Self::CorruptViewCacheRow { .. } => false,
         }
@@ -596,6 +691,27 @@ impl QueryError {
         Self::UnknownField(format!(
             "Cannot query field \"{field}\" on type \"{type_name}\"."
         ))
+    }
+
+    pub fn blob_needs_subfields(field: &str) -> Self {
+        Self::BlobNeedsSubfields {
+            field: field.to_string(),
+        }
+    }
+
+    /// A pattern operator on a Blob field, naming the field as `Collection.field`.
+    pub fn blob_pattern_unsupported(operator: &str, collection: &str, field: &str) -> Self {
+        Self::BlobPatternUnsupported {
+            operator: operator.to_string(),
+            field: format!("{collection}.{field}"),
+        }
+    }
+
+    /// Ordering by a Blob field, naming the field as `Collection.field`.
+    pub fn blob_order_unsupported(collection: &str, field: &str) -> Self {
+        Self::BlobOrderUnsupported {
+            field: format!("{collection}.{field}"),
+        }
     }
 
     /// Create a sub-selection-on-scalar error

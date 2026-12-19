@@ -53,6 +53,7 @@ impl QueryRunner {
         select: &Select,
         aggregate_internal_keys: &RapidHashMap<String, (String, String)>,
         float32_targets: &RapidHashMap<String, Float32Sum>,
+        blob_targets: &RapidHashMap<String, RapidHashSet<String>>,
     ) -> Result<Vec<JsonValue>> {
         let mut aggregates_info = Vec::new();
         for requestable in &select.fields {
@@ -67,7 +68,7 @@ impl QueryRunner {
                     continue;
                 }
                 let precision = if agg.aggregate_type == AggregateType::Sum {
-                    float32_targets.get(&float32_target_key(target)).copied()
+                    float32_targets.get(&target_key(target)).copied()
                 } else {
                     None
                 };
@@ -127,6 +128,9 @@ impl QueryRunner {
                             }
                             Requestable::FullTextSearch(fts) => {
                                 fields.insert(fts.output_name().to_string());
+                            }
+                            Requestable::Blob(blob) => {
+                                fields.insert(blob.field.output_name().to_string());
                             }
                         }
                     }
@@ -213,6 +217,9 @@ impl QueryRunner {
                                     // Check if the filter has field-based conditions
                                     // (keys that are not operators like _gt, _eq, etc.)
                                     let has_field_conditions = filter.has_field_conditions();
+                                    // A related collection's Blobs compare by identity,
+                                    // as they do through the mapping elsewhere.
+                                    let blobs = blob_targets.get(&target_key(target));
 
                                     items
                                         .iter()
@@ -220,7 +227,14 @@ impl QueryRunner {
                                             if has_field_conditions {
                                                 // Field-based filter like {rating: {_gt: 4.8}}
                                                 // Match against the entire item object
-                                                filter.matches_json_object(item).unwrap_or(false)
+                                                match blobs {
+                                                    Some(blobs) => filter
+                                                        .matches_json_object_with_blobs(item, blobs)
+                                                        .unwrap_or(false),
+                                                    None => filter
+                                                        .matches_json_object(item)
+                                                        .unwrap_or(false),
+                                                }
                                             } else {
                                                 // Operator-only filter like {_gt: 4.8}
                                                 // Extract the field value and match against it
@@ -613,8 +627,9 @@ fn extract_value<'item>(
     }
 }
 
-/// The key [`float32_relation_targets`] records a target under.
-fn float32_target_key(target: &AggregateTarget) -> String {
+/// The key a per-target lookup ([`float32_relation_targets`],
+/// [`blob_relation_targets`]) records a target under.
+fn target_key(target: &AggregateTarget) -> String {
     format!(
         "{}.{}",
         target.host_name,
@@ -708,7 +723,62 @@ pub(crate) fn float32_relation_targets(
                 _ => None,
             };
             if let Some(sum) = sum {
-                targets.insert(float32_target_key(target), sum);
+                targets.insert(target_key(target), sum);
+            }
+        }
+    }
+    targets
+}
+
+/// The aggregate targets of `select` that filter a related collection holding
+/// Blobs, keyed like [`float32_relation_targets`], each mapped to the Blob field
+/// names of that collection.
+///
+/// A relation aggregate filters rendered JSON rather than the mapping, so it
+/// needs to know which of the target collection's fields are Blobs to compare
+/// them by identity, as every mapping-driven filter path already does.
+pub(crate) fn blob_relation_targets(
+    select: &Select,
+    collection: &CollectionVersion,
+    collections: &RapidHashMap<String, Arc<CollectionVersion>>,
+) -> RapidHashMap<String, RapidHashSet<String>> {
+    let by_id = |id: &str| {
+        collections
+            .values()
+            .find(|c| c.collection_id == id || c.version_id == id)
+    };
+    let mut targets = RapidHashMap::new();
+    for field in &select.fields {
+        let Requestable::Aggregate(agg) = field else {
+            continue;
+        };
+        for target in &agg.targets {
+            if target.filter.is_none() {
+                continue;
+            }
+            let Some(host) = collection.field_by_name(&target.host_name) else {
+                continue;
+            };
+            if !host.kind.is_relation() {
+                continue;
+            }
+            // An empty target id is a self-reference, as in the join planner.
+            let related = match host.kind.relation_collection_id() {
+                Some("") => Some(collection),
+                Some(id) => by_id(id).or_else(|| collections.get(id)).map(Arc::as_ref),
+                None => None,
+            };
+            let Some(related) = related else {
+                continue;
+            };
+            let blobs: RapidHashSet<String> = related
+                .fields
+                .iter()
+                .filter(|f| f.kind.is_blob())
+                .map(|f| f.name.clone())
+                .collect();
+            if !blobs.is_empty() {
+                targets.insert(target_key(target), blobs);
             }
         }
     }
@@ -818,8 +888,9 @@ mod float32_tests {
                         }
                     }"#,
                 )
-                .await
-                .unwrap();
+                .await;
+            assert!(!result.has_errors(), "{:?}", result.errors);
+            let result = result.data.unwrap();
 
             assert_eq!(
                 result,

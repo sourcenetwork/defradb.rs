@@ -453,10 +453,18 @@ impl crate::database::DB {
         let query_runner =
             query::QueryRunner::new(fetcher, modified_collections).with_lens_store(lenses);
 
-        let results = query_runner
-            .execute_query(&query_str)
-            .await
-            .map_err(|e| Error::Other(format!("failed to execute view query: {}", e)))?;
+        let answered = query_runner.execute_query(&query_str).await;
+        let Some(results) = answered.data else {
+            let reason = answered
+                .errors
+                .first()
+                .map(|error| error.message.clone())
+                .unwrap_or_else(|| "view query returned no data".to_string());
+            return Err(Error::Other(format!(
+                "failed to execute view query: {}",
+                reason
+            )));
+        };
 
         let rows: Vec<Vec<u8>> = results
             .get(&collection.name)

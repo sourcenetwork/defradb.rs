@@ -24,7 +24,7 @@ fn mutation_update_if_blob_field_set_to_null_should_be_nil() {
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "data": "00FE" })),
+                doc_map: Some(json!({ "data": "AP4=" })),
                 common: Common {
                     capture: captures([("doc0_0", "/docID")]),
                     ..Default::default()
@@ -44,7 +44,7 @@ fn mutation_update_if_blob_field_set_to_null_should_be_nil() {
                 request: r#"
                     query {
                         Users {
-                            data
+                            data { hash size bytes }
                         }
                     }
                 "#
@@ -82,7 +82,7 @@ fn mutation_update_with_blob_field() {
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "name": "John", "data": "00FE" })),
+                doc_map: Some(json!({ "name": "John", "data": "AP4=" })),
                 common: Common {
                     capture: captures([("doc0_0", "/docID")]),
                     ..Default::default()
@@ -93,7 +93,7 @@ fn mutation_update_with_blob_field() {
             UpdateDoc {
                 collection: "Users".into(),
                 doc_id: Text::reference("doc0_0"),
-                doc_map: json!({ "data": "00FF" }),
+                doc_map: json!({ "data": "AP8=" }),
                 expected_data: json!({}),
                 ..Default::default()
             }
@@ -102,12 +102,12 @@ fn mutation_update_with_blob_field() {
                 request: r#"
                     query {
                         Users {
-                            data
+                            data { hash size bytes }
                         }
                     }
                 "#
                 .into(),
-                expected_data: json!({ "Users": [{ "data": "00FF" }] }),
+                expected_data: json!({ "Users": [{ "data": { "hash": "bafkr4iaypdtwp4natrskty5xh76bv4ygjaqjont6hae3xsaagugswjk5ya", "size": 2, "bytes": "AP8=" } }] }),
                 common: Common {
                     compare: Some(true),
                     ..Default::default()

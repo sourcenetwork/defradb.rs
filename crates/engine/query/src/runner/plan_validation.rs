@@ -3,24 +3,253 @@
 use schema::CollectionVersion;
 
 use crate::error::{QueryError, Result};
-use crate::mapper::{Filter, Requestable, Select};
+use crate::mapper::{Filter, FilterOp, Requestable, Select};
 
 use super::plan_formatting::format_graphql_conditions;
 
+const BLOB_MEMBERS: [&str; 3] = ["hash", "size", "bytes"];
+
 /// The checks a root-level select passes before it runs or is explained:
-/// the collection is root-queryable and [`validate_select`] accepts it.
+/// the collection is root-queryable and [`validate_select_in`] accepts it.
 pub(crate) fn validate_root_select(select: &Select, collection: &CollectionVersion) -> Result<()> {
+    validate_root_select_in(select, collection, &[])
+}
+
+/// [`validate_root_select`] with the loaded collections, so a nested select's
+/// filter and order are checked against the collection it reads.
+pub(crate) fn validate_root_select_in(
+    select: &Select,
+    collection: &CollectionVersion,
+    collections: &[CollectionVersion],
+) -> Result<()> {
     if collection.is_embedded_only {
         return Err(QueryError::parse(format!(
             "Cannot query field \"{}\" on type \"Query\".",
             select.collection_name
         )));
     }
-    validate_select(select, collection)
+    validate_select_in(select, collection, collections)
 }
 
-/// Validate that the select doesn't use unsupported features.
-pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -> Result<()> {
+/// The `_like`-family operator `key` names, if it names one.
+fn pattern_operator(key: &str) -> Option<&'static str> {
+    match key {
+        "_like" => Some("_like"),
+        "_ilike" => Some("_ilike"),
+        "_nlike" => Some("_nlike"),
+        "_nilike" => Some("_nilike"),
+        _ => None,
+    }
+}
+
+/// The field an alias names, when the selection gives one that renders that
+/// key. `_alias` filters key on the alias, while a Blob is marked by field name.
+fn aliased_field(key: &str, select: Option<&Select>) -> Option<String> {
+    select?
+        .fields
+        .iter()
+        .find_map(|requestable| match requestable {
+            Requestable::Blob(blob) if blob.field.output_name() == key => {
+                Some(blob.field.name.clone())
+            }
+            _ => None,
+        })
+}
+
+/// The collection an aggregate target's filter reads: the select's own for a
+/// plain or grouped aggregate, the related one for a relation aggregate. `None`
+/// when that collection is not loaded, so the filter cannot be checked.
+fn aggregate_filter_collection<'a>(
+    select: &Select,
+    host_name: &str,
+    collection: &'a CollectionVersion,
+    collections: &'a [CollectionVersion],
+) -> Option<&'a CollectionVersion> {
+    if host_name.is_empty()
+        || host_name == "GROUP"
+        || host_name == select.collection_name
+        || host_name == collection.name
+    {
+        return Some(collection);
+    }
+    let host = collection.field_by_name(host_name)?;
+    schema::related_collection(collection, &host.kind, collections)
+}
+
+/// A `_like`-family operator on a Blob field of `collection`, under `conditions`.
+/// Inside an `_alias` block `select` resolves a render key to its field name;
+/// elsewhere a key is already a field name.
+fn blob_pattern_in(
+    conditions: &serde_json::Map<String, serde_json::Value>,
+    collection: &CollectionVersion,
+    select: Option<&Select>,
+) -> Option<QueryError> {
+    blob_pattern_named(conditions, collection, select, false)
+}
+
+/// [`blob_pattern_in`], with `aliased` saying whether the keys are render keys.
+fn blob_pattern_named(
+    conditions: &serde_json::Map<String, serde_json::Value>,
+    collection: &CollectionVersion,
+    select: Option<&Select>,
+    aliased: bool,
+) -> Option<QueryError> {
+    for (key, value) in conditions {
+        // An `_alias` block keys on render keys, so the same walk runs over it.
+        if key == "_alias" {
+            if let Some(error) = value
+                .as_object()
+                .and_then(|inner| blob_pattern_named(inner, collection, select, true))
+            {
+                return Some(error);
+            }
+            continue;
+        }
+        match FilterOp::parse(key) {
+            Some(FilterOp::And | FilterOp::Or) => {
+                for item in value.as_array().into_iter().flatten() {
+                    if let Some(error) = item
+                        .as_object()
+                        .and_then(|inner| blob_pattern_named(inner, collection, select, aliased))
+                    {
+                        return Some(error);
+                    }
+                }
+            }
+            Some(FilterOp::Not) => {
+                if let Some(error) = value
+                    .as_object()
+                    .and_then(|inner| blob_pattern_named(inner, collection, select, aliased))
+                {
+                    return Some(error);
+                }
+            }
+            Some(_) => {}
+            Option::None => {
+                let name = match aliased {
+                    true => aliased_field(key, select).unwrap_or_else(|| key.clone()),
+                    false => key.clone(),
+                };
+                // A Blob filters by identity; its members are not fields to compare.
+                let Some(field) = collection.field_by_name(&name) else {
+                    continue;
+                };
+                if !field.kind.is_blob() {
+                    continue;
+                }
+                for (op, _) in value.as_object().into_iter().flatten() {
+                    if let Some(operator) = pattern_operator(op) {
+                        return Some(QueryError::blob_pattern_unsupported(
+                            operator,
+                            &collection.name,
+                            &name,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Option::None
+}
+
+/// The Blob refusals a select owes: no pattern operator in its filter, no
+/// order by a Blob, and the same for every aggregate target filter and child
+/// select, which read other collections of their own.
+fn blob_checks_in(
+    select: &Select,
+    collection: &CollectionVersion,
+    collections: &[CollectionVersion],
+) -> Result<()> {
+    if let Some(filter) = select.filter.as_ref() {
+        if let Some(error) = blob_pattern_in(filter.conditions(), collection, Some(select)) {
+            return Err(error);
+        }
+    }
+    if let Some(order_by) = select.order_by.as_ref() {
+        for condition in &order_by.conditions {
+            let Some(field_name) = condition.fields.first() else {
+                continue;
+            };
+            if collection
+                .field_by_name(field_name)
+                .is_some_and(|field| field.kind.is_blob())
+            {
+                return Err(QueryError::blob_order_unsupported(
+                    &collection.name,
+                    field_name,
+                ));
+            }
+        }
+    }
+
+    // An aggregate target's filter reads the collection the target names, which
+    // for a relation aggregate is the related one.
+    for requestable in &select.fields {
+        let Requestable::Aggregate(agg) = requestable else {
+            continue;
+        };
+        for target in &agg.targets {
+            let Some(filter) = target.filter.as_ref() else {
+                continue;
+            };
+            let Some(target_collection) =
+                aggregate_filter_collection(select, &target.host_name, collection, collections)
+            else {
+                continue;
+            };
+            if let Some(error) = blob_pattern_in(filter.conditions(), target_collection, None) {
+                return Err(error);
+            }
+        }
+    }
+
+    // A child select filters and orders its own collection, so it is checked
+    // here rather than only when it executes; that is what `explain` sees.
+    for requestable in &select.fields {
+        let Requestable::Select(child) = requestable else {
+            continue;
+        };
+        let target = if child.general_join.is_some() {
+            collections
+                .iter()
+                .find(|loaded| loaded.name == child.collection_name)
+        } else if child.field.name == "GROUP" {
+            // The grouped documents are the host collection's own.
+            Some(collection)
+        } else {
+            collection
+                .field_by_name(&child.field.name)
+                .filter(|field| field.kind.is_relation())
+                .and_then(|field| schema::related_collection(collection, &field.kind, collections))
+        };
+        if let Some(target) = target {
+            blob_checks_in(child, target, collections)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Whether a select's validation can only be complete with the loaded
+/// collections, which resolve a nested select's or a relation aggregate's
+/// target.
+pub(crate) fn validation_needs_collections(select: &Select) -> bool {
+    select.fields.iter().any(|requestable| {
+        matches!(
+            requestable,
+            Requestable::Select(_) | Requestable::Aggregate(_)
+        )
+    })
+}
+
+/// Validate that the select doesn't use unsupported features, with the loaded
+/// collections, so a nested select's Blob filter and order are checked against
+/// the collection it reads.
+pub(crate) fn validate_select_in(
+    select: &Select,
+    collection: &CollectionVersion,
+    collections: &[CollectionVersion],
+) -> Result<()> {
     // Note: CID-based queries are now handled by execute_cid_query() before this validation
 
     // Note: Nested selections (relations) are now supported via the Planner
@@ -53,8 +282,19 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
                     )));
                 }
             }
+            // A Blob reads as an object, so a leaf select would answer it whole and uncapped.
+            if collection
+                .field_by_name(&field.name)
+                .is_some_and(|field| field.kind.is_blob())
+            {
+                return Err(QueryError::blob_needs_subfields(&field.name));
+            }
         }
     }
+
+    // A Blob has no text for the pattern operators to match, and no order but
+    // that of its storage, so both are refused rather than approximated.
+    blob_checks_in(select, collection, collections)?;
 
     // graphql-go's ScalarLeafs rule (proofs/lean/JsonSubPathCut.lean, leaf rule).
     for requestable in &select.fields {
@@ -68,6 +308,16 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
                 ));
             }
             if let Some(field) = collection.field_by_name(&nested.field.name) {
+                if field.kind.is_blob() {
+                    let unknown = nested
+                        .fields
+                        .iter()
+                        .map(Requestable::field_name)
+                        .find(|name| !BLOB_MEMBERS.contains(name))
+                        .or_else(|| nested.fields.first().map(Requestable::field_name))
+                        .unwrap_or_default();
+                    return Err(QueryError::undefined_field(unknown, "Blob"));
+                }
                 if !field.kind.is_relation() {
                     return Err(QueryError::sub_selection_on_leaf(
                         &field.name,
@@ -207,6 +457,7 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
                         ));
                     }
                 }
+                Requestable::Blob(_) => {}
                 Requestable::Select(nested) => {
                     if nested.general_join.is_some() {
                         continue;
@@ -335,7 +586,7 @@ fn has_nested_general_join(select: &Select) -> bool {
 mod tests {
     use super::*;
 
-    use crate::mapper::GroupBy;
+    use crate::mapper::{GroupBy, OrderBy, OrderCondition};
     use schema::{CollectionVersion, FieldDescription, FieldKind};
 
     #[test]
@@ -363,7 +614,7 @@ mod tests {
         let mut select = Select::new("Author");
         select.group_by = Some(GroupBy::new(vec!["published".to_string()]));
 
-        let err = validate_select(&select, &collection).unwrap_err();
+        let err = validate_select_in(&select, &collection, &[]).unwrap_err();
 
         assert_eq!(
             err.to_string(),
@@ -409,9 +660,140 @@ mod tests {
                 .with_field(crate::mapper::Field::new("i"));
             let select = Select::new("jsonBlob").with_select(nested);
 
-            let err = validate_select(&select, &collection).unwrap_err();
+            let err = validate_select_in(&select, &collection, &[]).unwrap_err();
 
             assert_eq!(err.to_string(), expected);
         }
+    }
+
+    #[test]
+    fn a_blob_field_naming_another_member_is_the_unknown_member_error() {
+        let collection = CollectionVersion::new(
+            "Recording",
+            "v1",
+            "recording",
+            vec![
+                FieldDescription::new(
+                    "1",
+                    "_docID",
+                    FieldKind::doc_id(),
+                    schema::CType::LwwRegister,
+                ),
+                FieldDescription::new("2", "audio", FieldKind::blob(), schema::CType::LwwRegister),
+            ],
+        );
+        let nested = Select::new("audio")
+            .with_field_name("audio")
+            .with_field(crate::mapper::Field::new("sha256"));
+        let select = Select::new("Recording").with_select(nested);
+
+        let err = validate_select_in(&select, &collection, &[]).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "Cannot query field \"sha256\" on type \"Blob\"."
+        );
+    }
+
+    fn recording() -> CollectionVersion {
+        CollectionVersion::new(
+            "Recording",
+            "v1",
+            "recording",
+            vec![
+                FieldDescription::new(
+                    "1",
+                    "_docID",
+                    FieldKind::doc_id(),
+                    schema::CType::LwwRegister,
+                ),
+                FieldDescription::new("2", "audio", FieldKind::blob(), schema::CType::LwwRegister),
+                FieldDescription::new(
+                    "3",
+                    "title",
+                    FieldKind::string(),
+                    schema::CType::LwwRegister,
+                ),
+            ],
+        )
+    }
+
+    fn message(conditions: serde_json::Value) -> String {
+        let collection = recording();
+        let filter = Filter::from_conditions(conditions.as_object().unwrap().clone());
+        let select = Select::new("Recording").with_filter(filter);
+        validate_select_in(&select, &collection, &[])
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.blob.filter.like")]
+    fn a_pattern_operator_on_a_blob_field_is_refused_by_name() {
+        for operator in ["_like", "_ilike", "_nlike", "_nilike"] {
+            let text = message(serde_json::json!({ "audio": { operator: "%FF99%" } }));
+            assert_eq!(
+                text,
+                format!("{operator} is not supported on a Blob field. Field: Recording.audio")
+            );
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.blob.filter.like")]
+    fn a_pattern_operator_on_a_blob_field_is_refused_under_and() {
+        let text = message(serde_json::json!({
+            "_and": [{ "title": { "_eq": "talk" } }, { "audio": { "_like": "%FF99%" } }]
+        }));
+        assert_eq!(
+            text,
+            "_like is not supported on a Blob field. Field: Recording.audio"
+        );
+    }
+
+    #[test]
+    fn a_pattern_operator_on_another_field_is_served() {
+        let collection = recording();
+        let filter = Filter::from_conditions(
+            serde_json::json!({ "title": { "_like": "%talk%" } })
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let select = Select::new("Recording").with_filter(filter);
+        validate_select_in(&select, &collection, &[]).expect("a String field has a text form");
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.blob.filter.order")]
+    fn ordering_by_a_blob_field_is_refused_by_name() {
+        let collection = recording();
+        let order_by = OrderBy::new().with_condition(OrderCondition::new(
+            "audio",
+            crate::mapper::OrderDirection::Asc,
+        ));
+        let select = Select::new("Recording")
+            .with_field(crate::mapper::Field::new("title"))
+            .with_order(order_by);
+
+        let err = validate_select_in(&select, &collection, &[]).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "ordering is not supported on a Blob field. Field: Recording.audio"
+        );
+    }
+
+    #[test]
+    fn ordering_by_another_field_is_served() {
+        let collection = recording();
+        let order_by = OrderBy::new().with_condition(OrderCondition::new(
+            "title",
+            crate::mapper::OrderDirection::Asc,
+        ));
+        let select = Select::new("Recording")
+            .with_field(crate::mapper::Field::new("title"))
+            .with_order(order_by);
+        validate_select_in(&select, &collection, &[]).expect("a String field has an order");
     }
 }

@@ -2,6 +2,8 @@
 
 use serde_json::Value as JsonValue;
 
+use crate::error::BlobRefusal;
+
 /// Document status (active or deleted)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DocStatus {
@@ -29,6 +31,8 @@ pub struct Doc {
     /// A selected JSON field cannot be rendered. Only the output path may
     /// defer its error until after the row passes filtering and permissions.
     pub(crate) unrenderable_json: bool,
+    /// Refusals to report in the query's errors, carried so a join can forward them.
+    refusals: Vec<BlobRefusal>,
 }
 
 impl Doc {
@@ -41,6 +45,7 @@ impl Doc {
             collection_version_id: None,
             stored_field_count: 0,
             unrenderable_json: false,
+            refusals: Vec::new(),
         }
     }
 
@@ -53,6 +58,7 @@ impl Doc {
             collection_version_id: None,
             stored_field_count: 0,
             unrenderable_json: false,
+            refusals: Vec::new(),
         }
     }
 
@@ -103,6 +109,16 @@ impl Doc {
     /// Clone the document
     pub fn deep_clone(&self) -> Self {
         self.clone()
+    }
+
+    /// Keep the refusals met while rendering this document.
+    pub fn refuse(&mut self, errors: impl IntoIterator<Item = BlobRefusal>) {
+        self.refusals.extend(errors);
+    }
+
+    /// The refusals met while rendering this document.
+    pub fn refusals(&self) -> &[BlobRefusal] {
+        &self.refusals
     }
 
     /// Mark as deleted

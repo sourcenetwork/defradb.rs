@@ -792,6 +792,16 @@ impl QueryRunner {
         plan::doc_to_json(doc, mapping)
     }
 
+    /// Convert a plan Doc to JSON, keeping what a Blob refusal leaves answerable.
+    pub(crate) fn doc_to_json_with_refusals(
+        &self,
+        doc: Doc,
+        mapping: &DocumentMapping,
+        refusals: &mut Vec<crate::error::QueryError>,
+    ) -> Result<JsonValue> {
+        plan::doc_to_json_with_refusals(doc, mapping, refusals)
+    }
+
     /// Execute an introspection query (__schema, __type).
     ///
     /// Introspection queries are executed against a dynamically generated GraphQL

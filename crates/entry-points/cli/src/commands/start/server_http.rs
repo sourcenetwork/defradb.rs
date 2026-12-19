@@ -37,6 +37,7 @@ fn query_limits(config: &Config) -> query::QueryLimits {
         max_filter_depth: config.api.query_max_filter_depth,
         max_fragment_nesting: config.api.query_max_fragment_nesting,
         max_join_rows: config.api.query_max_join_rows,
+        max_blob_response_bytes: config.api.query_max_blob_response_bytes,
     }
 }
 

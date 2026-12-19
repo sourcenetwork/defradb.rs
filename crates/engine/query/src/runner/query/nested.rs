@@ -28,7 +28,7 @@ impl QueryRunner {
     #[instrument(
         name = "query.execute_nested_select",
         level = "debug",
-        skip(self, select, fetcher, identity),
+        skip(self, select, fetcher, identity, refusals),
         fields(collection = %select.collection_name, field = %select.field.output_name())
     )]
     pub(crate) async fn execute_nested_select_with_planner(
@@ -37,6 +37,7 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
+        refusals: &mut Vec<crate::error::QueryError>,
     ) -> Result<JsonValue> {
         let mut profile = NestedQueryProfile::default();
 
@@ -44,9 +45,12 @@ impl QueryRunner {
         // Get all collections from provider for join planning
         let collections_map = self.collections_map().await?;
 
-        // Validate groupBy and field references before planning
+        // Validate groupBy, field references and Blob refusals before planning;
+        // a nested select's own filter and order are checked here too.
         let collection = self.get_collection(&select.collection_name).await?;
-        super::super::plan::validate_select(select, &collection)?;
+        let collections: Vec<CollectionVersion> =
+            collections_map.values().map(|c| (**c).clone()).collect();
+        super::super::plan::validate_select_in(select, &collection, &collections)?;
 
         let float32_targets = super::relation_aggregate::float32_relation_targets(
             select,
@@ -54,11 +58,14 @@ impl QueryRunner {
             &collections_map,
         );
 
+        // Which of a filtered related collection's fields are Blobs, so its
+        // related-document filters compare them by identity.
+        let blob_targets =
+            super::relation_aggregate::blob_relation_targets(select, &collection, &collections_map);
+
         // Create a fetcher wrapper that can be shared across plan nodes
         // We need to wrap the reference in an Arc-compatible struct
         let fetcher_arc = FetcherWrapper::new(fetcher);
-        let collections: Vec<CollectionVersion> =
-            collections_map.values().map(|c| (**c).clone()).collect();
 
         // Pre-compute FTS scores from the inverted index before planning.
         // Supports dotted relation paths like `file.name` and `functions.content`
@@ -121,7 +128,8 @@ impl QueryRunner {
                 }
 
                 let doc_render_start = Instant::now();
-                let mut json = self.doc_to_json(plan.take_value(), &mapping)?;
+                let mut json =
+                    self.doc_to_json_with_refusals(plan.take_value(), &mapping, refusals)?;
                 profile.doc_render_elapsed += doc_render_start.elapsed();
 
                 // Strip ordering-only fields from nested objects.
@@ -170,6 +178,7 @@ impl QueryRunner {
             select,
             &aggregate_internal_keys,
             &float32_targets,
+            &blob_targets,
         )?;
         profile.relation_aggregate_elapsed = relation_aggregate_start.elapsed();
 
@@ -306,6 +315,9 @@ impl QueryRunner {
                         }
                         Requestable::FullTextSearch(fts) => {
                             allowed.insert(fts.output_name().to_string());
+                        }
+                        Requestable::Blob(blob) => {
+                            allowed.insert(blob.field.output_name().to_string());
                         }
                     }
                 }

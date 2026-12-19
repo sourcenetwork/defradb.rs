@@ -175,6 +175,68 @@ impl Block {
         Ok(serde_ipld_dagcbor::from_slice(bytes)?)
     }
 
+    /// The CBOR data of a value that names a Blob, re-encoded as that Blob's
+    /// `{hash, size}` identity. `None` when the data names no Blob.
+    fn identity_data(data: &[u8]) -> Option<Vec<u8>> {
+        let value: ciborium::Value = ciborium::from_reader(data).ok()?;
+        let blob = crate::BlobValue::from_value(&value)?.ok()?;
+        blob.to_identity_cbor().ok()
+    }
+
+    /// The CID this block has in a document's ID: the CID of its identity
+    /// view with no link substituted, which reads every Blob as its
+    /// `{hash, size}` identity. `None` when that form cannot be encoded.
+    pub fn identity_cid(&self) -> Option<Cid> {
+        self.identity_view(|_| None).generate_cid().ok()
+    }
+
+    /// This block as a document's ID reads it: every Blob's data replaced by
+    /// its `{hash, size}` identity, so a value's ID does not depend on how its
+    /// bytes are stored, and each link replaced by the identity view of the
+    /// block it names, as `link_identity` gives it — `None` for a link it
+    /// cannot read, which leaves that link as it is.
+    ///
+    /// The result is hashed for an ID and never stored: the block itself, its
+    /// CID and every head CID are the stored ones.
+    pub fn identity_view(&self, mut link_identity: impl FnMut(&Cid) -> Option<Cid>) -> Self {
+        let mut delta = self.delta.clone();
+        match &mut delta {
+            CrdtDelta::Lww(lww) => {
+                if let Some(data) = Self::identity_data(&lww.data) {
+                    lww.data = data;
+                }
+            }
+            CrdtDelta::Immutable(immutable) => {
+                for data in immutable.fields.values_mut() {
+                    if let Some(identity) = Self::identity_data(data) {
+                        *data = identity.into();
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        let links = self.links.as_deref().unwrap_or_default();
+        let mut identity_links = Vec::with_capacity(links.len());
+        for link in links {
+            let mut link = link.clone();
+            if let Some(cid) = link_identity(&link.link) {
+                link.link = cid;
+            }
+            identity_links.push(link);
+        }
+
+        let mut identity = Self::new_with_options(
+            delta,
+            self.heads.clone().unwrap_or_default(),
+            identity_links,
+            self.encryption,
+            self.signature,
+        );
+        identity.no_owner = self.no_owner;
+        identity
+    }
+
     /// Generate CID from block content
     ///
     /// Uses CIDv1 with DAG-CBOR codec (0x71) and SHA2-256 hash.

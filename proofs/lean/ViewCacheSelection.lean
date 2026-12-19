@@ -5,24 +5,31 @@ needs a field list. The view declares its fields; its source query names
 fields too, but a lens on the view can add fields the source never names.
 So the list is built from the view's fields: every plain field the view
 declares, and every relation field the source query gives an inner selection
-for, with that inner selection. Fields whose names start with `_` are left
-out, as the node's own.
+for, with that inner selection. A `Blob` field is always given an inner
+selection, because a bare `Blob` select is refused: the source's own inner
+selection when it has one, and `{ hash size }` when it does not, which is the
+identity a value can answer without reading its bytes. Fields whose names
+start with `_` are left out, as the node's own.
 
 What must never happen: a plain field the view declares is missing from the
-list (its value would be lost from every cached item), or a field the view
-does not declare is asked for.
+list (its value would be lost from every cached item), a `Blob` field is
+asked for bare (the query would be refused), or a field the view does not
+declare is asked for.
 
 Rust owner: crates/database/db/src/view/selection.rs `cache_selection`, used by
 crates/database/db/src/view/ops.rs `DB::build_view_cache`.
 -/
 namespace ViewCacheSelection
 
--- A field the view declares: its name and whether it is a relation.
+-- A field the view declares: its name, whether it is a relation, and whether
+-- it is a Blob.
 structure Field where
   name : String
   relation : Bool
+  blob : Bool
 
--- One entry of the field list: a name and, for a relation, its inner list.
+-- One entry of the field list: a name and, for a relation or a Blob, its
+-- inner list.
 structure Entry where
   name : String
   inner : Option String
@@ -31,10 +38,18 @@ structure Entry where
 def internal (f : Field) : Bool :=
   f.name.startsWith "_"
 
--- The entry for one view field: a plain field is selected by name; a relation
--- field only when the source gives it an inner selection (`innerOf`).
+-- The identity a Blob answers with when its source names no inner field.
+def blobIdentity : String :=
+  "hash size"
+
+-- The entry for one view field: a relation field only when the source gives it
+-- an inner selection (`innerOf`); a Blob field always, with the source's inner
+-- selection or the identity; a plain field by name.
 def entry (innerOf : String → Option String) (f : Field) : Option Entry :=
-  if f.relation then (innerOf f.name).map (fun i => { name := f.name, inner := some i })
+  if f.blob then
+    some { name := f.name, inner := some ((innerOf f.name).getD blobIdentity) }
+  else if f.relation then
+    (innerOf f.name).map (fun i => { name := f.name, inner := some i })
   else some { name := f.name, inner := none }
 
 -- The field list: the entries of the view's fields that are not the node's own.
@@ -44,13 +59,24 @@ def selection (innerOf : String → Option String) (fields : List Field) : List 
 -- Every plain field the view declares, other than the node's own, is selected,
 -- whatever the source query names.
 theorem plain_field_selected (innerOf : String → Option String) (fields : List Field)
-    (f : Field) (declared : f ∈ fields) (plain : f.relation = false)
+    (f : Field) (declared : f ∈ fields) (plain : f.relation = false) (notBlob : f.blob = false)
     (own : internal f = false) :
     { name := f.name, inner := none : Entry } ∈ selection innerOf fields := by
   -- The field passes the filter, and its entry is the plain one.
   refine List.mem_filterMap.mpr ⟨f, List.mem_filter.mpr ⟨declared, by simp [own]⟩, ?_⟩
-  -- A plain field's entry is its name with no inner list.
-  simp [entry, plain]
+  -- A plain, non-Blob field's entry is its name with no inner list.
+  simp [entry, plain, notBlob]
+
+-- Every Blob field the view declares, other than the node's own, is selected
+-- with an inner list: the source's when it names one, the identity otherwise.
+theorem blob_field_selects_an_inner (innerOf : String → Option String) (fields : List Field)
+    (f : Field) (declared : f ∈ fields) (blob : f.blob = true) (own : internal f = false) :
+    { name := f.name, inner := some ((innerOf f.name).getD blobIdentity) : Entry }
+      ∈ selection innerOf fields := by
+  -- The field passes the filter, and its entry is the Blob one.
+  refine List.mem_filterMap.mpr ⟨f, List.mem_filter.mpr ⟨declared, by simp [own]⟩, ?_⟩
+  -- A Blob field's entry is never bare.
+  simp [entry, blob]
 
 -- Every selected entry names a field the view declares.
 theorem selected_is_declared (innerOf : String → Option String) (fields : List Field)
@@ -60,14 +86,17 @@ theorem selected_is_declared (innerOf : String → Option String) (fields : List
   obtain ⟨f, kept, made⟩ := List.mem_filterMap.mp chosen
   -- That field is in the view's list.
   refine ⟨f, (List.mem_filter.mp kept).1, ?_⟩
-  -- Both kinds of entry carry the field's own name.
+  -- Every kind of entry carries the field's own name.
   unfold entry at made
   split at made
-  · -- A relation entry: the name is the field's.
-    cases h : innerOf f.name <;> simp [h] at made
-    exact made ▸ rfl
-  · -- A plain entry: the name is the field's.
+  · -- A Blob entry: the name is the field's.
     cases made
     rfl
+  · -- A relation or plain entry: split on the relation case.
+    split at made
+    · cases h : innerOf f.name <;> simp [h] at made
+      exact made ▸ rfl
+    · cases made
+      rfl
 
 end ViewCacheSelection

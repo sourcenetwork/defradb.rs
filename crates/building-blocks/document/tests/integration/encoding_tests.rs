@@ -604,3 +604,51 @@ fn cbor_json_object_preserves_float_boundary_and_signed_zero() {
         .and_then(|v| v.as_f64())
         .is_some_and(|z| z == 0.0 && z.is_sign_negative()));
 }
+
+#[test]
+fn a_blob_is_its_identity_and_the_base64_of_the_bytes_it_holds() {
+    let value = defra_core::BlobValue::inline(b"hello".to_vec());
+    assert_eq!(
+        document::encoding::blob_to_json(&value),
+        json!({
+            "hash": value.id().to_cid().to_string(),
+            "size": 5,
+            "bytes": "aGVsbG8=",
+        })
+    );
+}
+
+#[test]
+fn a_blob_held_in_pieces_keeps_its_root_through_json() {
+    let bytes = b"hello".to_vec();
+    let root = defra_core::PieceHash::of(&bytes);
+    let value = defra_core::BlobValue::with_body(
+        defra_core::BlobValue::inline(bytes.clone()).id(),
+        defra_core::BlobBody::Pieces(root),
+    )
+    .unwrap();
+    let json = document::encoding::blob_to_json(&value);
+    assert_eq!(
+        json,
+        json!({
+            "hash": value.id().to_cid().to_string(),
+            "size": 5,
+            "pieces": root.to_cid().to_string(),
+        })
+    );
+    let back = json_to_normal_value_for_kind(&json, &ScalarKind::NillableBlob)
+        .expect("a pieces map names a Blob");
+    let blob = back.as_blob().expect("a blob value");
+    assert_eq!(blob.id(), value.id());
+    assert_eq!(blob.pieces_root(), Some(root));
+    assert_eq!(blob.inline_bytes(), None);
+}
+
+#[test]
+fn a_blob_held_in_pieces_answers_its_identity_and_no_bytes() {
+    let value = defra_core::BlobValue::inline(b"hello".to_vec()).identity_only();
+    assert_eq!(
+        document::encoding::blob_to_json(&value),
+        json!({ "hash": value.id().to_cid().to_string(), "size": 5 })
+    );
+}

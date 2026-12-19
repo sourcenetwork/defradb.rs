@@ -37,6 +37,9 @@ multihash.workspace = true
 serde_ipld_dagcbor.workspace = true
 ipld-core.workspace = true
 
+# Piece identity, for a blob value's content id
+pieces = { path = "../pieces" }
+
 # Hashing
 rapidhash.workspace = true
 

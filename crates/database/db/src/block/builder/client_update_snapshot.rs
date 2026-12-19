@@ -7,6 +7,22 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use super::ClientUpdateError;
 
+/// A genesis composite's DocID, checked as its writer made it: the ID of the
+/// block's identity view, which reads a Blob as its `{hash, size}` identity
+/// whatever form the snapshot stores its bytes in.
+fn genesis_doc_id(cid: &Cid, genesis: &Block, by_cid: &RapidHashMap<Cid, Block>) -> String {
+    let identity_links = genesis
+        .links
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|link| {
+            let block = by_cid.get(&link.link)?;
+            Some((link.link, super::identity_cid(block)?))
+        });
+    super::derive_genesis_doc_id(cid, genesis, identity_links)
+}
+
 /// A client-verified unencrypted LWW history for one physical document.
 ///
 /// The caller supplies canonical block bytes and its observed composite heads.
@@ -95,7 +111,7 @@ impl ClientUpdateSnapshot {
             versions.insert(delta.collection_version_id.clone());
             let parents = block.heads.as_deref().unwrap_or_default();
             if parents.is_empty() {
-                if DocID::new_v0(cid).to_string() != doc_id {
+                if genesis_doc_id(&cid, block, &by_cid) != doc_id {
                     return Err(ClientUpdateError::InvalidSnapshot);
                 }
                 found_genesis = true;
@@ -113,7 +129,7 @@ impl ClientUpdateSnapshot {
             }
             for link in block.links.as_deref().unwrap_or_default() {
                 if link.name == IMMUTABLE_LINK_NAME {
-                    if !parents.is_empty() || DocID::new_v0(cid).to_string() != doc_id {
+                    if !parents.is_empty() || genesis_doc_id(&cid, block, &by_cid) != doc_id {
                         return Err(ClientUpdateError::InvalidSnapshot);
                     }
                     let signed = by_cid

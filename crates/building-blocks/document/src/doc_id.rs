@@ -59,6 +59,27 @@ impl DocID {
         }
     }
 
+    /// Create a DocID v0 for a genesis composite block, read as its identity
+    /// view: every Blob field's data in its `{hash, size}` form, and every
+    /// link replaced by `identity_of` of the block it names, which `None`
+    /// leaves as the stored CID.
+    ///
+    /// This is the one place a document's ID is computed, so a writer and any
+    /// peer checking it agree. Only the ID reads the identity form: the block,
+    /// its CID and the head CIDs stay the stored ones.
+    pub fn for_genesis(
+        genesis_cid: Cid,
+        genesis: &defra_core::block::Block,
+        identity_of: impl FnMut(&Cid) -> Option<Cid>,
+    ) -> Self {
+        Self::new_v0(
+            genesis
+                .identity_view(identity_of)
+                .generate_cid()
+                .unwrap_or(genesis_cid),
+        )
+    }
+
     /// Create a deterministic DocID v0 from an arbitrary stable seed string.
     ///
     /// This is useful for system-managed documents that need a stable identity

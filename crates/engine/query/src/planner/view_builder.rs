@@ -79,12 +79,22 @@ impl Planner {
                 QueryError::execution("view QuerySource.Query missing 'Fields' array")
             })?;
 
+        let source_collection = self.get_collection(source_name);
         let mut source_select = Select::new(source_name.to_string());
         for field_json in source_fields_json {
             let field_name = field_json
                 .get("Name")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
+
+            if is_blob_member_source(&source_collection, field_name) {
+                source_select
+                    .fields
+                    .push(Requestable::Blob(Box::new(stored_blob(
+                        field_json, field_name,
+                    ))));
+                continue;
+            }
 
             if let Some(inner_fields) = field_json.get("Fields").and_then(|v| v.as_array()) {
                 // Nested select (relation)
@@ -259,4 +269,52 @@ impl Planner {
             warnings: source_plan_result.warnings,
         })
     }
+}
+
+/// Whether a stored source query's field is a Blob of the collection it reads.
+fn is_blob_member_source(
+    collection: &Option<std::sync::Arc<schema::CollectionVersion>>,
+    field_name: &str,
+) -> bool {
+    collection
+        .as_ref()
+        .and_then(|collection| collection.field_by_name(field_name))
+        .is_some_and(|field| field.kind.is_blob())
+}
+
+/// A Blob read as its stored member selection, arguments included.
+fn stored_blob(field_json: &serde_json::Value, field_name: &str) -> crate::mapper::BlobSelection {
+    let name = field_json
+        .get("Alias")
+        .and_then(|v| v.as_str())
+        .map(|alias| crate::mapper::Field::with_alias(field_name, alias))
+        .unwrap_or_else(|| crate::mapper::Field::new(field_name));
+    let mut blob = crate::mapper::BlobSelection::new(name);
+    for member in field_json
+        .get("Fields")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let Some(member_name) = member.get("Name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let argument = |name: &str| {
+            member
+                .get("Arguments")
+                .and_then(|arguments| arguments.get(name))
+                .and_then(|value| value.as_i64())
+        };
+        match member_name {
+            "hash" => blob = blob.with_hash(),
+            "size" => blob = blob.with_size(),
+            "bytes" => {
+                let slice = argument("offset")
+                    .map(|offset| crate::mapper::BlobSlice::new(offset, argument("length")));
+                blob = blob.with_bytes(slice);
+            }
+            _ => {}
+        }
+    }
+    blob
 }

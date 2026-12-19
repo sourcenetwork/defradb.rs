@@ -2,7 +2,6 @@
 //! License: AGPL-3.0-only OR LicenseRef-BSL-tests. Copyright 2026 Democratized Data Foundation.
 
 use integration_test::actions::{AddCollection, AddDoc, Request};
-use integration_test::scenario::Common;
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
@@ -25,13 +24,13 @@ fn query_simple_with_like_op_on_blob_field_should_filter() {
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "name": "John", "data": "00FF99AA" })),
+                doc_map: Some(json!({ "name": "John", "data": "AP+Zqg==" })),
                 ..Default::default()
             }
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "name": "Andy", "data": "FA02CC45" })),
+                doc_map: Some(json!({ "name": "Andy", "data": "+gLMRQ==" })),
                 ..Default::default()
             }
             .into(),
@@ -44,11 +43,9 @@ fn query_simple_with_like_op_on_blob_field_should_filter() {
                                     }
                 "#
                 .into(),
-                expected_data: json!({ "Users": [{ "name": "John" }] }),
-                common: Common {
-                    compare: Some(true),
-                    ..Default::default()
-                },
+                expected_error: Some(
+                    "_like is not supported on a Blob field. Field: Users.data".into(),
+                ),
                 ..Default::default()
             }
             .into(),
