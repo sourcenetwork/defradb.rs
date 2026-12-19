@@ -294,7 +294,7 @@ pub(super) fn ordering_of(
     Some((ordering, placement))
 }
 
-pub(in crate::bridge) fn window_operand(expr: &Expr) -> Option<&Value> {
+fn window_operand(expr: &Expr) -> Option<&Value> {
     let expr = match super::peel_nested(expr) {
         Expr::UnaryOp {
             op: UnaryOperator::Plus,

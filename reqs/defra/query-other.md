@@ -628,6 +628,10 @@ Groups page in first-seen order. `GROUP BY` resolves a bare name against input c
 
 A null join page bound remains omitted through parentheses and casts to `smallint`, `integer` or `bigint` (including `int2`, `int`, `int4` and `int8`). A cast to another type is not an omitted bound. `Describe` accepts these integer casts around `LIMIT` and `OFFSET` parameters before their values are known. At execution a bound NULL omits that clause, while a nonnegative integer within each cast's range applies the requested page. For example, `LIMIT $1::bigint OFFSET CAST($2 AS integer)` bound to `1, 1` returns at most one row after skipping the first.
 
+Parentheses, repeated unary plus and supported integer casts may surround a literal or parameter in any order. `LIMIT +3`, `LIMIT ++3` and `LIMIT (+3::smallint)` each take at most three rows. `LIMIT +(NULL)`, `LIMIT + +NULL` and `LIMIT +NULL::bigint` omit the limit. For example, `LIMIT +$1::bigint OFFSET +($2)` with two NULL bindings describes and returns the unpaged JOIN. Rebinding both parameters to `1` returns at most one row after the first.
+
+Unary minus also preserves NULL, including `LIMIT -NULL` and `OFFSET -$1` bound to NULL. Statement `Describe` accepts these parameters before binding. Portal `Describe` and `Execute` reject a unary minus on any non-null operand, even under other signs (`LIMIT -1`, `LIMIT +-1`, `LIMIT + +-1` or `LIMIT +$1` bound to `-1`), with `42601` and `unsupported SQL: unsupported LIMIT/OFFSET expression: <expression>`.
+
 A bound above the maximum of any integer cast, including an inner cast, fails with SQLSTATE `42601` and `unsupported SQL: invalid LIMIT/OFFSET: <expression>`. For example, binding `40000` to `LIMIT $1::smallint` reports `unsupported SQL: invalid LIMIT/OFFSET: 40000::SMALLINT`.
 
 Each maximum is inclusive: `32767::smallint`, `2147483647::integer` and `9223372036854775807::bigint` are valid. Casting a negative bound or a column reference does not make it a supported page expression. Both fail with `42601` and `unsupported SQL: unsupported LIMIT/OFFSET expression: <expression>`.
