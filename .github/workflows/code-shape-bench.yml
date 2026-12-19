@@ -1,0 +1,39 @@
+name: Code shape solver bench
+
+on:
+  push:
+    branches: [fredcarle/ci/code-shape-next-solver-bench]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  DEFRA_NODE_BUILD_TIME_OVERRIDE: ci
+
+jobs:
+  bench:
+    name: Code shape native (${{ matrix.solver }} solver)
+    strategy:
+      fail-fast: false
+      matrix:
+        solver: [next, old]
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=false/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache
+    steps:
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v7
+      - run: .github/scripts/install-linux-ci-deps.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: code-shape-native
+          key: ${{ hashFiles('tools/code-shape/Cargo.lock', 'tools/code-shape/rust-toolchain.toml') }}
+          workspaces: '. -> target/code-shape'
+          cache-directories: .tooling
+          save-if: false
+      - name: Install pinned lint tools
+        run: .github/scripts/code-shape.sh setup
+      - name: Check all code-shape violations
+        run: .github/scripts/${{ matrix.solver == 'old' && 'code-shape-oldsolver.sh' || 'code-shape.sh' }} native
