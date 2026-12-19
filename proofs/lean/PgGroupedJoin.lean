@@ -28,7 +28,9 @@ def Cte.leaves : Cte → List Bool -- List the verdicts without any wrappers.
   | .wrapped q => q.leaves -- No new leaves.
   | .both a b => a.leaves ++ b.leaves -- Preserve every body on both sides.
 
--- Skipping a definition is safe exactly when every leaf is allowed.
+-- This model assumes traversal reaches every nested body. The listener test
+-- join_binding_agrees_on_describe_and_execute checks the Rust visitor's descent.
+-- Given that traversal, acceptance means every leaf is allowed.
 theorem cte_exact (q : Cte) : q.accepts = q.leaves.all id := by
   induction q <;> simp_all [Cte.accepts, Cte.leaves] -- Joining lists checks both halves.
 
