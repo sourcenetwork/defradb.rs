@@ -915,10 +915,10 @@ where
     /// schema based on the current collections, rather than against document storage.
     pub(crate) async fn execute_introspection(&self, query: &str) -> Result<JsonValue> {
         let schema = self.request_schema().await?;
-        introspection::execute_against(&schema, query).await
+        introspection::execute_against(&schema, query)
     }
 
-    async fn request_schema(&self) -> Result<async_graphql::dynamic::Schema> {
+    async fn request_schema(&self) -> Result<Arc<introspection::IntrospectionSchema>> {
         let provider = self.effective_provider();
         let cache = &self.introspection_cache;
 
@@ -960,8 +960,7 @@ where
         }
 
         let build_start = web_time::Instant::now();
-        let schema = introspection::build_introspection_schema(&collections)
-            .map_err(|e| QueryError::introspection(format!("failed to build schema: {}", e)))?;
+        let schema = introspection::build_introspection_schema(&collections)?;
         cache.note_build();
         tracing::debug!(
             collections = collections.len(),
@@ -1004,7 +1003,7 @@ where
             })
         {
             let schema = self.request_schema().await?;
-            crate::query_parse::variable_positions::check(&document, schema.registry())?;
+            crate::query_parse::variable_positions::check(&document, &schema)?;
         }
         crate::query_parse::parse_request_document(
             document,
@@ -1025,7 +1024,7 @@ where
         provider: &Arc<dyn CollectionProvider>,
         stamp: Option<crate::collection_provider::ViewStamp>,
         collections: Vec<Arc<CollectionVersion>>,
-        schema: &async_graphql::dynamic::Schema,
+        schema: &Arc<introspection::IntrospectionSchema>,
     ) {
         let current = stamp.filter(|stamp| provider.view_stamp() == Some(*stamp));
         self.introspection_cache
@@ -1041,7 +1040,7 @@ where
         &self,
         provider: &Arc<dyn CollectionProvider>,
         epoch: Option<crate::collection_provider::SchemaEpoch>,
-        schema: &async_graphql::dynamic::Schema,
+        schema: &Arc<introspection::IntrospectionSchema>,
     ) {
         if let Some(epoch) = epoch {
             if provider.schema_epoch() == Some(epoch) {

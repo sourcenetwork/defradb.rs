@@ -1,4 +1,3 @@
-use async_graphql::registry::{MetaType, MetaTypeName, Registry};
 use graphql_parser::query::{
     Definition, Directive, Document, FragmentDefinition, OperationDefinition, Selection,
     SelectionSet, Type, TypeCondition, Value, VariableDefinition,
@@ -6,6 +5,8 @@ use graphql_parser::query::{
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use crate::error::{QueryError, Result};
+use crate::runner::introspection::schema_model::{TypeDef, TypeRef};
+use crate::runner::introspection::IntrospectionSchema;
 
 fn type_name(ty: &Type<'_, String>) -> String {
     match ty {
@@ -15,21 +16,44 @@ fn type_name(ty: &Type<'_, String>) -> String {
     }
 }
 
+enum ParsedTypeName<'ty> {
+    NonNull(&'ty str),
+    List(&'ty str),
+    Named(&'ty str),
+}
+
+impl<'ty> ParsedTypeName<'ty> {
+    fn parse(ty: &'ty str) -> Self {
+        if let Some(inner) = ty.strip_suffix('!') {
+            Self::NonNull(inner)
+        } else if let Some(inner) = ty.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            Self::List(inner)
+        } else {
+            Self::Named(ty)
+        }
+    }
+}
+
 pub(super) fn compatible(actual: &str, expected: &str) -> bool {
-    match (MetaTypeName::create(actual), MetaTypeName::create(expected)) {
-        (MetaTypeName::NonNull(actual), MetaTypeName::NonNull(expected)) => {
+    match (
+        ParsedTypeName::parse(actual),
+        ParsedTypeName::parse(expected),
+    ) {
+        (ParsedTypeName::NonNull(actual), ParsedTypeName::NonNull(expected)) => {
             compatible(actual, expected)
         }
-        (MetaTypeName::NonNull(actual), _) => compatible(actual, expected),
-        (_, MetaTypeName::NonNull(_)) => false,
-        (MetaTypeName::List(actual), MetaTypeName::List(expected)) => compatible(actual, expected),
-        (MetaTypeName::Named(actual), MetaTypeName::Named(expected)) => actual == expected,
+        (ParsedTypeName::NonNull(actual), _) => compatible(actual, expected),
+        (_, ParsedTypeName::NonNull(_)) => false,
+        (ParsedTypeName::List(actual), ParsedTypeName::List(expected)) => {
+            compatible(actual, expected)
+        }
+        (ParsedTypeName::Named(actual), ParsedTypeName::Named(expected)) => actual == expected,
         _ => false,
     }
 }
 
 struct Walk<'document, 'source> {
-    registry: &'document Registry,
+    schema: &'document IntrospectionSchema,
     variables: &'document [VariableDefinition<'source, String>],
     fragments: &'document RapidHashMap<String, &'document FragmentDefinition<'source, String>>,
 }
@@ -38,7 +62,7 @@ impl<'document, 'source> Walk<'document, 'source> {
     fn value<'value>(
         &'value self,
         value: &'value Value<'source, String>,
-        expected: &'value str,
+        expected: &'value TypeRef,
     ) -> Result<()> {
         let mut pending = vec![(value, expected)];
         while let Some((value, expected)) = pending.pop() {
@@ -55,29 +79,31 @@ impl<'document, 'source> Walk<'document, 'source> {
                     } else {
                         declared.clone()
                     };
-                    if !compatible(&effective, expected) {
+                    let expected_str = expected.to_graphql_string();
+                    if !compatible(&effective, &expected_str) {
                         return Err(QueryError::invalid_argument(format!(
-                        "Variable \"${name}\" of type \"{declared}\" used in position expecting type \"{expected}\"."
-                    )));
+                            "Variable \"${name}\" of type \"{declared}\" used in position expecting type \"{expected_str}\"."
+                        )));
                     }
                 }
                 continue;
             }
-            let expected = expected.strip_suffix('!').unwrap_or(expected);
-            if let MetaTypeName::List(inner) = MetaTypeName::create(expected) {
+            let expected = match expected {
+                TypeRef::NonNull(inner) => inner.as_ref(),
+                other => other,
+            };
+            if let TypeRef::List(inner) = expected {
                 if let Value::List(items) = value {
-                    pending.extend(items.iter().rev().map(|item| (item, inner)));
+                    pending.extend(items.iter().rev().map(|item| (item, inner.as_ref())));
                 } else {
-                    pending.push((value, inner));
+                    pending.push((value, inner.as_ref()));
                 }
-            } else if let (
-                Value::Object(fields),
-                Some(MetaType::InputObject { input_fields, .. }),
-            ) = (value, self.registry.types.get(expected))
-            {
-                for (name, value) in fields.iter().rev() {
-                    if let Some(field) = input_fields.get(name) {
-                        pending.push((value, field.ty.as_str()));
+            } else if let (Value::Object(fields), TypeRef::Named(type_name)) = (value, expected) {
+                if let Some(TypeDef::InputObject(input_obj)) = self.schema.get_type(type_name) {
+                    for (name, value) in fields.iter().rev() {
+                        if let Some(field) = input_obj.input_field(name) {
+                            pending.push((value, &field.ty));
+                        }
                     }
                 }
             }
@@ -87,9 +113,9 @@ impl<'document, 'source> Walk<'document, 'source> {
 
     fn directives(&self, directives: &[Directive<'source, String>]) -> Result<()> {
         for directive in directives {
-            if let Some(definition) = self.registry.directives.get(&directive.name) {
+            if let Some(definition) = self.schema.get_directive(&directive.name) {
                 for (name, value) in &directive.arguments {
-                    if let Some(argument) = definition.args.get(name) {
+                    if let Some(argument) = definition.arg(name) {
                         self.value(value, &argument.ty)?;
                     }
                 }
@@ -114,24 +140,19 @@ impl<'document, 'source> Walk<'document, 'source> {
             match selection {
                 Selection::Field(field) => {
                     self.directives(&field.directives)?;
-                    if let Some(definition) = self
-                        .registry
-                        .types
-                        .get(parent)
-                        .and_then(|parent| parent.field_by_name(&field.name))
-                    {
+                    if let Some(definition) = self.schema.lookup_field(parent, &field.name) {
                         for (name, value) in &field.arguments {
                             // The parser reads these unregistered spellings as `docID`.
-                            let argument = definition.args.get(name).or_else(|| {
+                            let argument = definition.arg(name).or_else(|| {
                                 matches!(name.as_str(), "docIDs" | "_docIDs")
-                                    .then(|| definition.args.get("docID"))
+                                    .then(|| definition.arg("docID"))
                                     .flatten()
                             });
                             if let Some(argument) = argument {
                                 self.value(value, &argument.ty)?;
                             }
                         }
-                        let parent = MetaTypeName::concrete_typename(&definition.ty);
+                        let parent = definition.ty.concrete_typename();
                         pending.extend(
                             field
                                 .selection_set
@@ -181,7 +202,7 @@ impl<'document, 'source> Walk<'document, 'source> {
     }
 }
 
-pub(crate) fn check(document: &Document<'_, String>, registry: &Registry) -> Result<()> {
+pub(crate) fn check(document: &Document<'_, String>, schema: &IntrospectionSchema) -> Result<()> {
     let mut fragments = RapidHashMap::new();
     for definition in &document.definitions {
         if let Definition::Fragment(fragment) = definition {
@@ -218,7 +239,7 @@ pub(crate) fn check(document: &Document<'_, String>, registry: &Registry) -> Res
             continue;
         }
         let walk = Walk {
-            registry,
+            schema,
             variables,
             fragments: &fragments,
         };
