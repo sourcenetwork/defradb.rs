@@ -481,8 +481,6 @@ fn refusals(state: &mut State) {
          "42601", "unsupported SQL: only simple ON conditions supported"),
         ("SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team WHERE t.points > 2 OR s.points > 10",
          "42601", "unsupported SQL: JOIN predicate must identify one input"),
-        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT NULL::text",
-         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT -1",
          "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: -1"),
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) OFFSET -1",
@@ -508,6 +506,8 @@ fn refusals(state: &mut State) {
     ];
     // Both execution and Describe must bind these, even with an empty left side.
     let bound = [
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT NULL::text",
+         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT (40000::bigint)::smallint",
          "42601", "unsupported SQL: invalid LIMIT/OFFSET: (40000::BIGINT)::SMALLINT"),
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) OFFSET ((40000::bigint)::smallint)::integer",
