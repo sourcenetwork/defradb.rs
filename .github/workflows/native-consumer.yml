@@ -50,6 +50,7 @@ jobs:
       - id: decide
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             // Pull requests that change nothing the qualification builds or runs skip it. Main,
             // manual runs, and anything not listed here as irrelevant always run.

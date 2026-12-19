@@ -95,6 +95,7 @@ jobs:
     steps:
       - uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const sha = context.payload.pull_request.head.sha;
             const deadline = Date.now() + 10 * 60 * 1000;
@@ -162,6 +163,7 @@ jobs:
     steps:
       - uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const self = 'Stop at the first failure';
             // continue-on-error jobs: a failure there costs compile time, never the entry.
@@ -228,6 +230,7 @@ jobs:
         env:
           COMPILER_CACHE: ${{ vars.COMPILER_CACHE }}
         with:
+          retries: 3
           script: |
             const pr = context.eventName === 'pull_request';
             // Only the top of a stack runs CI: a pull request below it is tested by
@@ -645,6 +648,7 @@ jobs:
         id: accept
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             let labels = [];
             if (context.eventName === 'pull_request') {
@@ -1680,6 +1684,7 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const decision = new Map();
             const reviews = await github.paginate(github.rest.pulls.listReviews, {
@@ -1711,6 +1716,7 @@ jobs:
         env:
           TOP: ${{ needs.ci-scope.outputs.mirror }}
         with:
+          retries: 3
           script: |
             const top = Number(process.env.TOP);
             const own = Number(context.payload.merge_group.head_ref.match(/\/pr-(\d+)-[0-9a-f]+$/)[1]);
