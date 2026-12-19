@@ -6,6 +6,8 @@
 //! channel: the future of [`Endpoint::run`](crate::Endpoint::run) drives it beside the endpoint. [`Role`] is the
 //! seam: the endpoint without the role has the unit role, whose every call is empty and whose [`Role::ON`] is false,
 //! so the driver's role branches are not compiled in and the data path of such an endpoint does no work for a role.
+//! `Option<Box<Part<...>>>` keeps a single endpoint type when the relay role is chosen at runtime: [`Role::ON`] is
+//! true, while `None` skips the driver's role branches at runtime via [`Role::is_active`] and allocates no relay state.
 //!
 //! Invariants: the role is borrowed only inside a call and never across an await or a call of a host closure; the part
 //! is given the relay clock (nanoseconds since the Unix epoch) and the endpoint its own, the driver counting the
@@ -14,6 +16,7 @@
 //! know; the in-flight operations of the host's carriers live in the future of `run`, so a role is driven by one `run`
 //! at a time and ends when it ends (a later `run` takes the role as it was left, restored once).
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::future::{Ready, pending, ready};
 use core::net::SocketAddr;
@@ -32,11 +35,18 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// What an endpoint's driver does with its relay role. Only the unit type (no role) and [`Part`] implement it.
+/// What an endpoint's driver does with its relay role. Only the unit type (no role), [`Part`], and `Option<Box<Part>>`
+/// implement it.
 pub trait Role: sealed::Sealed + Sized {
-    /// Whether there is a role at all; the driver's role branches test it, so they vanish for the unit role.
+    /// Whether this role type may be active; the driver's role branches test it, so they vanish for the unit role.
     #[doc(hidden)]
     const ON: bool;
+
+    /// Whether a relay role is active on this instance.
+    #[doc(hidden)]
+    fn is_active(&self) -> bool {
+        Self::ON
+    }
 
     /// A datagram arrived from `src`: whether the relay took it, else the endpoint takes it.
     #[doc(hidden)]
@@ -289,11 +299,154 @@ impl<C: Carriers, K: KeyStore, St: Store, A: Access> Role for Part<C, K, St, A> 
     }
 }
 
+impl<C, K, St, A> sealed::Sealed for Option<Box<Part<C, K, St, A>>>
+where
+    C: Carriers,
+    K: KeyStore,
+    St: Store,
+    A: Access,
+{
+}
+
+impl<C, K, St, A> Role for Option<Box<Part<C, K, St, A>>>
+where
+    C: Carriers,
+    K: KeyStore,
+    St: Store,
+    A: Access,
+{
+    const ON: bool = true;
+
+    fn is_active(&self) -> bool {
+        self.is_some()
+    }
+
+    fn offer<E: Ep>(&mut self, ep: &E, now: u64, src: SocketAddr, bytes: &mut [u8]) -> bool {
+        self.as_deref_mut().is_some_and(|p| p.offer(ep, now, src, bytes))
+    }
+
+    fn after_offer<E: Ep>(&mut self, ep: &E, now: u64, src: SocketAddr) {
+        if let Some(p) = self.as_deref_mut() {
+            p.after_offer(ep, now, src);
+        }
+    }
+
+    fn pump<E: Ep>(&mut self, ep: &mut E, now: u64, out: &mut Vec<Event>) -> bool {
+        self.as_deref_mut().is_some_and(|p| p.pump(ep, now, out))
+    }
+
+    fn heard<E: Ep>(&mut self, ep: &mut E, now: u64, relay_now: u64, ev: &Event, out: &mut Vec<Event>) {
+        if let Some(p) = self.as_deref_mut() {
+            p.heard(ep, now, relay_now, ev, out);
+        }
+    }
+
+    fn carry(&mut self, relay_now: u64, remote: &SocketAddr, bytes: &[u8]) -> bool {
+        self.as_deref_mut()
+            .is_some_and(|p| p.carry(relay_now, remote, bytes))
+    }
+
+    fn lost(&mut self) {
+        if let Some(p) = self.as_deref_mut() {
+            p.lost();
+        }
+    }
+
+    #[cfg(test)]
+    fn member_addr(&mut self, node: &NodeId) -> Option<SocketAddr> {
+        self.as_deref_mut().and_then(|p| p.member_addr(node))
+    }
+
+    fn outgoing(&mut self, out: &mut [u8]) -> Option<(SocketAddr, usize)> {
+        self.as_deref_mut().and_then(|p| p.outgoing(out))
+    }
+
+    fn due(&self, relay_now: u64) -> Option<u64> {
+        self.as_deref().and_then(|p| p.due(relay_now))
+    }
+
+    fn tick(&mut self, relay_now: u64) {
+        if let Some(p) = self.as_deref_mut() {
+            p.tick(relay_now);
+        }
+    }
+
+    fn poll_io(&mut self, cx: &mut Context<'_>, relay_now: u64) -> bool {
+        self.as_deref_mut().is_some_and(|p| p.poll_io(cx, relay_now))
+    }
+
+    fn start_io(&self) -> impl Future<Output = ()> + use<C, K, St, A> {
+        let drive = self.as_deref().map(Part::drive);
+        async move {
+            match drive {
+                Some(drive) => drive.await,
+                None => pending().await,
+            }
+        }
+    }
+
+    fn load(&self) -> impl Future<Output = Result<Kept>> + use<C, K, St, A> {
+        let load = self.as_deref().map(Part::load);
+        async move {
+            match load {
+                Some(load) => load.await,
+                None => Ok(Kept::default()),
+            }
+        }
+    }
+
+    fn restored(&self) -> bool {
+        self.as_deref().is_none_or(Part::restored)
+    }
+
+    fn restore(&mut self, relay_now: u64, kept: &Kept) {
+        if let Some(p) = self.as_deref_mut() {
+            p.restore(relay_now, kept);
+        }
+    }
+
+    fn next_write(&mut self) -> Option<impl Future<Output = Result<()>> + use<C, K, St, A>> {
+        self.as_deref_mut()
+            .and_then(Part::next_store_write)
+            .map(crate::relay::StoreWrite::run)
+    }
+
+    fn written(&mut self, ok: bool) {
+        if let Some(p) = self.as_deref_mut() {
+            p.written(ok);
+        }
+    }
+
+    fn end(&mut self, relay_now: u64) {
+        if let Some(p) = self.as_deref_mut() {
+            p.end(relay_now);
+        }
+    }
+
+    fn stats(&self) -> Option<Stats> {
+        self.as_deref().map(Part::stats)
+    }
+
+    fn next_event(&mut self) -> Option<crate::relay::Event> {
+        self.as_deref_mut().and_then(Part::next_event)
+    }
+
+    fn close_carrier(&mut self, node: &NodeId) -> bool {
+        self.as_deref_mut().is_some_and(|p| p.close_carrier(node))
+    }
+}
+
 /// What a builder holds for the role until the endpoint's identity is known, and what builds it. Only the unit type
-/// (no role) and [`RelayRole`] implement it.
+/// (no role), [`RelayRole`], and `Option<RelayRole>` implement it.
 pub trait RoleSpec<K: KeyStore>: sealed::Sealed {
     /// The role it makes.
     type Built: Role;
+
+    /// Whether building this spec yields an active relay role.
+    #[doc(hidden)]
+    fn is_active(&self) -> bool {
+        <Self::Built as Role>::ON
+    }
 
     /// Build the role over the endpoint's identity, bound at `local`, at relay clock `relay_now`.
     #[doc(hidden)]
@@ -341,5 +494,36 @@ impl<K: KeyStore, C: Carriers, St: Store, A: Access> RoleSpec<K> for RelayRole<C
             .shared_identity(identity)
             .tunnel(local)
             .build_part(self.carriers, relay_now)
+    }
+}
+
+impl<C, St, A> sealed::Sealed for Option<RelayRole<C, St, A>>
+where
+    St: Store,
+    A: Access,
+{
+}
+
+impl<K, C, St, A> RoleSpec<K> for Option<RelayRole<C, St, A>>
+where
+    K: KeyStore,
+    C: Carriers,
+    St: Store,
+    A: Access,
+{
+    type Built = Option<Box<Part<C, K, St, A>>>;
+
+    fn is_active(&self) -> bool {
+        self.is_some()
+    }
+
+    fn build(
+        self,
+        identity: alloc::rc::Rc<core::cell::RefCell<Identity<K>>>,
+        local: SocketAddr,
+        relay_now: u64,
+    ) -> Result<Option<Box<Part<C, K, St, A>>>> {
+        self.map(|role| role.build(identity, local, relay_now).map(Box::new))
+            .transpose()
     }
 }
