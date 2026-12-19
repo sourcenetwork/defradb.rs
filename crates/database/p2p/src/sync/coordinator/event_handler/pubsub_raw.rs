@@ -6,12 +6,9 @@ use tracing::debug;
 
 use super::super::SyncCoordinator;
 use crate::error::Result;
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::PeerId;
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// `publisher` is the peer that published the message, not the neighbour
     /// that relayed it: a request is answered on its publisher's `_response`
     /// topic, and a relay's topic reaches no one waiting for the reply (#2773).

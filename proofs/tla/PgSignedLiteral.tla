@@ -11,7 +11,8 @@
 EXTENDS Naturals, Sequences, FiniteSets  \* Count signs and walk the wrappers in order.
 CONSTANT Mode  \* Green follows the bridge; other settings plant one bug each.
 VARIABLES literal, kind, quoted, wrappers, rest, plus, negative, signed  \* Input and progress.
-Numbers == {"22", "3.50"}  \* Keep the original digits of bare tokens, including trailing zeros.
+MinMagnitude == "9223372036854775808"  \* In an inline integer predicate only its negative fits.
+Numbers == {"22", "3.50", MinMagnitude}  \* Keep the original digits of bare tokens, including trailing zeros.
 Kinds == {"Int", "Float", "Text", "Bool", "Other"}  \* Other includes predicates without a hint.
 Ops == {"+", "-", "cast"}  \* Wrappers from outside to inside.
 TextField == kind = "Text"  \* A text column quotes even a bare number.
@@ -84,6 +85,11 @@ Render == IF quoted THEN QuotedValue  \* Use the hint rather than the shape of t
           ELSE IF TextField /\ Mode = "TextQuote" THEN <<FALSE, SignValue, literal>>  \* The control forgets the quotes.
           ELSE <<TextField, SignValue, literal>>  \* Never parse and reprint unquoted digits.
 
+\* Only inline SELECT and UPDATE filters check the rendered integer's range.
+\* Writes use Render directly; DELETE binds JSON instead of an inline filter.
+PredicateValue == IF Mode # "SkipRange" /\ kind = "Int" /\ Render = <<FALSE, "", MinMagnitude>>
+                  THEN <<>> ELSE Render  \* The positive magnitude is one past the maximum.
+
 \* Keep the SQL character just before the slot and the first character of the bound number.
 Splice(left, first) ==  \* Emit the join between the two otherwise unchanged fragments.
     IF left = "-" /\ first = "-" /\ Mode # "FuseMinus"  \* A negative binding follows a minus.
@@ -107,14 +113,19 @@ HasSign == Positions("+") \cup Positions("-") # {}  \* Two cancelling signs stil
 \* Accept exactly the legal inputs, including unsigned strings only when their required parse succeeds.
 INV_Type == (rest = <<>>) =>  \* Judge only finished operands.
     ((Render # <<>>) =  \* Reject neither too much nor too little.
-        (IF ~quoted THEN literal \in Numbers \/ ~HasSign  \* Bare numbers allow either sign.
+        (IF ~quoted THEN literal \in Numbers \/ ~HasSign  \* Rendering alone does not narrow bare integers.
          ELSE IF kind = "Int" THEN IntResult[1] = "Valid" \/ (IntResult[1] = "Minimum" /\ ~Odd)  \* Check range.
          ELSE IF kind = "Float" THEN FloatResult[1] = "Valid"  \* Exclude parse errors and nonfinite results.
          ELSE ~HasSign))  \* A sign on any other quoted value is illegal.
 
+\* Compare the predicate wrapper with the sign parity of the original SQL.
+INV_Predicate == (rest = <<>>) =>
+    (PredicateValue = IF ~quoted /\ kind = "Int" /\ literal = MinMagnitude /\ ~Odd
+                      THEN <<>> ELSE Render)  \* All other accepted values survive unchanged.
+
 \* Preserve bare digits and quoted text, but print the parsed number for a numeric hint.
 INV_Value == (rest = <<>> /\ Render # <<>>) =>  \* Inspect every accepted operand.
-    IF ~quoted THEN  \* Bare tokens are never parsed again.
+    IF ~quoted THEN  \* Accepted bare tokens keep their digits.
         IF literal \in Numbers THEN Render = <<kind = "Text", IF Odd THEN "-" ELSE "", literal>>  \* Only minus survives.
         ELSE Render = <<literal>>  \* Keep null and booleans unchanged.
     ELSE IF kind \in {"Int", "Float"} THEN  \* Check the printed value against the supplied parser result.

@@ -32,7 +32,7 @@ pub(super) fn bind_where(
 // SELECT/UPDATE inline their filter, DELETE shares bound variables with
 // cascade discovery. Keep SQL typing and three-valued logic identical.
 trait WhereFilter: Sized {
-    fn literal(text: String) -> Result<Self, PgCompatError>;
+    fn literal(expr: &Expr, hint: Option<&ScalarKind>) -> Result<Self, PgCompatError>;
     fn null() -> Self;
     fn is_null(&self) -> bool;
     fn list(values: Vec<Self>) -> Self;
@@ -40,8 +40,25 @@ trait WhereFilter: Sized {
     fn combine(op: &str, left: Self, right: Self) -> Self;
 }
 
+fn is_integer_token(text: &str) -> bool {
+    matches!(text.as_bytes().first(), Some(b'-' | b'0'..=b'9')) && !text.contains(['.', 'E', 'e'])
+}
+
 impl WhereFilter for String {
-    fn literal(text: String) -> Result<Self, PgCompatError> {
+    fn literal(expr: &Expr, hint: Option<&ScalarKind>) -> Result<Self, PgCompatError> {
+        let text = typed_graphql_value(expr, hint)?;
+        // Check the final sign: the magnitude of i64::MIN only fits when negative.
+        // DELETE instead binds JSON and can represent positive u64 values.
+        if matches!(
+            hint.map(|kind| kind.base_kind()),
+            Some(ScalarKind::NillableInt)
+        ) && is_integer_token(&text)
+            && text.parse::<i64>().is_err()
+        {
+            return Err(PgCompatError::UnsupportedSql(format!(
+                "invalid integer: {text}"
+            )));
+        }
         Ok(text)
     }
     fn null() -> Self {
@@ -62,11 +79,10 @@ impl WhereFilter for String {
 }
 
 impl WhereFilter for JsonValue {
-    fn literal(text: String) -> Result<Self, PgCompatError> {
+    fn literal(expr: &Expr, hint: Option<&ScalarKind>) -> Result<Self, PgCompatError> {
+        let text = typed_graphql_value(expr, hint)?;
         // Never let serde_json round an out-of-range integer to a float.
-        if matches!(text.as_bytes().first(), Some(b'-' | b'0'..=b'9'))
-            && !text.contains(['.', 'E', 'e'])
-        {
+        if is_integer_token(&text) {
             return if text.starts_with('-') {
                 text.parse::<i64>().map(Self::from)
             } else {
@@ -130,7 +146,7 @@ where
             let mut has_null = false;
             let mut values = Vec::with_capacity(list.len());
             for item in list {
-                let value = F::literal(typed_graphql_value(item, hint)?)?;
+                let value = F::literal(item, hint)?;
                 if value.is_null() {
                     has_null = true;
                 } else {
@@ -190,14 +206,14 @@ where
                     "single-character wildcard on LIKE or ILIKE".into(),
                 ));
             }
-            let pat = typed_graphql_value(pattern, Some(&ScalarKind::String))?;
+            let pat = F::literal(pattern, Some(&ScalarKind::String))?;
             let op = match (matches!(expr, Expr::ILike { .. }), *negated ^ invert) {
                 (false, false) => "_like",
                 (false, true) => "_nlike",
                 (true, false) => "_ilike",
                 (true, true) => "_nilike",
             };
-            Ok(comparison(&field, op, F::literal(pat)?))
+            Ok(comparison(&field, op, pat))
         }
         Expr::Between {
             expr: inner,
@@ -213,8 +229,8 @@ where
             } else {
                 ("_and", "_ge", "_le")
             };
-            let l = comparison(&field, lower, F::literal(typed_graphql_value(low, hint)?)?);
-            let r = comparison(&field, upper, F::literal(typed_graphql_value(high, hint)?)?);
+            let l = comparison(&field, lower, F::literal(low, hint)?);
+            let r = comparison(&field, upper, F::literal(high, hint)?);
             Ok(F::combine(join, l, r))
         }
         Expr::UnaryOp {
@@ -255,8 +271,7 @@ where
             // The column's declared type decides how its value is written, so
             // a Boolean filter stays a Boolean.
             let hint = types.and_then(|types| types.get(&field));
-            let value = typed_graphql_value(right, hint)?;
-            Ok(comparison(&field, gql_op, F::literal(value)?))
+            Ok(comparison(&field, gql_op, F::literal(right, hint)?))
         }
     }
 }

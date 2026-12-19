@@ -49,8 +49,8 @@ pub fn add_field_values(fields: &mut FieldValues, block: &Block) {
     }
 }
 
-fn add(fields: &mut FieldValues, name: &str, data: &[u8]) {
-    if let Ok(value) = ciborium::from_reader::<ciborium::Value, _>(data) {
+fn add(fields: &mut FieldValues, name: &str, mut data: &[u8]) {
+    if let Ok(value) = ciborium::from_reader::<ciborium::Value, _>(&mut data) {
         fields.insert(name.to_owned(), value);
     }
 }

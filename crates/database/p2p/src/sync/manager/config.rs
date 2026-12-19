@@ -92,6 +92,20 @@ pub const DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES: u64 = 640 * 1024 * 1024;
 /// Default byte budget for every peer's deferred gossip heads together.
 pub const DEFAULT_GOSSIP_DEFERRAL_TOTAL_BYTES: u64 = 4 * DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES;
 
+/// Default bound on relayed head hints parked per unroutable origin.
+pub const DEFAULT_GOSSIP_HINT_MAX_PER_ORIGIN: usize = 64;
+
+/// Default bound on all relayed head hints parked together.
+pub const DEFAULT_GOSSIP_HINT_MAX_TOTAL: usize = 1024;
+
+/// Default byte bound on all relayed head hints parked together: each hint can
+/// carry a topic-sized block, so the count bounds alone would let a peer pin
+/// tens of megabytes.
+pub const DEFAULT_GOSSIP_HINT_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// Default lifetime of a relayed head hint parked for an unroutable origin.
+pub const DEFAULT_GOSSIP_HINT_TTL: Duration = Duration::from_secs(300);
+
 /// Default rate-limit backoff ladder as durations.
 pub fn default_rate_limit_backoff() -> Vec<Duration> {
     DEFAULT_RATE_LIMIT_BACKOFF_SECS
@@ -187,6 +201,24 @@ pub struct SyncConfig {
     /// Bytes of committed writes' gossip that may wait to be published at
     /// once. A writer that finds it full waits for room (#2489).
     pub broadcast_pending_bytes: usize,
+
+    /// Maximum relayed head hints parked per origin that is not yet
+    /// transport-routable. The oldest hint of that origin is evicted first.
+    /// Values below 1 are normalized to 1.
+    pub gossip_hint_max_per_origin: usize,
+
+    /// Maximum relayed head hints parked for all origins together. The oldest
+    /// hint is evicted first. Values below 1 are normalized to 1.
+    pub gossip_hint_max_total: usize,
+
+    /// Maximum resident bytes of all relayed head hints parked together. The
+    /// oldest hint is evicted first; a hint larger than the whole bound is
+    /// dropped instead of admitted.
+    pub gossip_hint_max_bytes: usize,
+
+    /// How long a parked head hint waits for its origin to connect before
+    /// aging out. Values below one second are normalized to one second.
+    pub gossip_hint_ttl: Duration,
 }
 
 impl Default for SyncConfig {
@@ -211,6 +243,10 @@ impl Default for SyncConfig {
             gossip_deferral_total_bytes: DEFAULT_GOSSIP_DEFERRAL_TOTAL_BYTES,
             broadcast_wait_deadline: DEFAULT_BROADCAST_WAIT_DEADLINE,
             broadcast_pending_bytes: DEFAULT_BROADCAST_PENDING_BYTES,
+            gossip_hint_max_per_origin: DEFAULT_GOSSIP_HINT_MAX_PER_ORIGIN,
+            gossip_hint_max_total: DEFAULT_GOSSIP_HINT_MAX_TOTAL,
+            gossip_hint_max_bytes: DEFAULT_GOSSIP_HINT_MAX_BYTES,
+            gossip_hint_ttl: DEFAULT_GOSSIP_HINT_TTL,
         }
     }
 }
