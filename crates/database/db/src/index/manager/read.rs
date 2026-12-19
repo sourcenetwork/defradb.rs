@@ -17,6 +17,10 @@ use crate::collection::Collection;
 use crate::index::deferred::Frame;
 use crate::index::error::Result;
 
+/// Most owed documents a read through one deferred index resolves live.
+/// Above it the query falls back to the collection, bounding overlay cost.
+pub(crate) const MAX_DEFERRED_OVERLAY_DOCS: usize = 1024;
+
 /// An index as a read sees it.
 pub struct IndexRead<'a> {
     index: &'a IndexType,
@@ -47,6 +51,14 @@ impl IndexManager {
             }));
         }
         let owed = self.owed(datastore, desc).await?;
+        if owed.len() > MAX_DEFERRED_OVERLAY_DOCS {
+            return Err(crate::error::Error::DeferredIndexOverlayOutgrown {
+                collection: collection.name().to_string(),
+                count: owed.len(),
+                limit: MAX_DEFERRED_OVERLAY_DOCS,
+            }
+            .into());
+        }
         if owed.is_empty() {
             return Ok(Some(IndexRead {
                 index,

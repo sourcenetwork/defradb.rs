@@ -1039,3 +1039,38 @@ fn a_truncate_leaves_no_record_and_no_log() {
     })
     .unwrap();
 }
+
+#[test]
+fn an_overlay_over_the_limit_falls_back_to_the_collection() {
+    workers::block_on(async {
+        let node = Node::open().await;
+        let schema = node.db.require_collection(COLLECTION).unwrap().schema_arc();
+        let mutator = AutoCommitMutator::new(Arc::clone(&node.db));
+        let mut docs = Vec::with_capacity(1025);
+        for seq in 0..1025 {
+            let mut doc = document::Document::new(Arc::clone(&schema));
+            doc.set("name", NormalValue::String(format!("tally-{seq}")))
+                .unwrap();
+            doc.set("count", NormalValue::Int(0)).unwrap();
+            docs.push(mutator.create(COLLECTION, doc).await.unwrap().doc_id);
+        }
+        let mut changed = rapidhash::RapidHashSet::default();
+        changed.insert("count".to_string());
+        for id in docs {
+            let mut doc = document::Document::new(Arc::clone(&schema));
+            doc.set_id(id);
+            doc.edit("count", document::FieldOp::Increment(NormalValue::Int(1)))
+                .unwrap();
+            mutator
+                .update(COLLECTION, doc, changed.clone())
+                .await
+                .unwrap();
+        }
+
+        let rows = node
+            .run("query { Tallies(filter: {count: {_eq: 1}}) { name } }")
+            .await;
+        assert_eq!(rows["Tallies"].as_array().unwrap().len(), 1025);
+    })
+    .unwrap();
+}
