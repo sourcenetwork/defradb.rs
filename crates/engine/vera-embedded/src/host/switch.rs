@@ -104,6 +104,11 @@ impl HostedNode {
         Ok(running(&*self.held.read().await)?.term_certificate())
     }
 
+    /// The newest accepted term change, irrespective of its signature suite.
+    pub async fn accepted_term_change(&self) -> crate::Result<Option<TermChange>> {
+        Ok(running(&*self.held.read().await)?.accepted_term_change())
+    }
+
     /// Announce that `successor`, one of the configured devices that the
     /// deployment's device list holds, takes the deployment over, and return
     /// the term change to certify: a majority of the listed devices approves
