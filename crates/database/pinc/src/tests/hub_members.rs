@@ -63,10 +63,23 @@ fn a_stopped_relay_releases_its_listen_address() {
         let scope = edge.scope();
         let mut config = HubConfig::new(seed(), loopback());
         config.relay = true;
+        let member_seed = seed();
+        config.members =
+            PincAllowlistConfig::Explicit([peer_id(&member_seed)].into_iter().collect());
         let (ticket, _, task) = spawn_hub(config, scope.edge().clone()).await.unwrap();
         let (_, address) = ticket.split_once('@').unwrap();
+        let member = node_on(&ticket, member_seed).await;
+        assert!(member
+            .transport
+            .subscribe(DefraTopic::collection("c1"))
+            .await
+            .unwrap());
         scope.close();
-        task.await.unwrap();
+        p2p::rt::time::timeout(std::time::Duration::from_secs(10), task)
+            .await
+            .expect("relay stopped with a connected member")
+            .unwrap();
         let _replacement = std::net::UdpSocket::bind(address).unwrap();
+        member.shutdown().await;
     });
 }

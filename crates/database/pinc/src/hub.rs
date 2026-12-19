@@ -423,19 +423,22 @@ async fn serve_hub<H, D>(
         false => Vec::new(),
     };
     let _ = ready.send(Ok((addr.ticket(), carriers)));
-    // Keep the receive loop in this task so joining the hub also releases
-    // its UDP socket before a replacement binds the same address.
+    // Only run() drives relay I/O, including the shutdown grace period.
+    // Keep both futures scoped to the hub so joining it releases the socket.
+    let shutdown = async {
+        closing.closing().await;
+        if let Some(stats) = ep.relay_stats() {
+            info!(?stats, "pinc hub relay stopping");
+        }
+        ep.close().await;
+    };
     nuclei::select! {
         result = ep.run() => {
             if let Err(error) = result {
                 warn!(%error, "pinc hub failed");
             }
         },
-        _ = closing.closing() => {}
+        _ = shutdown => {}
     }
-    if let Some(stats) = ep.relay_stats() {
-        info!(?stats, "pinc hub relay stopping");
-    }
-    ep.close().await;
     debug!(relaying, "pinc hub stopped");
 }
