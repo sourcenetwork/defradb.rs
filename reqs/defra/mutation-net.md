@@ -835,3 +835,10 @@ If an older JSON value itself exceeds the limit, the stored edits remain intact.
 An unrelated local or replicated update keeps the field's existing index entries, moving them under the new values of any other fields in a composite index. An older index record naming entries outside that document and index does not hide, move or remove those entries. A local or replicated delete, or a purge, releases the document's own entries, including unique entries.
 
 An indexed field can reuse its old entries only while its stored edits are unchanged. If a peer's valid patch changes them but leaves the field too deep to index, neither the document nor its index changes. The same patch can be retried after a whole-field replacement, whether the index is unique or deferred. A block whose own edits exceed the limit is rejected permanently.
+
+# `defra.net.head_hint.parked_until_routable`: A relayed head hint waits until its origin connects
+
+- **Parents:** ["go.net.peer.collection_topic"]
+- **Scenarios:** ["net::parked_head_hint::a_hint_from_an_unroutable_origin_is_replayed_when_it_connects"]
+
+A collection-topic head hint relayed from a signed origin that has no direct or relayed CAR route yet is kept bounded and advisory: it creates no durable fetch obligation while the origin stays disconnected. A parked hint ages out after its TTL without a full table: an expired hint is dropped, counted as an eviction in sync status and never replayed. When the origin connects, each parked hint for it that is still retained and unexpired is replayed through the ordinary gossip path and the receiver fetches and merges the head. A full parked table evicts its oldest hint first and counts the eviction in sync status.
