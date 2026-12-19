@@ -13,17 +13,6 @@ use crate::txn::TransactionRegistry;
 
 use super::super::{DocFetcher, QueryRunner};
 
-/// Two filter operands that name the same number are equal whatever their
-/// JSON spelling, and everything else compares as JSON.
-fn same_value(value: &JsonValue, expected: &JsonValue) -> bool {
-    match (value.as_number(), expected.as_number()) {
-        (Some(value), Some(expected)) => {
-            crate::plan::aggregate::compare_numbers(value, expected) == std::cmp::Ordering::Equal
-        }
-        _ => value == expected,
-    }
-}
-
 /// Order exact numbers (so a `MAX` of `2^53 + 1` is above `2^53`) and actual
 /// strings, not their JSON encodings. A null sorts below every value.
 fn order(value: &JsonValue, expected: &JsonValue) -> std::cmp::Ordering {
@@ -490,13 +479,22 @@ where
                         .any(|k| aggregate_output_names.contains(k.as_str()));
 
                     if needs_post_filter {
+                        let mut filter_error = None;
                         results.retain(|result| {
+                            if filter_error.is_some() {
+                                return false;
+                            }
                             if let Some(obj) = result.as_object() {
                                 // Evaluate each alias condition
                                 for (alias_name, condition) in alias_obj {
                                     if let Some(value) = obj.get(alias_name) {
-                                        if !matches_alias_condition(value, condition) {
-                                            return false;
+                                        match evaluate_alias_condition(value, condition) {
+                                            Ok(true) => {}
+                                            Ok(false) => return false,
+                                            Err(error) => {
+                                                filter_error = Some(error);
+                                                return false;
+                                            }
                                         }
                                     } else {
                                         // Alias field not found in result, filter it out
@@ -506,6 +504,9 @@ where
                             }
                             true
                         });
+                        if let Some(error) = filter_error {
+                            return Err(error);
+                        }
                     }
                 }
             }
@@ -844,36 +845,25 @@ mod float32_tests {
 }
 
 /// Whether `value` satisfies every operator condition in `condition`.
-fn matches_alias_condition(value: &JsonValue, condition: &JsonValue) -> bool {
-    use crate::mapper::FilterOp;
-
+fn evaluate_alias_condition(value: &JsonValue, condition: &JsonValue) -> Result<bool> {
     let Some(conditions) = condition.as_object() else {
-        return true;
+        return Ok(true);
     };
-    for (op_str, expected) in conditions {
-        let Some(op) = FilterOp::parse(op_str) else {
+    for (name, expected) in conditions {
+        let Some(op) = crate::mapper::FilterOp::parse(name) else {
             continue;
         };
-        let satisfied = match op {
-            FilterOp::Eq => same_value(value, expected),
-            FilterOp::Ne => !same_value(value, expected),
-            // A null alias sorts first but does not satisfy a numeric range filter.
-            FilterOp::Gt | FilterOp::Gte | FilterOp::Lt | FilterOp::Lte
-                if value.is_null() && expected.is_number() =>
-            {
-                false
-            }
-            FilterOp::Gt => order(value, expected) == std::cmp::Ordering::Greater,
-            FilterOp::Gte => order(value, expected) != std::cmp::Ordering::Less,
-            FilterOp::Lt => order(value, expected) == std::cmp::Ordering::Less,
-            FilterOp::Lte => order(value, expected) != std::cmp::Ordering::Greater,
-            _ => true,
-        };
-        if !satisfied {
-            return false;
+        let matches = crate::mapper::eval_op(value, op, expected)?;
+        if !matches {
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
+}
+
+#[cfg(test)]
+fn matches_alias_condition(value: &JsonValue, condition: &JsonValue) -> bool {
+    evaluate_alias_condition(value, condition).expect("valid alias condition")
 }
 
 #[cfg(test)]
@@ -881,6 +871,38 @@ mod alias_order_tests {
     use serde_json::json;
 
     use super::{matches_alias_condition, order};
+
+    #[test]
+    #[mantra_macros::req_test("go.query.one_to_many.aggregate.alias")]
+    fn membership_preserves_exact_numbers_nulls_and_errors() {
+        use super::evaluate_alias_condition;
+
+        assert!(matches_alias_condition(&json!(5.0), &json!({"_in": [5]})));
+        assert!(matches_alias_condition(
+            &json!(null),
+            &json!({"_in": [null]})
+        ));
+        assert!(matches_alias_condition(&json!(null), &json!({"_nin": [5]})));
+        assert!(!matches_alias_condition(
+            &json!(null),
+            &json!({"_nin": [null]})
+        ));
+        assert!(!matches_alias_condition(
+            &json!(9_007_199_254_740_993i64),
+            &json!({"_in": [9_007_199_254_740_992.0]})
+        ));
+        for (condition, message) in [
+            (json!({"_in": 5}), "_in requires array"),
+            (json!({"_nin": 5}), "_nin requires array"),
+            (
+                json!({"_gt": "high"}),
+                "unexpected type. Property: condition",
+            ),
+        ] {
+            let error = evaluate_alias_condition(&json!(5), &condition).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
 
     /// Adjacent totals above 2^53 still order exactly, which `f64` cannot.
     #[test]
