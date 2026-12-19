@@ -1,5 +1,6 @@
 -------------------------- MODULE PgJoinAdmission --------------------------
 \* A client asks first for column names and then for the rows of the same join.
+\* join_request includes escaped WHERE values in each request's charge.
 \* Both requests must reject a broken statement before reading the first row.
 \* A valid statement needs temporary space for the key and request and later space for
 \* a lookup table and results. The two allocations do not live at the same time.
@@ -24,17 +25,19 @@ Describe == /\ description = "" \* Look at just the schema first.
             /\ UNCHANGED <<execution, phase, used, shape, cap>> \* Do not fetch data.
 Execute == /\ description # "" /\ execution = "" \* Now execute the same SQL.
            /\ execution' = Bind \* Save the binding result, separate from later memory errors.
-           /\ phase' = IF Bind = "ok" THEN 1 ELSE 6 \* Reject before fetching any data.
+           /\ phase' = IF Bind = "ok" THEN 1 ELSE 7 \* Reject before fetching any data.
            /\ UNCHANGED <<description, used, shape, cap>> \* Binding consumes no row storage.
-Charges == <<2, 1, 6, 2, 6>> \* Fetched inputs, a key, the request, the index and the output.
-Allocate == /\ phase \in 1..5 \* Consider the next allocation only.
-            /\ LET base == IF phase = 4 /\ Bug # "Keep" THEN 2 ELSE used \* Drop the predicate before indexing.
+Charges == <<6, 2, 1, 6, 2, 6>> \* Left request, rows, a key, right request, index and output.
+Allocate == /\ phase \in 1..6 \* Consider the next allocation only.
+            /\ LET base == CASE phase = 2 /\ Bug # "Keep" -> 0 \* Release the left request before keeping rows.
+                             [] phase = 5 /\ Bug # "Keep" -> 2 \* Keep only rows after the right request.
+                             [] OTHER -> used \* Earlier allocations still count.
                    total == base + Charges[phase] \* Work out the new peak before growing.
-                   fits == total <= cap \/ (phase = 3 /\ Bug = "Late") \/ (phase = 5 /\ Bug = "EncodeFirst")
+                   fits == total <= cap \/ (phase \in {1, 4} /\ Bug = "Late") \/ (phase = 6 /\ Bug = "EncodeFirst")
                IN /\ used' = IF fits THEN total ELSE used \* Never allocate past the cap.
-                  /\ phase' = IF fits THEN phase + 1 ELSE 7 \* Seven means a memory refusal.
+                  /\ phase' = IF fits THEN phase + 1 ELSE 8 \* Eight means a memory refusal.
             /\ UNCHANGED <<shape, cap, description, execution>> \* The SQL did not change.
-Next == Describe \/ Execute \/ Allocate \/ (phase >= 6 /\ UNCHANGED vars) \* Stop after success or refusal.
+Next == Describe \/ Execute \/ Allocate \/ (phase >= 7 /\ UNCHANGED vars) \* Stop after success or refusal.
 Spec == Init /\ [][Next]_vars \* Explore every bounded statement and allowance.
 \* Both responses must have the right admission verdict, even when the tables are empty.
 INV_Bind == execution # "" => \* Compare after execution has bound the join.
@@ -44,5 +47,5 @@ INV_Bind == execution # "" => \* Compare after execution has bound the join.
                      [] shape = "wide" -> "54011" \* Never wrap a signed field count.
                      [] OTHER -> "42601" \* Syntax and unsupported calls are refused.
 \* Every live set fits, and space for discarded predicates is usable again.
-INV_Space == used <= cap /\ (phase = 7 => cap < 10) \* The larger of the two peaks is ten.
+INV_Space == used <= cap /\ (phase = 8 => cap < 10) \* The largest live set costs ten.
 =============================================================================

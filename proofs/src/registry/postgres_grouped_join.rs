@@ -6,6 +6,15 @@ pub(super) const CRATES: &str = "pg-compat";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Postgres grouped join",
+        name: "request_space: each rendered predicate must fit with the live JOIN state",
+        axis: Lean,
+        anchor: "crates/database/pg-compat/src/handler/query_join.rs join_request",
+        model_ref: "PgGroupedJoin.request_space",
+        tiers: &[Contract],
+        bound_by: "crates/database/pg-compat/src/handler/query_join/width.rs join_requests_must_fit_before_dispatch",
+    },
+    Property {
+        family: "Postgres grouped join",
         name: "INV_Bind / INV_Space: Describe and execution agree before fetching; predicate scratch and retained indexes fit the statement allowance",
         axis: Tla,
         anchor: "crates/database/pg-compat/src/bridge/dml.rs describe_target; crates/database/pg-compat/src/bridge/join.rs translate_join; crates/database/pg-compat/src/handler/query_join/bind.rs BoundJoin::bind; crates/database/pg-compat/src/handler/query_join/predicate.rs key_predicate; crates/database/pg-compat/src/handler/query_join.rs WalkOn::build, handle_join",

@@ -452,6 +452,8 @@ fn refusals(state: &mut State) {
     ];
     // Both execution and Describe must bind these, even with an empty left side.
     let bound = [
+        ("SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team WHERE t.team = 'bad' AND s.points = 'bad' LIMIT 0",
+         "42601", "unsupported SQL: invalid integer: bad"),
         ("WITH c AS (SELECT 1) SELECT t.team FROM Teams t JOIN Scores s ON",
          "42601", "SQL parse error: sql parser error: Expected: an expression, found: EOF"),
         ("SELECT t.team FROM Teams(1) t JOIN Scores s ON t.team = s.team",

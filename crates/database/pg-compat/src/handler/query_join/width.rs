@@ -8,15 +8,26 @@ use crate::bridge::join::describe_plan;
 
 #[test]
 fn join_requests_must_fit_before_dispatch() {
-    for filters in [
-        vec![],
-        vec!["id: {_eq: 3}"],
-        vec!["id: {_eq: 3}", "a: {_ne: null}"],
+    for (predicate, args) in [
+        ("", ""),
+        ("WHERE a.id = 3", "(filter: {id: {_eq: 3}})"),
+        (
+            "WHERE a.id = 3 AND a.name = 'a\"\u{1}'",
+            r#"(filter: {_and: [{id: {_eq: 3}}, {name: {_eq: "a\"\u0001"}}]})"#,
+        ),
     ] {
-        let request = join_request("Items", &filters, "id a", Budget::DEFAULT).unwrap();
-        assert!(join_request("Items", &filters, "id a", Budget(request.len())).is_ok());
+        let mut query = plan(&format!(
+            "SELECT a.id FROM Accounts a JOIN Entries e ON a.id = e.owner {predicate}"
+        ));
+        let bound = BoundJoin::bind(&mut query, &super::tests::collections()).unwrap();
+        let filters = &bound.filters[0];
+        let expected = format!("query {{ Accounts{args} {{ id name }} }}");
+        assert_eq!(
+            join_request("Accounts", filters, "id name", Budget(expected.len())).unwrap(),
+            expected
+        );
         let PgWireError::UserError(error) =
-            join_request("Items", &filters, "id a", Budget(request.len() - 1)).unwrap_err()
+            join_request("Accounts", filters, "id name", Budget(expected.len() - 1)).unwrap_err()
         else {
             panic!("expected a working memory refusal");
         };
