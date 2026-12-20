@@ -85,7 +85,7 @@ pub enum Handler {
     /// Releases its request, writes `started`, finishes and returns without
     /// reading past its request.
     Returns,
-    /// Releases its request, writes four bytes, waits, writes four more and
+    /// Releases its request, writes more than one receive-gather chunk and
     /// finishes.
     Chunks,
     /// Releases its request, writes four bytes and finishes before eight.
@@ -278,11 +278,9 @@ impl StreamHandler for TestHandler {
             }
             Handler::Chunks => {
                 stream.request.release();
-                if stream.send.write_all(b"abcd").await.is_ok() {
-                    p2p::rt::time::sleep(Duration::from_millis(20)).await;
-                    if stream.send.write_all(b"efgh").await.is_ok() {
-                        let _ = stream.send.finish().await;
-                    }
+                let bytes = vec![b'a'; 64 * 1024 + 1];
+                if stream.send.write_all(&bytes).await.is_ok() {
+                    let _ = stream.send.finish().await;
                 }
             }
             Handler::Short => {

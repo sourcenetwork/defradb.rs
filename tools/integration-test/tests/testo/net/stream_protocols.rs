@@ -218,8 +218,14 @@ fn read_exact_fills_across_chunks_and_rejects_a_short_stream() {
         serving("db0", vec![chunks.clone(), short.clone()]),
         serving("db1", Vec::new()),
         OpenStream {
-            read: ReadMode::Exact(8),
-            expected_data: json!({ "reply": "abcdefgh" }),
+            read: ReadMode::Exact(64 * 1024 + 1),
+            expected_data: json!({
+                "reply": {
+                    "length": 64 * 1024 + 1,
+                    "first": b'a',
+                    "last": b'a',
+                }
+            }),
             ..open("db1", "db0", chunks)
         }
         .into(),

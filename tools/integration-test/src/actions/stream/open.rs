@@ -148,7 +148,13 @@ impl Op for OpenStream {
                     ))
                     .map_err(|_| failed("timed out reading".into()))?
                     .map_err(|e| failed(e.to_string()))?;
-                bytes
+                return Ok(json!({
+                    "reply": {
+                        "length": bytes.len(),
+                        "first": bytes.first().copied(),
+                        "last": bytes.last().copied(),
+                    }
+                }));
             }
         };
         let own = peer_id(state, &opener)?;

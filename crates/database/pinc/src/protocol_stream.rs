@@ -582,7 +582,7 @@ mod tests {
     #[test]
     #[mantra_macros::req_test("defra.stream_protocols.read_exact")]
     fn read_exact_fills_across_chunks_and_reports_a_short_stream() {
-        crate::tests::run(async {
+        futures::executor::block_on(async {
             let (chunks_tx, chunks) = mpsc::channel(4);
             chunks_tx.send(Ok(vec![1, 2, 3])).await.unwrap();
             chunks_tx.send(Ok(vec![4, 5, 6, 7])).await.unwrap();
@@ -611,6 +611,29 @@ mod tests {
                 Error::UnexpectedEof {
                     expected: 5,
                     received: 3
+                }
+            ));
+
+            let (chunks_tx, chunks) = mpsc::channel(1);
+            chunks_tx
+                .send(Err(Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    source: pinc::Error::new(pinc::ErrorKind::Reset(RESET_CANCELLED), "reset"),
+                }))
+                .await
+                .unwrap();
+            let mut recv = ProtocolRecvStream {
+                chunks,
+                pending: Vec::new(),
+                read: 0,
+                stop: None,
+            };
+            let error = recv.read_exact(&mut [0; 5]).await.unwrap_err();
+            assert!(matches!(
+                error,
+                Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    ..
                 }
             ));
         });
