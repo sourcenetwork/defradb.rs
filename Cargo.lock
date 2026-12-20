@@ -7332,6 +7332,7 @@ dependencies = [
  "storage",
  "thiserror 2.0.21",
  "tracing",
+ "workers",
 ]
 
 [[package]]
