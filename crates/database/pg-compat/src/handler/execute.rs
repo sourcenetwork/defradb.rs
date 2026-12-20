@@ -57,15 +57,13 @@ impl DefraQueryHandler {
     {
         self.check_session(client)?;
         if client.transaction_status() == TransactionStatus::Error {
-            let ends_block = matches!(
-                bridge::parse_statement(sql),
-                Ok(sqlparser::ast::Statement::Commit { .. }
-                    | sqlparser::ast::Statement::Rollback { .. })
-            );
-            return if ends_block {
-                self.handle_discard_single(client).await
-            } else {
-                Err(Self::aborted_transaction())
+            return match bridge::parse_statement(sql) {
+                Ok(None) => Ok(Response::EmptyQuery),
+                Ok(Some(
+                    sqlparser::ast::Statement::Commit { .. }
+                    | sqlparser::ast::Statement::Rollback { .. },
+                )) => self.handle_discard_single(client).await,
+                _ => Err(Self::aborted_transaction()),
             };
         }
         // Classify once, with the values this statement actually has, and
@@ -87,7 +85,10 @@ impl DefraQueryHandler {
             crate::bridge::CatalogStatement::Ordinary => {}
         }
 
-        let statement = match self.translate_sql(sql).await {
+        let Some(parsed) = bridge::parse_statement(sql).map_err(super::translation_error)? else {
+            return Ok(Response::EmptyQuery);
+        };
+        let statement = match self.translate_sql(parsed).await {
             Ok(stmt) => stmt,
             Err(e) => {
                 warn!(error = %e, sql, "SQL translation failed");
@@ -320,10 +321,12 @@ impl DefraQueryHandler {
         }
     }
 
-    async fn translate_sql(&self, sql: &str) -> PgWireResult<SqlStatement> {
+    async fn translate_sql(
+        &self,
+        statement: sqlparser::ast::Statement,
+    ) -> PgWireResult<SqlStatement> {
         use sqlparser::ast::{SetExpr, Statement};
 
-        let statement = bridge::parse_statement(sql).map_err(super::translation_error)?;
         if let Statement::Query(query) = &statement {
             let mut body = query.body.as_ref();
             while let SetExpr::Query(inner) = body {
