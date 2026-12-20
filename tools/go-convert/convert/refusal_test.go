@@ -2,12 +2,17 @@ package convert_test
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ipfs/go-cid"
+	"github.com/sourcenetwork/acp_core/pkg/auth"
+	"github.com/sourcenetwork/acp_core/pkg/runtime"
+	"github.com/sourcenetwork/acp_core/pkg/services"
+	acptypes "github.com/sourcenetwork/acp_core/pkg/types"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/immutable"
 
@@ -136,6 +141,55 @@ func TestAnACPStoreWithoutItsLockIsRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(lock); !os.IsNotExist(err) {
 		t.Fatalf("the refusal wrote a LOCK file into the store: %v", err)
+	}
+}
+
+// TestAPolicyTheRustNodeRefusesIsRefusedFromTheStore requires a policy the Go
+// node accepted and the Rust node would refuse to be refused, before anything
+// is written, naming it and why, though no collection is under it: Go reads a
+// null description as none, the Rust node refuses it.
+func TestAPolicyTheRustNodeRefusesIsRefusedFromTheStore(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "policied")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+
+	manager, err := runtime.NewRuntimeManager(runtime.WithPersistentKV(filepath.Join(root, "local_document_acp")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal, err := acptypes.NewDIDPrincipal(ownerDID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := services.NewACPEngine(manager).CreatePolicy(
+		auth.InjectPrincipal(context.Background(), principal),
+		&acptypes.CreatePolicyRequest{
+			Policy:      "name: unused\ndescription: null\nresources:\n- name: note\n",
+			MarshalType: acptypes.PolicyMarshalingType_YAML,
+		})
+	if err != nil {
+		t.Fatalf("the Go node's ACP refused the policy: %v", err)
+	}
+	if err := manager.Terminate(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+	var out bytes.Buffer
+	_, err = convert.Run(s, &out, convert.Options{IncludeKeys: true})
+	if err == nil {
+		t.Fatal("a policy the Rust node refuses converted")
+	}
+	want := "policy " + created.Record.Policy.Id + " is one the Rust node refuses: "
+	if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "policy.description: invalid type") {
+		t.Fatalf("the refusal does not say %q and why: %v", want, err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("the refusal wrote %d bytes", out.Len())
 	}
 }
 
