@@ -1,11 +1,13 @@
 //! Errors shared by the P2P operation surface and its adapters.
 
+#[cfg(feature = "pinc")]
 use crate::MANAGE_UNAUTHORIZED;
 use thiserror::Error;
 
 /// P2P error categories every edge maps to its own status or code.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum P2PError {
+    #[cfg(feature = "pinc")]
     #[error(transparent)]
     Network(crate::CapturedCause<p2p::Error>),
     #[error("{context}: {source}")]
@@ -29,6 +31,7 @@ pub enum P2PError {
     KmsTransport(#[source] crate::CapturedCause<p2p::Error>),
     #[error("{0}")]
     Management(String),
+    #[cfg(feature = "pinc")]
     #[error("{}", MANAGE_UNAUTHORIZED)]
     ManagementDenied(#[source] crate::CapturedCause<p2p::Error>),
     #[error(transparent)]
@@ -104,6 +107,7 @@ impl P2PError {
     }
 }
 
+#[cfg(feature = "pinc")]
 impl From<p2p::Error> for P2PError {
     fn from(source: p2p::Error) -> Self {
         Self::Network(crate::CapturedCause::new(source))

@@ -426,7 +426,7 @@ fn a_writable_transaction_is_not_served_from_the_shared_view() {
 }
 
 /// The runner over a node, which is what a GraphQL client reaches.
-fn runner(db: &Arc<DB>) -> QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry> {
+fn runner(db: &Arc<DB>) -> QueryRunner {
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),
         DbCollectionProvider::new_arc(Arc::clone(db)),

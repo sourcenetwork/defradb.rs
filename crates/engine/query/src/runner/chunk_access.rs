@@ -11,7 +11,6 @@ use schema::{ChunkedField, CollectionVersion};
 use super::{DocFetcher, QueryRunner};
 use crate::error::Result;
 use crate::plan::{chunk_fields, get_projected, parent_fields, ChunkFields};
-use crate::txn::TransactionRegistry;
 
 type Parent = Option<(Arc<CollectionVersion>, ChunkedField)>;
 
@@ -22,11 +21,7 @@ pub(crate) struct ChunkReads {
     decided: RapidHashMap<(String, String), Option<Arc<RapidHashSet<String>>>>,
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// The application's read check of one document outside a query plan:
     /// a chunk's own check, or the read validator for any other document.
     pub(crate) async fn app_or_chunk_readable(

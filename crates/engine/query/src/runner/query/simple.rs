@@ -14,18 +14,13 @@ use crate::mapper::Select;
 use crate::planner::index_selection::{
     estimate_select, filter_to_index_scan, select_best_index_with_estimates, IndexEstimates,
 };
-use crate::txn::TransactionRegistry;
 
 use super::super::fetcher::FetcherWrapper;
 use super::super::plan::{self, ScanSource};
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Execute a simple query without nested selections.
     ///
     /// This is the optimized path that supports aggregations and grouping.
@@ -265,7 +260,7 @@ mod tests {
 
     /// A runner over one `Note`, with an index on each of `indexed`, whose
     /// fetcher serves only point reads and counts them.
-    fn point_only_runner(indexed: &[&str]) -> (QueryRunner<PointOnlyFetcher>, Arc<AtomicUsize>) {
+    fn point_only_runner(indexed: &[&str]) -> (QueryRunner, Arc<AtomicUsize>) {
         let inner = MockFetcher::new();
         inner.add_doc(
             "Note",

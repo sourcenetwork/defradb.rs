@@ -8,11 +8,22 @@
 use commonware_codec::Encode as _;
 use vera::vera_rs::HomeTrust;
 use vera_domain::Mldsa65TransitionTrust;
-use vera_modules::vera::devices::DeviceVoterEnrollment;
+use vera_modules::vera::devices::{DeviceVoterEnrollment, DeviceVoterKey};
 
 use super::{HostError, HostedNode};
 
 impl HostedNode {
+    /// The finalized voter enrollment for the current device admission.
+    /// A newly enrolled key can still be waiting for its activation epoch.
+    pub async fn device_voter(&self, device: &[u8; 32]) -> crate::Result<Option<DeviceVoterKey>> {
+        let slot = self.held.read().await;
+        slot.node
+            .as_ref()
+            .ok_or(HostError::NotRunning)?
+            .device_voter(device)
+            .map_err(|error| HostError::DeviceList(error).into())
+    }
+
     /// This device's voter key enrollment, for the account key to approve
     /// with `AdministrativeCommand::EnrollDeviceVoterKey(enrollment.encode())`
     /// at `operator_sequence`.
