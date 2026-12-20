@@ -49,6 +49,58 @@ pub trait TxnTurn: MaybeSend {
     }
 }
 
+/// Erased output of a [`TxnJob`] executed through a dynamically dispatched
+/// [`TransactionRegistry`](super::TransactionRegistry).
+///
+/// The hot query-turn path stores the query turn outcome inline and unit
+/// returns box a zero-sized type (no heap allocation), avoiding extra heap
+/// allocations when dispatching through `dyn TransactionRegistry`.
+pub struct TxnOutput(TxnOutputInner);
+
+enum TxnOutputInner {
+    Turned(crate::runner::turn::Turned),
+    #[cfg(not(target_arch = "wasm32"))]
+    Any(Box<dyn std::any::Any + Send>),
+    #[cfg(target_arch = "wasm32")]
+    Any(Box<dyn std::any::Any>),
+}
+
+impl TxnOutput {
+    pub(crate) fn from_turned(turned: crate::runner::turn::Turned) -> Self {
+        Self(TxnOutputInner::Turned(turned))
+    }
+
+    pub(crate) fn into_turned(self) -> crate::runner::turn::Turned {
+        match self.0 {
+            TxnOutputInner::Turned(turned) => turned,
+            TxnOutputInner::Any(_) => unreachable!("TxnOutput did not hold a query turn outcome"),
+        }
+    }
+
+    /// Wrap `value` as a type-erased transaction job output.
+    pub(crate) fn from_value<T>(value: T) -> Self
+    where
+        T: MaybeSend + 'static,
+    {
+        Self(TxnOutputInner::Any(Box::new(value)))
+    }
+
+    /// Recover the concrete value stored by [`Self::from_value`].
+    pub(crate) fn into_value<T>(self) -> T
+    where
+        T: MaybeSend + 'static,
+    {
+        match self.0 {
+            TxnOutputInner::Any(value) => *value
+                .downcast::<T>()
+                .expect("TxnOutput::Any requested as mismatched type"),
+            TxnOutputInner::Turned(_) => {
+                unreachable!("TxnOutput::Turned requested through into_value")
+            }
+        }
+    }
+}
+
 /// The work of one request on a transaction, run where the transaction lives.
 #[cfg(not(target_arch = "wasm32"))]
 pub type TxnJob<T> =

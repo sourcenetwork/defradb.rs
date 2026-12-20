@@ -182,6 +182,29 @@ impl NativeWorker {
         Ok(change)
     }
 
+    pub(super) fn verify_first_hybrid_binding(
+        &self,
+        genesis_id: [u8; 32],
+        binding: &CommandKeyRecord,
+    ) -> crate::Result<()> {
+        let local_key = match &self.hybrid {
+            Some(hybrid) if hybrid.genesis_id == genesis_id && hybrid.binding.generation == 1 => {
+                Some(&hybrid.key)
+            }
+            Some(_) => None,
+            None => self.staged_key.as_ref(),
+        };
+        if binding.generation != 1
+            || !local_key.is_some_and(|key| key.public_key() == binding.public_key)
+        {
+            return Err(ProviderError::Config(
+                "the certified hybrid enrollment differs from this worker's first-generation key"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn has_staged_key(&self) -> bool {
         self.staged_key.is_some()
     }

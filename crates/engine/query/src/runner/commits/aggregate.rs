@@ -2,13 +2,12 @@ use document::CommitRow;
 use serde_json::Value as JsonValue;
 
 use crate::mapper::{Aggregate, AggregateType, Requestable, Select};
-use crate::txn::TransactionRegistry;
 
 use super::super::commits_numeric::{
     max_commit_numeric_values, min_commit_numeric_values, sum_commit_numeric_values,
     CommitNumericValue,
 };
-use super::super::{DocFetcher, QueryRunner};
+use super::super::QueryRunner;
 
 pub(super) fn is_commit_aggregate_only_selection(select: &Select) -> bool {
     !select.fields.is_empty()
@@ -18,11 +17,7 @@ pub(super) fn is_commit_aggregate_only_selection(select: &Select) -> bool {
             .all(|field| matches!(field, Requestable::Aggregate(_)))
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     pub(super) fn commit_aggregate_target_field<'a>(&self, agg: &'a Aggregate) -> Option<&'a str> {
         agg.targets.first().and_then(|target| {
             target
@@ -61,7 +56,8 @@ where
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(delta_base64)
             .ok()?;
-        let value = ciborium::from_reader::<document::NormalValue, _>(&bytes[..]).ok()?;
+        let value =
+            ciborium::from_reader::<document::NormalValue, _>(&mut bytes.as_slice()).ok()?;
         self.normal_value_to_commit_numeric(&value)
     }
 

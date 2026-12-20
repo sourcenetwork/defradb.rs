@@ -77,7 +77,10 @@ jobs:
               packages="$CORE $DATA $NETWORK $SURFACES -p conformance"
               features="--features defra-node/p2p,defra-node/http"
               filter="not (package(conformance) & not kind(lib))" ;;
-            core) packages="$CORE" ;; data) packages="$DATA" ;;
+            core) packages="$CORE" ;;
+            data)
+              packages="$DATA"
+              features="--features db/p2p" ;;
             network) packages="$NETWORK" ;; surfaces) packages="$SURFACES" ;;
             node-p2p) packages="$NODE_P2P" ;;
           esac
