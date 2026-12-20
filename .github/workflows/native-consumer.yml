@@ -34,7 +34,10 @@ permissions:
 # again, so it gets a group of its own: in the run's group it would cancel the
 # qualification in flight and leave the head unqualified until the next push.
 concurrency:
-  group: native-consumer-${{ github.event_name == 'schedule' && 'schedule-' || '' }}${{ github.head_ref || github.ref_name }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci:full' && '-label' || '' }}
+  # A fixed run kind before the branch keeps a scheduled run, a label event and
+  # a branch run (pull request or manual) apart whatever the branch is named;
+  # the source repository keeps two forks' same-named branches apart.
+  group: native-consumer-${{ github.event_name == 'schedule' && 'schedule' || (github.event.action == 'labeled' && github.event.label.name != 'ci:full') && 'label' || 'branch' }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
