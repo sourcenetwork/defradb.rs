@@ -177,11 +177,9 @@ where
         // The topics every node joins at start, as Go's nodes do, so peers see each other
         // JOINED on them. Raw: pinc has no pubsub doc-sync service, so what
         // arrives is never decoded as a head hint.
-        for topic in [p2p::DOC_SYNC_TOPIC, p2p::SYNC_BRANCHABLE_TOPIC] {
-            if let Err(error) = transport.subscribe_raw(topic.to_owned()).await {
-                tracing::warn!(topic, %error, "failed to subscribe to default topic");
-            }
-        }
+        let mut start_topics = kms_transport.topics().to_vec();
+        start_topics.extend([p2p::DOC_SYNC_TOPIC, p2p::SYNC_BRANCHABLE_TOPIC].map(str::to_owned));
+        coordinator.join_start_topics(start_topics).await;
 
         let replication = db::merge::create_replication_stack_with_max_merge_depth(
             Arc::clone(&database),

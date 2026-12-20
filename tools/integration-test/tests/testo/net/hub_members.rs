@@ -1,14 +1,13 @@
 //! A closed hub (`defradb hub --member ..`) admits only the nodes it lists
 //! (`defra.cli.hub.members`): its members replicate through it, a node it
-//! does not list cannot reach its members through its relay, and cannot
-//! start naming only that hub. db0 and
+//! does not list cannot reach its members through its relay, and joins no
+//! topic when it names only that hub. db0 and
 //! db1 are members, db2 is not. Their peer ids come from peer key seeds, so
 //! the hub lists them before they start.
 //!
-//! A node needs a hub that admits it to start: its KMS joins a topic at
-//! start and fails without a hub confirming the join. So where `hub` does
-//! not list db2, db2 also names a hub of its own, `side`, which lists only
-//! it and which no other node names. Where `hub` is open, db2 names it
+//! A topic join fails without a hub that admits the node confirming it. So
+//! where `hub` does not list db2, db2 also names a hub of its own, `side`,
+//! which lists only it and which no other node names. Where `hub` is open, db2 names it
 //! alone: a pinc node subscribes at one of the hubs it names, its primary
 //! (pinc's lowest-round-trip pick among the hubs that answered so far, kept
 //! once picked), and `side` carries nothing db0 publishes. Naming both, db2
@@ -50,7 +49,8 @@ fn hubs(relay: bool) -> [Actions; 2] {
     [hub("hub", vec![1, 2], relay), hub("side", vec![3], false)]
 }
 
-/// What db2 names where `hub` does not list it: `hub`, and `side` to start.
+/// What db2 names where `hub` does not list it: `hub`, and `side` to join its
+/// topics.
 const WITH_SIDE: &[&str] = &["hub", "side"];
 
 /// Node `dbN`, with peer key seed N + 1, naming `hubs`.
@@ -194,7 +194,7 @@ fn a_closed_hub_carries_no_document_to_a_node_it_does_not_list() {
 }
 
 /// The control: through the same hub, open, db2 gets the document too.
-/// db2 names only `hub` here, as it needs no `side` to start.
+/// db2 names only `hub` here, as it needs no `side` to join its topics.
 #[test]
 #[mantra_macros::req_test("defra.cli.hub.members")]
 fn an_open_hub_carries_a_document_to_every_node() {
@@ -213,13 +213,13 @@ fn an_open_hub_carries_a_document_to_every_node() {
     TestCase::from_actions(actions).execute();
 }
 
-/// A node naming only a hub that does not list it gets no join confirmed,
-/// so it does not start, and its error names the possible causes.
+/// A node naming only a hub that does not list it gets no join confirmed. It
+/// starts all the same, and a subscription's error names the possible causes.
 #[test]
 #[mantra_macros::req_test("defra.cli.hub.members")]
-fn a_node_naming_only_a_hub_that_does_not_list_it_does_not_start() {
+fn a_node_naming_only_a_hub_that_does_not_list_it_starts_but_joins_no_topic() {
     let refused = format!(
-        "no pinc hub confirmed the join of encryption within 12s: the hubs may be unreachable, \
+        " within 12s: the hubs may be unreachable, \
          or a closed hub may not list this node (peer id {}); if so, ask its operator to list \
          it with --member, or run the hub with --open",
         integration_test::scenario::identity::peer_id(2)
@@ -230,6 +230,18 @@ fn a_node_naming_only_a_hub_that_does_not_list_it_does_not_start() {
             network: true,
             pinc_hubs: vec![Text::reference("hub")],
             peer_key_seed: Some(2),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: "type Users { name: String }".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddCollectionSubscription {
+            collections: vec!["Users".into()],
             expected_error: Some(refused),
             common: on("db0"),
             ..Default::default()

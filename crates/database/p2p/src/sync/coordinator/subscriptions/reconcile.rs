@@ -14,8 +14,8 @@ use super::{Shared, TopicChange};
 use crate::transport::P2PTransport;
 use futures::FutureExt;
 
-const RECONCILE_RETRY_MIN: Duration = Duration::from_millis(100);
-const RECONCILE_RETRY_MAX: Duration = Duration::from_secs(5);
+pub(super) const RECONCILE_RETRY_MIN: Duration = Duration::from_millis(100);
+pub(super) const RECONCILE_RETRY_MAX: Duration = Duration::from_secs(5);
 
 /// How one pass of a reconciler ended.
 enum Pass {

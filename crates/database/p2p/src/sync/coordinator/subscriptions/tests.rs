@@ -201,6 +201,10 @@ impl P2PTransport for RecordingTransport {
         result
     }
 
+    async fn subscribe_raw(&self, topic: String) -> crate::Result<bool> {
+        self.subscribe(DefraTopic::from(topic.as_str())).await
+    }
+
     async fn unsubscribe(&self, topic: DefraTopic) -> crate::Result<bool> {
         let topic = topic.topic_string();
         let should_fail = take_failure(&self.fail_unsubscribe_remaining, &topic);
@@ -612,6 +616,46 @@ async fn failed_subscribe_retries_durable_intent_without_restart() {
     assert!(reconcilers_done(&coordinator));
     assert_eq!(transport.subscribe_calls(), 2);
     assert_eq!(collection_store.add_batches(), 1);
+}
+
+/// A start topic no hub confirms does not stop the start: it is joined in the
+/// background, next to the ones that joined at once.
+#[nuclei::test]
+async fn failed_start_topic_is_joined_in_the_background() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let transport = RecordingTransport::new("start-topic-peer").fail_subscribe_once("encryption");
+    let coordinator = new_test_coordinator(store, transport.clone()).await;
+
+    coordinator
+        .join_start_topics(vec!["doc-sync".to_string(), "encryption".to_string()])
+        .await;
+    assert_eq!(transport.subscribed_topics(), vec!["doc-sync"]);
+
+    wait_for(
+        || transport.subscribed_topics() == vec!["doc-sync", "encryption"],
+        "the failed start topic should be joined without a restart",
+    )
+    .await;
+    assert_eq!(transport.subscribe_calls(), 3);
+}
+
+/// The retry of a start topic ends with the coordinator, also while a join
+/// waits for a hub.
+#[nuclei::test]
+async fn shutdown_ends_the_retry_of_a_start_topic() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let transport =
+        RecordingTransport::new("start-topic-shutdown-peer").fail_subscribe("encryption");
+    let coordinator = new_test_coordinator(store, transport.clone()).await;
+    coordinator
+        .join_start_topics(vec!["encryption".to_string()])
+        .await;
+
+    coordinator.shutdown().await;
+
+    let calls = transport.subscribe_calls();
+    crate::rt::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(transport.subscribe_calls(), calls);
 }
 
 #[nuclei::test]
