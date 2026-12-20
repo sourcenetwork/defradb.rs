@@ -75,11 +75,6 @@ impl<'scope> Docs<'scope> {
     }
 }
 
-/// Every covered collection.
-pub(super) fn every(_: &Covered) -> bool {
-    true
-}
-
 /// The chunk collections.
 pub(super) fn chunks(collection: &Covered) -> bool {
     collection.chunk
