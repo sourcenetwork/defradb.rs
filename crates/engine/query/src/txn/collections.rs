@@ -17,7 +17,9 @@ use storage::corekv::MaybeSend;
 use crate::collection_provider::{with_effective_policy, CollectionProvider};
 use crate::error::{QueryError, Result};
 
-use super::{txn_job, TransactionContext, TransactionHandle, TransactionRegistry, TxnTurn};
+use super::{
+    txn_job, TransactionContext, TransactionHandle, TransactionRegistry, TxnOutput, TxnTurn,
+};
 
 type Selection = Option<Arc<CollectionVersion>>;
 
@@ -96,19 +98,16 @@ impl<Operation, Fut> SelectedOperation<Fut> for Operation where
 /// The collections transaction `handle` sees, for the request `context`
 /// serves, falling back to `fallback` where the transaction has no provider
 /// of its own.
-pub struct TxnCollections<R> {
-    registry: Arc<R>,
+pub struct TxnCollections {
+    registry: Arc<dyn TransactionRegistry>,
     context: RequestContext,
     handle: TransactionHandle,
     fallback: Arc<dyn CollectionProvider>,
 }
 
-impl<R> TxnCollections<R>
-where
-    R: TransactionRegistry,
-{
+impl TxnCollections {
     pub fn new(
-        registry: Arc<R>,
+        registry: Arc<dyn TransactionRegistry>,
         context: RequestContext,
         handle: TransactionHandle,
         fallback: Arc<dyn CollectionProvider>,
@@ -132,7 +131,7 @@ where
         let context = self.context.clone();
         let job = txn_job(move |turn| {
             Box::pin(async move {
-                with_selected_version(
+                let result: Result<T> = with_selected_version(
                     turn,
                     context.collection_version(),
                     &fallback,
@@ -143,22 +142,21 @@ where
                         lookup(provider, selected)
                     },
                 )
-                .await
+                .await;
+                TxnOutput::from_value(result)
             })
         });
         self.registry
-            .run_as(&self.context, &self.handle, None, job)
+            .run_as_erased(&self.context, &self.handle, None, job)
             .await
             .map_err(|error| QueryError::execution(error.to_string()))?
+            .into_value()
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<R> CollectionProvider for TxnCollections<R>
-where
-    R: TransactionRegistry,
-{
+impl CollectionProvider for TxnCollections {
     async fn get_collection(&self, name: &str) -> Result<Option<Arc<CollectionVersion>>> {
         let name = name.to_owned();
         self.lookup(move |provider, selected| {

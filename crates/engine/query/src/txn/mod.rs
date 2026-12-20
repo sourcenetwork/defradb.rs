@@ -37,4 +37,4 @@ pub use source_nac::{
     embedded_source_permission_job, host_source_permission_job, source_permission_job,
     SourcePermission,
 };
-pub use turn::{txn_job, SharedTurn, TxnJob, TxnOperation, TxnTurn};
+pub use turn::{txn_job, SharedTurn, TxnJob, TxnOperation, TxnOutput, TxnTurn};
