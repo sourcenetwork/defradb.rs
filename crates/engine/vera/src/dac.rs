@@ -120,6 +120,13 @@ impl VeraDocumentACP {
         self.provider.stage_hybrid_worker().await
     }
 
+    /// Whether the active branch certifies the first-generation hybrid key held
+    /// by this worker, including a staged key whose enrollment receipt was lost.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn hybrid_worker_enrolled(&self) -> crate::Result<bool> {
+        self.provider.hybrid_worker_enrolled().await
+    }
+
     /// Stage a replacement for the specified certified worker generation.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn stage_hybrid_worker_rotation(

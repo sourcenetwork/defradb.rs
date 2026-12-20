@@ -8,7 +8,7 @@ use super::FieldTypeMap;
 
 use super::SqlStatement;
 
-pub(super) fn peel_nested(mut expr: &Expr) -> &Expr {
+pub(crate) fn peel_nested(mut expr: &Expr) -> &Expr {
     while let Expr::Nested(inner) = expr {
         expr = inner;
     }

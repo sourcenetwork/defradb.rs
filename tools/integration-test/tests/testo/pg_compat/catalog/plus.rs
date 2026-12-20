@@ -28,7 +28,11 @@ impl Action for SignedText {
 impl Session for SignedText {
     type Output = (Reply, Reply, Reply, Reply, Reply);
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         for query in [
             "CREATE TABLE Contacts (n INTEGER, score DOUBLE PRECISION, label TEXT, phone TEXT)",
             "INSERT INTO Contacts (n, score, label, phone) VALUES \
@@ -50,12 +54,12 @@ impl Session for SignedText {
         .await?;
         for op in ["LIKE", "ILIKE", "NOT LIKE", "NOT ILIKE"] {
             let query = format!("{join} b.label {op} '+%'");
-            let rows = sql(&mut client, &query).await?;
+            let rows = sql(&mut client, &query).await?.rows;
             assert_eq!(rows.len(), usize::from(!op.starts_with("NOT")), "{query}");
             let quoted = format!(
                 r#"SELECT b.label FROM Contacts a JOIN Contacts b ON a.phone = b.phone WHERE a.n = 49 AND b.label {op} 'a"b'"#
             );
-            let rows = sql(&mut client, &quoted).await?;
+            let rows = sql(&mut client, &quoted).await?.column();
             if op.starts_with("NOT") {
                 assert!(rows.is_empty(), "{quoted}");
             } else {
@@ -93,11 +97,15 @@ impl Session for SignedText {
         )
         .await?;
         assert_eq!(
-            sql(&mut client, "SELECT phone FROM Contacts WHERE n = 50").await?,
+            sql(&mut client, "SELECT phone FROM Contacts WHERE n = 50")
+                .await?
+                .column(),
             ["42"]
         );
         assert_eq!(
-            sql(&mut client, "SELECT phone FROM Contacts WHERE n = 51").await?,
+            sql(&mut client, "SELECT phone FROM Contacts WHERE n = 51")
+                .await?
+                .column(),
             ["+42"]
         );
         sql(
@@ -111,14 +119,15 @@ impl Session for SignedText {
             "SELECT phone FROM Contacts WHERE phone = + -42",
             "SELECT phone FROM Contacts WHERE phone = - +42",
         ] {
-            assert_eq!(sql(&mut client, query).await?, ["-42"], "{query}");
+            assert_eq!(sql(&mut client, query).await?.column(), ["-42"], "{query}");
         }
         assert_eq!(
             sql(
                 &mut client,
                 "SELECT phone FROM Contacts WHERE phone = - -42"
             )
-            .await?,
+            .await?
+            .column(),
             ["42"]
         );
         let bound = bind_text(
@@ -130,7 +139,7 @@ impl Session for SignedText {
         assert_eq!(bound.rows, [b"\0\x01\0\0\0\x03-42".as_slice()]);
         for predicate in ["n = (50)", "n = (- -50)"] {
             let query = format!("SELECT phone FROM Contacts WHERE {predicate}");
-            assert_eq!(sql(&mut client, &query).await?, ["42"], "{query}");
+            assert_eq!(sql(&mut client, &query).await?.column(), ["42"], "{query}");
         }
         for (predicate, value) in [
             ("n = -$1", "-50"),
@@ -152,7 +161,8 @@ impl Session for SignedText {
                 &mut client,
                 "SELECT phone FROM Contacts WHERE n IN (-50, 50)"
             )
-            .await?,
+            .await?
+            .column(),
             ["42"]
         );
         sql(&mut client, "DELETE FROM Contacts WHERE n = - -50").await?;
@@ -161,7 +171,8 @@ impl Session for SignedText {
                 &mut client,
                 "SELECT phone FROM Contacts WHERE n IN (50, 51)"
             )
-            .await?,
+            .await?
+            .column(),
             ["+42"]
         );
         // Each occurrence of the same text parameter takes its column's type.
@@ -204,7 +215,11 @@ impl Session for SignedText {
             "SELECT label FROM Contacts WHERE n = '007'",
             "SELECT label FROM Contacts WHERE score = '3.50'",
         ] {
-            assert_eq!(sql(&mut client, query).await?, ["seven"], "{query}");
+            assert_eq!(
+                sql(&mut client, query).await?.column(),
+                ["seven"],
+                "{query}"
+            );
         }
         sql(
             &mut client,
@@ -217,7 +232,11 @@ impl Session for SignedText {
             "- -'-9223372036854775808'",
         ] {
             let query = format!("SELECT label FROM Contacts WHERE n = {operand}");
-            assert_eq!(sql(&mut client, &query).await?, ["minimum"], "{query}");
+            assert_eq!(
+                sql(&mut client, &query).await?.column(),
+                ["minimum"],
+                "{query}"
+            );
         }
         for (predicate, reason) in [
             ("n = 'Alice'", "invalid integer: Alice"),
@@ -276,11 +295,14 @@ impl Session for SignedText {
                 &mut client,
                 "SELECT label FROM Contacts WHERE n = -9223372036854775808"
             )
-            .await?,
+            .await?
+            .column(),
             ["updated"]
         );
         assert_eq!(
-            sql(&mut client, "SELECT label FROM Contacts WHERE n = 7").await?,
+            sql(&mut client, "SELECT label FROM Contacts WHERE n = 7")
+                .await?
+                .column(),
             ["seven"]
         );
         sql(
@@ -295,7 +317,11 @@ impl Session for SignedText {
         .await?;
         for (text, expected) in [("TRUE", "on"), ("FaLsE", "off")] {
             let query = format!("SELECT label FROM Flags WHERE active = '{text}'");
-            assert_eq!(sql(&mut client, &query).await?, [expected], "{query}");
+            assert_eq!(
+                sql(&mut client, &query).await?.column(),
+                [expected],
+                "{query}"
+            );
         }
         Ok((integer, float, phone, limited, all))
     }

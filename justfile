@@ -568,15 +568,17 @@ build-release:
 build-fast:
     cargo build --profile release-fast -p cli
 
-# Browser client, via wasm-pack, into pkg/wasm. The opt-level override
-# matches CI's `Build WASM` step; without it the local artifact differs.
+# Browser client, via wasm-pack, into pkg/wasm. Matches CI's `Build WASM` step.
 #
-# The wasm rustflags (simd128, and getrandom's browser backend) come from
-# .cargo/config.toml. Setting RUSTFLAGS here would replace that table, not add
-# to it, and the build would fail on getrandom.
+# The base wasm32 rustflags (getrandom's browser backend and simd128) live in
+# .cargo/config.toml for `cargo test`. Setting
+# CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS here replaces that table, so it
+# carries both base flags plus `-C opt-level=z` so every wasm32 unit builds at
+# `z` despite the native `[profile.release.package.*]` overrides in Cargo.toml.
 [group('build')]
 build-wasm:
     CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='--cfg getrandom_backend="wasm_js" -C target-feature=+simd128 -C opt-level=z' \
         wasm-pack build crates/surfaces/wasm --release --target web --out-dir ../../../pkg/wasm
 
 [doc("Build the browser client and serve the local playground.")]
@@ -803,7 +805,7 @@ lint-code-shape mode='native':
 [group('check')]
 lint: lint-all-targets
     cargo clippy -p integration-test --features generator --bin gen_scenarios --tests -- -D warnings
-    CLIPPY_CONF_DIR=.github/clippy/data-path cargo clippy --lib --no-deps -p storage -p datastore -p blockstore -p crdt -p defra-core -p query -p db -p acp -p zanzibar -p lens -p kms -p events -- -A clippy::all -D clippy::disallowed_methods
+    CLIPPY_CONF_DIR=.github/clippy/data-path cargo clippy --lib --no-deps --features db/p2p -p storage -p datastore -p blockstore -p crdt -p defra-core -p query -p db -p acp -p zanzibar -p lens -p kms -p events -- -A clippy::all -D clippy::disallowed_methods
     CLIPPY_CONF_DIR=.github/clippy/edge cargo clippy --lib --no-deps --workspace --exclude edge -- -A clippy::all -D clippy::disallowed_methods
     cargo clippy -p cli --no-default-features --features release-full --all-targets -- -D warnings
     cargo clippy -p cli --no-default-features --all-targets -- -D warnings

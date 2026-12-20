@@ -10,8 +10,8 @@ the size of a filtered page, and which slots an encoded row uses under its
 labels. It does not model SQL parsing, comparisons of present values or sorting.
 Rust: crates/database/pg-compat/src/bridge/catalog.rs catalog_statement,
 CatalogPlan::schema and CatalogPlan::apply; encode.rs encode_planned_rows.
-For ordinary SQL: bridge/expr.rs typed_graphql_value; bridge/join.rs
-JoinFilters::bind; bridge/dml.rs translate_upsert; handler/query_set_ops.rs
+For ordinary SQL: bridge/expr.rs typed_graphql_value; handler/query_join/predicate.rs
+filters; bridge/dml.rs translate_upsert; handler/query_set_ops.rs
 translate_set_arm.
 -/
 namespace PgCatalogSupportedPlan -- Keep these names local to this model.
@@ -110,8 +110,8 @@ theorem planned_is_not_refused (c : Classification) (h : c = Classification.plan
   subst h -- Replace the classification with the known plan.
   exact ⟨by simp, by simp⟩ -- Different constructors cannot be equal.
 
--- Rust: handler/query_join/predicate.rs hints and query_join/bind.rs unqualified_source,
--- qualified_source and resolve_field. A source number identifies one table occurrence.
+-- Rust: handler/query_join/predicate.rs PredicateScope::resolve and query_join/bind.rs
+-- Column::find and Column::resolve. A source number identifies one table occurrence.
 -- Each input list contains the matching slots, in FROM order, before type hints.
 inductive Resolution where -- A name can fail in three different ways.
   | unknownTable -- No table has that qualifier.
@@ -159,7 +159,7 @@ theorem regclass_is_text (numeric : Bool) (value : String) : -- Both kinds of sp
     literal true numeric value = .quoted value := by -- The result retains the complete string.
   simp [literal] -- The table flag blocks the bare branch.
 
--- Rust: crates/database/pg-compat/src/bridge/join.rs join_window.
+-- Rust: crates/database/pg-compat/src/bridge/join.rs apply_outer_page.
 -- A surrounding OFFSET consumes the inner page before its own LIMIT applies.
 def remaining (inner : Option Nat) (skip : Nat) (outer : Option Nat) : Option Nat := -- None means no cap.
   match inner, outer with -- Combine only bounds actually supplied by the client.
