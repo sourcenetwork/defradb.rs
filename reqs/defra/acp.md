@@ -112,6 +112,8 @@ When a Vera deployment takeover may have voided confirmed submissions older than
 
 What the pass cannot restore is reported in the `acp::audit` log, never dropped: an object the deployment holds for another owner, a registration the node removed that the deployment holds again, a relationship whose registration was never recorded, a relationship the deployment does not let the pass read, and a registration or grant the provider never answered and the deployment does not hold. A delete the provider never answered is owed when the deployment still holds the grant. Changes other actors made directly on the deployment, and what the provider confirmed before the node kept this record, are not in it and are not restored.
 
+When an external view registration batch fails, the recovery ledger confirms each attributable creation, even beyond the legacy failure index, and keeps an intent for every unattributed item. A batch error alone does not prove that an item was not applied.
+
 # `defra.acp.relation_filters`: A relation filter matches only readable related documents
 
 - **Parents:** ["defra.acp"]
