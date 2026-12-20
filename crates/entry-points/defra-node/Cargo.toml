@@ -19,6 +19,7 @@ managed-p2p = ["dep:defra-p2p-adapter", "dep:kms", "dep:blockstore"]
 p2p = [
     "native",
     "managed-p2p",
+    "db/p2p",
     "dep:p2p",
     "dep:defra-pinc",
     "p2p/kms",

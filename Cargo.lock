@@ -3964,7 +3964,6 @@ dependencies = [
  "lens",
  "mantra-macros",
  "nuclei",
- "p2p",
  "query",
  "rapidhash",
  "regolith",
