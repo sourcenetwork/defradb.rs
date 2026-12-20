@@ -69,6 +69,49 @@ func TestAPlaceholderStoreIsRefused(t *testing.T) {
 	}
 }
 
+// TestAPoliciedCollectionWithoutItsPolicyIsRefused requires a store whose
+// policied collection's policy the node's document ACP store cannot give to be
+// refused, naming the collection and the policy: a node with no document ACP
+// store (one that ran on remote ACP), and one whose store does not hold the
+// policy (the plain fixture's store, which holds none, in its place).
+func TestAPoliciedCollectionWithoutItsPolicyIsRefused(t *testing.T) {
+	plain := extract(t, filepath.Join("..", "fixtures", "plain", "node.tar.zst"))
+	for name, want := range map[string]string{
+		"no document ACP store":      "keeps no local document ACP store",
+		"a store without the policy": "does not hold the policy",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join("..", "fixtures", "policied")
+			root := extract(t, filepath.Join(dir, "node.tar.zst"))
+			setSecret(t, dir)
+			acpStore := filepath.Join(root, "local_document_acp")
+			if err := os.RemoveAll(acpStore); err != nil {
+				t.Fatal(err)
+			}
+			if want == "does not hold the policy" {
+				if err := os.CopyFS(acpStore, os.DirFS(filepath.Join(plain, "local_document_acp"))); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			s, err := store.Open(root)
+			if err != nil {
+				t.Fatalf("open the fixture: %v", err)
+			}
+			defer s.Close()
+			_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
+			if err == nil {
+				t.Fatal("a policied collection converted without its policy")
+			}
+			for _, named := range []string{want, "collection Article", "under policy "} {
+				if !strings.Contains(err.Error(), named) {
+					t.Fatalf("the refusal does not say %q: %v", named, err)
+				}
+			}
+		})
+	}
+}
+
 // TestARelationSetConverts requires a store holding a collection in a relation
 // set to convert (#4214): the set and every relation field are carried in the
 // version's record, which convert/relations_test.go checks field by field.

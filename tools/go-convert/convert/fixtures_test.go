@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -220,13 +221,16 @@ const (
 // collection's version naming it and its resource, and after everything else
 // one relationship per grant, sorted: the owner of each document its owner
 // added, the reader's grant and the grant to every actor, and none for the
-// document added with no identity.
+// document added with no identity. The document ACP store it reads is left as
+// it was, byte for byte.
 func TestPoliciedFixtureCarriesItsPolicyAndRelationships(t *testing.T) {
 	dir := filepath.Join("..", "fixtures", "policied")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	if secret, err := os.ReadFile(filepath.Join(dir, "secret")); err == nil {
 		t.Setenv("DEFRA_KEYRING_SECRET", string(bytes.TrimSpace(secret)))
 	}
+	acpStore := filepath.Join(root, "local_document_acp")
+	before := files(t, acpStore)
 	s, err := store.Open(root)
 	if err != nil {
 		t.Fatalf("open the archived node: %v", err)
@@ -235,6 +239,9 @@ func TestPoliciedFixtureCarriesItsPolicyAndRelationships(t *testing.T) {
 	var out bytes.Buffer
 	if _, err := convert.Run(s, &out, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err != nil {
 		t.Fatalf("convert: %v", err)
+	}
+	if after := files(t, acpStore); !maps.Equal(before, after) {
+		t.Fatal("the conversion changed the document ACP store it read")
 	}
 
 	records := stateRecords(t, out.Bytes())
@@ -313,6 +320,27 @@ func TestPoliciedFixtureCarriesItsPolicyAndRelationships(t *testing.T) {
 	if !slices.Equal(grants, want) {
 		t.Fatalf("relationships\n got %q\nwant %q", grants, want)
 	}
+}
+
+// files returns every file under dir, by its path, with its bytes.
+func files(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	held := make(map[string]string)
+	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		held[path] = string(content)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	if len(held) == 0 {
+		t.Fatalf("%s holds no file", dir)
+	}
+	return held
 }
 
 // stateRecords returns the state records of a backup's bytes: each section in
