@@ -4,7 +4,7 @@
 use defra_core::RequestContext;
 
 use super::handle::NodeOps;
-use crate::Result;
+use crate::{run_on_pool, Error, Result};
 
 impl NodeOps {
     /// [`crate::Node::export_backup`] as `context` names, with no default
@@ -42,12 +42,11 @@ impl NodeOps {
         context: RequestContext,
     ) -> Result<db::backup::ListedStoreBackup> {
         let database = self.database.clone();
-        self.on_pool(move || async move {
+        run_on_pool!(self.pool(), async move {
             db::backup::create_store_backup_as(&context, &database)
                 .await
-                .map_err(crate::Error::Backup)
+                .map_err(Error::Backup)
         })
-        .await
     }
 
     /// [`crate::Node::list_store_backups`] as `context` names.
@@ -57,12 +56,11 @@ impl NodeOps {
         context: RequestContext,
     ) -> Result<Vec<db::backup::ListedStoreBackup>> {
         let database = self.database.clone();
-        self.on_pool(move || async move {
+        run_on_pool!(self.pool(), async move {
             db::backup::list_store_backups_as(&context, &database)
                 .await
-                .map_err(crate::Error::Backup)
+                .map_err(Error::Backup)
         })
-        .await
     }
 
     /// [`crate::Node::purge_store_backups`] as `context` names.
@@ -73,24 +71,22 @@ impl NodeOps {
         keep: usize,
     ) -> Result<()> {
         let database = self.database.clone();
-        self.on_pool(move || async move {
+        run_on_pool!(self.pool(), async move {
             db::backup::purge_store_backups_as(&context, &database, keep)
                 .await
-                .map_err(crate::Error::Backup)
+                .map_err(Error::Backup)
         })
-        .await
     }
 
     /// [`crate::Node::print_dump`] for `context`'s caller, checked before the
     /// store is read.
     pub(crate) async fn print_dump_as(&self, context: RequestContext) -> Result<Vec<String>> {
         let database = self.database.clone();
-        self.on_pool(move || async move {
+        run_on_pool!(self.pool(), async move {
             database
                 .check_node_access_as(&context, acp::nac::NodePermission::DocumentRead)
                 .await?;
-            database.print_dump().await.map_err(crate::Error::Backup)
+            database.print_dump().await.map_err(Error::Backup)
         })
-        .await
     }
 }

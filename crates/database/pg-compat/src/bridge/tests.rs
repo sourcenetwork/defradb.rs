@@ -918,7 +918,11 @@ fn count_params_follows_the_lexer() {
 #[test]
 fn extract_table_from_select() {
     assert_eq!(
-        statement_table(&parse_statement("SELECT name FROM users WHERE id = 1").unwrap()),
+        statement_table(
+            &parse_statement("SELECT name FROM users WHERE id = 1")
+                .unwrap()
+                .unwrap()
+        ),
         Some("users".into())
     );
 }
@@ -926,14 +930,21 @@ fn extract_table_from_select() {
 #[test]
 fn extract_table_from_insert() {
     assert_eq!(
-        statement_table(&parse_statement("INSERT INTO users (name) VALUES ('a')").unwrap()),
+        statement_table(
+            &parse_statement("INSERT INTO users (name) VALUES ('a')")
+                .unwrap()
+                .unwrap()
+        ),
         Some("users".into())
     );
 }
 
 #[test]
 fn extract_table_from_begin() {
-    assert_eq!(statement_table(&parse_statement("BEGIN").unwrap()), None);
+    assert_eq!(
+        statement_table(&parse_statement("BEGIN").unwrap().unwrap()),
+        None
+    );
 }
 
 // ── ILIKE / BETWEEN / NOT tests ──

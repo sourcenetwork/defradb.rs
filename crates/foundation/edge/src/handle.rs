@@ -2,7 +2,6 @@
 
 use std::fmt;
 use std::future::{poll_fn, Future};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::Poll;
@@ -11,9 +10,10 @@ use std::time::Duration;
 use defra_core::thread_bounds::MaybeSend;
 use futures_lite::FutureExt;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::contain::contain;
 use crate::gate::{Gate, Permit};
-use crate::platform::Instant;
+use crate::platform::{ErasedBlocking, ErasedFuture, ErasedValue, Instant};
 use crate::shared::Shared;
 use crate::stats::EdgeStats;
 use crate::task::{Service, Task};
@@ -80,11 +80,10 @@ impl Edge {
         let Some(permit) = self.admit() else {
             return Err(future);
         };
-        let shared = Arc::clone(&self.shared);
-        let join = self.shared.rt.spawn(async move {
-            let _permit = permit;
-            contain(&shared.stats, AssertUnwindSafe(future).catch_unwind().await)
-        });
+        let join = self
+            .shared
+            .rt
+            .spawn(Arc::clone(&self.shared), permit, erase_future(future));
         Ok(Task::running(&self.shared, join))
     }
 
@@ -100,11 +99,10 @@ impl Edge {
         let Some(permit) = self.counted(self.gate.admit_continuation()) else {
             return Task::refused();
         };
-        let shared = Arc::clone(&self.shared);
-        let join = self.shared.rt.spawn(async move {
-            let _permit = permit;
-            contain(&shared.stats, AssertUnwindSafe(future).catch_unwind().await)
-        });
+        let join = self
+            .shared
+            .rt
+            .spawn(Arc::clone(&self.shared), permit, erase_future(future));
         Task::running(&self.shared, join)
     }
 
@@ -117,11 +115,10 @@ impl Edge {
         let Some(permit) = self.admit() else {
             return Task::refused();
         };
-        let shared = Arc::clone(&self.shared);
-        let join = self.shared.rt.blocking(move || {
-            let _permit = permit;
-            contain(&shared.stats, catch_unwind(AssertUnwindSafe(work)))
-        });
+        let join = self
+            .shared
+            .rt
+            .blocking(Arc::clone(&self.shared), permit, erase_blocking(work));
         Task::running(&self.shared, join)
     }
 
@@ -337,6 +334,29 @@ pub(crate) async fn drain_gate(gate: &Gate, shared: &Arc<Shared>, within: Durati
     Drained {
         remaining: if finished { 0 } else { gate.in_flight() },
     }
+}
+
+fn box_erased<T>(value: T) -> ErasedValue
+where
+    T: MaybeSend + 'static,
+{
+    Box::new(value) as ErasedValue
+}
+
+fn erase_future<F>(future: F) -> ErasedFuture
+where
+    F: Future + MaybeSend + 'static,
+    F::Output: MaybeSend + 'static,
+{
+    Box::pin(futures::FutureExt::map(future, box_erased::<F::Output>))
+}
+
+fn erase_blocking<F, T>(work: F) -> ErasedBlocking
+where
+    F: SpawnBlockingCallback<T> + MaybeSend + 'static,
+    T: MaybeSend + 'static,
+{
+    Box::new(move || Box::new(work()) as ErasedValue)
 }
 
 pub trait SpawnBlockingCallback<T>: FnOnce() -> T

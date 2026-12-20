@@ -1353,11 +1353,15 @@ fn a_session_ends_when_its_login_token_expires() {
             prepare.extend(describe);
             prepare.extend(sync_message());
             send(&mut client, &prepare).await;
-            assert_eq!(receive(&mut client).await.0, b'1');
-            if portal {
-                assert_eq!(receive(&mut client).await.0, b'2');
-            }
-            let (kind, body) = timeout(LIMIT, receive(&mut client)).await.unwrap();
+            let (kind, body) = timeout(LIMIT, async {
+                assert_eq!(receive(&mut client).await.0, b'1');
+                if portal {
+                    assert_eq!(receive(&mut client).await.0, b'2');
+                }
+                receive(&mut client).await
+            })
+            .await
+            .unwrap();
             assert_eq!(kind, b'E');
             let error = String::from_utf8_lossy(&body);
             assert!(error.contains("auth token has expired"), "{error}");
