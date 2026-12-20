@@ -37,9 +37,20 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_Capacity / INV_SlotsAccounted / INV_WorkConserving / INV_RoomBounded / INV_BusyOnlyWhenFull / INV_FairGrant / INV_NoLateGrant / LIVE_Answered: a full CAR-serve lane waits, grants fairly, never to a request past its wait, and ends every request served, busy or closed",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/car_serve_admission.rs ServeAdmission::offer, ServeAdmission::release, ServeAdmission::pop_expired; crates/database/p2p/src/sync/event_dispatcher.rs run_event_dispatcher, spawn_serve, refuse, ServeSlot",
-        model_ref: "MC_CarServeAdmission_{Green,Red_NoCapacity,Red_ShedAtOnce,Red_UnboundedRoom,Red_NoGrant,Red_FifoGrant,Red_LeakOnFail,Red_GrantLate,Red_LeaveLate}.cfg",
+        model_ref: "MC_CarServeAdmission_{Green,Red_NoCapacity,Red_ShedAtOnce,Red_UnboundedRoom,Red_NoGrant,Red_FifoGrant,Red_LeakOnFail,Red_GrantLate,Red_LeaveLate,Red_PushRead,Red_CarRead}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/p2p/src/sync/event_dispatcher_serve_tests.rs a_serve_that_finds_the_lane_full_waits_for_a_slot, a_wait_that_runs_out_is_answered_busy, a_release_answers_a_waiter_that_ran_out_before_the_timer, a_freed_slot_goes_to_the_peer_holding_the_fewest_serves, a_peer_past_its_share_of_the_waiting_room_is_answered_busy_at_once; crates/database/p2p/src/sync/car_serve_admission_tests.rs a_released_slot_never_goes_to_a_request_past_its_deadline, a_release_leaves_no_request_waiting_beside_the_freed_slot, every_expired_waiter_leaves_before_the_grant",
+    },
+    Property {
+        // Protected documents are withheld from replicators that cannot read
+        // them on both live head pushes and rooted CAR serving.
+        family: "Inbound stream admission",
+        name: "INV_NoProtectedPushToNonReader / INV_NoProtectedCarToNonReader: a protected head or rooted CAR descendant never reaches a non-reading replicator",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/coordinator/broadcast.rs push_jobs, replicator_may_read; crates/database/p2p/src/sync/coordinator/event_handler/car.rs filter_car_response_blocks; crates/database/p2p/src/sync/coordinator/selective_car_access.rs HeadHintCarAuthority::peer_may_read_block; crates/database/db/src/merge/push_docs.rs peer_may_read_blocks",
+        model_ref: "MC_CarServeAdmission_{Green,Red_PushRead,Red_CarRead}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/p2p/src/sync/coordinator/access_tests.rs protected_car_descendants_require_read_access_for_replicators_and_rooted_grants; crates/database/p2p/src/sync/coordinator/broadcast_tests.rs protected_head_is_withheld_from_a_non_reader_and_counted; crates/database/db/tests/merge/push_docs_replay.rs a_protected_head_is_withheld_from_a_non_reader_and_sent_after_admission",
     },
     Property {
         family: "Inbound stream admission",
@@ -49,6 +60,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "CarServeAdmission (lake build)",
         tiers: &[Boundary],
         bound_by: "crates/database/p2p/src/sync/car_serve_admission_tests.rs a_full_lane_holds_the_request_until_a_slot_frees, the_room_is_bounded_overall_and_per_peer, an_expired_wait_is_returned_to_be_answered_busy, a_released_slot_never_goes_to_a_request_past_its_deadline, a_release_leaves_no_request_waiting_beside_the_freed_slot, every_expired_waiter_leaves_before_the_grant",
+    },
+    Property {
+        family: "Inbound stream admission",
+        name: "deliver_refuses_non_reader / deliver_admits_reader / deliver_admits_unprotected",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/sync/coordinator/selective_car_access.rs HeadHintCarAuthority::peer_may_read_block; crates/database/p2p/src/sync/coordinator/broadcast.rs replicator_may_read",
+        model_ref: "CarServeAdmission (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/p2p/src/sync/coordinator/broadcast_tests.rs protected_head_is_withheld_from_a_non_reader_and_counted",
     },
     Property {
         family: "Inbound stream admission",

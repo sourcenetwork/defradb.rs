@@ -79,6 +79,7 @@ mod dac {
         mod add;
         mod delete;
         mod incoming_genesis;
+        mod protected_replication;
         mod public_update;
         mod replicator;
         mod replicator_with_doc_actor_relationship;

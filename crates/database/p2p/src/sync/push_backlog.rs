@@ -294,10 +294,16 @@ pub struct PushBacklogSnapshot {
     /// Head hints a receiver in Vera mode refused for being unsigned
     /// documents of a collection under a policy.
     pub head_hints_refused_unsigned: u64,
+    /// Head hints withheld because the replicator's identity may not read the
+    /// protected document.
+    pub head_hints_withheld: u64,
     /// Heads replayed to a replicator that a receiver in Vera mode refused
     /// for the same reason. The replay senders count them; the backlog's own
     /// snapshot leaves the field at zero and the sync status fills it in.
     pub replays_refused_unsigned: u64,
+    /// Replayed or retried heads withheld because the replicator's identity
+    /// may not read the protected document. Filled in by sync status.
+    pub replays_withheld: u64,
     pub head_hints_failed_transport: u64,
     pub head_hints_failed_local: u64,
     pub head_hints_parked_offline: u64,
@@ -336,6 +342,7 @@ struct Counters {
     head_hints_nacked_capacity: AtomicU64,
     head_hints_nacked_other: AtomicU64,
     head_hints_refused_unsigned: AtomicU64,
+    head_hints_withheld: AtomicU64,
     head_hints_failed_transport: AtomicU64,
     head_hints_failed_local: AtomicU64,
     head_hints_parked_offline: AtomicU64,
@@ -380,7 +387,9 @@ impl Counters {
             head_hints_nacked_capacity: self.head_hints_nacked_capacity.load(Ordering::Relaxed),
             head_hints_nacked_other: self.head_hints_nacked_other.load(Ordering::Relaxed),
             head_hints_refused_unsigned: self.head_hints_refused_unsigned.load(Ordering::Relaxed),
+            head_hints_withheld: self.head_hints_withheld.load(Ordering::Relaxed),
             replays_refused_unsigned: 0,
+            replays_withheld: 0,
             head_hints_failed_transport: self.head_hints_failed_transport.load(Ordering::Relaxed),
             head_hints_failed_local: self.head_hints_failed_local.load(Ordering::Relaxed),
             head_hints_parked_offline: self.head_hints_parked_offline.load(Ordering::Relaxed),
@@ -621,6 +630,12 @@ impl PushBacklog {
             HeadHintFailureReason::Local => &self.counters.head_hints_failed_local,
         };
         counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_head_hint_withheld(&self) {
+        self.counters
+            .head_hints_withheld
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn record_head_hint_parked_offline(&self) {
