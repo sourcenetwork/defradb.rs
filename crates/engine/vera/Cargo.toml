@@ -41,7 +41,7 @@ identity = { path = "../../building-blocks/identity" }
 defra-core = { path = "../../foundation/defra-core" }
 crypto = { path = "../../foundation/crypto" }
 # Delegation minting, the signers and the typed policy commands it digests.
-vera-delegation = { path = "../../engine/vera-delegation" }
+vera-delegation = { path = "../../engine/vera-delegation", features = ["policy-cmd"] }
 events = { path = "../../foundation/events" }
 vera-modules = "0.3.0"
 # vera.rs's own token verifier: for a caller's delegation, and for the tokens built here in tests.
