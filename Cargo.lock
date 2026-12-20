@@ -3050,6 +3050,7 @@ dependencies = [
  "mantra-macros",
  "multihash",
  "n0-future",
+ "nuclei",
  "p2p",
  "proptest",
  "query",

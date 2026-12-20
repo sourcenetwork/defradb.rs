@@ -77,15 +77,57 @@ impl HttpClient {
         file: &Path,
         collections: &[String],
         include_keys: bool,
+        parents: &[PathBuf],
     ) -> Result<()> {
         let url = format!("{}/api/v0/backup/export", self.base_url);
-        let body = serde_json::to_string(&ExportRequest {
+        let request = ExportRequest {
             collections,
             include_keys,
-        })?;
-        let answer = self
-            .send_with_retries_on(&self.streaming, "POST", &url, Some(&body), 0, false, false)
-            .await?;
+        };
+        let answer = match parents.is_empty() {
+            true => {
+                let body = serde_json::to_string(&request)?;
+                self.send_with_retries_on(
+                    &self.streaming,
+                    "POST",
+                    &url,
+                    Some(&body),
+                    0,
+                    false,
+                    false,
+                )
+                .await?
+            }
+            false => {
+                // The chain's headers, then its entries, as the node reads
+                // them (`defra.backup.car.incremental`), spooled and sent a
+                // piece at a time: the chain is never held whole.
+                let spool = chain_body(&request, parents).await?;
+                let path = spool.path().to_path_buf();
+                let open = |source| Error::OpenFile {
+                    path: path.clone(),
+                    source,
+                };
+                let handle = nuclei::Handle::<std::fs::File>::open(&path)
+                    .await
+                    .map_err(open)?;
+                let length = handle.metadata().await.map_err(open)?.len();
+                let progress = Arc::new(Progress::new());
+                let sent = self
+                    .add_auth_header(self.streaming.post(&url))
+                    .header("Content-Type", CHAIN_CONTENT_TYPE)
+                    .header("Content-Length", length.to_string())
+                    .body_stream(pieces(handle, path, progress))
+                    .send()
+                    .await
+                    .map_err(|error| Self::send_error(false, error))?;
+                drop(spool);
+                Answer {
+                    response: sent,
+                    commits: false,
+                }
+            }
+        };
         if !answer.status().is_success() {
             return Err(Self::extract_error(answer).await);
         }
@@ -227,6 +269,46 @@ fn pieces(
             }
         }
     })
+}
+
+/// The content type of a chain's export request body
+/// (`defra.backup.car.incremental`).
+const CHAIN_CONTENT_TYPE: &str = "application/vnd.defradb.backup-chain";
+
+/// Spools an incremental export's request body: its request frame and the
+/// parent chain's headers, then each parent's entries, on disk so a large
+/// chain is never held whole. The spool is removed once it is dropped.
+async fn chain_body(
+    request: &ExportRequest<'_>,
+    parents: &[PathBuf],
+) -> Result<db::backup::ChainSpool> {
+    let corrupt = |error: db::Error| Error::CheckFailedDb(error);
+    let mut spool = db::backup::ChainSpool::temp().await.map_err(corrupt)?;
+    // Open each file once: its checked header and the entries framed below
+    // come from the same handle, so replacing a path after the check cannot
+    // send a different parent (`defra.backup.car.incremental.parent`).
+    let chain = db::backup::read_chain(parents).await.map_err(corrupt)?;
+    let chain_request = db::backup::ChainRequest {
+        request: serde_json::to_value(request)?,
+        parents: chain
+            .headers
+            .iter()
+            .map(db::backup::ParentHeader::from)
+            .collect(),
+    };
+    db::backup::write_request(&mut spool, &serde_json::to_vec(&chain_request)?)
+        .await
+        .map_err(corrupt)?;
+    // Each file's entries are sent apart, so a document's state is the last
+    // entry for it along them (`defra.backup.car.incremental.contents`).
+    for source in &chain.sources {
+        db::backup::write_source(source.as_ref(), &mut spool)
+            .await
+            .map_err(corrupt)?;
+    }
+    // The body's end: a body that stops before it is cut short, and refused.
+    db::backup::write_end(&mut spool).await.map_err(corrupt)?;
+    Ok(spool)
 }
 
 /// `<file>.temp`.
@@ -455,7 +537,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("backup.car");
-        client.backup_export(&file, &[], false).await.unwrap();
+        client.backup_export(&file, &[], false, &[]).await.unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"first second");
     }
 
@@ -537,7 +619,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("backup.car");
-        assert!(client.backup_export(&file, &[], false).await.is_err());
+        assert!(client.backup_export(&file, &[], false, &[]).await.is_err());
         assert!(!file.exists());
         assert!(!temp_path(&file).exists());
     }
@@ -551,7 +633,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("backup.car");
-        assert!(client.backup_export(&file, &[], false).await.is_err());
+        assert!(client.backup_export(&file, &[], false, &[]).await.is_err());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         assert!(!file.exists());
     }

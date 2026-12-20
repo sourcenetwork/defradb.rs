@@ -66,6 +66,10 @@ pub struct DefraBackupExportOptions {
     pub include_keys: c_int,
     /// Reserved, so the struct has no padding: leave it zero.
     pub _reserved1: u32,
+    /// Comma-separated paths of the parent chain, full backup first, for an
+    /// incremental backup (`defra.backup.car.incremental`); null or empty for
+    /// a full one.
+    pub parents: *const c_char,
 }
 
 /// Options of `defra_backup_import`.
@@ -214,6 +218,7 @@ pub unsafe extern "C" fn defra_backup_export_sized(
         opts.collections,
         opts.format,
         opts.include_keys,
+        opts.parents,
         opts.identity,
     )
 }

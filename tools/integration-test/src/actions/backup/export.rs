@@ -24,6 +24,16 @@ pub struct ExportBackup {
     pub file: String,
     /// Write it under a directory that does not exist.
     pub missing_file: bool,
+    /// The parent files by the names they were kept under, full backup first,
+    /// for an incremental backup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<String>,
+    /// Walk every history links-first, the shape a history whose links break
+    /// the key order gets: a test drives the incremental's filter on the
+    /// `Shape::Unordered` write path, which a node's own writes never make
+    /// (`defra.backup.car.incremental.contents`).
+    #[serde(default)]
+    pub force_unordered: bool,
     /// A GraphQL request run on the node while the export, its snapshot
     /// taken, is held at its first document check
     /// (`crate::export_hold`): what it writes is not in the export's
@@ -55,10 +65,23 @@ impl Op for ExportBackup {
     fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let path = self.path(state)?;
-        let options = db::backup::ExportOptions {
+        let mut options = db::backup::ExportOptions {
             collections: self.collections.clone(),
             include_keys: self.include_keys,
+            force_unordered: self.force_unordered,
+            ..Default::default()
         };
+        if !self.parents.is_empty() {
+            let parents: Vec<PathBuf> = self
+                .parents
+                .iter()
+                .map(|name| state.backups.path(name, false))
+                .collect::<crate::Result<Vec<_>>>()?;
+            let chain = state
+                .block_on(db::backup::read_chain(&parents))
+                .map_err(|e| Failure::operation(e.to_string()))?;
+            options.parent = Some(chain);
+        }
         let node = state.node_on(self.common.node())?;
         let scope = state.scope_as(None, identity);
         let hold = match self.meanwhile.is_empty() {
@@ -124,6 +147,8 @@ impl ExportBackup {
         state.backups.path(&self.file, self.missing_file)
     }
 
+    /// A chain of parents is a full backup's child: a full backup's export
+    /// never names one.
     /// A client that sends the export in one call has no moment between its
     /// start and its first byte to run [`Self::meanwhile`] in.
     fn refuse_meanwhile(&self) -> crate::Result<()> {
@@ -144,11 +169,16 @@ impl HttpRun for ExportBackup {
             action.refuse_meanwhile()?;
             let path = action.path(state)?;
             let (collections, include_keys) = (action.collections.clone(), action.include_keys);
+            let parents: Vec<PathBuf> = action
+                .parents
+                .iter()
+                .map(|name| state.backups.path(name, false))
+                .collect::<crate::Result<Vec<_>>>()?;
             let file = path.clone();
             state
                 .http_as(action.common.node(), identity, |client| async move {
                     client
-                        .backup_export(&file, &collections, include_keys)
+                        .backup_export(&file, &collections, include_keys, &parents)
                         .await
                 })?
                 .map_err(|e| Failure::operation(e.to_string()))?;
@@ -164,12 +194,24 @@ impl CliRun for ExportBackup {
             action.refuse_meanwhile()?;
             let path = action.path(state)?;
             let file = path.to_string_lossy();
+            let parents: Vec<PathBuf> = action
+                .parents
+                .iter()
+                .map(|name| state.backups.path(name, false))
+                .collect::<crate::Result<Vec<_>>>()?;
             let mut args = vec!["backup", "export", file.as_ref()];
             for collection in &action.collections {
                 args.extend(["--collections", collection.as_str()]);
             }
             if action.include_keys {
                 args.push("--include-keys");
+            }
+            let parents: Vec<String> = parents
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect();
+            for parent in &parents {
+                args.extend(["--parent", parent.as_str()]);
             }
             state
                 .defra_client_as_harness(action.common.node(), None, identity, &args)
