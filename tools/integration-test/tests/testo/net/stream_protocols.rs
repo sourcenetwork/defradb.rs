@@ -424,6 +424,30 @@ fn a_handler_past_its_deadline_is_cut_with_code_7() {
     .execute();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.stream_limit")]
+fn a_peer_cannot_open_more_streams_than_the_protocol_allows() {
+    let limited = ProtocolSpec {
+        max_streams_per_peer: Some(2),
+        deadline_millis: Some(60_000),
+        ..protocol("/test/limited/1", Handler::Stuck)
+    };
+    TestCase::from_actions(vec![
+        serving("db0", vec![limited.clone()]),
+        serving("db1", Vec::new()),
+        kept("db1", "db0", limited.clone(), "first"),
+        kept("db1", "db0", limited.clone(), "second"),
+        fails(
+            OpenStream {
+                read: ReadMode::UntilStopped,
+                ..open("db1", "db0", limited)
+            },
+            "stream reset by the peer with code 4",
+        ),
+    ])
+    .execute();
+}
+
 /// A handler stuck in synchronous code cannot be stopped until it yields, but
 /// its stream is reset at its deadline all the same: the opener's read ends
 /// with code 7 well before the handler's 15 s escape, which outlasts the
