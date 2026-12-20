@@ -7,7 +7,7 @@ use defra_core::RequestContext;
 
 use super::NodeCore;
 use crate::ops::transaction_error;
-use crate::Result;
+use crate::{run_on_pool, Result};
 
 impl NodeCore<'_> {
     /// Add the YAML `policy` with the identity acting in `context` as its
@@ -30,14 +30,12 @@ impl NodeCore<'_> {
     ) -> Result<String> {
         let runner = Arc::clone(self.node.runner());
         let (context, policy) = (context.clone(), policy.to_owned());
-        self.node
-            .on_acp(move || async move {
-                runner
-                    .add_dac_policy_as(&context, &policy, nonce)
-                    .await
-                    .map_err(transaction_error)
-            })
-            .await
+        run_on_pool!(self.node.acp_pool(), async move {
+            runner
+                .add_dac_policy_as(&context, &policy, nonce)
+                .await
+                .map_err(transaction_error)
+        })
     }
 
     /// [`Self::add_dac_policy`] with the local policy ID built from
@@ -61,13 +59,11 @@ impl NodeCore<'_> {
     ) -> Result<String> {
         let database = Arc::clone(self.node.database());
         let (context, policy) = (context.clone(), policy.to_owned());
-        self.node
-            .on_acp(move || async move {
-                Ok(database
-                    .add_dac_policy_with_counter_as(&context, &policy, counter)
-                    .await?)
-            })
-            .await
+        run_on_pool!(self.node.acp_pool(), async move {
+            Ok(database
+                .add_dac_policy_with_counter_as(&context, &policy, counter)
+                .await?)
+        })
     }
 
     /// Every DAC policy the node holds.
@@ -77,14 +73,12 @@ impl NodeCore<'_> {
     ) -> Result<Vec<acp::Policy>> {
         let runner = Arc::clone(self.node.runner());
         let context = self.node.admitted_caller(context)?;
-        self.node
-            .on_acp(move || async move {
-                runner
-                    .list_dac_policies_as(&context)
-                    .await
-                    .map_err(transaction_error)
-            })
-            .await
+        run_on_pool!(self.node.acp_pool(), async move {
+            runner
+                .list_dac_policies_as(&context)
+                .await
+                .map_err(transaction_error)
+        })
     }
 
     /// The DAC policy `policy_id`; `None` when no ACP has it.
@@ -95,14 +89,12 @@ impl NodeCore<'_> {
     ) -> Result<Option<acp::Policy>> {
         let runner = Arc::clone(self.node.runner());
         let (context, policy_id) = (self.node.admitted_caller(context)?, policy_id.to_owned());
-        self.node
-            .on_acp(move || async move {
-                runner
-                    .get_dac_policy_as(&context, &policy_id)
-                    .await
-                    .map_err(transaction_error)
-            })
-            .await
+        run_on_pool!(self.node.acp_pool(), async move {
+            runner
+                .get_dac_policy_as(&context, &policy_id)
+                .await
+                .map_err(transaction_error)
+        })
     }
 
     /// The remote ACP's light client status.
@@ -124,10 +116,8 @@ impl NodeCore<'_> {
     ) -> Result<acp::CertifiedAssignments> {
         let database = Arc::clone(self.node.database());
         let context = self.node.admitted_caller(context)?;
-        self.node
-            .on_acp(move || async move {
-                Ok(database.certified_assignments_as(&context, &query).await?)
-            })
-            .await
+        run_on_pool!(self.node.acp_pool(), async move {
+            Ok(database.certified_assignments_as(&context, &query).await?)
+        })
     }
 }
