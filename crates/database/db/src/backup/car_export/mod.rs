@@ -31,7 +31,7 @@ pub(crate) use chain::normalized;
 pub use chain::{ChainDocs, ChainEntry, ChainHeader, ChainInput, ChainSource};
 pub use compact::compact;
 pub use emit::Emit;
-pub use file_chain::{read_chain, read_headers};
+pub use file_chain::{file_sources, read_chain, read_headers};
 pub use spool::{
     write_end, write_file, write_request, write_source, ChainRequest, ChainSpool, ParentHeader,
     SpoolSource,

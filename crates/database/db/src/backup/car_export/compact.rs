@@ -17,6 +17,12 @@
 //! Memory: the chain's block index (a CID to a scratch file offset and length,
 //! no bytes), one CID a block the chain holds, and one entry a document and a
 //! collection. The blocks and the files are never held whole.
+//!
+//! The scratch file is unnamed: a compaction reads plaintext encryption keys
+//! out of an encrypted chain, and a name on disk would outlive a process that
+//! died mid-gather (`defra.backup.car.compact`). Its output is plaintext, so a
+//! chain that holds a key is refused unless the caller asks for one
+//! (`defra.backup.car.compact`).
 
 use std::path::PathBuf;
 
@@ -27,24 +33,35 @@ use rapidhash::{RapidHashMap, RapidHashSet};
 
 use super::chain::{self, ChainInput};
 use super::emit::Emit;
-use super::file_chain::{open_chain, FileCursor};
+use super::file_chain::{open_chain, replay_cursor};
 use crate::backup::BackupError;
 
 /// Compacts the chain `paths` into one full backup, written to `out` as it is
 /// produced, and returns its trailer CID.
-pub async fn compact(paths: &[PathBuf], out: &mut dyn Emit) -> crate::Result<Cid> {
+///
+/// `include_keys` is the caller's consent to write the chain's encryption keys
+/// into the plaintext file it makes: without it, a chain holding one is
+/// refused before the output's first byte (`defra.backup.car.compact`).
+pub async fn compact(
+    paths: &[PathBuf],
+    identities: Option<crate::backup::Identities>,
+    include_keys: bool,
+    out: &mut dyn Emit,
+) -> crate::Result<Cid> {
     let mut spool = Spool::default();
-    let result = compact_into(paths, &mut spool, out).await;
+    let result = compact_into(paths, identities, include_keys, &mut spool, out).await;
     spool.cleanup().await;
     result
 }
 
 async fn compact_into(
     paths: &[PathBuf],
+    identities: Option<crate::backup::Identities>,
+    include_keys: bool,
     spool: &mut Spool,
     out: &mut dyn Emit,
 ) -> crate::Result<Cid> {
-    let opened = open_chain(paths).await?;
+    let opened = open_chain(paths, identities.as_ref()).await?;
     let headers = opened.iter().map(|file| file.header.clone()).collect();
     let sources = opened
         .iter()
@@ -52,6 +69,8 @@ async fn compact_into(
             std::sync::Arc::new(super::file_chain::FileChainSource::with_file(
                 std::sync::Arc::clone(&file.file),
                 file.path.clone(),
+                Some(file.header.trailer),
+                identities.clone(),
             )) as std::sync::Arc<dyn super::chain::ChainSource>
         })
         .collect();
@@ -61,7 +80,7 @@ async fn compact_into(
         .first()
         .ok_or_else(|| BackupError::Corrupt("compacting an empty chain".to_owned()))?;
     chain::check(&input, &base.collections, &base.node)?;
-    let gathered = gather(&opened, spool).await?;
+    let gathered = gather(&opened, identities.as_ref(), include_keys, spool).await?;
     write(gathered, &input, spool, out).await
 }
 
@@ -75,12 +94,13 @@ enum Item {
 ///
 /// The file is read and written through nuclei's handle, so no call blocks the
 /// thread it runs on: a compact runs inside an export's worker, and the house
-/// rule is that nothing blocks one. The scratch directory is made and removed
-/// through nuclei's filesystem calls too, including on every failure.
+/// rule is that nothing blocks one.
+///
+/// The file has no name: a compaction decrypts a chain's encryption keys into
+/// it, and an unnamed file cannot be left behind by a process that died with
+/// it open (`defra.backup.car.compact`).
 #[derive(Default)]
 struct Spool {
-    /// The scratch directory, removed by [`Spool::cleanup`].
-    dir: Option<PathBuf>,
     file: Option<nuclei::Handle<std::fs::File>>,
     offsets: RapidHashMap<Cid, (u64, u64)>,
     /// Offsets and lengths of spooled relationship records, in order.
@@ -122,43 +142,22 @@ impl Spool {
     /// The scratch file, made when the first bytes are kept.
     async fn file(&mut self) -> crate::Result<&mut nuclei::Handle<std::fs::File>> {
         if self.file.is_none() {
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let dir =
-                std::env::temp_dir().join(format!("defradb-compact-{}-{id}", std::process::id()));
-            nuclei::fs::create_dir(&dir).await.map_err(corrupt)?;
-            self.dir = Some(dir.clone());
-            let path = dir.join("blocks");
             // Read and write: the blocks are written as they arrive and read
             // back to order them, so the handle is opened for both
             // (`defra.backup.car.compact`).
-            let opened = nuclei::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&path)
-                .await;
-            match opened {
-                Ok(file) => self.file = Some(file),
-                Err(error) => {
-                    let _ = nuclei::fs::remove_dir_all(&dir).await;
-                    self.dir = None;
-                    return Err(corrupt(error));
-                }
-            }
+            let unnamed = tempfile::tempfile().map_err(corrupt)?;
+            let file = nuclei::Handle::new(unnamed).map_err(corrupt)?;
+            self.file = Some(file);
         }
         self.file
             .as_mut()
             .ok_or_else(|| corrupt(std::io::Error::other("compacting a chain: no scratch file")))
     }
 
-    /// Removes the scratch file and its directory, if it made one.
+    /// Drops the scratch file, if it made one: an unnamed file goes with its
+    /// handle.
     async fn cleanup(&mut self) {
         self.file = None;
-        if let Some(dir) = self.dir.take() {
-            let _ = nuclei::fs::remove_dir_all(&dir).await;
-        }
     }
 
     /// Reads a byte range back from the spool.
@@ -267,6 +266,8 @@ enum Holding {
 /// and only its CID is held, by the entry it belongs to.
 async fn gather(
     opened: &[super::file_chain::OpenedFile],
+    identities: Option<&crate::backup::Identities>,
+    include_keys: bool,
     spool: &mut Spool,
 ) -> crate::Result<Gathered> {
     let mut gathered = Gathered {
@@ -286,13 +287,25 @@ async fn gather(
     let last = opened.len().saturating_sub(1);
     for (position, opened) in opened.iter().enumerate() {
         let newest = position == last;
-        let mut file =
-            FileCursor::with_file(std::sync::Arc::clone(&opened.file), opened.path.clone());
+        let mut file = replay_cursor(
+            std::sync::Arc::clone(&opened.file),
+            &opened.path,
+            Some(opened.header.trailer),
+            identities,
+        )
+        .await?;
         let mut holding = Holding::Prelude;
         let mut body = false;
         while let Some(event) = file.next().await? {
             let record = match event {
                 Event::Block { cid, bytes } => {
+                    // The compaction's output is plaintext, and an encryption
+                    // block is a document's key: written without the caller
+                    // asking for keys, it would put plaintext keys in an
+                    // ordinary archive (`defra.backup.car.compact`).
+                    if !include_keys && is_encryption(&bytes) {
+                        return Err(BackupError::PlaintextKeys.into());
+                    }
                     // A block naming one the chain has not written would make a
                     // file a reader refuses as unknown, which the chain's own
                     // files may do only before the compact
@@ -445,6 +458,11 @@ fn keep(gathered: &mut Gathered, holding: Holding, newest: bool, cid: Cid, bytes
             }
         }
     }
+}
+
+/// Whether the block `bytes` is an encryption block: a document's key.
+fn is_encryption(bytes: &[u8]) -> bool {
+    Block::from_dag_cbor(bytes).is_err() && Encryption::from_dag_cbor(bytes).is_ok()
 }
 
 /// Whether the block `bytes` is a composite that deletes its document.
@@ -712,4 +730,53 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minimal full backup file whose header and trailer differ by `created`.
+    fn archive(created: u64) -> Vec<u8> {
+        let mut writer = ArchiveWriter::new(WriterOptions::default()).unwrap();
+        let header = HeaderRecord::new(
+            BackupKind::Full,
+            created,
+            Vec::new(),
+            "peer".to_owned(),
+            Vec::new(),
+        );
+        let mut file = writer.header(&header).unwrap().concat();
+        file.extend(writer.finish().unwrap().chunks.concat());
+        file
+    }
+
+    /// A parent replaced after its headers were validated is refused before
+    /// compaction gathers its records (`defra.backup.car.incremental`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.incremental")]
+    fn a_replaced_parent_is_refused_by_a_compaction_gather() {
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("parent.car");
+            std::fs::write(&path, archive(1)).unwrap();
+            let opened = open_chain(std::slice::from_ref(&path), None).await.unwrap();
+            let expected = opened[0].header.trailer;
+            std::fs::write(&path, archive(2)).unwrap();
+            let actual = open_chain(std::slice::from_ref(&path), None).await.unwrap()[0]
+                .header
+                .trailer;
+            let error = match gather(&opened, None, true, &mut Spool::default()).await {
+                Ok(_) => panic!("a parent replaced after its header was validated was replayed"),
+                Err(error) => error.to_string(),
+            };
+            assert_eq!(
+                error,
+                format!(
+                    "backup trailer is {actual}, not the validated parent's trailer {expected}"
+                )
+            );
+        })
+        .unwrap();
+    }
 }

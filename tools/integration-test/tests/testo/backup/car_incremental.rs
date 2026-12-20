@@ -354,6 +354,7 @@ fn a_compacted_chain_with_signing_and_keys_imports() {
         CompactBackup {
             files: vec!["full.car".into()],
             file: "compacted.car".into(),
+            include_keys: true,
             expected_data: m::object(json!({
                 "kind": "full",
                 "collections": "all",

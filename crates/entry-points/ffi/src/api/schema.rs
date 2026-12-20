@@ -70,6 +70,19 @@ pub struct DefraBackupExportOptions {
     /// incremental backup (`defra.backup.car.incremental`); null or empty for
     /// a full one.
     pub parents: *const c_char,
+    /// Comma-separated `age1…` recipients the file is encrypted to as it is
+    /// written (`defra.backup.car.encrypt.recipients`); null or empty for a
+    /// plaintext file.
+    pub recipients: *const c_char,
+    /// The passphrase file that encrypts the file as it is written
+    /// (`defra.backup.car.encrypt.passphrase`); null for none, and never with
+    /// `recipients`.
+    pub passphrase_file: *const c_char,
+    /// The age identity file that opens the parent files of an incremental
+    /// whose parents are encrypted (`defra.backup.car.encrypt.keys`); null for
+    /// none, and `DEFRA_BACKUP_IDENTITY` when neither the identity nor the
+    /// passphrase is given.
+    pub identity_file: *const c_char,
 }
 
 /// Options of `defra_backup_import`.
@@ -78,6 +91,12 @@ pub struct DefraBackupExportOptions {
 pub struct DefraBackupImportOptions {
     /// The caller's identity (0 for none).
     pub identity: usize,
+    /// The age identity file that opens an encrypted backup
+    /// (`defra.backup.car.encrypt.keys`); null for none.
+    pub identity_file: *const c_char,
+    /// The passphrase file that opens an encrypted backup
+    /// (`defra.backup.car.encrypt.passphrase`); null for none.
+    pub passphrase_file: *const c_char,
 }
 
 /// Options of `defra_store_backup_create`, `defra_store_backup_list` and
@@ -219,6 +238,9 @@ pub unsafe extern "C" fn defra_backup_export_sized(
         opts.format,
         opts.include_keys,
         opts.parents,
+        opts.recipients,
+        opts.passphrase_file,
+        opts.identity_file,
         opts.identity,
     )
 }
@@ -236,7 +258,13 @@ pub unsafe extern "C" fn defra_backup_import_sized(
     opts_size: u32,
 ) -> DefraResult {
     let opts = options!(opts, opts_size);
-    backup::defra_backup_import(target, filepath, opts.identity)
+    backup::defra_backup_import(
+        target,
+        filepath,
+        opts.identity_file,
+        opts.passphrase_file,
+        opts.identity,
+    )
 }
 
 /// Backs the node's whole store up into its backup directory

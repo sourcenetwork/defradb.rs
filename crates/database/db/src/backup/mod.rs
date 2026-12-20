@@ -9,6 +9,8 @@ mod car_check;
 mod car_export;
 #[cfg(not(target_arch = "wasm32"))]
 mod car_import;
+#[cfg(not(target_arch = "wasm32"))]
+mod crypt;
 mod dump;
 mod error;
 mod export_gate;
@@ -18,6 +20,8 @@ mod links;
 pub(crate) use links::links_of;
 mod pending;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod seal;
+#[cfg(not(target_arch = "wasm32"))]
 mod store;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -26,9 +30,10 @@ pub use access::may;
 pub use car_check::{InspectedCollection, Inspection, Inspector, Verifier, VerifyFile};
 #[cfg(not(target_arch = "wasm32"))]
 pub use car_export::{
-    compact, export_backup, export_backup_as, read_chain, read_headers, write_end, write_file,
-    write_request, write_source, BackupStream, ChainDocs, ChainEntry, ChainHeader, ChainInput,
-    ChainRequest, ChainSource, ChainSpool, Emit, ExportOptions, ParentHeader, SpoolSource,
+    compact, export_backup, export_backup_as, file_sources, read_chain, read_headers, write_end,
+    write_file, write_request, write_source, BackupStream, ChainDocs, ChainEntry, ChainHeader,
+    ChainInput, ChainRequest, ChainSource, ChainSpool, Emit, ExportOptions, ParentHeader,
+    SpoolSource,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use car_import::allowed_in;
@@ -39,11 +44,23 @@ pub use car_import::{
     import_backup, import_backup_as, prepare_import, BackupUpload, ImportRun, PendingImport,
     UPLOAD_FRAMES,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use crypt::{
+    choose, choose_chain, decrypt, decrypt_all, encrypt, encrypt_all, environment_passphrase,
+    environment_passphrase_with, identities_for, identities_for_with, identity_path,
+    identity_path_with, is_encrypted, keys, keys_with, passphrase, Cipher, Decrypted, Encrypted,
+    Identities, KeyEnvironment, ProcessEnvironment, Reading, AGE_MAGIC,
+};
 pub use error::{BackupError, ChainCollections, ChainError, ChainOrder};
 pub use export_gate::{ExportGate, ExportStep};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pending::ImportTurn;
 pub(crate) use pending::{awaits_import, release, ImportTurns, IMPORT_TURN};
+#[cfg(not(target_arch = "wasm32"))]
+pub use seal::{
+    refusal as seal_refusal, seal_with, verify as verify_seal, verify_as as verify_seal_as,
+    NodeSigner,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use storage::{ListedStoreBackup, StoreBackup};
 #[cfg(not(target_arch = "wasm32"))]

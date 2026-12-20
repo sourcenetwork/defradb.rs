@@ -399,7 +399,7 @@ impl Restore {
     /// gone on: a file cut short keeps what its whole records held. A
     /// failure to settle them leaves them to the next run and does not hide
     /// `error`.
-    async fn stopped(&mut self, error: crate::Error) -> crate::Error {
+    pub(super) async fn stopped(&mut self, error: crate::Error) -> crate::Error {
         self.settle_pending().await;
         error
     }
@@ -408,7 +408,13 @@ impl Restore {
         while let Some(event) = self.reader.next_event().map_err(BackupError::from)? {
             match event {
                 Event::Header(header) => self.header(header).await?,
-                Event::Trailer { cid: trailer, .. } => {
+                Event::Trailer {
+                    cid: trailer,
+                    record,
+                } => {
+                    // The seal is checked as the trailer's digest is, before
+                    // the import is recorded (`defra.backup.car.seal`).
+                    crate::backup::seal::verify(&record)?;
                     self.trailer = Some(trailer);
                     match self.recorded {
                         Some(recorded) if recorded != trailer => {
