@@ -43,17 +43,22 @@ pub(super) fn translate_aggregate(
         let (expr, alias) = match item {
             SelectItem::ExprWithAlias { expr, alias } => (expr, Some(alias.value.clone())),
             SelectItem::UnnamedExpr(expr) => (expr, None),
-            _ => continue,
+            _ => {
+                return Err(PgCompatError::UnsupportedSql(format!(
+                    "unsupported SELECT item: {item}"
+                )))
+            }
         };
 
-        if let Some(mut agg) = parse_aggregate_function(expr) {
-            if let Some(a) = alias {
-                agg.alias = a;
-            } else if agg.alias.is_empty() {
-                agg.alias = format!("agg_{}", idx);
-            }
-            aggregates.push(agg);
+        let mut agg = parse_aggregate_function(expr)?.ok_or_else(|| {
+            PgCompatError::UnsupportedSql(format!("unsupported SELECT expression: {expr}"))
+        })?;
+        if let Some(a) = alias {
+            agg.alias = a;
+        } else if agg.alias.is_empty() {
+            agg.alias = format!("agg_{}", idx);
         }
+        aggregates.push(agg);
     }
 
     if aggregates.is_empty() {
@@ -113,7 +118,7 @@ pub(super) fn translate_group_by(
             parse_having_aggregate(expr)?
                 .map(|(func, field)| aggregate_expr(func, field.map(str::to_owned), false))
         } else {
-            parse_aggregate_function(expr)
+            parse_aggregate_function(expr)?
         };
         if let Some(mut agg) = aggregate {
             if let Some(a) = alias {
@@ -165,22 +170,28 @@ pub(super) fn aggregate_function(expr: &Expr) -> Option<(AggFunc, &Function)> {
     Some((kind, func))
 }
 
-fn parse_aggregate_function(expr: &Expr) -> Option<AggregateExpr> {
-    let (kind, func) = aggregate_function(expr)?;
+fn parse_aggregate_function(expr: &Expr) -> Result<Option<AggregateExpr>, PgCompatError> {
+    let Some((kind, func)) = aggregate_function(expr) else {
+        return Ok(None);
+    };
+    let invalid_args = || {
+        PgCompatError::UnsupportedSql("aggregates require one column argument or COUNT(*)".into())
+    };
     let (field, distinct) = match &func.args {
         FunctionArguments::List(args) => {
-            let field = match args.args.first() {
-                Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))) => {
-                    expr_to_field_name(peel_nested(expr)).ok()
+            let field = match args.args.as_slice() {
+                [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)] if kind == AggFunc::Count => None,
+                [FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))] => {
+                    Some(expr_to_field_name(peel_nested(expr)).map_err(|_| invalid_args())?)
                 }
-                _ => None,
+                _ => return Err(invalid_args()),
             };
             let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
             (field, distinct)
         }
-        FunctionArguments::None | FunctionArguments::Subquery(_) => (None, false),
+        FunctionArguments::None | FunctionArguments::Subquery(_) => return Err(invalid_args()),
     };
-    Some(aggregate_expr(kind, field, distinct))
+    Ok(Some(aggregate_expr(kind, field, distinct)))
 }
 
 pub(super) fn aggregate_expr(

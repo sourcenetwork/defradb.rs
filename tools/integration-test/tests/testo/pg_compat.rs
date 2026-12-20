@@ -94,6 +94,10 @@ async fn check_parenthesized_aggregates(edge: edge::Edge) {
          FROM Teams GROUP BY bucket",
         "SELECT bucket, (SUM((points))) AS total FROM Teams GROUP BY bucket",
         "SELECT SUM((points)) AS total FROM Teams",
+        "SELECT COUNT(*) AS total FROM Teams",
+        "SELECT (SUM(points)) AS total, 1 AS marker FROM Teams",
+        "SELECT (COUNT(DISTINCT points+1)) FROM Teams",
+        "SELECT (COUNT(NULL)) FROM Teams",
     ];
     let responses = run_session(edge, (QUERIES, &[] as &[&str])).await;
     for (query, response) in QUERIES[..2].iter().zip(&responses[..2]) {
@@ -126,6 +130,51 @@ async fn check_parenthesized_aggregates(edge: edge::Edge) {
         [("total", 20)].map(|(name, oid)| (name.to_owned(), oid))
     );
     assert_eq!(ungrouped.rows, [[Some("8".to_owned())]]);
+    let counted = responses[5].as_ref().unwrap();
+    assert_eq!(
+        counted.fields,
+        [("total", 20)].map(|(name, oid)| (name.to_owned(), oid))
+    );
+    assert_eq!(counted.rows, [[Some("3".to_owned())]]);
+    let mut failures = Vec::new();
+    for (index, query, expected) in [
+        (
+            6usize,
+            "SELECT (SUM(points)) AS total, 1 AS marker FROM Teams",
+            "unsupported SELECT expression: 1",
+        ),
+        (
+            7usize,
+            "SELECT (COUNT(DISTINCT points+1)) FROM Teams",
+            "aggregates require one column argument or COUNT(*)",
+        ),
+        (
+            8usize,
+            "SELECT (COUNT(NULL)) FROM Teams",
+            "aggregates require one column argument or COUNT(*)",
+        ),
+    ] {
+        let message = format!("unsupported SQL: {expected}");
+        let matches = match &responses[index] {
+            Err(WireError::Server(body)) => {
+                let field = |tag| {
+                    body.split(|&byte| byte == 0)
+                        .find_map(|part| part.strip_prefix(&[tag]))
+                };
+                field(b'S') == Some(b"ERROR".as_slice())
+                    && field(b'C') == Some(b"42601")
+                    && field(b'M') == Some(message.as_bytes())
+            }
+            _ => false,
+        };
+        if !matches {
+            failures.push(format!(
+                "{query}: expected 42601 {message}, got {:?}",
+                responses[index]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 type Row = Vec<Option<String>>;
