@@ -285,7 +285,7 @@ where
 
 /// Starts [`run_orphan_sweep`] on the database's worker pool, unless the
 /// configuration turns it off.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "p2p"))]
 pub fn start_orphan_sweep(
     db: Arc<crate::database::DB>,
     config: OrphanSweepConfig,

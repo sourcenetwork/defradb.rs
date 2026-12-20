@@ -4,14 +4,34 @@ matching rows in fetch order, or just one null choice for an unmatched LEFT
 clause. It keeps a frame for each open level, not a list of complete paths.
 
 Rust: `crates/database/pg-compat/src/handler/query_join.rs`, `JoinWalker::descend`,
-`backtrack`, `advance` and `window`. We take the matches for a given prefix as
-given: the model does not claim to verify SQL translation, key lookup, grouping
-or sorting. Each sibling forest represents the untried choices in one frame.
-The TLA+ model separately checks the raw cursors that represent these suffixes.
+`backtrack`, `advance` and `window`. `WalkOn::build` reads right rows backwards
+and prepends each row to its typed key's chain. We show this gives the same
+siblings as a forward scan. We assume ordinary map lookup and equality on
+already normalized, non-null keys. TLA+ checks the cursors between siblings.
 -/
 import Std -- Use Lean's standard lists and arithmetic.
 
 namespace SqlJoinWalk -- Keep the join walker's names together.
+
+-- A bucket contains the positions of rows for one key, newest insertion first.
+def indexRows : List (Option Nat × Nat) → Nat → List Nat
+  | [], _ => [] -- An empty table has no matches.
+  | (none, _) :: rows, key => indexRows rows key -- Never link a null key.
+  | (some k, pos) :: rows, key => -- Index the later rows first, then update this bucket.
+    let later := indexRows rows key -- This was the old chain head and its successors.
+    if k = key then pos :: later else later -- Only the matching bucket changes.
+
+-- Each chain lists all matching right rows in fetch order, including duplicates.
+theorem index_order (rows : List (Option Nat × Nat)) (key : Nat) :
+    indexRows rows key = rows.filterMap (fun row => -- Compare with scanning from the front.
+      if row.1 = some key then some row.2 else none) := by -- Keep just matching positions.
+  induction rows with -- Start at the end of the input.
+  | nil => rfl -- Both choices produce no positions.
+  | cons row rows ih => -- Add one earlier row.
+    rcases row with ⟨k, pos⟩ -- Read its nullable key and position.
+    cases k with -- Decide whether this row can match.
+    | none => simp [indexRows, ih] -- Both paths skip a null.
+    | some k => by_cases same : k = key <;> simp [indexRows, same, ih] -- Both prepend exactly on equality.
 
 -- One ordered set of choices: no choice, a complete path, or an open clause.
 inductive Forest (α : Type) where

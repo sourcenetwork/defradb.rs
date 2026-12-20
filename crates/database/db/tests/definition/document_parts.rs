@@ -410,9 +410,7 @@ async fn legacy_note(
     (RegolithStore::open(path).unwrap(), key, legacy)
 }
 
-async fn note_runner(
-    store: RegolithStore,
-) -> query::QueryRunner<db::LensedAutoCommitFetcher, db::DbTransactionRegistry> {
+async fn note_runner(store: RegolithStore) -> query::QueryRunner {
     let db = Arc::new(DB::open(store).await.unwrap());
     query::QueryRunner::with_arc_registry_and_provider(
         db::LensedAutoCommitFetcher::new(db.clone()),

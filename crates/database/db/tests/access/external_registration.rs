@@ -870,7 +870,7 @@ pub(super) fn gate(
     Arc::new(acp::ExternalDocumentAcp::new(remote.clone(), store))
 }
 
-pub(super) type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
+pub(super) type Runner = QueryRunner;
 
 pub(super) struct Node {
     pub(super) db: Arc<DB>,
