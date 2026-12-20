@@ -23,7 +23,11 @@ impl Action for PagedReturning {
 impl Session for PagedReturning {
     type Output = ();
 
-    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
         sql(
             &mut client,
             "CREATE TABLE Stores (city TEXT, label TEXT, quantity INTEGER)",
@@ -45,11 +49,15 @@ impl Session for PagedReturning {
         )
         .await?;
         assert_eq!(
-            sql(&mut client, "SELECT city FROM Stores WHERE label = 'fresh'").await?,
+            sql(&mut client, "SELECT city FROM Stores WHERE label = 'fresh'")
+                .await?
+                .column(),
             ["22"]
         );
         assert_eq!(
-            sql(&mut client, "SELECT quantity FROM Stores WHERE city = '22'").await?,
+            sql(&mut client, "SELECT quantity FROM Stores WHERE city = '22'")
+                .await?
+                .column(),
             ["22"]
         );
         fetch_pages(
@@ -183,7 +191,11 @@ impl Exchange {
 impl Session for PagingLimits {
     type Output = ();
 
-    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
         sql(&mut client, "CREATE TABLE Stocks (name TEXT)").await?;
         sql(&mut client, "INSERT INTO Stocks (name) VALUES ('a'), ('b')").await?;
         let mut batch = Exchange::default();
@@ -227,7 +239,9 @@ impl Session for PagingLimits {
         batch.send(b'E', &format!("{oversized}\0\0\0\0\x01"), b"E");
         batch.sync(&mut client, b"C26000").await?;
         assert_eq!(
-            sql(&mut client, "SELECT name FROM Stocks ORDER BY name").await?,
+            sql(&mut client, "SELECT name FROM Stocks ORDER BY name")
+                .await?
+                .column(),
             ["a", "b"]
         );
 
@@ -278,7 +292,9 @@ impl Session for PagingLimits {
             let mut resume = Exchange::default();
             resume.send(b'E', "deleted\0\0\0\0\0", b"E");
             resume.sync(&mut client, b"C26000").await?;
-            let rows = sql(&mut client, "SELECT name FROM Stocks ORDER BY name").await?;
+            let rows = sql(&mut client, "SELECT name FROM Stocks ORDER BY name")
+                .await?
+                .column();
             if end == "ROLLBACK" || abort {
                 assert_eq!(rows, ["a", "b"]);
             } else {
@@ -320,7 +336,7 @@ impl Session for PagingLimits {
             resume.send(b'E', "removed\0\0\0\0\0", b"E");
             resume.sync(&mut client, b"C26000").await?;
         }
-        assert_eq!(sql(&mut client, "SELECT 1").await?, ["1"]);
+        assert_eq!(sql(&mut client, "SELECT 1").await?.column(), ["1"]);
         Ok(())
     }
 }

@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # Always one package: `-p defra-node`, `-p cli`, `-p db`, `-p ffi`,
-# `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
+# `-p defra-http`, `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 assert_present() {
@@ -56,18 +56,30 @@ assert_present cli pinc
 # transport.
 assert_absent defra-node pinc
 assert_absent db pinc --no-default-features --features native
-# Vera 0.3 pulls arkworks through vera-client's default `arkworks` feature
-# (enabled by vera-light-client and vera-node) and ring through vera-jsonrpc's
-# workspace jsonrpsee `ws-client`. Restore the absence checks on these trees
-# once sourcenetwork/vera.rs#451 lands and the Vera pin moves.
-assert_present defra-node ark-bls12-381
-assert_present defra-node ark-ff
-assert_present defra-node ark-bls12-381 --features embedded-vera
+# The native database and node can retain whole-store backup and merge
+# support without linking the portable CAR codec or its native compression.
+assert_absent db car --no-default-features --features native
+assert_absent db zstd-sys --no-default-features --features native
+assert_present db car
+assert_present db car --no-default-features --features native,car-backup
+assert_absent defra-node car --no-default-features --features native
+assert_absent defra-node zstd-sys --no-default-features --features native
+assert_present defra-node car
+assert_present defra-node car --no-default-features --features native,http
+assert_absent defra-http car --no-default-features
+assert_absent defra-http zstd-sys --no-default-features
+assert_present defra-http car
+assert_present ffi car --no-default-features --features native
+# Both clients verify BLS with blst. Arkworks signers are test-only.
+assert_absent defra-node ark-bls12-381
+assert_absent defra-node ark-ff
+assert_absent defra-node ark-bls12-381 --features embedded-vera
+assert_absent defra-node ark-ff --features embedded-vera
 # TLS runs on AWS-LC everywhere; rustls never enables its ring provider, and
 # default defra-node/cli/ffi graphs stay ring-free (postgres/pgwire still pulls
 # ring via x509-certificate).
 assert_absent defra-node ring
-assert_present defra-node ring --features embedded-vera
+assert_absent defra-node ring --features embedded-vera
 assert_absent defra-node ring --no-default-features --features native
 assert_absent defra-node ring --no-default-features --features native,http,p2p
 assert_absent cli ring
@@ -133,23 +145,54 @@ assert_present ffi wasmtime
 # also takes in target-specific dependencies no real target selects.
 assert_graph_free_of() {
   local crate=$1 target=$2 graph pkg
+  local -a extra_args=()
   shift 2
-  graph="$(cargo tree -p "$crate" -e normal --locked --target "$target" --prefix none)"
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+    extra_args+=("$1")
+    shift
+  done
+  if [ "$#" -gt 0 ] && [ "$1" = "--" ]; then
+    shift
+  fi
+  if [ "$#" -eq 0 ]; then
+    echo "error: assert_graph_free_of requires -- <pkg...>" >&2
+    exit 1
+  fi
+  graph="$(cargo tree -p "$crate" -e normal --locked --target "$target" --prefix none ${extra_args[@]+"${extra_args[@]}"})"
   for pkg in "$@"; do
     if grep -q "^${pkg} v" <<<"$graph"; then
-      echo "error: unexpected ^${pkg} v in ${crate} --target ${target} tree" >&2
-      cargo tree -p "$crate" -e normal --locked --target "$target" -i "$pkg" >&2 || true
+      echo "error: unexpected ^${pkg} v in ${crate}${extra_args[*]:+ ${extra_args[*]}} --target ${target} tree" >&2
+      cargo tree -p "$crate" -e normal --locked --target "$target" ${extra_args[@]+"${extra_args[@]}"} -i "$pkg" >&2 || true
       exit 1
     fi
   done
-  echo "ok: ${crate} --target ${target} has none of: $*"
+  echo "ok: ${crate}${extra_args[*]:+ ${extra_args[*]}} --target ${target} has none of: $*"
 }
+VERA_DELEGATION_FORBIDDEN=(
+  commonware-runtime commonware-glue commonware-consensus commonware-p2p commonware-storage
+  vera-client vera-domain vera-permission acp-light-client keyring edge cosmrs reqwest
+  ark-bls12-381 ark-ec ark-ff ark-serialize ark-poly jubjub borsh orbis-reporting imbl prost
+)
 for target in all x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
-  assert_graph_free_of vera-delegation "$target" \
-    commonware-runtime commonware-glue commonware-consensus commonware-p2p commonware-storage \
-    vera-client vera-domain vera-permission acp-light-client keyring edge cosmrs reqwest \
-    ark-bls12-381 ark-ec ark-ff ark-serialize ark-poly jubjub borsh orbis-reporting imbl prost
+  assert_graph_free_of vera-delegation "$target" -- \
+    "${VERA_DELEGATION_FORBIDDEN[@]}" \
+    vera-modules vera-identity alloy-sol-types alloy-primitives sourcenetwork-acp serde-saphyr
+  assert_graph_free_of vera-delegation "$target" --features policy-cmd -- \
+    "${VERA_DELEGATION_FORBIDDEN[@]}"
 done
+
+# Default cli uses vera-delegation only for caller_delegation / DelegationSigner;
+# the EVM ABI and policy-command stack stays behind vera-delegation/policy-cmd (#4588).
+assert_absent cli vera-modules
+assert_absent cli vera-identity
+assert_absent cli alloy-sol-types
+assert_absent cli alloy-primitives
+assert_absent cli sourcenetwork-acp
+assert_absent cli serde-saphyr
+assert_present cli vera-modules --features vera
+assert_present cli alloy-sol-types --features vera
+assert_present vera-delegation vera-modules --features policy-cmd
+assert_present vera-delegation alloy-sol-types --features policy-cmd
 
 # Unique crate names. Log only — not a gate and not binary size. Main may move.
 echo "defra-node default unique crate names: $(unique_crate_names)"

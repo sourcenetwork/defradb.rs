@@ -764,6 +764,20 @@ pub trait QueryExecutor: MaybeSendSync {
         handle: &TransactionHandle,
     ) -> QueryResponse;
 
+    /// Resolve query inputs against the same snapshot as `execute_in_txn`.
+    /// An executor without transactional schema access must not bind against
+    /// a newer global schema.
+    fn collections_in_txn(
+        &self,
+        _context: RequestContext,
+        _handle: &TransactionHandle,
+    ) -> crate::Result<std::sync::Arc<dyn crate::CollectionProvider>> {
+        Err(TransactionError::not_supported(
+            "transactional schema lookup is not supported by this executor",
+        )
+        .into())
+    }
+
     /// Observe owners of known documents through the existing transaction's
     /// actor, read gates and actually bound local authorization snapshot.
     /// Missing, hidden or unregistered entries return no owner. Unsupported
