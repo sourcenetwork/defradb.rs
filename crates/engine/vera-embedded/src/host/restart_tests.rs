@@ -187,7 +187,7 @@ async fn a_device_with_no_enrolled_transport_can_still_approve_a_classical_term(
         .unwrap());
     // A future cut has no proof on this idle home. Refusal must not
     // consume the vote for the same term at the certified cut.
-    let mut unavailable = change.clone();
+    let mut unavailable = change;
     unavailable.cut.height += 1;
     assert!(matches!(
         host.approve_term(&unavailable).await,

@@ -119,7 +119,7 @@ impl HostedNode {
                 vec![json!(change.cut), json!(devices)],
             )
             .await?;
-        let epoch = change.cut.height / self.home_trust_root()?.epoch_length.get();
+        let epoch = change.cut.height / self.home_trust_root()?.epoch_length;
         match self
             .unless_stopped(self.refresh_finality_through(&rpc, epoch))
             .await
