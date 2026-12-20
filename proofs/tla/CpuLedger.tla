@@ -165,8 +165,8 @@
 \*     the pool's shared state, which owns the placer (pool/start.rs:93,
 \*     111-122), each blocking thread keeps the placer itself
 \*     (pool/blocking.rs:55-59), and so does each thread an env starts
-\*     (pool/env.rs:49-53). Pool::place_current_thread (pool/mod.rs:473)
-\*     pins a thread the pool did not start and keeps no Arc for it: if that
+\*     (pool/env.rs:49-53). Pool::place_current_thread (pool/mod.rs
+\*     Pool::place_current_thread) pins a thread the pool did not start and keeps no Arc for it: if that
 \*     thread outlives the pool, its CPUs go back to the ledger while it still
 \*     runs there, which is the ReleaseEarly RED. No caller outside the
 \*     workers tests uses it today (pool/tests.rs:672).

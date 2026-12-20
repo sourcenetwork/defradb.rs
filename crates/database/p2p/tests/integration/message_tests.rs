@@ -22,11 +22,11 @@ where
     postcard::to_allocvec(value).expect("failed to encode with postcard")
 }
 
-fn decode_with_ciborium<T>(bytes: &[u8]) -> T
+fn decode_with_ciborium<T>(mut bytes: &[u8]) -> T
 where
     T: serde::de::DeserializeOwned,
 {
-    ciborium::from_reader(bytes).expect("failed to decode with ciborium")
+    ciborium::from_reader(&mut bytes).expect("failed to decode with ciborium")
 }
 
 fn has_text_key(map: &[(ciborium::Value, ciborium::Value)], key: &str) -> bool {

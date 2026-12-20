@@ -21,7 +21,7 @@ use query::{QueryExecutor, QueryRequest};
 use rapidhash::RapidHashMap;
 use storage::RegolithStore;
 
-type WasmRunner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
+type WasmRunner = QueryRunner;
 
 use crate::bindings::{config_from_js, to_js, ClientConfig, ExecRequestOptions};
 use crate::collection_js::collections_to_js;

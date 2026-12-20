@@ -57,6 +57,16 @@ fn test_api_config_reads_compiled_queries_from_yaml() {
     assert_eq!(config.compiled_query_cache_bytes, 33_554_432);
 }
 
+#[cfg(feature = "postgres")]
+#[test]
+fn test_api_config_reads_pg_join_memory_bytes_from_yaml() {
+    for bytes in [0, 131072] {
+        let config: ApiConfig =
+            serde_yaml::from_str(&format!("pg_join_memory_bytes: {bytes}\n")).unwrap();
+        assert_eq!(config.pg_join_memory_bytes, bytes);
+    }
+}
+
 #[test]
 fn test_api_config_reads_query_max_join_rows_from_yaml() {
     let config: ApiConfig =

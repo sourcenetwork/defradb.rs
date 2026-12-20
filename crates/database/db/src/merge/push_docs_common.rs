@@ -162,6 +162,7 @@ where
     cids
 }
 
+#[cfg(feature = "p2p")]
 pub(crate) async fn load_collection_head_cids<R>(
     head_reader: &R,
     collection_short_id: u32,
@@ -178,6 +179,7 @@ where
     Ok(found.live)
 }
 
+#[cfg(feature = "p2p")]
 pub(crate) async fn resolve_collection_id_for_doc(
     db: &crate::DB,
     doc_id: &str,
@@ -252,6 +254,7 @@ pub async fn complete_document_retry_if_current(
         })?)
 }
 
+#[cfg(feature = "p2p")]
 pub(crate) async fn complete_document_retry_if_absent(
     db: &crate::DB,
     peer_id: &str,
@@ -289,6 +292,7 @@ pub(crate) async fn complete_document_retry_if_absent(
         })
 }
 
+#[cfg(feature = "p2p")]
 pub(crate) async fn complete_collection_retry_if_current(
     db: &crate::DB,
     peer_id: &str,
