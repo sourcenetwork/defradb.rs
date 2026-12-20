@@ -5,10 +5,10 @@ use sqlparser::ast::{
 
 use crate::error::PgCompatError;
 
-use super::expr::{expr_to_field_name, peel_nested, translate_where};
+use super::expr::{expr_to_field_name, peel_nested, translate_where, typed_graphql_value};
 use super::{
-    extract_table_name, AggFunc, AggregateExpr, FieldTypeMap, HavingOp, HavingPredicate,
-    SqlStatement,
+    extract_table_name, AggFunc, AggregateExpr, ConstantArgument, FieldTypeMap, HavingOp,
+    HavingPredicate, SqlStatement,
 };
 
 pub(super) fn is_aggregate_query(select: &sqlparser::ast::Select) -> bool {
@@ -177,21 +177,54 @@ fn parse_aggregate_function(expr: &Expr) -> Result<Option<AggregateExpr>, PgComp
     let invalid_args = || {
         PgCompatError::UnsupportedSql("aggregates require one column argument or COUNT(*)".into())
     };
-    let (field, distinct) = match &func.args {
+    let (field, distinct, constant) = match &func.args {
         FunctionArguments::List(args) => {
-            let field = match args.args.as_slice() {
-                [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)] if kind == AggFunc::Count => None,
+            let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
+            match args.args.as_slice() {
+                [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)] if kind == AggFunc::Count => {
+                    (None, distinct, None)
+                }
                 [FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))] => {
-                    Some(expr_to_field_name(peel_nested(expr)).map_err(|_| invalid_args())?)
+                    let expr = peel_nested(expr);
+                    if let Ok(field) = expr_to_field_name(expr) {
+                        (Some(field), distinct, None)
+                    } else if let Some(constant) = aggregate_constant(expr, distinct) {
+                        if kind != AggFunc::Count {
+                            return Err(PgCompatError::UnsupportedSql(
+                                "only COUNT accepts a constant argument; other aggregates require a column"
+                                    .into(),
+                            ));
+                        }
+                        (None, false, Some(constant))
+                    } else {
+                        return Err(invalid_args());
+                    }
                 }
                 _ => return Err(invalid_args()),
-            };
-            let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
-            (field, distinct)
+            }
         }
         FunctionArguments::None | FunctionArguments::Subquery(_) => return Err(invalid_args()),
     };
-    Ok(Some(aggregate_expr(kind, field, distinct)))
+    let mut agg = aggregate_expr(kind, field, distinct);
+    agg.constant = constant;
+    Ok(Some(agg))
+}
+
+/// A parenthesized or cast literal that an aggregate argument can represent.
+fn aggregate_constant(expr: &Expr, distinct: bool) -> Option<ConstantArgument> {
+    typed_graphql_value(expr, None).ok()?;
+    let mut literal = peel_nested(expr);
+    while let Expr::Cast { expr, .. } | Expr::UnaryOp { expr, .. } = literal {
+        literal = peel_nested(expr);
+    }
+    let Expr::Value(value) = literal else {
+        return None;
+    };
+    Some(match (&value.value, distinct) {
+        (Value::Null, _) => ConstantArgument::Null,
+        (_, true) => ConstantArgument::Distinct,
+        (_, false) => ConstantArgument::NonNull,
+    })
 }
 
 pub(super) fn aggregate_expr(
@@ -212,6 +245,7 @@ pub(super) fn aggregate_expr(
         field,
         alias,
         distinct,
+        constant: None,
     }
 }
 

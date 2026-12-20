@@ -95,9 +95,16 @@ async fn check_parenthesized_aggregates(edge: edge::Edge) {
         "SELECT bucket, (SUM((points))) AS total FROM Teams GROUP BY bucket",
         "SELECT SUM((points)) AS total FROM Teams",
         "SELECT COUNT(*) AS total FROM Teams",
+        "SELECT COUNT(1) AS total FROM Teams",
+        "SELECT COUNT('x') AS total FROM Teams",
+        "SELECT (COUNT(1)) AS total FROM Teams",
+        "SELECT COUNT(NULL) AS total FROM Teams",
+        "SELECT COUNT(DISTINCT 1) AS total FROM Teams",
+        "SELECT bucket, COUNT(1) AS ones, COUNT('x') AS texts, (COUNT(1)) AS wrapped \
+         FROM Teams GROUP BY bucket",
         "SELECT (SUM(points)) AS total, 1 AS marker FROM Teams",
         "SELECT (COUNT(DISTINCT points+1)) FROM Teams",
-        "SELECT (COUNT(NULL)) FROM Teams",
+        "SELECT (SUM(1)) FROM Teams",
     ];
     let responses = run_session(edge, (QUERIES, &[] as &[&str])).await;
     for (query, response) in QUERIES[..2].iter().zip(&responses[..2]) {
@@ -130,28 +137,56 @@ async fn check_parenthesized_aggregates(edge: edge::Edge) {
         [("total", 20)].map(|(name, oid)| (name.to_owned(), oid))
     );
     assert_eq!(ungrouped.rows, [[Some("8".to_owned())]]);
-    let counted = responses[5].as_ref().unwrap();
+    for (index, expected) in [
+        (5usize, "3"),
+        (6usize, "3"),
+        (7usize, "3"),
+        (8usize, "3"),
+        (9usize, "0"),
+        (10usize, "1"),
+    ] {
+        let query = QUERIES[index];
+        let counted = responses[index].as_ref().unwrap();
+        assert_eq!(
+            counted.fields,
+            [("total", 20)].map(|(name, oid)| (name.to_owned(), oid)),
+            "{query}"
+        );
+        assert_eq!(
+            counted.rows,
+            [[Some(expected.to_owned())]],
+            "{query}: {counted:?}"
+        );
+    }
+    let grouped_counts = responses[11].as_ref().unwrap();
     assert_eq!(
-        counted.fields,
-        [("total", 20)].map(|(name, oid)| (name.to_owned(), oid))
+        grouped_counts.fields,
+        [("bucket", 25), ("ones", 20), ("texts", 20), ("wrapped", 20),]
+            .map(|(name, oid)| (name.to_owned(), oid))
     );
-    assert_eq!(counted.rows, [[Some("3".to_owned())]]);
+    let mut rows = grouped_counts.rows.clone();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [["north", "2", "2", "2"], ["south", "1", "1", "1"]]
+            .map(|row| row.map(|value| Some(value.to_owned())))
+    );
     let mut failures = Vec::new();
     for (index, query, expected) in [
         (
-            6usize,
+            12usize,
             "SELECT (SUM(points)) AS total, 1 AS marker FROM Teams",
             "unsupported SELECT expression: 1",
         ),
         (
-            7usize,
+            13usize,
             "SELECT (COUNT(DISTINCT points+1)) FROM Teams",
             "aggregates require one column argument or COUNT(*)",
         ),
         (
-            8usize,
-            "SELECT (COUNT(NULL)) FROM Teams",
-            "aggregates require one column argument or COUNT(*)",
+            14usize,
+            "SELECT (SUM(1)) FROM Teams",
+            "only COUNT accepts a constant argument; other aggregates require a column",
         ),
     ] {
         let message = format!("unsupported SQL: {expected}");
