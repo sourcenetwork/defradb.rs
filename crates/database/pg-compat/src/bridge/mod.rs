@@ -2,7 +2,7 @@ pub(crate) mod aggregate;
 mod catalog;
 mod ddl;
 pub(crate) mod dml;
-mod expr;
+pub(crate) mod expr;
 pub(crate) mod join;
 mod params;
 pub(crate) mod set_ops;
@@ -116,17 +116,6 @@ pub enum HavingOp {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct JoinClause {
-    pub table_name: String,
-    /// Different occurrences of one collection can have their own projections and filters.
-    pub alias: String,
-    pub filter: Option<String>,
-    pub join_type: JoinType,
-    pub left: join::JoinField,
-    pub right: join::JoinField,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum JoinType {
     Inner,
@@ -198,13 +187,7 @@ pub enum SqlStatement {
         having_filter: Option<HavingPredicate>,
     },
     /// JOIN query — multiple tables joined in memory.
-    Join {
-        selection: join::JoinSelection,
-        filter: Option<String>,
-        order: Option<String>,
-        limit: Option<String>,
-        offset: Option<String>,
-    },
+    Join(join::JoinPlan),
     /// SELECT DISTINCT — wraps another statement and deduplicates.
     Distinct {
         inner: Box<SqlStatement>,
@@ -254,30 +237,29 @@ pub fn sql_to_graphql_typed(
     sql: &str,
     field_types: Option<&FieldTypeMap>,
 ) -> crate::Result<SqlStatement> {
-    translate_statement(&parse_statement(sql)?, field_types, &[])
+    let statement =
+        parse_statement(sql)?.ok_or_else(|| PgCompatError::SqlParse("empty query".into()))?;
+    translate_statement(&statement, field_types)
 }
 
-pub(crate) fn parse_statement(sql: &str) -> crate::Result<Statement> {
+pub(crate) fn parse_statement(sql: &str) -> crate::Result<Option<Statement>> {
     if is_abort_transaction(sql) {
-        return Ok(Statement::Rollback {
+        return Ok(Some(Statement::Rollback {
             chain: false,
             savepoint: None,
-        });
+        }));
     }
     Parser::parse_sql(&PostgreSqlDialect {}, sql)
-        .map_err(|e| PgCompatError::SqlParse(e.to_string()))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| PgCompatError::SqlParse("empty query".into()))
+        .map(|statements| statements.into_iter().next())
+        .map_err(|e| PgCompatError::SqlParse(e.to_string()))
 }
 
 pub(crate) fn translate_statement(
     statement: &Statement,
     field_types: Option<&FieldTypeMap>,
-    joined_types: &[FieldTypeMap],
 ) -> crate::Result<SqlStatement> {
     match statement {
-        Statement::Query(query) => dml::translate_query(query, field_types, joined_types),
+        Statement::Query(query) => dml::translate_query(query, field_types),
         Statement::Insert(insert) => dml::translate_insert(insert, field_types),
         Statement::Update {
             table,

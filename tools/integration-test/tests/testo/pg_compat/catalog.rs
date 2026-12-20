@@ -52,9 +52,13 @@ impl Action for Routing {
 }
 
 impl Session for Routing {
-    type Output = (Reply, Result<Vec<String>, WireError>, Reply, Reply);
+    type Output = (Reply, super::Response, Reply, Reply);
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         sql(
             &mut client,
             "CREATE TABLE pg_events (origin TEXT, active BOOLEAN, marker INTEGER)",
@@ -158,7 +162,11 @@ impl Action for Prepared {
 impl Session for Prepared {
     type Output = [Reply; 3];
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         send(
             &mut client,
             b'P',
@@ -351,7 +359,11 @@ impl Action for Typed {
 impl Session for Typed {
     type Output = (Reply, Reply, Reply);
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         for query in [
             "CREATE TABLE Labels (bucket TEXT, active TEXT, label TEXT, name TEXT)",
             "CREATE TABLE Flags (bucket TEXT, active BOOLEAN, label TEXT)",
@@ -371,7 +383,7 @@ impl Session for Typed {
             "SELECT a.name FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE a.name =";
         let quoted = sql(&mut client, &format!("{joined_text} '123'")).await?;
         let bound = bind_text(&mut client, &format!("{joined_text} $1"), "123").await?;
-        assert_eq!(quoted, ["123", "123"]);
+        assert_eq!(quoted.column(), ["123", "123"]);
         assert_eq!(bound.rows, [b"\0\x01\0\0\0\x03123".as_slice(); 2]);
         let union = bind_text(&mut client,
             "SELECT label FROM Labels WHERE active = $1 UNION ALL SELECT label FROM Flags WHERE active = $1",
@@ -426,12 +438,7 @@ impl Session for Typed {
             let Err(WireError::Server(body)) = sql(&mut client, &bad).await else {
                 panic!("a rejected joined predicate must not return empty rows");
             };
-            assert!(body.split(|&b| b == 0).any(|part| part == b"CXX000"));
-            let message = String::from_utf8_lossy(&body);
-            assert!(
-                message.contains("Flags") && message.contains("nosuch"),
-                "{message}"
-            );
+            assert_server_error(&body, "42703", r#"column "b.nosuch" does not exist"#, &bad);
         }
         Ok((union, joined, updated))
     }

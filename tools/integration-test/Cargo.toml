@@ -35,7 +35,7 @@ futures.workspace = true
 paste = "1.0"
 ctor = "1.0"
 chrono = { version = "0.4" }
-defra-node = { path = "../../crates/entry-points/defra-node", features = ["http", "p2p"] }
+defra-node = { path = "../../crates/entry-points/defra-node", features = ["http", "p2p", "pinc-hub"] }
 # Embedder stream protocols: the testo actions register and open them on pinc nodes.
 defra-pinc = { path = "../../crates/database/pinc", features = ["testing"] }
 # PushCommit's pinc peer sends PushLog requests over the production transport.

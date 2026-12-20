@@ -473,6 +473,13 @@ The increment changes the counter alone. A field the lens wrote, such as a defau
 
 A receiving node that still stores the document at the source version, as it does while the collection has no index, has nothing to translate: it adds the increment to the stored value, and each read migrates the whole document, the counter and the fields the lens writes alike.
 
+# `defra.net.sync.collection_version_field_kind`: A synced patch keeps an unnumbered self-reference's shape
+
+- **Parents:** ["go.net.sync"]
+- **Scenarios:** ["net::sync::collection_version::field_mutation::a_synced_patch_keeps_an_unnumbered_self_references_shape"]
+
+When a synced patch numbers a field the previous version held with no ID — a primary self-reference whose shape no definition block states — the receiving node merges the patch's block onto the same-name unnumbered field, keeping the field's kind, CRDT type, relation name and primary flag; the patched version's field is the source's.
+
 # `defra.net.sync.migration_transform_is_kept`: A synced migration transform stays attached
 
 - **Parents:** ["go.net.sync"]

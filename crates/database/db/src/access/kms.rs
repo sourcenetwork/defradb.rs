@@ -5,8 +5,6 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use defra_core::thread_bounds::MaybeSend;
-use std::future::Future;
 use std::sync::{Arc, Weak};
 
 use kms::{
@@ -14,27 +12,25 @@ use kms::{
     EncryptionCid, NodeAcpRead,
 };
 
-/// Runs `read` on `db`'s worker pool when it has one, so a KMS request the
-/// network serves reads storage on a worker, never on a network thread.
-async fn on_pool<T, F, Fut>(db: Arc<crate::DB>, read: F) -> kms::Result<T>
-where
-    F: OnPoolCallback<T, Fut> + MaybeSend + 'static,
-    Fut: Future<Output = kms::Result<T>> + 'static,
-    T: MaybeSend + 'static,
-{
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let pool = db.pool().cloned();
-        workers::run_on(pool.as_ref(), workers::Target::LeastLoaded, move || {
-            read(db)
-        })
-        .await
-        .map_err(|error| kms::Error::Storage(error.report("KMS storage read").to_string()))?
-    }
-    // A browser's one worker is the page's thread: the read runs where it
-    // is asked for.
-    #[cfg(target_arch = "wasm32")]
-    read(db).await
+#[cfg(not(target_arch = "wasm32"))]
+fn pool_error(error: workers::Error) -> kms::Error {
+    kms::Error::Storage(error.report("KMS storage read").to_string())
+}
+
+macro_rules! run_on_pool {
+    ($db:expr, $body:expr) => {{
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let pool = $db.pool().cloned();
+            workers::run_on(pool.as_ref(), workers::Target::LeastLoaded, move || $body)
+                .await
+                .map_err(pool_error)?
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            $body.await
+        }
+    }};
 }
 
 /// Resolves doc_id → collection via the DB headstore (Go's
@@ -66,7 +62,7 @@ impl DocCollectionLookup for DbDocCollectionLookup {
             return Ok(None);
         };
         let doc_id = doc_id.to_owned();
-        on_pool(db, move |db| async move {
+        run_on_pool!(db, async move {
             match crate::resolve_collection_from_doc_id(&db, &doc_id).await {
                 Ok(Some(info)) => Ok(Some(DocCollectionInfo {
                     collection_id: info.collection_id,
@@ -79,7 +75,6 @@ impl DocCollectionLookup for DbDocCollectionLookup {
                 Err(e) => Err(kms::Error::Storage(e.to_string())),
             }
         })
-        .await
     }
 }
 
@@ -106,7 +101,7 @@ impl BlockDocIDResolver for DbBlockDocIDResolver {
             return Ok(Vec::new());
         };
         let cid = cid.to_string();
-        on_pool(db, move |db| async move {
+        run_on_pool!(db, async move {
             let txn = db
                 .new_txn(true)
                 .await
@@ -126,7 +121,6 @@ impl BlockDocIDResolver for DbBlockDocIDResolver {
             let _ = txn.discard();
             owners
         })
-        .await
     }
 }
 
@@ -188,7 +182,7 @@ impl EncBlockStore for DbEncBlockStore {
         };
         // Mirror the merge decrypt path: encstore first, then blockstore.
         let key = cid.to_bytes();
-        let from_encstore = on_pool(db, move |db| async move {
+        let from_encstore = run_on_pool!(db, async move {
             let txn = db
                 .new_txn(true)
                 .await
@@ -200,8 +194,7 @@ impl EncBlockStore for DbEncBlockStore {
                 .get(&key)
                 .await
                 .map_err(|e| kms::Error::Storage(e.to_string()))
-        })
-        .await?;
+        })?;
         if let Some(bytes) = from_encstore {
             return Ok(Some(bytes));
         }
@@ -262,21 +255,6 @@ impl NodeAcpRead for DbNodeAcpRead {
             .await
             .map_err(|e| kms::Error::from(acp::Error::Storage(e.to_string())))
     }
-}
-
-trait OnPoolCallback<T, Fut>: FnOnce(Arc<crate::DB>) -> Fut
-where
-    Fut: Future<Output = kms::Result<T>> + 'static,
-    T: MaybeSend + 'static,
-{
-}
-
-impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
-where
-    Fut: Future<Output = kms::Result<T>> + 'static,
-    T: MaybeSend + 'static,
-    CallbackImplementation: FnOnce(Arc<crate::DB>) -> Fut + ?Sized,
-{
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

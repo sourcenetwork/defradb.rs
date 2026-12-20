@@ -67,6 +67,13 @@ pub trait Client: MaybeSendSync {
         options: crate::backup::ExportOptions,
     ) -> crate::Result<crate::backup::BackupStream>;
 
+    /// Whether `context` may export a block backup, decided before an export's
+    /// body is read: the same decision `export_backup` makes
+    /// (`defra.backup.car.access`). A caller that spools the body first asks
+    /// this so a refused one writes nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn may_export_backup(&self, context: &RequestContext) -> crate::Result<()>;
+
     /// Starts restoring a block backup (`defra.backup.car.import`): the
     /// caller pushes the file's bytes into the upload and finishes it. Every
     /// refusal comes back here, before any byte is read.

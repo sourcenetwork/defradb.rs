@@ -74,13 +74,25 @@ impl RetryAttemptFn for DefineIndexAttempt {
                             RetryAttemptError::Abort(Box::new(Error::Other(error.to_string())))
                         })?
                 };
+                // A user's index creation reads the collection before it
+                // acts, so it is checked as Go orders it: `get-collection`,
+                // then `new-index`. An import's is not the user's operation:
+                // the import's own writes are the permissions
+                // `defradb backup import --local` refuses a caller for before
+                // it reads a file, `new-index` among them and `get-collection`
+                // not one (`defra.backup.car.import.local_file`), so a caller
+                // that may import restores the index the version record lists.
+                let permissions: &[NodePermission] = match self.restore {
+                    true => &[NodePermission::IndexCreate],
+                    false => &[NodePermission::CollectionGet, NodePermission::IndexCreate],
+                };
                 self.db
                     .check_collection_or_node_permissions_in_txn(
                         context,
                         txn.acpstore()
                             .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?,
                         loaded.as_ref().map(|col| col.collection_id()),
-                        &[NodePermission::CollectionGet, NodePermission::IndexCreate],
+                        permissions,
                     )
                     .await
                     .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;

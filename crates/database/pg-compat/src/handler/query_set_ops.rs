@@ -15,8 +15,8 @@ impl DefraQueryHandler {
             Some(name) => self.field_types_for(&name).await,
             None => None,
         };
-        match bridge::dml::translate_query(query, types.as_ref(), &[])
-            .map_err(|e| pg_error("42601", e.to_string()))?
+        match bridge::dml::translate_query(query, types.as_ref())
+            .map_err(super::translation_error)?
         {
             SqlStatement::Query(graphql) => Ok(graphql),
             _ => Err(pg_error("0A000", "set operation requires SELECT".into())),
@@ -31,6 +31,13 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
+        if bridge::join::involves_join(&left_query.body)
+            || bridge::join::involves_join(&right_query.body)
+        {
+            return Err(super::translation_error(
+                crate::error::PgCompatError::UnsupportedSetOperand,
+            ));
+        }
         let left_graphql = self.translate_set_arm(left_query).await?;
         let right_graphql = self.translate_set_arm(right_query).await?;
         debug!(left = %left_graphql, right = %right_graphql, "Executing set operation");

@@ -12,7 +12,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Edge completion",
         name: "INV_AbortSaysCancelled / INV_StopSaysClosed / INV_DoneSaysValue: a completion its handle aborted says Cancelled, one the runtime's stop cut off says Closed, one that finished says its value",
         axis: Tla,
-        anchor: "crates/foundation/edge/src/task.rs Task::poll, Task::abort; crates/foundation/edge/src/platform/native.rs the shutdown; crates/foundation/edge/src/shared.rs Shared::stop",
+        anchor: "crates/foundation/edge/src/task.rs Task::poll, Task::abort, Running::poll, Running::abort; crates/foundation/edge/src/platform/native.rs the shutdown; crates/foundation/edge/src/shared.rs Shared::stop",
         model_ref: "MC_EdgeCompletion_{Green,Red_NoMap,Red_CancelBeforeFlag,Red_CancelBeforeStopMark}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/foundation/edge/src/tests/task_set.rs aborting_a_set_stops_its_tasks_and_hands_each_back_cancelled; shutdown.rs shutdown_stops_accepting_drains_then_stops_the_rest; spawn.rs a_spawned_task_hands_back_its_value",

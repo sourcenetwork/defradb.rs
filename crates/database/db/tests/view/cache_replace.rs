@@ -1,4 +1,5 @@
 use super::ReplaceViewCache;
+use crate::database::action::refresh_generation;
 use crate::{Action, ActionStatus, Error, DB};
 use competing_store::{namespaced, CompetingStore};
 use std::sync::atomic::Ordering;
@@ -78,6 +79,61 @@ fn initial_refresh(db: &DB, view: &schema::CollectionVersion) -> ReplaceViewCach
         rows: vec![br#"{"value":7}"#.to_vec()],
         crdts: db.crdts().clone(),
     }
+}
+
+#[test]
+#[mantra_macros::req_test("go.collection.delete.recreate")]
+fn deleting_the_last_view_version_frees_the_root_owner_key_for_a_readded_view() {
+    workers::block_on(async {
+        let db = source_db().await;
+        let old = add_view(&db).await;
+        let batch = 7u64;
+        let txn = db.new_txn(false).await.unwrap();
+        let system = txn.systemstore().unwrap();
+        system
+            .set(
+                format!("/view-outcome/owner/{}", old.collection_id).as_bytes(),
+                &batch.to_be_bytes(),
+            )
+            .await
+            .unwrap();
+        let old_batch = serde_json::json!({
+            "ids": [old.collection_id],
+            "phase": "Attempted",
+            "cleanup": "None",
+        });
+        system
+            .set(
+                &[b"/view-outcome/batch/".as_slice(), &batch.to_be_bytes()].concat(),
+                &serde_json::to_vec(&old_batch).unwrap(),
+            )
+            .await
+            .unwrap();
+        drop(system);
+        txn.commit().await.unwrap();
+
+        db.delete_collections(vec!["Cached".into()], false)
+            .await
+            .unwrap();
+        let txn = db.new_txn(true).await.unwrap();
+        assert!(
+            txn.systemstore()
+                .unwrap()
+                .get(format!("/view-outcome/owner/{}", old.collection_id).as_bytes())
+                .await
+                .unwrap()
+                .is_none(),
+            "retiring the last version must release its owner key"
+        );
+        txn.discard().unwrap();
+        let new = add_view(&db).await;
+        assert_eq!(new.collection_id, old.collection_id);
+        assert_ne!(new.root_id, old.root_id);
+        assert!(db.list_actions().await.unwrap().is_empty());
+        db.resume_view_actions().await.unwrap();
+        assert!(db.list_actions().await.unwrap().is_empty());
+    })
+    .unwrap();
 }
 
 #[test]
@@ -685,7 +741,9 @@ fn reactivating_a_view_fences_a_refresh_claimed_before_its_record_exists() {
             )
             .await
             .unwrap();
-        let before = stale.view_generation().unwrap();
+        let before = refresh_generation(&txn.systemstore().unwrap(), &view.collection_id)
+            .await
+            .unwrap();
         txn.discard().unwrap();
         assert!(db.list_actions().await.unwrap().is_empty());
 
@@ -708,7 +766,13 @@ fn reactivating_a_view_fences_a_refresh_claimed_before_its_record_exists() {
         assert_empty_cache(&db, view.root_id).await;
 
         let current = db.register_view_refresh(&view).await.unwrap();
-        assert_ne!(current.view_generation().unwrap(), before);
+        let generation = {
+            let txn = db.new_txn(true).await.unwrap();
+            refresh_generation(&txn.systemstore().unwrap(), &view.collection_id)
+                .await
+                .unwrap()
+        };
+        assert_ne!(generation, before);
         db.fail_action(current, "current").await.unwrap();
         db.fail_action(stale, "retired").await.unwrap();
         assert_current_error(&db).await;
@@ -818,6 +882,52 @@ fn registering_a_refresh_rechecks_the_root_on_retry() {
         assert_eq!(control.attempts.load(Ordering::SeqCst), 2);
         assert!(db.list_actions().await.unwrap().is_empty());
         assert!(db.has_no_active_actions());
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("go.collection.refresh_actions")]
+fn registering_a_refresh_rechecks_a_live_owner_on_retry() {
+    workers::block_on(async {
+        for view_refresh in [false, true] {
+            let (db, control, view) = competing_refresh().await;
+            control.write.store(Some((
+                namespaced(
+                    storage::namespace::Namespace::Systemstore,
+                    format!("/view-outcome/owner/{}", view.collection_id).as_bytes(),
+                ),
+                5u64.to_be_bytes().to_vec(),
+            )));
+            control.attempts.store(0, Ordering::SeqCst);
+            control.owed.store(1, Ordering::SeqCst);
+            let result = if view_refresh {
+                db.register_view_refresh(&view).await.err()
+            } else {
+                db.register_action(&view.collection_id, Action::REFRESH_DATASTORE)
+                    .await
+                    .err()
+            };
+            assert!(
+                matches!(result, Some(Error::ActionInProgress { .. })),
+                "{view_refresh}: {result:?}"
+            );
+            assert_eq!(control.attempts.load(Ordering::SeqCst), 2);
+            assert!(db.list_actions().await.unwrap().is_empty());
+            assert!(db.has_no_active_actions());
+            let txn = db.new_txn(true).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            assert_eq!(
+                system
+                    .get(format!("/view-outcome/owner/{}", view.collection_id).as_bytes())
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some(&5u64.to_be_bytes()[..])
+            );
+            drop(system);
+            txn.discard().unwrap();
+        }
     })
     .unwrap();
 }
