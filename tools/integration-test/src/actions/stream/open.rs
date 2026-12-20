@@ -22,6 +22,8 @@ pub enum ReadMode {
     Started,
     /// Keep writing until the serving node stops the stream, and fail with why.
     UntilStopped,
+    /// Read exactly this many bytes with `ProtocolRecvStream::read_exact`.
+    Exact(usize),
 }
 
 /// Opens a stream protocol from this node to `target`, writes the request,
@@ -133,6 +135,20 @@ impl Op for OpenStream {
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
+            }
+            ReadMode::Exact(length) => {
+                state
+                    .block_on(send.finish())
+                    .map_err(|e| failed(e.to_string()))?;
+                let mut bytes = vec![0; length];
+                state
+                    .block_on(workers::timeout(
+                        STREAM_TIMEOUT,
+                        recv.read_exact(&mut bytes),
+                    ))
+                    .map_err(|_| failed("timed out reading".into()))?
+                    .map_err(|e| failed(e.to_string()))?;
+                bytes
             }
         };
         let own = peer_id(state, &opener)?;
