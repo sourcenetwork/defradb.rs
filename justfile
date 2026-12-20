@@ -679,7 +679,7 @@ test-crate crate *args:
 test-features:
     cargo nextest run -p telemetry --cargo-profile {{ profile }} --features otlp
     cargo nextest run -p cli --cargo-profile {{ profile }} --features otel --test telemetry_dedup
-    cargo nextest run -p defra-node --cargo-profile {{ profile }} --features p2p
+    cargo nextest run -p defra-node --cargo-profile {{ profile }} --features p2p,pinc-hub
 
 # The WASM lens modules in tools/lenses that integration tests load. The
 # target dir is pinned because the tests read tools/lenses/target whatever
@@ -820,6 +820,7 @@ lint: lint-all-targets
     cargo clippy -p cli --features model-trace --all-targets -- -D warnings
     cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings
     cargo clippy -p defra-node --no-default-features --features native,p2p --all-targets -- -D warnings
+    cargo clippy -p defra-pinc --lib -- -D warnings
     cargo clippy -p ffi --no-default-features --features native,p2p --all-targets -- -D warnings
     cargo clippy -p ffi --no-default-features --features native --all-targets -- -D warnings
     cargo test -p ffi --no-default-features --features native --lib

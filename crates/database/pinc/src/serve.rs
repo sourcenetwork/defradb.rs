@@ -50,7 +50,7 @@ where
             let server = Rc::clone(&self);
             let share = Arc::clone(&share);
             let conn = connection.clone();
-            let spawned = self.spawn(async move {
+            let spawned = self.spawn_inline(async move {
                 server.serve_stream(conn, serial, &share, send, recv).await;
             });
             if spawned.is_none() {
