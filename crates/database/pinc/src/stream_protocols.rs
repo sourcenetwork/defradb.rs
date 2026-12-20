@@ -31,6 +31,12 @@ pub const MAX_STREAM_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 /// The default for [`StreamProtocol::max_streams_per_peer`].
 pub const DEFAULT_MAX_STREAMS_PER_PEER: usize = 16;
 
+/// The most peer-opened streams one connection may have open at once,
+/// Defra's own included. The endpoint applies this as its pinc session stream
+/// limit. It is per connection, not per peer: an endpoint can hold several
+/// connections to one peer, each with this limit.
+pub const MAX_STREAMS_PER_CONNECTION: u16 = 100;
+
 /// A protocol an embedder serves on the node's pinc connections.
 ///
 /// The opener writes the tag and one length-prefixed request. The serving
@@ -227,7 +233,9 @@ pub struct InboundStream {
 /// revocation with `deny_peer` closes it), or when the endpoint shuts down,
 /// the node resets both halves of the stream at once and stops that task at
 /// its next `.await`; the room is freed when the task ends. A handler stuck in
-/// synchronous code keeps its room until it yields, never its stream.
+/// synchronous code keeps its room until it yields, never its stream. A peer
+/// may have at most [`MAX_STREAMS_PER_CONNECTION`] streams open per connection,
+/// Defra's own included.
 ///
 /// The node bounds the request side in bytes and the reply side by the
 /// protocol's [`max_streams_per_peer`](StreamProtocol::max_streams_per_peer):
