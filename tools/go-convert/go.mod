@@ -4,11 +4,13 @@ go 1.26.10
 
 require (
 	github.com/dgraph-io/badger/v4 v4.9.6
+	github.com/fxamacker/cbor/v2 v2.9.3
 	github.com/ipfs/go-cid v0.6.2
 	github.com/klauspost/compress v1.18.7
 	github.com/libp2p/go-libp2p v0.48.0
 	github.com/multiformats/go-multihash v0.2.3
 	github.com/sourcenetwork/defradb v1.2.0
+	github.com/sourcenetwork/immutable v0.3.0
 )
 
 require (
@@ -132,7 +134,6 @@ require (
 	github.com/filecoin-project/go-clock v0.1.0 // indirect
 	github.com/flynn/noise v1.1.0 // indirect
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
-	github.com/fxamacker/cbor/v2 v2.9.3 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.13 // indirect
 	github.com/gammazero/chanqueue v1.1.2 // indirect
 	github.com/gammazero/deque v1.2.1 // indirect
@@ -331,7 +332,6 @@ require (
 	github.com/sourcenetwork/goji v0.0.10 // indirect
 	github.com/sourcenetwork/goleveldb v0.0.0-20251217012629-27249d06b81b // indirect
 	github.com/sourcenetwork/graphql-go v0.7.10-0.20260603160416-fba12ae14d3b // indirect
-	github.com/sourcenetwork/immutable v0.3.0 // indirect
 	github.com/sourcenetwork/lens/host-go v0.11.0 // indirect
 	github.com/sourcenetwork/raccoondb v0.2.1-0.20260514175348-017fdf639300 // indirect
 	github.com/sourcenetwork/raccoondb/v2 v2.0.0 // indirect
