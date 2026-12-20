@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # Always one package: `-p defra-node`, `-p cli`, `-p db`, `-p ffi`,
-# `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
+# `-p defra-http`, `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 assert_present() {
@@ -53,21 +53,44 @@ assert_present defra-node cranelift-codegen
 assert_present cli pinc
 
 # Default defra-node (no p2p feature) and the isolated db native graph carry no
-# transport.
+# transport or p2p sync engine.
 assert_absent defra-node pinc
+assert_absent defra-node p2p
+assert_absent db p2p
 assert_absent db pinc --no-default-features --features native
-# Vera 0.3 pulls arkworks through vera-client's default `arkworks` feature
-# (enabled by vera-light-client and vera-node) and ring through vera-jsonrpc's
-# workspace jsonrpsee `ws-client`. Restore the absence checks on these trees
-# once sourcenetwork/vera.rs#451 lands and the Vera pin moves.
-assert_present defra-node ark-bls12-381
-assert_present defra-node ark-ff
-assert_present defra-node ark-bls12-381 --features embedded-vera
+assert_absent db p2p --no-default-features --features native
+assert_absent defra-p2p-adapter p2p --no-default-features
+assert_absent defra-http p2p
+assert_absent defra-http p2p --no-default-features
+assert_absent defra-node p2p --no-default-features --features native,http
+assert_absent defra-node p2p --no-default-features --features native,managed-p2p
+assert_absent defra-wasm p2p --target wasm32-unknown-unknown
+# The native database and node can retain whole-store backup and merge
+# support without linking the portable CAR codec or its native compression.
+assert_absent db car --no-default-features --features native
+assert_absent db zstd-sys --no-default-features --features native
+assert_absent db age --no-default-features --features native
+assert_present db car
+assert_present db car --no-default-features --features native,car-backup
+assert_present db age --no-default-features --features native,car-backup
+assert_absent defra-node car --no-default-features --features native
+assert_absent defra-node zstd-sys --no-default-features --features native
+assert_present defra-node car
+assert_present defra-node car --no-default-features --features native,http
+assert_absent defra-http car --no-default-features
+assert_absent defra-http zstd-sys --no-default-features
+assert_present defra-http car
+assert_present ffi car --no-default-features --features native
+# Both clients verify BLS with blst. Arkworks signers are test-only.
+assert_absent defra-node ark-bls12-381
+assert_absent defra-node ark-ff
+assert_absent defra-node ark-bls12-381 --features embedded-vera
+assert_absent defra-node ark-ff --features embedded-vera
 # TLS runs on AWS-LC everywhere; rustls never enables its ring provider, and
 # default defra-node/cli/ffi graphs stay ring-free (postgres/pgwire still pulls
 # ring via x509-certificate).
 assert_absent defra-node ring
-assert_present defra-node ring --features embedded-vera
+assert_absent defra-node ring --features embedded-vera
 assert_absent defra-node ring --no-default-features --features native
 assert_absent defra-node ring --no-default-features --features native,http,p2p
 assert_absent cli ring
@@ -98,28 +121,32 @@ assert_absent defra-node cosmrs --no-default-features --features native
 assert_absent defra-node wasmtime --no-default-features --features native
 assert_absent defra-node cranelift-codegen --no-default-features --features native
 assert_absent defra-node pinc --no-default-features --features native
+assert_absent defra-node p2p --no-default-features --features native
 assert_absent defra-node async-compat --no-default-features --features native
 assert_absent defra-node futures-timer --no-default-features --features native
 assert_absent defra-node h2 --no-default-features --features native
 assert_absent defra-node tokio-util --no-default-features --features native
 
-# Lean P2P: pinc present. `p2p` implies native, so listing native is redundant
+# Lean P2P: pinc and p2p present. `p2p` implies native, so listing native is redundant
 # but matches the advertised combo.
 assert_present defra-node pinc --no-default-features --features native,p2p
+assert_present defra-node p2p --no-default-features --features native,p2p
 assert_absent defra-node h2 --no-default-features --features native,http,p2p
 assert_absent defra-node tokio-util --no-default-features --features native,http,p2p
 assert_absent defra-pinc tokio
 assert_absent defra-pinc hyper
 
-# Lean-embedded ffi (#1345): pinc in, wasmtime/vera out.
+# Lean-embedded ffi (#1345): pinc and p2p in, wasmtime/vera out.
 LEAN_FFI=(--no-default-features --features "native,p2p")
 assert_present ffi pinc "${LEAN_FFI[@]}"
+assert_present ffi p2p "${LEAN_FFI[@]}"
 assert_absent  ffi wasmtime "${LEAN_FFI[@]}"
 assert_absent  ffi vera "${LEAN_FFI[@]}"
 assert_absent  ffi cosmrs "${LEAN_FFI[@]}"
 
-# No-transport ffi (#1653): no pinc anywhere in the graph.
+# No-transport ffi (#1653): no pinc or p2p anywhere in the graph.
 assert_absent ffi pinc --no-default-features --features native
+assert_absent ffi p2p --no-default-features --features native
 
 # Default ffi carries pinc, Lens migrations and the Vera client the vera_
 # options configure (#4122). The lean builds above still leave Vera out.

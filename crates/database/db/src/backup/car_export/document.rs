@@ -132,7 +132,9 @@ struct Frontier {
 #[derive(Default)]
 pub(super) struct Facts {
     encryptions: BTreeSet<Cid>,
-    missing_keys: bool,
+    /// The keys its blocks name that the node does not hold: a refusal only
+    /// when the file would carry one (`Facts::walked`).
+    missing: BTreeSet<Cid>,
     genesis: Option<Cid>,
 }
 
@@ -155,21 +157,25 @@ impl Facts {
             if self.encryptions.insert(encryption)
                 && blocks.encryption(&encryption).await?.is_none()
             {
-                self.missing_keys = true;
+                self.missing.insert(encryption);
             }
         }
         Ok(())
     }
 
-    fn walked(self, shape: Shape) -> Walk {
-        match self.missing_keys {
-            true => Walk::MissingKeys,
-            false => Walk::Whole(Walked {
-                encryptions: self.encryptions.into_iter().collect(),
-                genesis: self.genesis,
-                shape,
-            }),
+    /// The walk's outcome: a key the file would carry and the node does not
+    /// hold refuses it, a key the chain holds and the file skips does not
+    /// (`defra.backup.car.export.keys`).
+    fn walked(self, shape: Shape, carried: Option<&RapidHashSet<Cid>>) -> Walk {
+        let written = |cid: &Cid| carried.is_none_or(|carried| carried.contains(cid));
+        if self.missing.iter().any(written) {
+            return Walk::MissingKeys;
         }
+        Walk::Whole(Walked {
+            encryptions: self.encryptions.into_iter().collect(),
+            genesis: self.genesis,
+            shape,
+        })
     }
 }
 
@@ -207,17 +213,19 @@ impl Frontier {
         Some((key, held))
     }
 
-    /// Reads the block `cid` and holds it, unless it is held already. One
-    /// whose key is not below `below` breaks the order.
+    /// Reads the block `cid` and holds it, unless it is held already or
+    /// `carried` says it is not this backup's (the parent holds it). One whose
+    /// key is not below `below` breaks the order.
     async fn block(
         &mut self,
         blocks: &Blocks,
         cid: Cid,
         keep: bool,
         below: Option<&Key>,
+        carried: Option<&RapidHashSet<Cid>>,
         facts: &mut Facts,
     ) -> crate::Result<Result<(), Miss>> {
-        if self.members.contains(&cid) {
+        if self.members.contains(&cid) || carried.is_some_and(|carried| !carried.contains(&cid)) {
             return Ok(Ok(()));
         }
         let Some(bytes) = blocks.block(&cid).await? else {
@@ -278,32 +286,50 @@ impl Frontier {
         key: &Key,
         held: &Held,
         keep: bool,
+        carried: Option<&RapidHashSet<Cid>>,
         facts: &mut Facts,
     ) -> crate::Result<Result<(), Miss>> {
         for link in &held.links {
-            if let Err(miss) = self.block(blocks, *link, keep, Some(key), facts).await? {
+            if let Err(miss) = self
+                .block(blocks, *link, keep, Some(key), carried, facts)
+                .await?
+            {
                 return Ok(Err(miss));
             }
         }
         match held.signature {
-            Some(signature) => self.signature(blocks, signature, key.0, keep).await,
-            None => Ok(Ok(())),
+            Some(signature) if carried.is_none_or(|carried| carried.contains(&signature)) => {
+                self.signature(blocks, signature, key.0, keep).await
+            }
+            _ => Ok(Ok(())),
         }
     }
 }
 
 /// Walks the history `heads` reach, reading each block once: whether it is
 /// whole, its encryption blocks and genesis, and how it is written.
-pub(super) async fn walk(blocks: &Blocks, heads: &[Cid], keep: Keep) -> crate::Result<Walk> {
+pub(super) async fn walk(
+    blocks: &Blocks,
+    heads: &[Cid],
+    keep: Keep,
+    carried: Option<&RapidHashSet<Cid>>,
+    force_unordered: bool,
+) -> crate::Result<Walk> {
     let mut facts = Facts::default();
-    match ordered(blocks, heads, keep, &mut facts).await? {
-        Ok(Some(shape)) => Ok(facts.walked(shape)),
+    let first = match force_unordered {
+        // A test asks for the links-first shape a history whose links break the
+        // key order gets, without such a history to write.
+        true => Err(Broken),
+        false => ordered(blocks, heads, keep, carried, &mut facts).await?,
+    };
+    match first {
+        Ok(Some(shape)) => Ok(facts.walked(shape, carried)),
         Ok(None) => Ok(Walk::Pruned),
         Err(Broken) => {
             let mut facts = Facts::default();
-            match unordered::walk(blocks, heads, &mut facts).await? {
+            match unordered::walk(blocks, heads, carried, &mut facts).await? {
                 Unordered::Pruned => Ok(Walk::Pruned),
-                Unordered::Whole(order) => Ok(facts.walked(Shape::Unordered(order))),
+                Unordered::Whole(order) => Ok(facts.walked(Shape::Unordered(order), carried)),
             }
         }
     }
@@ -315,6 +341,7 @@ async fn ordered(
     blocks: &Blocks,
     heads: &[Cid],
     keep: Keep,
+    carried: Option<&RapidHashSet<Cid>>,
     facts: &mut Facts,
 ) -> crate::Result<Result<Option<Shape>, Broken>> {
     let mut frontier = Frontier::default();
@@ -322,7 +349,7 @@ async fn ordered(
         (keep == Keep::Bytes).then(|| (Vec::new(), 0));
     for head in heads {
         match frontier
-            .block(blocks, *head, held.is_some(), None, facts)
+            .block(blocks, *head, held.is_some(), None, carried, facts)
             .await?
         {
             Ok(()) => {}
@@ -350,8 +377,19 @@ async fn ordered(
         let Some((key, block)) = frontier.pop() else {
             break;
         };
+        // A block the parent holds is old: not carried, and its links, which
+        // the parent holds too (a chain is closed under links), are not read.
+        let old = carried.is_some_and(|carried| !carried.contains(&key.2));
+        if old {
+            (last, since, read) = (key.0, since + 1, read + 1);
+            since_bytes += block.size;
+            if read.is_multiple_of(WALK_SLICE) {
+                workers::yield_now().await;
+            }
+            continue;
+        }
         match frontier
-            .expand(blocks, &key, &block, held.is_some(), facts)
+            .expand(blocks, &key, &block, held.is_some(), carried, facts)
             .await?
         {
             Ok(()) => {}
@@ -388,13 +426,14 @@ pub(super) async fn segment(
     blocks: &Blocks,
     checkpoints: &[Checkpoint],
     index: usize,
+    carried: Option<&RapidHashSet<Cid>>,
 ) -> crate::Result<Vec<(Cid, Bytes)>> {
     let floor = checkpoints.get(index + 1).map(|below| below.top);
     let mut facts = Facts::default();
     let mut frontier = Frontier::default();
     for cid in &checkpoints[index].frontier {
         if frontier
-            .block(blocks, *cid, true, None, &mut facts)
+            .block(blocks, *cid, true, None, carried, &mut facts)
             .await?
             .is_err()
         {
@@ -406,10 +445,15 @@ pub(super) async fn segment(
         if floor.is_some_and(|floor| key.0 <= floor) {
             break;
         }
+        // A block the parent holds is old: not written, and its links, which
+        // the parent holds too, are not read.
+        if carried.is_some_and(|carried| !carried.contains(&key.2)) {
+            continue;
+        }
         // The first walk read every block of the segment in key order, on
         // this snapshot: a miss here means the walk and this read disagree.
         match frontier
-            .expand(blocks, &key, &held, true, &mut facts)
+            .expand(blocks, &key, &held, true, carried, &mut facts)
             .await?
         {
             Ok(()) => {}

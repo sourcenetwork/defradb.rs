@@ -552,6 +552,7 @@ impl Server {
                 size: (self.config.max_backup_size > 0).then_some(self.config.max_backup_size),
                 idle: (self.config.request_timeout > 0)
                     .then(|| Duration::from_secs(self.config.request_timeout)),
+                full_export: (self.config.max_body_size > 0).then_some(self.config.max_body_size),
             },
         };
         let mut router = create_router_with_state_and_body_limits(state, limits);

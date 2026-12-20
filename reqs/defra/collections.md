@@ -500,6 +500,13 @@ Concurrent refreshes can evaluate different source snapshots. An older
 evaluation can still publish after a newer one, including when its cache write
 retries. Preserving source snapshot order at publication is follow-up work.
 
+# `defra.view.query.streaming_cache`: Query a materialized view a page at a time
+
+- **Scenarios:** ["view::simple::streaming_cache::materialized_view_filters_orders_and_limits_a_large_cache", "view::simple::streaming_cache::a_corrupt_materialized_view_cache_row_fails_the_query"]
+- **Scope:** "The corrupt-row case runs on an in-process node because no client write path can create a malformed cache row."
+
+A query of a materialized view reads its cache a bounded page at a time, with one storage boundary crossing per page, and applies its filter, order and limit without first collecting the whole cache. A cached row that cannot be decoded fails the query with `materialized view '<view>' cache row <position> could not be decoded: <reason>` instead of disappearing from the result.
+
 # `defra.wasm.collection_objects`: The wasm client returns Go-shaped collection version objects
 
 - **Parents:** ["go.collection_version"]

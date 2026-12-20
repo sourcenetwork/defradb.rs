@@ -5,14 +5,17 @@
 use std::collections::BTreeMap;
 
 use car::record::{
-    IndexDef, IndexField, IndexKind, LensRef, LensState, PolicyRef, PolicyState, VersionState,
+    CollectionSetRef, FieldTarget, IndexDef, IndexField, IndexKind, LensRef, LensState, PolicyRef,
+    PolicyState, RelationField, UncarriedField, VersionState,
 };
 use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::{LensConfigBlock, LensModuleBlock};
 use ipld_core::ipld::Ipld;
 use rapidhash::RapidHashSet;
-use schema::{CollectionVersion, IndexDescription, OrderedIndexDescription};
+use schema::{
+    CollectionVersion, FieldDescription, FieldKind, IndexDescription, OrderedIndexDescription,
+};
 use serde::Serialize;
 
 use super::blocks::Blocks;
@@ -26,31 +29,154 @@ const POLICY_PREFIX: &str = "/zanzibar/policy/";
 /// Every version's record, collection by collection, oldest first. Each
 /// says whether its collection is `@branchable`, as its active version
 /// does: a definition block commits to that only under a governance root.
+/// Each also carries what no definition block does: the collection set its
+/// relations may form, and both sides of each relation with the fields a
+/// block leaves out (`defra.backup.car.import.relations`).
 pub(super) fn versions(scope: &Scope) -> crate::Result<Vec<VersionState>> {
     let mut records = Vec::new();
     for collection in &scope.collections {
         for version in &collection.versions {
-            records.push(
-                VersionState::new(
-                    collection.id,
-                    parse_cid(&version.version_id)?,
-                    version.version_id == collection.active_version,
-                    indexes(version)?,
+            let mut record = VersionState::new(
+                collection.id,
+                parse_cid(&version.version_id)?,
+                version.version_id == collection.active_version,
+                indexes(version)?,
+                version
+                    .encrypted_indexes
+                    .iter()
+                    .map(|index| index.field_name.clone())
+                    .collect(),
+                version.policy.as_ref().map(|policy| PolicyRef {
+                    id: policy.id.clone(),
+                    resource: policy.resource_name.clone(),
+                }),
+            )
+            .with_branchable(collection.branchable);
+            let relations = relations(version)?;
+            if !relations.is_empty() {
+                // The order is written with the relations, and only then: a
+                // collection with no relation needs none, and its record is
+                // the bytes it was before these keys existed.
+                record = record.with_field_order(
                     version
-                        .encrypted_indexes
+                        .fields
                         .iter()
-                        .map(|index| index.field_name.clone())
+                        .map(|field| field.name.clone())
                         .collect(),
-                    version.policy.as_ref().map(|policy| PolicyRef {
-                        id: policy.id.clone(),
-                        resource: policy.resource_name.clone(),
-                    }),
-                )
-                .with_branchable(collection.branchable),
-            );
+                );
+            }
+            record = record.with_relations(relations);
+            if let Some(set) = &version.collection_set {
+                record = record.with_collection_set(CollectionSetRef {
+                    id: parse_cid(&set.collection_set_id)?,
+                    relative_id: set.relative_id,
+                });
+            }
+            records.push(record);
         }
     }
     Ok(records)
+}
+
+/// Every relation field of `version`, both sides, in field order.
+///
+/// A relation's secondary side and a self-reference that names no relative
+/// are local-only: they are in no field definition block, so the version an
+/// import rebuilds from blocks alone has neither, and their whole shape goes
+/// in the record. A field a block does carry needs only the relation it
+/// belongs to and which side holds the ID, which no block states.
+fn relations(version: &CollectionVersion) -> crate::Result<Vec<RelationField>> {
+    let mut relations = Vec::new();
+    for field in &version.fields {
+        let Some(relation_name) = &field.relation_name else {
+            continue;
+        };
+        let uncarried = match carried_by_a_block(field) {
+            false => Some(UncarriedField {
+                id: field.id.clone(),
+                target: target(version, field)?,
+                crdt: field.crdt_type.to_u8(),
+                custom_crdt: field.crdt_type.custom_name().map(|name| name.to_string()),
+            }),
+            true => None,
+        };
+        relations.push(RelationField {
+            name: field.name.clone(),
+            relation_name: relation_name.clone(),
+            primary: field.is_primary,
+            uncarried,
+        });
+    }
+    Ok(relations)
+}
+
+/// Whether a definition block states `field`'s kind and CRDT.
+///
+/// A relation's secondary side holds no value, so no block states it; a
+/// self-reference that names no relative is this collection's own ID, and the
+/// parser leaves it out of the blocks too. A block also omits whether a
+/// relation side holds an array: a primary array relation written by a patch
+/// would otherwise come back with `is_array` false. A patch writes a block for
+/// the self-reference, holding no kind at all, never for the first. So a field
+/// a block states is one whose FieldID is that block's CID: an empty ID is a
+/// field nothing numbered, and a numeric one is a field a patch numbered
+/// without a block to go with it.
+fn carried_by_a_block(field: &FieldDescription) -> bool {
+    field.id.parse::<Cid>().is_ok()
+        && !field.is_secondary_relation()
+        && !matches!(&field.kind, FieldKind::SelfRef { relative_id, .. } if relative_id.is_empty())
+        && !(field.kind.is_relation() && field.kind.is_array())
+}
+
+/// What the relation field holds, for the field no block carries.
+///
+/// Most such fields are relations themselves: a secondary side, or a
+/// self-reference that names no relative. The one exception is the ID field
+/// beside a single-object relation, which holds a document ID and no
+/// relation of its own kind, so its numeric kind is carried as it is.
+fn target(version: &CollectionVersion, field: &FieldDescription) -> crate::Result<FieldTarget> {
+    Ok(match &field.kind {
+        FieldKind::Scalar(kind) => FieldTarget::Kind(*kind as u8),
+        FieldKind::ScalarArray(kind) => FieldTarget::Kind(*kind as u8),
+        FieldKind::Relation {
+            collection_id,
+            is_array,
+        } => FieldTarget::Collection {
+            id: parse_cid(collection_id)?,
+            array: *is_array,
+        },
+        FieldKind::SelfRef {
+            relative_id,
+            is_array,
+        } if relative_id.is_empty() => FieldTarget::This { array: *is_array },
+        FieldKind::SelfRef {
+            relative_id,
+            is_array,
+        } => FieldTarget::Relative {
+            relative_id: relative_id.parse().map_err(|_| {
+                BackupError::Corrupt(format!(
+                    "collection {} field {} names relative {} in its set, which is not a number",
+                    version.name, field.name, relative_id
+                ))
+            })?,
+            array: *is_array,
+        },
+        FieldKind::Named { name, .. } => {
+            return Err(BackupError::Corrupt(format!(
+                "collection {} field {} relates to {name}, which is a name and no collection: \
+                 the stored version was never resolved",
+                version.name, field.name
+            ))
+            .into())
+        }
+        other => {
+            return Err(BackupError::Corrupt(format!(
+                "collection {} field {} is a relation with no target to carry: {other:?}",
+                version.name, field.name
+            ))
+            .into())
+        }
+    })
 }
 
 /// A version's indexes, its full-text indexes among them.
