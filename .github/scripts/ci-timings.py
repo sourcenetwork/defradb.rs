@@ -14,10 +14,10 @@ import time
 
 
 WORKFLOWS = ("ci.yml", "native-consumer.yml", "ci-macos.yml")
-# UTC date CAR format check began running on every pull request (this change).
+# UTC date CAR format check began running on every pull request (#4547).
 # A ci:car-format-labelled run before it could show CAR format check without
 # any other labelled job, so it still says the run was labelled.
-CAR_ON_PR = date(2026, 12, 19)
+CAR_ON_PR = date(2026, 12, 20)
 OPTIONAL_CI = (
     "Feature tests", "Feature checks", "WASM Build Check", "Lean Conformance",
     "Conformance", "Integration (", "Testo (rust-http)",
@@ -109,18 +109,20 @@ def workflow_group(workflow, event, jobs, single_pr_ci, branch="", car_on_pr=Tru
     # labelled nor a single pull request.
     if BATCH.match(branch or ""):
         return "CI / batch"
-    # A ci: label brought jobs back: a label naming a job runs the fast checks
-    # and the tree jobs, one of which names a lane here. Naming a job was a
-    # label's doing before the rollout too. CAR format check runs on every pull
-    # request only from CAR_ON_PR; before that its presence alone still means a
-    # ci:car-format label. ci:fast names no lane; it is handled below.
+    # A ci: label brought jobs back. Before the rollout, a label naming a job ran
+    # the fast checks and the tree jobs, one of which always names a lane here.
+    # Since then a ci:<job> label runs only that job, so a lane turns up here only
+    # when the label named a testo or integration job. CAR format check runs on
+    # every pull request only from CAR_ON_PR; before that its presence alone still
+    # means a ci:car-format label. ci:fast names no lane; it is handled below.
     if any(name.startswith(OPTIONAL_CI) and (name != "CAR format check" or not car_on_pr) for name in jobs):
         return "CI / labelled PR"
     if not single_pr_ci:
         return "CI / lean PR" if "Testo (in-process)" in jobs else "CI / stack"
-    # With no lane named, a single pull request still runs the in-process lane
-    # or the fast checks only when a label asked for them (any ci:<job>, or
-    # ci:fast); with neither, its group is the one that compiles nothing.
+    # With no lane named, a single pull request starts the in-process lane only
+    # as a labelled run, and runs the fast checks only for ci:fast. With neither,
+    # it is the single-PR group: no testo lane, and only the hosted checks
+    # (Format and scripts, C API compatibility, CAR format check).
     if "Testo (in-process)" in jobs or "Lint (default)" in jobs:
         return "CI / labelled PR"
     return "CI / single PR"

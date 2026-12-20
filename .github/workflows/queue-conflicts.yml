@@ -40,6 +40,7 @@ jobs:
       - uses: actions/github-script@v9
         with:
           retries: 3
+          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const { owner, repo } = context.repo;
             const q = await github.graphql(`query($owner: String!, $repo: String!) {
@@ -143,6 +144,8 @@ jobs:
               await github.rest.checks.create({
                 owner, repo, name: 'Queue conflicts', head_sha: t.headRefOid,
                 status: 'completed', conclusion: found ? 'failure' : complete ? 'success' : 'neutral', output,
+                // A non-idempotent POST: a retried 5xx can create a second check run.
+                request: { retries: 0 },
               });
             } catch (e) {
               // A ref that vanished or moved mid-run skips only its target; the next event checks it again.

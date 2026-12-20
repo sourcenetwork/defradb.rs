@@ -36,8 +36,10 @@ permissions:
 concurrency:
   # A fixed run kind before the branch keeps a scheduled run, a label event and
   # a branch run (pull request or manual) apart whatever the branch is named;
-  # the source repository keeps two forks' same-named branches apart.
-  group: native-consumer-${{ github.event_name == 'schedule' && 'schedule' || (github.event.action == 'labeled' && github.event.label.name != 'ci:full') && 'label' || 'branch' }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  # the source repository keeps two forks' same-named branches apart, and a
+  # pull request whose head repository is gone (a deleted fork) uses its PR
+  # number so it never shares a group with a manual run on main.
+  group: native-consumer-${{ github.event_name == 'schedule' && 'schedule' || (github.event.action == 'labeled' && github.event.label.name != 'ci:full') && 'label' || 'branch' }}-${{ github.event.pull_request.head.repo.full_name || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -54,6 +56,7 @@ jobs:
         uses: actions/github-script@v9
         with:
           retries: 3
+          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             // Pull requests that change nothing the qualification builds or runs skip it. Main,
             // manual runs, and anything not listed here as irrelevant always run.

@@ -20,11 +20,17 @@ type RunOptions = {
   open?: { number: number; head: { sha: string } }[];
 };
 
-type Calls = { added: string[][]; removed: string[]; issues: number[]; lists: Record<string, unknown>[] };
+type Calls = { added: string[][]; removed: string[]; issues: number[]; lists: Record<string, unknown>[]; eventLists: number };
 
 async function run(options: RunOptions): Promise<Calls> {
   const { event, conclusion, pull_requests = [{ number: 42 }], head_branch = "fredcarle/feat/a-change", jobs = [], events = [], open = [] } = options;
-  const calls: Calls = { added: [], removed: [], issues: [], lists: [] };
+  const calls: Calls = { added: [], removed: [], issues: [], lists: [], eventLists: 0 };
+  // The labels on the pull request now, as the label events leave them.
+  const current = new Set<string>();
+  for (const e of events) {
+    if (e.label && e.event === "labeled") current.add(e.label.name);
+    if (e.label && e.event === "unlabeled") current.delete(e.label.name);
+  }
   await runScript(
     {
       repo: { owner: "sourcenetwork", repo: "defradb.rs" },
@@ -51,8 +57,10 @@ async function run(options: RunOptions): Promise<Calls> {
           list: async ({ head }: { head: string }) => ({ data: head === `contributor:${head_branch}` ? open : [] }),
         },
         issues: {
+          listLabelsOnIssue: async () => ({ data: [...current].map((name) => ({ name })) }),
           listEvents: async ({ issue_number }: { issue_number: number }) => {
             calls.issues.push(issue_number);
+            calls.eventLists++;
             return { data: events };
           },
           addLabels: async ({ issue_number, labels }: { issue_number: number; labels: string[] }) => {
@@ -192,6 +200,18 @@ test("only the labels whose own job passed are removed", async () => {
     events: [botLabel("ci:integration"), botLabel("ci:wasm")],
   });
   expect(calls.removed).toEqual(["ci:integration"]);
+});
+
+test("a green pull request run with no ci:* label on the pull request skips listing its events", async () => {
+  // CAR format check runs on every pull request; it must not make every green
+  // run list the pull request's events.
+  const calls = await run({
+    event: "pull_request",
+    conclusion: "success",
+    jobs: [passed("CAR format check"), passed("Format and scripts"), passed("Merge gate")],
+  });
+  expect(calls.eventLists).toBe(0);
+  expect(calls.removed).toEqual([]);
 });
 
 test("a CAR format queue failure adds no label, but a passed pull request run removes a bot one", async () => {

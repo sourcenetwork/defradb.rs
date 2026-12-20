@@ -19,8 +19,10 @@ permissions:
 
 concurrency:
   # A pull request and a manual run on its branch share a group, so a push
-  # cancels the manual run; main, the queue and scheduled runs keep their own.
-  # The source repository keeps two forks' same-named branches apart.
+  # cancels the manual run. The queue keeps its own, and runs on main are keyed
+  # by commit: a schedule and a manual run only share a group when they test
+  # the same commit, and cancel-in-progress is off on main, so neither cancels
+  # the other. The source repository keeps two forks' same-named branches apart.
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' && github.ref != 'refs/heads/main' }}
 
@@ -97,6 +99,7 @@ jobs:
       - uses: actions/github-script@v9
         with:
           retries: 3
+          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const sha = context.payload.pull_request.head.sha;
             const deadline = Date.now() + 10 * 60 * 1000;
@@ -146,7 +149,7 @@ jobs:
               }
               if (!found && unfinished) core.warning(`${workflow} run ${unfinished} did not finish; re-run it by hand`);
               if (!found) continue;
-              await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: found.id });
+              await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: found.id, request: { retries: 0 } });
               core.info(`re-ran ${workflow} run ${found.id}`);
             }
 
@@ -165,6 +168,7 @@ jobs:
       - uses: actions/github-script@v9
         with:
           retries: 3
+          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const self = 'Stop at the first failure';
             // continue-on-error jobs: a failure there costs compile time, never the entry.
@@ -232,6 +236,7 @@ jobs:
           COMPILER_CACHE: ${{ vars.COMPILER_CACHE }}
         with:
           retries: 3
+          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const pr = context.eventName === 'pull_request';
             // Only the top of a stack runs CI: a pull request below it is tested by
@@ -658,6 +663,7 @@ jobs:
         uses: actions/github-script@v9
         with:
           retries: 3
+          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             let labels = [];
             if (context.eventName === 'pull_request') {
@@ -1615,7 +1621,8 @@ jobs:
 
       # A pull request from a fork runs with a read-only token, so the table
       # stays in the step summary there. The lookup and the update are safe to
-      # retry; the create is not, since a retried POST can post the table twice.
+      # retry; the create re-looks for the marker before retrying, since a
+      # retried POST can post the table twice.
       - name: Find the pull request's summary comment
         id: summary-comment
         if: >-
@@ -1625,6 +1632,7 @@ jobs:
         uses: actions/github-script@v9
         with:
           retries: 3
+          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const table = require('fs').readFileSync('testo-summary.md', 'utf8');
             const marker = '<!-- defradb-testo-summary -->';
@@ -1651,6 +1659,7 @@ jobs:
           COMMENT_ID: ${{ steps.summary-comment.outputs.comment_id }}
         with:
           retries: 3
+          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const body = require('fs').readFileSync('testo-comment.md', 'utf8');
             await github.rest.issues.updateComment({ ...context.repo, comment_id: Number(process.env.COMMENT_ID), body });
@@ -1662,7 +1671,41 @@ jobs:
         with:
           script: |
             const body = require('fs').readFileSync('testo-comment.md', 'utf8');
-            await github.rest.issues.createComment({ ...context.repo, issue_number: Number(process.env.ISSUE_NUMBER), body });
+            const marker = '<!-- defradb-testo-summary -->';
+            const issue_number = Number(process.env.ISSUE_NUMBER);
+            const transient = (error) => error.status === undefined || error.status === 429 || error.status >= 500;
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            // Retries a read or an idempotent write on a transient error.
+            const retry = async (request) => {
+              for (let attempt = 0; ; attempt++) {
+                try {
+                  return await request();
+                } catch (error) {
+                  if (!transient(error) || attempt === 3) throw error;
+                  await sleep((attempt + 1) ** 2 * 1000);
+                }
+              }
+            };
+            const existing = () => retry(async () =>
+              (await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number }))
+                .find((c) => c.body && c.body.includes(marker)));
+            // A create POST is not idempotent: a 5xx after GitHub stored the
+            // comment would duplicate it on a plain retry. Look the marker up
+            // before retrying, and update the comment if the first POST landed.
+            for (let attempt = 0; ; attempt++) {
+              try {
+                await github.rest.issues.createComment({ ...context.repo, issue_number, body });
+                return;
+              } catch (error) {
+                if (!transient(error) || attempt === 3) throw error;
+                const landed = await existing();
+                if (landed) {
+                  await retry(() => github.rest.issues.updateComment({ ...context.repo, comment_id: landed.id, body }));
+                  return;
+                }
+                await sleep((attempt + 1) ** 2 * 1000);
+              }
+            }
 
   # The one required check besides Validate title. A job passes when it
   # succeeded, or was skipped and ci-scope did not ask for it; a job skipped
@@ -1714,6 +1757,7 @@ jobs:
         uses: actions/github-script@v9
         with:
           retries: 3
+          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const decision = new Map();
             const reviews = await github.paginate(github.rest.pulls.listReviews, {
@@ -1746,6 +1790,7 @@ jobs:
           TOP: ${{ needs.ci-scope.outputs.mirror }}
         with:
           retries: 3
+          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const top = Number(process.env.TOP);
             const own = Number(context.payload.merge_group.head_ref.match(/\/pr-(\d+)-[0-9a-f]+$/)[1]);

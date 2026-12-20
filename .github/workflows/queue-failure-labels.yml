@@ -29,13 +29,14 @@ jobs:
       - uses: actions/github-script@v9
         with:
           retries: 3
+          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const run = context.payload.workflow_run;
-            // Jobs a pull request already runs (lint, unit tests, in-process
-            // testo, CAR format, the aggregate checks) map to nothing. CAR format
-            // check still has a removal-only rule: labels the bot added before it
-            // moved to every pull request must not keep forcing approval once a
-            // pull request run passes it.
+            // Jobs a pull request runs without a ci: label (only Format and
+            // scripts, C API compatibility and the aggregate checks) map to
+            // nothing. CAR format check still has a removal-only rule: labels
+            // the bot added before it moved to every pull request must not keep
+            // forcing approval once a pull request run passes it.
             const rules = [
               [/^Feature checks /, 'ci:feature-checks'],
               [/^Feature tests( |$)/, 'ci:feature-tests'],
@@ -90,8 +91,19 @@ jobs:
               });
               const passed = jobs.filter((j) => j.conclusion === 'success');
               const passedLabels = [...rules, ...removedOnly];
-              if (!labelsFor(passed, passedLabels).length) {
+              const removable = labelsFor(passed, passedLabels);
+              if (!removable.length) {
                 core.info(`#${issue_number}: no mapped job passed -> nothing to remove`);
+                return;
+              }
+              // A label not on the pull request cannot be removed: skip the
+              // event listing when neither a mapped nor a CAR label is present.
+              const current = new Set((await github.paginate(github.rest.issues.listLabelsOnIssue, {
+                ...context.repo, issue_number, per_page: 100,
+              })).map((l) => l.name));
+              const wanted = removable.filter((name) => current.has(name));
+              if (!wanted.length) {
+                core.info(`#${issue_number}: none of ${removable.join(', ')} is on the pull request -> nothing to remove`);
                 return;
               }
               const events = await github.paginate(github.rest.issues.listEvents, {
@@ -110,7 +122,8 @@ jobs:
               // Only a pass after the label was put on counts: a review re-runs Merge gate
               // on an older run, whose jobs passed before the queue ejected the pull request.
               const labels = [...botAdded].filter(([label, at]) =>
-                passed.some((j) => new Date(j.completed_at) > at && labelsFor([j], passedLabels).includes(label))).map(([label]) => label);
+                wanted.includes(label) && passed.some((j) =>
+                  new Date(j.completed_at) > at && labelsFor([j], passedLabels).includes(label))).map(([label]) => label);
               core.info(`#${issue_number}: passed ${passed.map((j) => j.name).join(', ')} -> removing ${labels.join(', ') || 'no label'}`);
               for (const name of labels) {
                 try {
