@@ -643,6 +643,10 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   and the native consumer at the top reads the whole stack's diff against main,
   so a Vera provider change low in the stack is still qualified once. Put `ci:`
   labels on the top.
+- **Follow-ups ride on the open PR.** A small follow-up to a PR that is still
+  open (a test, an edge case, a review fix; roughly under 50 lines) is a new
+  commit on that PR, not a new stacked PR. A stacked PR is for a real next
+  phase. Each extra PR costs its own review, CI run, title check and stack link.
 - **A run that bills runners waits for a maintainer.** A single PR's CI runs
   only on GitHub's hosted runners and starts at once. A PR with a `ci:` label,
   or a batch's branch, starts CI only once a member of

@@ -7,7 +7,9 @@
 // keyring password in DEFRA_KEYRING_SECRET, as the Go node reads it.
 //
 // A version's lens migrations are carried with their wasm, so reads through a
-// migration still migrate on the Rust node.
+// migration still migrate on the Rust node. Its relation fields, both sides
+// with the shape of each field no definition block carries, and the collection
+// set a circular schema makes are carried too.
 //
 // What is not carried, because a backup of this format holds none of it:
 // searchable-encryption indexes and the tags they keep, which the Rust node
@@ -16,8 +18,8 @@
 // A store holding a policied collection is refused rather than converted: the
 // policy's body and relationships live in the node's separate ACP store, and a
 // reference alone would let the Rust node synthesize a policy nobody chose. A
-// store holding a relation set, a relation's secondary side or a migration
-// placeholder is refused too, since this backup format carries none of them.
+// store holding a migration placeholder is refused too, since Go mints a
+// version it holds no definition of.
 package main
 
 import (
@@ -43,7 +45,8 @@ The store is opened read-only and the node must be stopped. An encrypted-at-rest
 store needs its keyring password in DEFRA_KEYRING_SECRET, as the Go node reads it.
 
 A version's lens migrations are carried, with their wasm, so reads through a
-migration still migrate.
+migration still migrate. Its relation fields and collection set are carried
+too.
 
 Not carried, because this backup format holds none of it:
   - documents: the collections arrive empty, and moving the documents is the
@@ -53,13 +56,11 @@ Not carried, because this backup format holds none of it:
   - node access control (NAC): the operator re-grants it on the Rust node;
   - the node's keys and identity.
 
-A store holding a policied collection, a collection in a relation set, a
-collection with a relation field's secondary or primary side, a collection with
-a field default or an array size constraint, a GraphQL interface collection, a
-migration placeholder, a view whose query has a lens transform, a materialized
-view, or a collection that generates embedding vectors automatically is refused
-by name rather than converted: this backup format does not carry a policy's
-body, a relation set, a relation's secondary or primary side, a field default
+A store holding a policied collection, a collection with a field default or an
+array size constraint, a GraphQL interface collection, a migration placeholder,
+a view whose query has a lens transform, a materialized view, or a collection
+that generates embedding vectors automatically is refused by name rather than
+converted: this backup format does not carry a policy's body, a field default
 or size constraint, an interface's embedded-only bit, a placeholder's
 definition, a view's transform or materialization, or an embedding
 configuration. A backup path inside the source node's root is refused before

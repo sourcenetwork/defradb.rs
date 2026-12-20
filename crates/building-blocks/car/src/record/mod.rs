@@ -26,8 +26,8 @@ pub use coll::CollRecord;
 pub use doc::DocRecord;
 pub use header::{read_major, scan_major, BackupKind, HeaderRecord, FORMAT_MAJOR, FORMAT_MINOR};
 pub use state::{
-    IndexDef, IndexField, IndexKind, LensRef, LensState, PolicyRef, PolicyState, RelationshipState,
-    StateRecord, VersionState,
+    CollectionSetRef, FieldTarget, IndexDef, IndexField, IndexKind, LensRef, LensState, PolicyRef,
+    PolicyState, RelationField, RelationshipState, StateRecord, UncarriedField, VersionState,
 };
 pub use tag::{
     CollTag, DocTag, HeaderTag, LensTag, PolicyTag, RelationshipTag, StateTag, Tagged, TrailerTag,
@@ -94,6 +94,11 @@ pub fn record_kind(bytes: &[u8]) -> Result<Option<kind::Kind>> {
 }
 
 /// One record of a backup.
+///
+/// A version's state record is the largest variant and the one a file holds
+/// most of; boxing it would allocate once per version for the size the format
+/// gives it, as [`StateRecord`] does not box its own largest.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Record {
     /// The file's first record: the format version and what it holds.
