@@ -1,11 +1,11 @@
-//! On Local ACP a receiving node registers a replicated genesis's signer as
-//! owner only for a collection its host opted into genesis read access
-//! (`defra.acp.local_incoming_genesis`). Elsewhere the replica stays
-//! unregistered on the receiver, so it is public there, as in Go.
+//! On Local ACP a receiving node registers every replicated genesis's signer
+//! as owner (`defra.acp.local_incoming_genesis`). The host's genesis read
+//! access opt-in only decides the initial reader.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDACPolicy, AddDoc, AddReplicator, DeleteDACActorRelationship,
-    GenesisReadAccessSpec, NewNode, Request, WaitForPeersEvents, WaitForSync,
+    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
+    DeleteDACActorRelationship, GenesisReadAccessSpec, NewNode, Request, UpdateDoc, Wait,
+    WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::identity::{node_did, NODE_IDENTITY_BASE};
@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 const OWNER: u64 = 1;
 const FOREIGN: u64 = 3;
+const READER: u64 = 4;
 /// The receiver's node identity, and the client seed acting as it.
 const RECEIVER: u64 = 1;
 const AS_RECEIVER: u64 = NODE_IDENTITY_BASE + RECEIVER;
@@ -173,41 +174,183 @@ fn run(id: &'static str, actions: Vec<Actions>) {
     .execute();
 }
 
-/// On every Rust client: whoever signed the genesis, the receiver registers
-/// no owner for a collection not opted in. Go has no `@immutable`.
-fn run_on_rust_clients(id: &'static str, actions: Vec<Actions>) {
-    TestCase {
-        id,
-        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
-        without_db: true,
-        ..TestCase::from_actions(actions)
-    }
-    .execute();
-}
-
 #[test]
 #[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
-fn a_replica_of_a_collection_not_opted_in_is_public_on_the_receiver() {
+fn a_replica_of_a_collection_not_opted_in_is_owned_by_its_signer() {
     let mut actions = replicated(None, json!({ "name": "Alice" }));
     let alice = json!([{ "name": "Alice" }]);
     actions.extend([
-        reads(None, alice.clone()),
-        reads(Some(FOREIGN), alice.clone()),
         reads(Some(OWNER), alice),
-        // Its history is public too: the create and the field commit.
+        reads(Some(FOREIGN), json!([])),
+        reads(None, json!([])),
+        // Its history is protected too: a non-reader gets none of it.
         Request {
             request: Text::concat([
                 "query { _commits(docID: \"".into(),
                 Text::reference("doc"),
                 "\") { cid } }".into(),
             ]),
-            expected_data: json!({ "_commits": m::length(2) }),
+            expected_data: json!({ "_commits": m::length(0) }),
             common: as_seed("db1", Some(FOREIGN)),
             ..Default::default()
         }
         .into(),
     ]);
-    run_on_rust_clients(integration_test::scenario_id!(), actions);
+    run(integration_test::scenario_id!(), actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_replica_checks_updates_against_its_owner_policy() {
+    let mut actions = replicated(None, json!({ "name": "Alice" }));
+    actions.extend([
+        AddDACActorRelationship {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            relation: "reader".into(),
+            target_identity_seed: Some(READER),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db1", Some(OWNER)),
+            ..Default::default()
+        }
+        .into(),
+        reads(Some(READER), json!([{ "name": "Alice" }])),
+        UpdateDoc {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            doc_map: json!({ "name": "Mallory" }),
+            expected_error: Some("document not found or not authorized to access".into()),
+            common: as_seed("db1", Some(READER)),
+            ..Default::default()
+        }
+        .into(),
+        UpdateDoc {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            doc_map: json!({ "name": "Alicia" }),
+            common: as_seed("db0", Some(OWNER)),
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("doc")),
+            common: Common {
+                capture: captures([("updated", "/cid")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("doc")),
+            cid: Some(Text::reference("updated")),
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        reads(Some(OWNER), json!([{ "name": "Alicia" }])),
+        reads(Some(FOREIGN), json!([])),
+        reads(None, json!([])),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn an_unsigned_replica_is_refused_on_a_local_acp_node() {
+    let actions: Vec<Actions> = vec![
+        NewNode {
+            node_identity_seed: Some(0),
+            enable_signing: false,
+            network: true,
+            with_identity: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        NewNode {
+            node_identity_seed: Some(1),
+            network: true,
+            with_identity: true,
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            expected_data: json!({ "policyID": m::nonempty_string() }),
+            common: Common {
+                capture: captures([("policy0", "/policyID")]),
+                ..as_seed("db0", Some(OWNER))
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            expected_data: json!({ "policyID": m::nonempty_string() }),
+            common: Common {
+                capture: captures([("policy1", "/policyID")]),
+                ..as_seed("db1", Some(OWNER))
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @policy(id: ""#),
+                Text::reference("policy0"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @policy(id: ""#),
+                Text::reference("policy1"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        WaitForPeersEvents {
+            start: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddReplicator {
+            target: "db1".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Unsigned" })),
+            common: as_seed("db0", Some(OWNER)),
+            ..Default::default()
+        }
+        .into(),
+        Wait {
+            millis: Some(500),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: Text::from("query { Users { name } }"),
+            expected_data: json!({ "Users": [] }),
+            common: as_seed("db1", Some(OWNER)),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    run(integration_test::scenario_id!(), actions);
 }
 
 #[test]

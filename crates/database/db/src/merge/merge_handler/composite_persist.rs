@@ -309,12 +309,9 @@ impl DbMergeHandler {
                             .await
                             .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
                     } else {
-                        // Only a collection the host opted into genesis read
-                        // access registers a replicated genesis's signer here:
-                        // its addressed or public reader, and its deleted
-                        // history, rest on that owner. Elsewhere ownership
-                        // stays with the creating node, and the replica is
-                        // unregistered on this node, as in Go.
+                        // A local provider registers every signed protected
+                        // genesis's signer as owner in this transaction. A
+                        // host opt-in still decides the initial reader.
                         let access = crate::document_projection::genesis_read_access(
                             datastore,
                             collection.name(),
@@ -322,7 +319,9 @@ impl DbMergeHandler {
                             &policy.resource_name,
                         )
                         .map_err(MergeError::Database)?;
-                        if access.is_some() {
+                        let local_default = provider.supports_transactions()
+                            && !provider.is_foreign_policy(&policy.id);
+                        if access.is_some() || local_default {
                             if let Some(scoped) = provider.bind_transaction(acpstore) {
                                 let signer = identity::Did::new(signer)
                                     .map_err(|error| MergeError::MergeFailed(error.to_string()))?;

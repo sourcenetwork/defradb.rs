@@ -8,8 +8,9 @@ reader is, and proves that nobody else becomes one: not a node the genesis did
 not name, not anyone when the host did not opt in, and nobody when the genesis
 arrives again after the document was registered.
 
-Only a collection the host opted in is registered on a receiver whose
-provider is its own; any other replica stays unregistered there.
+Every signed genesis that does not state it has no owner is registered on a
+receiver whose provider is its own. The host's opt-in chooses only the initial
+reader.
 
 The code: `genesis_reader` and `register_signed_genesis` in
 `crates/database/db/src/merge/merge_handler/genesis_access.rs`, and the opt-in
@@ -116,25 +117,24 @@ theorem no_owner_never_answers (first verified : Bool) (reader : Option String) 
   simp [initialReader]
 
 /-- Whether a receiver on a provider of its own registers a replicated
-genesis's signer as owner: only a verified genesis of a collection the host
-opted in, unless the genesis states the document has no owner. Any other
-replica stays unregistered there. -/
-def registersReplica (access : Access) (verified noOwner : Bool) : Bool :=
-  -- Signed, opted in, and not a statement that the document has no owner.
-  verified && access != .off && !noOwner
+genesis's signer as owner: every verified genesis unless it states the
+document has no owner. The host's reader opt-in does not gate registration. -/
+def registersReplica (_access : Access) (verified noOwner : Bool) : Bool :=
+  -- Signed and not a statement that the document has no owner.
+  verified && !noOwner
 
-/-- A collection the host did not opt in is never registered on a receiver. -/
-theorem off_never_registers (verified : Bool) :
-    registersReplica .off verified false = false := by
-  -- `access != .off` is `false` for `.off`.
-  cases verified <;> rfl
-
-/-- A verified genesis of an opted-in collection that does not state it has no
-owner always registers its signer. -/
-theorem opted_in_registers (access : Access) (h : access ≠ .off) :
+/-- A verified genesis that does not state it has no owner registers its signer
+under every host opt-in, including a collection the host left off. -/
+theorem every_access_registers (access : Access) :
     registersReplica access true false = true := by
-  -- Every access but `.off` passes the opt-in check.
-  cases access <;> simp_all [registersReplica]
+  -- Signed and not a no-owner statement passes every opt-in.
+  cases access <;> rfl
+
+/-- A collection the host did not opt in still registers a verified signer. -/
+theorem off_registers :
+    registersReplica .off true false = true := by
+  -- The opt-in is not part of the registration guard.
+  rfl
 
 /-- A genesis that states it has no owner never registers the signer. -/
 theorem no_owner_never_registers (access : Access) (verified : Bool) :
