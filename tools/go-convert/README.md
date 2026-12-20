@@ -34,7 +34,7 @@ documents. Every block is written once: the converter keeps the set of CIDs
 it wrote in memory, which grows with the store's history.
 
 Before writing anything it also checks every unique index of each active
-version over the live documents, as Go's index would key them: the import
+version over the live documents, as the restored node's index keys them: the import
 rebuilds every index, so two documents sharing a unique value (which Go allows
 when the index was added over them) would restore a node that cannot build it.
 Such a store is refused naming the collection, the index, both documents and

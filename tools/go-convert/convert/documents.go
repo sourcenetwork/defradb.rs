@@ -13,12 +13,13 @@ import (
 	"github.com/sourcenetwork/defradb-rs/tools/go-convert/store"
 )
 
-// document is one document the conversion writes: its DocID, its collection
-// and the heads of its composite history.
+// document is one document the conversion writes: its DocID, its collection,
+// the heads of its composite history and its genesis.
 type document struct {
 	ref        store.DocRef
 	collection *collection
 	heads      []cid.Cid
+	genesis    cid.Cid
 }
 
 // branch is one `@branchable` collection's own history.
@@ -100,7 +101,9 @@ func planDocuments(
 			return nil
 		}
 		keys = keys || len(walked.encryptions) > 0
-		documents = append(documents, document{ref: ref, collection: owner, heads: heads})
+		documents = append(documents, document{
+			ref: ref, collection: owner, heads: heads, genesis: walked.genesis,
+		})
 		return nil
 	})
 	if err != nil {
@@ -117,13 +120,18 @@ func planDocuments(
 		if err != nil {
 			return nil, nil, err
 		}
-		if _, err := walkHistory(s, heads, nil); err != nil {
-			if errors.Is(err, errPruned) || errors.Is(err, errMissingKey) {
-				pruned = append(pruned, owner.name)
-				continue
-			}
+		walked, err := walkHistory(s, heads, nil)
+		switch {
+		case errors.Is(err, errPruned):
+			pruned = append(pruned, owner.name)
+			continue
+		case errors.Is(err, errMissingKey):
+			missingKeys = append(missingKeys, owner.name)
+			continue
+		case err != nil:
 			return nil, nil, fmt.Errorf("collection %s: %w", owner.name, err)
 		}
+		keys = keys || len(walked.encryptions) > 0
 		branches = append(branches, branch{collection: owner, heads: heads})
 	}
 
@@ -165,13 +173,13 @@ func writeDocuments(
 			return err
 		}
 		state := car.DocState{
-			Genesis:      walked.genesis,
+			Genesis:      doc.genesis,
 			CollectionID: collectionID,
 			Heads:        doc.heads,
 		}
 		// Every Go DocID is its genesis one; a store that says otherwise is
 		// named in the entry rather than restored under another ID.
-		if client.NewDocIDV0(walked.genesis).String() != doc.ref.DocID {
+		if client.NewDocIDV0(doc.genesis).String() != doc.ref.DocID {
 			state.DocID = doc.ref.DocID
 		}
 		if err := archive.Doc(state); err != nil {
@@ -194,6 +202,9 @@ func writeDocuments(
 			return fmt.Errorf("collection %s: %w", branch.collection.name, err)
 		}
 		if err := archive.Coll(car.CollState{CollectionID: collectionID, Heads: branch.heads}); err != nil {
+			return err
+		}
+		if err := copyBlocks(archive, s, walked.encryptions, true); err != nil {
 			return err
 		}
 		if err := copyBlocks(archive, s, walked.blocks, false); err != nil {
@@ -276,37 +287,37 @@ func walkHistory(s *store.Store, heads []cid.Cid, written map[string]bool) (hist
 	}
 	var stack []*frame
 	for _, head := range heads {
-		if written[head.KeyString()] || open[head.KeyString()] {
+		if written[head.String()] || open[head.String()] {
 			continue
 		}
 		root, err := visit(head)
 		if err != nil {
 			return history{}, err
 		}
-		open[head.KeyString()] = true
+		open[head.String()] = true
 		stack = append(stack, root)
 		for len(stack) > 0 {
 			top := stack[len(stack)-1]
 			if top.next < len(top.links) {
 				link := top.links[top.next]
 				top.next++
-				if written[link.KeyString()] || open[link.KeyString()] {
+				if written[link.String()] || open[link.String()] {
 					continue
 				}
 				next, err := visit(link)
 				if err != nil {
 					return history{}, err
 				}
-				open[link.KeyString()] = true
+				open[link.String()] = true
 				stack = append(stack, next)
 				continue
 			}
 			stack = stack[:len(stack)-1]
-			delete(open, top.cid.KeyString())
-			if written[top.cid.KeyString()] {
+			delete(open, top.cid.String())
+			if written[top.cid.String()] {
 				continue
 			}
-			written[top.cid.KeyString()] = true
+			written[top.cid.String()] = true
 			if keys[top.cid.KeyString()] {
 				walked.encryptions = append(walked.encryptions, top.cid)
 			} else {

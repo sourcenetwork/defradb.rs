@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ipfs/go-cid"
 	"github.com/sourcenetwork/defradb/client"
 
 	"github.com/sourcenetwork/defradb-rs/tools/go-convert/car"
@@ -37,9 +38,15 @@ func checkUnique(s *store.Store, collections []collection, documents []document)
 		if err != nil {
 			return err
 		}
-		fields := make(map[string]client.CollectionFieldDescription, len(owner.active.Fields))
+		indexed := make(map[string]bool)
+		for _, index := range indexes {
+			for _, field := range index.Fields {
+				indexed[field.Name] = true
+			}
+		}
+		fields := make(map[string]client.CollectionFieldDescription, len(indexed))
 		for _, field := range owner.active.Fields {
-			if field.FieldID != "" {
+			if field.FieldID != "" && indexed[field.Name] {
 				fields[field.FieldID] = field
 			}
 		}
@@ -56,6 +63,18 @@ func checkUnique(s *store.Store, collections []collection, documents []document)
 				return err
 			}
 			if deleted {
+				continue
+			}
+			// A document last written at another version holds that version's
+			// values, which the restored node migrates before it indexes them:
+			// the conversion runs no migration, so it leaves such a document to
+			// the import's own check rather than refuse on values the index
+			// would never hold.
+			version, err := headVersion(s, doc.heads)
+			if err != nil {
+				return fmt.Errorf("document %s: %w", doc.ref.DocID, err)
+			}
+			if version != owner.active.VersionID {
 				continue
 			}
 			stored, err := s.FieldValues(owner.shortID, doc.ref.DocShortID)
@@ -222,13 +241,13 @@ func scalarTerm(kind client.FieldKind, value any) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return strconv.FormatFloat(float64(float32(number)), 'g', -1, 32), nil
+		return formatFloat(float64(float32(number)), 32), nil
 	case client.FieldKind_NILLABLE_FLOAT64, client.FieldKind_FLOAT64:
 		number, err := toFloat(value)
 		if err != nil {
 			return "", err
 		}
-		return strconv.FormatFloat(number, 'g', -1, 64), nil
+		return formatFloat(number, 64), nil
 	}
 	switch v := value.(type) {
 	case string:
@@ -242,7 +261,7 @@ func scalarTerm(kind client.FieldKind, value any) (string, error) {
 	case []byte:
 		return fmt.Sprintf("0x%x", v), nil
 	case float64:
-		return strconv.FormatFloat(v, 'g', -1, 64), nil
+		return formatFloat(v, 64), nil
 	default:
 		return fmt.Sprint(v), nil
 	}
@@ -262,38 +281,58 @@ func toFloat(value any) (float64, error) {
 	}
 }
 
-// jsonTerms is each leaf of a JSON value with its path, as Go's JSON index
-// generator visits them: leaves only, array positions in the path, and an
-// array's elements without recursing into nested arrays. A null leaf is in no
-// unique check, and neither is an empty array.
+// jsonTerms is each leaf of a JSON value with its path, as the restored node's
+// index keys them: every scalar, null included, at the path of object
+// properties leading to it, an array's position not part of the path, and
+// arrays and objects inside arrays walked too. An empty array is in no unique
+// check. A document holding one term twice holds it once.
 func jsonTerms(value any) ([]string, error) {
-	json, err := client.NewJSON(jsonValue(value))
-	if err != nil {
-		return nil, err
-	}
-	var terms []string
-	err = client.TraverseJSON(json, func(leaf client.JSON) error {
-		if leaf.IsNull() {
-			return nil
+	held := make(map[string]bool)
+	var walk func(value any, path string) error
+	walk = func(value any, path string) error {
+		switch v := value.(type) {
+		case map[string]any:
+			for key, child := range v {
+				if err := walk(child, path+"."+strconv.Quote(key)); err != nil {
+					return err
+				}
+			}
+		case []any:
+			for _, child := range v {
+				if err := walk(child, path+"[]"); err != nil {
+					return err
+				}
+			}
+		case nil:
+			held[path+"=null"] = true
+		case string:
+			held[path+"="+strconv.Quote(v)] = true
+		case bool:
+			held[path+"="+strconv.FormatBool(v)] = true
+		case float64:
+			held[path+"="+formatFloat(v, 64)] = true
+		default:
+			return fmt.Errorf("stored JSON holds %T, which JSON has no such value of", value)
 		}
-		if items, ok := leaf.Array(); ok && len(items) == 0 {
-			return nil
-		}
-		text, err := leaf.MarshalJSON()
-		if err != nil {
-			return err
-		}
-		terms = append(terms, leaf.GetPath().String()+"="+string(text))
 		return nil
-	},
-		client.TraverseJSONOnlyLeaves(),
-		client.TraverseJSONWithArrayIndexInPath(),
-		client.TraverseJSONVisitArrayElements(false),
-	)
-	if err != nil {
+	}
+	if err := walk(jsonValue(value), ""); err != nil {
 		return nil, err
 	}
+	terms := make([]string, 0, len(held))
+	for term := range held {
+		terms = append(terms, term)
+	}
+	sort.Strings(terms)
 	return terms, nil
+}
+
+// formatFloat writes a number as the index compares it, both zeros one.
+func formatFloat(number float64, bits int) string {
+	if number == 0 {
+		number = 0
+	}
+	return strconv.FormatFloat(number, 'g', -1, bits)
 }
 
 // jsonValue is a decoded CBOR value as Go's JSON reads one: every number a
@@ -320,5 +359,29 @@ func jsonValue(value any) any {
 		return string(v)
 	default:
 		return v
+	}
+}
+
+// headVersion is the collection version a document's head composite was
+// written at.
+func headVersion(s *store.Store, heads []cid.Cid) (string, error) {
+	raw, err := s.ReadBlock(heads[0])
+	if err != nil {
+		return "", err
+	}
+	value, err := car.Decode(raw)
+	if err != nil {
+		return "", err
+	}
+	block, _ := value.(map[string]any)
+	delta, _ := block["delta"].(map[string]any)
+	composite, _ := delta["composite"].(map[string]any)
+	switch version := composite["collectionVersionID"].(type) {
+	case string:
+		return version, nil
+	case cid.Cid:
+		return version.String(), nil
+	default:
+		return "", fmt.Errorf("head %s names no collection version", heads[0])
 	}
 }
