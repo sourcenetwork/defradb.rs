@@ -45,7 +45,6 @@ jobs:
         uses: actions/github-script@v9
         with:
           retries: 3
-          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const pr = context.payload.pull_request;
             let approved = false;

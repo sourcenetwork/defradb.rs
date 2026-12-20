@@ -56,7 +56,6 @@ jobs:
         uses: actions/github-script@v9
         with:
           retries: 3
-          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             // Pull requests that change nothing the qualification builds or runs skip it. Main,
             // manual runs, and anything not listed here as irrelevant always run.

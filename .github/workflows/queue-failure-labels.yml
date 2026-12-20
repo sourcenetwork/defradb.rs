@@ -29,7 +29,6 @@ jobs:
       - uses: actions/github-script@v9
         with:
           retries: 3
-          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const run = context.payload.workflow_run;
             // Jobs a pull request runs without a ci: label (only Format and

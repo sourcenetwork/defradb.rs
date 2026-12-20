@@ -40,7 +40,6 @@ jobs:
       - uses: actions/github-script@v9
         with:
           retries: 3
-          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const { owner, repo } = context.repo;
             const q = await github.graphql(`query($owner: String!, $repo: String!) {

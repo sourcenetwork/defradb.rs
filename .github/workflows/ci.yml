@@ -99,7 +99,6 @@ jobs:
       - uses: actions/github-script@v9
         with:
           retries: 3
-          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const sha = context.payload.pull_request.head.sha;
             const deadline = Date.now() + 10 * 60 * 1000;
@@ -168,7 +167,6 @@ jobs:
       - uses: actions/github-script@v9
         with:
           retries: 3
-          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const self = 'Stop at the first failure';
             // continue-on-error jobs: a failure there costs compile time, never the entry.
@@ -236,7 +234,6 @@ jobs:
           COMPILER_CACHE: ${{ vars.COMPILER_CACHE }}
         with:
           retries: 3
-          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const pr = context.eventName === 'pull_request';
             // Only the top of a stack runs CI: a pull request below it is tested by
@@ -663,7 +660,6 @@ jobs:
         uses: actions/github-script@v9
         with:
           retries: 3
-          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             let labels = [];
             if (context.eventName === 'pull_request') {
@@ -1632,7 +1628,6 @@ jobs:
         uses: actions/github-script@v9
         with:
           retries: 3
-          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const table = require('fs').readFileSync('testo-summary.md', 'utf8');
             const marker = '<!-- defradb-testo-summary -->';
@@ -1659,7 +1654,6 @@ jobs:
           COMMENT_ID: ${{ steps.summary-comment.outputs.comment_id }}
         with:
           retries: 3
-          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const body = require('fs').readFileSync('testo-comment.md', 'utf8');
             await github.rest.issues.updateComment({ ...context.repo, comment_id: Number(process.env.COMMENT_ID), body });
@@ -1757,7 +1751,6 @@ jobs:
         uses: actions/github-script@v9
         with:
           retries: 3
-          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const decision = new Map();
             const reviews = await github.paginate(github.rest.pulls.listReviews, {
@@ -1790,7 +1783,6 @@ jobs:
           TOP: ${{ needs.ci-scope.outputs.mirror }}
         with:
           retries: 3
-          retry-exempt-status-codes: '400,401,403,404,409,422'
           script: |
             const top = Number(process.env.TOP);
             const own = Number(context.payload.merge_group.head_ref.match(/\/pr-(\d+)-[0-9a-f]+$/)[1]);
