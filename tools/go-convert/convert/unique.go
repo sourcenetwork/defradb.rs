@@ -40,7 +40,7 @@ func checkUnique(s *store.Store, collections []collection, documents []document)
 		}
 		indexed := make(map[string]bool)
 		for _, index := range indexes {
-			for _, field := range index.Fields {
+			for _, field := range index.GetFields() {
 				indexed[field.Name] = true
 			}
 		}
@@ -70,11 +70,11 @@ func checkUnique(s *store.Store, collections []collection, documents []document)
 			// the conversion runs no migration, so it leaves such a document to
 			// the import's own check rather than refuse on values the index
 			// would never hold.
-			version, err := headVersion(s, doc.heads)
+			current, err := atVersion(s, doc.heads, owner.active.VersionID)
 			if err != nil {
 				return fmt.Errorf("document %s: %w", doc.ref.DocID, err)
 			}
-			if version != owner.active.VersionID {
+			if !current {
 				continue
 			}
 			stored, err := s.FieldValues(owner.shortID, doc.ref.DocShortID)
@@ -184,7 +184,7 @@ func fieldNamed(version client.CollectionVersion, name string) (client.Collectio
 
 // indexTerms is the terms one field's stored value puts in an index, nils left
 // out: the value of a scalar, each distinct element of an array, and each leaf
-// of a JSON value with its path, the way Go's index generators read them.
+// of a JSON value with its path, the way the restored node's index keys them.
 func indexTerms(kind client.FieldKind, value any) ([]string, error) {
 	if value == nil {
 		return nil, nil
@@ -362,26 +362,32 @@ func jsonValue(value any) any {
 	}
 }
 
-// headVersion is the collection version a document's head composite was
-// written at.
-func headVersion(s *store.Store, heads []cid.Cid) (string, error) {
-	raw, err := s.ReadBlock(heads[0])
-	if err != nil {
-		return "", err
+// atVersion says whether every head of a document was written at the version.
+func atVersion(s *store.Store, heads []cid.Cid, version string) (bool, error) {
+	for _, head := range heads {
+		raw, err := s.ReadBlock(head)
+		if err != nil {
+			return false, err
+		}
+		value, err := car.Decode(raw)
+		if err != nil {
+			return false, err
+		}
+		block, _ := value.(map[string]any)
+		delta, _ := block["delta"].(map[string]any)
+		composite, _ := delta["composite"].(map[string]any)
+		var written string
+		switch held := composite["collectionVersionID"].(type) {
+		case string:
+			written = held
+		case cid.Cid:
+			written = held.String()
+		default:
+			return false, fmt.Errorf("head %s names no collection version", head)
+		}
+		if written != version {
+			return false, nil
+		}
 	}
-	value, err := car.Decode(raw)
-	if err != nil {
-		return "", err
-	}
-	block, _ := value.(map[string]any)
-	delta, _ := block["delta"].(map[string]any)
-	composite, _ := delta["composite"].(map[string]any)
-	switch version := composite["collectionVersionID"].(type) {
-	case string:
-		return version, nil
-	case cid.Cid:
-		return version.String(), nil
-	default:
-		return "", fmt.Errorf("head %s names no collection version", heads[0])
-	}
+	return true, nil
 }
