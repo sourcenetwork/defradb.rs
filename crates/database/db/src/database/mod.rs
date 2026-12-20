@@ -51,6 +51,12 @@ pub struct DbOptions {
     /// - Authenticating with the ACP (Access Control Policy) system
     /// - Identifying this node in P2P interactions
     pub node_identity: Option<Arc<RawIdentity>>,
+    /// The DID of a node identity whose key this process does not hold: a
+    /// node whose identity is a registered remote signer
+    /// (`defra.backup.car.seal`). The signing store holds its signer, and a
+    /// backup's trailer is sealed through it; without one the node has no
+    /// key here to seal with.
+    pub node_identity_did: Option<String>,
     /// Fallback OpenAI-compatible embedding base URL.
     pub embedding_url: String,
     /// Fallback embedding model name.
@@ -121,6 +127,7 @@ impl std::fmt::Debug for DbOptions {
                         .unwrap_or_else(|_| "<invalid>".to_string())
                 }),
             )
+            .field("node_identity_did", &self.node_identity_did)
             .field("embedding_url", &self.embedding_url)
             .field("embedding_model", &self.embedding_model)
             .field(
@@ -160,6 +167,14 @@ impl DbOptions {
     /// Sets the node identity from an Arc for this database.
     pub fn with_node_identity_arc(mut self, identity: Arc<RawIdentity>) -> Self {
         self.node_identity = Some(identity);
+        self
+    }
+
+    /// Sets the DID of a node identity whose key this process does not hold:
+    /// a node whose identity is a registered remote signer
+    /// (`defra.backup.car.seal`).
+    pub fn with_node_identity_did(mut self, did: impl Into<String>) -> Self {
+        self.node_identity_did = Some(did.into());
         self
     }
 
@@ -411,6 +426,7 @@ pub struct DB {
     remote_inputs: crate::remote_inputs::RemoteInputs,
     /// Where the database's P2P work (pushes, replays, retries) runs its
     /// network waits: the node's network runtime. Set once at startup.
+    #[cfg(feature = "p2p")]
     network: regolith::sync::OnceCell<p2p::network::Network>,
     /// Owning handle to the KMS durable blockstore. The KMS adapter
     /// (`DbEncBlockStore`) references this weakly to avoid the
@@ -628,6 +644,7 @@ impl DB {
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
+            #[cfg(feature = "p2p")]
             network: regolith::sync::OnceCell::new(),
             kms_blockstore: regolith::sync::OnceCell::new(),
             nac_manager: regolith::sync::OnceCell::new(),
@@ -874,17 +891,21 @@ impl DB {
     /// on-demand network runtime, and P2P work is refused
     /// ([`Error::NetworkNotSet`]).
     pub fn set_network(&self, edge: edge::Edge) {
-        let p2p = self
+        #[cfg(feature = "p2p")]
+        let already_set = self
             .network
             .set(p2p::network::Network::on(edge.clone()))
-            .is_ok();
-        if !self.remote_inputs.set_edge(edge) || !p2p {
+            .is_err();
+        #[cfg(not(feature = "p2p"))]
+        let already_set = false;
+        if !self.remote_inputs.set_edge(edge) || already_set {
             tracing::warn!("the database's network runtime was already set; keeping the first");
         }
     }
 
     /// Where the database's P2P work runs its network waits: the runtime
     /// [`set_network`](Self::set_network) set.
+    #[cfg(feature = "p2p")]
     pub fn network(&self) -> Result<p2p::network::Network> {
         self.network.get().cloned().ok_or(Error::NetworkNotSet)
     }
@@ -1415,6 +1436,13 @@ impl DB {
             .node_identity
             .as_ref()
             .and_then(|id| id.did().ok())
+    }
+
+    /// The DID a node identity's key is registered under, when this process
+    /// holds no key for it: the node whose backup trailer a remote signer
+    /// seals (`defra.backup.car.seal`).
+    pub fn node_identity_did(&self) -> Option<&str> {
+        self.options.node_identity_did.as_deref()
     }
 
     /// The lens transform store this database runs its migrations on.
