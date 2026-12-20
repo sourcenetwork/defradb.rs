@@ -139,15 +139,19 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         (vera::VeraDocumentACP::new(Arc::new(provider)), publisher)
     };
     let (provider, publisher) = open_provider(&node).await;
+    assert!(!provider.hybrid_worker_enrolled().await.unwrap());
     let change = provider.stage_hybrid_worker().await.unwrap();
+    assert!(!provider.hybrid_worker_enrolled().await.unwrap());
     let enrollment = node
         .hybrid_enrollment_request(change, now() + 300)
         .await
         .unwrap();
     node.administer(&approved(enrollment)).await.unwrap();
+    assert!(provider.hybrid_worker_enrolled().await.unwrap());
     drop(provider);
     let (provider, reopened_publisher) = open_provider(&node).await;
     assert_eq!(reopened_publisher, publisher);
+    assert!(provider.hybrid_worker_enrolled().await.unwrap());
     let reader = reader_proof(&provider, namespace, &device_key, &key).await;
     for command in [
         SealedBulletinCommand::RegisterNamespace(namespace),

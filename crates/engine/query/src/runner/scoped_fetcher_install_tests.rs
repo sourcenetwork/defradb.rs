@@ -47,7 +47,7 @@ fn drop_alpha() -> Arc<super::BackstopDoctor> {
 }
 
 /// A runner whose installed set is `Alpha` alone.
-fn installed_alpha_only() -> QueryRunner<MockFetcher, OwnerRegistry> {
+fn installed_alpha_only() -> QueryRunner {
     let mut narrowed = DecidedCollections::new();
     narrowed.insert("Alpha");
     runner().with_backstop(Arc::new(narrowed))
@@ -150,7 +150,7 @@ fn fetcher() -> MockFetcher {
     fetcher
 }
 
-fn runner() -> QueryRunner<MockFetcher, OwnerRegistry> {
+fn runner() -> QueryRunner {
     QueryRunner::with_registry(fetcher(), collections(), OwnerRegistry)
         .with_mutator(RetryMutator::new(fetcher()))
 }
@@ -254,7 +254,7 @@ fn retried() -> PreparedMutations {
 /// The runner a batch and an explained batch are given: the executor hands
 /// them one that already carries the walk's set, so these tests install it
 /// here and check that the batch's own fetcher is guarded by it.
-fn installed() -> QueryRunner<MockFetcher, OwnerRegistry> {
+fn installed() -> QueryRunner {
     let mut narrowed = DecidedCollections::new();
     narrowed.insert("Phantom");
     runner().with_backstop(Arc::new(narrowed.without("Alpha")))

@@ -118,7 +118,7 @@ pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLE
 pub use services::{Priority, ALPN_MUX};
 pub use stream_protocols::{
     InboundStream, ProtocolRequest, StreamHandler, StreamProtocol, StreamRegistration,
-    MAX_STREAM_DEADLINE, RESERVED_TAG_PREFIX,
+    DEFAULT_MAX_STREAMS_PER_PEER, MAX_STREAM_DEADLINE, RESERVED_TAG_PREFIX,
 };
 pub use token::PincResponseToken;
 
@@ -166,4 +166,4 @@ where
 
 /// The sync coordinator over the pinc transport.
 #[cfg(not(target_arch = "wasm32"))]
-pub type PincSyncCoordinator = p2p::SyncCoordinator<PincTransport>;
+pub type PincSyncCoordinator = p2p::SyncCoordinator;

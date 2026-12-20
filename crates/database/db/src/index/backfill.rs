@@ -23,7 +23,7 @@ use storage::corekv::{Key, Store};
 use storage::keys::systemstore::ActionProgressKey;
 
 use crate::collection::Collection;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
 use crate::database::action::index_action_executions;
 use crate::database::action::{action_executions, ActionExecutionLease};
 use crate::database::spawn::spawn_task;
@@ -230,7 +230,7 @@ impl DB {
     /// Resume and await the unfinished index backfills of `collection_id`.
     /// Built indexes have no action record and are never touched. A backfill
     /// already running in this process is awaited, not restarted.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     pub(crate) async fn await_index_backfills(&self, collection_id: &str) -> Result<()> {
         let mut pending = Vec::new();
         {
@@ -313,7 +313,7 @@ impl DB {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     async fn check_backfill_settled(
         &self,
         collection_id: &str,

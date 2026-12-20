@@ -7,7 +7,6 @@ use super::handlers::handle_block_received;
 use super::result::ReplicationResult;
 use crate::sync::coordinator::SyncCoordinator;
 use crate::sync::merge::{BlockMetadata, MergeHandler};
-use crate::transport::P2PTransport;
 
 /// Process unmerged blocks from startup recovery.
 ///
@@ -33,12 +32,11 @@ use crate::transport::P2PTransport;
 /// Returns an error if:
 /// * The unmerged block list cannot be retrieved
 /// * One or more blocks failed to recover (returns `Error::RecoveryFailed`)
-pub async fn recover_unmerged<T, H>(
-    coordinator: Arc<SyncCoordinator<T>>,
+pub async fn recover_unmerged<H>(
+    coordinator: Arc<SyncCoordinator>,
     handler: Arc<H>,
 ) -> crate::Result<Vec<ReplicationResult>>
 where
-    T: P2PTransport,
     H: MergeHandler + 'static,
 {
     let config = ReplicationConfig {

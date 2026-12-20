@@ -423,20 +423,22 @@ async fn serve_hub<H, D>(
         false => Vec::new(),
     };
     let _ = ready.send(Ok((addr.ticket(), carriers)));
-    let runner = ep.clone();
-    // The hub's !Send endpoint lives on this pinned edge thread; its run
-    // loop, which also drives the relay role, stays on it too.
-    #[allow(clippy::disallowed_methods)]
-    let run = nuclei::spawn_local(async move {
-        if let Err(error) = runner.run().await {
-            warn!(%error, "pinc hub failed");
+    // Only run() drives relay I/O, including the shutdown grace period.
+    // Keep both futures scoped to the hub so joining it releases the socket.
+    let shutdown = async {
+        closing.closing().await;
+        if let Some(stats) = ep.relay_stats() {
+            info!(?stats, "pinc hub relay stopping");
         }
-    });
-    closing.closing().await;
-    if let Some(stats) = ep.relay_stats() {
-        info!(?stats, "pinc hub relay stopping");
+        ep.close().await;
+    };
+    nuclei::select! {
+        result = ep.run() => {
+            if let Err(error) = result {
+                warn!(%error, "pinc hub failed");
+            }
+        },
+        _ = shutdown => {}
     }
-    ep.close().await;
-    drop(run);
     debug!(relaying, "pinc hub stopped");
 }

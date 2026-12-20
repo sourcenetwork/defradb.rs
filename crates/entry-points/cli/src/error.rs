@@ -257,6 +257,26 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    /// A backup file that does not check out, as `defra.backup.car.verify`
+    /// and `defra.backup.car.verify.chain` name it.
+    #[error("{0}")]
+    CheckFailed(String),
+
+    /// A backup file that does not check out, carrying the database error that
+    /// says why, as `defra.backup.car.verify` and `defra.backup.car.compact`
+    /// name it.
+    #[error("{0}")]
+    CheckFailedDb(#[source] db::Error),
+
+    /// A chain whose files do not form one, named by the files' paths,
+    /// carrying the structured chain error (`defra.backup.car.verify.chain`).
+    #[error("{message}")]
+    ChainBroken {
+        message: String,
+        #[source]
+        error: db::backup::ChainError,
+    },
+
     #[error("collection not found: {0}")]
     CollectionNotFound(String),
 

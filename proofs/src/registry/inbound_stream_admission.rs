@@ -70,6 +70,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
+        name: "INV_ActiveWithinLimit / INV_Accounting / INV_ExcessNotServed: a peer never runs more than max_streams_per_peer handlers of one protocol, excess streams are refused busy, and only admitted streams run handlers",
+        axis: Tla,
+        anchor: "crates/database/pinc/src/stream_protocols.rs StreamProtocol::validate, StreamProtocol::max_streams_per_peer, Registered::acquire_stream, ProtocolStreams::acquire, ProtocolStreamLease; crates/database/pinc/src/serve.rs Node::serve_stream, serve_protocol",
+        model_ref: "MC_StreamLimit_{Green,Red_NoLimit}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/pinc/src/tests/protocol_streams.rs a_protocol_limit_resets_excess_streams_busy_before_the_handler; crates/database/pinc/src/stream_protocols.rs a_zero_stream_limit_is_refused; tools/integration-test/tests/testo/net/stream_protocols.rs a_peer_cannot_open_more_streams_than_the_protocol_allows",
+    },
+    Property {
+        family: "Inbound stream admission",
         name: "INV_FinishTruthful / INV_ReasonKept / INV_CountBounded / INV_BytesBounded",
         axis: Tla,
         anchor: "crates/database/pinc/src/protocol_stream.rs ProtocolSendStream::run, ProtocolSendStream::finish_ops, ProtocolSendStream::flush, ProtocolSendStream::answer, pump_send, bridge, HANDLER_SEND_AHEAD",
@@ -88,7 +97,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
-        name: "register_all_valid / register_serves_each_as_given / reserved_tags_find_nothing / unregistered_tags_find_nothing / a_repeated_tag_is_refused",
+        name: "register_all_valid / register_serves_each_as_given / reserved_tags_find_nothing / unregistered_tags_find_nothing / a_repeated_tag_is_refused / a_zero_stream_limit_is_refused",
         axis: Lean,
         anchor: "crates/database/pinc/src/stream_protocols.rs StreamProtocol::validate, StreamProtocols::new, StreamProtocols::get",
         model_ref: "StreamProtocols (lake build)",

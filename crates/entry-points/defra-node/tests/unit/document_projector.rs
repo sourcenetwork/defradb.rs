@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use acp::nac::{NodeACP, NodePermission};
+use acp::nac::{NodePermission, TransactionNodeACP};
 use document::{DocID, NormalValue};
 use identity::Did;
 use storage::namespace::Namespace;
@@ -46,7 +46,7 @@ impl db::DocumentMutationProjector for Projector {
             )
         });
         let source = format!("tool:{doc_id}");
-        let nac = NodeACP::new(Arc::new(
+        let nac = TransactionNodeACP::new(Arc::new(
             acp::zanzibar::store::TransactionZanzibarStore::new(view.sibling(Namespace::Acpstore)),
         ));
         nac.load()

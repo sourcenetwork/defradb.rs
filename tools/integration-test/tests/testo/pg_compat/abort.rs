@@ -29,7 +29,11 @@ struct Outcome {
 impl Session for AbortTransaction {
     type Output = ();
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         let outcome = query(&mut client, "CREATE TABLE Items (name TEXT)").await?;
         assert_eq!(outcome.status, b'I');
         assert!(outcome.error.is_none());

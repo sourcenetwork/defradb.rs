@@ -65,6 +65,9 @@ async fn administer(node: &Node, change: DeviceChange) -> SignedAdministrativeRe
 /// a block.
 async fn enroll_voter(laptop: &Node, phone: &Node) {
     caught_up(phone, laptop).await;
+    let identity = vera(phone).identity().await.unwrap();
+    let device: [u8; 32] = identity.as_ref().try_into().unwrap();
+    assert!(vera(laptop).device_voter(&device).await.unwrap().is_none());
     let request = vera(phone)
         .voter_enrollment_request(now() + 300)
         .await
@@ -91,6 +94,30 @@ async fn enroll_voter(laptop: &Node, phone: &Node) {
             .expect("a block");
     }
     caught_up(phone, laptop).await;
+    let key = vera(laptop).device_voter(&device).await.unwrap().unwrap();
+    assert_eq!(vera(phone).device_voter(&device).await.unwrap(), Some(key));
+    assert_eq!(
+        vera(laptop)
+            .successor_voter(&identity, height(laptop).await)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    let unlisted = DeviceKey::generate().unwrap().public_key();
+    assert_eq!(
+        vera(laptop)
+            .successor_voter(&unlisted, height(laptop).await)
+            .await
+            .unwrap(),
+        Some(false)
+    );
+    assert_eq!(
+        vera(laptop)
+            .successor_voter(&identity, u64::MAX)
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 /// Whether `node`'s state lists `key` and has not removed it.
@@ -370,10 +397,12 @@ fn a_backup_dials_the_address_its_active_device_moved_to_after_its_own_restart()
             .await
             .expect("the laptop reaches the phone where it bound");
         caught_up(&phone, &laptop).await;
-        eventually("the laptop announces itself to the phone", || async {
-            vera(&phone).active_address().await.ok().flatten() == Some(first)
-        })
-        .await;
+        assert_eq!(
+            edge.timeout(PATIENCE, vera(&phone).wait_for_active_address())
+                .await
+                .expect("the laptop announces itself to the phone"),
+            Some(first)
+        );
 
         // The laptop starts again on a port the system picks: the port it had
         // is free and another test may hold it by now. It finds the phone at
@@ -432,10 +461,12 @@ fn a_backup_dials_the_address_its_active_device_moved_to_after_its_own_restart()
         caught_up(&phone, &laptop).await;
         // The laptop announces itself to a connected device every few
         // seconds, so the restarted phone may catch up before it is told.
-        eventually("the restarted phone is told the moved address", || async {
-            vera(&phone).active_address().await.unwrap() == Some(moved)
-        })
-        .await;
+        assert_eq!(
+            edge.timeout(PATIENCE, vera(&phone).wait_for_active_address())
+                .await
+                .expect("the restarted phone is told the moved address"),
+            Some(moved)
+        );
 
         phone.shutdown().await.expect("phone shutdown");
         laptop.shutdown().await.expect("laptop shutdown");
