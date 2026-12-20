@@ -41,9 +41,10 @@
 #              the other, so they form one collection set, and a self-reference
 #              inside a set member: the fields no definition block carries
 #              (#4214, #4321).
-#   policied   a store with a policied collection, which the converter must
-#              refuse until phase 3 carries a policy's body (#4198); archived
-#              with the refusal it gave, and no store.car.
+#   policied   a collection under a document access policy: documents its
+#              owner holds, one shared with a reader, one with every actor, one
+#              shared with no one, and one added with no identity; with the
+#              policy's text (policy.yaml) and what each identity saw.
 #   unique     two documents sharing the value of a unique index Go added over
 #              them, which the restored node could not build,
 #              so the converter must refuse it naming both; archived with the
@@ -133,7 +134,15 @@ export DEFRA_LOG_LEVEL=error
 
 port="${CONVERT_FIXTURE_PORT:-19181}"
 p2p_port="${CONVERT_FIXTURE_P2P_PORT:-19171}"
-identity="028d53f37a19afb9a0dbc5b4be30c65731479ee8cfa0c9bc8f8bf198cc3c075f"
+# Seeds 1, 2 and 3 of the Rust harness's client identities
+# (tools/integration-test/src/scenario/identity.rs): 24 bytes of 0x11, then the
+# seed as a big-endian u64. The Rust tests ask as the same seeds, so a restored
+# node is asked as the identities the Go node answered.
+seed_key() { printf '111111111111111111111111111111111111111111111111%016x' "$1"; }
+owner_key="$(seed_key 1)"
+# Seed 2's DID, which `acp document relationship add` names it by. A wrong one
+# grants a stranger, and the Rust test asking as seed 2 sees nothing.
+reader_did="did:key:z7r8otaVCDgbS1VsaZyH4NP5sEDQ62zBFmAEsUrCqPktPQrEytwQu8ytVjAXd1LbHxi5xDXewYavXLf9K9wXSm8UR4gXd"
 
 policy='description: A Policy
 name: test
@@ -339,15 +348,35 @@ expected() {
         "$root/collections.json" > "$out"
 }
 
-# A store with a policied collection: phase 1 refuses it, since it carries the
-# policy reference but not the body (see issue #4198).
+# A collection under a document access policy, beside one under none: the
+# owner (seed 1) adds the policy and four documents, shares one with the reader
+# (seed 2) and one with every actor, and keeps one to itself; the fourth is
+# added with no identity, so no one registered it. The stranger (seed 3) is
+# granted nothing. The snapshot asks as each of them and as no one.
 fill_policied() {
     local root="$1"
     cli collection add 'type User { name: String }' >/dev/null
+    cli document add --collection-name User '{"name":"Ada"}' >/dev/null
     local policy_id
-    policy_id="$(cli acp document policy add -i "$identity" "$policy" | jq -r '.PolicyID')"
+    policy_id="$(cli acp document policy add -i "$owner_key" "$policy" | jq -r '.PolicyID')"
+    printf '%s\n' "$policy" > "$root/policy.yaml"
     cli collection add "type Article @policy(id: \"$policy_id\", resource: \"article\") { title: String }" >/dev/null
-    cli document add --identity "$identity" --collection-name Article '{"title":"Governed"}' >/dev/null
+    local governed shared
+    governed="$(cli query -i "$owner_key" 'mutation { add_Article(input: {title: "Governed"}) { _docID } }' |
+        jq -r '.data.add_Article[0]._docID')"
+    shared="$(cli query -i "$owner_key" 'mutation { add_Article(input: {title: "Shared"}) { _docID } }' |
+        jq -r '.data.add_Article[0]._docID')"
+    cli document add -i "$owner_key" --collection-name Article '{"title":"Private"}' >/dev/null
+    cli document add --collection-name Article '{"title":"Public"}' >/dev/null
+    # A history over the create, written by the owner.
+    cli query -i "$owner_key" \
+        'mutation { update_Article(filter: {title: {_eq: "Private"}}, input: {title: "Private, edited"}) { _docID } }' \
+        >/dev/null
+    cli acp document relationship add -i "$owner_key" -c Article --docID "$governed" \
+        -r reader -a "$reader_did" >/dev/null
+    cli acp document relationship add -i "$owner_key" -c Article --docID "$shared" \
+        -r reader -a '*' >/dev/null
+    asked_as=(1 2 3)
     cli collection describe > "$root/collections.json"
 }
 
@@ -422,40 +451,60 @@ fill_migrated() {
 # document's commits, and every `@branchable` collection's own commits. A
 # relation's ID field is left out, as the two nodes name it differently; the
 # relation itself names the same document on both.
+#
+# Each query is asked as every identity a fill named in `asked_as`, its seed
+# beside the answer, and then as no identity. The first identity asks for the
+# deleted documents too, and the commits are asked for every document it saw,
+# so an identity a document is hidden from is asked for its commits as well.
+# Only the first asks with `showDeleted`: the Go node at the pin never answers
+# it to an identity a document is hidden from, recursing until its stack
+# overflows.
 snapshot() {
     local root="$1"
-    local entries="[]" name fields request answer doc
+    local entries="[]" name fields request answer doc seed
     add_entry() {
         local reply
-        reply="$(cli query "$request" 2>/dev/null)"
+        if [[ -n "$seed" ]]; then
+            reply="$(cli query -i "$(seed_key "$seed")" "$request" 2>/dev/null)"
+        else
+            reply="$(cli query "$request" 2>/dev/null)"
+        fi
         if ! jq -e '.errors == null and .data != null' <<<"$reply" >/dev/null; then
             echo "error: the Go node refused the fixture's query $request: $reply" >&2
             return 1
         fi
         answer="$(jq -c '.data' <<<"$reply")"
-        entries="$(jq -c --arg request "$request" --argjson data "$answer" \
-            '. + [{request: $request, data: $data}]' <<<"$entries")"
+        entries="$(jq -c --arg request "$request" --arg seed "$seed" --argjson data "$answer" \
+            '. + [{request: $request, data: $data}
+                + (if $seed == "" then {} else {identity: ($seed | tonumber)} end)]' <<<"$entries")"
     }
-    while IFS=$'\t' read -r name fields; do
-        request="query { $name(showDeleted: true) { _docID _deleted $fields } }"
-        add_entry || return 1
-        local docs
-        docs="$(jq -r --arg name "$name" '.[$name][]._docID' <<<"$answer")"
-        request="query { $name { _docID } }"
-        add_entry || return 1
-        for doc in $docs; do
-            request="query { _commits(docID: \"$doc\") { cid docID height fieldName links { cid fieldName } } }"
+    rm -f "$scratch"/docs-*
+    local first=1
+    for seed in ${asked_as[@]+"${asked_as[@]}"} ""; do
+        while IFS=$'\t' read -r name fields; do
+            if [[ -n "$first" ]]; then
+                request="query { $name(showDeleted: true) { _docID _deleted $fields } }"
+                add_entry || return 1
+                jq -r --arg name "$name" '.[$name][]._docID' <<<"$answer" > "$scratch/docs-$name"
+            fi
+            request="query { $name { _docID } }"
             add_entry || return 1
-        done
-    done < <(jq -r '.[] | [.Name, ([.Fields[]
-            | select(.Name != "_docID")
-            | if (.Kind | type) == "object" then "\(.Name) { _docID }"
-              elif .RelationName == null then .Name
-              else empty end] | join(" "))] | @tsv' "$root/collections.json")
-    if jq -e 'any(.[]; .IsBranchable)' "$root/collections.json" >/dev/null; then
-        request='query { _commits(filter: {fieldName: {_eq: null}}) { cid height links { cid fieldName } } }'
-        add_entry || return 1
-    fi
+            for doc in $(cat "$scratch/docs-$name"); do
+                request="query { _commits(docID: \"$doc\") { cid docID height fieldName links { cid fieldName } } }"
+                add_entry || return 1
+            done
+        done < <(jq -r '.[] | [.Name, ([.Fields[]
+                | select(.Name != "_docID")
+                | if (.Kind | type) == "object" then "\(.Name) { _docID }"
+                  elif .RelationName == null then .Name
+                  else empty end] | join(" "))] | @tsv' "$root/collections.json")
+        if jq -e 'any(.[]; .IsBranchable)' "$root/collections.json" >/dev/null; then
+            request='query { _commits(filter: {fieldName: {_eq: null}}) { cid height links { cid fieldName } } }'
+            add_entry || return 1
+        fi
+        first=""
+    done
+    rm -f "$scratch"/docs-*
     jq . <<<"$entries" > "$root/documents.json"
 }
 
@@ -499,6 +548,7 @@ fixture() {
     local work="$out/.work-$name"
     rm -rf "$work" "$out/$name"
     mkdir -p "$work"
+    asked_as=()
 
     start_node "$work" "$@"
     "$fill_fn" "$work"
@@ -509,6 +559,7 @@ fixture() {
     mkdir -p "$out/$name"
     expected "$work" "$out/$name/expected.json"
     mv "$work/documents.json" "$out/$name/documents.json"
+    if [[ -f "$work/policy.yaml" ]]; then mv "$work/policy.yaml" "$out/$name/policy.yaml"; fi
     printf '%s\n' "$secret" > "$out/$name/secret"
     "$converter" "$work" -o "$out/$name/store.car" --created 1700000000000 --include-keys >/dev/null
     tar -C "$work" --exclude=./collections.json -cf - . |
@@ -518,10 +569,9 @@ fixture() {
         "$(du -h "$out/$name/store.car" | cut -f1) backup"
 }
 
-# fixture_refused <name> <fill> [<want>...]: a node the converter must refuse,
-# archived with the refusal it must give. The refusal must name each <want>;
-# with none, it must name the policied fixture's collection, policy and phase.
-# No store.car is written.
+# fixture_refused <name> <fill> <want>...: a node the converter must refuse,
+# archived with the refusal it must give, which must name each <want>. No
+# store.car is written.
 fixture_refused() {
     local name="$1" fill_fn="$2"; shift 2
     local wants=("$@")
@@ -536,13 +586,6 @@ fixture_refused() {
 
     mkdir -p "$out/$name"
     printf '%s\n' "$secret" > "$out/$name/secret"
-    # What the refusal must name, read before the describe goes.
-    if [[ ${#wants[@]} -eq 0 ]]; then
-        local policied_policy
-        policied_policy="$(jq -r '.[] | select(.Name == "Article") | .Policy.ID' \
-            "$work/collections.json" 2>/dev/null || true)"
-        wants=(Article "$policied_policy" "#4198")
-    fi
     rm -f "$work/collections.json"
     tar -C "$work" --exclude=./collections.json -cf - . |
         zstd -q -19 -o "$out/$name/node.tar.zst"
@@ -564,9 +607,9 @@ fixture_refused() {
     local refused want
     refused="$(cat "$out/$name/refusal.txt")"
     for want in "${wants[@]}"; do
-        if [[ -z "$want" || "$refused" != *"$want"* ]]; then
+        if [[ "$refused" != *"$want"* ]]; then
             printf 'error: the %s fixture was refused without naming %s: %s\n' \
-                "$name" "${want:-its collection policy}" "$refused" >&2
+                "$name" "$want" "$refused" >&2
             exit 1
         fi
     done
@@ -585,7 +628,7 @@ for name in "${names[@]}"; do
         chunked) fixture "$name" --chunked ;;
         migrated) fixture "$name" fill_migrated ;;
         relations) fixture "$name" fill_relations ;;
-        policied) fixture_refused "$name" fill_policied ;;
+        policied) fixture "$name" fill_policied ;;
         unique) fixture_refused "$name" fill_unique Dup dup_code "unique index" ;;
         *) echo "error: unknown fixture $name" >&2; exit 1 ;;
     esac

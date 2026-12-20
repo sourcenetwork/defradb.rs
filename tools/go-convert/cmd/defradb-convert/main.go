@@ -10,17 +10,18 @@
 // A version's lens migrations are carried with their wasm, so reads through a
 // migration still migrate on the Rust node. Its relation fields, both sides
 // with the shape of each field no definition block carries, and the collection
-// set a circular schema makes are carried too.
+// set a circular schema makes are carried too. Document access control is
+// carried from the node's local document ACP store: every policy, as the Rust
+// node builds it from the same definition, and every relationship on a carried
+// document or `@branchable` collection, its owner included.
 //
 // What is not carried, because a backup of this format holds none of it:
 // searchable-encryption indexes and the tags they keep, which the Rust node
 // re-creates after the migration; node access control (NAC), whose grants the
 // operator re-adds on the Rust node; and the node's own keys and identity.
-// A store holding a policied collection is refused rather than converted: the
-// policy's body and relationships live in the node's separate ACP store, and a
-// reference alone would let the Rust node synthesize a policy nobody chose. A
-// store holding a migration placeholder is refused too, since Go mints a
-// version it holds no definition of.
+// A store holding a migration placeholder is refused, since Go mints a version
+// it holds no definition of, and so is document access control the Rust node
+// cannot hold, by name.
 package main
 
 import (
@@ -52,7 +53,10 @@ node has the same document IDs and commits; deleted documents stay deleted. A
 version's lens migrations are carried, with their wasm, so reads through a
 migration still migrate. Its relation fields and collection set are carried
 too. Indexes are rebuilt by the restore, so a store two of whose documents share
-a unique index's value is refused, naming them.
+a unique index's value is refused, naming them. Document access control is
+carried from the node's local document ACP store: every policy, and every
+relationship on a carried document or @branchable collection, its owner
+included, so the restored node shows each identity what the Go node showed it.
 
 Not carried, because this backup format holds none of it:
   - searchable-encryption indexes: the Rust node re-creates them after the
@@ -60,15 +64,16 @@ Not carried, because this backup format holds none of it:
   - node access control (NAC): the operator re-grants it on the Rust node;
   - the node's keys and identity.
 
-A store holding a policied collection, a collection with a field default or an
-array size constraint, a GraphQL interface collection, a migration placeholder,
-a view whose query has a lens transform, a materialized view, or a collection
-that generates embedding vectors automatically is refused by name rather than
-converted: this backup format does not carry a policy's body, a field default
-or size constraint, an interface's embedded-only bit, a placeholder's
-definition, a view's transform or materialization, or an embedding
-configuration. A backup path inside the source node's root is refused before
-anything is written.
+A store holding a collection with a field default or an array size constraint,
+a GraphQL interface collection, a migration placeholder, a view whose query has
+a lens transform, a materialized view, or a collection that generates embedding
+vectors automatically is refused by name rather than converted: this backup
+format does not carry a field default or size constraint, an interface's
+embedded-only bit, a placeholder's definition, a view's transform or
+materialization, or an embedding configuration. So is a policy the Rust node
+would refuse to add, a policied collection whose policy the node's local
+document ACP store does not hold, and an archived relationship. A backup path
+inside the source node's root is refused before anything is written.
 `
 
 func main() {

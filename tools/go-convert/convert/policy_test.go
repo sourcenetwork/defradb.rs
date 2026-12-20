@@ -1,0 +1,202 @@
+package convert
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+// The fixture's policy, as the Go node held it.
+const fixturePolicy = `description: A Policy
+name: test
+resources:
+- name: article
+  permissions:
+  - expr: reader
+    name: read
+  - expr: writer
+    name: update
+  - name: delete
+  relations:
+  - name: reader
+    types:
+    - actor
+  - name: writer
+    types:
+    - actor`
+
+// TestAPolicyBodyIsTheOneTheRustNodeBuilds requires the body of a Go policy
+// to be the policy the Rust node builds from the same text, under the Go
+// policy's ID: `owner` first in each resource, each permission computed as
+// `owner` and its expression (`owner` alone with none), each relation's types
+// its subject restriction, and an actor resource with the actor's relations.
+func TestAPolicyBodyIsTheOneTheRustNodeBuilds(t *testing.T) {
+	body, err := policyBody("go-id", fixturePolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := `{"computed_userset":{"relation":"owner"}}`
+	want := `{"id":"go-id","name":"test","description":"A Policy",` +
+		`"actor":{"name":"actor","relations":[]},"resources":[{"name":"article","relations":[` +
+		`{"name":"owner","expression":"this","subject_restriction":null,"manages":[]},` +
+		`{"name":"reader","expression":"this","subject_restriction":"Actor","manages":[]},` +
+		`{"name":"writer","expression":"this","subject_restriction":"Actor","manages":[]},` +
+		`{"name":"read","expression":{"union":[` + owner + `,{"computed_userset":{"relation":"reader"}}]},` +
+		`"subject_restriction":null,"manages":[]},` +
+		`{"name":"update","expression":{"union":[` + owner + `,{"computed_userset":{"relation":"writer"}}]},` +
+		`"subject_restriction":null,"manages":[]},` +
+		`{"name":"delete","expression":` + owner + `,"subject_restriction":null,"manages":[]}]}],` +
+		`"attributes":{}}`
+	if body != want {
+		t.Fatalf("body\n got %s\nwant %s", body, want)
+	}
+}
+
+// TestADefraPolicyReadsThroughWrite requires a policy of the Defra
+// specification to let `write` read, as the Rust node builds it, and to carry
+// its specification, attributes, documentation, managed relations, collection
+// rule and every kind of subject type.
+func TestADefraPolicyReadsThroughWrite(t *testing.T) {
+	definition := `name: p
+spec: Defra
+meta:
+  k: v
+actor:
+  relations:
+  - name: friend
+    types: [actor:individual]
+resources:
+- name: doc
+  description: d
+  collection:
+    create: owner
+  permissions:
+  - name: read
+    expr: reader + group->member
+  - name: write
+    doc: w
+  relations:
+  - name: reader
+    doc: r
+    manages: [group]
+    types: [actor, group->member, group]
+  - name: group
+- name: group
+  permissions:
+  - name: read
+  - name: write
+  relations:
+  - name: member
+    types: [actor]`
+	body, err := policyBody("id", definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy map[string]any
+	if err := json.Unmarshal([]byte(body), &policy); err != nil {
+		t.Fatal(err)
+	}
+	if policy["specification"] != "defra" {
+		t.Errorf("specification: %v", policy["specification"])
+	}
+	if got, _ := json.Marshal(policy["attributes"]); string(got) != `{"k":"v"}` {
+		t.Errorf("attributes: %s", got)
+	}
+	actor, _ := json.Marshal(policy["actor"])
+	if want := `{"name":"actor","relations":[{"expression":"this","manages":[],"name":"friend",` +
+		`"subject_restriction":"Entity"}]}`; string(actor) != want {
+		t.Errorf("actor\n got %s\nwant %s", actor, want)
+	}
+	doc := policy["resources"].([]any)[0].(map[string]any)
+	if doc["description"] != "d" || doc["collection_create"] != "owner" {
+		t.Errorf("resource: %v", doc)
+	}
+	relations, _ := json.Marshal(doc["relations"])
+	for _, want := range []string{
+		`{"description":"r","expression":"this","manages":["group"],"name":"reader",` +
+			`"subject_restriction":{"AnyOf":["Actor",{"EntitySet":{"relation":"member","resource":"group"}},` +
+			`{"EntitySet":{"relation":"","resource":"group"}}]}}`,
+		`{"expression":{"union":[{"union":[{"computed_userset":{"relation":"owner"}},{"union":[` +
+			`{"computed_userset":{"relation":"reader"}},{"tuple_to_userset":{"computed_relation":"member",` +
+			`"tuple_relation":"group"}}]}]},{"computed_userset":{"relation":"write"}}]},"manages":[],` +
+			`"name":"read","subject_restriction":null}`,
+		`{"description":"w","expression":{"computed_userset":{"relation":"owner"}},"manages":[],` +
+			`"name":"write","subject_restriction":null}`,
+	} {
+		if !strings.Contains(string(relations), want) {
+			t.Errorf("relations hold no %s:\n%s", want, relations)
+		}
+	}
+}
+
+// TestAnExpressionParsesAsTheRustNodeParsesIt requires `+`, `&` and `-` to
+// bind equally from the left, parentheses to group, a union of unions and an
+// intersection of intersections to flatten, and an arrow to be a tuple to
+// userset rather than a difference.
+func TestAnExpressionParsesAsTheRustNodeParsesIt(t *testing.T) {
+	for _, tc := range []struct{ expr, want string }{
+		{"_this", `"this"`},
+		{"a + b + c", `{"union":[{"computed_userset":{"relation":"a"}},{"computed_userset":{"relation":"b"}},` +
+			`{"computed_userset":{"relation":"c"}}]}`},
+		{"a + (b + c)", `{"union":[{"computed_userset":{"relation":"a"}},{"computed_userset":{"relation":"b"}},` +
+			`{"computed_userset":{"relation":"c"}}]}`},
+		{"a + b - c & d", `{"intersection":[{"difference":{"base":{"union":[{"computed_userset":` +
+			`{"relation":"a"}},{"computed_userset":{"relation":"b"}}]},"subtract":{"computed_userset":` +
+			`{"relation":"c"}}}},{"computed_userset":{"relation":"d"}}]}`},
+		{"a & (b - c)", `{"intersection":[{"computed_userset":{"relation":"a"}},{"difference":{"base":` +
+			`{"computed_userset":{"relation":"b"}},"subtract":{"computed_userset":{"relation":"c"}}}}]}`},
+		{"((x->y))", `{"tuple_to_userset":{"computed_relation":"y","tuple_relation":"x"}}`},
+		{"a-b", `{"difference":{"base":{"computed_userset":{"relation":"a"}},"subtract":` +
+			`{"computed_userset":{"relation":"b"}}}}`},
+	} {
+		parsed, err := parseExpression(tc.expr)
+		if err != nil {
+			t.Errorf("%q: %v", tc.expr, err)
+			continue
+		}
+		got, err := json.Marshal(parsed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Compared as values: a map marshals its keys sorted.
+		var gotValue, wantValue any
+		_ = json.Unmarshal(got, &gotValue)
+		_ = json.Unmarshal([]byte(tc.want), &wantValue)
+		gotJSON, _ := json.Marshal(gotValue)
+		wantJSON, _ := json.Marshal(wantValue)
+		if string(gotJSON) != string(wantJSON) {
+			t.Errorf("%q\n got %s\nwant %s", tc.expr, gotJSON, wantJSON)
+		}
+	}
+	for _, expr := range []string{"", "a->b->c", "a +", "1a", "a->", "(a"} {
+		if _, err := parseExpression(expr); err == nil {
+			t.Errorf("%q parsed", expr)
+		}
+	}
+}
+
+// TestAPolicyTheRustNodeRefusesIsNotTranslated requires each definition the
+// Rust node refuses to add to be refused here too, rather than carried as a
+// body the restore stores unchecked or refuses midway.
+func TestAPolicyTheRustNodeRefusesIsNotTranslated(t *testing.T) {
+	for name, definition := range map[string]string{
+		"unknown key":       "name: p\nresources: []\nextra: 1",
+		"no name":           "resources: []",
+		"owner in expr":     "name: p\nresources:\n- name: r\n  permissions:\n  - name: read\n    expr: owner",
+		"unknown relation":  "name: p\nresources:\n- name: r\n  permissions:\n  - name: read\n    expr: nobody",
+		"declared owner":    "name: p\nresources:\n- name: r\n  relations:\n  - name: owner",
+		"reserved resource": "name: p\nresources:\n- name: actor",
+		"twice":             "name: p\nresources:\n- name: r\n  relations:\n  - name: a\n  - name: a",
+		"unknown type":      "name: p\nresources:\n- name: r\n  relations:\n  - name: a\n    types: [nowhere]",
+		"unknown spec":      "name: p\nspec: other",
+		"defra without write": "name: p\nspec: defra\nresources:\n- name: r\n  permissions:\n" +
+			"  - name: read",
+		"bad expression": "name: p\nresources:\n- name: r\n  relations:\n  - name: a\n" +
+			"  permissions:\n  - name: read\n    expr: a +",
+		"go short form": "name: p\nresources:\n  r:\n    relations:\n      a: {}",
+	} {
+		if body, err := policyBody("id", definition); err == nil {
+			t.Errorf("%s: translated to %s", name, body)
+		}
+	}
+}

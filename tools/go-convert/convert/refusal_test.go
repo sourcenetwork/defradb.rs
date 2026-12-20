@@ -473,18 +473,18 @@ func TestWriteFileRefusesASourceDirectorySynlinkedOutsideTheStore(t *testing.T) 
 // behind: the file it was asked for does not exist afterwards, and one that was
 // already there is untouched.
 func TestARefusalWritesNoFile(t *testing.T) {
-	dir := filepath.Join("..", "fixtures", "policied")
+	dir := filepath.Join("..", "fixtures", "unique")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
 	s, err := store.Open(root)
 	if err != nil {
-		t.Fatalf("open the policied fixture: %v", err)
+		t.Fatalf("open the unique fixture: %v", err)
 	}
 	defer s.Close()
 
 	out := filepath.Join(t.TempDir(), "backup.car")
 	if _, err := convert.WriteFile(out, s, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err == nil {
-		t.Fatal("the policied store converted")
+		t.Fatal("the unique fixture's store converted")
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Fatalf("a refused conversion left a file at %s: %v", out, err)
@@ -496,7 +496,7 @@ func TestARefusalWritesNoFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := convert.WriteFile(existing, s, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err == nil {
-		t.Fatal("the policied store converted onto an existing file")
+		t.Fatal("the unique fixture's store converted onto an existing file")
 	}
 	kept, err := os.ReadFile(existing)
 	if err != nil {

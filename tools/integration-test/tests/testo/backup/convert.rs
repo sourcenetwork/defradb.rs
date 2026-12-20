@@ -13,8 +13,8 @@
 use std::path::{Path, PathBuf};
 
 use integration_test::actions::{
-    Actions, AddDoc, GetCollections, ImportBackup, InspectBackup, NewNode, ReadBackup, Request,
-    SetActiveCollectionVersion, UpdateDoc, VerifyBackup,
+    Actions, AddDACActorRelationship, AddDoc, GetCollections, ImportBackup, InspectBackup, NewNode,
+    ReadBackup, Request, SetActiveCollectionVersion, UpdateDoc, VerifyBackup,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -29,9 +29,17 @@ const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, Cl
 /// The fixtures `tools/go-convert/fixtures.sh` writes, each a Go node's store
 /// and the converter's backup for it: the Go default (encrypted at rest), a
 /// store with at-rest encryption off, a store whose blocks are chunks, one
-/// with a lens migration and a vector index, and one whose collections hold
-/// relations a definition block carries no field of.
-const FIXTURES: &[&str] = &["encrypted", "plain", "chunked", "migrated", "relations"];
+/// with a lens migration and a vector index, one whose collections hold
+/// relations a definition block carries no field of, and one with a
+/// collection under a document access-control policy.
+const FIXTURES: &[&str] = &[
+    "encrypted",
+    "plain",
+    "chunked",
+    "migrated",
+    "relations",
+    "policied",
+];
 
 /// The directory the fixtures are read from: `DEFRA_CONVERT_FIXTURES` when set,
 /// which CI points at fixtures the pinned Go node generated in that run, else
@@ -109,10 +117,11 @@ fn expected_collections(name: &str) -> Value {
 }
 
 /// The queries the Go node answered about its documents and their commits,
-/// each with the Go node's answer: every collection's documents, deleted ones
-/// included, its live documents alone, every document's commits, and every
+/// each with the Go node's answer and the client identity (a harness seed) it
+/// was asked as, if any: every collection's documents, deleted ones included,
+/// its live documents alone, every document's commits, and every
 /// `@branchable` collection's own commits.
-fn go_documents(name: &str) -> Vec<(String, Value)> {
+fn go_documents(name: &str) -> Vec<(String, Value, Option<u64>)> {
     let text = std::fs::read_to_string(fixture(name, "documents.json"))
         .expect("read the fixture's documents.json");
     let entries: Vec<Value> =
@@ -124,20 +133,26 @@ fn go_documents(name: &str) -> Vec<(String, Value)> {
                 .as_str()
                 .expect("each documents.json entry names its request")
                 .to_owned();
-            (request, entry["data"].clone())
+            (request, entry["data"].clone(), entry["identity"].as_u64())
         })
         .collect()
 }
 
-/// How many documents the Go node held in `collection`, deleted ones included:
-/// its answer to the collection's `showDeleted` query.
-fn go_document_count(name: &str, collection: &str) -> usize {
+/// The Go node's answer to `collection`'s `showDeleted` query: every document
+/// it held there, deleted ones included. The fixture asks it as the first
+/// identity it asks as, one that sees every document.
+fn go_held_documents(name: &str, collection: &str) -> Vec<Value> {
     let request = format!("query {{ {collection}(showDeleted: true) ");
     go_documents(name)
         .into_iter()
-        .find(|(held, _)| held.starts_with(&request))
-        .and_then(|(_, data)| data[collection].as_array().map(Vec::len))
+        .find(|(held, _, _)| held.starts_with(&request))
+        .and_then(|(_, data, _)| data[collection].as_array().cloned())
         .unwrap_or_else(|| panic!("fixture {name} holds no query of {collection}'s documents"))
+}
+
+/// How many documents the Go node held in `collection`, deleted ones included.
+fn go_document_count(name: &str, collection: &str) -> usize {
+    go_held_documents(name, collection).len()
 }
 
 /// The Go node's answer, matched in any order at every list: neither node
@@ -191,8 +206,9 @@ fn reported(name: &str, collection: &str, key: &str) -> Value {
 
 /// What the archive reader must see in a converted backup: a CAR header rooting
 /// the header record, every block after the blocks it links, no block twice,
-/// and one version record per collection, oldest first, saying whether that
-/// version is active.
+/// one version record per collection, oldest first, saying whether that
+/// version is active, and one policy record per policy a collection is under
+/// (each fixture's Go node holds no other).
 ///
 /// The order is asserted, not just the set: an importer needs a version after
 /// the version it migrated from, so a file that writes the active version first
@@ -202,6 +218,7 @@ fn expected_layout(name: &str) -> Value {
     collections
         .sort_by_key(|collection| collection["Name"].as_str().unwrap_or_default().to_owned());
     let mut versions = Vec::new();
+    let mut policies = std::collections::BTreeSet::new();
     for collection in collections {
         let collection_name = collection["Name"].as_str().unwrap_or_default().to_owned();
         // A version the Go node superseded is written too, inactive, and before
@@ -210,12 +227,16 @@ fn expected_layout(name: &str) -> Value {
             versions.push(json!({ "collection": collection_name, "active": false }));
         }
         versions.push(json!({ "collection": collection_name, "active": true }));
+        if let Some(policy) = collection["Policy"]["ID"].as_str() {
+            policies.insert(policy.to_owned());
+        }
     }
     m::object(json!({
         "root": "header",
         "linksFirst": true,
         "blocksOnce": true,
         "versions": json!(versions),
+        "policies": policies.len(),
     }))
 }
 
@@ -398,27 +419,146 @@ fn a_restored_branchable_collection_takes_a_document() {
     ]);
 }
 
-/// A store holding a policied collection is refused until phase 3 carries the
-/// policy's body: a reference alone would let the restore synthesize a default
-/// body under the Go node's policy ID, which is a policy nobody chose.
+/// The Go node's DocID of the policied fixture's `Article` titled `title`.
+fn policied_document(title: &str) -> String {
+    go_held_documents("policied", "Article")
+        .into_iter()
+        .find(|document| document["title"] == title)
+        .and_then(|document| document["_docID"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("the policied fixture holds no Article titled {title}"))
+}
+
+/// `Article`'s titles, asked on db0 as client identity `seed` (none when
+/// `None`), must be `titles`, in any order.
+fn articles_as(seed: Option<u64>, titles: &[&str]) -> Actions {
+    let titles = titles
+        .iter()
+        .map(|title| json!({ "title": title }))
+        .collect::<Vec<_>>();
+    Request {
+        request: "query { Article { title } }".into(),
+        expected_data: json!({ "Article": m::unordered(json!(titles)) }),
+        common: Common {
+            identity_seed: seed,
+            ..on("db0")
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+/// A Go node's document access control is restored with its documents: the
+/// owner (client identity 1) reads every document it added, the reader it
+/// granted (2) reads the one shared with it, and a stranger (3) and no identity
+/// read only the one shared with every actor and the one no one registered. A
+/// stranger reads no commit of a document hidden from it. The grants are the
+/// Go node's relationships, not a reading of them: granting the reader again
+/// finds the grant already there, and the owner, whose ownership came with the
+/// document, can still grant the stranger, who then reads that document too.
 #[test]
 #[mantra_macros::req_test("defra.backup.convert.go.policy")]
-fn a_policied_store_is_refused_rather_than_restored_under_a_synthesized_policy() {
-    let refusal = std::fs::read_to_string(fixture("policied", "refusal.txt"))
-        .expect("read the policied fixture's refusal");
-    let refusal = refusal.trim();
-    assert!(
-        refusal.contains("#4198"),
-        "the refusal names no phase to wait for: {refusal}"
-    );
-    assert!(
-        refusal.contains("Article"),
-        "the refusal names no collection: {refusal}"
-    );
-    // That the refusal leaves no file behind is asserted at the converter, in
-    // `tools/go-convert`'s `TestARefusalWritesNoFile`: this suite reads fixtures
-    // the generator wrote, so a missing `store.car` here would only say the
-    // generator removed it.
+#[mantra_macros::req_test("defra.backup.convert.go.relationships")]
+fn a_restored_policy_shows_each_identity_what_the_go_node_showed_it() {
+    let governed = policied_document("Governed");
+    let private = policied_document("Private, edited");
+    let commits_as = |seed: u64, expected: Value| -> Actions {
+        Request {
+            request: format!("query {{ _commits(docID: \"{private}\") {{ docID }} }}").into(),
+            expected_data: json!({ "_commits": expected }),
+            common: Common {
+                identity_seed: Some(seed),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    let grant = |document: &str, reader: u64, existed: bool| -> Actions {
+        AddDACActorRelationship {
+            collection: "Article".into(),
+            doc_id: document.into(),
+            relation: "reader".into(),
+            target_identity_seed: Some(reader),
+            expected_data: json!({ "existedAlready": existed }),
+            common: Common {
+                identity_seed: Some(1),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    // The private document's create and its update: a composite and a field
+    // commit each.
+    let private_commits = json!([
+        { "docID": private },
+        { "docID": private },
+        { "docID": private },
+        { "docID": private },
+    ]);
+    run(vec![
+        node("db0"),
+        import("policied", "db0"),
+        articles_as(
+            Some(1),
+            &["Governed", "Shared", "Private, edited", "Public"],
+        ),
+        articles_as(Some(2), &["Governed", "Shared", "Public"]),
+        articles_as(Some(3), &["Shared", "Public"]),
+        articles_as(None, &["Shared", "Public"]),
+        commits_as(1, private_commits),
+        commits_as(3, json!([])),
+        grant(&governed, 2, true),
+        grant(&private, 3, false),
+        articles_as(Some(3), &["Shared", "Private, edited", "Public"]),
+    ]);
+}
+
+/// The policy a converted backup carries is the one the Rust node builds from
+/// the Go node's definition, under the Go node's ID: the policy record's body
+/// equals what `add_policy` would store for the fixture's `policy.yaml`, but
+/// for the ID, which the Go node chose.
+#[test]
+#[mantra_macros::req_test("defra.backup.convert.go.policy")]
+fn a_converted_policy_is_the_one_the_rust_node_builds_from_its_definition() {
+    let definition = std::fs::read_to_string(fixture("policied", "policy.yaml"))
+        .expect("read the policied fixture's policy.yaml");
+    let id = reported("policied", "Article", "Policy")["ID"]
+        .as_str()
+        .expect("the fixture's Article is under a policy")
+        .to_owned();
+    let parsed = acp::policy_yaml::parse_policy_yaml(&definition).expect("parse policy.yaml");
+    let mut expected = acp::policy_yaml::build_policy(&parsed, 0).expect("build the policy");
+    expected.id = id.clone();
+
+    let bytes = std::fs::read(fixture("policied", "store.car")).expect("read store.car");
+    let mut reader = car::ArchiveReader::new(car::ReaderOptions::default()).expect("a reader");
+    let mut bodies = Vec::new();
+    let mut rest = bytes.as_slice();
+    loop {
+        let (now, later) = rest.split_at(reader.input_room().min(rest.len()));
+        if now.is_empty() {
+            reader.end();
+        } else {
+            reader.feed(now).expect("the backup reads");
+        }
+        while let Some(event) = reader.next_event().expect("the backup reads") {
+            if let car::Event::Record(car::Record::State(car::StateRecord::Policy(policy))) = event
+            {
+                bodies.push((policy.id, policy.body));
+            }
+        }
+        if now.is_empty() {
+            break;
+        }
+        rest = later;
+    }
+    let [(record_id, body)] = bodies.as_slice() else {
+        panic!("the backup holds {} policy records, want 1", bodies.len());
+    };
+    assert_eq!(record_id, &id);
+    let carried: acp::Policy = serde_json::from_str(body).expect("the body is a policy");
+    assert_eq!(carried, expected);
 }
 
 /// The relations a Go node held are restored field by field: both sides of
@@ -641,22 +781,27 @@ fn a_restored_migration_migrates_and_a_vector_index_builds() {
 /// older version reads through its migration, and every document's `_commits`
 /// and every `@branchable` collection's own are the Go node's commits, with
 /// its CIDs, heights, field names and links. Each answer is the one the Go
-/// node gave to the same query.
+/// node gave to the same query, asked as the same identity: under a policy,
+/// each identity sees the documents and commits the Go node showed it.
 #[test]
 #[mantra_macros::req_test("defra.backup.convert.go.documents")]
 #[mantra_macros::req_test("defra.backup.convert.go.keys")]
 #[mantra_macros::req_test("defra.backup.convert.go.chunked")]
 #[mantra_macros::req_test("defra.backup.convert.go.branchable")]
 #[mantra_macros::req_test("defra.backup.convert.go.lens")]
+#[mantra_macros::req_test("defra.backup.convert.go.relationships")]
 fn a_converted_backup_restores_the_go_nodes_documents_and_their_history() {
     for name in FIXTURES {
         let mut actions = vec![node("db0"), import(name, "db0")];
-        for (request, data) in go_documents(name) {
+        for (request, data, identity) in go_documents(name) {
             actions.push(
                 Request {
                     request: request.into(),
                     expected_data: unordered(data),
-                    common: on("db0"),
+                    common: Common {
+                        identity_seed: identity,
+                        ..on("db0")
+                    },
                     ..Default::default()
                 }
                 .into(),

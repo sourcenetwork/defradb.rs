@@ -1,0 +1,66 @@
+[
+  {
+    "CollectionID": "bafyreiaocr7a6mjluzdjc37jla45n6dkxaoltdeu2llt2qyyybhpuackwu",
+    "Fields": [
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreihqzhiz3iwro4jozp6kphq4sosg6ccoqcbiaf7rg5dmvea7aux55a",
+        "IsPrimary": false,
+        "Kind": 1,
+        "Name": "_docID",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 0
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreihfb2izf5akjuua5jkijrgsgievsspboopupjq2its25owgle5pzm",
+        "IsPrimary": false,
+        "Kind": 11,
+        "Name": "title",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 1
+      }
+    ],
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "Article",
+    "Policy": {
+      "ID": "6059b03eebbc5c2a461679ead463004170b22010638939e91a46925e7c2657dd",
+      "ResourceName": "article"
+    },
+    "VersionID": "bafyreiaocr7a6mjluzdjc37jla45n6dkxaoltdeu2llt2qyyybhpuackwu"
+  },
+  {
+    "CollectionID": "bafyreibhpgygzsmki22sql5ejzcojrrxbc5iuhpydhdzxul5w2znc7zrgu",
+    "Fields": [
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreihqzhiz3iwro4jozp6kphq4sosg6ccoqcbiaf7rg5dmvea7aux55a",
+        "IsPrimary": false,
+        "Kind": 1,
+        "Name": "_docID",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 0
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreiaezc5g33yzhyzcgbyiv476lovyztyoliotzksdfogoep5ktgpedq",
+        "IsPrimary": false,
+        "Kind": 11,
+        "Name": "name",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 1
+      }
+    ],
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "User",
+    "VersionID": "bafyreibhpgygzsmki22sql5ejzcojrrxbc5iuhpydhdzxul5w2znc7zrgu"
+  }
+]

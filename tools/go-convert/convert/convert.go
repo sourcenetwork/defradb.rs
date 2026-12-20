@@ -65,13 +65,18 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 		return nil, fmt.Errorf("the store holds no collection: is it a DefraDB node's data directory?")
 	}
 	// Every refusal a document can bring comes before the file's first byte:
-	// a history that is not whole, a missing or unallowed key, and documents
-	// the restored node could not build a unique index over.
+	// a history that is not whole, a missing or unallowed key, documents the
+	// restored node could not build a unique index over, and document access
+	// control the Rust node cannot hold.
 	documents, branches, err := planDocuments(s, collections, options.IncludeKeys)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkUnique(s, collections, documents); err != nil {
+		return nil, err
+	}
+	access, err := planAccess(s, collections, documents, branches)
+	if err != nil {
 		return nil, err
 	}
 
@@ -110,6 +115,14 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 		})
 	}
 
+	// The policies come after every version record and before the migrations,
+	// as the Rust exporter writes them: an import stores them before it names
+	// a version's policy.
+	for _, policy := range access.policies {
+		if err := archive.Policy(policy); err != nil {
+			return nil, fmt.Errorf("policy %s: %w", policy.ID, err)
+		}
+	}
 	// The migrations come after every version record, each with the blocks it
 	// runs, before the documents.
 	if err := writeLenses(archive, lenses, written); err != nil {
@@ -117,6 +130,12 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 	}
 	if err := writeDocuments(archive, s, documents, branches, written); err != nil {
 		return nil, err
+	}
+	// The relationships come last, after every object they are on.
+	for _, relationship := range access.relationships {
+		if err := archive.Relationship(relationship); err != nil {
+			return nil, err
+		}
 	}
 
 	trailer, err := archive.Finish()
@@ -216,15 +235,6 @@ func groupVersions(versions []client.CollectionVersion) ([]collection, error) {
 				"collection %s generates embedding vectors automatically for fields %s, "+
 					"whose configuration this converter does not carry: convert a store "+
 					"without one", version.Name, strings.Join(embeddingFields(version), ", "))
-		}
-		if policy := version.Policy.Value(); policy.ID != "" {
-			// Phase 1 carries the policy reference, never its body, so a
-			// restore would synthesize a default body under this ID: a
-			// policy nobody chose. Refused until phase 3 carries the body.
-			return nil, fmt.Errorf(
-				"collection %s is under policy %s, whose body this converter does not "+
-					"carry yet (issue #4198): convert a store without a policied collection",
-				version.Name, policy.ID)
 		}
 		if fields := fieldsWithDefaults(version); len(fields) > 0 {
 			// Go stores field defaults only in the collection version, not in a
@@ -510,6 +520,11 @@ func writeVersionState(archive *car.Archive, collectionID string, version client
 	// with no relation needs none.
 	if len(relations) > 0 {
 		state.FieldOrder = fieldOrder(version)
+	}
+	// The policy the version is under, whose body and relationships the
+	// backup carries too (`planAccess`).
+	if policy := version.Policy.Value(); policy.ID != "" {
+		state.Policy = &car.PolicyRef{ID: policy.ID, Resource: policy.ResourceName}
 	}
 	if err := archive.Version(state); err != nil {
 		return fmt.Errorf("collection %s at version %s: %w", version.Name, version.VersionID, err)

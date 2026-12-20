@@ -4,9 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -201,6 +204,114 @@ func TestMigratedFixtureCarriesItsMigrationAndVectorIndex(t *testing.T) {
 	}
 	if vectorFields != 1 {
 		t.Fatalf("the vector index names %d fields, want 1", vectorFields)
+	}
+}
+
+// The DIDs of the Rust harness's client identities 1 and 2, the policied
+// fixture's owner and reader (fixtures.sh).
+const (
+	ownerDID  = "did:key:z7r8oqurYxzMnd2LPYpCXbxyznXdEdV6tC8ckJVERnWjd9MiPLUF7G9kz8ka4NNjaW2e6eEPB3qQF3dLTk2PPpMfdFMHT"
+	readerDID = "did:key:z7r8otaVCDgbS1VsaZyH4NP5sEDQ62zBFmAEsUrCqPktPQrEytwQu8ytVjAXd1LbHxi5xDXewYavXLf9K9wXSm8UR4gXd"
+)
+
+// TestPoliciedFixtureCarriesItsPolicyAndRelationships requires the policied
+// fixture's backup to carry what its Go node kept in its document ACP store:
+// the policy, after every version record and before the documents, its
+// collection's version naming it and its resource, and after everything else
+// one relationship per grant, sorted: the owner of each document its owner
+// added, the reader's grant and the grant to every actor, and none for the
+// document added with no identity.
+func TestPoliciedFixtureCarriesItsPolicyAndRelationships(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "policied")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	if secret, err := os.ReadFile(filepath.Join(dir, "secret")); err == nil {
+		t.Setenv("DEFRA_KEYRING_SECRET", string(bytes.TrimSpace(secret)))
+	}
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the archived node: %v", err)
+	}
+	defer s.Close()
+	var out bytes.Buffer
+	if _, err := convert.Run(s, &out, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+
+	records := stateRecords(t, out.Bytes())
+	var kinds []string
+	for _, record := range records {
+		kind, _ := record["kind"].(string)
+		kinds = append(kinds, kind)
+	}
+	// The order: every version, then the policy, then everything but a
+	// relationship, then the relationships.
+	rank := func(kind string) int {
+		switch kind {
+		case "version":
+			return 0
+		case "policy":
+			return 1
+		case "relationship":
+			return 3
+		default:
+			return 2
+		}
+	}
+	if !slices.IsSortedFunc(kinds, func(a, b string) int { return rank(a) - rank(b) }) {
+		t.Fatalf("the records are out of order: %v", kinds)
+	}
+
+	var policyID string
+	var policies []map[string]any
+	var objects, grants []string
+	for _, record := range records {
+		switch record["kind"] {
+		case "version":
+			if policy, ok := record["policy"].(map[string]any); ok {
+				if policyID != "" || policy["resource"] != "article" {
+					t.Fatalf("version records name policies wrongly: %+v", record)
+				}
+				policyID, _ = policy["id"].(string)
+			}
+		case "policy":
+			policies = append(policies, record)
+		case "relationship":
+			objects = append(objects, fmt.Sprintf("%s %s %s %s %s", record["policy"],
+				record["resource"], record["object"], record["relation"], record["subject"]))
+			grants = append(grants, fmt.Sprintf("%s %s %s %s",
+				record["policy"], record["resource"], record["relation"], record["subject"]))
+		}
+	}
+	if policyID == "" {
+		t.Fatal("no version record names the policy")
+	}
+	if len(policies) != 1 || policies[0]["id"] != policyID {
+		t.Fatalf("the backup holds policies %+v, want the one %s", policies, policyID)
+	}
+	var body struct {
+		Name      string `json:"name"`
+		Resources []struct {
+			Name string `json:"name"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal([]byte(policies[0]["body"].(string)), &body); err != nil ||
+		body.Name != "test" || len(body.Resources) != 1 || body.Resources[0].Name != "article" {
+		t.Fatalf("the policy body is not the fixture's policy (%v): %s", err, policies[0]["body"])
+	}
+	if !slices.IsSorted(objects) {
+		t.Fatalf("the relationships are not sorted: %q", objects)
+	}
+	want := []string{
+		policyID + " article owner " + ownerDID,
+		policyID + " article owner " + ownerDID,
+		policyID + " article owner " + ownerDID,
+		policyID + " article reader " + readerDID,
+		policyID + " article reader *",
+	}
+	slices.Sort(want)
+	slices.Sort(grants)
+	if !slices.Equal(grants, want) {
+		t.Fatalf("relationships\n got %q\nwant %q", grants, want)
 	}
 }
 
