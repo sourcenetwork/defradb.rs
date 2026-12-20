@@ -16,10 +16,21 @@ env:
 jobs:
   code-shape:
     name: Code shape (${{ matrix.mode }})
+    # Each native pass type-checks `db` again, so the seven passes run as parallel
+    # jobs instead of one ~36-minute job on the queue's critical path.
     strategy:
       fail-fast: false
       matrix:
-        mode: [native, wasm, tools]
+        mode:
+          - native-workspace
+          - native-features
+          - native-node-vera
+          - native-node-native
+          - native-node-native-p2p
+          - native-ffi-native
+          - native-ffi-native-p2p
+          - wasm
+          - tools
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache
     steps:
       - uses: runs-on/action@v2
@@ -27,11 +38,11 @@ jobs:
       - run: .github/scripts/install-linux-ci-deps.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: code-shape-${{ matrix.mode }}
+          shared-key: code-shape-${{ startsWith(matrix.mode, 'native-') && 'native' || matrix.mode }}
           key: ${{ hashFiles('tools/code-shape/Cargo.lock', 'tools/code-shape/rust-toolchain.toml') }}
           workspaces: '. -> target/code-shape'
           cache-directories: .tooling
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.mode == 'native-workspace' || !startsWith(matrix.mode, 'native-')) }}
       - name: Install pinned lint tools
         run: .github/scripts/code-shape.sh setup
       - name: Check all code-shape violations

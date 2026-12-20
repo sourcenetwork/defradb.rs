@@ -95,21 +95,42 @@ check_ui() (
     cargo +"$nightly" test --locked
 )
 
+# The native passes, one per feature set. Each pass type-checks `db` again under
+# Dylint (~4 min on CI), so CI runs them as parallel jobs; `native` runs them all.
+native_pass() {
+    case "$1" in
+        workspace)
+            check_dependencies "$root/Cargo.toml"
+            check_ui
+            lint --workspace -- --all-targets --locked
+            ;;
+        features)
+            lint --workspace -- --all-targets --locked \
+                --features cli/release-full,cli/model-trace,cli/embedded-vera,cli/otel,cli/profiling,defra-node/otel,ffi/profiling,integration-test/generator
+            ;;
+        node-vera) lint -p defra-node -- --all-targets --locked --features embedded-vera ;;
+        node-native) lint -p defra-node -- --all-targets --locked --no-default-features --features native ;;
+        node-native-p2p) lint -p defra-node -- --all-targets --locked --no-default-features --features native,p2p ;;
+        ffi-native) lint -p ffi -- --all-targets --locked --no-default-features --features native ;;
+        ffi-native-p2p) lint -p ffi -- --all-targets --locked --no-default-features --features native,p2p ;;
+        *)
+            echo "Unknown native pass: $1" >&2
+            exit 2
+            ;;
+    esac
+}
+
 case "$mode" in
     preview)
         check_ui
         ;;
     native)
-        check_dependencies "$root/Cargo.toml"
-        check_ui
-        lint --workspace -- --all-targets --locked
-        lint --workspace -- --all-targets --locked \
-            --features cli/release-full,cli/model-trace,cli/embedded-vera,cli/otel,cli/profiling,defra-node/otel,ffi/profiling,integration-test/generator
-        lint -p defra-node -- --all-targets --locked --features embedded-vera
-        lint -p defra-node -- --all-targets --locked --no-default-features --features native
-        lint -p defra-node -- --all-targets --locked --no-default-features --features native,p2p
-        lint -p ffi -- --all-targets --locked --no-default-features --features native
-        lint -p ffi -- --all-targets --locked --no-default-features --features native,p2p
+        for pass in workspace features node-vera node-native node-native-p2p ffi-native ffi-native-p2p; do
+            native_pass "$pass"
+        done
+        ;;
+    native-*)
+        native_pass "${mode#native-}"
         ;;
     wasm)
         check_dependencies "$root/Cargo.toml"
@@ -137,7 +158,7 @@ case "$mode" in
             -- --all-targets --locked --target wasm32-unknown-unknown
         ;;
     *)
-        echo "Usage: $0 [setup|preview|native|wasm|tools]" >&2
+        echo "Usage: $0 [setup|preview|native|native-<pass>|wasm|tools]" >&2
         exit 2
         ;;
 esac
