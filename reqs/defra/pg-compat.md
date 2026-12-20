@@ -1,3 +1,14 @@
+# `defra.pg_compat.empty_describe`: An empty statement has no result fields
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::prepared::empty_describe_returns_no_data"]
+
+When parsing succeeds but finds no statement, `Describe` returns `NoData` for both a prepared statement and its bound portal. Executing the portal returns `EmptyQueryResponse` (`I`). This applies to both an empty string and comment-only SQL such as `/* current_schema */`.
+
+In an aborted transaction, an empty simple query or portal execution still returns `EmptyQueryResponse`. It leaves the transaction aborted: the next ordinary statement fails with `25P02` until the transaction ends.
+
+Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalog.pg_type WHERE (`, portal `Describe` reports SQLSTATE `42601`. If the client skips `Describe`, `Execute` reports the same SQLSTATE.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]
@@ -140,7 +151,7 @@ Statement `Describe` and `Execute` report predicate binding and translation erro
 A `text` key compared to an array reports `42883`, `operator does not exist: text = jsonb` (or `jsonb = text` in reverse order); two array keys fail with `0A000`, `JOIN ON does not support jsonb equality`. This restriction does not apply to scalar JSONB fields.
 
 Outer `LIMIT` and `OFFSET` apply to the rows left by each inner page of a parenthesized join. For a parenthesized join only, `ORDER BY` or `FETCH` at any level, including inside the innermost parentheses, fails with `42601`, `unsupported SQL: ORDER BY or FETCH with parenthesized JOIN`. Statement `Describe` and `Execute` report this error before resolving input tables, predicates or ordering expressions.
-Whitespace and line or block comments after opening parentheses do not change this rule or the columns of a valid join. On a join without a `WHERE` clause both stages reject a negative `LIMIT` or `OFFSET` with `42601` before resolving the input tables. Statement `Describe` allows parameter placeholders in these bounds and in predicate values. Portal `Describe` and `Execute` use the current binding and reject negative or unresolved bounds with `42601`. A literal or bound `NULL` means no limit or zero offset, respectively.
+Whitespace and line or block comments after opening parentheses do not change this rule or the columns of a valid join. On a join without a `WHERE` clause both stages reject a negative `LIMIT` or `OFFSET` with `42601` before resolving the input tables. Statement `Describe` allows parameter placeholders in these bounds and in predicate values. Portal `Describe` and `Execute` use the current binding and reject negative or unresolved bounds with `42601`. A literal or bound `NULL` means no limit or zero offset, respectively, even through parentheses, integer casts and unary signs. Repeated unary plus preserves a nonnegative integer bound; unary minus is supported only for `NULL`.
 
 Comparing numeric and text keys fails with `42883` rather than producing an empty join. DateTime keys match by instant, even under different UTC offsets. A self-join can use different aliases for the same collection; each occurrence has its own predicates and output slots. On the right of a `LEFT JOIN`, a comparison that excludes unmatched rows permits an `IS NULL` conjunct in either order. `NOT (column IS NULL)` and `column IS NOT NULL` both exclude unmatched rows. Statement `Describe` checks these restrictions before parameter values are supplied.
 
