@@ -443,6 +443,29 @@ async fn no_command_under_a_foreign_policy_is_sent_anywhere() {
         node.register_doc_object(&did("guest"), SHARED, "users", "doc", &[])
             .await,
     );
+    for objects in [
+        vec![acp::AcpObject::new(SHARED, "users", "foreign")],
+        vec![
+            acp::AcpObject::new(OWN, "users", "local"),
+            acp::AcpObject::new(SHARED, "users", "foreign"),
+        ],
+    ] {
+        refused(node.register_objects(&did("guest"), &objects).await);
+        let answer = node.register_view_objects(&did("guest"), &objects).await;
+        assert!(answer.created.is_empty());
+        assert!(answer.unattributed.is_empty());
+        assert!(answer.receipts.is_empty());
+        refused(answer.result);
+        let (answer, handoffs) = node
+            .register_bound_view_objects(&did("guest"), &objects, &[], &NoDispatch)
+            .await;
+        assert!(answer.created.is_empty());
+        assert!(answer.unattributed.is_empty());
+        assert!(answer.receipts.is_empty());
+        assert!(handoffs.is_empty());
+        refused(answer.result);
+        assert_eq!(own.commands() + home.commands(), 0);
+    }
     refused(
         node.add_actor_relationship(
             &did("guest"),
@@ -486,6 +509,19 @@ async fn no_command_under_a_foreign_policy_is_sent_anywhere() {
         .await
         .expect("the node's own policy registers as before");
     assert_eq!(own.commands(), 1);
+}
+
+struct NoDispatch;
+
+#[async_trait]
+impl acp::ViewRegistrationDispatch for NoDispatch {
+    async fn release(
+        &self,
+        _: acp::AppAttemptId,
+        _: acp::ViewJournalId,
+    ) -> acp::Result<acp::ViewRegistrationPermit> {
+        panic!("a foreign registration must not reach dispatch")
+    }
 }
 
 /// A home that cannot be reached fails retryably and is never a denial.

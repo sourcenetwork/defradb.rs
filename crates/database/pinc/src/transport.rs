@@ -30,8 +30,8 @@ use p2p::QueryId;
 
 use super::admission::AdmissionAuthority;
 use super::command::{Command, CommandSender, EndpointStopped, Outbound, ReplyBody};
+use super::endpoint::MAX_TOPIC_MESSAGE;
 use super::fetch_stats::FetchStats;
-use super::hub::MAX_TOPIC_MESSAGE;
 use super::identity::PincIdentity;
 use super::protocol_stream::{ProtocolRecvStream, ProtocolSendStream};
 use super::services;
@@ -46,6 +46,25 @@ trait CommandFactory<T, E>: FnOnce(oneshot::Sender<PincResult<T, E>>) -> Command
 impl<T, E, F> CommandFactory<T, E> for F where
     F: FnOnce(oneshot::Sender<PincResult<T, E>>) -> Command
 {
+}
+
+/// Non-generic core for queuing a command onto the endpoint's bounded channel.
+async fn dispatch_command(commands: &mpsc::Sender<Command>, command: Command) -> Result<()> {
+    commands.send(command).await.map_err(|_| Error::ChannelSend)
+}
+
+/// Queue `command` and await its oneshot reply, parameterized only on `(T, E)`
+/// rather than each call site's command-construction closure.
+async fn send_and_recv<T, E>(
+    commands: &mpsc::Sender<Command>,
+    command: Command,
+    rx: oneshot::Receiver<PincResult<T, E>>,
+) -> PincResult<T, E>
+where
+    E: From<Error>,
+{
+    dispatch_command(commands, command).await?;
+    rx.await.map_err(|_| E::from(Error::ChannelReceive))?
 }
 
 #[derive(Clone)]
@@ -118,16 +137,18 @@ impl PincTransport {
         .await
     }
 
-    async fn send_command<T, E>(&self, make: impl CommandFactory<T, E>) -> PincResult<T, E>
+    fn send_command<'transport, T, E, F>(
+        &'transport self,
+        make: F,
+    ) -> impl std::future::Future<Output = PincResult<T, E>> + 'transport
     where
-        E: From<Error>,
+        T: 'transport,
+        E: From<Error> + 'transport,
+        F: CommandFactory<T, E>,
     {
         let (tx, rx) = oneshot::channel();
-        self.commands
-            .send(make(tx))
-            .await
-            .map_err(|_| Error::ChannelSend)?;
-        rx.await.map_err(|_| E::from(Error::ChannelReceive))?
+        let command = make(tx);
+        send_and_recv(&self.commands, command, rx)
     }
 
     pub(super) async fn request(
@@ -150,15 +171,16 @@ impl PincTransport {
     async fn reply(&self, token: PincResponseToken, body: ReplyBody) -> Result<()> {
         let (id, commands) = token.spend();
         let (tx, rx) = oneshot::channel();
-        commands
-            .send(Command::Reply {
+        send_and_recv(
+            &commands,
+            Command::Reply {
                 id,
                 body,
                 reply: tx,
-            })
-            .await
-            .map_err(|_| Error::ChannelSend)?;
-        rx.await.map_err(|_| Error::ChannelReceive)?
+            },
+            rx,
+        )
+        .await
     }
 
     async fn reply_message<T>(&self, token: PincResponseToken, reply: &T) -> Result<()>

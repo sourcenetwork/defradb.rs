@@ -33,7 +33,7 @@ async fn slots_report_the_state_holding_each_root() {
 
     assert!(shutdown.reserve_pending_dag_fetch(scheduled, Some("peer-a"), None));
     assert!(shutdown
-        .spawn_pending_dag_fetch(running, Some("peer-b"), std::future::pending())
+        .spawn_pending_dag_fetch(running, Some("peer-b"), Box::pin(std::future::pending()))
         .is_some());
     let mut roots = vec![
         slot(scheduled, "scheduled", Some("peer-a")),
@@ -79,7 +79,7 @@ async fn a_slot_reports_the_peer_its_root_came_from() {
     let (unnamed, claimed) = (root(b"unnamed"), root(b"claimed"));
 
     assert!(shutdown
-        .spawn_pending_dag_fetch(unnamed, None, std::future::pending())
+        .spawn_pending_dag_fetch(unnamed, None, Box::pin(std::future::pending()))
         .is_some());
     let slots = shutdown.pending_dag_fetch_slots();
     assert_eq!(slots.roots, vec![slot(unnamed, "running", None)]);
@@ -95,7 +95,7 @@ async fn a_slot_reports_the_peer_its_root_came_from() {
         root_order("scheduled", Some("peer-c"))
     );
     assert!(shutdown
-        .spawn_pending_dag_fetch(claimed, None, std::future::pending())
+        .spawn_pending_dag_fetch(claimed, None, Box::pin(std::future::pending()))
         .is_some());
     assert_eq!(
         shutdown.pending_dag_fetch_slots().roots,

@@ -84,7 +84,7 @@ use crate::rt::Notify;
 use crate::rt::{mpsc, oneshot};
 use acp::DocumentACP;
 use cid::Cid;
-use defra_core::thread_bounds::MaybeSend;
+use defra_core::thread_bounds::{MaybeBoxFuture, MaybeSend};
 use futures::future::Shared;
 use futures::FutureExt;
 use kovan::{Atom, AtomOption};
@@ -784,6 +784,11 @@ impl SyncShutdownHandle {
     where
         F: std::future::Future<Output = ()> + MaybeSend + 'static,
     {
+        self.spawn_task_boxed(Box::pin(future))
+    }
+
+    #[inline(never)]
+    fn spawn_task_boxed(&self, future: MaybeBoxFuture<'static, ()>) -> bool {
         // The edge handle can submit from a database worker. Register the
         // returned task here so shutdown also sees work queued on the edge.
         let Some(access) = self.begin_task_registry_access() else {
@@ -803,11 +808,8 @@ impl SyncShutdownHandle {
         true
     }
 
-    fn spawn_here<F>(&self, future: F, access: TaskRegistryAccess)
-    where
-        F: std::future::Future<Output = ()> + MaybeSend + 'static,
-    {
-        access.register_task(TrackedTask::spawn(self.network().edge(), future));
+    fn spawn_here(&self, future: MaybeBoxFuture<'static, ()>, access: TaskRegistryAccess) {
+        access.register_task(TrackedTask::spawn_boxed(self.network().edge(), future));
     }
 
     fn begin_task_registry_access(&self) -> Option<TaskRegistryAccess> {
@@ -1019,15 +1021,12 @@ impl SyncShutdownHandle {
         count
     }
 
-    fn spawn_pending_dag_fetch<F>(
+    fn spawn_pending_dag_fetch(
         &self,
         root_cid: Cid,
         source_peer: Option<&str>,
-        future: F,
-    ) -> Option<TrackedAbort>
-    where
-        F: std::future::Future<Output = ()> + MaybeSend + 'static,
-    {
+        future: MaybeBoxFuture<'static, ()>,
+    ) -> Option<TrackedAbort> {
         let access = self.begin_task_registry_access()?;
         let owner = self.pending_dag_work_owner(root_cid);
         let mut claimed = false;
@@ -1061,13 +1060,16 @@ impl SyncShutdownHandle {
 
         let shutdown = self.clone();
         let task_owner = Arc::clone(&owner);
-        let task = TrackedTask::spawn(self.network().edge(), async move {
-            let _owner = task_owner;
-            futures::select! {
-                _ = shutdown.cancelled().fuse() => {}
-                _ = future.fuse() => {}
-            }
-        });
+        let task = TrackedTask::spawn_boxed(
+            self.network().edge(),
+            Box::pin(async move {
+                let _owner = task_owner;
+                futures::select! {
+                    _ = shutdown.cancelled().fuse() => {}
+                    _ = future.fuse() => {}
+                }
+            }),
+        );
         let abort = task.abort_handle();
         self.inner.pending_dag_fetch_tasks.rcu(|current| {
             let mut next = current.clone();
@@ -1729,7 +1731,16 @@ impl SyncCoordinator {
     where
         F: std::future::Future<Output = ()> + MaybeSend + 'static,
     {
-        if !self.runtime.shutdown.spawn_task(future) {
+        self.spawn_background_task_boxed(task_name, Box::pin(future));
+    }
+
+    #[inline(never)]
+    fn spawn_background_task_boxed(
+        &self,
+        task_name: &'static str,
+        future: MaybeBoxFuture<'static, ()>,
+    ) {
+        if !self.runtime.shutdown.spawn_task_boxed(future) {
             tracing::debug!(task = task_name, "Skipping background task during shutdown");
         }
     }
@@ -1750,6 +1761,17 @@ impl SyncCoordinator {
     where
         F: std::future::Future<Output = ()> + MaybeSend + 'static,
     {
+        self.spawn_non_authoritative_broadcast_task_boxed(task_name, bytes, Box::pin(future))
+            .await
+    }
+
+    #[inline(never)]
+    async fn spawn_non_authoritative_broadcast_task_boxed(
+        &self,
+        task_name: &'static str,
+        bytes: usize,
+        future: MaybeBoxFuture<'static, ()>,
+    ) -> crate::Result<()> {
         if self.runtime.shutdown.is_shutting_down() {
             tracing::debug!(
                 task = task_name,
@@ -1774,13 +1796,9 @@ impl SyncCoordinator {
             );
             return Err(crate::network::Elapsed.into());
         };
-        self.runtime.broadcast_room.run(
-            &self.runtime.shutdown,
-            Box::pin(async move {
-                future.await;
-                drop(room);
-            }),
-        );
+        self.runtime
+            .broadcast_room
+            .run(&self.runtime.shutdown, future, room);
         Ok(())
     }
 
@@ -1813,6 +1831,16 @@ impl SyncCoordinator {
     ) where
         F: std::future::Future<Output = ()> + MaybeSend + 'static,
     {
+        self.spawn_or_run_non_authoritative_broadcast_boxed(task_name, Box::pin(future))
+            .await;
+    }
+
+    #[inline(never)]
+    async fn spawn_or_run_non_authoritative_broadcast_boxed(
+        &self,
+        task_name: &'static str,
+        future: MaybeBoxFuture<'static, ()>,
+    ) {
         if self.runtime.shutdown.is_shutting_down() {
             tracing::debug!(
                 task = task_name,
@@ -1826,10 +1854,10 @@ impl SyncCoordinator {
             .try_acquire_non_authoritative_broadcast_slot()
         {
             Some(permit) => {
-                self.runtime.shutdown.spawn_task(async move {
+                self.runtime.shutdown.spawn_task_boxed(Box::pin(async move {
                     future.await;
                     drop(permit);
-                });
+                }));
             }
             None => {
                 tracing::warn!(
@@ -1838,12 +1866,7 @@ impl SyncCoordinator {
                     "Non-authoritative background broadcast pool full; running inline"
                 );
                 // Inline means on the network: a pool worker hands it over.
-                let _ = self
-                    .runtime
-                    .shutdown
-                    .network()
-                    .hand_off(move || future)
-                    .await;
+                let _ = self.runtime.shutdown.network().hand_off_unit(future).await;
             }
         }
     }
@@ -1858,6 +1881,17 @@ impl SyncCoordinator {
     where
         F: std::future::Future<Output = ()> + MaybeSend + 'static,
     {
+        self.spawn_pending_dag_fetch_task_boxed(root_cid, source_peer, task_name, Box::pin(future))
+    }
+
+    #[inline(never)]
+    fn spawn_pending_dag_fetch_task_boxed(
+        &self,
+        root_cid: Cid,
+        source_peer: Option<&str>,
+        task_name: &'static str,
+        future: MaybeBoxFuture<'static, ()>,
+    ) -> bool {
         if self
             .runtime
             .shutdown
@@ -2299,13 +2333,17 @@ mod shutdown_tests {
         let first_release_for_task = Arc::clone(&first_release);
 
         assert!(shutdown
-            .spawn_pending_dag_fetch(root, None, async move {
-                first_release_for_task.notified().await;
-            })
+            .spawn_pending_dag_fetch(
+                root,
+                None,
+                Box::pin(async move {
+                    first_release_for_task.notified().await;
+                }),
+            )
             .is_some());
         assert!(
             shutdown
-                .spawn_pending_dag_fetch(root, None, async {})
+                .spawn_pending_dag_fetch(root, None, Box::pin(async {}))
                 .is_none(),
             "a live fetch must suppress a second task for the same root"
         );
@@ -2320,7 +2358,7 @@ mod shutdown_tests {
 
         assert!(
             shutdown
-                .spawn_pending_dag_fetch(root, None, async {})
+                .spawn_pending_dag_fetch(root, None, Box::pin(async {}))
                 .is_some(),
             "the root must become eligible after its prior fetch finishes"
         );
@@ -2334,16 +2372,20 @@ mod shutdown_tests {
         let shutdown = SyncShutdownHandle::new(4, test_network());
         let active_root = Cid::new_v1(0x55, Code::Sha2_256.digest(b"active-root"));
         let active = shutdown
-            .spawn_pending_dag_fetch(active_root, None, std::future::pending())
+            .spawn_pending_dag_fetch(active_root, None, Box::pin(std::future::pending()))
             .expect("the long-running fetch is admitted");
         let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for index in 0..50u32 {
             let root = Cid::new_v1(0x55, Code::Sha2_256.digest(&index.to_be_bytes()));
             let completed_by_task = Arc::clone(&completed);
             let abort = shutdown
-                .spawn_pending_dag_fetch(root, None, async move {
-                    completed_by_task.fetch_add(1, Ordering::SeqCst);
-                })
+                .spawn_pending_dag_fetch(
+                    root,
+                    None,
+                    Box::pin(async move {
+                        completed_by_task.fetch_add(1, Ordering::SeqCst);
+                    }),
+                )
                 .expect("the fetch is admitted");
             let deadline = crate::rt::time::Instant::now() + Duration::from_secs(2);
             while !abort.is_finished() {
@@ -2355,13 +2397,13 @@ mod shutdown_tests {
         assert_eq!(completed.load(Ordering::SeqCst), 50);
         let root = Cid::new_v1(0x55, Code::Sha2_256.digest(b"last-root"));
         assert!(shutdown
-            .spawn_pending_dag_fetch(root, None, std::future::pending())
+            .spawn_pending_dag_fetch(root, None, Box::pin(std::future::pending()))
             .is_some());
 
         assert_eq!(shutdown.inner.background_tasks.len(), 2);
         assert!(!active.is_finished(), "pruning stopped a live fetch");
         assert!(shutdown
-            .spawn_pending_dag_fetch(active_root, None, async {})
+            .spawn_pending_dag_fetch(active_root, None, Box::pin(async {}))
             .is_none());
         shutdown.shutdown().await;
         assert!(
@@ -2381,9 +2423,13 @@ mod shutdown_tests {
 
         assert!(shutdown.reserve_pending_dag_fetch(first, Some("peer-a"), None));
         assert!(shutdown
-            .spawn_pending_dag_fetch(first, Some("peer-a"), async move {
-                task_release.notified().await;
-            })
+            .spawn_pending_dag_fetch(
+                first,
+                Some("peer-a"),
+                Box::pin(async move {
+                    task_release.notified().await;
+                }),
+            )
             .is_some());
         assert!(shutdown.reserve_pending_dag_fetch(second, Some("peer-b"), None));
         assert_eq!(shutdown.available_pending_dag_fetch_slots(), 0);
@@ -2404,7 +2450,7 @@ mod shutdown_tests {
         let shutdown = SyncShutdownHandle::new(1, test_network());
         let root = Cid::new_v1(0x55, Code::Sha2_256.digest(b"pending-root"));
         assert!(shutdown
-            .spawn_pending_dag_fetch(root, None, std::future::pending())
+            .spawn_pending_dag_fetch(root, None, Box::pin(std::future::pending()))
             .is_some());
         crate::rt::yield_now().await;
 
