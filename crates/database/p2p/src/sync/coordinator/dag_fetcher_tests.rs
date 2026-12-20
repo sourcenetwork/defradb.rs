@@ -912,7 +912,7 @@ async fn exact_selective_batch_does_not_wait_for_a_lost_completion_signal() {
     let outcome = poll_fetch_blocks(
         &root_cid,
         &[child_cid],
-        &transport,
+        &DynTransport::from_transport(transport.clone()),
         blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
         &context,
@@ -949,7 +949,7 @@ async fn exact_selective_failure_before_waiter_registration_is_observed_immediat
     let outcome = poll_fetch_blocks(
         &root_cid,
         &[child_cid],
-        &transport,
+        &DynTransport::from_transport(transport.clone()),
         blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
         &context,
@@ -1521,7 +1521,9 @@ async fn poll_fetch_dag_completes_from_source_when_peer_listing_fails() {
     );
     transport.set_fail_connected_peers();
 
-    let alternate_providers = connected_alternate_providers(&transport, &root_cid).await;
+    let alternate_providers =
+        connected_alternate_providers(&DynTransport::from_transport(transport.clone()), &root_cid)
+            .await;
     assert!(
         alternate_providers.is_empty(),
         "transport failure must degrade to no alternates"
@@ -1642,7 +1644,7 @@ async fn exact_selective_success_completion_waits_for_blocks_still_landing() {
     let outcome = poll_fetch_blocks(
         &root_cid,
         &[child_cid],
-        &transport,
+        &DynTransport::from_transport(transport.clone()),
         blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
         &context,
@@ -1745,7 +1747,7 @@ async fn late_success_completion_keeps_the_full_landing_grace() {
     let outcome = poll_fetch_blocks(
         &root_cid,
         &[child_cid],
-        &transport,
+        &DynTransport::from_transport(transport.clone()),
         blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
         &context,

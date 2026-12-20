@@ -10,12 +10,12 @@
 //! ```text
 //! Database Layer
 //!       ↓
-//! SyncCoordinator<T>
-//!       ├── Broadcaster<T> (publish updates)
+//! SyncCoordinator
+//!       ├── Broadcaster (publish updates)
 //!       ├── SyncManager (store blocks, emit events)
 //!       └── Event loop (receive TransportEvents)
 //!       ↓
-//! T: P2PTransport (network)
+//! DynTransport (network)
 //! ```
 //!
 //! # Security Model: Go-Compatible Ingress + Merge-Time ACP
@@ -59,6 +59,7 @@ pub(crate) mod haves;
 mod merge_state;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod network_tests;
+pub(crate) mod parked_hints;
 mod peer_details;
 pub(crate) mod provider_health;
 mod push_worker;
@@ -94,7 +95,7 @@ use regolith::sync::{Event, OwnedSemaphorePermit, Semaphore};
 use crate::access::{AccessMode, ReplicatorRegistry};
 use crate::replicator::ReplicationFilterMatcher;
 use crate::tracked_task::{TrackedAbort, TrackedTask};
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::{DynTransport, P2PTransport, PeerId};
 use edge::EdgeError;
 
 use super::broadcaster::Broadcaster;
@@ -165,6 +166,15 @@ pub struct SyncStatus {
     /// Document-topic gossip messages dropped because the document is no
     /// longer followed.
     pub gossip_unfollowed_dropped_total: u64,
+    /// Relayed head hints parked because their authenticated origin was not
+    /// yet transport-routable.
+    pub gossip_hints_parked_total: u64,
+    /// Parked head hints replayed after their origin became routable.
+    pub gossip_hints_replayed_total: u64,
+    /// Parked head hints evicted by a cap or aged out before replay.
+    pub gossip_hints_evicted_total: u64,
+    /// Relayed head hints refused because they alone exceed the byte cap.
+    pub gossip_hints_oversized_total: u64,
     /// DocSync replies rejected because they did not match the pending request.
     pub doc_sync_continuations_dropped_total: u64,
     /// Live requests displaced when the pending DocSync table filled.
@@ -294,7 +304,7 @@ pub struct SyncStatus {
     pub broadcast_failed_total: u64,
 }
 
-struct SyncShutdownState {
+struct ShutdownSignal {
     is_shutting_down: AtomicBool,
     /// Wakes tasks parked in [`SyncShutdownHandle::cancelled`] the moment
     /// shutdown begins, so a periodic loop exits on the signal instead of at
@@ -302,6 +312,32 @@ struct SyncShutdownState {
     /// remains the single source of truth and stays a plain atomic because it
     /// is read on hot paths.
     shutdown_notify: Notify,
+}
+
+/// A shutdown signal that does not keep the coordinator's task registry alive.
+/// Background tasks hold this rather than the whole handle, so a tracked task's
+/// future cannot form a cycle through `SyncShutdownState::background_tasks`.
+#[derive(Clone)]
+pub(super) struct SyncShutdownSignal {
+    signal: Arc<ShutdownSignal>,
+}
+
+impl SyncShutdownSignal {
+    pub(super) fn is_shutting_down(&self) -> bool {
+        self.signal.is_shutting_down.load(Ordering::Acquire)
+    }
+
+    pub(super) async fn cancelled(&self) {
+        let notified = self.signal.shutdown_notify.notified();
+        if self.is_shutting_down() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+struct SyncShutdownState {
+    signal: Arc<ShutdownSignal>,
     shutdown_complete: Shared<oneshot::Receiver<()>>,
     /// Popped by value by the shutdown winner, so a cancelled or panicking
     /// drain still closes the channel by dropping the sender.
@@ -351,7 +387,7 @@ impl TaskRegistryAccess {
 impl Drop for TaskRegistryAccess {
     fn drop(&mut self) {
         if self.0.task_registry_accesses.fetch_sub(1, Ordering::SeqCst) == 1
-            && self.0.is_shutting_down.load(Ordering::SeqCst)
+            && self.0.signal.is_shutting_down.load(Ordering::SeqCst)
         {
             self.0.task_registry_idle.set();
         }
@@ -636,8 +672,10 @@ impl SyncShutdownHandle {
         Self {
             inner: Arc::new(SyncShutdownState {
                 network,
-                is_shutting_down: AtomicBool::new(false),
-                shutdown_notify: Notify::new(),
+                signal: Arc::new(ShutdownSignal {
+                    is_shutting_down: AtomicBool::new(false),
+                    shutdown_notify: Notify::new(),
+                }),
                 shutdown_complete: shutdown_complete.shared(),
                 shutdown_complete_tx,
                 background_tasks: SegQueue::new(),
@@ -656,18 +694,29 @@ impl SyncShutdownHandle {
     }
 
     fn begin_shutdown(&self) -> bool {
-        let won = !self.inner.is_shutting_down.swap(true, Ordering::SeqCst);
+        let won = !self
+            .inner
+            .signal
+            .is_shutting_down
+            .swap(true, Ordering::SeqCst);
         if won {
             // Wake every parked `cancelled()` waiter. Ordering matters: the
             // flag is set first, so a waiter that registers between the swap
             // and this call observes the flag and never parks.
-            self.inner.shutdown_notify.notify_waiters();
+            self.inner.signal.shutdown_notify.notify_waiters();
         }
         won
     }
 
     pub fn is_shutting_down(&self) -> bool {
-        self.inner.is_shutting_down.load(Ordering::Acquire)
+        self.inner.signal.is_shutting_down.load(Ordering::Acquire)
+    }
+
+    /// A signal-only clone for background tasks, avoiding a task-registry cycle.
+    pub(super) fn cancellation_signal(&self) -> SyncShutdownSignal {
+        SyncShutdownSignal {
+            signal: Arc::clone(&self.inner.signal),
+        }
     }
 
     /// Resolves as soon as shutdown begins, and immediately if it already has.
@@ -681,7 +730,7 @@ impl SyncShutdownHandle {
         // after this point wakes us, and one that landed before it is
         // reflected in the flag we are about to read. Checking first would
         // leave a window where neither happens and the caller parks forever.
-        let notified = self.inner.shutdown_notify.notified();
+        let notified = self.inner.signal.shutdown_notify.notified();
 
         if self.is_shutting_down() {
             return;
@@ -761,7 +810,7 @@ impl SyncShutdownHandle {
             .task_registry_accesses
             .fetch_add(1, Ordering::SeqCst);
         let access = TaskRegistryAccess(Arc::clone(&self.inner));
-        (!self.inner.is_shutting_down.load(Ordering::SeqCst)).then_some(access)
+        (!self.inner.signal.is_shutting_down.load(Ordering::SeqCst)).then_some(access)
     }
 
     fn try_acquire_non_authoritative_broadcast_slot(
@@ -1089,15 +1138,13 @@ impl SyncShutdownHandle {
 }
 
 /// Runtime services and async limits used by coordinator handlers.
-pub(super) struct SyncRuntime<T>
-where
-    T: P2PTransport,
-{
+#[derive(Clone)]
+pub(super) struct SyncRuntime {
     /// Transport for sending responses and managing connections.
-    pub(super) transport: T,
+    pub(super) transport: DynTransport,
 
     /// Broadcaster for publishing updates.
-    pub(super) broadcaster: Broadcaster<T>,
+    pub(super) broadcaster: Broadcaster,
 
     /// Channel for reporting durable retry updates to the host runtime.
     /// Behind a shared slot so the fixed push workers observe a channel that
@@ -1147,6 +1194,14 @@ where
     pub(super) filter_matcher: Arc<dyn ReplicationFilterMatcher>,
 }
 
+/// Build the late-bound document ACP cell. On wasm the trait object is
+/// intentionally single-threaded, so the shared `Arc` is for coordinator
+/// clones on one thread rather than cross-thread sending.
+#[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+pub(super) fn new_document_acp_cell() -> Arc<regolith::sync::OnceCell<Arc<dyn DocumentACP>>> {
+    Arc::new(regolith::sync::OnceCell::new())
+}
+
 /// Access control and peer identity state for the coordinator.
 pub(super) struct SyncAccessState {
     /// Peer state tracker.
@@ -1170,19 +1225,21 @@ pub(super) struct SyncAccessState {
     /// Document-topic gossip messages dropped because the document is no
     /// longer followed.
     pub(super) gossip_unfollowed_dropped: AtomicU64,
+
+    /// Relayed head hints waiting for their authenticated origin to become
+    /// transport-routable.
+    pub(super) parked_hints: parked_hints::ParkedHeadHints,
 }
 
 /// A set of document IDs.
 pub type FollowedDocuments = kovan_map::HopscotchMap<String, (), rapidhash::fast::RandomState>;
 
 /// Subscription and document head support state for the coordinator.
-pub(super) struct SyncSubscriptionState<T>
-where
-    T: P2PTransport,
-{
+#[derive(Clone)]
+pub(super) struct SyncSubscriptionState {
     /// Collection topic subscriptions: the durable desired set and the live
     /// topics.
-    collections: subscriptions::CollectionSubscriptions<T>,
+    collections: subscriptions::CollectionSubscriptions,
 
     /// Document head provider for DocSync responses.
     pub(super) head_provider: Arc<dyn DocumentHeadProvider>,
@@ -1191,30 +1248,26 @@ where
 /// Coordinator for P2P synchronization.
 ///
 /// This is the main integration point between the P2P layer and the database.
-/// Generic over `T: P2PTransport` to support different transport backends.
-pub struct SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+pub struct SyncCoordinator {
     /// Runtime services and async coordination primitives.
-    pub(super) runtime: SyncRuntime<T>,
+    pub(super) runtime: SyncRuntime,
 
     /// Sync manager for block storage.
-    pub(super) manager: SyncManager,
+    pub(super) manager: Arc<SyncManager>,
 
     /// Access control and peer identity state.
-    pub(super) access: SyncAccessState,
+    pub(super) access: Arc<SyncAccessState>,
 
     /// Subscription and doc-sync support state.
-    pub(super) subscriptions: SyncSubscriptionState<T>,
+    pub(super) subscriptions: SyncSubscriptionState,
 
     /// Replies this node is waiting for from DocSync requests it sent.
-    pub(super) doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable,
+    pub(super) doc_sync_requests: Arc<crate::sync::doc_sync_continuation::DocSyncRequestTable>,
 
     /// Shared peer-authorization backend. Used by both the two-stream
     /// access helpers and the `pubsub_rpc` handlers so both paths make
     /// the same decision for the same peer state.
-    pub(super) authorizer: Arc<authorizer::RuntimeAuthorizer<T>>,
+    pub(super) authorizer: Arc<authorizer::RuntimeAuthorizer>,
 
     /// CID-aware block classifier the CAR serve path reads blocks through.
     pub(super) classifier: Arc<dyn crate::access::BlockClassifier>,
@@ -1224,21 +1277,38 @@ where
 
     /// Resumable progress for rooted CAR authorization walks that exhausted a
     /// budget, so a retried request continues the traversal (#1727).
-    pub(super) rooted_authorization: crate::sync::car_authorization::RootedAuthorizationProgress,
+    pub(super) rooted_authorization:
+        Arc<crate::sync::car_authorization::RootedAuthorizationProgress>,
 
     /// Optional document ACP used for local ACP relationship snapshot replay.
-    pub(super) document_acp: regolith::sync::OnceCell<Arc<dyn DocumentACP>>,
+    pub(super) document_acp: Arc<regolith::sync::OnceCell<Arc<dyn DocumentACP>>>,
 
     /// KMS pubsub transport. Set by the embedded-node layer when a transport
     /// that supports raw gossip is in use. Left empty otherwise.
     #[cfg(feature = "kms")]
-    pub(super) kms_transport: regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport<T>>>,
+    pub(super) kms_transport: Arc<regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport>>>,
 }
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl Clone for SyncCoordinator {
+    fn clone(&self) -> Self {
+        Self {
+            runtime: self.runtime.clone(),
+            manager: Arc::clone(&self.manager),
+            access: Arc::clone(&self.access),
+            subscriptions: self.subscriptions.clone(),
+            doc_sync_requests: Arc::clone(&self.doc_sync_requests),
+            authorizer: Arc::clone(&self.authorizer),
+            classifier: Arc::clone(&self.classifier),
+            serve_acp: Arc::clone(&self.serve_acp),
+            rooted_authorization: Arc::clone(&self.rooted_authorization),
+            document_acp: Arc::clone(&self.document_acp),
+            #[cfg(feature = "kms")]
+            kms_transport: Arc::clone(&self.kms_transport),
+        }
+    }
+}
+
+impl SyncCoordinator {
     /// Drain one transport event stream through the shared bounded scheduler.
     pub async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
         &self,
@@ -1266,7 +1336,7 @@ where
     /// Install the KMS pubsub transport. First-call-wins (OnceCell semantics);
     /// subsequent calls are silently discarded.
     #[cfg(feature = "kms")]
-    pub fn install_kms_transport(&self, transport: Arc<crate::kms::PubsubKeyTransport<T>>) {
+    pub fn install_kms_transport(&self, transport: Arc<crate::kms::PubsubKeyTransport>) {
         let _ = self.kms_transport.set(transport);
     }
 
@@ -1284,6 +1354,9 @@ where
         let inbound_budget = self.transport().inbound_budget().await.unwrap_or_default();
         let disconnect_gate = self.transport().disconnect_gate().await.ok().flatten();
         let peer_fetches = self.transport().fetch_stats().await.unwrap_or_default();
+        // An idle node still reports hints that aged out, without waiting for
+        // the next park or take to prune them.
+        self.access.parked_hints.evict_expired();
         let push_updates_coalesced_total = push_backlog.coalesced_total;
         let estimates = self.manager.pending_dag_estimates();
         SyncStatus {
@@ -1299,6 +1372,10 @@ where
                 .access
                 .gossip_unfollowed_dropped
                 .load(Ordering::Relaxed),
+            gossip_hints_parked_total: self.access.parked_hints.parked_total(),
+            gossip_hints_replayed_total: self.access.parked_hints.replayed_total(),
+            gossip_hints_evicted_total: self.access.parked_hints.evicted_total(),
+            gossip_hints_oversized_total: self.access.parked_hints.oversized_total(),
             doc_sync_continuations_dropped_total: diagnostics.doc_sync_continuations_dropped,
             doc_sync_requests_evicted_total: diagnostics.doc_sync_requests_evicted,
             pending_dags: self.manager.pending_dag_count(),

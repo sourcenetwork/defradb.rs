@@ -13,7 +13,7 @@ use async_trait::async_trait;
 
 use crate::access::{AccessMode, ReplicatorRegistry};
 use crate::sync::peer_state::PeerStateTracker;
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::{DynTransport, P2PTransport, PeerId};
 
 /// Object-safe authorization backend used by the `pubsub_rpc` handlers.
 ///
@@ -39,22 +39,16 @@ pub(super) trait AccessAuthorizer: Send + Sync {
 /// Production authorizer. Threads the live transport state with the
 /// in-memory caches (`ReplicatorRegistry`, `PeerStateTracker`) and
 /// backfills caches on hits so subsequent checks stay hot.
-pub(in crate::sync) struct RuntimeAuthorizer<T>
-where
-    T: P2PTransport,
-{
-    transport: T,
+pub(in crate::sync) struct RuntimeAuthorizer {
+    transport: DynTransport,
     peer_state: Arc<PeerStateTracker>,
     replicators: Arc<ReplicatorRegistry>,
     access_mode: AccessMode,
 }
 
-impl<T> RuntimeAuthorizer<T>
-where
-    T: P2PTransport,
-{
+impl RuntimeAuthorizer {
     pub(in crate::sync) fn new(
-        transport: T,
+        transport: DynTransport,
         peer_state: Arc<PeerStateTracker>,
         replicators: Arc<ReplicatorRegistry>,
         access_mode: AccessMode,
@@ -90,10 +84,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<T> AccessAuthorizer for RuntimeAuthorizer<T>
-where
-    T: P2PTransport,
-{
+impl AccessAuthorizer for RuntimeAuthorizer {
     async fn peer_connected(&self, peer_id_str: &str) -> bool {
         if self.peer_state.is_connected(peer_id_str) {
             return true;

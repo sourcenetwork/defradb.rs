@@ -62,10 +62,7 @@ pub struct QuarantinedRoot {
     pub quarantined_at: Option<Timestamp>,
 }
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Everything this node knows about one peer. A source that fails is
     /// named in `source_errors` and the rest are still returned.
     pub async fn peer_details(&self, peer_id: &PeerId) -> PeerDetails {

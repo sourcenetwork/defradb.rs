@@ -9,7 +9,7 @@ use super::*;
 use crate::sync::coordinator::SyncCoordinator;
 use crate::sync::pending_store::{PendingDagStorage, PendingDagStore, PersistedPendingDag};
 
-type TestCoordinator = SyncCoordinator<NoopTransport>;
+type TestCoordinator = SyncCoordinator;
 
 const DOWNSTREAM: &str = "downstream-peer";
 

@@ -9,6 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use cid::Cid;
 
+pub use crate::dyn_transport::{DynResponseToken, DynTransport};
 use crate::error::Result;
 use crate::message::{
     BranchableSyncReply, BranchableSyncRequest, CarFetchRequest, DocSyncReply, DocSyncRequest,
@@ -49,6 +50,48 @@ impl fmt::Display for PeerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// The canonical spelling of a pinc node id, or the input unchanged when it is
+/// not a pinc id.
+///
+/// Mirrors `defra_pinc::canonical_peer_id` without creating a dependency cycle:
+/// trim whitespace, lower-case an uppercase spelling, and accept only the two
+/// canonical pinc node forms (64 hex digits, or a known non-Ed25519 algorithm
+/// tag, a dot and 64 hex digits). Arbitrary transport peer ids stay as given.
+pub(crate) fn canonical_peer_id(peer_id: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = peer_id.trim();
+    let lowercase;
+    let candidate = if trimmed.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        lowercase = trimmed.to_ascii_lowercase();
+        lowercase.as_str()
+    } else {
+        trimmed
+    };
+    if !is_canonical_pinc_id(candidate) {
+        return std::borrow::Cow::Borrowed(peer_id);
+    }
+    if candidate == peer_id {
+        std::borrow::Cow::Borrowed(peer_id)
+    } else {
+        std::borrow::Cow::Owned(candidate.to_owned())
+    }
+}
+
+fn is_canonical_pinc_id(text: &str) -> bool {
+    let hex = match text.split_once('.') {
+        Some((tag, rest)) => {
+            if !matches!(tag, "02" | "03" | "04") {
+                return false;
+            }
+            rest
+        }
+        None => text,
+    };
+    hex.len() == 64
+        && hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Transport-agnostic peer address.
@@ -113,7 +156,7 @@ pub enum FetchFailureCause {
 /// Every transport reports these transport-agnostic types.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum TransportEvent<ResponseToken> {
+pub enum TransportEvent<ResponseToken = DynResponseToken> {
     PeerConnected(PeerId),
     PeerDisconnected(PeerId),
     /// A local link to the peer proved its identity: the peer is near, with
@@ -414,8 +457,9 @@ pub struct PeerConnectionInfo {
 
 /// Trait abstracting the P2P transport layer.
 ///
-/// The sync coordinator is generic over this trait, allowing different transport
-/// implementations (pinc, test mocks) without modifying coordinator logic.
+/// The sync coordinator erases transports behind [`DynTransport`], allowing
+/// different transport implementations (pinc, test mocks) without modifying
+/// coordinator logic.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait P2PTransport: Clone + Send + Sync + 'static {

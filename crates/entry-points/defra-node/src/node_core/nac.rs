@@ -7,7 +7,7 @@ use defra_core::RequestContext;
 
 use super::NodeCore;
 use crate::ops::transaction_error;
-use crate::Result;
+use crate::{run_on_pool, Result};
 
 impl NodeCore<'_> {
     /// Stage one source-specific node permission in the authenticated caller's transaction.
@@ -53,14 +53,12 @@ impl NodeCore<'_> {
     pub(crate) async fn nac_status(&self, context: &RequestContext) -> Result<acp::nac::NacStatus> {
         let runner = Arc::clone(self.node.runner());
         let context = context.clone();
-        self.node
-            .on_pool(move || async move {
-                runner
-                    .nac_status_as(&context)
-                    .await
-                    .map_err(transaction_error)
-            })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            runner
+                .nac_status_as(&context)
+                .await
+                .map_err(transaction_error)
+        })
     }
 
     /// Every way `subject` (a DID) holds each node permission, for a caller
@@ -73,42 +71,36 @@ impl NodeCore<'_> {
     ) -> Result<Vec<acp::nac::PermissionProvenance>> {
         let runner = Arc::clone(self.node.runner());
         let (context, subject) = (context.clone(), subject.to_owned());
-        self.node
-            .on_pool(move || async move {
-                runner
-                    .explain_nac_subject_as(&context, &subject)
-                    .await
-                    .map_err(transaction_error)
-            })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            runner
+                .explain_nac_subject_as(&context, &subject)
+                .await
+                .map_err(transaction_error)
+        })
     }
 
     /// Turn NAC off, keeping its relationships. Go's `DisableNAC`.
     pub(crate) async fn disable_nac(&self, context: &RequestContext) -> Result<()> {
         let runner = Arc::clone(self.node.runner());
         let context = context.clone();
-        self.node
-            .on_pool(move || async move {
-                runner
-                    .disable_nac_as(&context)
-                    .await
-                    .map_err(transaction_error)
-            })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            runner
+                .disable_nac_as(&context)
+                .await
+                .map_err(transaction_error)
+        })
     }
 
     /// Turn a disabled NAC back on. Go's `ReEnableNAC`.
     pub(crate) async fn re_enable_nac(&self, context: &RequestContext) -> Result<()> {
         let runner = Arc::clone(self.node.runner());
         let context = context.clone();
-        self.node
-            .on_pool(move || async move {
-                runner
-                    .re_enable_nac_as(&context)
-                    .await
-                    .map_err(transaction_error)
-            })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            runner
+                .re_enable_nac_as(&context)
+                .await
+                .map_err(transaction_error)
+        })
     }
 
     /// Give `target_actor` (a DID, or `*`) `relation` on the node; whether
@@ -125,14 +117,12 @@ impl NodeCore<'_> {
             relation.to_owned(),
             target_actor.to_owned(),
         );
-        self.node
-            .on_pool(move || async move {
-                runner
-                    .add_nac_actor_relationship_as(&context, &relation, &target_actor)
-                    .await
-                    .map_err(transaction_error)
-            })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            runner
+                .add_nac_actor_relationship_as(&context, &relation, &target_actor)
+                .await
+                .map_err(transaction_error)
+        })
     }
 
     /// Take `relation` on the node from `target_actor`; whether it was
@@ -149,14 +139,12 @@ impl NodeCore<'_> {
             relation.to_owned(),
             target_actor.to_owned(),
         );
-        self.node
-            .on_pool(move || async move {
-                runner
-                    .delete_nac_actor_relationship_as(&context, &relation, &target_actor)
-                    .await
-                    .map_err(transaction_error)
-            })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            runner
+                .delete_nac_actor_relationship_as(&context, &relation, &target_actor)
+                .await
+                .map_err(transaction_error)
+        })
     }
 
     /// Give `target_actor` (a named DID) `relation` (`reader` only) on
@@ -175,19 +163,12 @@ impl NodeCore<'_> {
             relation.to_owned(),
             target_actor.to_owned(),
         );
-        self.node
-            .on_pool(move || async move {
-                runner
-                    .add_nac_collection_relationship_as(
-                        &context,
-                        &collection,
-                        &relation,
-                        &target_actor,
-                    )
-                    .await
-                    .map_err(transaction_error)
-            })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            runner
+                .add_nac_collection_relationship_as(&context, &collection, &relation, &target_actor)
+                .await
+                .map_err(transaction_error)
+        })
     }
 
     /// Take `relation` (`reader` only) on `collection` from `target_actor`
@@ -206,18 +187,16 @@ impl NodeCore<'_> {
             relation.to_owned(),
             target_actor.to_owned(),
         );
-        self.node
-            .on_pool(move || async move {
-                runner
-                    .delete_nac_collection_relationship_as(
-                        &context,
-                        &collection,
-                        &relation,
-                        &target_actor,
-                    )
-                    .await
-                    .map_err(transaction_error)
-            })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            runner
+                .delete_nac_collection_relationship_as(
+                    &context,
+                    &collection,
+                    &relation,
+                    &target_actor,
+                )
+                .await
+                .map_err(transaction_error)
+        })
     }
 }

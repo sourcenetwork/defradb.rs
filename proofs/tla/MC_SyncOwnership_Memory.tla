@@ -365,6 +365,7 @@ MNack(s, v) ==
                  terminalFlights, fetchExhausted, lostCompletions, mergedV, crashed,
                  fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
   /\ UNCHANGED mvars
 
 \* The clock claims the oldest due entry that can take the slot

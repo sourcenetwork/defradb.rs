@@ -1331,7 +1331,7 @@ async fn coordinator_with_live_pending_dag(
     blockstore: Arc<DefraBlockstore>,
     cid: Cid,
 ) -> (
-    crate::sync::coordinator::SyncCoordinator<NoopTransport>,
+    crate::sync::coordinator::SyncCoordinator,
     Arc<crate::sync::pending_store::PendingDagStore>,
 ) {
     use crate::sync::pending_store::PendingDagStorage;
@@ -3183,9 +3183,7 @@ async fn test_default_batch_mixed_skip_and_merge() {
     }
 }
 
-async fn coordinator_with_block(
-    cid: Cid,
-) -> crate::sync::coordinator::SyncCoordinator<NoopTransport> {
+async fn coordinator_with_block(cid: Cid) -> crate::sync::coordinator::SyncCoordinator {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let blockstore = Arc::new(DefraBlockstore::new(store, true));
     blockstore.put(&cid, b"test data").await.unwrap();
@@ -3204,13 +3202,10 @@ async fn coordinator_with_block(
     coordinator
 }
 
-fn blocks_received<T>(
-    coordinator: &crate::sync::coordinator::SyncCoordinator<T>,
+fn blocks_received(
+    coordinator: &crate::sync::coordinator::SyncCoordinator,
     sender: &str,
-) -> crate::sync::SyncOutcomes
-where
-    T: P2PTransport,
-{
+) -> crate::sync::SyncOutcomes {
     coordinator
         .peer_state()
         .history(sender)

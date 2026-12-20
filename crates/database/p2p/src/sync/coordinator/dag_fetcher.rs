@@ -37,7 +37,7 @@ use crate::sync::manager::links::{
 };
 use crate::sync::manager::SyncEvent;
 use crate::sync::manager::{FetchCompletion, SyncDiagnostics};
-use crate::transport::{FetchFailureCause, P2PTransport, PeerId};
+use crate::transport::{DynTransport, FetchFailureCause, P2PTransport, PeerId};
 
 pub(crate) const SELECTIVE_FETCH_BATCH_SIZE: usize = 2048;
 /// Outer owner watchdog for a transport block-sync response.
@@ -163,7 +163,7 @@ pub async fn poll_fetch_dag<B, T>(
     blockstore: Arc<B>,
     event_tx: mpsc::Sender<SyncEvent>,
     root_cid: Cid,
-    mut context: DagFetchContext,
+    context: DagFetchContext,
     limiter: DagFetchLimiter,
     diagnostics: Arc<SyncDiagnostics>,
 ) -> (FetchTaskEnd, AttemptSample)
@@ -171,58 +171,8 @@ where
     B: Blockstore + 'static,
     T: P2PTransport,
 {
-    // Local work and the document claim must not hold the source peer's
-    // reservation or a global fetch permit: a slow disk walk or a queued root
-    // would otherwise delay every other root from that peer.
-    drop(context.take_peer_permit());
-    if context.doc_id.is_empty() {
-        return poll_fetch_dag_claimed(
-            transport,
-            DynBlockstore::into_dyn_arc(blockstore),
-            event_tx,
-            root_cid,
-            context,
-            limiter,
-            diagnostics,
-        )
-        .await;
-    }
-    let Some(mut claim) = limiter
-        .claim_doc(&context.collection_id, &context.doc_id, &diagnostics)
-        .await
-    else {
-        return (FetchTaskEnd::Settled, AttemptSample::Skipped);
-    };
-    if !context.is_current() {
-        debug!(
-            root_cid = %root_cid,
-            doc_id = %context.doc_id,
-            collection_id = %context.collection_id,
-            "Stopping fetch for superseded sender/scope head"
-        );
-        return (FetchTaskEnd::Settled, AttemptSample::Skipped);
-    }
-    if !claim.handed().is_empty() || !context.haves().is_empty() {
-        // Handed roots go first within MAX_HAVE_CIDS; the context's own haves
-        // fill the remaining slots. A completed root or caller have can lose
-        // part of its closure locally afterwards (history prune, purge, orphan
-        // collection), sometimes while its composite remains, so name only
-        // roots whose needed closure is still held. One memoized, bounded walk
-        // serves both lists.
-        let mut known_held = rapidhash::RapidHashSet::new();
-        let mut examined = 0usize;
-        let haves = held_completed_roots(
-            blockstore.as_ref(),
-            claim.handed(),
-            context.haves(),
-            &mut known_held,
-            &mut examined,
-        )
-        .await;
-        context = context.with_haves(haves);
-    }
-    let end = poll_fetch_dag_claimed(
-        transport,
+    poll_fetch_dag_erased(
+        DynTransport::from_transport(transport),
         DynBlockstore::into_dyn_arc(blockstore),
         event_tx,
         root_cid,
@@ -230,11 +180,7 @@ where
         limiter,
         diagnostics,
     )
-    .await;
-    if matches!(end.1, AttemptSample::Complete) {
-        claim.completed(root_cid);
-    }
-    end
+    .await
 }
 
 /// Roots whose needed closure is still held locally, handed completed roots
@@ -319,18 +265,90 @@ async fn closure_is_held(
     Ok(true)
 }
 
-async fn poll_fetch_dag_claimed<T>(
-    transport: T,
+pub(crate) async fn poll_fetch_dag_erased(
+    transport: DynTransport,
     blockstore: Arc<DynBlockstore>,
     event_tx: mpsc::Sender<SyncEvent>,
     root_cid: Cid,
     mut context: DagFetchContext,
     limiter: DagFetchLimiter,
     diagnostics: Arc<SyncDiagnostics>,
-) -> (FetchTaskEnd, AttemptSample)
-where
-    T: P2PTransport,
-{
+) -> (FetchTaskEnd, AttemptSample) {
+    // Local work and the document claim must not hold the source peer's
+    // reservation or a global fetch permit: a slow disk walk or a queued root
+    // would otherwise delay every other root from that peer.
+    drop(context.take_peer_permit());
+    if context.doc_id.is_empty() {
+        return poll_fetch_dag_claimed(
+            transport,
+            blockstore,
+            event_tx,
+            root_cid,
+            context,
+            limiter,
+            diagnostics,
+        )
+        .await;
+    }
+    let Some(mut claim) = limiter
+        .claim_doc(&context.collection_id, &context.doc_id, &diagnostics)
+        .await
+    else {
+        return (FetchTaskEnd::Settled, AttemptSample::Skipped);
+    };
+    if !context.is_current() {
+        debug!(
+            root_cid = %root_cid,
+            doc_id = %context.doc_id,
+            collection_id = %context.collection_id,
+            "Stopping fetch for superseded sender/scope head"
+        );
+        return (FetchTaskEnd::Settled, AttemptSample::Skipped);
+    }
+    if !claim.handed().is_empty() || !context.haves().is_empty() {
+        // Handed roots go first within MAX_HAVE_CIDS; the context's own haves
+        // fill the remaining slots. A completed root or caller have can lose
+        // part of its closure locally afterwards (history prune, purge, orphan
+        // collection), sometimes while its composite remains, so name only
+        // roots whose needed closure is still held. One memoized, bounded walk
+        // serves both lists.
+        let mut known_held = rapidhash::RapidHashSet::new();
+        let mut examined = 0usize;
+        let haves = held_completed_roots(
+            blockstore.inner().as_ref(),
+            claim.handed(),
+            context.haves(),
+            &mut known_held,
+            &mut examined,
+        )
+        .await;
+        context = context.with_haves(haves);
+    }
+    let end = poll_fetch_dag_claimed(
+        transport,
+        blockstore,
+        event_tx,
+        root_cid,
+        context,
+        limiter,
+        diagnostics,
+    )
+    .await;
+    if matches!(end.1, AttemptSample::Complete) {
+        claim.completed(root_cid);
+    }
+    end
+}
+
+async fn poll_fetch_dag_claimed(
+    transport: DynTransport,
+    blockstore: Arc<DynBlockstore>,
+    event_tx: mpsc::Sender<SyncEvent>,
+    root_cid: Cid,
+    mut context: DagFetchContext,
+    limiter: DagFetchLimiter,
+    diagnostics: Arc<SyncDiagnostics>,
+) -> (FetchTaskEnd, AttemptSample) {
     let bs = blockstore.inner().as_ref();
     let local = local_missing_links(bs, &root_cid, &diagnostics).await;
     if let Some((root_data, missing)) = local.as_ref() {
@@ -645,10 +663,11 @@ fn trace_stall(context: &DagFetchContext, root_cid: Cid) {
 /// root's qualified providers is connected. A peer-listing error is not proof
 /// of unavailability, so the bounded fetch path remains available in that
 /// case.
-async fn no_provider_is_connected<T>(transport: &T, providers: &[PeerId], root_cid: &Cid) -> bool
-where
-    T: P2PTransport,
-{
+async fn no_provider_is_connected(
+    transport: &DynTransport,
+    providers: &[PeerId],
+    root_cid: &Cid,
+) -> bool {
     match transport.connected_peers().await {
         Ok(connected) => !providers
             .iter()
@@ -670,10 +689,10 @@ where
 /// itself, so it degrades to source-peer-only fetching — with a WARN trace,
 /// because a silently empty alternates list is indistinguishable from a
 /// healthy but sparsely connected node.
-pub(crate) async fn connected_alternate_providers<T>(transport: &T, root_cid: &Cid) -> Vec<PeerId>
-where
-    T: P2PTransport,
-{
+pub(crate) async fn connected_alternate_providers(
+    transport: &DynTransport,
+    root_cid: &Cid,
+) -> Vec<PeerId> {
     match transport.connected_peers().await {
         Ok(peers) => peers,
         Err(e) => {
@@ -688,17 +707,14 @@ where
 }
 
 /// One full CAR-first + selective-walk attempt over the current provider set.
-async fn fetch_dag_attempt<T>(
-    transport: &T,
+async fn fetch_dag_attempt(
+    transport: &DynTransport,
     blockstore: &dyn Blockstore,
     root_cid: Cid,
     context: &DagFetchContext,
     state: &mut ProviderFetchState<'_>,
     car_missing_watch: Option<Vec<Cid>>,
-) -> FetchAttemptOutcome
-where
-    T: P2PTransport,
-{
+) -> FetchAttemptOutcome {
     state.providers.begin_attempt();
 
     // Sender demotion removes per-CID provider advertisements. Exercise the
@@ -1102,18 +1118,15 @@ async fn count_missing(blockstore: &dyn Blockstore, cids: &[Cid]) -> usize {
 /// [`rooted_request`] names; the frontier measures progress. The query is
 /// cancellable and bounded, so an unavailable provider cannot retain a
 /// transport task or monopolize the receiver fetch owner.
-async fn poll_fetch_rooted_provider<T>(
+async fn poll_fetch_rooted_provider(
     root_cid: &Cid,
     watch_cids: &[Cid],
-    transport: &T,
+    transport: &DynTransport,
     blockstore: &dyn Blockstore,
     source_peer: &PeerId,
     context: &DagFetchContext,
     depth: ClosureDepth,
-) -> ProviderWindowOutcome
-where
-    T: P2PTransport,
-{
+) -> ProviderWindowOutcome {
     let mut initially_missing = 0usize;
     for cid in watch_cids {
         if !matches!(blockstore.has(cid).await, Ok(true)) {
@@ -1318,17 +1331,14 @@ fn record_health(
     }
 }
 
-async fn poll_fetch_blocks_rotating<T>(
+async fn poll_fetch_blocks_rotating(
     root_cid: &Cid,
     cids: &[Cid],
-    transport: &T,
+    transport: &DynTransport,
     blockstore: &dyn Blockstore,
     state: &mut ProviderFetchState<'_>,
     context: &DagFetchContext,
-) -> FetchBatchOutcome
-where
-    T: P2PTransport,
-{
+) -> FetchBatchOutcome {
     let mut missing = Vec::new();
     for cid in cids {
         if !matches!(blockstore.has(cid).await, Ok(true)) {
@@ -1466,18 +1476,15 @@ where
 /// transport work cannot pile up behind rotation, keep consuming connections
 /// after the fetch's limiter permit is released, or deliver blocks after the
 /// fetch has terminally failed.
-async fn poll_fetch_blocks<T>(
+async fn poll_fetch_blocks(
     root_cid: &Cid,
     cids: &[Cid],
-    transport: &T,
+    transport: &DynTransport,
     blockstore: &dyn Blockstore,
     source_peer: &PeerId,
     context: &DagFetchContext,
     depth: ClosureDepth,
-) -> ProviderWindowOutcome
-where
-    T: P2PTransport,
-{
+) -> ProviderWindowOutcome {
     let mut missing = Vec::new();
     for cid in cids {
         if matches!(blockstore.has(cid).await, Ok(true)) {
