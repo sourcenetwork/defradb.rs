@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
+use acp::nac::NodePermission;
 use defra_core::RequestContext;
 
 use super::restore::Restore;
 use super::upload::{Input, Upload};
-use crate::backup::allowed_in;
+use crate::backup::access::authorize;
 use crate::backup::BackupError;
-use crate::DB;
+use crate::txn::DbTxn;
+use crate::{DevelopmentOperation, DB};
 
 /// Runs the import as the identity acting in `context`, reading the file from
 /// `input`, and tells the caller how it ended.
@@ -67,4 +69,23 @@ async fn allowed(context: &RequestContext, database: &DB) -> crate::Result<()> {
     let decided = allowed_in(context, database, &txn).await;
     let _ = txn.discard();
     decided
+}
+
+/// [`allowed`], decided in `txn`: each of the import's write transactions
+/// checks it again, so a `backup-import` revoked while the import runs
+/// stops it at its next write, and a revocation that commits while a write
+/// is under way aborts that write.
+pub(crate) async fn allowed_in(
+    context: &RequestContext,
+    database: &DB,
+    txn: &DbTxn,
+) -> crate::Result<()> {
+    authorize(
+        context,
+        database,
+        txn,
+        NodePermission::BackupImport,
+        DevelopmentOperation::BackupImport,
+    )
+    .await
 }

@@ -101,10 +101,3 @@ After `deny_p2p_peer`, a stream the revoked peer holds open to a hung handler en
 - **Scenarios:** ["net::stream_protocols::closing_the_serving_node_cuts_its_open_streams"]
 
 When the serving node shuts down, a stream an opener holds open to a hung handler ends with an error on the opener's side.
-
-# `defra.stream_protocols.stream_limit`: A protocol bounds the streams one peer may open
-
-- **Parents:** ["defra.stream_protocols"]
-- **Scenarios:** ["net::stream_protocols::a_peer_cannot_open_more_streams_than_the_protocol_allows", "tests::protocol_streams::a_protocol_limit_resets_excess_streams_busy_before_the_handler", "tests::stream_protocols::a_zero_stream_limit_is_refused"]
-
-Each protocol declares `max_streams_per_peer`, which defaults to `DEFAULT_MAX_STREAMS_PER_PEER` and must be at least one; zero is refused at registration with `allows no concurrent streams per peer; the limit is at least 1`. A peer may hold at most that many streams of one protocol open at once. A stream past the limit is reset with `stream reset by the peer with code 4` before its handler runs, and its slot is freed once the handler returns. The node does not budget reply bytes; with this per-peer stream limit and the protocol's own reply bound, an application bounds the reply memory a peer can hold until the deadline.

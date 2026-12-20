@@ -372,12 +372,12 @@ impl Drop for Taken<'_> {
 }
 
 /// A running import's turn, held until the import ends however it ends.
-#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "car-backup")))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct ImportTurn {
     database: Arc<DB>,
 }
 
-#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "car-backup")))]
+#[cfg(not(target_arch = "wasm32"))]
 impl ImportTurn {
     /// Counts an import running, then writes [`IMPORT_TURN`].
     pub(crate) async fn take(database: &Arc<DB>) -> crate::Result<Self> {
@@ -411,7 +411,7 @@ impl ImportTurn {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "car-backup")))]
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for ImportTurn {
     fn drop(&mut self) {
         self.database

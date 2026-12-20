@@ -19,11 +19,13 @@
 
 use std::sync::Arc;
 
-use acp::ZanzibarStore;
 use car::record::RelationshipState;
 use cid::Cid;
 use defra_core::RequestContext;
 
+use acp::ZanzibarStore;
+
+use super::run;
 use crate::backup::BackupError;
 use crate::DB;
 
@@ -215,7 +217,7 @@ pub(super) async fn record(
             let revocations = Arc::clone(&revocations);
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
-                crate::backup::allowed_in(&caller, &checking, txn).await?;
+                run::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
                 systemstore
                     .set(&key(BY_HEADER, &header), &trailer.to_bytes())

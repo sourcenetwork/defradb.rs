@@ -25,7 +25,6 @@ pub struct OrderByNode {
     buffer: Vec<Doc>,
     position: usize,
     ordered_prefix: usize,
-    fetch_limit: Option<usize>,
     pending: Option<Doc>,
     exhausted: bool,
     current_doc: Doc,
@@ -47,7 +46,6 @@ impl OrderByNode {
             buffer: Vec::new(),
             position: 0,
             ordered_prefix: 0,
-            fetch_limit: None,
             pending: None,
             exhausted: false,
             current_doc: Doc::default(),
@@ -57,13 +55,6 @@ impl OrderByNode {
 
     pub(crate) fn with_ordered_prefix(mut self, count: usize) -> Self {
         self.ordered_prefix = count.min(self.order_by.conditions.len());
-        self
-    }
-
-    /// Keep only the first `limit + offset` rows while the source streams.
-    pub(crate) fn with_fetch_limit(mut self, limit: Option<u64>, offset: u64) -> Self {
-        self.fetch_limit =
-            limit.and_then(|limit| usize::try_from(limit.saturating_add(offset)).ok());
         self
     }
 
@@ -308,32 +299,6 @@ impl PlanNode for OrderByNode {
 
         self.source.start().await?;
         if self.ordered_prefix > 0 {
-            return Ok(());
-        }
-
-        if let Some(fetch_limit) = self.fetch_limit {
-            let order_by = &self.order_by;
-            let mapping = &self.document_mapping;
-            let mut ranked: Vec<(u64, Doc)> = Vec::with_capacity(fetch_limit.min(1024));
-            let mut sequence = 0u64;
-            while self.source.next().await? {
-                let doc = self.source.value().deep_clone();
-                if fetch_limit == 0 {
-                    sequence = sequence.saturating_add(1);
-                    continue;
-                }
-                let position = ranked.partition_point(|(existing_sequence, existing)| {
-                    Self::compare_docs_static(existing, &doc, order_by, mapping)
-                        .then_with(|| existing_sequence.cmp(&sequence))
-                        .is_le()
-                });
-                if position < fetch_limit {
-                    ranked.insert(position, (sequence, doc));
-                    ranked.truncate(fetch_limit);
-                }
-                sequence = sequence.saturating_add(1);
-            }
-            self.buffer = ranked.into_iter().map(|(_, doc)| doc).collect();
             return Ok(());
         }
 

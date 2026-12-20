@@ -55,8 +55,8 @@ enabled_rules=(
     test_result
     crate_result
 )
-# The pinned nightly still defaults to the old trait solver, which type-checks `db` about
-# four times slower than the next one; every native pass checks `db` again.
+# The pinned nightly still defaults to the old trait solver, which type-checks `db` two to three
+# times slower than the next one; every native pass checks `db` again.
 solver_flag="-Znext-solver=globally"
 export DYLINT_RUSTFLAGS="$solver_flag -A defra_code_shape -D unfulfilled_lint_expectations"
 for rule in "${enabled_rules[@]}"; do
@@ -99,42 +99,21 @@ check_ui() (
     cargo +"$nightly" test --locked
 )
 
-# The native passes, one per feature set. Each pass type-checks `db` again under
-# Dylint, so CI runs them as parallel jobs; `native` runs them all.
-native_pass() {
-    case "$1" in
-        workspace)
-            check_dependencies "$root/Cargo.toml"
-            check_ui
-            lint --workspace -- --all-targets --locked
-            ;;
-        features)
-            lint --workspace -- --all-targets --locked \
-                --features cli/release-full,cli/model-trace,cli/embedded-vera,cli/otel,cli/profiling,defra-node/otel,ffi/profiling,integration-test/generator
-            ;;
-        node-vera) lint -p defra-node -- --all-targets --locked --features embedded-vera ;;
-        node-native) lint -p defra-node -- --all-targets --locked --no-default-features --features native ;;
-        node-native-p2p) lint -p defra-node -- --all-targets --locked --no-default-features --features native,p2p ;;
-        ffi-native) lint -p ffi -- --all-targets --locked --no-default-features --features native ;;
-        ffi-native-p2p) lint -p ffi -- --all-targets --locked --no-default-features --features native,p2p ;;
-        *)
-            echo "Unknown native pass: $1" >&2
-            exit 2
-            ;;
-    esac
-}
-
 case "$mode" in
     preview)
         check_ui
         ;;
     native)
-        for pass in workspace features node-vera node-native node-native-p2p ffi-native ffi-native-p2p; do
-            native_pass "$pass"
-        done
-        ;;
-    native-*)
-        native_pass "${mode#native-}"
+        check_dependencies "$root/Cargo.toml"
+        check_ui
+        lint --workspace -- --all-targets --locked
+        lint --workspace -- --all-targets --locked \
+            --features cli/release-full,cli/model-trace,cli/embedded-vera,cli/otel,cli/profiling,defra-node/otel,ffi/profiling,integration-test/generator
+        lint -p defra-node -- --all-targets --locked --features embedded-vera
+        lint -p defra-node -- --all-targets --locked --no-default-features --features native
+        lint -p defra-node -- --all-targets --locked --no-default-features --features native,p2p
+        lint -p ffi -- --all-targets --locked --no-default-features --features native
+        lint -p ffi -- --all-targets --locked --no-default-features --features native,p2p
         ;;
     wasm)
         check_dependencies "$root/Cargo.toml"
@@ -162,7 +141,7 @@ case "$mode" in
             -- --all-targets --locked --target wasm32-unknown-unknown
         ;;
     *)
-        echo "Usage: $0 [setup|preview|native|native-<pass>|wasm|tools]" >&2
+        echo "Usage: $0 [setup|preview|native|wasm|tools]" >&2
         exit 2
         ;;
 esac

@@ -16,4 +16,3 @@ pub(crate) mod sagax_raw;
 pub mod seek;
 pub(crate) mod vector;
 pub mod versioned;
-pub(crate) mod view_cache;

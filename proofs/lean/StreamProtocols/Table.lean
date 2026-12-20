@@ -3,15 +3,14 @@
 
 The story, in plain words. An application embedding a node hands it a list of
 stream protocols when the node starts: each names a tag, the largest request it
-accepts, how long its handler may run, and how many concurrent streams one peer
-may hold for it. The node checks every protocol, builds a table once, and from
-then on looks each incoming stream's tag up in it.
+accepts and how long its handler may run. The node checks every protocol, builds
+a table once, and from then on looks each incoming stream's tag up in it.
 
 What must never happen:
 * a protocol the node could not serve as declared gets into the table: a tag
   outside 1 to 64 bytes, a tag under Defra's reserved `/defra-pinc/` prefix, a
-  request limit above one peer's share, a deadline of zero or past the cap, or
-  a stream limit of zero (`register_all_valid`);
+  request limit above one peer's share, or a deadline of zero or past the cap
+  (`register_all_valid`);
 * a protocol is accepted and then never served, because another one with the
   same tag answers its streams instead (`register_serves_each_as_given`);
 * a tag under the reserved prefix, which is where every Defra tag lives, finds
@@ -29,8 +28,7 @@ namespace StreamProtocols
 -- A tag is the bytes that name a protocol in a stream's first frame.
 abbrev Tag := List Nat
 
--- What a protocol declares: its tag, its largest request, its handler deadline
--- and the most concurrent streams one peer may hold for it.
+-- What a protocol declares: its tag, its largest request, its handler deadline.
 structure Protocol where
   -- the protocol's name on the wire
   tag : Tag
@@ -38,8 +36,6 @@ structure Protocol where
   maxMessage : Nat
   -- how long a handler may run, in any unit
   deadline : Nat
-  -- the most concurrent streams one peer may hold for this protocol
-  maxStreamsPerPeer : Nat
 
 -- Defra's reserved prefix, `/defra-pinc/`, as bytes.
 def reserved : Tag := "/defra-pinc/".toList.map Char.toNat
@@ -55,10 +51,8 @@ def valid (share cap : Nat) (p : Protocol) : Bool :=
   && !reserved.isPrefixOf p.tag
   -- accepts no request larger than one peer's share,
   && decide (p.maxMessage ≤ share)
-  -- has a deadline above zero and at most the cap,
+  -- and has a deadline above zero and at most the cap.
   && decide (0 < p.deadline) && decide (p.deadline ≤ cap)
-  -- and allows at least one stream per peer.
-  && decide (0 < p.maxStreamsPerPeer)
 
 -- Look a tag up: the first protocol in the table with that tag.
 def get (table : List Protocol) (t : Tag) : Option Protocol :=
@@ -263,14 +257,5 @@ theorem a_repeated_tag_is_refused (share cap : Nat) (p : Protocol) :
   split
   · simp [register, taken]
   · rfl
-
--- Promise: a protocol that allows no streams per peer is refused.
-theorem a_zero_stream_limit_is_refused (share cap : Nat) (p : Protocol)
-    -- the protocol allows no concurrent streams per peer
-    (hzero : p.maxStreamsPerPeer = 0) :
-    -- registration refuses it.
-    valid share cap p = false := by
-  -- A zero stream limit makes the last validity condition false.
-  simp [valid, hzero]
 
 end StreamProtocols

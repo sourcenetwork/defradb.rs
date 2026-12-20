@@ -298,119 +298,27 @@ pub(crate) fn extract_table_from_set_expr(body: &SetExpr) -> Option<String> {
     }
 }
 
-const TRANSACTION_COMMANDS: [&[u8]; 5] = [b"ABORT", b"BEGIN", b"COMMIT", b"ROLLBACK", b"START"];
-
-fn may_be_transaction_control(sql: &str) -> bool {
-    let sql = sql.trim_start_matches(|character: char| character.is_ascii_whitespace());
-    if sql.starts_with("--") || sql.starts_with("/*") {
-        return true;
-    }
-    let bytes = sql.as_bytes();
-    TRANSACTION_COMMANDS.iter().any(|command| {
-        bytes.len() >= command.len()
-            && bytes[..command.len()].eq_ignore_ascii_case(command)
-            && !bytes
-                .get(command.len())
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-    })
-}
-
-fn may_be_abort(sql: &str) -> bool {
-    let sql = sql.trim_start_matches(|character: char| character.is_ascii_whitespace());
-    if sql.starts_with("--") || sql.starts_with("/*") {
-        return true;
-    }
-    let bytes = sql.as_bytes();
-    bytes.len() >= b"ABORT".len()
-        && bytes[..b"ABORT".len()].eq_ignore_ascii_case(b"ABORT")
-        && !bytes
-            .get(b"ABORT".len())
-            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-}
-
-fn command_tokens(sql: &str) -> Option<Vec<Token>> {
-    Tokenizer::new(&PostgreSqlDialect {}, sql)
-        .tokenize()
-        .ok()
-        .map(|tokens| {
-            tokens
-                .into_iter()
-                .filter(|token| !matches!(token, Token::Whitespace(_)))
-                .collect()
-        })
-}
-
-fn unquoted_keyword(token: &Token) -> Option<Keyword> {
-    match token {
-        Token::Word(word) if word.quote_style.is_none() => Some(word.keyword),
-        _ => None,
-    }
-}
-
-/// Whether tokens after `ABORT` spell PostgreSQL's optional
-/// `[WORK | TRANSACTION] [AND [NO] CHAIN] ;` suffix.
-fn is_abort_tail(tokens: &[Token]) -> bool {
-    let mut index = 0;
-    if tokens
-        .first()
-        .and_then(unquoted_keyword)
-        .is_some_and(|keyword| matches!(keyword, Keyword::WORK | Keyword::TRANSACTION))
-    {
-        index = 1;
-    }
-    if tokens
-        .get(index)
-        .and_then(unquoted_keyword)
-        .is_some_and(|keyword| keyword == Keyword::AND)
-    {
-        index += 1;
-        if tokens
-            .get(index)
-            .and_then(unquoted_keyword)
-            .is_some_and(|keyword| keyword == Keyword::NO)
-        {
-            index += 1;
-        }
-        if tokens.get(index).and_then(unquoted_keyword) != Some(Keyword::CHAIN) {
-            return false;
-        }
-        index += 1;
-    }
-    match tokens.get(index) {
-        None => true,
-        Some(Token::SemiColon) => index + 1 == tokens.len(),
-        _ => false,
-    }
-}
-
 /// Check if a SQL string is a transaction control statement.
 pub fn is_transaction_control(sql: &str) -> bool {
-    if !may_be_transaction_control(sql) {
-        return false;
-    }
-    let Some(tokens) = command_tokens(sql) else {
-        return false;
-    };
-    match tokens.first().and_then(unquoted_keyword) {
-        Some(Keyword::ABORT) => is_abort_tail(&tokens[1..]),
-        Some(Keyword::BEGIN | Keyword::COMMIT | Keyword::ROLLBACK) => true,
-        Some(Keyword::START) => {
-            tokens.get(1).and_then(unquoted_keyword) == Some(Keyword::TRANSACTION)
-        }
-        _ => false,
-    }
+    let upper = sql.trim().to_uppercase();
+    upper.starts_with("BEGIN")
+        || upper.starts_with("START TRANSACTION")
+        || upper.starts_with("COMMIT")
+        || upper.starts_with("ROLLBACK")
+        || is_abort_transaction(sql)
 }
 
 /// Whether `sql` is exactly the top-level `ABORT` transaction command.
 pub fn is_abort_transaction(sql: &str) -> bool {
-    if !may_be_abort(sql) {
-        return false;
-    }
-    let Some(tokens) = command_tokens(sql) else {
+    let Ok(tokens) = Tokenizer::new(&PostgreSqlDialect {}, sql).tokenize() else {
         return false;
     };
-    if tokens.first().and_then(unquoted_keyword) != Some(Keyword::ABORT) {
-        return false;
-    }
-    is_abort_tail(&tokens[1..])
+    let mut tokens = tokens
+        .into_iter()
+        .filter(|token| !matches!(token, Token::Whitespace(_)));
+    let command = matches!(
+        tokens.next(),
+        Some(Token::Word(word)) if word.quote_style.is_none() && word.keyword == Keyword::ABORT
+    );
+    command && matches!(tokens.next(), None | Some(Token::SemiColon)) && tokens.next().is_none()
 }

@@ -5,7 +5,7 @@ pub(super) const CRATES: &str = "pg-compat";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Postgres transaction control",
-        name: "isChainTail_iff / isAbort_requires_abort_first / modifiers_and_chain_are_accepted / lookalike_not_abort",
+        name: "isAbort_iff / lookalike_not_abort",
         axis: Lean,
         anchor: "crates/database/pg-compat/src/bridge/params.rs is_abort_transaction, is_transaction_control; crates/database/pg-compat/src/bridge/mod.rs parse_statement",
         model_ref: "PgAbort (lake build)",

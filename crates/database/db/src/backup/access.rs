@@ -46,25 +46,6 @@ pub(super) async fn authorize(
     }
 }
 
-/// Whether the import is allowed, decided in `txn`: each of the import's write transactions
-/// checks it again, so a `backup-import` revoked while the import runs
-/// stops it at its next write, and a revocation that commits while a write
-/// is under way aborts that write.
-pub(crate) async fn allowed_in(
-    context: &RequestContext,
-    database: &DB,
-    txn: &DbTxn,
-) -> crate::Result<()> {
-    authorize(
-        context,
-        database,
-        txn,
-        NodePermission::BackupImport,
-        DevelopmentOperation::BackupImport,
-    )
-    .await
-}
-
 /// `authorize` decided on its own, before the export or import it lets go
 /// on: for a caller that must know its permission before it reads the files a
 /// request names (`defra.backup.car.access`). It reads node access control in

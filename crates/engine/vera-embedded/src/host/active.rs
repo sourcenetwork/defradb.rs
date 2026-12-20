@@ -158,14 +158,6 @@ impl HostedNode {
             .active_address())
     }
 
-    /// Wait for a verified announcement on the running backup, even if
-    /// the address is unchanged. Returns None when the host stops.
-    pub async fn wait_for_active_address(&self) -> Option<SocketAddr> {
-        self.held
-            .watch(|node, _| -> Watch<'_, SocketAddr> { Box::pin(node.wait_for_active_address()) })
-            .await
-    }
-
     /// Resolves when the active device announces an address other than the
     /// one this backup dials, with that address, once the host's record in
     /// the node's directory holds it: the next start dials it in place of

@@ -116,7 +116,7 @@ impl Client for DbClient {
         self.registry.gc_downsample_views_as(context, names).await
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+    #[cfg(not(target_arch = "wasm32"))]
     async fn export_backup(
         &self,
         context: &RequestContext,
@@ -136,7 +136,7 @@ impl Client for DbClient {
         .await
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+    #[cfg(not(target_arch = "wasm32"))]
     async fn import_backup(
         &self,
         context: &RequestContext,

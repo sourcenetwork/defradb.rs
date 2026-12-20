@@ -296,14 +296,6 @@ pub trait VeraProvider: MaybeSendSync {
         ))
     }
 
-    /// Whether the active branch certifies this worker's held first-generation key.
-    #[cfg(not(target_arch = "wasm32"))]
-    async fn hybrid_worker_enrolled(&self) -> crate::Result<bool> {
-        Err(ProviderError::Unsupported(
-            "hybrid Vera worker enrollment status".into(),
-        ))
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
     async fn stage_hybrid_worker_rotation(
         &self,

@@ -58,7 +58,7 @@ defra-version = { path = "../../crates/foundation/defra-version" }
 # The client-signed create action builds its graph and runs its conversation.
 crdt = { path = "../../crates/building-blocks/crdt" }
 # The explicit-transaction commit refusal hook ArmCommitFault registers.
-db = { path = "../../crates/database/db", default-features = false, features = ["testing", "car-backup"] }
+db = { path = "../../crates/database/db", default-features = false, features = ["testing"] }
 # The backup.read action reads a backup file as any tool would, and
 # backup.damage writes one again with its blocks moved.
 car = { path = "../../crates/building-blocks/car" }
@@ -117,10 +117,10 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["embed
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
 # The genesis record of a home that lists several devices' voter keys.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
-vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
 mantra-macros = "0.9"
 vera-client = { version = "0.3.0", default-features = false }
 vera-domain = "0.3.0"

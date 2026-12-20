@@ -146,7 +146,7 @@ impl ActionRegistry {
         self.active.is_empty()
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+    #[cfg(not(target_arch = "wasm32"))]
     fn is_active(&self, key: &ActionKey) -> bool {
         self.active.contains_key(key)
     }
@@ -380,7 +380,7 @@ impl Drop for ActionExecutionLease {
 impl crate::database::DB {
     /// Wait until no process-local lease holds `action` for `subject`, or
     /// the database starts to close.
-    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn wait_for_action(&self, collection_id: &str, action: Action, subject: &str) {
         let key = ActionKey {
             collection_id: collection_id.to_string().into(),

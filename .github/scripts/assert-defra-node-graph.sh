@@ -7,7 +7,7 @@
 set -euo pipefail
 
 # Always one package: `-p defra-node`, `-p cli`, `-p db`, `-p ffi`,
-# `-p defra-http`, `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
+# `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 assert_present() {
@@ -84,32 +84,18 @@ assert_absent defra-http p2p --no-default-features
 assert_absent defra-node p2p --no-default-features --features native,http
 assert_absent defra-node p2p --no-default-features --features native,managed-p2p
 assert_absent defra-wasm p2p --target wasm32-unknown-unknown
-# The native database and node can retain whole-store backup and merge
-# support without linking the portable CAR codec or its native compression.
-assert_absent db car --no-default-features --features native
-assert_absent db zstd-sys --no-default-features --features native
-assert_absent db age --no-default-features --features native
-assert_present db car
-assert_present db car --no-default-features --features native,car-backup
-assert_present db age --no-default-features --features native,car-backup
-assert_absent defra-node car --no-default-features --features native
-assert_absent defra-node zstd-sys --no-default-features --features native
-assert_present defra-node car
-assert_present defra-node car --no-default-features --features native,http
-assert_absent defra-http car --no-default-features
-assert_absent defra-http zstd-sys --no-default-features
-assert_present defra-http car
-assert_present ffi car --no-default-features --features native
-# Both clients verify BLS with blst. Arkworks signers are test-only.
-assert_absent defra-node ark-bls12-381
-assert_absent defra-node ark-ff
-assert_absent defra-node ark-bls12-381 --features embedded-vera
-assert_absent defra-node ark-ff --features embedded-vera
+# Vera 0.3 pulls arkworks through vera-client's default `arkworks` feature
+# (enabled by vera-light-client and vera-node) and ring through vera-jsonrpc's
+# workspace jsonrpsee `ws-client`. Restore the absence checks on these trees
+# once sourcenetwork/vera.rs#451 lands and the Vera pin moves.
+assert_present defra-node ark-bls12-381
+assert_present defra-node ark-ff
+assert_present defra-node ark-bls12-381 --features embedded-vera
 # TLS runs on AWS-LC everywhere; rustls never enables its ring provider, and
 # default defra-node/cli/ffi graphs stay ring-free (postgres/pgwire still pulls
 # ring via x509-certificate).
 assert_absent defra-node ring
-assert_absent defra-node ring --features embedded-vera
+assert_present defra-node ring --features embedded-vera
 assert_absent defra-node ring --no-default-features --features native
 assert_absent defra-node ring --no-default-features --features native,http,p2p
 assert_absent cli ring

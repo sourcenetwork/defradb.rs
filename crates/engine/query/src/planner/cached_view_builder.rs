@@ -7,7 +7,7 @@ use rapidhash::{HashMapExt, RapidHashMap};
 
 use crate::error::Result;
 use crate::mapper::Select;
-use crate::plan::{CachedViewFetcher, LimitNode, OrderByNode, SelectNode};
+use crate::plan::{CachedViewFetcher, SelectNode};
 use crate::planner::{PlanNode, PlanResult, Planner};
 
 impl Planner {
@@ -25,8 +25,7 @@ impl Planner {
         let mapping = self.build_mapping(select, collection)?;
 
         // Create the cached view fetcher
-        let mut fetcher =
-            CachedViewFetcher::new(collection.root_id, collection.name.clone(), mapping.clone());
+        let mut fetcher = CachedViewFetcher::new(collection.root_id, mapping.clone());
 
         // Attach the document fetcher if available (for loading cache entries)
         if let Some(doc_fetcher) = &self.fetcher {
@@ -34,29 +33,11 @@ impl Planner {
         }
 
         // Wrap in SelectNode (matches Go's structure: selectNode -> scanNode)
-        let mut plan: Box<dyn PlanNode> = if let Some(ref filter) = select.filter {
-            Box::new(
-                SelectNode::new(Box::new(fetcher), mapping.clone()).with_filter(filter.clone()),
-            )
+        let plan: Box<dyn PlanNode> = if let Some(ref filter) = select.filter {
+            Box::new(SelectNode::new(Box::new(fetcher), mapping).with_filter(filter.clone()))
         } else {
-            Box::new(SelectNode::new(Box::new(fetcher), mapping.clone()))
+            Box::new(SelectNode::new(Box::new(fetcher), mapping))
         };
-
-        if let Some(ref order_by) = select.order_by {
-            let mut order = OrderByNode::new(plan, order_by.clone(), mapping.clone());
-            if let Some(ref limit) = select.limit {
-                order =
-                    order.with_fetch_limit(limit.limit.filter(|limit| *limit > 0), limit.offset);
-            }
-            plan = Box::new(order);
-        }
-
-        if let Some(ref limit) = select.limit {
-            let effective_limit = limit.limit.filter(|limit| *limit > 0);
-            if effective_limit.is_some() || limit.offset > 0 {
-                plan = Box::new(LimitNode::new(plan, effective_limit, limit.offset));
-            }
-        }
 
         Ok(PlanResult {
             plan,

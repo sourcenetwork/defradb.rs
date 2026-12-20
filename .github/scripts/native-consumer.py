@@ -234,7 +234,6 @@ UNIT_NAMES = (
     "provider::sealed_bulletin::tests::a_new_holder_below_the_old_head_requires_a_new_term_check",
     "provider::tests::staged_worker_requires_a_binding_proof_at_the_certified_holder_advance",
     "worker::tests::configured_hybrid_signing_keeps_the_pending_command_and_sequence",
-    "worker::tests::enrollment_reconciliation_requires_the_exact_first_generation_key",
     "worker::tests::pending_rotation_keeps_the_signature_of_the_key_it_replaces",
 )
 UNIT_TESTS = tuple("vera_rs::" + name for name in UNIT_NAMES)

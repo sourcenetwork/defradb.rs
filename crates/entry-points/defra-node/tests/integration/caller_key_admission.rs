@@ -187,7 +187,6 @@ fn execute_does_not_sign_with_a_key_registered_for_the_request_did() {
 
 /// A backup import admits its caller as every other entry does: another
 /// actor's key is refused before the import starts.
-#[cfg(feature = "car-backup")]
 #[test]
 fn import_backup_refuses_a_key_of_another_actor() {
     workers::block_on(async {
@@ -205,7 +204,6 @@ fn import_backup_refuses_a_key_of_another_actor() {
     .unwrap();
 }
 
-#[cfg(feature = "car-backup")]
 #[test]
 fn import_backup_refuses_a_key_with_dac_bypass() {
     workers::block_on(async {

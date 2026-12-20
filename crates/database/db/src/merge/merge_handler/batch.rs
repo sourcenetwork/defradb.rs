@@ -413,7 +413,8 @@ impl DbMergeHandler {
     /// makes, in one shared transaction, in order. Any block that cannot
     /// merge there fails the whole transaction, and the caller merges the
     /// blocks one by one instead.
-    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "car-backup")))]
+    // The one caller is the CAR import, which a wasm node has not.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn try_restore_batch(
         &self,
         blocks: &[MergeBlock],

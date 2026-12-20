@@ -15,6 +15,8 @@ mod restore;
 mod run;
 mod state;
 mod upload;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use run::allowed_in;
 
 use std::sync::Arc;
 

@@ -361,7 +361,7 @@ macro_rules! standalone_ops {
             /// when empty), read a chunk at a time as it is written
             /// (`defra.backup.car.export`). Every refusal comes here,
             /// before the file's first byte.
-            #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+            #[cfg(not(target_arch = "wasm32"))]
             fn export_backup(
                 options: db::backup::ExportOptions,
             ) -> crate::Result<db::backup::BackupStream>;
@@ -374,7 +374,7 @@ macro_rules! standalone_ops {
             /// Starts a block backup import (`defra.backup.car.import`):
             /// push the file into the upload, then finish it. Every refusal
             /// comes here, before the file's first byte is read.
-            #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+            #[cfg(not(target_arch = "wasm32"))]
             fn import_backup() -> crate::Result<db::backup::BackupUpload>;
 
             /// Back the node's whole store up into its backup directory,

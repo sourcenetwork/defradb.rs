@@ -90,12 +90,12 @@ async fn an_enrolled_device_transport_key_verifies_and_a_mismatched_context_is_r
         (
             host.verify_device_transport(&other_home, &evidence, 0)
                 .await,
-            "does not match the expected home",
+            "does not match the expected home or height",
         ),
         (
             host.verify_device_transport(&context, &evidence, later)
                 .await,
-            "does not match the expected height",
+            "does not match the expected home or height",
         ),
     ] {
         let refused = refused.expect_err(why);

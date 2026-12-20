@@ -9,7 +9,7 @@ use crate::Result;
 impl NodeCore<'_> {
     /// A block backup of `options.collections` (every collection when
     /// empty), exported as `context`'s identity.
-    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn export_backup(
         &self,
         context: &RequestContext,
@@ -27,7 +27,7 @@ impl NodeCore<'_> {
     /// refused once shutdown stops admitting, and drained by shutdown once
     /// begun. It reads the file on the database's pool, and stops where it
     /// is if its caller drops the upload.
-    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn import_backup(
         &self,
         context: &RequestContext,
@@ -95,7 +95,7 @@ impl NodeCore<'_> {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32"), feature = "car-backup"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::pin::pin;
     use std::time::Duration;

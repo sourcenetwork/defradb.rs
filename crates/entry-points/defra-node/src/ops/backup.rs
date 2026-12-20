@@ -12,7 +12,7 @@ impl NodeOps {
     /// on the pool; the stream is awaited where the caller awaits it, so a
     /// caller that drops this call drops the stream and the export stops at
     /// its next document.
-    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn export_backup(
         &self,
         context: RequestContext,
@@ -26,7 +26,7 @@ impl NodeOps {
     /// [`crate::Node::import_backup`] as `context` names, with no default
     /// caller, prepared: the caller runs it where it tracks its requests,
     /// then waits for the upload.
-    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn prepare_import(
         &self,
         context: &RequestContext,
