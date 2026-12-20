@@ -25,8 +25,9 @@ use crate::sync::manager::SyncDiagnostics;
 /// its document, and is counted by `dag_fetch_doc_claims_full`.
 pub(crate) const MAX_DOC_CLAIMS: usize = 4096;
 
-/// A collection ID and a document ID.
-type DocKey = (String, String);
+/// One document. A document ID is globally unique, and the DocSync path
+/// cannot know a missing head's collection, so the claim is keyed by it alone.
+type DocKey = String;
 
 /// Documents a fetch is running for; each fetch's end sets its event.
 pub(crate) type DocClaims = HopscotchMap<DocKey, Arc<Event>, rapidhash::fast::RandomState>;
@@ -88,11 +89,10 @@ impl DagFetchLimiter {
     /// `None` once the limiter closes.
     pub(crate) async fn claim_doc(
         &self,
-        collection_id: &str,
         doc_id: &str,
         diagnostics: &Arc<SyncDiagnostics>,
     ) -> Option<DocClaim> {
-        let key = (collection_id.to_string(), doc_id.to_string());
+        let key = doc_id.to_string();
         let mut waited = false;
         loop {
             if self.closed.is_set() {

@@ -32,6 +32,12 @@
 \* claim table runs unguarded and never records its completed roots (counted
 \* by dag_fetch_doc_claims_full).
 \*
+\* Not modelled: the claim key. The code keys a claim by document ID alone,
+\* since a document ID is unique across collections and the DocSync path cannot
+\* read a missing head's collection; every entry point shares one claim. The
+\* pending-fetch registry gives a live document one slot, so roots waiting on
+\* the same claim hold no slot another document needs.
+\*
 \* Not modelled: local deletion. The model has no delete step and names
 \* Known = completed \cup merged unconditionally, while a history prune,
 \* purge or orphan sweep can remove a root's closure locally. The code names

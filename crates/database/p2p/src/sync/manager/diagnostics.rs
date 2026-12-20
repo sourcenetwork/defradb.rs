@@ -126,6 +126,7 @@ pub struct SyncDiagnostics {
     dag_fetch_doc_waits: AtomicU64,
     dag_fetch_doc_claims_full: AtomicU64,
     dag_fetch_doc_completed_cleared: AtomicU64,
+    dag_fetch_have_walk_capped: AtomicU64,
     car_busy_responses: AtomicU64,
     provider_busy_rotations: AtomicU64,
     pending_dag_fetch_exhausted: AtomicU64,
@@ -187,6 +188,7 @@ pub struct SyncDiagnosticsSnapshot {
     pub dag_fetch_doc_claims_full: u64,
     /// Times the memory of completed roots per document was full and cleared.
     pub dag_fetch_doc_completed_cleared: u64,
+    pub dag_fetch_have_walk_capped: u64,
     pub car_busy_responses: u64,
     pub provider_busy_rotations: u64,
     pub pending_dag_fetch_exhausted: u64,
@@ -261,6 +263,7 @@ impl SyncDiagnostics {
             dag_fetch_doc_completed_cleared: self
                 .dag_fetch_doc_completed_cleared
                 .load(Ordering::Relaxed),
+            dag_fetch_have_walk_capped: self.dag_fetch_have_walk_capped.load(Ordering::Relaxed),
             pending_dag_fetch_deferred_contention: self
                 .pending_dag_fetch_deferred_contention
                 .load(Ordering::Relaxed),
@@ -436,6 +439,11 @@ impl SyncDiagnostics {
             .fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn record_dag_fetch_have_walk_capped(&self) {
+        self.dag_fetch_have_walk_capped
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn record_pending_dag_fetch_deferred_unavailable(&self) {
         self.pending_dag_fetch_deferred_unavailable
             .fetch_add(1, Ordering::Relaxed);
@@ -532,6 +540,7 @@ mod tests {
         assert_eq!(snap.dag_fetch_doc_waits, 0);
         assert_eq!(snap.dag_fetch_doc_claims_full, 0);
         assert_eq!(snap.dag_fetch_doc_completed_cleared, 0);
+        assert_eq!(snap.dag_fetch_have_walk_capped, 0);
         assert_eq!(snap.pending_dag_fetch_deferred_contention, 0);
         assert_eq!(snap.pending_dag_fetch_exhausted, 0);
         assert_eq!(snap.pending_dag_terminal_merged, 0);
@@ -563,6 +572,7 @@ mod tests {
         diag.record_dag_fetch_doc_wait();
         diag.record_dag_fetch_doc_claims_full();
         diag.record_dag_fetch_doc_completed_cleared();
+        diag.record_dag_fetch_have_walk_capped();
         diag.record_pending_dag_fetch_deferred_contention();
         diag.record_pending_dag_fetch_exhausted();
         diag.record_pending_dag_terminal_merged();
@@ -590,6 +600,7 @@ mod tests {
         assert_eq!(snap.dag_fetch_doc_waits, 1);
         assert_eq!(snap.dag_fetch_doc_claims_full, 1);
         assert_eq!(snap.dag_fetch_doc_completed_cleared, 1);
+        assert_eq!(snap.dag_fetch_have_walk_capped, 1);
         assert_eq!(snap.pending_dag_fetch_deferred_contention, 1);
         assert_eq!(snap.pending_dag_fetch_exhausted, 1);
         assert_eq!(snap.pending_dag_terminal_merged, 1);

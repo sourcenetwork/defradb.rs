@@ -15,9 +15,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     // INV_OneFetchPerDoc and INV_NoLostWakeup hold unconditionally.
     // INV_HeldNotResent holds while the unmodelled caps are not hit and no
-    // local deletion removes a named root's closure: each document remembers
-    // at most MAX_HAVE_CIDS (16) completed roots (and held_below_root caps
-    // haves and present blocks at 16/64), the claim and completed-root tables
+    // local deletion removes a named root's closure: the document claim is
+    // keyed by document ID alone, so every entry point shares it and the
+    // pending-fetch registry gives one document at most one slot; each
+    // document remembers at most MAX_HAVE_CIDS (16) completed roots (and
+    // held_below_root caps supplied haves first, then walk-found merged heads,
+    // with present blocks at 16/64), the claim and completed-root tables
     // hold at most MAX_DOC_CLAIMS (4096) documents, and a fetch past a full
     // claim table runs unguarded and never records its completed roots. The
     // model has no delete step and names Known = completed ∪ merged

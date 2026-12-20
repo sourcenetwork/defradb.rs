@@ -49,11 +49,11 @@ below it. A field block carries its composite's priority and is served with
 that composite, never popped on its own, so the priority theorems are about
 the heads DAG, not every link.
 
-The walk runs only when the provider holds a have or the receiver names
-present blocks, and every wanted block is a composite. Otherwise
-(`fallback`, over `collect_dag_blocks_within`) it serves the closure of the
-wanted blocks, cut at the caller's depth, less the present blocks, and
-`FallbackServed` is that closure. A branchable collection's blocks take this
+The walk runs only when the provider holds a have, or the receiver names
+present blocks and sets no finite `max_depth`, and every wanted block is a
+composite. Otherwise (`fallback`, over `collect_dag_blocks_within`) it serves
+the closure of the wanted blocks, cut at the caller's depth, less the present
+blocks, and `FallbackServed` is that closure. A branchable collection's blocks take this
 path: their heads are collection blocks, and their document composite is a
 plain link the composite walk would not follow
 (`a_collection_block_head_outside_the_haves_is_served`). A depth cut serves

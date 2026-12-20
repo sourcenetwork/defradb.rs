@@ -31,7 +31,7 @@ async fn slots_report_the_state_holding_each_root() {
         }
     );
 
-    assert!(shutdown.reserve_pending_dag_fetch(scheduled, Some("peer-a")));
+    assert!(shutdown.reserve_pending_dag_fetch(scheduled, Some("peer-a"), None));
     assert!(shutdown
         .spawn_pending_dag_fetch(running, Some("peer-b"), std::future::pending())
         .is_some());
@@ -84,7 +84,7 @@ async fn a_slot_reports_the_peer_its_root_came_from() {
     let slots = shutdown.pending_dag_fetch_slots();
     assert_eq!(slots.roots, vec![slot(unnamed, "running", None)]);
 
-    assert!(shutdown.reserve_pending_dag_fetch(claimed, Some("peer-c")));
+    assert!(shutdown.reserve_pending_dag_fetch(claimed, Some("peer-c"), None));
     let root_order = |state: &'static str, peer: Option<&str>| {
         let mut roots = vec![slot(claimed, state, peer), slot(unnamed, "running", None)];
         roots.sort_by(|a, b| a.root_cid.cmp(&b.root_cid));
@@ -102,5 +102,31 @@ async fn a_slot_reports_the_peer_its_root_came_from() {
         root_order("running", Some("peer-c")),
         "the clock's reservation names the peer the claim keeps"
     );
+    shutdown.shutdown().await;
+}
+
+/// Roots of one document run one at a time behind their claim, so a second
+/// root of that document takes no pending-fetch slot while one is live: the
+/// slot stays free for another document.
+#[nuclei::test(threads = 0)]
+async fn roots_of_one_document_share_one_pending_slot() {
+    let shutdown = SyncShutdownHandle::new(2, test_network());
+    let (first, second, other) = (root(b"first"), root(b"second"), root(b"other"));
+
+    assert!(shutdown.reserve_pending_dag_fetch(first, Some("peer-a"), Some("doc-1")));
+    assert!(
+        !shutdown.reserve_pending_dag_fetch(second, Some("peer-a"), Some("doc-1")),
+        "a waiting root of the same document must not hold another slot"
+    );
+    assert!(
+        shutdown.reserve_pending_dag_fetch(other, Some("peer-b"), Some("doc-2")),
+        "another document still gets the free slot"
+    );
+    let slots = shutdown.pending_dag_fetch_slots();
+    assert_eq!(slots.held, 2);
+    assert!(!slots
+        .roots
+        .iter()
+        .any(|slot| slot.root_cid == second.to_string()));
     shutdown.shutdown().await;
 }

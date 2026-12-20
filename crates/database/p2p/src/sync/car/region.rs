@@ -264,10 +264,10 @@ impl Walk {
 ///
 /// A wanted CID is always served, even when a have reaches it: the receiver
 /// asked for it because it lacks it, unless it names it present. A present
-/// block is never served. With neither a have this responder holds nor a
-/// present block, or with a wanted block that is not a composite, the walk
-/// falls back to [`collect_dag_blocks_within`] with `max_depth`, less the
-/// present blocks.
+/// block is never served. With no have this responder holds, or with a wanted
+/// block that is not a composite, the walk falls back to
+/// [`collect_dag_blocks_within`] with `max_depth`, less the present blocks;
+/// so does a request with no held have that sets a finite `max_depth`.
 pub async fn collect_missing_region(
     blockstore: &dyn Blockstore,
     wants: &[Cid],
@@ -282,7 +282,11 @@ pub async fn collect_missing_region(
     for have in haves.iter().take(MAX_HAVE_CIDS) {
         walk.mark_held(blockstore, *have).await?;
     }
-    if walk.entries.is_empty() && walk.present.is_empty() {
+    // With no have held here, the spine walk would serve the whole closure
+    // below every wanted block; a caller's max_depth still bounds it, so use
+    // the depth-cut fallback (which also leaves present blocks out). Haves
+    // ignore max_depth by contract.
+    if walk.entries.is_empty() && (walk.present.is_empty() || max_depth.is_some()) {
         return fallback(blockstore, wants, &walk.present, max_depth).await;
     }
     for want in wants {

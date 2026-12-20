@@ -282,3 +282,29 @@ async fn a_present_block_is_left_out_of_the_depth_cut() {
     assert!(got.contains(&field));
     assert!(!got.contains(&present));
 }
+
+/// A request naming present blocks and no have still honours a finite
+/// `max_depth`: it gets the depth-cut closure less the present block, not the
+/// whole closure below the wanted block.
+#[nuclei::test(threads = 0)]
+async fn present_without_haves_honours_max_depth() {
+    let provider = store();
+    let mut dag = DocDag::default();
+    let history = updates(&mut dag, 30, 1);
+    put_all(&provider, &history).await;
+    let root = dag.heads()[0];
+    let present = composites(&history)[25];
+
+    let got = served_present(&provider, &[root], &[], &[present], Some(2)).await;
+
+    let cut = collect_dag_blocks_within(&provider, &[root], Some(2))
+        .await
+        .unwrap();
+    let mut expected: RapidHashSet<Cid> = cut.blocks.iter().map(|(cid, _)| *cid).collect();
+    expected.remove(&present);
+    assert_eq!(got, expected);
+    assert!(
+        got.len() < history.len(),
+        "a finite depth must cut the walk"
+    );
+}

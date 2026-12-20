@@ -234,7 +234,7 @@ async fn a_shed_attempt_that_delivered_first_still_counts_its_progress() {
         &DynTransport::from_transport(f.transport.clone()),
         f.blockstore.as_ref(),
         f.root,
-        &context,
+        &mut { context },
         &mut state,
         None,
     )

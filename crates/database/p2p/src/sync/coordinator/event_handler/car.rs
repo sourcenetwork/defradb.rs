@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::message::CarFetchRequest;
 use crate::sync::car::{
     collect_exact_blocks, collect_missing_region, decode_car, decode_car_oversized,
-    encode_car_response, CarCollectOutcome,
+    encode_car_response, CarCollectOutcome, MAX_PRESENT_CIDS,
 };
 use crate::sync::coordinator::SyncCoordinator;
 use crate::transport::{DynResponseToken, P2PTransport, PeerId};
@@ -83,11 +83,19 @@ impl SyncCoordinator {
             )
             .await?
         } else {
-            collect_exact_blocks(
-                self.manager.blockstore().inner().as_ref(),
-                &request.wanted_cids,
-            )
-            .await?
+            let present: rapidhash::RapidHashSet<Cid> = request
+                .present_cids
+                .iter()
+                .take(MAX_PRESENT_CIDS)
+                .copied()
+                .collect();
+            let wanted: Vec<Cid> = request
+                .wanted_cids
+                .iter()
+                .copied()
+                .filter(|cid| !present.contains(cid))
+                .collect();
+            collect_exact_blocks(self.manager.blockstore().inner().as_ref(), &wanted).await?
         };
         let truncated = collected.truncated();
         let collected_count = collected.blocks.len();

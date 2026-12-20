@@ -203,6 +203,7 @@ async fn held_completed_roots(
     caller: &[Cid],
     known_held: &mut rapidhash::RapidHashSet<Cid>,
     examined: &mut usize,
+    diagnostics: &SyncDiagnostics,
 ) -> Vec<Cid> {
     let mut valid = Vec::with_capacity(MAX_HAVE_CIDS);
     let mut considered = rapidhash::RapidHashSet::new();
@@ -213,7 +214,7 @@ async fn held_completed_roots(
         if !considered.insert(*root) {
             continue;
         }
-        match closure_is_held(blockstore, *root, known_held, examined).await {
+        match closure_is_held(blockstore, *root, known_held, examined, diagnostics).await {
             Ok(true) => valid.push(*root),
             Ok(false) => {}
             Err(error) => debug!(
@@ -236,6 +237,7 @@ async fn closure_is_held(
     root: Cid,
     known_held: &mut rapidhash::RapidHashSet<Cid>,
     examined: &mut usize,
+    diagnostics: &SyncDiagnostics,
 ) -> Result<bool, blockstore::Error> {
     if known_held.contains(&root) {
         return Ok(true);
@@ -247,6 +249,12 @@ async fn closure_is_held(
             continue;
         }
         if *examined >= CAR_MAX_BLOCKS {
+            diagnostics.record_dag_fetch_have_walk_capped();
+            debug!(
+                root_cid = %root,
+                examined = *examined,
+                "DAG fetch have closure walk hit the examined-block cap; leaving the have out"
+            );
             return Ok(false);
         }
         *examined += 1;
@@ -290,10 +298,7 @@ pub(crate) async fn poll_fetch_dag_erased(
         )
         .await;
     }
-    let Some(mut claim) = limiter
-        .claim_doc(&context.collection_id, &context.doc_id, &diagnostics)
-        .await
-    else {
+    let Some(mut claim) = limiter.claim_doc(&context.doc_id, &diagnostics).await else {
         return (FetchTaskEnd::Settled, AttemptSample::Skipped);
     };
     if !context.is_current() {
@@ -320,6 +325,7 @@ pub(crate) async fn poll_fetch_dag_erased(
             context.haves(),
             &mut known_held,
             &mut examined,
+            &diagnostics,
         )
         .await;
         context = context.with_haves(haves);
@@ -480,7 +486,7 @@ async fn poll_fetch_dag_claimed(
                 &transport,
                 bs,
                 root_cid,
-                &context,
+                &mut context,
                 &mut state,
                 prewalked_missing,
             )
@@ -711,7 +717,7 @@ async fn fetch_dag_attempt(
     transport: &DynTransport,
     blockstore: &dyn Blockstore,
     root_cid: Cid,
-    context: &DagFetchContext,
+    context: &mut DagFetchContext,
     state: &mut ProviderFetchState<'_>,
     car_missing_watch: Option<Vec<Cid>>,
 ) -> FetchAttemptOutcome {
@@ -744,6 +750,11 @@ async fn fetch_dag_attempt(
     } else {
         ProviderWindowOutcome::SendFailed
     };
+    if rooted_asked && rooted_outcome != ProviderWindowOutcome::Complete {
+        // A capped or non-progressing root-named response restarts at the same
+        // prefix; ask for the advancing missing frontier from here on.
+        context.set_rooted_frontier_only();
+    }
     if rooted_outcome == ProviderWindowOutcome::Superseded {
         return FetchAttemptOutcome::Incomplete(0, FetchFailures::default());
     }
@@ -1057,12 +1068,18 @@ async fn held_below_root(
             }
         }
     }
-    for have in haves {
-        if !held.haves.contains(have) {
-            held.haves.push(*have);
+    // Supplied haves come first under the cap, so a handed root is not
+    // dropped for a walk-found merged head.
+    let mut named = Vec::with_capacity(MAX_HAVE_CIDS);
+    for have in haves.iter().chain(held.haves.iter()) {
+        if named.len() >= MAX_HAVE_CIDS {
+            break;
+        }
+        if !named.contains(have) {
+            named.push(*have);
         }
     }
-    held.haves.truncate(MAX_HAVE_CIDS);
+    held.haves = named;
     held.present.truncate(MAX_PRESENT_CIDS);
     held
 }

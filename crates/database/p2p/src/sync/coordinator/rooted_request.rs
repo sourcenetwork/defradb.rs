@@ -30,7 +30,7 @@ pub(crate) async fn rooted_request(
     depth: ClosureDepth,
 ) -> (Vec<Cid>, ClosureDepth) {
     let frontier = (missing.to_vec(), depth);
-    if context.doc_id.is_empty() {
+    if context.doc_id.is_empty() || context.rooted_frontier_only() {
         return frontier;
     }
     let data = match blockstore.get(root_cid).await {

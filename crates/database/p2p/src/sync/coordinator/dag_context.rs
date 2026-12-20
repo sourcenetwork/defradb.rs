@@ -51,6 +51,10 @@ pub(crate) struct DagFetchContext {
     /// Blocks of this document held here without their whole closures,
     /// named so providers walk through them without sending them.
     present: Vec<Cid>,
+    /// Once a root-named response was partial or made no progress, later
+    /// requests of this fetch ask for the missing frontier at a cut instead:
+    /// restarting at the root would traverse the same capped prefix again.
+    rooted_frontier_only: bool,
 }
 
 impl DagFetchContext {
@@ -77,6 +81,7 @@ impl DagFetchContext {
             discovered_prefix: 0,
             haves: Vec::new(),
             present: Vec::new(),
+            rooted_frontier_only: false,
         }
     }
 
@@ -97,6 +102,14 @@ impl DagFetchContext {
 
     pub(crate) fn present(&self) -> &[Cid] {
         &self.present
+    }
+
+    pub(crate) fn rooted_frontier_only(&self) -> bool {
+        self.rooted_frontier_only
+    }
+
+    pub(crate) fn set_rooted_frontier_only(&mut self) {
+        self.rooted_frontier_only = true;
     }
 
     pub(crate) fn held(&self) -> crate::message::HeldCids {

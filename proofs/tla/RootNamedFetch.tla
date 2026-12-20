@@ -45,7 +45,9 @@
 \* with ClosureDepth::whole; an empty doc_id, a branchable collection, keeps
 \* the missing CIDs and the current cut); crates/database/p2p/src/sync/coordinator/
 \* dag_fetcher.rs poll_fetch_blocks and poll_fetch_rooted_provider (each
-\* request a rooted transport sends asks for what rooted_request names);
+\* request a rooted transport sends asks for what rooted_request names; after
+\* a partial or non-progressing root-named response the fetch sets
+\* rooted_frontier_only, so later requests are the advancing frontier);
 \* crates/database/p2p/src/sync/coordinator/closure_depth.rs ClosureDepth::whole,
 \* initial and widen; crates/database/p2p/src/sync/car/region.rs collect_missing_region
 \* (the spine walk, and its depth-cut fallback for a want that is not a

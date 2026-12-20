@@ -268,7 +268,7 @@ async fn a_completed_root_deleted_by_a_prune_is_not_named_as_a_have() {
 /// local head and its parents) is not named once its closure is gone, even
 /// when the document claim hands no completed roots of its own.
 #[nuclei::test(start_paused = true)]
-async fn probe_caller_have_pruned_while_waiting_is_not_named() {
+async fn a_caller_have_pruned_while_waiting_is_not_named() {
     let store = || {
         Arc::new(DefraBlockstore::new(
             Arc::new(RegolithStore::in_memory().unwrap()),
@@ -320,5 +320,92 @@ async fn probe_caller_have_pruned_while_waiting_is_not_named() {
     assert!(
         matches!(event_rx.recv().await, Some(SyncEvent::DagReady { root_cid, .. }) if root_cid == r4),
         "r4 must complete even when a caller have was pruned while waiting"
+    );
+}
+
+/// Supplied haves (including a handed root) keep their place under
+/// `MAX_HAVE_CIDS`: a walk-found merged head past the cap must not evict one.
+#[nuclei::test(threads = 0)]
+async fn supplied_haves_keep_the_cap_over_walk_found_merged_heads() {
+    let store = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let mut dag = DocDag::default();
+    let history = updates(&mut dag, 17, 1);
+    let root_blocks = updates(&mut dag, 1, 2);
+    for (cid, data) in history.iter().chain(&root_blocks) {
+        store.put(cid, data).await.unwrap();
+    }
+    let merged_head = history.last().unwrap().0;
+    store.mark_as_merged(&merged_head).await.unwrap();
+    let (root, root_data) = root_blocks.last().unwrap();
+    let supplied: Vec<Cid> = history[..MAX_HAVE_CIDS]
+        .iter()
+        .map(|(cid, _)| *cid)
+        .collect();
+
+    let held = held_below_root(store.as_ref(), *root, root_data, &supplied).await;
+
+    assert!(
+        supplied.iter().all(|cid| held.haves.contains(cid)),
+        "every supplied have must survive the cap: {:?}",
+        held.haves
+    );
+}
+
+/// A partial root-named response switches the rest of the fetch to advancing
+/// frontier requests; restarting at the root would traverse the same capped
+/// prefix again.
+#[nuclei::test(start_paused = true)]
+async fn a_partial_rooted_response_moves_later_requests_to_the_frontier() {
+    let store = || {
+        Arc::new(DefraBlockstore::new(
+            Arc::new(RegolithStore::in_memory().unwrap()),
+            true,
+        ))
+    };
+    let (provider, receiver) = (store(), store());
+    let mut dag = DocDag::default();
+    let history = updates(&mut dag, 8, 1);
+    let (root, root_data) = history.last().unwrap().clone();
+    // The provider lacks one of the root's direct links, so its root-named
+    // response is capped/partial and the receiver keeps a missing frontier.
+    let last = history.len();
+    for (cid, data) in &history[last - 3..last - 1] {
+        provider.put(cid, data).await.unwrap();
+    }
+    receiver.put(&root, &root_data).await.unwrap();
+    let transport = TestTransport::new(receiver.clone(), RapidHashMap::new());
+    transport.set_closure_provider(provider);
+    let (event_tx, _event_rx) = mpsc::channel(1);
+
+    poll_fetch_dag(
+        transport.clone(),
+        receiver.clone(),
+        event_tx,
+        root,
+        DagFetchContext::new(
+            "doc-id".to_string(),
+            "collection-id".to_string(),
+            "creator-id".to_string(),
+            PeerId::new("remote-peer".to_string()),
+        )
+        .with_rooted_provider_discovery(),
+        DagFetchLimiter::new(2),
+        diagnostics(),
+    )
+    .await;
+
+    let rounds = transport.closure_rounds();
+    assert!(
+        rounds.len() >= 2,
+        "expected a rooted request then a frontier request: {rounds:?}"
+    );
+    assert_eq!(rounds[0].0, ClosureDepth::whole().get());
+    assert_eq!(
+        rounds[1].0,
+        ClosureDepth::initial().get(),
+        "a partial rooted response must fall back to a frontier cut: {rounds:?}"
     );
 }
