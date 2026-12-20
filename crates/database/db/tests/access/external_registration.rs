@@ -126,6 +126,10 @@ pub(super) struct RemoteAcp {
     pub(super) foreign: AtomicBool,
     /// How many named permission checks it was asked.
     pub(super) named_checks: AtomicUsize,
+    /// How many request contexts reached this provider as request-bound delegations.
+    pub(super) request_bound_binds: AtomicUsize,
+    /// How many bearer contexts for Alice reached this provider as plain bearers.
+    pub(super) plain_binds: AtomicUsize,
     /// Objects archived by their owner: registered still, with no owner and
     /// no relationship, and readable by nobody.
     archived: Set<String>,
@@ -185,6 +189,8 @@ impl RemoteAcp {
             archives: AtomicBool::new(false),
             foreign: AtomicBool::new(false),
             named_checks: AtomicUsize::new(0),
+            request_bound_binds: AtomicUsize::new(0),
+            plain_binds: AtomicUsize::new(0),
             archived: set(),
         })
     }
@@ -415,6 +421,15 @@ impl RemoteAcp {
 
 #[async_trait::async_trait]
 impl DocumentACP for RemoteAcp {
+    fn bind_request(&self, context: &defra_core::RequestContext) -> Option<Arc<dyn DocumentACP>> {
+        if context.bearer_names_request() {
+            self.request_bound_binds.fetch_add(1, Ordering::SeqCst);
+        } else if context.bearer_token_for(alice().as_str()).is_some() {
+            self.plain_binds.fetch_add(1, Ordering::SeqCst);
+        }
+        None
+    }
+
     async fn register_doc_object(
         &self,
         identity: &Did,
