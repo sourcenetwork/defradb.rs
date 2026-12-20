@@ -826,7 +826,8 @@ async fn fetch_dag_attempt(
 
     // Fallback fetch: fetch the root block first so we can enumerate missing links.
     let root_was_missing = !matches!(blockstore.has(&root_cid).await, Ok(true));
-    match poll_fetch_blocks_rotating(
+    let rooted_before_fallback = context.rooted_frontier_only();
+    let fallback = poll_fetch_blocks_rotating(
         &root_cid,
         std::slice::from_ref(&root_cid),
         transport,
@@ -834,12 +835,18 @@ async fn fetch_dag_attempt(
         state,
         context,
     )
-    .await
-    {
+    .await;
+    let rooted_named_fallback = !rooted_before_fallback && context.rooted_frontier_only();
+    match fallback {
         FetchBatchOutcome::Complete => {
             if root_was_missing {
                 selective_frontier = None;
-                state.depth.widen();
+                // A root-named request asked for the whole closure, not this
+                // cut: the first frontier request after it starts at the
+                // initial cut.
+                if !rooted_named_fallback {
+                    state.depth.widen();
+                }
             }
         }
         FetchBatchOutcome::Deferred => return FetchAttemptOutcome::Deferred,
@@ -869,6 +876,7 @@ async fn fetch_dag_attempt(
         if iteration > 0 && state.quantum_spent() {
             return FetchAttemptOutcome::Preempted;
         }
+        let rooted_frontier_only_before = context.rooted_frontier_only();
         let missing = match selective_frontier.take() {
             Some(frontier) => frontier,
             None => {
@@ -951,7 +959,12 @@ async fn fetch_dag_attempt(
         if !made_progress {
             break;
         }
-        state.depth.widen();
+        let rooted_named = !rooted_frontier_only_before && context.rooted_frontier_only();
+        // A root-named request asked for the whole closure, not this cut: the
+        // first frontier request after it starts at the initial cut.
+        if !rooted_named {
+            state.depth.widen();
+        }
     }
 
     // Verify DAG is complete. A fetch that was superseded while its issued
@@ -1158,7 +1171,8 @@ async fn poll_fetch_rooted_provider(
     if !context.is_current() {
         return ProviderWindowOutcome::Superseded;
     }
-    let (wants, depth) = rooted_request(blockstore, root_cid, watch_cids, context, depth).await;
+    let request = rooted_request(blockstore, root_cid, watch_cids, context, depth).await;
+    let (wants, depth, named_root) = (request.wants, request.depth, request.named_root);
     if !context.is_current() {
         return ProviderWindowOutcome::Superseded;
     }
@@ -1259,10 +1273,22 @@ async fn poll_fetch_rooted_provider(
     if let Err(error) = transport.cancel_sync(query_id).await {
         debug!(root_cid = %root_cid, query_id = query_id.0, error = %error, "Failed to cancel rooted CAR query");
     }
-    if !context.is_current() && outcome != ProviderWindowOutcome::Complete {
-        return ProviderWindowOutcome::Superseded;
+    let observed = outcome;
+    let outcome = if !context.is_current() && observed != ProviderWindowOutcome::Complete {
+        ProviderWindowOutcome::Superseded
+    } else {
+        window_outcome(observed, ended_early, deferred, size_limit)
+    };
+    if named_root
+        && outcome != ProviderWindowOutcome::Superseded
+        && matches!(
+            observed,
+            ProviderWindowOutcome::Complete | ProviderWindowOutcome::Partial
+        )
+    {
+        context.set_rooted_frontier_only();
     }
-    window_outcome(outcome, ended_early, deferred, size_limit)
+    outcome
 }
 
 /// Fetch one batch of exact blocks, rotating to the next provider whenever
@@ -1519,7 +1545,8 @@ async fn poll_fetch_blocks(
         return ProviderWindowOutcome::Superseded;
     }
 
-    let (wants, depth) = rooted_request(blockstore, root_cid, &missing, context, depth).await;
+    let request = rooted_request(blockstore, root_cid, &missing, context, depth).await;
+    let (wants, depth, named_root) = (request.wants, request.depth, request.named_root);
     if !context.is_current() {
         return ProviderWindowOutcome::Superseded;
     }
@@ -1630,10 +1657,22 @@ async fn poll_fetch_blocks(
             "Failed to cancel block-sync query after poll window"
         );
     }
-    if !context.is_current() && outcome != ProviderWindowOutcome::Complete {
-        return ProviderWindowOutcome::Superseded;
+    let observed = outcome;
+    let outcome = if !context.is_current() && observed != ProviderWindowOutcome::Complete {
+        ProviderWindowOutcome::Superseded
+    } else {
+        window_outcome(observed, ended_early, deferred, size_limit)
+    };
+    if named_root
+        && outcome != ProviderWindowOutcome::Superseded
+        && matches!(
+            observed,
+            ProviderWindowOutcome::Complete | ProviderWindowOutcome::Partial
+        )
+    {
+        context.set_rooted_frontier_only();
     }
-    window_outcome(outcome, ended_early, deferred, size_limit)
+    outcome
 }
 
 /// A failure after `FAST_REFUSAL` (a response or connect timeout) stays

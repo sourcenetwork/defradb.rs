@@ -14,9 +14,11 @@
 //! not a composite keep the missing CIDs and the doubling cut, since naming
 //! the root would send those held blocks back.
 //!
-//! Naming the root marks the fetch frontier-only: a capped root-named reply
-//! would otherwise be repeated, so every later request asks for the
-//! advancing missing frontier at its cut.
+//! A root-named reply marks the fetch frontier-only once it arrives: a capped
+//! root-named reply would otherwise be repeated, so every later request asks
+//! for the advancing missing frontier at its cut. A provider that never
+//! answers or sheds the request leaves the next provider free to name the
+//! root.
 
 use blockstore::Blockstore;
 use cid::Cid;
@@ -26,20 +28,44 @@ use super::closure_depth::ClosureDepth;
 use super::dag_context::DagFetchContext;
 use crate::sync::car::extract_links;
 
+pub(crate) struct RootedRequest {
+    pub(crate) wants: Vec<Cid>,
+    pub(crate) depth: ClosureDepth,
+    pub(crate) named_root: bool,
+}
+
+impl RootedRequest {
+    fn frontier(missing: &[Cid], depth: ClosureDepth) -> Self {
+        Self {
+            wants: missing.to_vec(),
+            depth,
+            named_root: false,
+        }
+    }
+
+    fn rooted(root_cid: &Cid) -> Self {
+        Self {
+            wants: vec![*root_cid],
+            depth: ClosureDepth::whole(),
+            named_root: true,
+        }
+    }
+}
+
 pub(crate) async fn rooted_request(
     blockstore: &dyn Blockstore,
     root_cid: &Cid,
     missing: &[Cid],
-    context: &mut DagFetchContext,
+    context: &DagFetchContext,
     depth: ClosureDepth,
-) -> (Vec<Cid>, ClosureDepth) {
-    let frontier = (missing.to_vec(), depth);
+) -> RootedRequest {
+    let frontier = RootedRequest::frontier(missing, depth);
     if context.doc_id.is_empty() || context.rooted_frontier_only() {
         return frontier;
     }
     let data = match blockstore.get(root_cid).await {
         Ok(Some(data)) => data,
-        _ => return rooted(context, root_cid),
+        _ => return RootedRequest::rooted(root_cid),
     };
     let composite = Block::from_dag_cbor(&data)
         .is_ok_and(|block| matches!(block.delta, CrdtDelta::Composite(_)));
@@ -53,10 +79,5 @@ pub(crate) async fn rooted_request(
             }
         }
     }
-    rooted(context, root_cid)
-}
-
-fn rooted(context: &mut DagFetchContext, root_cid: &Cid) -> (Vec<Cid>, ClosureDepth) {
-    context.set_rooted_frontier_only();
-    (vec![*root_cid], ClosureDepth::whole())
+    RootedRequest::rooted(root_cid)
 }

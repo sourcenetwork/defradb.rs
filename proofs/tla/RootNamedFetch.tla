@@ -46,8 +46,9 @@
 \* the missing CIDs and the current cut); crates/database/p2p/src/sync/coordinator/
 \* dag_fetcher.rs poll_fetch_blocks and poll_fetch_rooted_provider (each
 \* request a rooted transport sends asks for what rooted_request names;
-\* rooted_request itself sets rooted_frontier_only when it names the root, so
-\* later requests are the advancing frontier);
+\* poll_fetch_rooted_provider and poll_fetch_blocks set rooted_frontier_only
+\* once a root-named reply lands Complete or Partial, so later requests are the
+\* advancing frontier while a shed first provider leaves the flag clear);
 \* crates/database/p2p/src/sync/coordinator/closure_depth.rs ClosureDepth::whole,
 \* initial and widen; crates/database/p2p/src/sync/car/region.rs collect_missing_region
 \* (the spine walk, and its depth-cut fallback for a want that is not a

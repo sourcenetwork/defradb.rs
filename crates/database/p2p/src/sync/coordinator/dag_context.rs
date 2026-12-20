@@ -51,9 +51,10 @@ pub(crate) struct DagFetchContext {
     /// Blocks of this document held here without their whole closures,
     /// named so providers walk through them without sending them.
     present: Vec<Cid>,
-    /// Once a request names the root, later requests of this fetch ask for
-    /// the missing frontier at a cut instead: a capped or non-progressing
-    /// root-named reply would make them traverse the same prefix again.
+    /// Once a root-named reply arrives, later requests of this fetch ask for
+    /// the missing frontier at a cut instead: a capped root-named reply would
+    /// make them traverse the same prefix again. A shed or failed provider
+    /// leaves the flag clear so the next provider can still name the root.
     rooted_frontier_only: bool,
 }
 

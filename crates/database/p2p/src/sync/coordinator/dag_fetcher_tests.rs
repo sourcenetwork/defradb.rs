@@ -640,23 +640,31 @@ impl P2PTransport for TestTransport {
     ) -> P2PResult<QueryId> {
         let provider = self.closure_provider.load().as_deref().cloned();
         if let Some(provider) = provider {
-            let collected = crate::sync::car::collect_missing_region(
-                provider.as_ref(),
-                &missing,
-                &held.haves,
-                &held.present,
-                Some(max_depth),
-            )
-            .await?;
-            let served = collected.blocks.len();
+            let busy = providers
+                .first()
+                .is_some_and(|peer| self.busy_providers.contains_key(peer.as_str()));
+            let served = if busy {
+                0
+            } else {
+                let collected = crate::sync::car::collect_missing_region(
+                    provider.as_ref(),
+                    &missing,
+                    &held.haves,
+                    &held.present,
+                    Some(max_depth),
+                )
+                .await?;
+                let served = collected.blocks.len();
+                for (cid, data) in collected.blocks {
+                    self.blockstore.put(&cid, &data).await.unwrap();
+                }
+                served
+            };
             self.closure_rounds.rcu(|rounds| {
                 let mut next = rounds.clone();
                 next.push((max_depth, served));
                 next
             });
-            for (cid, data) in collected.blocks {
-                self.blockstore.put(&cid, &data).await.unwrap();
-            }
         }
         self.sync_blocks(root, providers, missing).await
     }
