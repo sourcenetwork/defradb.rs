@@ -208,7 +208,7 @@ type Target struct {
 type UncarriedField struct {
 	// ID is the FieldID the version holds the field under, or empty when no
 	// patch numbered it.
-	ID string
+	ID     string
 	Target Target
 	// Crdt is the CRDT's code, as a field block writes it.
 	Crdt uint8
