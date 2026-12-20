@@ -38,6 +38,7 @@ fn protocol(tag: &'static [u8], deadline: Duration) -> StreamProtocol {
 #[test]
 #[mantra_macros::req_test("defra.stream_protocols.registration")]
 fn the_named_connection_stream_limit_is_the_one_applied() {
+    assert_eq!(MAX_STREAMS_PER_CONNECTION, 100);
     assert_eq!(
         crate::endpoint::limits(1).streams,
         MAX_STREAMS_PER_CONNECTION
