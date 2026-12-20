@@ -126,13 +126,14 @@ impl Worker {
 
     /// Spawns a task from outside any task (the driving thread in driven
     /// mode).
+    #[track_caller]
     pub(crate) fn spawn<F>(&self, future: F) -> crate::Result<Completion<F::Output>>
     where
         F: Future + 'static,
         F::Output: 'static,
     {
         self.local
-            .spawn(std::any::type_name::<F>(), future, false, true)
+            .spawn(std::panic::Location::caller().file(), future, false, true)
     }
 
     /// One round: a batch from the inboxes, a batch of ready tasks with the

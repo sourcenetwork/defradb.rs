@@ -237,21 +237,21 @@ pub fn sql_to_graphql_typed(
     sql: &str,
     field_types: Option<&FieldTypeMap>,
 ) -> crate::Result<SqlStatement> {
-    translate_statement(&parse_statement(sql)?, field_types)
+    let statement =
+        parse_statement(sql)?.ok_or_else(|| PgCompatError::SqlParse("empty query".into()))?;
+    translate_statement(&statement, field_types)
 }
 
-pub(crate) fn parse_statement(sql: &str) -> crate::Result<Statement> {
+pub(crate) fn parse_statement(sql: &str) -> crate::Result<Option<Statement>> {
     if is_abort_transaction(sql) {
-        return Ok(Statement::Rollback {
+        return Ok(Some(Statement::Rollback {
             chain: false,
             savepoint: None,
-        });
+        }));
     }
     Parser::parse_sql(&PostgreSqlDialect {}, sql)
-        .map_err(|e| PgCompatError::SqlParse(e.to_string()))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| PgCompatError::SqlParse("empty query".into()))
+        .map(|statements| statements.into_iter().next())
+        .map_err(|e| PgCompatError::SqlParse(e.to_string()))
 }
 
 pub(crate) fn translate_statement(
