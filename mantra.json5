@@ -28,6 +28,9 @@
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
+            // External ACP view cleanup tests exercise provider races that no
+            // testo client can order across the provider and transaction.
+            { path: "crates/database/db/tests/access/", source: "content", pattern: "*.rs" },
             // The worker pool's blocking-thread regressions: the pool's stop
             // is awaited under a deadline and a latch, which no testo client
             // configures (a node's shutdown is one caller of it).

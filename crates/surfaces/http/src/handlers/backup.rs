@@ -18,7 +18,7 @@ use axum::{
     extract::State,
     http::{header, HeaderMap, StatusCode},
     response::Response,
-    Extension, Json,
+    Extension,
 };
 use futures::StreamExt;
 use serde::Deserialize;
@@ -26,14 +26,22 @@ use std::time::Duration;
 
 use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
-use crate::router::AppState;
+use crate::router::{AppState, NodePermission};
 use crate::validation::validate_collection_name;
 
 /// Maximum number of collections that can be specified in export request.
 const MAX_EXPORT_COLLECTIONS: usize = 100;
 
+/// The most bytes a full export's JSON request may take: a few collection
+/// names, far under any body a node reads.
+const MAX_REQUEST_BODY: usize = 1 << 20;
+
 /// The content type of a backup file: a zstd-compressed CAR.
 const BACKUP_CONTENT_TYPE: &str = "application/vnd.ipld.car+zstd";
+
+/// The content type of an incremental export's request: a JSON request frame,
+/// then the parent chain's entries (`defra.backup.car.incremental`).
+const CHAIN_CONTENT_TYPE: &str = "application/vnd.defradb.backup-chain";
 
 /// Request body for export.
 #[derive(Debug, Clone, Deserialize)]
@@ -52,6 +60,11 @@ pub struct ExportRequest {
     /// so a request naming one is refused, whatever its format.
     #[serde(default)]
     pub filepath: Option<String>,
+    /// The parent chain's trailer CIDs, full backup first: an incremental
+    /// export's request, whose body holds the chain
+    /// (`defra.backup.car.incremental`).
+    #[serde(default)]
+    pub parents: Vec<String>,
 }
 
 impl ExportRequest {
@@ -77,6 +90,14 @@ impl ExportRequest {
     }
 }
 
+/// Whether `value` is the chain media type, case-insensitively, ignoring its
+/// parameters: HTTP media-type names are case-insensitive and may carry
+/// parameters after a semicolon.
+fn is_chain_content_type(value: &str) -> bool {
+    let media = value.split(';').next().map(str::trim).unwrap_or("");
+    media.eq_ignore_ascii_case(CHAIN_CONTENT_TYPE)
+}
+
 /// Export a block backup.
 ///
 /// POST /api/v0/backup/export
@@ -90,11 +111,68 @@ impl ExportRequest {
 /// exports.
 pub async fn export(
     State(state): State<AppState>,
+    Extension(limits): Extension<ImportLimits>,
     identity: ExtractIdentity,
-    Json(request): Json<ExportRequest>,
+    headers: HeaderMap,
+    body: Body,
 ) -> crate::Result<Response> {
+    let is_chain = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(is_chain_content_type);
+    // Who may export, and whether backups are on, before a byte of the body is
+    // read (`defra.backup.car.access`, `defra.backup.car.incremental`).
     let client = state.require_backup()?;
-
+    crate::query_context::check_node_access(&state, &identity, NodePermission::BackupExport)
+        .await?;
+    let context = identity.context();
+    let (request, chain, spool) = if is_chain {
+        // The export's own decision, before a byte of the body reaches the
+        // spool: with node access control a caller without `backup-export`,
+        // and without it one on a node not in development mode, writes nothing
+        // (`defra.backup.car.access`, `defra.backup.car.incremental`).
+        client.may_export_backup(&context).await?;
+        let mut spool = db::backup::ChainSpool::temp().await?;
+        let mut upload = body.into_data_stream();
+        let mut read = 0u64;
+        while let Some(frame) = limits.next(&mut upload).await? {
+            let bytes = frame
+                .map_err(|error| HttpError::BadRequest(format!("backup upload failed: {error}")))?;
+            read += bytes.len() as u64;
+            limits.check(read)?;
+            spool.append(&bytes).await?;
+        }
+        let sent = spool.request().await?;
+        let mut request: ExportRequest = serde_json::from_value(sent.request.clone())
+            .map_err(|error| HttpError::BadRequest(format!("invalid export request: {error}")))?;
+        request.parents = sent
+            .parents
+            .iter()
+            .map(|parent| parent.trailer.clone())
+            .collect();
+        (request, Some(sent), Some(spool))
+    } else {
+        // A full backup's request is a small JSON body (`defra.backup.car
+        // .export`): it is read a piece at a time, never held whole.
+        let cap = limits.full_export.map_or(MAX_REQUEST_BODY as u64, |limit| {
+            limit.min(MAX_REQUEST_BODY as u64)
+        }) as usize;
+        let mut upload = body.into_data_stream();
+        let mut request_body = Vec::new();
+        while let Some(frame) = upload.next().await {
+            let bytes = frame
+                .map_err(|error| HttpError::BadRequest(format!("backup upload failed: {error}")))?;
+            if request_body.len().saturating_add(bytes.len()) > cap {
+                return Err(HttpError::PayloadTooLarge(format!(
+                    "an export request is larger than {cap} bytes"
+                )));
+            }
+            request_body.extend_from_slice(&bytes);
+        }
+        let request: ExportRequest = serde_json::from_slice(&request_body)
+            .map_err(|error| HttpError::BadRequest(format!("invalid export request: {error}")))?;
+        (request, None, None)
+    };
     if let Some(refusal) = request.refusal() {
         return Err(HttpError::BadRequest(refusal));
     }
@@ -108,11 +186,26 @@ pub async fn export(
         validate_collection_name(col)?;
     }
 
-    let options = db::backup::ExportOptions {
+    let mut options = db::backup::ExportOptions {
         collections: request.collections,
         include_keys: request.include_keys,
+        ..Default::default()
     };
-    let stream = client.export_backup(&identity.context(), options).await?;
+    match (chain, spool) {
+        (Some(chain), Some(spool)) => {
+            // The spool goes with the source: the export streams its response
+            // after this handler answers.
+            let parents = chain.parents.len();
+            options.parent = Some(chain.chain(spool.into_sources(parents).await?)?);
+        }
+        _ if !request.parents.is_empty() => {
+            return Err(HttpError::BadRequest(
+                "an incremental export sends its parent chain in the request body".to_owned(),
+            ));
+        }
+        _ => {}
+    }
+    let stream = client.export_backup(&context, options).await?;
     let body = stream.into_chunks().map(|chunk| {
         chunk
             .map(Bytes::from)
@@ -134,6 +227,10 @@ pub async fn export(
 pub struct ImportLimits {
     pub size: Option<u64>,
     pub idle: Option<Duration>,
+    /// The server's configured request body limit when nonzero: a full
+    /// export's JSON request is bounded by the smaller of this and
+    /// `MAX_REQUEST_BODY`.
+    pub full_export: Option<u64>,
 }
 
 impl ImportLimits {
@@ -262,11 +359,27 @@ mod tests {
     }
 
     #[test]
+    fn the_chain_media_type_is_read_case_insensitively_with_parameters() {
+        assert!(is_chain_content_type(CHAIN_CONTENT_TYPE));
+        assert!(is_chain_content_type(
+            "APPLICATION/VND.DEFRADB.BACKUP-CHAIN"
+        ));
+        assert!(is_chain_content_type(
+            "Application/Vnd.Defradb.Backup-Chain; charset=utf-8"
+        ));
+        assert!(!is_chain_content_type(
+            "application/vnd.defradb.backup-chain-extra"
+        ));
+        assert!(!is_chain_content_type("application/json"));
+    }
+
+    #[test]
     #[mantra_macros::req_test("defra.backup.car.import.size")]
     fn an_import_under_a_cap_declares_a_length_within_it() {
         let cap = ImportLimits {
             size: Some(10),
             idle: None,
+            full_export: None,
         };
         let mut headers = HeaderMap::new();
         assert!(matches!(
@@ -285,6 +398,7 @@ mod tests {
         let uncapped = ImportLimits {
             size: None,
             idle: None,
+            full_export: None,
         };
         assert!(uncapped.admit(&HeaderMap::new()).is_ok());
     }
