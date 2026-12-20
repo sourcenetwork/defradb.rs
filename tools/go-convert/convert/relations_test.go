@@ -176,7 +176,6 @@ const (
 	carTargetThis       = "this"
 )
 
-
 // TestARelationsRecordDecodesWithTheSpecsKeys requires the record's bytes to
 // name every inner key the spec and the Rust reader use: `serde`'s container
 // rename does not reach inside an enum's struct variant, so a `relative_id`
