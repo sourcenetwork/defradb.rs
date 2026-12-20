@@ -45,9 +45,9 @@
 \* with ClosureDepth::whole; an empty doc_id, a branchable collection, keeps
 \* the missing CIDs and the current cut); crates/database/p2p/src/sync/coordinator/
 \* dag_fetcher.rs poll_fetch_blocks and poll_fetch_rooted_provider (each
-\* request a rooted transport sends asks for what rooted_request names; after
-\* a partial or non-progressing root-named response the fetch sets
-\* rooted_frontier_only, so later requests are the advancing frontier);
+\* request a rooted transport sends asks for what rooted_request names;
+\* rooted_request itself sets rooted_frontier_only when it names the root, so
+\* later requests are the advancing frontier);
 \* crates/database/p2p/src/sync/coordinator/closure_depth.rs ClosureDepth::whole,
 \* initial and widen; crates/database/p2p/src/sync/car/region.rs collect_missing_region
 \* (the spine walk, and its depth-cut fallback for a want that is not a
@@ -143,13 +143,13 @@ Frontier(r) ==
   ELSE {b \in Closure({Root}) \ r : \E a \in Closure({Root}) \cap r : b \in Links(a)}
 
 \* What the provider sends for `wants` at cut `cut`, given the haves and
-\* the present blocks. With a have or a present block and only composites
-\* asked, the spine walk: what is asked, and every block below it outside
-\* the haves' closures. Otherwise the depth cut. Present blocks are never
-\* sent. The "nohaves" bug reads the haves as none, as the sibling
-\* ExactDagFetch's does.
+\* the present blocks. With a held have and only composites asked, the
+\* spine walk: what is asked, and every block below it outside the haves'
+\* closures. Otherwise the depth cut, which also walks through present
+\* blocks. Present blocks are never sent. The "nohaves" bug reads the
+\* haves as none, as the sibling ExactDagFetch's does.
 Serve(wants, cut, haves, present) ==
-  (IF Bug # "nohaves" /\ (haves # {} \/ present # {}) /\ wants \subseteq Spine
+  (IF Bug # "nohaves" /\ haves # {} /\ wants \subseteq Spine
    THEN wants \cup (Closure(wants) \ Closure(haves))
    ELSE Reach(wants, cut)) \ present
 

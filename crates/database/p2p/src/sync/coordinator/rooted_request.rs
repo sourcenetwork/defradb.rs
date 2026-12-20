@@ -13,6 +13,10 @@
 //! branchable collection's blocks (an empty document ID) and a root that is
 //! not a composite keep the missing CIDs and the doubling cut, since naming
 //! the root would send those held blocks back.
+//!
+//! Naming the root marks the fetch frontier-only: a capped root-named reply
+//! would otherwise be repeated, so every later request asks for the
+//! advancing missing frontier at its cut.
 
 use blockstore::Blockstore;
 use cid::Cid;
@@ -26,7 +30,7 @@ pub(crate) async fn rooted_request(
     blockstore: &dyn Blockstore,
     root_cid: &Cid,
     missing: &[Cid],
-    context: &DagFetchContext,
+    context: &mut DagFetchContext,
     depth: ClosureDepth,
 ) -> (Vec<Cid>, ClosureDepth) {
     let frontier = (missing.to_vec(), depth);
@@ -35,7 +39,7 @@ pub(crate) async fn rooted_request(
     }
     let data = match blockstore.get(root_cid).await {
         Ok(Some(data)) => data,
-        _ => return (vec![*root_cid], ClosureDepth::whole()),
+        _ => return rooted(context, root_cid),
     };
     let composite = Block::from_dag_cbor(&data)
         .is_ok_and(|block| matches!(block.delta, CrdtDelta::Composite(_)));
@@ -49,5 +53,10 @@ pub(crate) async fn rooted_request(
             }
         }
     }
+    rooted(context, root_cid)
+}
+
+fn rooted(context: &mut DagFetchContext, root_cid: &Cid) -> (Vec<Cid>, ClosureDepth) {
+    context.set_rooted_frontier_only();
     (vec![*root_cid], ClosureDepth::whole())
 }

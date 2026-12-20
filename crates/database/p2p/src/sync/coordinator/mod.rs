@@ -942,16 +942,20 @@ impl SyncShutdownHandle {
     }
 
     fn release_pending_dag_fetch_reservation(&self, root_cid: &Cid) {
+        let mut released = false;
         self.inner.pending_dag_fetch_tasks.rcu(|current| {
             let mut next = current.clone();
-            if next
+            released = next
                 .get(root_cid)
-                .is_some_and(PendingDagFetchTask::is_scheduled)
-            {
+                .is_some_and(PendingDagFetchTask::is_scheduled);
+            if released {
                 next.remove(root_cid);
             }
             next
         });
+        if released && !self.is_shutting_down() {
+            self.inner.pending_dag_capacity_released.notify_one();
+        }
     }
 
     fn pending_dag_work_owner(&self, root_cid: Cid) -> Arc<PendingDagWorkOwner> {

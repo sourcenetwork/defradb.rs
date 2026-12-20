@@ -369,8 +369,10 @@ async fn a_partial_rooted_response_moves_later_requests_to_the_frontier() {
     let mut dag = DocDag::default();
     let history = updates(&mut dag, 8, 1);
     let (root, root_data) = history.last().unwrap().clone();
-    // The provider lacks one of the root's direct links, so its root-named
-    // response is capped/partial and the receiver keeps a missing frontier.
+    // The provider holds the root and both blocks it links: the root-named
+    // reply delivers the whole watched frontier yet leaves the DAG incomplete,
+    // so later requests must advance to the frontier.
+    provider.put(&root, &root_data).await.unwrap();
     let last = history.len();
     for (cid, data) in &history[last - 3..last - 1] {
         provider.put(cid, data).await.unwrap();
@@ -407,5 +409,67 @@ async fn a_partial_rooted_response_moves_later_requests_to_the_frontier() {
         rounds[1].0,
         ClosureDepth::initial().get(),
         "a partial rooted response must fall back to a frontier cut: {rounds:?}"
+    );
+}
+
+/// DocSync builds its fetch context without rooted provider discovery. A
+/// receiver holding only the newest head names its root on the first request;
+/// a reply at the 10,000-block cap leaves the rest of the DAG missing, so
+/// every later request must advance to the frontier instead of repeating the
+/// root-named prefix.
+#[nuclei::test(start_paused = true)]
+async fn a_doc_sync_fetch_past_the_reply_cap_advances_to_the_frontier() {
+    let store = || {
+        Arc::new(DefraBlockstore::new(
+            Arc::new(RegolithStore::in_memory().unwrap()),
+            true,
+        ))
+    };
+    let (provider, receiver) = (store(), store());
+    let mut dag = DocDag::default();
+    let history = updates(&mut dag, 5_001, 1);
+    let (root, root_data) = history.last().unwrap().clone();
+    for (cid, data) in &history {
+        provider.put(cid, data).await.unwrap();
+    }
+    receiver.put(&root, &root_data).await.unwrap();
+    let transport = TestTransport::new(receiver.clone(), RapidHashMap::new());
+    transport.set_closure_provider(provider);
+    let (event_tx, mut event_rx) = mpsc::channel(1);
+
+    poll_fetch_dag(
+        transport.clone(),
+        receiver.clone(),
+        event_tx,
+        root,
+        DagFetchContext::new(
+            "doc-id".to_string(),
+            String::new(),
+            String::new(),
+            PeerId::new("remote-peer".to_string()),
+        )
+        .with_haves(Vec::new()),
+        DagFetchLimiter::new(2),
+        diagnostics(),
+    )
+    .await;
+
+    assert!(
+        matches!(event_rx.recv().await, Some(SyncEvent::DagReady { root_cid, .. }) if root_cid == root),
+        "a capped root-named reply must not repeat forever"
+    );
+    let rounds = transport.closure_rounds();
+    assert_eq!(
+        rounds[0].0,
+        ClosureDepth::whole().get(),
+        "the first request names the root whole: {rounds:?}"
+    );
+    assert!(
+        rounds.len() > 1,
+        "the capped reply needs later requests: {rounds:?}"
+    );
+    assert!(
+        rounds[1].0 < ClosureDepth::whole().get(),
+        "a later request must advance the frontier at a cut: {rounds:?}"
     );
 }

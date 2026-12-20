@@ -130,3 +130,25 @@ async fn roots_of_one_document_share_one_pending_slot() {
         .any(|slot| slot.root_cid == second.to_string()));
     shutdown.shutdown().await;
 }
+
+/// Releasing a scheduled reservation frees capacity for the retry clock's
+/// waiters, which observe the release on `pending_dag_capacity_released`.
+#[nuclei::test(threads = 0)]
+async fn releasing_a_scheduled_reservation_wakes_a_waiter() {
+    let shutdown = SyncShutdownHandle::new(2, test_network());
+    let reserved = root(b"released");
+    assert!(shutdown.reserve_pending_dag_fetch(reserved, Some("peer-a"), None));
+    let mut wait = std::pin::pin!(shutdown.inner.pending_dag_capacity_released.notified());
+    assert!(
+        futures::poll!(wait.as_mut()).is_pending(),
+        "no capacity was released yet"
+    );
+
+    shutdown.release_pending_dag_fetch_reservation(&reserved);
+
+    assert!(
+        futures::poll!(wait.as_mut()).is_ready(),
+        "releasing a scheduled slot must wake its waiters"
+    );
+    shutdown.shutdown().await;
+}

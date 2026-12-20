@@ -736,6 +736,7 @@ async fn fetch_dag_attempt(
     let rooted_asked = car_missing_watch.is_some()
         && !state.providers.cannot_serve(rooted_wants)
         && context.needs_rooted_provider_discovery();
+    let rooted_frontier_only_before = context.rooted_frontier_only();
     let rooted_outcome = if rooted_asked {
         poll_fetch_rooted_provider(
             &root_cid,
@@ -750,11 +751,8 @@ async fn fetch_dag_attempt(
     } else {
         ProviderWindowOutcome::SendFailed
     };
-    if rooted_asked && rooted_outcome != ProviderWindowOutcome::Complete {
-        // A capped or non-progressing root-named response restarts at the same
-        // prefix; ask for the advancing missing frontier from here on.
-        context.set_rooted_frontier_only();
-    }
+    let rooted_named =
+        rooted_asked && !rooted_frontier_only_before && context.rooted_frontier_only();
     if rooted_outcome == ProviderWindowOutcome::Superseded {
         return FetchAttemptOutcome::Incomplete(0, FetchFailures::default());
     }
@@ -785,7 +783,11 @@ async fn fetch_dag_attempt(
         ProviderWindowOutcome::Complete | ProviderWindowOutcome::Partial
     ) {
         state.providers.record_progress();
-        state.depth.widen();
+        // A root-named request asked for the whole closure, not this cut:
+        // the first frontier request after it starts at the initial cut.
+        if !rooted_named {
+            state.depth.widen();
+        }
         if let Ok(Some(root_data)) = blockstore.get(&root_cid).await {
             // A failed walk leaves the frontier unknown: the selective walk
             // below reads it again and ends the attempt incomplete.
@@ -1141,7 +1143,7 @@ async fn poll_fetch_rooted_provider(
     transport: &DynTransport,
     blockstore: &dyn Blockstore,
     source_peer: &PeerId,
-    context: &DagFetchContext,
+    context: &mut DagFetchContext,
     depth: ClosureDepth,
 ) -> ProviderWindowOutcome {
     let mut initially_missing = 0usize;
@@ -1354,7 +1356,7 @@ async fn poll_fetch_blocks_rotating(
     transport: &DynTransport,
     blockstore: &dyn Blockstore,
     state: &mut ProviderFetchState<'_>,
-    context: &DagFetchContext,
+    context: &mut DagFetchContext,
 ) -> FetchBatchOutcome {
     let mut missing = Vec::new();
     for cid in cids {
@@ -1499,7 +1501,7 @@ async fn poll_fetch_blocks(
     transport: &DynTransport,
     blockstore: &dyn Blockstore,
     source_peer: &PeerId,
-    context: &DagFetchContext,
+    context: &mut DagFetchContext,
     depth: ClosureDepth,
 ) -> ProviderWindowOutcome {
     let mut missing = Vec::new();

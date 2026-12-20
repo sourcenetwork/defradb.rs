@@ -900,7 +900,7 @@ async fn exact_selective_batch_does_not_wait_for_a_lost_completion_signal() {
         RapidHashMap::from_iter([(child_cid, child_data)]),
     );
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc-id".to_string(),
         "collection-id".to_string(),
         "creator-id".to_string(),
@@ -915,7 +915,7 @@ async fn exact_selective_batch_does_not_wait_for_a_lost_completion_signal() {
         &DynTransport::from_transport(transport.clone()),
         blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &context,
+        &mut context,
         ClosureDepth::initial(),
     )
     .await;
@@ -937,7 +937,7 @@ async fn exact_selective_failure_before_waiter_registration_is_observed_immediat
     let transport = TestTransport::new(blockstore.clone(), RapidHashMap::new());
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
     transport.set_failure_answer(completion.clone(), FetchFailureCause::Error, Duration::ZERO);
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc-id".to_string(),
         "collection-id".to_string(),
         "creator-id".to_string(),
@@ -952,7 +952,7 @@ async fn exact_selective_failure_before_waiter_registration_is_observed_immediat
         &DynTransport::from_transport(transport.clone()),
         blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &context,
+        &mut context,
         ClosureDepth::initial(),
     )
     .await;
@@ -1632,7 +1632,7 @@ async fn exact_selective_success_completion_waits_for_blocks_still_landing() {
     );
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
     transport.set_early_success_completion(completion.clone());
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc-id".to_string(),
         "collection-id".to_string(),
         "creator-id".to_string(),
@@ -1647,7 +1647,7 @@ async fn exact_selective_success_completion_waits_for_blocks_still_landing() {
         &DynTransport::from_transport(transport.clone()),
         blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &context,
+        &mut context,
         ClosureDepth::initial(),
     )
     .await;
@@ -1726,7 +1726,7 @@ async fn late_success_completion_keeps_the_full_landing_grace() {
     // block landing itself, on the production ordering.
     let transport = TestTransport::new(blockstore.clone(), RapidHashMap::new());
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc-id".to_string(),
         "collection-id".to_string(),
         "creator-id".to_string(),
@@ -1750,7 +1750,7 @@ async fn late_success_completion_keeps_the_full_landing_grace() {
         &DynTransport::from_transport(transport.clone()),
         blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &context,
+        &mut context,
         ClosureDepth::initial(),
     )
     .await;

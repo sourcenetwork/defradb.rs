@@ -293,7 +293,7 @@ async fn present_without_haves_honours_max_depth() {
     let history = updates(&mut dag, 30, 1);
     put_all(&provider, &history).await;
     let root = dag.heads()[0];
-    let present = composites(&history)[25];
+    let present = composites(&history)[28];
 
     let got = served_present(&provider, &[root], &[], &[present], Some(2)).await;
 

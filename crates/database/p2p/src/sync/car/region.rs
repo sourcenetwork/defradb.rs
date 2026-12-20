@@ -23,8 +23,9 @@
 //! The receiver may also name present blocks: blocks it holds without their
 //! closures, such as heads gossip stored before their history arrived. A
 //! present block is never sent, on either path, but the walk goes through it
-//! as wanted, so the history below it is still served. With presents and no
-//! held have the spine is still walked, every block wanted.
+//! as wanted, so the history below it is still served. A request with presents
+//! and no held have takes the depth-cut fallback when a finite `max_depth` is
+//! set (always on the wire); with none it walks the spine, every block wanted.
 
 use std::collections::BinaryHeap;
 
