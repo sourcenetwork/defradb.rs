@@ -38,7 +38,7 @@ fn protocol(tag: &'static [u8], deadline: Duration) -> StreamProtocol {
 #[test]
 #[mantra_macros::req_test("defra.stream_protocols.registration")]
 fn the_named_peer_stream_limit_is_the_one_applied() {
-    assert_eq!(crate::hub::limits(1).streams, MAX_STREAMS_PER_PEER);
+    assert_eq!(crate::endpoint::limits(1).streams, MAX_STREAMS_PER_PEER);
 }
 
 async fn serving(protocol: StreamProtocol, handler: Arc<dyn StreamHandler>) -> TestNode {

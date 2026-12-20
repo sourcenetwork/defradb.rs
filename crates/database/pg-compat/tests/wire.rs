@@ -1337,6 +1337,36 @@ fn a_session_ends_when_its_login_token_expires() {
         assert!(error.contains("FATAL"), "{error}");
         assert!(error.contains("auth token has expired"), "{error}");
 
+        // Neither Describe entry point may resolve schemas after expiry.
+        let sql = "SELECT u.name FROM Users u JOIN Posts p ON u.name = p.author";
+        for portal in [false, true] {
+            let (mut client, kinds, _) = login(address, &did, &expired).await;
+            assert_eq!(kinds.first(), Some(&b'R'));
+            let mut prepare = parse_message("q", sql, &[]);
+            let describe = if portal {
+                prepare.extend(bind_message("p", "q", &[]));
+                message(b'D', b"Pp\0")
+            } else {
+                describe_statement("q")
+            };
+            // Describe the bound portal before Sync ends its transaction.
+            prepare.extend(describe);
+            prepare.extend(sync_message());
+            send(&mut client, &prepare).await;
+            let (kind, body) = timeout(LIMIT, async {
+                assert_eq!(receive(&mut client).await.0, b'1');
+                if portal {
+                    assert_eq!(receive(&mut client).await.0, b'2');
+                }
+                receive(&mut client).await
+            })
+            .await
+            .unwrap();
+            assert_eq!(kind, b'E');
+            let error = String::from_utf8_lossy(&body);
+            assert!(error.contains("auth token has expired"), "{error}");
+        }
+
         scope.close();
         assert!(scope.drain(LIMIT).await.is_complete());
         assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));

@@ -33,9 +33,10 @@
 #              cannot set a chunk size, so this one runs cmd/go-fixture-node.
 #   migrated   a collection with a lens migration, and a vector index: the two
 #              things a store's blocks alone do not carry.
-#   secondary  a one-sided relation whose secondary field Go stores only on
-#              the node and no definition block carries; archived with the
-#              refusal it gave, and no store.car.
+#   relations  a circular pair, each collection holding a primary relation to
+#              the other, so they form one collection set, and a self-reference
+#              inside a set member: the fields no definition block carries
+#              (#4214, #4321).
 #   policied   a store with a policied collection, which the converter must
 #              refuse until phase 3 carries a policy's body (#4198); archived
 #              with the refusal it gave, and no store.car.
@@ -44,7 +45,7 @@ set -euo pipefail
 
 tool_dir="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$tool_dir/../.." && pwd)"
-if [[ $# -gt 0 && "${1:0:1}" != "-" && ! "$1" =~ ^(encrypted|plain|chunked|migrated|secondary|policied)$ ]]; then
+if [[ $# -gt 0 && "${1:0:1}" != "-" && ! "$1" =~ ^(encrypted|plain|chunked|migrated|relations|policied)$ ]]; then
     out="$1"
     shift
 else
@@ -250,54 +251,73 @@ fill() {
 }
 
 # The Go node's own answer, projected to the shape a Rust node reports: the
-# name, versions, flags, policy, indexes and encrypted indexes an import
-# rebuilds. Field descriptions are left out (the two spell a field's kind
-# differently), and an index's local `ID`, which each node numbers itself, with
-# it. An ordered index's `KindDescription` keeps Go's `Fields` in the store and
-# Rust's does not, so it is narrowed to the `Unique` both agree on.
+# name, versions, set, flags, policy, indexes, encrypted indexes and every
+# field, including the relation fields no definition block carries and the
+# order the version keeps them in, so a restore that loses a relation's
+# metadata fails here. Go spells a field's kind and CRDT as names and Rust as
+# their numeric codes, so both are folded to Rust's spelling; an index's local
+# `ID`, which each node numbers itself, is left out. An ordered index's
+# `KindDescription` keeps Go's `Fields` in the store and Rust's does not, so it
+# is narrowed to the `Unique` both agree on.
 expected() {
     local root="$1" out="$2"
-    jq -S '[.[] | {
-        Name,
-        VersionID,
-        CollectionID,
-        IsActive,
-        IsBranchable,
-        IsMaterialized,
-        Policy,
-        PreviousVersion,
-        EncryptedIndexes,
-        Indexes: ((.Indexes // []) | map(
-            {
-                Name,
-                Kind,
-                Unique,
-                Fields: [.Fields[] | {Name, Descending}],
-                # A vector config has no Fields here: the index Fields above
-                # is where both nodes name the fields it searches.
-                KindDescription: (if .Kind == 0 then {Unique}
-                    else (.KindDescription | del(.Fields)) end)
-            }))
-    } | with_entries(select(.value != null and .value != []))] | sort_by(.Name)' \
+    jq -S '
+        def rust_kind:
+            if type == "string" then
+                ({"ID": 1, "Boolean": 2, "Boolean!": 15, "Int": 4, "Int!": 23,
+                  "Float": 6, "Float64": 6, "Float64!": 24,
+                  "Float32": 8, "Float32!": 25,
+                  "String": 11, "String!": 26,
+                  "DateTime": 10, "DateTime!": 27,
+                  "Blob": 13, "Blob!": 28,
+                  "JSON": 14, "JSON!": 29,
+                  "[Boolean]": 18, "[Boolean!]": 3,
+                  "[Int]": 19, "[Int!]": 5,
+                  "[Float]": 20, "[Float64]": 20, "[Float64!]": 7,
+                  "[Float32]": 22, "[Float32!]": 9,
+                  "[String]": 21, "[String!]": 12,
+                  "[DateTime]": 31, "[DateTime!]": 30}[.] //
+                    error("unknown scalar field kind \(.)"))
+            elif (.CollectionID // "") != "" then
+                {Array, CollectionID}
+            else
+                {RelativeID: (.RelativeID // ""), Array}
+            end;
+        def rust_typ:
+            {"none": 0, "lww": 1, "object": 2, "composite": 3,
+             "pncounter": 4, "pcounter": 5, "text": 6, "json": 7}[.] //
+                error("unknown CRDT type \(.)");
+        def rust_field:
+            {FieldID: (.FieldID // ""),
+             Name,
+             Kind: (.Kind | rust_kind),
+             Typ: (.Typ | rust_typ),
+             RelationName, IsPrimary, DefaultValue, Size};
+        [.[] | {
+            Name,
+            VersionID,
+            CollectionID,
+            IsActive,
+            IsBranchable,
+            IsMaterialized,
+            Policy,
+            PreviousVersion,
+            EncryptedIndexes,
+            CollectionSet,
+            Fields: [.Fields[] | rust_field],
+            Indexes: ((.Indexes // []) | map(
+                {
+                    Name,
+                    Kind,
+                    Unique,
+                    Fields: [.Fields[] | {Name, Descending}],
+                    # A vector config has no Fields here: the index Fields above
+                    # is where both nodes name the fields it searches.
+                    KindDescription: (if .Kind == 0 then {Unique}
+                        else (.KindDescription | del(.Fields)) end)
+                }))
+        } | with_entries(select(.value != null and .value != []))] | sort_by(.Name)' \
         "$root/collections.json" > "$out"
-}
-
-# A store with a one-sided relation: Go stores the secondary side only on the
-# node and no definition block carries it, so the converter refuses it.
-fill_secondary() {
-    local root="$1"
-    cli collection add '
-        type Author {
-            name: String
-            books: [Book]
-        }
-
-        type Book {
-            title: String
-            author: Author @primary
-        }
-    ' >/dev/null
-    cli collection describe > "$root/collections.json"
 }
 
 # A store with a policied collection: phase 1 refuses it, since it carries the
@@ -315,6 +335,41 @@ fill_policied() {
 # A collection patched to a second version with a lens migration set from the
 # first, and a vector index: the two things a store's blocks alone do not
 # carry.
+# A circular pair and a self-reference inside it: `User.dogs` and `Dog.hosts`
+# are secondary sides, `Dog.parent` names no relative, and each collection is a
+# member of the set the cycle makes. Every one of those is in no definition
+# block, so the record is the only thing that carries them.
+fill_relations() {
+    local root="$1"
+    # Both types in one schema: each names the other, so neither is added
+    # before the one it refers to.
+    cli collection add '
+        type User {
+            name: String
+            dogs: [Dog]
+        }
+
+        type Dog {
+            name: String
+            owner: User @primary
+            parent: Dog
+        }
+    ' >/dev/null
+
+
+    cli document add --collection-name User '{"name":"Ada"}' >/dev/null
+    local dog
+    read -r dog <<<"$(cli query 'mutation { add_Dog(input: {name: "Rex"}) { _docID } }' |
+        jq -r '.data.add_Dog[0]._docID')"
+    cli query 'mutation { update_Dog(filter: {}, input: {parent_id: "'"$dog"'"}) { _docID } }' >/dev/null
+    local user
+    read -r user <<<"$(cli query 'query { User { _docID } }' | jq -r '.data.User[0]._docID')"
+    cli query 'mutation { update_Dog(filter: {}, input: {owner_id: "'"$user"'"}) { _docID } }' >/dev/null
+
+    # What the Go node reported, which the Rust oracle compares against.
+    cli collection describe > "$root/collections.json"
+}
+
 fill_migrated() {
     local root="$1"
     cli collection add 'type Note { title: String }' >/dev/null
@@ -428,7 +483,7 @@ fixture_refused() {
 
 mkdir -p "$out"
 names=("$@")
-if [[ ${#names[@]} -eq 0 ]]; then names=(encrypted plain chunked migrated secondary policied); fi
+if [[ ${#names[@]} -eq 0 ]]; then names=(encrypted plain chunked migrated relations policied); fi
 
 for name in "${names[@]}"; do
     case "$name" in
@@ -436,7 +491,7 @@ for name in "${names[@]}"; do
         plain) fixture "$name" --no-encryption --no-searchable-encryption ;;
         chunked) fixture "$name" --chunked ;;
         migrated) fixture "$name" fill_migrated ;;
-        secondary) fixture_refused "$name" fill_secondary Author books "secondary relation" ;;
+        relations) fixture "$name" fill_relations ;;
         policied) fixture_refused "$name" fill_policied ;;
         *) echo "error: unknown fixture $name" >&2; exit 1 ;;
     esac

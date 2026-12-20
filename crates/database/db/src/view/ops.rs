@@ -4,15 +4,10 @@
 //! materialized view caches.
 
 use crate::error::{Error, Result};
-#[cfg(not(target_arch = "wasm32"))]
-use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use schema::CollectionSelector;
 use schema::CollectionVersion;
 use std::sync::Arc;
-use std::time::Duration;
 use storage::corekv::transact;
-#[cfg(not(target_arch = "wasm32"))]
-use web_time::Instant;
 
 use super::cache_replace::ReplaceViewCache;
 
@@ -121,30 +116,6 @@ pub(crate) fn refresh_targets<'c>(
     Ok(views)
 }
 
-/// Scheduled refresh metadata for a downsampled materialized view.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScheduledViewRefresh {
-    pub name: String,
-    pub interval: Duration,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Clone)]
-struct ScheduledViewState {
-    interval: Duration,
-    next_refresh: Instant,
-}
-
-fn legacy_downsample_refresh_interval(raw: &str) -> Option<Duration> {
-    let trimmed = raw.trim();
-    let secs = trimmed
-        .strip_suffix('s')
-        .unwrap_or(trimmed)
-        .parse::<u64>()
-        .ok()?;
-    Some(Duration::from_secs(secs))
-}
-
 impl crate::database::DB {
     /// Refresh all materialized views matching the options.
     ///
@@ -180,112 +151,6 @@ impl crate::database::DB {
         }
 
         Ok(())
-    }
-
-    /// Return all active downsampled materialized views with their refresh interval.
-    pub fn scheduled_view_refreshes(&self) -> Result<Vec<ScheduledViewRefresh>> {
-        let mut scheduled_views: Vec<_> = self
-            .get_all_active_collections_internal()?
-            .into_iter()
-            .filter_map(|col| {
-                col.downsample_interval
-                    .as_deref()
-                    .and_then(legacy_downsample_refresh_interval)
-                    .and_then(|interval| {
-                        if col.query.is_some() && col.is_materialized && !col.is_embedded_only {
-                            Some(ScheduledViewRefresh {
-                                name: col.name,
-                                interval,
-                            })
-                        } else {
-                            None
-                        }
-                    })
-            })
-            .collect();
-        scheduled_views.sort_by(|left, right| left.name.cmp(&right.name));
-        Ok(scheduled_views)
-    }
-
-    /// Starts the background job, on the database's pool, that refreshes
-    /// downsampled materialized views when their interval is due. It checks
-    /// every 250 ms on its worker's deadline queue until it is aborted or its
-    /// worker stops.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn start_scheduled_view_refresh_task(self: Arc<Self>) -> crate::Background {
-        let pool = self.pool().cloned();
-        workers::spawn_background(pool.as_ref(), "db::view_refresh", move || async move {
-            let mut schedules: RapidHashMap<String, ScheduledViewState> = RapidHashMap::new();
-
-            loop {
-                match workers::sleep(Duration::from_millis(250)) {
-                    Ok(tick) => tick.await,
-                    Err(error) => {
-                        tracing::error!(
-                            %error,
-                            "the view refresh job stopped: it runs only on a worker"
-                        );
-                        return;
-                    }
-                }
-
-                let scheduled_views = match self.scheduled_view_refreshes() {
-                    Ok(views) => views,
-                    Err(error) => {
-                        tracing::warn!(
-                            error = %error,
-                            "Failed to load scheduled downsample views"
-                        );
-                        continue;
-                    }
-                };
-
-                let now = Instant::now();
-                let active_names: RapidHashSet<String> = scheduled_views
-                    .iter()
-                    .map(|view| view.name.clone())
-                    .collect();
-                let mut due_names = Vec::new();
-
-                for view in scheduled_views {
-                    match schedules.entry(view.name.clone()) {
-                        std::collections::hash_map::Entry::Vacant(entry) => {
-                            entry.insert(ScheduledViewState {
-                                interval: view.interval,
-                                next_refresh: now + view.interval,
-                            });
-                        }
-                        std::collections::hash_map::Entry::Occupied(mut entry) => {
-                            let state = entry.get_mut();
-                            if state.interval != view.interval {
-                                state.interval = view.interval;
-                                state.next_refresh = now + view.interval;
-                            }
-                            if state.next_refresh <= now {
-                                due_names.push(view.name.clone());
-                                state.next_refresh = now + state.interval;
-                            }
-                        }
-                    }
-                }
-
-                schedules.retain(|name, _| active_names.contains(name));
-
-                for name in due_names {
-                    if let Err(error) = self
-                        .refresh_views(CollectionSelector::with_names(vec![name.clone()]))
-                        .await
-                    {
-                        tracing::warn!(
-                            view = %name,
-                            error = %error,
-                            "Failed to refresh scheduled downsample view"
-                        );
-                    }
-                }
-            }
-        })
-        .into()
     }
 
     /// Build the view cache for a materialized view.
