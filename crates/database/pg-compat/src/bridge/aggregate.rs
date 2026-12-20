@@ -151,7 +151,7 @@ pub(super) fn translate_group_by(
 }
 
 pub(super) fn aggregate_function(expr: &Expr) -> Option<(AggFunc, &Function)> {
-    let Expr::Function(func) = expr else {
+    let Expr::Function(func) = peel_nested(expr) else {
         return None;
     };
     let kind = match func.name.to_string().to_lowercase().as_str() {
@@ -171,7 +171,7 @@ fn parse_aggregate_function(expr: &Expr) -> Option<AggregateExpr> {
         FunctionArguments::List(args) => {
             let field = match args.args.first() {
                 Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))) => {
-                    expr_to_field_name(expr).ok()
+                    expr_to_field_name(peel_nested(expr)).ok()
                 }
                 _ => None,
             };
