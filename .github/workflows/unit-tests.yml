@@ -59,7 +59,7 @@ jobs:
       SURFACES: >-
         -p defra-http -p cli -p ffi -p defra-node
         -p lens-host -p defra-wasm -p benches -p ffi-test
-      NODE_P2P: -p defra-node --features p2p,http
+      NODE_P2P: -p defra-node --features p2p,pinc-hub,http
     steps:
       # macOS builds one feature set for every step: each cargo command with other
       # features or packages rebuilt a large part of the tree. So `all` turns on the
@@ -75,7 +75,7 @@ jobs:
           case "$GROUP" in
             all)
               packages="$CORE $DATA $NETWORK $SURFACES -p conformance"
-              features="--features defra-node/p2p,defra-node/http"
+              features="--features defra-node/p2p,defra-node/pinc-hub,defra-node/http"
               filter="not (package(conformance) & not kind(lib))" ;;
             core) packages="$CORE" ;;
             data)
