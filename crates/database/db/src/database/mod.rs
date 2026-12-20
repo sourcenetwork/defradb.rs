@@ -1283,23 +1283,16 @@ impl DB {
         F: WithTxnCallback<T>,
     {
         let txn = self.new_txn(readonly).await?;
-        let result = f(&txn);
-        match result {
+        match f(&txn) {
             Ok(value) => {
                 txn.commit().await?;
                 Ok(value)
             }
-            Err(e) => {
-                // Discard and log if it fails - return original error
-                if let Err(discard_err) = txn.discard() {
-                    tracing::warn!(
-                        error = %discard_err,
-                        original_error = %e,
-                        "Transaction discard failed after operation error"
-                    );
-                }
-                Err(e)
-            }
+            Err(error) => Err(discard_txn_on_error(
+                txn,
+                error,
+                "Transaction discard failed after operation error",
+            )),
         }
     }
 
@@ -1319,17 +1312,11 @@ impl DB {
                 txn.commit().await?;
                 Ok(value)
             }
-            Err(e) => {
-                // Discard and log if it fails - return original error
-                if let Err(discard_err) = txn.discard() {
-                    tracing::warn!(
-                        error = %discard_err,
-                        original_error = %e,
-                        "Transaction discard failed after async operation error"
-                    );
-                }
-                Err(e)
-            }
+            Err(error) => Err(discard_txn_on_error(
+                txn,
+                error,
+                "Transaction discard failed after async operation error",
+            )),
         }
     }
 
@@ -1499,6 +1486,17 @@ where
     Fut: Future<Output = T>,
     CallbackImplementation: FnOnce(crate::txn::LentTxn) -> Fut + ?Sized,
 {
+}
+
+fn discard_txn_on_error(txn: DbTxn, error: Error, message: &'static str) -> Error {
+    if let Err(discard_err) = txn.discard() {
+        tracing::warn!(
+            error = %discard_err,
+            original_error = %error,
+            "{message}"
+        );
+    }
+    error
 }
 
 pub trait WithTxnCallback<T>: FnOnce(&DbTxn) -> Result<T> {}
