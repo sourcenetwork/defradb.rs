@@ -184,7 +184,8 @@ impl ProtocolSendStream {
 }
 
 /// The receive half of a protocol stream. Dropping it stops the stream with
-/// [`RESET_CANCELLED`].
+/// [`RESET_CANCELLED`]. For a length-prefixed message, use
+/// [`read_exact`](Self::read_exact) for the prefix and for the body.
 pub struct ProtocolRecvStream {
     chunks: mpsc::Receiver<Result<Vec<u8>>>,
     pending: Vec<u8>,
@@ -212,6 +213,26 @@ impl ProtocolRecvStream {
         buf[..n].copy_from_slice(&self.pending[self.read..self.read + n]);
         self.read += n;
         Ok(Some(n))
+    }
+
+    /// Fills `buf` exactly, reading across chunk boundaries.
+    ///
+    /// Returns [`Error::UnexpectedEof`] if the stream ends before `buf` is
+    /// full, and [`Error::StreamReset`] if the peer reset or stopped it.
+    pub async fn read_exact(&mut self, mut buf: &mut [u8]) -> Result<()> {
+        let expected = buf.len();
+        let mut received = 0;
+        while !buf.is_empty() {
+            match self.read(buf).await? {
+                Some(0) => return Err(Error::UnexpectedEof { expected, received }),
+                Some(n) => {
+                    received += n;
+                    buf = &mut buf[n..];
+                }
+                None => return Err(Error::UnexpectedEof { expected, received }),
+            }
+        }
+        Ok(())
     }
 
     /// The next bytes as they arrived, without a copy: what
@@ -556,5 +577,65 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.stream_protocols.read_exact")]
+    fn read_exact_fills_across_chunks_and_reports_a_short_stream() {
+        futures::executor::block_on(async {
+            let (chunks_tx, chunks) = mpsc::channel(4);
+            chunks_tx.send(Ok(vec![1, 2, 3])).await.unwrap();
+            chunks_tx.send(Ok(vec![4, 5, 6, 7])).await.unwrap();
+            let mut recv = ProtocolRecvStream {
+                chunks,
+                pending: Vec::new(),
+                read: 0,
+                stop: None,
+            };
+            let mut exact = [0; 7];
+            recv.read_exact(&mut exact).await.unwrap();
+            assert_eq!(exact, [1, 2, 3, 4, 5, 6, 7]);
+
+            let (chunks_tx, chunks) = mpsc::channel(4);
+            chunks_tx.send(Ok(vec![1, 2, 3])).await.unwrap();
+            drop(chunks_tx);
+            let mut recv = ProtocolRecvStream {
+                chunks,
+                pending: Vec::new(),
+                read: 0,
+                stop: None,
+            };
+            let error = recv.read_exact(&mut [0; 5]).await.unwrap_err();
+            assert!(matches!(
+                error,
+                Error::UnexpectedEof {
+                    expected: 5,
+                    received: 3
+                }
+            ));
+
+            let (chunks_tx, chunks) = mpsc::channel(1);
+            chunks_tx
+                .send(Err(Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    source: pinc::Error::new(pinc::ErrorKind::Reset(RESET_CANCELLED), "reset"),
+                }))
+                .await
+                .unwrap();
+            let mut recv = ProtocolRecvStream {
+                chunks,
+                pending: Vec::new(),
+                read: 0,
+                stop: None,
+            };
+            let error = recv.read_exact(&mut [0; 5]).await.unwrap_err();
+            assert!(matches!(
+                error,
+                Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    ..
+                }
+            ));
+        });
     }
 }
