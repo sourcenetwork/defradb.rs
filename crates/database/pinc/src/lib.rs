@@ -31,8 +31,9 @@
 //!   id the endpoint maps to the request's `!Send` send stream. The bridge is
 //!   modeled in `proofs/tla/PincReplyBridge.tla` and its table proved in
 //!   `proofs/lean/PincReplyTable`.
-//! - Topics run through pinc hubs ([`spawn_hub`] runs one); what reaches the
-//!   engine is modeled in `proofs/tla/PincTopicDelivery.tla`.
+//! - Topics run through pinc hubs (`spawn_hub`, gated behind the `hub`
+//!   feature, runs one); what reaches the engine is modeled in
+//!   `proofs/tla/PincTopicDelivery.tla`.
 //!
 //! # Lints
 //!
@@ -77,11 +78,11 @@ mod direct_push;
 mod endpoint;
 #[cfg(not(target_arch = "wasm32"))]
 mod exchange;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "hub")))]
 mod hub;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "hub")))]
 mod hub_carrier;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "hub")))]
 mod hub_members;
 #[cfg(not(target_arch = "wasm32"))]
 mod hub_ticket;
@@ -129,9 +130,9 @@ pub use addr::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use endpoint::spawn_endpoint;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "hub")))]
 pub use hub::{spawn_hub, HubConfig};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "hub")))]
 pub use hub_members::{hub_member_count, HubRefusals, MAX_COUNTED_PEERS};
 #[cfg(not(target_arch = "wasm32"))]
 pub use hub_ticket::{check_hub_count, check_hub_tickets};
