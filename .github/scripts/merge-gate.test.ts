@@ -176,6 +176,34 @@ test("a check that ran on a single pull request still fails the merge", async ()
   expect(gateRun(outputs, { CI_SCOPE: "cancelled" }).exitCode).toBe(1);
 });
 
+test("ci:fast runs the fast checks on a single pull request", async () => {
+  const outputs = await scope("pull_request", [], { labels: ["ci:fast"] });
+  expect(outputs.single).toBe("true");
+  expect(outputs.fast).toBe("true");
+  for (const name of ["code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
+  const run = JSON.parse(outputs.run);
+  expect(run.car_format).toBe(true);
+  for (const name of ["feature_checks", "feature_tests", "wasm", "lean", "conformance", "integration", "go_convert"]) {
+    expect(run[name]).toBe(false);
+  }
+  const gate = gateRun(outputs);
+  expect(gate.exitCode).toBe(0);
+  expect(gate.stdout.toString()).not.toContain("passed::tree");
+  // Every fast check is required, and skipped is no pass either.
+  for (const [job, name] of [
+    ["LINT_DEFAULT", "Lint (default)"],
+    ["DEPENDENCY_CHECKS", "Dependency checks"],
+    ["DOCS", "Docs"],
+    ["OPENAPI_SNAPSHOT", "OpenAPI snapshot"],
+    ["LINT", "Lint"],
+  ]) {
+    const failed = gateRun(outputs, { [job]: "failure" });
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stdout.toString()).toContain(`::error::${name} was failure`);
+    expect(gateRun(outputs, { [job]: "skipped" }).exitCode).toBe(1);
+  }
+});
+
 test("ci:full runs the suite on the pull request", async () => {
   for (const options of [
     { labels: ["ci:full"] },
@@ -199,7 +227,7 @@ test("a pull request below the top of its stack runs no suite, whatever its labe
   // A bot's push and a queue-failure label reach the scope as the same payload:
   // the labels stay on the pull request, and its stack position decides.
   for (const position of [1, 2]) {
-    for (const labels of [["ci:full"], ["ci:lean"], ["ci:feature-tests", "ci:macos"], []]) {
+    for (const labels of [["ci:full"], ["ci:lean"], ["ci:fast"], ["ci:feature-tests", "ci:macos"], []]) {
       const outputs = await scope("pull_request", [], { labels, prStack: { number: 9, position, size: 3 } });
       expect(outputs.single).toBe("true");
       for (const name of ["fast", "code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
@@ -219,6 +247,13 @@ test("the top of a stack runs its labelled suite", async () => {
   expect(gateRun(top).exitCode).toBe(0);
   // Unlabelled, the top is a single pull request like any other.
   expect((await scope("pull_request", [], { prStack: { number: 9, position: 3, size: 3 } })).single).toBe("true");
+  // On the top of a stack, ci:fast turns on the fast checks alone.
+  const fast = await scope("pull_request", [], { labels: ["ci:fast"], prStack: { number: 9, position: 3, size: 3 } });
+  expect(fast.single).toBe("true");
+  expect(fast.fast).toBe("true");
+  expect(fast.full).toBe("false");
+  expect(fast.heavy).toBe("false");
+  expect(gateRun(fast).exitCode).toBe(0);
 });
 
 test("ci:full asks for everything and ci:<job> for one job", async () => {

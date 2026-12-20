@@ -18,7 +18,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
+  # A pull request and a manual run on its branch share a group, so a push
+  # cancels the manual run; main, the queue and scheduled runs keep their own.
+  # The source repository keeps two forks' same-named branches apart.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' && github.ref != 'refs/heads/main' }}
 
 env:
@@ -239,9 +242,10 @@ jobs:
             const lower = !!stack && stack.position < stack.size;
             if (lower) core.info(`stack #${stack.number} pos ${stack.position}/${stack.size}: below the top, runs no suite`);
             // A ci:<job> label on a pull request runs that merge-queue job alone, with
-            // only the builds it needs; ci:full runs the whole suite, heavy jobs
-            // included. queue-failure-labels.yml adds the label of each job that
-            // ejected the pull request from the queue.
+            // only the builds it needs; ci:fast runs the fast checks on a single pull
+            // request; ci:full runs the whole suite, heavy jobs included.
+            // queue-failure-labels.yml adds the label of each job that ejected the
+            // pull request from the queue.
             const labels = pr && !lower ? context.payload.pull_request.labels.map((l) => l.name) : [];
             // A pull request runs Merge gate's own review checks and the cheap hosted
             // checks every pull request gets, plus the jobs its ci:<job> labels name.
@@ -347,8 +351,9 @@ jobs:
             // checks, Format and scripts, C API compatibility and the cheap CAR
             // format check, it runs only the jobs its ci:<job> labels name. A pull
             // request below the top of a stack reads no labels, so it runs those
-            // same checks and nothing else.
-            const fast = !reused && !single;
+            // same checks and nothing else. `ci:fast` turns the fast checks on for
+            // a single pull request; its ci: label still waits for approval.
+            const fast = !reused && (!single || labels.includes('ci:fast'));
             const codeShape = !codeShapeReused && !single;
             core.setOutput('single', single ? 'true' : 'false');
             core.setOutput('fast', fast ? 'true' : 'false');
