@@ -341,6 +341,11 @@ pub(super) async fn relate(
                                 entry.version_id
                             ))
                         })?;
+                    // The stored schema omits the node-local root ID, which
+                    // the collection published below indexes under, as every
+                    // other load of a collection fills in.
+                    crate::collection::populate_collection_root_id(&systemstore, &mut version)
+                        .await?;
                     let served_now = served(&systemstore, &version.name)
                         .await?
                         .is_some_and(|served| served.version_id == entry.version_id);
