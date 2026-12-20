@@ -144,7 +144,9 @@ fn go_document_count(name: &str, collection: &str) -> usize {
 /// promises an order for documents, commits or a commit's links.
 fn unordered(value: Value) -> Value {
     match value {
-        Value::Array(items) => m::unordered(json!(items.into_iter().map(unordered).collect::<Vec<_>>())),
+        Value::Array(items) => {
+            m::unordered(json!(items.into_iter().map(unordered).collect::<Vec<_>>()))
+        }
         Value::Object(fields) => Value::Object(
             fields
                 .into_iter()
