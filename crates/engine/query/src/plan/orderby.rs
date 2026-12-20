@@ -3,11 +3,59 @@
 use async_trait::async_trait;
 use serde_json::Value as JsonValue;
 use std::cmp::Ordering;
+use std::collections::BinaryHeap;
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::mapper::{OrderBy, OrderCondition, OrderDirection};
 use crate::planner::{index_selection::CursorSeek, Doc, ExecInfo, PlanNode};
+
+/// One row retained by the bounded top-k heap, with the order keys it was
+/// admitted on so heap comparisons need not revisit the document.
+struct RankedDoc {
+    keys: Vec<(Option<JsonValue>, OrderDirection)>,
+    sequence: u64,
+    doc: Doc,
+}
+
+impl RankedDoc {
+    /// Query order: `Less` is a better rank, so a max-heap's top is the worst
+    /// retained row. Equal order keys keep source order.
+    fn cmp_ranked(&self, other: &Self) -> Ordering {
+        for ((a, direction), (b, _)) in self.keys.iter().zip(&other.keys) {
+            let cmp = match direction {
+                OrderDirection::Asc => OrderByNode::compare_values(a.as_ref(), b.as_ref()),
+                OrderDirection::Desc => {
+                    OrderByNode::compare_values(a.as_ref(), b.as_ref()).reverse()
+                }
+            };
+            if cmp != Ordering::Equal {
+                return cmp;
+            }
+        }
+        self.sequence.cmp(&other.sequence)
+    }
+}
+
+impl PartialEq for RankedDoc {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp_ranked(other) == Ordering::Equal
+    }
+}
+
+impl Eq for RankedDoc {}
+
+impl PartialOrd for RankedDoc {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RankedDoc {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.cmp_ranked(other)
+    }
+}
 
 /// OrderByNode sorts documents based on ORDER BY conditions.
 ///
@@ -314,26 +362,59 @@ impl PlanNode for OrderByNode {
         if let Some(fetch_limit) = self.fetch_limit {
             let order_by = &self.order_by;
             let mapping = &self.document_mapping;
-            let mut ranked: Vec<(u64, Doc)> = Vec::with_capacity(fetch_limit.min(1024));
+            let mut ranked: BinaryHeap<RankedDoc> =
+                BinaryHeap::with_capacity(fetch_limit.min(1024));
             let mut sequence = 0u64;
             while self.source.next().await? {
-                let doc = self.source.value().deep_clone();
                 if fetch_limit == 0 {
                     sequence = sequence.saturating_add(1);
                     continue;
                 }
-                let position = ranked.partition_point(|(existing_sequence, existing)| {
-                    Self::compare_docs_static(existing, &doc, order_by, mapping)
-                        .then_with(|| existing_sequence.cmp(&sequence))
-                        .is_le()
-                });
-                if position < fetch_limit {
-                    ranked.insert(position, (sequence, doc));
-                    ranked.truncate(fetch_limit);
+                let admit = ranked.len() < fetch_limit
+                    || match ranked.peek() {
+                        Some(worst) => {
+                            Self::compare_docs_static(
+                                &worst.doc,
+                                self.source.value(),
+                                order_by,
+                                mapping,
+                            )
+                            .then_with(|| worst.sequence.cmp(&sequence))
+                                == Ordering::Greater
+                        }
+                        None => true,
+                    };
+                if admit {
+                    let keys = order_by
+                        .conditions
+                        .iter()
+                        .map(|condition| {
+                            (
+                                Self::get_field_value_static(
+                                    self.source.value(),
+                                    &condition.fields,
+                                    mapping,
+                                )
+                                .cloned(),
+                                condition.direction,
+                            )
+                        })
+                        .collect();
+                    let candidate = RankedDoc {
+                        keys,
+                        sequence,
+                        doc: self.source.value().deep_clone(),
+                    };
+                    if ranked.len() == fetch_limit {
+                        ranked.pop();
+                    }
+                    ranked.push(candidate);
                 }
                 sequence = sequence.saturating_add(1);
             }
-            self.buffer = ranked.into_iter().map(|(_, doc)| doc).collect();
+            let mut ranked = ranked.into_vec();
+            ranked.sort();
+            self.buffer = ranked.into_iter().map(|ranked| ranked.doc).collect();
             return Ok(());
         }
 
@@ -464,6 +545,10 @@ mod tests {
     use serde_json::json;
 
     use super::OrderByNode;
+    use crate::document::DocumentMapping;
+    use crate::error::Result;
+    use crate::mapper::{OrderBy, OrderCondition, OrderDirection};
+    use crate::planner::{Doc, PlanNode};
 
     const TWO_POW_53: i64 = 9_007_199_254_740_992;
 
@@ -485,5 +570,170 @@ mod tests {
             OrderByNode::compare_values(Some(&high), Some(&json!(TWO_POW_53 as f64))),
             std::cmp::Ordering::Greater
         );
+    }
+
+    fn mapping() -> DocumentMapping {
+        let mut mapping = DocumentMapping::new();
+        mapping.add(0, "_docID");
+        mapping.add(1, "name");
+        mapping.add(2, "score");
+        mapping
+    }
+
+    struct Rows {
+        rows: Vec<Doc>,
+        position: usize,
+        current: Doc,
+        mapping: DocumentMapping,
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+    impl PlanNode for Rows {
+        async fn init(&mut self) -> Result<()> {
+            self.position = 0;
+            Ok(())
+        }
+
+        async fn start(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn next(&mut self) -> Result<bool> {
+            let Some(row) = self.rows.get(self.position) else {
+                return Ok(false);
+            };
+            self.position += 1;
+            self.current = row.deep_clone();
+            Ok(true)
+        }
+
+        fn value(&self) -> &Doc {
+            &self.current
+        }
+
+        async fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn source(&self) -> Option<&dyn PlanNode> {
+            None
+        }
+
+        fn document_map(&self) -> &DocumentMapping {
+            &self.mapping
+        }
+
+        fn kind(&self) -> &'static str {
+            "scanNode"
+        }
+    }
+
+    fn row(id: &str, score: Option<i64>) -> Doc {
+        let mut doc = Doc::new(3);
+        doc.set_doc_id(id);
+        doc.set(1, json!(format!("name-{id}")));
+        doc.set(2, score.map_or(json!(null), |score| json!(score)));
+        doc
+    }
+
+    fn order(conditions: &[(&str, OrderDirection)]) -> OrderBy {
+        conditions
+            .iter()
+            .fold(OrderBy::new(), |order, (field, direction)| {
+                order.with_condition(OrderCondition::new(*field, *direction))
+            })
+    }
+
+    async fn top_k(rows: Vec<Doc>, order_by: OrderBy, fetch_limit: usize) -> Vec<(String, i64)> {
+        let mapping = mapping();
+        let source = Rows {
+            rows,
+            position: 0,
+            current: Doc::default(),
+            mapping: mapping.clone(),
+        };
+        let mut node = OrderByNode::new(Box::new(source), order_by, mapping)
+            .with_fetch_limit(Some(fetch_limit as u64), 0);
+        node.init().await.unwrap();
+        node.start().await.unwrap();
+        let mut results = Vec::new();
+        while node.next().await.unwrap() {
+            let doc = node.value();
+            results.push((
+                doc.doc_id().unwrap().to_string(),
+                doc.get(2).and_then(|value| value.as_i64()).unwrap(),
+            ));
+        }
+        results
+    }
+
+    #[test]
+    fn bounded_top_k_matches_a_full_sort_for_each_direction() {
+        workers::block_on(async {
+            let rows: Vec<Doc> = (0..100)
+                .map(|index| row(&format!("doc-{index:03}"), Some(index)))
+                .collect();
+            for (direction, expected) in [
+                (OrderDirection::Desc, (50..100).rev().collect::<Vec<_>>()),
+                (OrderDirection::Asc, (0..50).collect::<Vec<_>>()),
+            ] {
+                let got = top_k(rows.clone(), order(&[("score", direction)]), 50).await;
+                let got: Vec<i64> = got.into_iter().map(|(_, score)| score).collect();
+                assert_eq!(got, expected, "{direction:?}");
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn bounded_top_k_keeps_source_order_for_equal_keys() {
+        workers::block_on(async {
+            let rows = vec![
+                row("a", Some(5)),
+                row("b", Some(3)),
+                row("c", Some(5)),
+                row("d", Some(1)),
+                row("e", Some(3)),
+                row("f", Some(5)),
+            ];
+            let got = top_k(rows.clone(), order(&[("score", OrderDirection::Asc)]), 4).await;
+            let ids: Vec<&str> = got.iter().map(|(id, _)| id.as_str()).collect();
+            assert_eq!(ids, ["d", "b", "e", "a"]);
+
+            let got = top_k(rows, order(&[("score", OrderDirection::Desc)]), 4).await;
+            let ids: Vec<&str> = got.iter().map(|(id, _)| id.as_str()).collect();
+            assert_eq!(ids, ["a", "c", "f", "b"]);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn bounded_top_k_orders_by_each_condition_in_turn() {
+        workers::block_on(async {
+            let mut rows = vec![
+                row("a", Some(1)),
+                row("b", Some(2)),
+                row("c", Some(1)),
+                row("d", Some(2)),
+            ];
+            rows[0].set(1, json!("z"));
+            rows[2].set(1, json!("a"));
+            rows[1].set(1, json!("y"));
+            rows[3].set(1, json!("b"));
+            let got = top_k(
+                rows,
+                order(&[
+                    ("score", OrderDirection::Desc),
+                    ("name", OrderDirection::Asc),
+                ]),
+                4,
+            )
+            .await;
+            let ids: Vec<&str> = got.iter().map(|(id, _)| id.as_str()).collect();
+            // score DESC: d(name b), b(name y), then score 1: c(name a), a(name z).
+            assert_eq!(ids, ["d", "b", "c", "a"]);
+        })
+        .unwrap();
     }
 }
