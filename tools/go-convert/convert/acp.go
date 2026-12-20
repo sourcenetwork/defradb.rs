@@ -87,29 +87,7 @@ func planAccess(s *store.Store, collections []collection, documents []document, 
 			"so its rules cannot be carried", underPolicies(missing))
 	}
 
-	// The objects the backup holds under each policy resource: a document by
-	// its own DocID, and a `@branchable` collection, whose creator registered
-	// it, by its collection ID, each under its active version's policy. A
-	// relationship on any other object is left out, as the Rust exporter
-	// leaves it out.
-	covered := make(map[governed]map[string]bool)
-	cover := func(c *collection, object string) {
-		policy := c.active.Policy.Value()
-		if policy.ID == "" {
-			return
-		}
-		under := governed{policy: policy.ID, resource: policy.ResourceName}
-		if covered[under] == nil {
-			covered[under] = make(map[string]bool)
-		}
-		covered[under][object] = true
-	}
-	for _, doc := range documents {
-		cover(doc.collection, doc.ref.DocID)
-	}
-	for _, branch := range branches {
-		cover(branch.collection, branch.collection.ID)
-	}
+	covered := coveredObjects(documents, branches)
 
 	for _, policy := range policies {
 		if len(users[policy.ID]) == 0 {
@@ -137,6 +115,33 @@ func planAccess(s *store.Store, collections []collection, documents []document, 
 		) < 0
 	})
 	return plan, nil
+}
+
+// coveredObjects is the objects the backup holds under each policy resource: a
+// document by its own DocID, and a `@branchable` collection, whose creator
+// registered it, by its collection ID, each under its collection's active
+// version's policy. A relationship on any other object, or under a policy only
+// an older version names, is left out, as the Rust exporter leaves it out.
+func coveredObjects(documents []document, branches []branch) map[governed]map[string]bool {
+	covered := make(map[governed]map[string]bool)
+	cover := func(c *collection, object string) {
+		policy := c.active.Policy.Value()
+		if policy.ID == "" {
+			return
+		}
+		under := governed{policy: policy.ID, resource: policy.ResourceName}
+		if covered[under] == nil {
+			covered[under] = make(map[string]bool)
+		}
+		covered[under][object] = true
+	}
+	for _, doc := range documents {
+		cover(doc.collection, doc.ref.DocID)
+	}
+	for _, branch := range branches {
+		cover(branch.collection, branch.collection.ID)
+	}
+	return covered
 }
 
 // policiesOf is every policy resource a version of the collection is under.
@@ -236,9 +241,12 @@ func subjectOf(goSubject *types.Subject) (subject, error) {
 				relation)
 		}
 		set, err := objectSubject(kind.ActorSet.GetObject())
+		if err != nil {
+			return subject{}, err
+		}
 		set.relation = relation
 		set.text += "#" + relation
-		return set, err
+		return set, nil
 	case *types.Subject_Object:
 		return objectSubject(kind.Object)
 	default:

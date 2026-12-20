@@ -221,16 +221,30 @@ func TestADefinitionIsReadAsTheRustNodeReadsIt(t *testing.T) {
 	}{
 		"null sections": {definition: "name: p\nmeta: null\nactor: null\nresources:\n- name: r\n" +
 			"  permissions: null\n  relations: null\n  collection: null"},
-		"no create":             {definition: "name: p\nresources:\n- name: r\n  collection:\n    create: null"},
-		"over 64 KiB":           {"name: p\ndescription: " + strings.Repeat("a", 64*1024), "exceeds 64 KiB"},
-		"two documents":         {"name: p\n---\nname: q", "more than one document"},
-		"a number as name":      {"name: 123", "policy.name: invalid type"},
-		"a null description":    {"name: p\ndescription: null", "policy.description: invalid type"},
-		"a number in meta":      {"name: p\nmeta: {k: 42}", "policy.meta.k: invalid type"},
-		"a null type":           {"name: p\nresources:\n- name: r\n  relations:\n  - name: a\n    types: [null]", "types[0]: invalid type"},
-		"a section as text":     {"name: p\nresources:\n- name: r\n  collection: anyone", "collection: invalid type"},
-		"aliases past values":   {bomb, "exceeds node limit"},
-		"aliases past its text": {copies, "exceeds byte limit"},
+		// YAML 1.2 reads these as text, where YAML 1.1 reads a date, a
+		// number or a boolean.
+		"text YAML 1.1 reads otherwise": {definition: "name: p\ndescription: 2025-01-15\n" +
+			"meta: {a: 1_000, b: 0777, c: 'yes', d: yes, e: 1e400, f: on, g: 0b2}"},
+		"text under a tag of its own":   {definition: "name: p\ndescription: !note hello"},
+		"null under a tag of its own":   {definition: "name: p\nmeta: !note null"},
+		"a number under a tag":          {"name: !note 123", "policy.name: invalid type"},
+		"a hex number":                  {"name: 0x1F", "policy.name: invalid type"},
+		"an exponent":                   {"name: 1e5", "policy.name: invalid type"},
+		"infinity":                      {"name: .inf", "policy.name: invalid type"},
+		"a boolean":                     {"name: True", "policy.name: invalid type"},
+		"a tagged integer":              {"name: !!int '7'", "policy.name: invalid type"},
+		"a key named twice by an alias": {"name: p\nmeta:\n  &k a: x\n  *k: y", "duplicate entry"},
+		"a number as key":               {"name: p\nmeta: {1: x}", "expected a string key"},
+		"no create":                     {definition: "name: p\nresources:\n- name: r\n  collection:\n    create: null"},
+		"over 64 KiB":                   {"name: p\ndescription: " + strings.Repeat("a", 64*1024), "exceeds 64 KiB"},
+		"two documents":                 {"name: p\n---\nname: q", "more than one document"},
+		"a number as name":              {"name: 123", "policy.name: invalid type"},
+		"a null description":            {"name: p\ndescription: null", "policy.description: invalid type"},
+		"a number in meta":              {"name: p\nmeta: {k: 42}", "policy.meta.k: invalid type"},
+		"a null type":                   {"name: p\nresources:\n- name: r\n  relations:\n  - name: a\n    types: [null]", "types[0]: invalid type"},
+		"a section as text":             {"name: p\nresources:\n- name: r\n  collection: anyone", "collection: invalid type"},
+		"aliases past values":           {bomb, "exceeds node limit"},
+		"aliases past its text":         {copies, "exceeds byte limit"},
 	} {
 		policy, err := translatePolicy("id", tc.definition)
 		switch {

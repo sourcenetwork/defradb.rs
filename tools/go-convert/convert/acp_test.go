@@ -1,10 +1,15 @@
 package convert
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
 	"github.com/sourcenetwork/acp_core/pkg/types"
+	"github.com/sourcenetwork/defradb/client"
+	"github.com/sourcenetwork/immutable"
+
+	"github.com/sourcenetwork/defradb-rs/tools/go-convert/store"
 )
 
 const did = "did:key:z7r8otaVCDgbS1VsaZyH4NP5sEDQ62zBFmAEsUrCqPktPQrEytwQu8ytVjAXd1LbHxi5xDXewYavXLf9K9wXSm8UR4gXd"
@@ -145,6 +150,10 @@ resources:
   - name: reader
     types: [actor]
   - name: linked
+  - name: viewer
+    types: [actor, group->member]
+  - name: parent
+    types: [group]
 - name: group
   relations:
   - name: member
@@ -161,15 +170,22 @@ resources:
 	}{
 		"an actor reader":                      {record("reader", actorSubject(did)), true},
 		"every actor as reader":                {record("reader", allActors()), true},
+		"an actor object as reader":            {record("reader", objectSubjectOf("actor", did)), true},
 		"an individual editor":                 {record("editor", actorSubject(did)), true},
 		"a group's members":                    {record("member", actorSetSubject("group", "g1", "member")), true},
 		"anything on an unrestricted relation": {record("linked", objectSubjectOf("group", "g1")), true},
+		"an actor viewer":                      {record("viewer", actorSubject(did)), true},
+		"a group's members as viewer":          {record("viewer", actorSetSubject("group", "g1", "member")), true},
+		"a group as parent":                    {record("parent", objectSubjectOf("group", "g1")), true},
 		"a relation the resource lacks":        {record("nobody", actorSubject(did)), false},
 		"every actor as an individual":         {record("editor", allActors()), false},
 		"a group's members as reader":          {record("reader", actorSetSubject("group", "g1", "member")), false},
 		"another relation of the group":        {record("member", actorSetSubject("group", "g1", "owner")), false},
 		"a resource the policy lacks":          {record("linked", objectSubjectOf("team", "t1")), false},
 		"a relation the policy lacks":          {record("linked", actorSetSubject("group", "g1", "nobody")), false},
+		"an actor object that is no DID":       {record("linked", objectSubjectOf("actor", "nobody")), false},
+		"a group as viewer":                    {record("viewer", objectSubjectOf("group", "g1")), false},
+		"a group's members as parent":          {record("parent", actorSetSubject("group", "g1", "member")), false},
 	} {
 		_, keep, err := relationshipOf(policy, tc.record, covered)
 		switch {
@@ -180,5 +196,42 @@ resources:
 		case !tc.admit && !strings.Contains(err.Error(), "bae-held"):
 			t.Errorf("%s: the refusal does not name the object: %v", name, err)
 		}
+	}
+}
+
+// TestRelationshipsAreCoveredUnderTheActivePolicyOnly requires the objects a
+// relationship is carried on to be counted under each collection's active
+// version's policy, as the Rust exporter counts them: a document of a
+// collection whose older version named another policy is covered under the
+// active one alone, a `@branchable` collection by its collection ID, and a
+// collection whose active version has no policy covers nothing.
+func TestRelationshipsAreCoveredUnderTheActivePolicyOnly(t *testing.T) {
+	under := func(id string) immutable.Option[client.PolicyDescription] {
+		if id == "" {
+			return immutable.None[client.PolicyDescription]()
+		}
+		return immutable.Some(client.PolicyDescription{ID: id, ResourceName: "article"})
+	}
+	moved := collection{
+		ID:       "bafy-moved",
+		active:   client.CollectionVersion{Policy: under("new")},
+		versions: []client.CollectionVersion{{Policy: under("old")}, {Policy: under("new")}},
+	}
+	dropped := collection{
+		ID:       "bafy-dropped",
+		versions: []client.CollectionVersion{{Policy: under("old")}, {}},
+	}
+	covered := coveredObjects(
+		[]document{
+			{ref: store.DocRef{DocID: "bae-moved"}, collection: &moved},
+			{ref: store.DocRef{DocID: "bae-dropped"}, collection: &dropped},
+		},
+		[]branch{{collection: &moved}, {collection: &dropped}},
+	)
+	want := map[governed]map[string]bool{
+		{policy: "new", resource: "article"}: {"bae-moved": true, "bafy-moved": true},
+	}
+	if !maps.EqualFunc(covered, want, maps.Equal) {
+		t.Fatalf("covered %v, want %v", covered, want)
 	}
 }

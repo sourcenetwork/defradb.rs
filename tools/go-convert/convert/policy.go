@@ -6,7 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/big"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -114,18 +118,45 @@ func parsePolicy(definition string) (parsedPolicy, error) {
 	if err := budget.charge(&document); err != nil {
 		return parsedPolicy{}, fmt.Errorf("invalid policy YAML: %w", err)
 	}
+	var parsed parsedPolicy
 	for _, value := range document.Content {
 		if err := policyShape.check(value, "policy"); err != nil {
 			return parsedPolicy{}, fmt.Errorf("invalid policy YAML: %w", err)
 		}
-	}
-	var parsed parsedPolicy
-	strict := yaml.NewDecoder(strings.NewReader(definition))
-	strict.KnownFields(true)
-	if err := strict.Decode(&parsed); err != nil {
-		return parsedPolicy{}, fmt.Errorf("invalid policy YAML: %w", err)
+		// Decoded as checked, so yaml.v3's own YAML 1.1 reading never
+		// differs from the Rust node's.
+		normalize(value)
+		if err := value.Decode(&parsed); err != nil {
+			return parsedPolicy{}, fmt.Errorf("invalid policy YAML: %w", err)
+		}
 	}
 	return parsed, nil
+}
+
+// normalize tags each value as the Rust node reads it, its own tags dropped:
+// text as a string, null as null, and a sequence or mapping as one.
+func normalize(node *yaml.Node) {
+	if node.Kind == yaml.AliasNode {
+		// The node it names is normalized where it stands.
+		return
+	}
+	node.Style &^= yaml.TaggedStyle
+	switch node.Kind {
+	case yaml.SequenceNode:
+		node.Tag = "!!seq"
+	case yaml.MappingNode:
+		node.Tag = "!!map"
+	case yaml.ScalarNode:
+		switch scalarKind(node) {
+		case scalarText:
+			node.Tag = "!!str"
+		case scalarNull:
+			node.Tag, node.Value, node.Style = "!!null", "", 0
+		}
+	}
+	for _, child := range node.Content {
+		normalize(child)
+	}
 }
 
 // expansion is what is left of the Rust node's budget for a definition's
@@ -147,12 +178,12 @@ func (b *expansion) charge(node *yaml.Node) error {
 		return nil
 	}
 	b.nodes--
-	if !strings.HasPrefix(node.Tag, "!!") {
-		// A tag of its own: the Rust node holds the tag, then the value.
+	if tag, own := ownTag(node); own {
+		// The Rust node holds the tag, less its `!`, then the value.
 		b.nodes--
-		b.bytes -= len(node.Tag)
+		b.bytes -= max(1, len(tag)-1)
 	}
-	if node.Kind == yaml.ScalarNode && isText(node) {
+	if node.Kind == yaml.ScalarNode && scalarKind(node) == scalarText {
 		b.bytes -= len(node.Value)
 	}
 	if b.nodes < 0 {
@@ -177,10 +208,141 @@ func resolved(node *yaml.Node) *yaml.Node {
 	return node
 }
 
-// isText reports whether a scalar reads as text: a string, or a value under a
-// tag of its own, which the Rust node reads past.
-func isText(node *yaml.Node) bool {
-	return node.Tag == "!!str" || !strings.HasPrefix(node.Tag, "!!")
+// ownTag is a tag written on the node that is not one of YAML's own (`!!…`):
+// the Rust node reads past it to the value under it.
+func ownTag(node *yaml.Node) (string, bool) {
+	return node.Tag, node.Style&yaml.TaggedStyle != 0 && !strings.HasPrefix(node.Tag, "!!")
+}
+
+// What the Rust node reads a scalar as.
+type scalar int
+
+const (
+	scalarText scalar = iota
+	scalarNull
+	// scalarOther is a boolean or a number, or a value its tag refuses.
+	scalarOther
+)
+
+// scalarKind reads a scalar as serde_yaml does (YAML 1.2), not as yaml.v3
+// resolves it (YAML 1.1): a quoted scalar is text, `!!null`, `!!bool`,
+// `!!int` and `!!float` say what it is, and a plain one, or one under a tag of
+// its own, is null, a boolean, a number or else text by its value.
+func scalarKind(node *yaml.Node) scalar {
+	plain := node.Style&^yaml.TaggedStyle == 0
+	if node.Style&yaml.TaggedStyle != 0 {
+		switch node.Tag {
+		case "!!null":
+			if isNullWord(node.Value) {
+				return scalarNull
+			}
+			return scalarOther
+		case "!!bool", "!!int", "!!float":
+			return scalarOther
+		}
+		if _, own := ownTag(node); !own {
+			return scalarText
+		}
+	}
+	if !plain {
+		return scalarText
+	}
+	v := node.Value
+	switch {
+	case v == "" || isNullWord(v):
+		return scalarNull
+	case v == "true" || v == "True" || v == "TRUE" || v == "false" || v == "False" || v == "FALSE":
+		return scalarOther
+	case isInteger(v):
+		return scalarOther
+	case !digitsButNotNumber(v) && isFloat(v):
+		return scalarOther
+	default:
+		return scalarText
+	}
+}
+
+func isNullWord(v string) bool {
+	return v == "~" || v == "null" || v == "Null" || v == "NULL"
+}
+
+// digitsButNotNumber is a zero followed by digits, which YAML 1.2 reads as
+// text.
+func digitsButNotNumber(v string) bool {
+	if len(v) > 0 && (v[0] == '-' || v[0] == '+') {
+		v = v[1:]
+	}
+	return len(v) > 1 && v[0] == '0' && strings.Trim(v[1:], "0123456789") == ""
+}
+
+var radixPrefixes = []struct {
+	prefix string
+	base   int
+}{{"0x", 16}, {"0o", 8}, {"0b", 2}}
+
+// isInteger reports whether serde_yaml reads v as an integer: an unsigned one
+// up to 128 bits or a negative one down to -2^127, in decimal or after `0x`,
+// `0o` or `0b`.
+func isInteger(v string) bool {
+	unpositive := strings.TrimPrefix(v, "+")
+	for _, radix := range radixPrefixes {
+		if rest, ok := strings.CutPrefix(unpositive, radix.prefix); ok {
+			if strings.HasPrefix(rest, "+") || strings.HasPrefix(rest, "-") {
+				return false
+			}
+			if fitsInteger(rest, radix.base) {
+				return true
+			}
+		}
+	}
+	if !strings.HasPrefix(unpositive, "+") && !strings.HasPrefix(unpositive, "-") &&
+		!digitsButNotNumber(v) && fitsInteger(unpositive, 10) {
+		return true
+	}
+	for _, radix := range radixPrefixes {
+		if rest, ok := strings.CutPrefix(v, "-"+radix.prefix); ok && fitsInteger("-"+rest, radix.base) {
+			return true
+		}
+	}
+	return !digitsButNotNumber(v) && fitsInteger(v, 10)
+}
+
+// fitsInteger reports whether s, in base, is an integer of at most 128 bits
+// unsigned, or at least -2^127.
+func fitsInteger(s string, base int) bool {
+	n, ok := new(big.Int).SetString(s, base)
+	if !ok {
+		return false
+	}
+	if n.Sign() < 0 {
+		return n.Cmp(new(big.Int).Neg(new(big.Int).Lsh(big.NewInt(1), 127))) >= 0
+	}
+	return n.BitLen() <= 128
+}
+
+// rustFloat is the text Rust's `f64` parse reads as a number.
+var rustFloat = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
+
+// isFloat reports whether serde_yaml reads v as a float: `.inf`, `-.inf` and
+// `.nan` in their three cases, or a finite decimal.
+func isFloat(v string) bool {
+	unpositive := v
+	if rest, ok := strings.CutPrefix(v, "+"); ok {
+		if strings.HasPrefix(rest, "+") || strings.HasPrefix(rest, "-") {
+			return false
+		}
+		unpositive = rest
+	}
+	switch {
+	case unpositive == ".inf" || unpositive == ".Inf" || unpositive == ".INF":
+		return true
+	case v == "-.inf" || v == "-.Inf" || v == "-.INF" || v == ".nan" || v == ".NaN" || v == ".NAN":
+		return true
+	case !rustFloat.MatchString(unpositive):
+		return false
+	}
+	float, err := strconv.ParseFloat(unpositive, 64)
+	return err == nil && !math.IsInf(float, 0)
 }
 
 // yamlShape is the type a definition's value must have for the Rust node to read
@@ -234,19 +396,22 @@ var (
 	}}
 )
 
-// check refuses a value at path the Rust node cannot read as this shape. A key
-// of a section the shape does not name is left to the strict decode.
+// check refuses a value at path the Rust node cannot read as this shape, and a
+// key of a section the shape does not name.
 func (s *yamlShape) check(node *yaml.Node, path string) error {
 	node = resolved(node)
-	null := node.Kind == yaml.ScalarNode && node.Tag == "!!null"
+	kind := scalarOther
+	if node.Kind == yaml.ScalarNode {
+		kind = scalarKind(node)
+	}
 	switch {
-	case s.kind == shapeText && node.Kind == yaml.ScalarNode && isText(node):
+	case s.kind == shapeText && kind == scalarText:
 		return nil
 	case s.kind == shapeText:
 		return fmt.Errorf("%s: invalid type, expected a string", path)
-	case null:
+	case kind == scalarNull:
 		return nil
-	case s.kind == shapeOptionalText && node.Kind == yaml.ScalarNode && isText(node):
+	case s.kind == shapeOptionalText && kind == scalarText:
 		return nil
 	case s.kind == shapeOptionalText:
 		return fmt.Errorf("%s: invalid type, expected a string or null", path)
@@ -262,20 +427,29 @@ func (s *yamlShape) check(node *yaml.Node, path string) error {
 	case node.Kind != yaml.MappingNode:
 		return fmt.Errorf("%s: invalid type, expected a mapping", path)
 	}
+	seen := make(map[string]bool, len(node.Content)/2)
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		key := resolved(node.Content[i])
-		if key.Kind != yaml.ScalarNode || !isText(key) {
+		if key.Kind != yaml.ScalarNode || scalarKind(key) != scalarText {
 			return fmt.Errorf("%s: invalid type, expected a string key", path)
 		}
+		if seen[key.Value] {
+			return fmt.Errorf("%s: duplicate entry with key %q", path, key.Value)
+		}
+		seen[key.Value] = true
 		value := node.Content[i+1]
 		if s.kind == shapeTexts {
 			if err := textShape.check(value, path+"."+key.Value); err != nil {
 				return err
 			}
-		} else if field := s.fields[key.Value]; field != nil {
-			if err := field.check(value, path+"."+key.Value); err != nil {
-				return err
-			}
+			continue
+		}
+		field := s.fields[key.Value]
+		if field == nil {
+			return fmt.Errorf("%s: unknown field `%s`", path, key.Value)
+		}
+		if err := field.check(value, path+"."+key.Value); err != nil {
+			return err
 		}
 	}
 	return nil
