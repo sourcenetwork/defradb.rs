@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const trigger = context.payload.workflow_run;
             const relay = (await github.paginate(github.rest.actions.listJobsForWorkflowRun, {

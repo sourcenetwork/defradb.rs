@@ -28,6 +28,7 @@ jobs:
     steps:
       - uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const run = context.payload.workflow_run;
             // Jobs a pull request already runs (lint, unit tests, in-process
