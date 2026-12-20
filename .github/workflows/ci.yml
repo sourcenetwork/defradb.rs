@@ -679,15 +679,32 @@ jobs:
               }
             }
             core.setOutput('accept', labels.includes('c-api:break') ? 'true' : 'false');
+      - name: Extract the base tree
+        # A scheduled or manual run has no base to compare against.
+        if: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          git fetch --depth=1 origin "$BASE"
+          mkdir -p "$RUNNER_TEMP/c-api-base"
+          git archive "$BASE" | tar -x -C "$RUNNER_TEMP/c-api-base"
+      - uses: ./.github/actions/cargo-deps
+        # Only the comparison step below runs cbindgen, and a scheduled or
+        # manual run has no base tree to generate the old header from.
+        if: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        with:
+          # cbindgen runs `cargo metadata --all-features` on the head tree and
+          # on the base tree; fetch the base tree's graph too when its lockfile
+          # differs from the head's.
+          extra-manifests: ${{ runner.temp }}/c-api-base/Cargo.toml
       - name: Check the C API against the base
         # A scheduled or manual run has no base to compare against.
         if: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           C_API_ACCEPT_BREAK: ${{ steps.accept.outputs.accept }}
-        run: |
-          git fetch --depth=1 origin "$BASE"
-          bash .github/scripts/check-c-api.sh "$BASE"
+          C_API_BASE_TREE: ${{ runner.temp }}/c-api-base
+        run: bash .github/scripts/check-c-api.sh "$BASE"
 
   # Mirrors `just check-openapi` and `just check-openapi-snapshot`: the served
   # HTTP document is generated from the current route table, and the Go document
