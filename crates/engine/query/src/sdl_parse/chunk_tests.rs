@@ -309,7 +309,34 @@ fn a_field_whose_name_starts_with_an_underscore_can_be_chunked() {
 fn chunk_refuses_an_unknown_argument() {
     assert_eq!(
         refusal("type R { s: String @chunk(size: 100) }"),
-        "parse error: @chunk has no argument size. It takes maxChars, overlap and cutter. Field: R.s"
+        "parse error: @chunk has no argument size. It takes maxChars, overlap, cutter and store. Field: R.s"
+    );
+}
+
+#[test]
+fn chunk_takes_its_store_and_defaults_to_collection() {
+    let bare = parse_sdl("type R { s: String @chunk }").unwrap();
+    assert_eq!(
+        bare[0].chunked_fields[0].store,
+        defra_core::ChunkStore::Collection
+    );
+    let indexed = parse_sdl("type R { s: String @chunk(store: INDEX) }").unwrap();
+    assert_eq!(
+        indexed[0].chunked_fields[0].store,
+        defra_core::ChunkStore::Index
+    );
+    let quoted = parse_sdl(r#"type R { s: String @chunk(store: "COLLECTION") }"#).unwrap();
+    assert_eq!(
+        quoted[0].chunked_fields[0].store,
+        defra_core::ChunkStore::Collection
+    );
+}
+
+#[test]
+fn chunk_refuses_an_unknown_store() {
+    assert_eq!(
+        refusal("type R { s: String @chunk(store: PARTS) }"),
+        "parse error: @chunk store must be COLLECTION or INDEX. Field: R.s"
     );
 }
 

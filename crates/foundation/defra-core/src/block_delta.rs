@@ -517,6 +517,51 @@ fn default_cutter() -> String {
     DEFAULT_CUTTER.to_string()
 }
 
+/// Where a `@chunk` field keeps its chunks, spelled as the SDL spells it.
+///
+/// `COLLECTION` holds them as documents of the generated chunk collection;
+/// `INDEX` keeps the whole text on the parent and cuts a local index from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ChunkStore {
+    /// Chunks are documents of the generated chunk collection.
+    #[default]
+    #[serde(rename = "COLLECTION")]
+    Collection,
+    /// Chunks are a local index a node cuts from the parent's text.
+    #[serde(rename = "INDEX")]
+    Index,
+}
+
+impl ChunkStore {
+    pub const ALL: &'static [Self] = &[Self::Collection, Self::Index];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Collection => "COLLECTION",
+            Self::Index => "INDEX",
+        }
+    }
+
+    /// The store `name` spells, or `None` for one this node does not know.
+    pub fn from_sdl_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|store| store.as_str() == name)
+    }
+}
+
+/// The store a `@chunk` setting that names none keeps its chunks in.
+///
+/// Fixed for good: deltas and definitions made before stores were named state
+/// none, and those kept their chunks in the generated chunk collection.
+pub const DEFAULT_STORE: ChunkStore = ChunkStore::Collection;
+
+/// Whether `store` is the one a delta leaves unstated.
+pub fn is_default_store(store: &ChunkStore) -> bool {
+    *store == DEFAULT_STORE
+}
+
 /// One `@chunk` field's settings in its collection's delta.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkedFieldDelta {
@@ -542,6 +587,11 @@ pub struct ChunkedFieldDelta {
         skip_serializing_if = "is_default_cutter"
     )]
     pub cutter: String,
+    /// Where the field keeps its chunks. Another store keeps other chunks, so
+    /// it belongs in the identity; skipped at the default, so definitions that
+    /// name none keep their IDs.
+    #[serde(rename = "store", default, skip_serializing_if = "is_default_store")]
+    pub store: ChunkStore,
 }
 
 /// A generated chunk collection's parent field in its delta.
