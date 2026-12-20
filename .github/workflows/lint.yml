@@ -17,7 +17,7 @@ jobs:
   code-shape:
     name: Code shape (${{ matrix.mode }})
     # Each native pass type-checks `db` again, so the seven passes run as parallel
-    # jobs instead of one ~36-minute job on the queue's critical path.
+    # jobs instead of one sequential job on the queue's critical path.
     strategy:
       fail-fast: false
       matrix:
@@ -39,7 +39,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: code-shape-${{ startsWith(matrix.mode, 'native-') && 'native' || matrix.mode }}
-          key: ${{ hashFiles('tools/code-shape/Cargo.lock', 'tools/code-shape/rust-toolchain.toml') }}
+          # The solver marker keeps an old-solver cache from being restored.
+          key: next-solver-${{ hashFiles('tools/code-shape/Cargo.lock', 'tools/code-shape/rust-toolchain.toml') }}
           workspaces: '. -> target/code-shape'
           cache-directories: .tooling
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.mode == 'native-workspace' || !startsWith(matrix.mode, 'native-')) }}

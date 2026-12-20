@@ -100,7 +100,7 @@ check_ui() (
 )
 
 # The native passes, one per feature set. Each pass type-checks `db` again under
-# Dylint (~4 min on CI), so CI runs them as parallel jobs; `native` runs them all.
+# Dylint, so CI runs them as parallel jobs; `native` runs them all.
 native_pass() {
     case "$1" in
         workspace)
