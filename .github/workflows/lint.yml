@@ -38,11 +38,12 @@ jobs:
       - run: .github/scripts/install-linux-ci-deps.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: code-shape-${{ startsWith(matrix.mode, 'native-') && 'native' || matrix.mode }}
+          # native-features unifies a different feature graph, so it keeps a cache of its own.
+          shared-key: code-shape-${{ matrix.mode == 'native-features' && 'native-features' || startsWith(matrix.mode, 'native-') && 'native' || matrix.mode }}
           key: ${{ hashFiles('tools/code-shape/Cargo.lock', 'tools/code-shape/rust-toolchain.toml') }}
           workspaces: '. -> target/code-shape'
           cache-directories: .tooling
-          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.mode == 'native-workspace' || !startsWith(matrix.mode, 'native-')) }}
+          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.mode == 'native-workspace' || matrix.mode == 'native-features' || !startsWith(matrix.mode, 'native-')) }}
       - name: Install pinned lint tools
         run: .github/scripts/code-shape.sh setup
       - name: Check all code-shape violations

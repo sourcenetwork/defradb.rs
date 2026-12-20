@@ -796,7 +796,7 @@ fmt-check:
     cargo fmt --all -- --check
 
 # Code-shape jobs use the same runner locally and in CI.
-[doc("Code-shape checks; mode is native, wasm or tools, matching CI.")]
+[doc("Code-shape checks; mode is native (or one native-<pass> shard), wasm or tools, matching CI.")]
 [group('check')]
 lint-code-shape mode='native':
     .github/scripts/code-shape.sh {{ mode }}
