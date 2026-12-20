@@ -32,7 +32,7 @@ pub use module::{CutModule, ModuleCutter};
 pub use overlap::REPEAT_SHARE;
 pub use paragraphs::{paragraphs, Para};
 pub use ranges::from_ranges;
-pub use registry::{BuildCutter, Cut, Cutters, Registration, RegistryError};
+pub use registry::{BuildCutter, BuildModule, Cut, Cutters, Registration, RegistryError};
 pub use segments::{fence_before, segments, units, Unit, SEGMENT_CHUNKS};
 pub use version::{SplitterVersion, UnknownSplitterVersion};
 

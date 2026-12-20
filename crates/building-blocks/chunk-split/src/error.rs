@@ -18,6 +18,12 @@ pub enum Error {
         version: u32,
         reason: String,
     },
+    /// A cutter module refused the cut, as the module wrote its refusal.
+    #[error("{reason}")]
+    ModuleRefused { reason: String },
+    /// The ranges a cutter module answered are not a cut of the text.
+    #[error("{reason}")]
+    InvalidRanges { reason: String },
 }
 
 pub type Result<Value> = std::result::Result<Value, Error>;

@@ -27,7 +27,7 @@ struct Answer {
 /// A module a cut runs: given the JSON record of one cut, the JSON ranges.
 pub trait CutModule: Send + Sync {
     /// The module's answer to `request`, or the module's own refusal.
-    fn run(&self, request: &[u8]) -> Result<Vec<u8>, String>;
+    fn run(&self, request: &[u8]) -> crate::Result<Vec<u8>>;
 }
 
 /// The cutter a module registered under a name and version provides.
@@ -43,13 +43,10 @@ pub struct ModuleCutter<M> {
 impl<M> ModuleCutter<M> {
     /// The cutter `name` at `version` provides through `module`, cutting with
     /// `config` as the definition sets it. `hash` is the module's hex SHA-256.
-    pub fn new(
-        name: &'static str,
-        version: u32,
-        config: ChunkConfig,
-        hash: impl Into<String>,
-        module: M,
-    ) -> Self {
+    pub fn new<H>(name: &'static str, version: u32, config: ChunkConfig, hash: H, module: M) -> Self
+    where
+        H: Into<String>,
+    {
         Self {
             name,
             version,
@@ -95,7 +92,7 @@ where
         let answer = self
             .module
             .run(&request)
-            .map_err(|error| self.refused(error))?;
+            .map_err(|error| self.refused(error.to_string()))?;
         let answer: Answer = serde_json::from_slice(&answer)
             .map_err(|error| self.refused(format!("its answer is not a cut: {error}")))?;
         self.chunks(source, &answer.ranges)
@@ -105,7 +102,7 @@ where
 impl<M> ModuleCutter<M> {
     /// The chunks `ranges` name, if they cut `text` as this definition allows.
     fn chunks(&self, text: &str, ranges: &[(usize, usize)]) -> crate::Result<Vec<Chunk>> {
-        let chunks = from_ranges(text, ranges).map_err(|error| self.refused(error))?;
+        let chunks = from_ranges(text, ranges).map_err(|error| self.refused(error.to_string()))?;
         let longest = self.config.max_chars.max(1);
         if let Some(chunk) = chunks
             .iter()
@@ -120,7 +117,10 @@ impl<M> ModuleCutter<M> {
     }
 
     /// A cut this module lost, named as the definition writes the cutter.
-    fn refused(&self, reason: impl Into<String>) -> crate::Error {
+    fn refused<S>(&self, reason: S) -> crate::Error
+    where
+        S: Into<String>,
+    {
         crate::Error::Cut {
             name: self.name.to_string(),
             version: self.version,

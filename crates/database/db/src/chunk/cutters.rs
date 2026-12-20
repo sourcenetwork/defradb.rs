@@ -116,11 +116,13 @@ struct ModuleOf(Arc<RegisteredCutter>);
 
 #[cfg(feature = "wasmtime-runtime")]
 impl CutModule for ModuleOf {
-    fn run(&self, request: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    fn run(&self, request: &[u8]) -> chunk_split::Result<Vec<u8>> {
         self.0
             .compiled()
             .cut(request)
-            .map_err(|error| error.to_string())
+            .map_err(|error| chunk_split::Error::ModuleRefused {
+                reason: error.to_string(),
+            })
     }
 }
 
@@ -130,8 +132,10 @@ struct ModuleOf(Arc<lens::RegisteredCutter>);
 
 #[cfg(not(feature = "wasmtime-runtime"))]
 impl CutModule for ModuleOf {
-    fn run(&self, _request: &[u8]) -> std::result::Result<Vec<u8>, String> {
-        Err(lens::Error::RuntimeUnavailable.to_string())
+    fn run(&self, _request: &[u8]) -> chunk_split::Result<Vec<u8>> {
+        Err(chunk_split::Error::ModuleRefused {
+            reason: lens::Error::RuntimeUnavailable.to_string(),
+        })
     }
 }
 

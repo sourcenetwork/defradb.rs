@@ -9,18 +9,27 @@ use chunk_split::split::{
 struct ByParagraph;
 
 impl CutModule for ByParagraph {
-    fn run(&self, request: &[u8]) -> Result<Vec<u8>, String> {
+    fn run(&self, request: &[u8]) -> chunk_split::Result<Vec<u8>> {
         let request: serde_json::Value =
-            serde_json::from_slice(request).map_err(|error| error.to_string())?;
-        let text = request["text"].as_str().ok_or("no text")?;
+            serde_json::from_slice(request).map_err(|error| chunk_split::Error::ModuleRefused {
+                reason: error.to_string(),
+            })?;
+        let text = request["text"]
+            .as_str()
+            .ok_or_else(|| chunk_split::Error::ModuleRefused {
+                reason: "no text".to_string(),
+            })?;
         let mut ranges = Vec::new();
         let mut at = 0;
         for line in text.split_inclusive("\n\n") {
             at += line.chars().count();
             ranges.push([at - line.chars().count(), at]);
         }
-        serde_json::to_vec(&serde_json::json!({ "ranges": ranges }))
-            .map_err(|error| error.to_string())
+        serde_json::to_vec(&serde_json::json!({ "ranges": ranges })).map_err(|error| {
+            chunk_split::Error::ModuleRefused {
+                reason: error.to_string(),
+            }
+        })
     }
 }
 
@@ -28,9 +37,12 @@ impl CutModule for ByParagraph {
 struct Ranges(Vec<(usize, usize)>);
 
 impl CutModule for Ranges {
-    fn run(&self, _request: &[u8]) -> Result<Vec<u8>, String> {
-        serde_json::to_vec(&serde_json::json!({ "ranges": self.0 }))
-            .map_err(|error| error.to_string())
+    fn run(&self, _request: &[u8]) -> chunk_split::Result<Vec<u8>> {
+        serde_json::to_vec(&serde_json::json!({ "ranges": self.0 })).map_err(|error| {
+            chunk_split::Error::ModuleRefused {
+                reason: error.to_string(),
+            }
+        })
     }
 }
 
@@ -38,8 +50,10 @@ impl CutModule for Ranges {
 struct Refusing(&'static str);
 
 impl CutModule for Refusing {
-    fn run(&self, _request: &[u8]) -> Result<Vec<u8>, String> {
-        Err(self.0.to_string())
+    fn run(&self, _request: &[u8]) -> chunk_split::Result<Vec<u8>> {
+        Err(chunk_split::Error::ModuleRefused {
+            reason: self.0.to_string(),
+        })
     }
 }
 
@@ -50,7 +64,10 @@ fn config(max_chars: usize, overlap: usize) -> ChunkConfig {
     ChunkConfig::new(SplitterVersion::CURRENT.number(), max_chars, overlap).unwrap()
 }
 
-fn cutter<M: CutModule>(module: M) -> ModuleCutter<M> {
+fn cutter<M>(module: M) -> ModuleCutter<M>
+where
+    M: CutModule,
+{
     ModuleCutter::new("scenes", 2, config(1600, 0), MODULE_HASH, module)
 }
 

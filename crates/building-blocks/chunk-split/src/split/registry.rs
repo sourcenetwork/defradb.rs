@@ -26,6 +26,11 @@ pub trait BuildCutter<C>: Fn(ChunkConfig) -> C + Send + Sync + 'static {}
 
 impl<B, C> BuildCutter<C> for B where B: Fn(ChunkConfig) -> C + Send + Sync + 'static {}
 
+/// Builds the module cutter a registration names, from its name and a field's settings.
+pub trait BuildModule<C>: Fn(&'static str, ChunkConfig) -> C + Send + Sync + 'static {}
+
+impl<B, C> BuildModule<C> for B where B: Fn(&'static str, ChunkConfig) -> C + Send + Sync + 'static {}
+
 /// Why a set of registrations cannot be the cutters of a node.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RegistryError {
@@ -172,12 +177,9 @@ impl Cutters {
     /// Registers a cutter module under `name` and `version`, for every holder
     /// of these cutters to resolve; the name is shared with the first
     /// registration and never freed.
-    pub fn register_module<C>(
-        &self,
-        name: &str,
-        version: u32,
-        build: impl Fn(&'static str, ChunkConfig) -> C + Send + Sync + 'static,
-    ) where
+    pub fn register_module<B, C>(&self, name: &str, version: u32, build: B)
+    where
+        B: BuildModule<C>,
         C: Cutter + 'static,
     {
         let name: &'static str = match self
