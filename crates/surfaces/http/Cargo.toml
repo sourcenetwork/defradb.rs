@@ -16,6 +16,7 @@ default = ["server", "http2"]
 # traits and their wire types remain, which is what a browser peer's P2P
 # adapter implements; none of the server stack builds for wasm32.
 server = [
+    "db/car-backup",
     "dep:async-stream",
     "dep:async-tungstenite",
     "dep:axum",

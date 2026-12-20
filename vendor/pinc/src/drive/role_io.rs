@@ -8,8 +8,8 @@
 //! socket. The relay's next deadline joins the endpoint's, and its store writes and carrier operations are polled by
 //! the driver, which holds them in its own locals: they live as long as the `run` that drives the role.
 //!
-//! Every call here is for an endpoint with a role; for one without, the callers' tests of [`Role::ON`] are constants
-//! and none of it is compiled in.
+//! Every call here is for an endpoint with a role; for the unit role `()`, the callers' tests of [`Role::ON`] are
+//! constants and none of it is compiled in; for `Option<Box<Part<...>>>`, `None` skips these paths via `role_active()`.
 //!
 //! Invariants: the role is borrowed inside one call and never across an await or a call of a host closure; the relay
 //! gets the relay clock and the endpoint the endpoint's, a fixed origin apart; nothing here runs until the role's
@@ -223,7 +223,7 @@ pub(crate) struct RoleEnd<'a, H: Hosted>(pub(crate) &'a Shared<H>);
 
 impl<H: Hosted> Drop for RoleEnd<'_, H> {
     fn drop(&mut self) {
-        if !H::Role::ON {
+        if !self.0.role_active() {
             return;
         }
         self.0.role_ready.set(false);

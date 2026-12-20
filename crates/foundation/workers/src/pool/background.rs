@@ -62,9 +62,19 @@ where
 {
     let stop = Arc::new(Event::new());
     let stopped = Arc::clone(&stop);
-    let state = match spawn(pool, name, move || async move {
+    let started = spawn(pool, name, move || async move {
         crate::worker::spawn_daemon_named(name, until(stopped, make()))
-    }) {
+    });
+    build_background(name, stop, started)
+}
+
+#[inline(never)]
+fn build_background(
+    name: &'static str,
+    stop: Arc<Event>,
+    started: crate::Result<Completion<crate::Result<Completion<()>>>>,
+) -> Background {
+    let state = match started {
         Ok(started) => State::Starting(started),
         Err(error) => {
             tracing::error!(task = name, %error, "background work did not start");

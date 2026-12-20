@@ -10,9 +10,8 @@ use crate::planner::index_selection::{
     filter_to_index_scan, or_filter_to_index_scan, select_best_index, IndexScanParams,
     IndexScanType,
 };
-use crate::txn::TransactionRegistry;
 
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 
 /// The documents an index names for a mutation's filter.
 pub(super) struct IndexCandidates {
@@ -23,11 +22,7 @@ pub(super) struct IndexCandidates {
     pub undecided: bool,
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// The live documents of `collection` an index names for `filter`, in
     /// collection order, or `None` when no index answers it in that order.
     ///

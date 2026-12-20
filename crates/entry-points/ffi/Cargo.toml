@@ -70,7 +70,7 @@ base64.workspace = true
 
 # Internal crates
 crypto = { path = "../../foundation/crypto" }
-db = { path = "../../database/db", default-features = false }
+db = { path = "../../database/db", default-features = false, features = ["car-backup"] }
 defra-core = { path = "../../foundation/defra-core" }
 defra-version = { path = "../../foundation/defra-version" }
 defra-p2p-adapter = { path = "../../surfaces/p2p-adapter", default-features = false }
@@ -83,12 +83,11 @@ identity = { path = "../../building-blocks/identity" }
 keyring = { path = "../../foundation/keyring", default-features = false }
 acp = { path = "../../engine/acp" }
 lens = { path = "../../foundation/lens", default-features = false }
-p2p = { path = "../../database/p2p" }
 defra-pinc = { path = "../../database/pinc", optional = true }
 blockstore = { path = "../../engine/blockstore" }
 vera = { path = "../../engine/vera", optional = true }
 url = { version = "2", optional = true }
-defra-node = { path = "../../entry-points/defra-node", default-features = false, features = ["managed-p2p"] }
+defra-node = { path = "../../entry-points/defra-node", default-features = false, features = ["managed-p2p", "car-backup"] }
 
 # IPLD
 cid.workspace = true

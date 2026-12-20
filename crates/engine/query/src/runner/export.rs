@@ -11,7 +11,6 @@ use crate::mutator::{DocMutator, MutationBatchOperation};
 use crate::prepared::{PreparedInputMemo, PreparedMutations};
 use crate::query_parse::export::ExportOperation;
 use crate::query_parse::{validate_operation, ParsedOperation};
-use crate::txn::TransactionRegistry;
 
 use super::{DocFetcher, QueryRunner};
 
@@ -26,11 +25,7 @@ pub(super) struct ExportWrite<'request> {
     pub request: &'request QueryRequest,
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     pub(super) async fn execute_export_query(
         &self,
         plan: Arc<ExportOperation>,
@@ -258,12 +253,14 @@ where
             None => None,
         };
         let request_time = prepared.request_time;
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let runner = Arc::new(self.scoped_runner(self.acp.clone()));
         let request = Arc::new(request);
         // Its input memo holds prepared authorities that wasm32 does not
         // require to be `Send`; that target runs one thread.
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let prepared = Arc::new(prepared.clone());
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let operation: MutationBatchOperation = Arc::new(move |mutator, fetcher| {
             let (runner, request, plan) = (runner.clone(), request.clone(), plan.clone());
             let (selected, identity, inputs) = (selected.clone(), identity.clone(), inputs.clone());

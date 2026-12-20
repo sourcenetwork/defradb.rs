@@ -132,6 +132,9 @@ pub enum Error {
     /// The trailer's counts or digest do not match the sections before it.
     #[error("backup trailer does not match its contents")]
     TrailerMismatch,
+    /// The seal's signer refused to seal the trailer, with its own message.
+    #[error("the backup's trailer could not be sealed: {0}")]
+    Seal(String),
     /// The file ends without the seek table every backup ends with.
     #[error("backup is truncated: no seek table")]
     MissingSeekTable,
