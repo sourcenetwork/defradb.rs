@@ -1,10 +1,12 @@
 //! Who may export or import a block backup (`defra.backup.car.access`).
 
+use std::sync::Arc;
+
 use acp::nac::NodePermission;
 use defra_core::RequestContext;
 use identity::Did;
 
-use crate::access::nac::{acting_did, authorized};
+use crate::access::nac::{acting_did, authorized as permitted};
 use crate::txn::DbTxn;
 use crate::{DevelopmentOperation, DB};
 
@@ -39,7 +41,7 @@ pub(super) async fn authorize(
     match decided {
         // The node's own identity holds every permission.
         Some(_) if node => Ok(()),
-        Some(decided) => authorized(decided),
+        Some(decided) => permitted(decided),
         None => development(),
     }
 }
@@ -61,4 +63,21 @@ pub(crate) async fn allowed_in(
         DevelopmentOperation::BackupImport,
     )
     .await
+}
+
+/// `authorize` decided on its own, before the export or import it lets go
+/// on: for a caller that must know its permission before it reads the files a
+/// request names (`defra.backup.car.access`). It reads node access control in
+/// a transaction of its own, so a caller uses it only when nothing else decides
+/// first; the export and import decide again in the snapshot they read.
+pub async fn may(
+    context: &RequestContext,
+    database: &Arc<DB>,
+    permission: NodePermission,
+    operation: DevelopmentOperation,
+) -> crate::Result<()> {
+    let txn = database.new_txn(true).await?;
+    let decided = authorize(context, database, &txn, permission, operation).await;
+    let _ = txn.discard();
+    decided
 }

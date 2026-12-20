@@ -191,6 +191,15 @@ skip = [
     # orbis-reporting. No first-party crate declares v1; the duplicate is
     # entirely third-party.
     { crate = "thiserror@1.0.69", reason = "graphql-parser, jni, regolith, orbis-reporting; no first-party declaration remains" },
+
+    # age 0.13 (`defra.backup.car.encrypt`) pulls a second copy of three
+    # crates whose first copies the workspace already has: nom 8 (age and
+    # age-core; the first is on 7), pbkdf2 0.13 (scrypt; the first is on
+    # 0.12) and toml 0.5 (find-crate, under i18n-embed's build-time
+    # proc macros; the first is on 1). Each is inside age alone.
+    { crate = "nom@8.0.0", reason = "age and age-core; the workspace's is nom 7" },
+    { crate = "pbkdf2@0.13.0", reason = "scrypt, under age; the workspace's is pbkdf2 0.12" },
+    { crate = "toml@0.5.11", reason = "find-crate, under i18n-embed's build-time proc macros in age; the workspace's is toml 1" },
 ]
 skip-tree = []
 

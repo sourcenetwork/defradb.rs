@@ -43,8 +43,18 @@ async fn feed_upload(
         match input.next().await {
             Some(Upload::Bytes(bytes)) => restore.feed(&bytes).await?,
             Some(Upload::End) => return restore.end().await,
+            Some(Upload::Stop) => {
+                let stopped = BackupError::ImportStopped.into();
+                return Err(restore.stopped(stopped).await);
+            }
             Some(Upload::Abort) => return restore.abort().await,
-            None => return Err(BackupError::ImportStopped.into()),
+            None => {
+                // A caller that dropped its upload before the end still gets
+                // what its whole records held: settling them is the same as a
+                // file cut short.
+                let stopped = BackupError::ImportStopped.into();
+                return Err(restore.stopped(stopped).await);
+            }
         }
     }
 }

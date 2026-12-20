@@ -69,8 +69,10 @@ assert_absent defra-wasm p2p --target wasm32-unknown-unknown
 # support without linking the portable CAR codec or its native compression.
 assert_absent db car --no-default-features --features native
 assert_absent db zstd-sys --no-default-features --features native
+assert_absent db age --no-default-features --features native
 assert_present db car
 assert_present db car --no-default-features --features native,car-backup
+assert_present db age --no-default-features --features native,car-backup
 assert_absent defra-node car --no-default-features --features native
 assert_absent defra-node zstd-sys --no-default-features --features native
 assert_present defra-node car
