@@ -14,7 +14,7 @@ use query::prepared::PreparedInputKind;
 use query::{QueryExecutor, QueryRequest, QueryResponse, QueryRunner};
 use std::sync::Arc;
 
-type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
+type Runner = QueryRunner;
 
 fn runner(db: &Arc<db::DB>) -> Runner {
     QueryRunner::with_arc_registry_and_provider(

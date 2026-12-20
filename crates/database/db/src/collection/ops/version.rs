@@ -949,6 +949,13 @@ impl DeleteVersions {
                 .delete(&collection_key.bytes())
                 .await
                 .map_err(Error::from)?;
+            let activated_key = crate::backup::activated_collection_key(&collection_id);
+            if systemstore.get(&activated_key).await?.as_deref() == Some(version_id.as_bytes()) {
+                systemstore
+                    .delete(&activated_key)
+                    .await
+                    .map_err(Error::from)?;
+            }
 
             // 2. Delete /collection/version/{collection_id}/{version_id}
             let version_index_key = CollectionVersionKey::new(&collection_id, version_id);
@@ -1347,10 +1354,15 @@ impl DeleteVersions {
 }
 
 /// A document version can outlive a view under this ID. Retire their shared
-/// root on the last deletion so an old refresh cannot publish rows or errors.
+/// root, and the import-activated collection mark, on the last deletion so an
+/// old refresh cannot publish rows or errors and a collection added again
+/// under the same ID is the operator's own.
 pub(super) async fn retire_collection_root(systemstore: &NamespaceView, id: &str) -> Result<()> {
     let key = storage::keys::systemstore::CollectionID::new(id);
     systemstore.delete(&key.bytes()).await?;
+    systemstore
+        .delete(&crate::backup::activated_collection_key(id))
+        .await?;
     crate::database::action::retire_root_refresh(systemstore, id).await
 }
 

@@ -34,6 +34,7 @@ pub enum Error {
 
     #[error("{0}")]
     Merge(#[source] Box<crate::merge::MergeError>),
+    #[cfg(feature = "p2p")]
     #[error("{0}")]
     ReplayPush(#[from] crate::merge::push_docs_replay::ReplayPushSendError),
     #[error(transparent)]
@@ -312,6 +313,7 @@ pub enum Error {
         source: std::string::FromUtf8Error,
     },
 
+    #[cfg(feature = "p2p")]
     #[error("{context}: {source}")]
     ReplicationRetryTransport {
         context: String,
@@ -319,9 +321,11 @@ pub enum Error {
         source: p2p::Error,
     },
 
+    #[cfg(feature = "p2p")]
     #[error("{0}")]
     ReplicationRetryFilter(#[source] Box<crate::merge::push_docs::FollowError>),
 
+    #[cfg(feature = "p2p")]
     #[error("{source} (parent {parent} of chunk {chunk})")]
     ReplicationRetryParent {
         parent: String,
