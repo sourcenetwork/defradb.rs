@@ -75,6 +75,109 @@ const TEAMS: [&str; 4] = [
     "INSERT INTO Scores (team, points, division) VALUES ('a', 4, 'north'), ('a', 9, 'south'), ('b', 17, 'north'), ('c', 23, 'other')",
 ];
 
+struct BoundPages;
+
+impl super::Session for BoundPages {
+    type Output = ();
+
+    async fn exchange(
+        self,
+        mut client: super::TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), super::WireError> {
+        for sql in TEAMS {
+            super::send_query(&mut client, sql).await?;
+            super::read_rows(&mut client).await?;
+        }
+        let sql = "SELECT s.points FROM Teams t JOIN Scores s ON t.team = s.team";
+        super::send_query(&mut client, sql).await?;
+        let plain = super::read_rows(&mut client).await?;
+        assert_eq!(plain.rows.len(), 3);
+        for query in [
+            format!("({sql}) LIMIT $1::bigint OFFSET CAST($2 AS integer)"),
+            format!("{sql} LIMIT +$1 OFFSET +($2)"),
+            format!("({sql}) LIMIT +$1::bigint OFFSET + +($2::smallint)"),
+            format!("{sql} LIMIT + +$1 OFFSET (+$2)::integer"),
+        ] {
+            super::send_describe(&mut client, &query).await?;
+            assert_eq!(super::read_rows(&mut client).await?.fields, plain.fields);
+            // Rebind the same statement with two NULLs, then two text integers.
+            for (bind, expected) in [
+                (
+                    b"\0\0\0\0\0\x02\xff\xff\xff\xff\xff\xff\xff\xff\0\0".as_slice(),
+                    &plain.rows[..],
+                ),
+                (
+                    b"\0\0\0\0\0\x02\0\0\0\x011\0\0\0\x011\0\0".as_slice(),
+                    &plain.rows[1..2],
+                ),
+            ] {
+                super::prepared::send_requests(
+                    &mut client,
+                    &[(b'B', bind), (b'D', b"P\0"), (b'E', &[0; 5]), (b'S', &[])],
+                )
+                .await?;
+                let page = super::read_rows(&mut client).await?;
+                assert_eq!(page.fields, plain.fields);
+                assert_eq!(page.rows, expected);
+            }
+        }
+        let query = format!("({sql} LIMIT -$1) OFFSET +(-$1)::bigint");
+        super::send_describe(&mut client, &query).await?;
+        assert_eq!(super::read_rows(&mut client).await?.fields, plain.fields);
+        let null = b"\0\0\0\0\0\x01\xff\xff\xff\xff\0\0";
+        super::prepared::send_requests(
+            &mut client,
+            &[(b'B', null), (b'D', b"P\0"), (b'E', &[0; 5]), (b'S', &[])],
+        )
+        .await?;
+        let page = super::read_rows(&mut client).await?;
+        assert_eq!(page.fields, plain.fields);
+        assert_eq!(page.rows, plain.rows);
+
+        let overflow = b"\0\0\0\0\0\x01\0\0\0\x0540000\0\0".as_slice();
+        let negative = b"\0\0\0\0\0\x01\0\0\0\x02-1\0\0".as_slice();
+        let positive = b"\0\0\0\0\0\x01\0\0\0\x011\0\0".as_slice();
+        for (page, bind, message) in [
+            (
+                "LIMIT $1::smallint",
+                overflow,
+                "unsupported SQL: invalid LIMIT/OFFSET: 40000::SMALLINT",
+            ),
+            (
+                "LIMIT +$1::smallint",
+                overflow,
+                "unsupported SQL: invalid LIMIT/OFFSET: +40000::SMALLINT",
+            ),
+            (
+                "LIMIT +$1",
+                negative,
+                "unsupported SQL: unsupported LIMIT/OFFSET expression: +-1",
+            ),
+            (
+                "OFFSET -$1",
+                positive,
+                "unsupported SQL: unsupported LIMIT/OFFSET expression: -1",
+            ),
+        ] {
+            let query = format!("({sql}) {page}");
+            // Check Execute independently: a failed portal Describe skips it until Sync.
+            for request in [(b'D', b"P\0".as_slice()), (b'E', &[0; 5])] {
+                super::send_parse(&mut client, &query).await?;
+                super::prepared::send_requests(&mut client, &[(b'B', bind), request, (b'S', &[])])
+                    .await?;
+                assert_error(
+                    super::read_rows(&mut client).await,
+                    &query,
+                    "42601",
+                    message,
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 fn names_and_pages(state: &mut State) {
     let cases = [
         ("WITH c AS (SELECT 1 AS one) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team", None),
@@ -94,7 +197,14 @@ fn names_and_pages(state: &mut State) {
             "SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
             "SELECT t.team FROM Teams t JOIN Scores s ON (((t.team)) = (s.team))",
             "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT NULL OFFSET NULL",
+            "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT NULL::bigint OFFSET CAST(NULL AS bigint)",
+            "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT NULL::smallint OFFSET NULL::integer",
+            "SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team LIMIT NULL::int2 OFFSET NULL::int4",
+            "SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team LIMIT NULL::int OFFSET NULL::int8",
             "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT ((NULL)) OFFSET (NULL)",
+            "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT 32767::smallint",
+            "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT 2147483647::integer",
+            "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT 9223372036854775807::bigint",
             "SELECT T.team FROM Teams T JOIN Scores S ON t.team = S.team",
             "SELECT Teams.*, Scores.team FROM Teams JOIN Scores ON Teams.team = Scores.team",
             r#"SELECT PUBLIC.Teams.*, public.Scores.team FROM public.Teams JOIN "public".Scores ON Teams.team = Scores.team"#,
@@ -114,7 +224,8 @@ fn names_and_pages(state: &mut State) {
         plain.rows,
         ["a", "a", "b"].map(|team| [Some(team.to_owned())])
     );
-    for page in [next(), next(), next(), next()] {
+    for _ in 0..11 {
+        let page = next();
         assert_eq!(page.fields, plain.fields);
         assert_eq!(page.rows, plain.rows);
     }
@@ -143,6 +254,10 @@ fn names_and_pages(state: &mut State) {
             }
         }
     }
+    let edge = edge::testing::edge();
+    state
+        .block_on(edge.spawn(super::run_session(edge.clone(), BoundPages)))
+        .unwrap();
 }
 
 fn aggregates(state: &mut State) {
@@ -464,6 +579,32 @@ fn refusals(state: &mut State) {
     ];
     // Both execution and Describe must bind these, even with an empty left side.
     let bound = [
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT NULL::text",
+         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) OFFSET NULL::text",
+         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
+        ("SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team LIMIT NULL::text",
+         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
+        ("SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team OFFSET NULL::text",
+         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT (40000::bigint)::smallint",
+         "42601", "unsupported SQL: invalid LIMIT/OFFSET: (40000::BIGINT)::SMALLINT"),
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) OFFSET ((40000::bigint)::smallint)::integer",
+         "42601", "unsupported SQL: invalid LIMIT/OFFSET: ((40000::BIGINT)::SMALLINT)::INTEGER"),
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT (32768::smallint)::bigint",
+         "42601", "unsupported SQL: invalid LIMIT/OFFSET: (32768::SMALLINT)::BIGINT"),
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) OFFSET 2147483648::integer",
+         "42601", "unsupported SQL: invalid LIMIT/OFFSET: 2147483648::INTEGER"),
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT 9223372036854775808::bigint",
+         "42601", "unsupported SQL: invalid LIMIT/OFFSET: 9223372036854775808::BIGINT"),
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT col::int",
+         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: col::INT"),
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT (-1)::bigint",
+         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: (-1)::BIGINT"),
+        ("SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team LIMIT + +-1",
+         "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: ++-1"),
+        ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) OFFSET +40000::smallint",
+         "42601", "unsupported SQL: invalid LIMIT/OFFSET: +40000::SMALLINT"),
         ("WITH c AS (SELECT 1) SELECT t.team FROM Teams t JOIN Scores s ON",
          "42601", "SQL parse error: sql parser error: Expected: an expression, found: EOF"),
         ("SELECT t.team FROM Teams(1) t JOIN Scores s ON t.team = s.team",
@@ -580,6 +721,8 @@ fn single_table_escape(state: &mut State) {
     let queries = [
         "SELECT team FROM Teams WHERE team LIKE 'a!_%' ESCAPE '!'",
         "SELECT team FROM Teams WHERE team NOT LIKE 'a!_%' ESCAPE '!'",
+        "SELECT COUNT(*) FROM Teams WHERE team LIKE 'a!_%' ESCAPE '!'",
+        "SELECT team, COUNT(*) FROM Teams WHERE team ILIKE 'a!_%' ESCAPE '!' GROUP BY team",
         "UPDATE Teams SET team = 'changed' WHERE team ILIKE 'a!_%' ESCAPE '!'",
         "DELETE FROM Teams WHERE team NOT ILIKE 'a!_%' ESCAPE '!'",
     ];

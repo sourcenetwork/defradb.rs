@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use super::NodeCore;
 use crate::ops::transaction_error;
-use crate::{Error, Result};
+use crate::{run_on_pool, Error, Result};
 
 impl NodeCore<'_> {
     /// Add the collections an SDL document defines. Outside a transaction a
@@ -54,16 +54,14 @@ impl NodeCore<'_> {
             sdl.to_owned(),
             self.node.txn_owner(&context),
         );
-        self.node
-            .on_pool(move || async move {
-                ops.add_collection(&context, &sdl, if_exists)
-                    .await
-                    .map_err(|error| match error {
-                        db::Error::AddCollection(source) => Error::AddCollection(source),
-                        source => Error::Db(source),
-                    })
-            })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            ops.add_collection(&context, &sdl, if_exists)
+                .await
+                .map_err(|error| match error {
+                    db::Error::AddCollection(source) => Error::AddCollection(source),
+                    source => Error::Db(source),
+                })
+        })
     }
 
     /// Apply the JSON patch `patch` to the collection definitions, with
@@ -175,9 +173,9 @@ impl NodeCore<'_> {
         let ops = self.node.schema_ops.clone();
         let context = context.clone();
         let name = collection_name.to_owned();
-        self.node
-            .on_pool(move || async move { ops.materialize_collection(&context, &name).await })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            ops.materialize_collection(&context, &name).await
+        })
     }
 }
 
