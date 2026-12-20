@@ -71,7 +71,9 @@ These requirements cover only an explicit `GROUP BY` list over a single `FROM` t
 - **Parents:** ["defra"]
 - **Scenarios:** ["pg_compat::parenthesized_aggregate_arguments_resolve_columns"]
 
-In a single-table aggregate query, with or without `GROUP BY`, parentheses around an aggregate's column argument or around the aggregate call do not change column resolution. `SUM((points))`, `MIN(((points)))`, `MAX((points))` and `(SUM((points)))` aggregate the `points` column: `SELECT bucket, SUM((points)) AS total, MIN(((points))) AS low, MAX((points)) AS high FROM Teams GROUP BY bucket` returns each group's total, low and high, and `SELECT SUM((points)) AS total FROM Teams` returns the table total.
+In a single-table aggregate query, with or without `GROUP BY`, parentheses around an aggregate's column argument or around the aggregate call do not change column resolution. `SUM((points))`, `MIN(((points)))`, `MAX((points))` and `(SUM((points)))` aggregate the `points` column: `SELECT bucket, SUM((points)) AS total, MIN(((points))) AS low, MAX((points)) AS high FROM Teams GROUP BY bucket` returns each group's total, low and high, and `SELECT SUM((points)) AS total FROM Teams` returns the table total. `COUNT(*)` remains valid.
+
+Aggregate-only projections are required in an ungrouped aggregate query. `SELECT (SUM(points)) AS total, 1 AS marker FROM Teams` fails with SQLSTATE `42601` and `unsupported SQL: unsupported SELECT expression: 1`. A non-column aggregate argument other than `COUNT(*)`, including `SELECT (COUNT(DISTINCT points+1)) FROM Teams` and `SELECT (COUNT(NULL)) FROM Teams`, fails with SQLSTATE `42601` and `unsupported SQL: aggregates require one column argument or COUNT(*)`.
 
 # `defra.pg_compat.catalog`: Metadata discovery over the Postgres wire protocol
 
