@@ -431,11 +431,12 @@ async fn local_receiver(access: Option<db::GenesisReadAccess>) -> Receiver {
     receiver
 }
 
-/// With a local provider a replicated genesis of a collection the host did
-/// not opt into genesis read access is not registered on the receiver: its
-/// ownership stays with the creating node, and the replica is public here.
+/// With a local provider every signed genesis of a protected collection
+/// registers its signer as owner, whether or not the host opted the
+/// collection into genesis read access. The opt-in only decides the initial
+/// reader.
 #[test]
-fn a_local_provider_leaves_a_replica_it_was_not_opted_into_unregistered() {
+fn a_local_provider_registers_a_replica_without_opting_it_in() {
     workers::block_on(async {
         let receiver = local_receiver(None).await;
         let source = Source::open().await;
@@ -452,9 +453,93 @@ fn a_local_provider_leaves_a_replica_it_was_not_opted_into_unregistered() {
                 .get_doc_owner(POLICY, RESOURCE, &doc)
                 .await
                 .unwrap(),
-            None
+            Some(creator.did.clone())
         );
         assert_eq!(receiver.owed(&doc).await, acp::ReplicaOwed::default());
+        assert!(reads(&receiver, &doc, acp::Identity::Authenticated(creator.did)).await);
+        assert!(!reads(&receiver, &doc, acp::Identity::Anonymous).await);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_local_provider_checks_replicated_updates_against_the_owner_policy() {
+    workers::block_on(async {
+        let receiver = local_receiver(None).await;
+        let source = Source::open().await;
+        let owner = key();
+        let attacker = key();
+
+        let (doc, genesis) = source.create(&owner, "Alice").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        let allowed = source.update(&owner, &doc, "Alicia").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &allowed).await,
+            MergeOutcome::Merged
+        );
+        let refused = source.update(&attacker, &doc, "Mallory").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &refused).await,
+            MergeOutcome::rejected(format!(
+                "signer {} lacks update permission on protected document {doc}",
+                attacker.did
+            ))
+        );
+
+        receiver
+            .acp()
+            .add_actor_relationship(
+                &identity::Did::new(owner.did.clone()).unwrap(),
+                &identity::Did::new(attacker.did.clone()).unwrap(),
+                POLICY,
+                RESOURCE,
+                &doc,
+                "reader",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(reads(&receiver, &doc, acp::Identity::Authenticated(attacker.did)).await);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_local_provider_waits_for_a_genesis_and_refuses_unsigned_changes() {
+    workers::block_on(async {
+        let receiver = local_receiver(None).await;
+        let source = Source::open().await;
+        let owner = key();
+
+        let (doc, genesis) = source.create(&owner, "Alice").await;
+        let update = source.update(&owner, &doc, "Alicia").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &update).await,
+            MergeOutcome::retryable_skip(
+                "replicated protected document is not yet registered; its genesis registers it first"
+            )
+        );
+        assert_eq!(
+            receiver.receive(&source, &doc, &update).await,
+            MergeOutcome::Merged
+        );
+
+        let unsigned = source.unsigned(vec![genesis.0], 3).await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &unsigned).await,
+            MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_POLICY)
+        );
+        let (unsigned_doc, unsigned_genesis) = source.create_unsigned("Unsigned").await;
+        assert_eq!(
+            receiver
+                .receive_anonymous(&source, &unsigned_doc, &unsigned_genesis)
+                .await,
+            MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_POLICY)
+        );
+        assert!(!receiver.holds(&unsigned_doc).await);
     })
     .unwrap()
 }
@@ -531,6 +616,13 @@ fn a_local_provider_registers_nobody_for_a_no_owner_genesis_and_reads_it_publicl
             assert_eq!(receiver.owed(&doc).await, acp::ReplicaOwed::default());
             assert!(reads(&receiver, &doc, acp::Identity::Authenticated(key().did)).await);
             assert!(reads(&receiver, &doc, acp::Identity::Anonymous).await);
+
+            let update = source.update(&key(), &doc, "Alicia").await;
+            assert_eq!(
+                receiver.receive(&source, &doc, &update).await,
+                MergeOutcome::Merged,
+                "a no-owner document stays public for later signed updates"
+            );
         }
     })
     .unwrap()

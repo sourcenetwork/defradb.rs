@@ -51,6 +51,7 @@ pub struct DefraQueryHandler {
     parser: Arc<DefraQueryParser>,
     schema_manager: Option<Arc<dyn SchemaManager>>,
     ddl_metadata: Atom<DdlMetadata>,
+    pub(super) join_memory_bytes: usize,
     #[cfg(test)]
     join_visits: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -70,6 +71,7 @@ impl DefraQueryHandler {
             parser,
             schema_manager,
             ddl_metadata: Atom::new(DdlMetadata::default()),
+            join_memory_bytes: crate::DEFAULT_JOIN_MEMORY_BYTES,
             #[cfg(test)]
             join_visits: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -77,9 +79,18 @@ impl DefraQueryHandler {
         }
     }
 
+    fn check_session<C>(&self, client: &mut C) -> PgWireResult<()>
+    where
+        C: ClientInfo,
+    {
+        // A FATAL expiry ends the session and abandons its transaction
+        // before either Describe or Execute can inspect the snapshot.
+        auth::ensure_session_live(client).inspect_err(|_| self.abandon_open_txn(client))
+    }
+
     async fn execute_graphql(
         &self,
-        graphql: &str,
+        graphql: impl Into<String>,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<query::QueryResponse> {
@@ -364,6 +375,18 @@ fn execution_tag(kind: &MutationKind, row_count: usize) -> Response {
         MutationKind::Delete { .. } => Tag::new("DELETE").with_rows(row_count),
     };
     Response::Execution(tag)
+}
+
+fn translation_error(err: crate::error::PgCompatError) -> PgWireError {
+    let code = match err {
+        crate::error::PgCompatError::DuplicateAlias(_) => "42712",
+        crate::error::PgCompatError::MissingFromEntry(_)
+        | crate::error::PgCompatError::MissingRelation(_) => "42P01",
+        crate::error::PgCompatError::AmbiguousColumn(_) => "42702",
+        crate::error::PgCompatError::UnsupportedSetOperand => "0A000",
+        _ => "42601",
+    };
+    pg_error(code, err.to_string())
 }
 
 fn pg_error(code: &str, message: String) -> PgWireError {

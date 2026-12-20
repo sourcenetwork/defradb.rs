@@ -491,7 +491,7 @@ jobs:
         env:
           CLIPPY_CONF_DIR: .github/clippy/data-path
         run: >-
-          cargo clippy --lib --no-deps
+          cargo clippy --lib --no-deps --features db/p2p
           -p storage -p datastore -p blockstore -p crdt -p defra-core -p query -p db
           -p acp -p zanzibar -p lens -p kms -p events
           -- -A clippy::all -D clippy::disallowed_methods
@@ -535,9 +535,13 @@ jobs:
           - group: minimal
             commands: |
               cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings
+              cargo clippy -p defra-node --no-default-features --features native,http --all-targets -- -D warnings
               cargo clippy -p defra-node --no-default-features --features native,p2p --all-targets -- -D warnings
+              cargo clippy -p defra-p2p-adapter --no-default-features --all-targets -- -D warnings
+              cargo clippy -p db --no-default-features --features native --all-targets -- -D warnings
+              cargo test -p db --no-default-features --features native --lib -- replace_late
+              cargo test -p db --no-default-features --features native,machine-code --test compiled_query_sharing
               cargo check -p p2p --no-default-features
-              cargo check -p db --no-default-features --features native
               cargo check -p defra-http --no-default-features --lib
           # The C API builds apart from the node, so it runs in a job of its own
           # rather than after the node's checks.
@@ -1181,7 +1185,7 @@ jobs:
       # and rebuild the shared crates each time.
       - name: Check model bindings and Lean-to-Rust conformance
         run: |
-          cargo nextest run --no-fail-fast --run-ignored all \
+          cargo nextest run --no-fail-fast --run-ignored all --features db/p2p \
             -p query -p p2p -p db -p defra-http -p defra-node -p acp -p conformance \
             --lib --test storage_failure --test block --test merge --test projection_scope --test lean_conformance \
             -E '

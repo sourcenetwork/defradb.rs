@@ -171,6 +171,14 @@ impl QueryExecutor for PooledExecutor {
         self.inner.execute_in_txn(request, handle).await
     }
 
+    fn collections_in_txn(
+        &self,
+        context: RequestContext,
+        handle: &TransactionHandle,
+    ) -> Result<Arc<dyn crate::CollectionProvider>> {
+        self.inner.collections_in_txn(context, handle)
+    }
+
     async fn observe_document_owners_in_txn(
         &self,
         context: RequestContext,

@@ -575,6 +575,21 @@ impl Receiver {
     ) -> Self {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let acp = acp(store.clone());
+        Self::build_collection(sdl, store, Some(acp), replicas, strict).await
+    }
+
+    pub(crate) async fn open_collection_without_acp(sdl: &str) -> Self {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        Self::build_collection(sdl, store, None, None, false).await
+    }
+
+    async fn build_collection(
+        sdl: &str,
+        store: Arc<RegolithStore>,
+        acp: Option<Arc<dyn DocumentACP>>,
+        replicas: Option<Arc<dyn ReplicaOwnership>>,
+        strict: bool,
+    ) -> Self {
         let node =
             identity::RawIdentity::from_private_key(crypto::generate_ed25519().unwrap()).unwrap();
         let identity = node.did().unwrap();
@@ -593,8 +608,10 @@ impl Receiver {
         }
         let blocks = Arc::new(DefraBlockstore::new(store, false));
         let handler =
-            AcpMergeHandler::new(Arc::new(DbMergeHandler::new(db.clone(), blocks.clone())))
-                .with_document_acp(acp);
+            AcpMergeHandler::new(Arc::new(DbMergeHandler::new(db.clone(), blocks.clone())));
+        if let Some(acp) = acp {
+            handler.set_document_acp(acp);
+        }
         handler.set_strict_replicated_doc_access(strict);
         Self {
             collection_id,
@@ -603,6 +620,10 @@ impl Receiver {
             db,
             identity,
         }
+    }
+
+    pub(crate) fn set_document_acp(&self, acp: Arc<dyn DocumentACP>) {
+        self.handler.set_document_acp(acp);
     }
 
     /// Whether the node runs the access a remote provider runs under.

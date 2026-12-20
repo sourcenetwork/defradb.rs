@@ -805,7 +805,7 @@ lint-code-shape mode='native':
 [group('check')]
 lint: lint-all-targets
     cargo clippy -p integration-test --features generator --bin gen_scenarios --tests -- -D warnings
-    CLIPPY_CONF_DIR=.github/clippy/data-path cargo clippy --lib --no-deps -p storage -p datastore -p blockstore -p crdt -p defra-core -p query -p db -p acp -p zanzibar -p lens -p kms -p events -- -A clippy::all -D clippy::disallowed_methods
+    CLIPPY_CONF_DIR=.github/clippy/data-path cargo clippy --lib --no-deps --features db/p2p -p storage -p datastore -p blockstore -p crdt -p defra-core -p query -p db -p acp -p zanzibar -p lens -p kms -p events -- -A clippy::all -D clippy::disallowed_methods
     CLIPPY_CONF_DIR=.github/clippy/edge cargo clippy --lib --no-deps --workspace --exclude edge -- -A clippy::all -D clippy::disallowed_methods
     cargo clippy -p cli --no-default-features --features release-full --all-targets -- -D warnings
     cargo clippy -p cli --no-default-features --all-targets -- -D warnings

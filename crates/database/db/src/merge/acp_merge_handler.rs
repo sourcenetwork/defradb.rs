@@ -288,13 +288,6 @@ impl AcpCompositeMergeHook {
         object: &str,
     ) -> Result<bool, MergeError> {
         let signer = Identity::Authenticated(signer);
-        // Keep the local-ACP node-owner shortcut, but never use it for
-        // Vera: a node's signature is not a shared-policy write grant.
-        if !self.strict_replicated_doc_access.load(Ordering::Relaxed)
-            && self.local_identity.as_ref() == Some(&signer)
-        {
-            return Ok(true);
-        }
         acp.check_doc_access(
             &signer,
             permission,
@@ -353,7 +346,7 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
     }
 
     fn refuses_unsigned(&self, collection: &CollectionVersion) -> bool {
-        self.strict() && collection.policy.is_some() && self.document_acp().is_some()
+        collection.policy.is_some() && self.document_acp().is_some()
     }
 
     fn guards_protected_updates(&self) -> bool {
@@ -531,13 +524,15 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
         doc_id: &str,
         collection: &CollectionVersion,
     ) -> Result<bool, MergeError> {
-        let (Some(acp), Some(policy), true) = (
-            self.document_acp(),
-            collection.policy.as_ref(),
-            self.strict(),
-        ) else {
+        let (Some(acp), Some(policy)) = (self.document_acp(), collection.policy.as_ref()) else {
             return Ok(false);
         };
+        // Local ACP calls an absent document public. A later frame that
+        // reaches a node before its genesis must still wait: the genesis
+        // registers the owner that decides the frame.
+        if acp.supports_transactions() {
+            return Ok(true);
+        }
         Ok(acp
             .document_registration(&policy.id, &policy.resource_name, doc_id)
             .await
@@ -552,12 +547,8 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
         metadata: &BlockMetadata<'_>,
         relationships: Vec<acp::DerivedRelationship>,
     ) -> Option<Box<dyn CompositePostCommitAction>> {
-        // Only register a replicated document's owner on the receiving node under
-        // strict (Vera) ACP, where cross-node access control is authoritative
-        // via shared on-chain state. Under Local ACP we match Go: a replicated
-        // document is NOT registered on the peer (unregistered == public), so the
-        // peer does not gate it. Cross-node Local ACP gating was a Rust-only
-        // feature; see also the removed relationship-propagation path.
+        // Strict (Vera) registration runs after commit. Local ACP registers
+        // in the merge transaction instead (`composite_persist.rs`).
         if !self.strict_replicated_doc_access.load(Ordering::Relaxed) {
             return None;
         }
@@ -611,10 +602,6 @@ impl AcpCompositeMergeHook {
             .document_registration(&policy.id, &policy.resource_name, doc_id)
             .await
             .map_err(lookup_failed)?;
-        // A node that is not strict judges only registered documents.
-        if registration != DocumentRegistration::Live && !self.strict() {
-            return Ok(None);
-        }
         let permission = if frame.status == DELETED_STATUS {
             DocumentPermission::Delete
         } else {
@@ -649,6 +636,8 @@ impl AcpCompositeMergeHook {
                 }));
             }
             // A document with no owner in a collection with none is public.
+            // A local-ACP update that arrives before its genesis waits in the
+            // replica planner, before this per-frame check runs.
             Governor::Nobody => return Ok(None),
             // Never let lag, archive state or a retired policy become a
             // write-authorization bypass, even on an explicit replay path: a
