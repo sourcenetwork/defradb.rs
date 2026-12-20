@@ -1,0 +1,101 @@
+[
+  {
+    "request": "query { User(showDeleted: true) { _docID _deleted dogs { _docID } name } }",
+    "data": {
+      "User": [
+        {
+          "_deleted": false,
+          "_docID": "bae-61b79927-74d1-54fc-a56c-a1da5f0f1640",
+          "dogs": [],
+          "name": "Ada"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { User { _docID } }",
+    "data": {
+      "User": [
+        {
+          "_docID": "bae-61b79927-74d1-54fc-a56c-a1da5f0f1640"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-61b79927-74d1-54fc-a56c-a1da5f0f1640\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreickglt6u5d2w4xudnzfmfnmgalndm2q3o6fmnincbdnemfpfdygmi",
+          "docID": "bae-61b79927-74d1-54fc-a56c-a1da5f0f1640",
+          "fieldName": "name",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreieucaplnbvceriiq2phkgqjoepn32ysz7svucpfp5neyen65z325q",
+          "docID": "bae-61b79927-74d1-54fc-a56c-a1da5f0f1640",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreickglt6u5d2w4xudnzfmfnmgalndm2q3o6fmnincbdnemfpfdygmi",
+              "fieldName": "name"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { Dog(showDeleted: true) { _docID _deleted name owner { _docID } parent { _docID } } }",
+    "data": {
+      "Dog": [
+        {
+          "_deleted": false,
+          "_docID": "bae-ae677315-65f5-5e54-b57a-e98adb0056f2",
+          "name": "Rex",
+          "owner": null,
+          "parent": null
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { Dog { _docID } }",
+    "data": {
+      "Dog": [
+        {
+          "_docID": "bae-ae677315-65f5-5e54-b57a-e98adb0056f2"
+        }
+      ]
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-ae677315-65f5-5e54-b57a-e98adb0056f2\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreie243mmiocbvzcvqb4ujvbileeozshl6eq3zm7zy4kx4p5j2dlkry",
+          "docID": "bae-ae677315-65f5-5e54-b57a-e98adb0056f2",
+          "fieldName": "name",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreihkeaz4sqtqjijyp2qmghyjex4xjkjgplb7hjcq4zqmxqqfmnsm24",
+          "docID": "bae-ae677315-65f5-5e54-b57a-e98adb0056f2",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreie243mmiocbvzcvqb4ujvbileeozshl6eq3zm7zy4kx4p5j2dlkry",
+              "fieldName": "name"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

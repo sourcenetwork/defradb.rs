@@ -123,6 +123,24 @@ func (a *Archive) Lens(state LensState) error {
 	return a.Record(bytes)
 }
 
+// Doc writes one document's entry.
+func (a *Archive) Doc(state DocState) error {
+	bytes, err := state.Encode()
+	if err != nil {
+		return err
+	}
+	return a.Record(bytes)
+}
+
+// Coll writes one `@branchable` collection's entry.
+func (a *Archive) Coll(state CollState) error {
+	bytes, err := state.Encode()
+	if err != nil {
+		return err
+	}
+	return a.Record(bytes)
+}
+
 // Finish writes the trailer and the seek table, and answers the trailer's CID,
 // which names the backup.
 func (a *Archive) Finish() (cid.Cid, error) {
