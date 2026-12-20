@@ -79,7 +79,7 @@ proptest! {
         let records: Vec<Record> = (0..records)
             .map(|index| {
                 if index % 2 == 0 {
-                    Record::Doc(DocRecord::new(genesis, collection, vec![genesis]))
+                    Record::Doc(DocRecord::new(genesis, collection, vec![genesis], None))
                 } else {
                     Record::Coll(CollRecord::new(collection, vec![collection]))
                 }
@@ -126,6 +126,7 @@ fn records_keep_their_kind() {
         car::record_cid(b"genesis").unwrap(),
         car::record_cid(b"collection").unwrap(),
         vec![car::record_cid(b"head").unwrap()],
+        None,
     ));
     let bytes = doc.encode().expect("encode");
     assert_eq!(car::record_kind(&bytes).unwrap(), Some(Kind::Known("doc")));
@@ -201,7 +202,7 @@ fn a_cid_byte_string_with_trailing_bytes_is_refused() {
     }
 
     // The complete CID byte strings still read.
-    let doc = DocRecord::new(genesis, collection, vec![genesis]);
+    let doc = DocRecord::new(genesis, collection, vec![genesis], None);
     let bytes = doc.encode().expect("encode");
     assert_eq!(DocRecord::decode(&bytes).expect("decode"), doc);
 }

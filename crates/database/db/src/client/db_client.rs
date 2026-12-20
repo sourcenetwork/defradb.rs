@@ -126,6 +126,17 @@ impl Client for DbClient {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    async fn may_export_backup(&self, context: &RequestContext) -> crate::Result<()> {
+        crate::backup::may(
+            context,
+            self.registry.db(),
+            acp::nac::NodePermission::BackupExport,
+            crate::DevelopmentOperation::BackupExport,
+        )
+        .await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     async fn import_backup(
         &self,
         context: &RequestContext,
