@@ -18,6 +18,13 @@ A node refuses to start on a protocol whose tag is empty or longer than 64 bytes
 
 A node that never connected to the serving node opens a registered protocol at the server's address. The server's handler gets the opener's authenticated peer ID and the request, and its reply reaches the opener. A handler that runs the request as a GraphQL query through its node's request path (`Node::execute`) answers with that query's data.
 
+# `defra.stream_protocols.read_exact`: A receive half reads an exact message length
+
+- **Parents:** ["defra.stream_protocols"]
+- **Scenarios:** ["protocol_stream::tests::read_exact_fills_across_chunks_and_reports_a_short_stream", "net::stream_protocols::read_exact_fills_across_chunks_and_rejects_a_short_stream"]
+
+`ProtocolRecvStream::read_exact` fills its buffer across chunk boundaries. A clean end before the buffer is full fails with `unexpected end of stream after <received> of <expected> bytes`, distinct from a stream reset and from success. The receive-half documentation names `read_exact` for length-prefixed messages.
+
 # `defra.stream_protocols.handler_thread`: A handler does not run on the pinc endpoint thread
 
 - **Parents:** ["defra.stream_protocols"]

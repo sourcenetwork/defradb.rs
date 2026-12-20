@@ -85,6 +85,11 @@ pub enum Handler {
     /// Releases its request, writes `started`, finishes and returns without
     /// reading past its request.
     Returns,
+    /// Releases its request, writes more than one receive-gather chunk and
+    /// finishes.
+    Chunks,
+    /// Releases its request, writes four bytes and finishes before eight.
+    Short,
 }
 
 /// A request limit: bytes, or a peer's share of the priority's budget.
@@ -268,6 +273,19 @@ impl StreamHandler for TestHandler {
             Handler::Returns => {
                 stream.request.release();
                 if stream.send.write_all(STARTED).await.is_ok() {
+                    let _ = stream.send.finish().await;
+                }
+            }
+            Handler::Chunks => {
+                stream.request.release();
+                let bytes = vec![b'a'; 64 * 1024 + 1];
+                if stream.send.write_all(&bytes).await.is_ok() {
+                    let _ = stream.send.finish().await;
+                }
+            }
+            Handler::Short => {
+                stream.request.release();
+                if stream.send.write_all(b"abcd").await.is_ok() {
                     let _ = stream.send.finish().await;
                 }
             }
