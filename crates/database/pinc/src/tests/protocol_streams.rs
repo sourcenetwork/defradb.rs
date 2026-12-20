@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use super::{connect, loopback, run, seed, TestNode, IO_TIMEOUT};
 use crate::protocol_stream::RECV_GATHER;
 use crate::{
-    InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol, RESET_CANCELLED,
+    InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol,
+    MAX_STREAMS_PER_CONNECTION, RESET_CANCELLED,
 };
 use p2p::rt::mpsc;
 use p2p::transport::P2PTransport;
@@ -32,6 +33,16 @@ fn protocol(tag: &'static [u8], deadline: Duration) -> StreamProtocol {
         max_message: 1024,
         deadline,
     }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.registration")]
+fn the_named_connection_stream_limit_is_the_one_applied() {
+    assert_eq!(MAX_STREAMS_PER_CONNECTION, 100);
+    assert_eq!(
+        crate::endpoint::limits(1).streams,
+        MAX_STREAMS_PER_CONNECTION
+    );
 }
 
 async fn serving(protocol: StreamProtocol, handler: Arc<dyn StreamHandler>) -> TestNode {
@@ -447,7 +458,7 @@ fn a_finish_after_the_handler_was_cut_at_its_deadline_fails() {
         p2p::rt::time::timeout(IO_TIMEOUT, was_cut.recv())
             .await
             .expect("the handler outlived its deadline");
-        // The cut resets the reply half and stops the upload half together.
+        // The cut stops the upload half before it resets the reply half.
         let ended = drain(&mut recv).await;
         assert!(
             matches!(

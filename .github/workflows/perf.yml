@@ -111,6 +111,7 @@ jobs:
           - { family: acp_owed, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: allocs, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: backup, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: backup_scale, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: block, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: block_write, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: blockstore, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
@@ -280,6 +281,8 @@ jobs:
       - name: Run the browser benchmarks
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: --cfg getrandom_backend="wasm_js" -C target-feature=+simd128 -C opt-level=z
         run: |
           set -euo pipefail
           cargo test -p defra-wasm --target wasm32-unknown-unknown --release \
@@ -324,6 +327,7 @@ jobs:
           cargo build --release -p cli
           command -v wasm-pack >/dev/null 2>&1 || cargo install wasm-pack --locked
           CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='--cfg getrandom_backend="wasm_js" -C target-feature=+simd128 -C opt-level=z' \
             wasm-pack build crates/surfaces/wasm --release --target web --out-dir ../../../pkg/wasm
       - name: Weigh them
         run: |

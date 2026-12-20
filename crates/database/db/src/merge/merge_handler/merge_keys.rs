@@ -10,13 +10,13 @@
 
 use std::sync::Arc;
 
+use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta};
 use defra_core::merge::BlockMetadata;
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 use zeroize::Zeroizing;
 
 use super::{DbMergeHandler, RetryDecryptionKeys};
@@ -27,11 +27,7 @@ pub(crate) type MergeKeyAnswer = Result<Zeroizing<[u8; 32]>, kms::Error>;
 /// The answers fetched for one merge, by encryption CID.
 pub(crate) type PreparedMergeKeys = Arc<HopscotchMap<Cid, MergeKeyAnswer, RandomState>>;
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// The encryption CIDs merging `block` decrypts with, each once. A link
     /// not local yet adds nothing.
     pub(crate) async fn merge_key_cids(&self, block: &Block) -> Vec<Cid> {
@@ -44,7 +40,7 @@ where
         }
         if let (CrdtDelta::Composite(_), Some(links)) = (&block.delta, &block.links) {
             for link in links {
-                let Ok(Some(data)) = self.blockstore.get(&link.link).await else {
+                let Ok(Some(data)) = self.cached_block_bytes(&link.link).await else {
                     continue;
                 };
                 if let Some(cid) = Block::from_dag_cbor(&data)

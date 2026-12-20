@@ -7,21 +7,17 @@ use defra_core::block::{
 };
 use defra_core::merge::{BlockMetadata, MergeHandler, MergeOutcome};
 use document::{DocID, Document, NormalValue};
-use storage::RegolithStore;
 
 use super::merge_handler_tests::make_handler_with_schema_and_bus;
 
-async fn put(blockstore: &DefraBlockstore<RegolithStore>, block: &Block) -> (Cid, Vec<u8>) {
+async fn put(blockstore: &DefraBlockstore, block: &Block) -> (Cid, Vec<u8>) {
     let cid = block.generate_cid().unwrap();
     let bytes = block.to_dag_cbor().unwrap();
     blockstore.put(&cid, &bytes).await.unwrap();
     (cid, bytes)
 }
 
-async fn stored_document(
-    handler: &DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    doc_id: &str,
-) -> Document {
+async fn stored_document(handler: &DbMergeHandler, doc_id: &str) -> Document {
     let collection = handler
         .db()
         .find_collection_by_id(users_collection_id())

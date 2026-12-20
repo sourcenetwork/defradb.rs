@@ -22,13 +22,15 @@
 \* becomes its `owner`, and that owner tuple is written in the same
 \* transaction as the collection itself, so a crash cannot leave one without
 \* the other. Deleting the collection removes every relation on it in the
-\* delete's transaction; a JSON patch that removes a collection's last version
-\* is that same delete. The node's own identity and an anonymous caller get
-\* no owner tuple.
+\* delete's transaction. A patch can remove the last old version and add a
+\* real version under the same ID in that one transaction. Its caller owns
+\* the replacement and no old reader follows it. If any old version stays,
+\* the owner and every reader stay, even when the patch adds a version too.
+\* The node's own identity and an anonymous caller get no owner tuple.
 \*
 \* The collection's owner, or a node admin (the node's own identity, or a
 \* DID holding the node `admin` relation), may grant `reader` to a named DID
-\* and revoke it. Nothing else is grantable: `owner` is set by the add alone,
+\* and revoke it. Nothing else is grantable: only a new lifetime sets `owner`,
 \* and `*` is never a target, so no collection relation is held by everyone.
 \* A reader grants nothing. Deleting a collection is the owner's, unless a
 \* node-wide `patch-collection` allows it.
@@ -114,6 +116,10 @@
 \*      (INV_NoWildcardRelation)
 \*  13. An `owner` relation is stored through the relationship call.
 \*      (INV_OwnerNeverGranted)
+\*  14. A same-ID replacement inherits grants or commits without exactly the
+\*      caller's eligible owner tuple. (INV_ReplacementStartsFresh)
+\*  15. A patch changes the owner or any reader while an old version survives.
+\*      (INV_SiblingKeepsRelations)
 \*
 \* A node-wide grant working on every collection, and the owner holding every
 \* collection permission, are consequences of promise 4.
@@ -144,13 +150,18 @@
 \*                                    by a validated version scan),
 \*                                    crates/database/db/src/collection/ops/version.rs
 \*                                    delete_collection_version_with_txn,
-\*                                    DB::clear_removed_versions_relations (once per
+\*                                    DeleteVersions::delete_selected_versions (once per
 \*                                    collection however many versions a call deletes;
-\*                                    a patch removing the last version is this too),
+\*                                    retired_ids excludes IDs with surviving versions;
+\*                                    replacements keeps only retired IDs also added
+\*                                    as non-placeholder versions),
+\*                                    crates/database/db/src/definition/patch/mod.rs
+\*                                    DB::patch_collection_with_txn, DB::record_replacement_owners
+\*                                    (only IDs in replacements),
 \*                                    crates/database/db/src/txn/registry/collections.rs
 \*                                    DB::delete_collections_in_txn_as,
 \*                                    crates/database/db/src/access/nac.rs
-\*                                    clear_collection_relations_in_txn,
+\*                                    CollectionTxnAuth::clear_relations_in_txn,
 \*                                    crates/engine/acp/src/nac/node_acp/operations.rs
 \*                                    NodeACP::clear_collection_relations
 \*   - the check                      crates/database/db/src/access/nac.rs DB::check_node_access_as,
@@ -194,7 +205,7 @@
 \* A batch add or delete is all-or-nothing because every name runs in one
 \* transaction: `add_collection` is one transaction per call, and a batch
 \* delete is one `delete_collections` transaction; this model's `Add` and
-\* `Delete` are those single transactions, so no separate batch action is
+\* `RemoveVersions` are those single transactions, so no separate batch action is
 \* modeled. An add decides its permission in that same transaction, so a
 \* revoke that lands first aborts it.
 EXTENDS Naturals, TLC                      \* numbers and TLC's finite model checking
@@ -247,18 +258,24 @@ VARIABLES                                  \* everything the model remembers
   aas,           \* who the running add acts as
   aseen,         \* the tuple version the add's permission read saw
   badStaleAdd,   \* TRUE once an add commits although its own permission read moved
-  badSplitRevoke \* TRUE once an admin revoke's admin delete landed without its ownership clear
+  badSplitRevoke, \* TRUE once an admin revoke's admin delete landed without its ownership clear
+  badReplacement, \* TRUE if a replacement committed with the wrong owner or an old grant
+  badSibling      \* TRUE if a patch changed a grant while an old version survived
 
 vars == <<live, creator, owner, rel, wildcardRel, nodegrant, phase, asker, asked, seen, version,  \* the tuple of all state
           badStale, badBounded, badRefused, badDelete, badGrant, badAdd, adminRevoked, badSplitRevoke,  \* the flags
           rphase, rby, rto, rrel, rkind, rseen, badStaleGrant,  \* the relationship calls
-          aphase, aas, aseen, badStaleAdd>>  \* the add's retried attempt
+          aphase, aas, aseen, badStaleAdd,  \* the add's retried attempt
+          badReplacement, badSibling>>      \* the two patch outcomes
 
 \* The relationship calls' state, for saying a step leaves it as it is.
 relCalls == <<rphase, rby, rto, rrel, rkind, rseen, badStaleGrant>>
 
 \* The add's attempt state, for saying a step leaves it as it is.
 addAttempt == <<aphase, aas, aseen, badStaleAdd>>
+
+\* Only a version change checks the patch's committed relations.
+patchChecks == <<badReplacement, badSibling>>           \* the two patch verdicts
 
 \* Whether `w` holds node permission `p` through a stored node grant. This is
 \* the node arm of the real check. The policy makes every node permission
@@ -409,6 +426,8 @@ TypeOK ==                                 \* every variable keeps its type
   /\ aas \in Adders                                   \* who it acts as
   /\ aseen \in 0..MaxVersion                          \* the version its permission read saw
   /\ badStaleAdd \in BOOLEAN                          \* the stale-add flag
+  /\ badReplacement \in BOOLEAN                       \* the wrong replacement flag
+  /\ badSibling \in BOOLEAN                           \* the changed sibling flag
 
 Init ==                                   \* the starting state
   /\ live = FALSE                                      \* no collection exists yet
@@ -441,12 +460,14 @@ Init ==                                   \* the starting state
   /\ aas = A                                           \* a placeholder adder
   /\ aseen = 0                                         \* no add read has happened
   /\ badStaleAdd = FALSE                               \* nothing bad yet
+  /\ badReplacement = FALSE                            \* no replacement has landed
+  /\ badSibling = FALSE                                \* no sibling has lost its grants
 
 \* `w` reads its permission at the current state. The decision remembers the
 \* tuple version it read, so a change after the read is noticed at commit. The
 \* rules are the real ones, so a refusal of a caller they allow is the bug.
 Check(w, p) ==                            \* `w` reads its permission now
-  /\ UNCHANGED addAttempt                               \* and no add attempt moves
+  /\ UNCHANGED <<addAttempt, patchChecks>>              \* neither the add nor the patch verdicts move
   /\ live                                              \* only a live collection is decided on
   /\ phase = "idle"                                    \* one attempt at a time
   /\ rphase = "idle"                                   \* and no split relationship call in flight
@@ -463,7 +484,7 @@ Check(w, p) ==                            \* `w` reads its permission now
 \* change in between sends the attempt round again. RED NoRevalidate skips
 \* that validation and commits the stale decision.
 Commit ==                                 \* a yes is committed, after revalidation
-  /\ UNCHANGED addAttempt                               \* and no add attempt moves
+  /\ UNCHANGED <<addAttempt, patchChecks>>              \* neither the add nor the patch verdicts move
   /\ phase = "allow"                                   \* only a yes commits
   /\ phase' = "idle"                                   \* the attempt ends
   /\ IF version # seen /\ Bug # "NoRevalidate"         \* something changed since the read
@@ -475,7 +496,7 @@ Commit ==                                 \* a yes is committed, after revalidat
 
 \* A refused attempt ends; its caller may ask again.
 Refused ==                                \* a no ends the attempt
-  /\ UNCHANGED addAttempt                               \* and no add attempt moves
+  /\ UNCHANGED <<addAttempt, patchChecks>>              \* neither the add nor the patch verdicts move
   /\ phase = "deny"                                    \* only a no ends here
   /\ phase' = "idle"                                   \* the attempt is over
   /\ UNCHANGED <<live, creator, owner, rel, wildcardRel, nodegrant, asker, asked, seen, version,  \* a refusal moves nothing
@@ -494,6 +515,7 @@ Refused ==                                \* a no ends the attempt
 \* what turns a revoke that committed first into a refusal instead of a
 \* collection created past its revoked grant.
 DecideAdd(w) ==                           \* `w` reads its add permission now
+  /\ UNCHANGED patchChecks                             \* this is not a patch
   /\ ~live                                            \* there is no collection yet
   /\ aphase = "idle"                                   \* one add attempt at a time
   /\ rphase = "idle"                                   \* and no split call in flight
@@ -514,6 +536,7 @@ DecideAdd(w) ==                           \* `w` reads its add permission now
 \* missed by it: only a revoke can overtake a yes.
 \* The add's no ends the attempt; its caller may ask again.
 RefuseAdd ==                              \* a refused add attempt ends
+  /\ UNCHANGED patchChecks                             \* this is not a patch
   /\ aphase = "refused"                               \* only a no ends here
   /\ aphase' = "idle"                                 \* the attempt is over
   /\ UNCHANGED <<live, creator, owner, rel, wildcardRel, nodegrant, phase, asker, asked, seen, version,  \* a refusal moves nothing
@@ -529,6 +552,7 @@ RefuseAdd ==                              \* a refused add attempt ends
 \* INV_NoStaleAdd). RED AddUnchecked skips the commit-time read but still
 \* re-decides, letting a caller without the permission create one.
 Add(w) ==                                 \* `w` adds a collection and its owner tuple
+  /\ UNCHANGED patchChecks                             \* this is not a patch
   /\ ~live                                             \* only when no collection exists
   /\ aphase = "mayadd" /\ aas = w                      \* this add's own decision said yes
   /\ version < MaxVersion                              \* keep the model bounded
@@ -555,31 +579,40 @@ Add(w) ==                                 \* `w` adds a collection and its owner
                  badDelete, badGrant, badSplitRevoke>>  \* nothing else moves
   /\ UNCHANGED relCalls                                \* and no relationship call moves
 
-\* `w` deletes the collection; the delete transaction removes every relation on
-\* it. A JSON patch that removes the collection's last version is this same
-\* delete, with the same authority. RED KeepOwnerOnDelete leaves the owner
-\* behind, so the deleted collection still claims one and a re-added
-\* collection would inherit it. RED KeepRelationsOnDelete leaves every
-\* relation behind, so a collection added again under the same ID inherits the
-\* stale grants. RED ReaderDeletes lets a reader delete a collection it does
-\* not own.
-Delete(w) ==                              \* `w` deletes the collection and its relations
-  /\ UNCHANGED addAttempt                               \* and no add attempt moves
-  /\ live                                              \* only a live collection is deleted
-  /\ CanDelete(w)                                      \* the owner, or a node-wide patch grant
+\* One step is the whole delete or patch, never a delete followed by an add.
+\* For our one ID, `sibling` says the validated scan found an old version
+\* outside the deletion set. `added` says a non-placeholder addition has this
+\* ID. An addition is not an old sibling. Both flags false mean a plain delete.
+\* The two flags summarize the version sets anew for each committed patch.
+RemoveVersions(w, sibling, added) ==                   \* `w` changes versions of this ID
+  /\ live                                              \* the old collection exists
   /\ version < MaxVersion                              \* keep the model bounded
-  /\ live' = FALSE                                     \* the collection is gone
-  /\ owner' = IF Bug = "KeepOwnerOnDelete" THEN owner ELSE NoOwner  \* RED keeps it; the code clears it
-  /\ rel' = IF Bug = "KeepRelationsOnDelete"            \* RED keeps the relations; the code clears them
-       THEN rel
-       ELSE [x \in {A, B} |-> {}]                       \* the collection's relations go with it
-  /\ wildcardRel' = IF Bug = "KeepRelationsOnDelete" THEN wildcardRel ELSE {}  \* and `*` holds none on it
-  /\ badDelete' = (badDelete \/ ~TrueCanDelete(w))     \* a forbidden delete: the bug
-  /\ adminRevoked' = {}                                \* the collection is gone, so nothing is recorded against it
-  /\ version' = version + 1                            \* a tuple changed
-  /\ UNCHANGED <<creator, nodegrant, phase, asker, asked, seen,  \* the delete moved nothing else
-                 badStale, badBounded, badRefused, badGrant, badAdd, badSplitRevoke>>  \* nothing else moves
-  /\ UNCHANGED relCalls                                \* and no relationship call moves
+  /\ CanDelete(w)                                      \* patch authority on the old collection
+  /\ live' = (sibling \/ added)                        \* the ID stays visible in either case
+  /\ creator' = IF ~sibling /\ added THEN w ELSE creator  \* only a new lifetime has a new creator
+  /\ adminRevoked' = IF sibling THEN adminRevoked ELSE {}  \* revocations belong to the old lifetime
+  /\ LET removed == ~sibling \/ Bug = "ClearSibling"  \* retired_ids excludes every ID with an old sibling
+         record == (removed \/ Bug = "OwnSibling")    \* replacements includes only retired IDs
+                   /\ (added \/ Bug = "OwnUnmatchedRemoval")  \* and only if a real addition has this ID
+         clear == removed /\ Bug # "KeepRelationsOnDelete"  \* RED skips the delete's cleanup
+                  /\ ~(added /\ Bug = "KeepReplacementReaders")  \* RED skips it only on replacement
+     IN /\ owner' = CASE                               \* clear first, then record, in one commit
+              record /\ w \in {A, B} /\ Bug # "SplitReplacement" -> w  \* RED defers the new owner
+              [] removed /\ Bug # "KeepOwnerOnDelete" -> NoOwner  \* otherwise a removed ID loses its owner
+              [] OTHER -> owner                        \* an old sibling keeps its owner
+        /\ rel' = IF clear THEN [x \in {A, B} |-> {}] ELSE rel  \* clear every named grant for a retired ID
+        /\ wildcardRel' = IF clear THEN {} ELSE wildcardRel  \* clear any wildcard grant too
+  /\ badReplacement' = (badReplacement \/              \* check the committed tuples against the patch input
+       (~sibling /\ added /\                           \* every old version went, a real version arrived
+         (owner' # (IF w \in {Node, Anon} THEN NoOwner ELSE w)  \* the patcher's owner tuple is wrong
+          \/ (\E x \in {A, B} : rel'[x] # {}) \/ wildcardRel' # {})))  \* or an old grant followed it
+  /\ badSibling' = (badSibling \/ (sibling /\          \* independently of the retired_ids calculation,
+       <<owner', rel', wildcardRel'>> # <<owner, rel, wildcardRel>>))  \* no grant may change for a survivor
+  /\ badDelete' = (badDelete \/ ~TrueCanDelete(w))     \* a forbidden deletion or patch
+  /\ version' = version + 1                            \* one commit invalidates old decisions
+  /\ UNCHANGED <<nodegrant, phase, asker, asked, seen,  \* no other decision moves
+                 badStale, badBounded, badRefused, badGrant, badAdd, badSplitRevoke>>  \* no other verdict lands
+  /\ UNCHANGED <<addAttempt, relCalls>>                \* in-flight calls still have their old reads
 
 \* A relationship call is NacManager::change_relationship_as for a node
 \* relation, and for a collection relation DB::change_nac_collection_relationship
@@ -616,7 +649,7 @@ WriteRel(s, r, k) ==                      \* the relation is written
 \* grant, and revoking something the target does not hold finds nothing to
 \* take, as the node call answers `RecordFound: false`.
 ChangeRel(g, s, r, k) ==                  \* `g` changes `r` for `s`, whole
-  /\ UNCHANGED addAttempt                               \* and no add attempt moves
+  /\ UNCHANGED <<addAttempt, patchChecks>>              \* neither the add nor the patch verdicts move
   /\ live                                              \* only a live collection carries relations
   /\ (k = "revoke" => RelHeld(s, r))                   \* a revoke needs something to take
   /\ CanGrant(g, s, r)                                 \* the authority, read in the write
@@ -634,7 +667,7 @@ RevokeRel(g, s, r) == ChangeRel(g, s, r, "revoke")     \* `g` revokes `r` from `
 \* The split call decides: `g` reads its authority to change `r` for `s` and
 \* remembers the version it read. Nothing is written yet.
 DecideRel(g, s, r, k) ==                  \* the split call is decided
-  /\ UNCHANGED addAttempt                               \* and no add attempt moves
+  /\ UNCHANGED <<addAttempt, patchChecks>>              \* neither the add nor the patch verdicts move
   /\ rphase = "idle"                                   \* none is running
   /\ phase = "idle"                                    \* nor a permission check: neither writes, so their order is no race
   /\ live                                              \* only a live collection carries relations
@@ -674,7 +707,7 @@ RelLoses ==                               \* does the commit lose?
 \* nothing written. Attempts running out (a conflict the caller hears) is
 \* left out: it writes nothing either.
 CommitRel ==                              \* the split call commits or decides again
-  /\ UNCHANGED addAttempt                               \* and no add attempt moves
+  /\ UNCHANGED <<addAttempt, patchChecks>>              \* neither the add nor the patch verdicts move
   /\ rphase = "decided"                                \* only a decided call commits
   /\ IF RelLoses                                       \* the commit loses
      THEN /\ IF live /\ CanGrant(rby, rto, rrel) /\ (rkind = "revoke" => RelHeld(rto, rrel))  \* decided again
@@ -693,7 +726,7 @@ CommitRel ==                              \* the split call commits or decides a
 
 \* `w` is granted node permission `p`: the node-wide arm.
 NodeGrant(w, p) ==                        \* `w` is granted node permission `p`
-  /\ UNCHANGED addAttempt                               \* and no add attempt moves
+  /\ UNCHANGED <<addAttempt, patchChecks>>              \* neither the add nor the patch verdicts move
   /\ p \notin nodegrant[w]                             \* only a new grant changes the state
   /\ version < MaxVersion                              \* keep the model bounded
   /\ nodegrant' = [nodegrant EXCEPT ![w] = @ \cup {p}]  \* the grant is stored
@@ -704,7 +737,7 @@ NodeGrant(w, p) ==                        \* `w` is granted node permission `p`
 
 \* `w`'s node permission `p` is revoked: the node-wide arm goes away.
 NodeRevoke(w, p) ==                       \* `w`'s node permission `p` is revoked
-  /\ UNCHANGED addAttempt                               \* and no add attempt moves
+  /\ UNCHANGED <<addAttempt, patchChecks>>              \* neither the add nor the patch verdicts move
   /\ p \in nodegrant[w]                                \* only a held grant is revoked
   /\ version < MaxVersion                              \* keep the model bounded
   /\ nodegrant' = [nodegrant EXCEPT ![w] = @ \ {p}]    \* the grant is gone
@@ -723,7 +756,7 @@ NodeRevoke(w, p) ==                       \* `w`'s node permission `p` is revoke
 \* forgot the cleanup would; RED SplitAdminRevoke splits the step and shows
 \* the admin delete landing alone (INV_RevokeIsAtomic).
 AdminChange(w, hold) ==                   \* `w` gains or loses the node `admin` relation
-  /\ UNCHANGED addAttempt                               \* and no add attempt moves
+  /\ UNCHANGED <<addAttempt, patchChecks>>              \* neither the add nor the patch verdicts move
   /\ w \in {A, B}                                     \* an ordinary DID holds it
   /\ version < MaxVersion                             \* keep the model bounded
   /\ (IF hold THEN AdminRelation \notin nodegrant[w]   \* a grant names a relation not held,
@@ -745,6 +778,7 @@ AdminChange(w, hold) ==                   \* `w` gains or loses the node `admin`
 \* fix: the admin delete can land without the ownership clear. Only the RED
 \* enables it, so the model's real step stays the atomic `AdminChange`.
 SplitAdminRevoke(w) ==                    \* RED: the revoke's two writes land apart
+  /\ UNCHANGED patchChecks                             \* this is not a patch
   /\ Bug = "SplitAdminRevoke"                        \* only the RED can take this step
   /\ w \in {A, B}                                     \* an ordinary DID holds it
   /\ AdminRelation \in nodegrant[w]                   \* a revoke names a relation held
@@ -766,7 +800,9 @@ Next ==                                   \* every step the model may take
   \/ \E w \in Adders : DecideAdd(w)                    \* an add reads its permission
   \/ RefuseAdd                                         \* or its no ends
   \/ \E w \in Adders : Add(w)                          \* a collection is added
-  \/ \E w \in DIDs : Delete(w)                         \* a collection is deleted
+  \/ \E w \in DIDs : RemoveVersions(w, FALSE, FALSE)   \* delete without a matching addition
+  \/ \E w \in DIDs : RemoveVersions(w, FALSE, TRUE)    \* replace all old versions in one patch
+  \/ \E w \in DIDs, added \in BOOLEAN : RemoveVersions(w, TRUE, added)  \* an old sibling stays
   \/ \E g \in {A, B, Node}, s \in Targets, r \in Names : GrantRel(g, s, r)  \* a relation is granted, whole
   \/ \E g \in {A, B, Node}, s \in Targets, r \in Names : RevokeRel(g, s, r)  \* a relation is revoked, whole
   \/ \E g \in {A, B, Node}, s \in Targets, r \in Names, k \in {"grant", "revoke"} :
@@ -840,6 +876,14 @@ INV_AddAuthorized ==                      \* promise 10: no unauthorized add lan
 INV_DeleteClearsRelations ==              \* promise 11: a deleted collection keeps no relation
   ~live => (rel = [x \in {A, B} |-> {}] /\ wildcardRel = {})  \* no relation outlives the collection
 
+\* Promise 14: a replacement commits with no old grants and only the eligible caller as owner.
+INV_ReplacementStartsFresh ==                         \* a fresh lifetime starts in the patch itself
+  ~badReplacement                                      \* no wrong owner or inherited reader
+
+\* Promise 15: keeping any old version preserves every collection relation.
+INV_SiblingKeepsRelations ==                          \* the old lifetime continues
+  ~badSibling                                          \* neither owner nor readers changed
+
 \* Promise 6: only the collection's owner or a node admin grants or revokes
 \* `reader`; a reader, or a DID holding nothing, never does.
 INV_GrantsByAuthority ==                  \* promise 6: a change comes from the owner or a node admin
@@ -851,7 +895,7 @@ INV_NoWildcardRelation ==                 \* promise 12: `*` holds no collection
   wildcardRel = {}                                     \* nothing is stored for everyone
 
 \* Promise 13, as a standing property of every state: the relationship call
-\* never stores an `owner` relation; the owner is written by the add alone.
+\* never stores an `owner` relation; only a new lifetime sets the owner.
 INV_OwnerNeverGranted ==                  \* promise 13: `owner` is never granted
   \A s \in {A, B} : "owner" \notin rel[s]              \* no DID was handed `owner` by the call
 

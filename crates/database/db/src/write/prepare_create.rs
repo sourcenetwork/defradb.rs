@@ -4,20 +4,15 @@
 
 use std::sync::Arc;
 
-use storage::corekv::Store;
-
 use crate::database::DB;
 
 /// Decide `create` for the actor a [`query::prepared::CreateDecisionRequest`]
 /// names, which must be the one `context` acts as, with its credential.
-pub(super) async fn resolve_create_decision<S>(
-    db: &DB<S>,
+pub(super) async fn resolve_create_decision(
+    db: &DB,
     context: &defra_core::RequestContext,
     request: &query::prepared::PreparedInputRequest,
-) -> query::error::Result<Arc<[u8]>>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Arc<[u8]>> {
     let (actor, bearer, policy, _resource, create, derived): query::prepared::CreateDecisionRequest =
         serde_json::from_slice(request.exact_request())
             .map_err(|_| query::error::QueryError::execution("invalid prepared create decision"))?;
@@ -42,13 +37,10 @@ where
 
 /// Fetch the policy a request names from the remote provider, keeping it in
 /// the node's mirror, outside any transaction.
-pub(super) async fn resolve_dac_policy<S>(
-    db: &DB<S>,
+pub(super) async fn resolve_dac_policy(
+    db: &DB,
     request: &query::prepared::PreparedInputRequest,
-) -> query::error::Result<Arc<[u8]>>
-where
-    S: Store + 'static,
-{
+) -> query::error::Result<Arc<[u8]>> {
     let policy_id = std::str::from_utf8(request.exact_request())
         .map_err(|_| query::error::QueryError::execution("invalid prepared policy request"))?;
     let policies = db

@@ -8,13 +8,10 @@ use query::runner::DocFetcher;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use std::str;
 use std::sync::Arc;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 use storage::keys::headstore::{HeadstoreDocKey, HeadstorePriorityKey};
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     async fn downsample_gc_cutoff_nanos(
         self: &Arc<Self>,
         plan: &DownsamplePlan,
@@ -128,7 +125,7 @@ where
     }
 
     async fn prune_history_in(
-        txn: &crate::txn::DbTxn<S>,
+        txn: &crate::txn::DbTxn,
         doc_id: &str,
         pruneable_heights: &RapidHashSet<u64>,
     ) -> Result<()> {
@@ -226,7 +223,7 @@ where
             .get_commits(&CommitsQueryOptions {
                 doc_id: Some(source_doc_id.clone()),
                 height_start: Some(1),
-                height_end: Some(latest_source_priority + 1),
+                height_end: latest_source_priority.checked_add(1),
                 ..Default::default()
             })
             .await

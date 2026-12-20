@@ -5,17 +5,11 @@
 //! that failed is tried again in the background until it is joined or the
 //! coordinator shuts down. Modeled in `proofs/tla/StartTopicJoin.tla`.
 
-use blockstore::Blockstore;
-
 use super::reconcile::{RECONCILE_RETRY_MAX, RECONCILE_RETRY_MIN};
 use super::SyncCoordinator;
 use crate::transport::P2PTransport;
 
-impl<B, T> SyncCoordinator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Joins `topics` as raw topics, all at once, and returns once each was
     /// tried. Those that failed converge in the background.
     pub async fn join_start_topics(&self, topics: Vec<String>) {

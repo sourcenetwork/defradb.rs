@@ -1,5 +1,4 @@
 use crate::corekv::{Error, IterOptions, Iterator, KvPair, Reader, Result, Store, Txn, Writer};
-use async_trait::async_trait;
 /// Namespace isolation for multi-store architectures
 ///
 /// This module provides byte-prefix namespacing to logically separate
@@ -14,6 +13,8 @@ use async_trait::async_trait;
 ///
 /// The NamespacedStore wraps any Store implementation and automatically
 /// prepends the prefix to all keys, ensuring complete isolation between stores.
+use crate::dyn_store::DynStore;
+use async_trait::async_trait;
 use bytes::Bytes;
 use std::sync::Arc;
 
@@ -102,25 +103,31 @@ impl Namespace {
 
 /// A namespaced store that wraps a Store implementation and automatically
 /// prefixes all keys with a namespace byte
-pub struct NamespacedStore<S>
-where
-    S: Store,
-{
-    store: Arc<S>,
+#[derive(Clone)]
+pub struct NamespacedStore {
+    store: DynStore,
     namespace: Namespace,
 }
 
-impl<S> NamespacedStore<S>
-where
-    S: Store,
-{
+impl NamespacedStore {
     /// Create a new namespaced store
-    pub fn new(store: Arc<S>, namespace: Namespace) -> Self {
+    pub fn new<S>(store: Arc<S>, namespace: Namespace) -> Self
+    where
+        S: Store + 'static,
+    {
+        Self {
+            store: DynStore::from_arc(store),
+            namespace,
+        }
+    }
+
+    /// Create a new namespaced store from an already-erased store
+    pub fn from_dyn(store: DynStore, namespace: Namespace) -> Self {
         Self { store, namespace }
     }
 
     /// Get the underlying store
-    pub fn inner(&self) -> &Arc<S> {
+    pub fn inner(&self) -> &DynStore {
         &self.store
     }
 
@@ -130,23 +137,11 @@ where
     }
 }
 
-impl<S> Clone for NamespacedStore<S>
-where
-    S: Store,
-{
-    fn clone(&self) -> Self {
-        Self::new(Arc::clone(&self.store), self.namespace)
-    }
-}
-
-impl<S> crate::corekv::private::Sealed for NamespacedStore<S> where S: Store {}
+impl crate::corekv::private::Sealed for NamespacedStore {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> Store for NamespacedStore<S>
-where
-    S: Store,
-{
+impl Store for NamespacedStore {
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
     }
@@ -570,4 +565,4 @@ impl Iterator for NamespacedIterator {
     }
 }
 
-// Tests extracted to crates/engine/storage/tests/namespace_tests.rs
+// Tests extracted to crates/engine/storage/tests/integration/namespace_tests.rs

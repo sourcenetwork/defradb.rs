@@ -13,7 +13,6 @@ use query::txn::TransactionRegistry;
 use query::DocMutator;
 use rapidhash::RapidHashSet;
 use schema::CollectionVersion;
-use storage::corekv::Store;
 use storage::keys::doc_id_index::BlockCIDToDocIDKey;
 use storage::namespace::Namespace;
 use storage::RegolithStore;
@@ -24,10 +23,7 @@ fn users_schema() -> CollectionVersion {
     parsed(USERS_SDL)
 }
 
-async fn create<S>(db: &Arc<DB<S>>, name: &str, age: i64) -> DocID
-where
-    S: Store + 'static,
-{
+async fn create(db: &Arc<DB>, name: &str, age: i64) -> DocID {
     let mut doc = Document::new(users_schema());
     doc.set("name", NormalValue::String(name.to_owned()))
         .unwrap();
@@ -39,10 +35,7 @@ where
         .doc_id
 }
 
-async fn set_age<S>(db: &Arc<DB<S>>, doc_id: &DocID, age: i64)
-where
-    S: Store + 'static,
-{
+async fn set_age(db: &Arc<DB>, doc_id: &DocID, age: i64) {
     let mut doc = Document::new(users_schema());
     doc.set_id(doc_id.clone());
     doc.set("age", NormalValue::Int(age)).unwrap();
@@ -54,10 +47,7 @@ where
 
 /// Every block the document's heads reach, older versions included:
 /// composites, field blocks and the encryption blocks they name.
-async fn history<S>(db: &Arc<DB<S>>, doc_id: &DocID) -> RapidHashSet<Cid>
-where
-    S: Store + 'static,
-{
+async fn history(db: &Arc<DB>, doc_id: &DocID) -> RapidHashSet<Cid> {
     let txn = db.new_txn(true).await.unwrap();
     let doc_ref = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), &doc_id.to_string())
         .await
@@ -83,10 +73,7 @@ where
     blocks
 }
 
-async fn held<S>(db: &Arc<DB<S>>, cid: &Cid) -> bool
-where
-    S: Store + 'static,
-{
+async fn held(db: &Arc<DB>, cid: &Cid) -> bool {
     let txn = db.new_txn(true).await.unwrap();
     let held = txn
         .blockstore()
@@ -99,10 +86,7 @@ where
     held
 }
 
-async fn owners<S>(db: &Arc<DB<S>>, cid: &Cid) -> Vec<String>
-where
-    S: Store + 'static,
-{
+async fn owners(db: &Arc<DB>, cid: &Cid) -> Vec<String> {
     let txn = db.new_txn(true).await.unwrap();
     let owners =
         db::docid::map::get_doc_ids_for_block(&txn.systemstore().unwrap(), &cid.to_string())
@@ -112,7 +96,7 @@ where
     owners
 }
 
-async fn users() -> Arc<DB<RegolithStore>> {
+async fn users() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await
@@ -220,10 +204,7 @@ fn purging_owners_together_keeps_a_block_a_third_document_owns() {
 }
 
 /// The keys under `prefix` in the systemstore.
-async fn system_keys<S>(db: &Arc<DB<S>>, prefix: String) -> Vec<Vec<u8>>
-where
-    S: Store + 'static,
-{
+async fn system_keys(db: &Arc<DB>, prefix: String) -> Vec<Vec<u8>> {
     let txn = db.new_txn(true).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
     let mut iter = systemstore
@@ -239,10 +220,7 @@ where
 }
 
 /// A document's related-document history: its log entries and once keys.
-async fn related_history<S>(db: &Arc<DB<S>>, doc_id: &DocID) -> Vec<Vec<u8>>
-where
-    S: Store + 'static,
-{
+async fn related_history(db: &Arc<DB>, doc_id: &DocID) -> Vec<Vec<u8>> {
     let txn = db.new_txn(true).await.unwrap();
     let short = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), &doc_id.to_string())
         .await
@@ -379,7 +357,7 @@ fn the_count_names_each_stored_document_once() {
     .unwrap()
 }
 
-async fn competing() -> (Arc<DB<CompetingStore>>, CompetingStore) {
+async fn competing() -> (Arc<DB>, CompetingStore) {
     let (store, control) = CompetingStore::over(Arc::new(RegolithStore::in_memory().unwrap()));
     let db = Arc::new(DB::new(store).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
@@ -467,7 +445,7 @@ fn a_block_a_merge_adopts_during_the_purge_is_kept() {
     .unwrap()
 }
 
-async fn branchable_users() -> Arc<DB<RegolithStore>> {
+async fn branchable_users() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(
         &defra_core::RequestContext::ambient(),
@@ -480,10 +458,7 @@ async fn branchable_users() -> Arc<DB<RegolithStore>> {
 
 /// The document composites the branchable collection's DAG links, from its
 /// heads back through every collection block.
-async fn collection_linked<S>(db: &Arc<DB<S>>) -> RapidHashSet<Cid>
-where
-    S: Store + 'static,
-{
+async fn collection_linked(db: &Arc<DB>) -> RapidHashSet<Cid> {
     let collection = db.get_collection("Users").unwrap().unwrap();
     let txn = db.new_txn(true).await.unwrap();
     let heads = db::block::heads::live_collection_heads(

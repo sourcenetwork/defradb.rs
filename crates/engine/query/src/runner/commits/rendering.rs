@@ -3,21 +3,16 @@ use serde_json::Value as JsonValue;
 
 use crate::error::Result;
 use crate::mapper::{Requestable, Select};
-use crate::txn::TransactionRegistry;
 
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Render a Document's fields as a JSON object using only the fields requested by a Select.
     pub(crate) fn render_document_fields(
         &self,
         doc: &Document,
         select: &Select,
-    ) -> serde_json::Map<String, JsonValue> {
+    ) -> Result<serde_json::Map<String, JsonValue>> {
         let mut obj = serde_json::Map::new();
         for field in &select.fields {
             if let Requestable::Field(f) = field {
@@ -35,15 +30,14 @@ where
                         JsonValue::String(select.collection_name.clone()),
                     );
                 } else if let Some(nv) = doc.get(fname) {
-                    let json_val =
-                        crate::json_convert::normal_value_to_json(nv).unwrap_or(JsonValue::Null);
+                    let json_val = crate::json_convert::normal_value_to_json(nv)?;
                     obj.insert(output.to_string(), json_val);
                 } else {
                     obj.insert(output.to_string(), JsonValue::Null);
                 }
             }
         }
-        obj
+        Ok(obj)
     }
 
     /// Fetch version (commit) data for a document.

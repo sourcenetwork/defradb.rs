@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use regolith::sync::{Latch, LatchWait};
+use regolith::sync::Latch;
 
 pub use background::{spawn_background, Background};
 pub use deadline::{delay, delay_on, timeout, timeout_on, Delay};
@@ -58,17 +58,17 @@ use placer::Placer;
 use crate::poll_watch::PollWatch;
 
 use crate::clock::Clock;
-use crate::completion::Completion;
+use crate::completion::{Completion, Fail};
 use crate::config::{Config, ThreadClass};
 use crate::hook::{Hook, HookFactory};
 use crate::topology::Topology;
-use crate::worker::{Job, Parker, Signal, Tuning, WorkerShared, WorkerStats};
+use crate::worker::{Admitted, Job, Parker, Signal, Start, Tuning, WorkerShared, WorkerStats};
 use crate::{Error, WorkerId};
 
 /// Options for one submission.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Submit {
-    /// The task's name in stuck and panic reports; the closure's type name
+    /// The task's name in stuck and panic reports; the caller's source file
     /// when `None`.
     pub name: Option<&'static str>,
     /// The bytes the submission holds, charged against the worker's byte
@@ -199,7 +199,8 @@ impl PoolShared {
         }
     }
 
-    /// Stops accepting work and tells every worker to finish and stop.
+    /// Stops accepting work and tells every worker to finish and stop, and
+    /// the blocking threads to run the jobs queued and stop.
     fn shutdown(&self) {
         if self.closing.swap(true, Ordering::AcqRel) {
             return;
@@ -209,6 +210,17 @@ impl PoolShared {
         #[cfg(not(target_family = "wasm"))]
         if let Some(blocking) = &self.blocking {
             blocking.close();
+        }
+    }
+
+    /// Completes once every worker and every blocking thread has stopped: a
+    /// blocking job admitted before the stop has run and dropped what it
+    /// held, so nothing it captured outlives the stop.
+    async fn all_stopped(&self) {
+        self.stopped.wait().await;
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(blocking) = &self.blocking {
+            blocking.stopped().await;
         }
     }
 
@@ -323,6 +335,80 @@ impl Pool {
         }
     }
 
+    /// Non-generic admission: takes room now, or waits on the routed worker.
+    #[inline(never)]
+    pub(crate) async fn admit(&self, target: Target, bytes: usize) -> crate::Result<Admitted> {
+        let shared = &self.handle.shared;
+        match shared.admit_now(target, bytes)? {
+            Some(admitted) => Ok(admitted),
+            None => Ok(shared.route(target)?.admit(bytes).await),
+        }
+    }
+
+    /// Non-generic non-waiting admission.
+    #[inline(never)]
+    pub(crate) fn try_admit(&self, target: Target, bytes: usize) -> crate::Result<Admitted> {
+        self.handle
+            .shared
+            .admit_now(target, bytes)?
+            .ok_or(Error::Full)
+    }
+
+    /// Non-generic blocking admission for callers off any worker that cannot
+    /// await.
+    #[inline(never)]
+    pub(crate) fn admit_blocking(&self, target: Target, bytes: usize) -> crate::Result<Admitted> {
+        if let Some(admitted) = self.handle.shared.admit_now(target, bytes)? {
+            return Ok(admitted);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            crate::completion::block_on(self.admit(target, bytes))?
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            Err(Error::Full)
+        }
+    }
+
+    /// Assembles a [`Job`] from its already-erased parts without handing it
+    /// to the worker yet.
+    #[inline(never)]
+    pub(crate) fn build_job(
+        target: Target,
+        name: &'static str,
+        admitted: Admitted,
+        start: Start,
+        fail: Arc<dyn Fail + Send + Sync>,
+    ) -> Job {
+        let key = match target {
+            Target::Key(key) => Some(key),
+            _ => None,
+        };
+        Job::from_parts(
+            start,
+            fail,
+            name,
+            key,
+            matches!(target, Target::Worker(_)),
+            admitted,
+        )
+    }
+
+    /// Hands an already-erased job to the worker its admission belongs to.
+    #[inline(never)]
+    pub(crate) fn push_job(
+        target: Target,
+        name: &'static str,
+        admitted: Admitted,
+        start: Start,
+        fail: Arc<dyn Fail + Send + Sync>,
+    ) {
+        let worker = admitted.worker().clone();
+        let job = Self::build_job(target, name, admitted, start, fail);
+        worker.push(job);
+    }
+
     /// Runs the future `make` builds on the worker `target` names, and
     /// returns its completion once the worker admitted it. `make` crosses to
     /// the worker; the future it builds there never moves, so it need not be
@@ -338,43 +424,56 @@ impl Pool {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn submit<F, Fut>(
+    #[track_caller]
+    pub fn submit<F, Fut>(
         &self,
         target: Target,
         make: F,
-    ) -> crate::Result<Completion<Fut::Output>>
+    ) -> impl Future<Output = crate::Result<Completion<Fut::Output>>> + Send + '_
     where
         F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
-        self.submit_with(target, Submit::default(), make).await
+        let caller = std::panic::Location::caller().file();
+        self.submit_with(
+            target,
+            Submit {
+                name: Some(caller),
+                bytes: None,
+            },
+            make,
+        )
     }
 
     /// [`submit`](Self::submit) with a name and a byte count.
-    pub async fn submit_with<F, Fut>(
+    #[track_caller]
+    pub fn submit_with<F, Fut>(
         &self,
         target: Target,
         options: Submit,
         make: F,
-    ) -> crate::Result<Completion<Fut::Output>>
+    ) -> impl Future<Output = crate::Result<Completion<Fut::Output>>> + Send + '_
     where
         F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
-        let shared = &self.handle.shared;
-        let bytes = options.bytes.unwrap_or(std::mem::size_of::<F>());
-        let admitted = match shared.admit_now(target, bytes)? {
-            Some(admitted) => admitted,
-            None => shared.route(target)?.admit(bytes).await,
-        };
-        Ok(Self::launch(target, options, admitted, make))
+        let caller = std::panic::Location::caller().file();
+        let name = options.name.unwrap_or(caller);
+        async move {
+            let bytes = options.bytes.unwrap_or(std::mem::size_of::<F>());
+            let admitted = self.admit(target, bytes).await?;
+            let (start, fail, completion) = Job::prepare(make);
+            Self::push_job(target, name, admitted, start, fail);
+            Ok(completion)
+        }
     }
 
     /// [`submit_with`](Self::submit_with) that never waits, for a caller that
     /// cannot (a destructor, a synchronous API): [`Error::Full`] when no worker
     /// `target` allows has room now.
+    #[track_caller]
     pub fn try_submit_with<F, Fut>(
         &self,
         target: Target,
@@ -386,96 +485,66 @@ impl Pool {
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
+        let caller = std::panic::Location::caller().file();
+        let name = options.name.unwrap_or(caller);
         let bytes = options.bytes.unwrap_or(std::mem::size_of::<F>());
-        let admitted = self
-            .handle
-            .shared
-            .admit_now(target, bytes)?
-            .ok_or(Error::Full)?;
-        Ok(Self::launch(target, options, admitted, make))
-    }
-
-    /// Hands an admitted job to the worker its admission belongs to.
-    pub(crate) fn launch<F, Fut>(
-        target: Target,
-        options: Submit,
-        admitted: crate::worker::Admitted,
-        make: F,
-    ) -> Completion<Fut::Output>
-    where
-        F: crate::TaskFactory<Future = Fut> + Send + 'static,
-        Fut: Future + 'static,
-        Fut::Output: Send + 'static,
-    {
-        let worker = admitted.worker().clone();
-        let (job, completion) = Self::job(target, options, admitted, make);
-        worker.push(job);
-        completion
-    }
-
-    /// The job that runs `make` with its admission, not handed over yet.
-    pub(crate) fn job<F, Fut>(
-        target: Target,
-        options: Submit,
-        admitted: crate::worker::Admitted,
-        make: F,
-    ) -> (Job, Completion<Fut::Output>)
-    where
-        F: crate::TaskFactory<Future = Fut> + Send + 'static,
-        Fut: Future + 'static,
-        Fut::Output: Send + 'static,
-    {
-        let key = match target {
-            Target::Key(key) => Some(key),
-            _ => None,
-        };
-        let name = options.name.unwrap_or(std::any::type_name::<F>());
-        Job::new(
-            make,
-            name,
-            key,
-            matches!(target, Target::Worker(_)),
-            admitted,
-        )
+        let admitted = self.try_admit(target, bytes)?;
+        let (start, fail, completion) = Job::prepare(make);
+        Self::push_job(target, name, admitted, start, fail);
+        Ok(completion)
     }
 
     /// Submits from a plain thread and waits for the result: for the C FFI, a
     /// CLI's main, a test. Errors with [`Error::OnWorker`] on a worker.
     #[cfg(not(target_family = "wasm"))]
+    #[track_caller]
     pub fn submit_and_wait<F, Fut>(&self, target: Target, make: F) -> crate::Result<Fut::Output>
     where
         F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
-        crate::completion::block_on(self.submit(target, make))??.wait()
+        if crate::worker::on_worker() {
+            return Err(Error::OnWorker);
+        }
+        let name = std::panic::Location::caller().file();
+        let admitted = self.admit_blocking(target, std::mem::size_of::<F>())?;
+        let (start, fail, completion) = Job::prepare(make);
+        Self::push_job(target, name, admitted, start, fail);
+        completion.wait()
     }
 
     /// Runs code that has to block on one of the blocking pool's
     /// lowest-priority threads, off the workers. Waits while its queue is
     /// full. A pool with no threads (wasm) runs it on its worker. Counted in
     /// [`Stats::blocking_spawned`].
-    pub async fn spawn_blocking<F, T>(&self, f: F) -> crate::Result<Completion<T>>
+    #[track_caller]
+    pub fn spawn_blocking<F, T>(
+        &self,
+        f: F,
+    ) -> impl Future<Output = crate::Result<Completion<T>>> + Send + '_
     where
         F: crate::ValueFactory<T> + Send + 'static,
         T: Send + 'static,
     {
-        let shared = &self.handle.shared;
-        shared.blocking_spawned.fetch_add(1, Ordering::Relaxed);
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(blocking) = &shared.blocking {
-            return blocking.spawn(f).await;
+        let name = std::panic::Location::caller().file();
+        async move {
+            let shared = &self.handle.shared;
+            shared.blocking_spawned.fetch_add(1, Ordering::Relaxed);
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(blocking) = &shared.blocking {
+                return blocking.spawn(name, f).await;
+            }
+            self.submit_with(
+                Target::Worker(0),
+                Submit {
+                    name: Some(name),
+                    bytes: None,
+                },
+                move || async move { f() },
+            )
+            .await
         }
-        let name = std::any::type_name::<F>();
-        self.submit_with(
-            Target::Worker(0),
-            Submit {
-                name: Some(name),
-                bytes: None,
-            },
-            move || async move { f() },
-        )
-        .await
     }
 
     /// Places the calling thread, one the pool did not start (a network
@@ -492,15 +561,16 @@ impl Pool {
     }
 
     /// Stops accepting work and tells every worker to finish what it admitted
-    /// and stop. Returns at once: await [`stopped`](Self::stopped) with a
-    /// deadline, or call [`shutdown_blocking`](Self::shutdown_blocking).
+    /// and stop, and the blocking threads to run the jobs queued and stop.
+    /// Returns at once: await [`stopped`](Self::stopped) with a deadline, or
+    /// call [`shutdown_blocking`](Self::shutdown_blocking).
     pub fn shutdown(&self) {
         self.handle.shared.shutdown();
     }
 
-    /// Completes once every worker has stopped.
-    pub fn stopped(&self) -> LatchWait<'_> {
-        self.handle.shared.stopped.wait()
+    /// Completes once every worker and every blocking thread has stopped.
+    pub fn stopped(&self) -> impl Future<Output = ()> + '_ {
+        self.handle.shared.all_stopped()
     }
 
     /// Tells every worker to stop now: what it has not finished fails with
@@ -509,11 +579,14 @@ impl Pool {
         self.handle.shared.abandon();
     }
 
-    /// [`shutdown`](Self::shutdown), then completes once every worker has
-    /// stopped or the configured deadline passed, from any executor. Past
-    /// the deadline it abandons what is left and returns
-    /// [`Error::TimedOut`]. Called on a worker it returns
+    /// [`shutdown`](Self::shutdown), then completes once every worker and
+    /// every blocking thread has stopped or the configured deadline passed,
+    /// from any executor. Past the deadline it abandons what is left on the
+    /// workers and returns [`Error::TimedOut`]; a blocking job still running
+    /// keeps its thread until it returns. Called on a worker it returns
     /// [`Error::OnWorker`] at once: a worker cannot wait for itself to stop.
+    /// Called from a blocking job it waits out the whole deadline, since that
+    /// job's own thread cannot stop until it returns.
     pub async fn stop(&self) -> crate::Result<()> {
         if crate::worker::on_worker() {
             return Err(Error::OnWorker);
@@ -530,20 +603,27 @@ impl Pool {
 
     /// Waits for `stopped` from a plain thread: a pool must never start
     /// another pool merely to bound its own shutdown.
+    ///
+    /// A caller that cannot start the waiting thread is no worker (checked
+    /// before the stop ran), so it waits under the same deadline itself: a
+    /// stop that gave up because no thread could be started would let a
+    /// blocking job outlive the shutdown without the deadline passing.
     #[cfg(not(target_family = "wasm"))]
     async fn wait_for_stop(&self) -> Result<(), Error> {
         let (sender, completion) = crate::completion::channel();
         let shared = Arc::clone(&self.handle.shared);
         let deadline = self.handle.shutdown_deadline;
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("workers::stop-deadline".to_owned())
             .spawn(move || {
                 sender.send(crate::completion::block_on_timeout(
-                    shared.stopped.wait(),
+                    shared.all_stopped(),
                     deadline,
                 ));
-            })
-            .map_err(|error| Error::Spawn(error.to_string()))?;
+            });
+        if spawned.is_err() {
+            return crate::completion::block_on_timeout(self.stopped(), deadline);
+        }
         completion.await?
     }
 
@@ -555,9 +635,10 @@ impl Pool {
     }
 
     /// [`shutdown`](Self::shutdown), then waits on a plain thread up to the
-    /// configured deadline. Past it, abandons what is left and returns
-    /// [`Error::TimedOut`]; workers still inside a poll are left to stop when
-    /// it returns.
+    /// configured deadline for every worker and every blocking thread to
+    /// stop. Past it, abandons what is left and returns [`Error::TimedOut`];
+    /// workers still inside a poll are left to stop when it returns, and a
+    /// blocking job still running keeps its thread until it returns.
     #[cfg(not(target_family = "wasm"))]
     pub fn shutdown_blocking(&self) -> crate::Result<()> {
         self.shutdown();

@@ -407,7 +407,7 @@
     "id": "go.query.inline_array.read.datetime",
     "verdict": "partial",
     "rust_tests": [
-      "crates/building-blocks/document/tests/encoding_tests.rs::nillable_array_preserves_null_elements"
+      "crates/building-blocks/document/tests/integration/encoding_tests.rs::nillable_array_preserves_null_elements"
     ],
     "evidence": "encoding_tests.rs:337-346 asserts a nillable DateTime array parses RFC 3339 and keeps null elements",
     "note": "Encoding level only. Unverified: query read-back of DateTime arrays, update replacing the whole array, and the `UTC_NOW` element (no test found)."
@@ -425,7 +425,7 @@
     "id": "go.query.inline_array.non-nillable.elements-reject",
     "verdict": "partial",
     "rust_tests": [
-      "crates/building-blocks/document/tests/encoding_tests.rs::non_nillable_arrays_reject_null_elements"
+      "crates/building-blocks/document/tests/integration/encoding_tests.rs::non_nillable_arrays_reject_null_elements"
     ],
     "evidence": "encoding_tests.rs:315-320 asserts a null element in Bool/Int/Float64/Float32/String/DateTime `[T!]` arrays is not converted",
     "note": "Conversion level only. Unverified: the create error `null value provided for non-nillable field`, and a malformed DateTime element failing with `not-a-date` in the message."

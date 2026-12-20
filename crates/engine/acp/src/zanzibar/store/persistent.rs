@@ -17,21 +17,18 @@ use zanzibar::store::{ScopeAttempt, ScopeOutcome};
 use zanzibar::types::{ObjectRef, Policy, Relationship, Subject};
 
 /// Persistent Zanzibar store backed by any Store implementation.
-pub struct PersistentZanzibarStore<S>
-where
-    S: Store,
-{
-    store: NamespacedStore<S>,
+pub struct PersistentZanzibarStore {
+    store: NamespacedStore,
     /// Filled once the policy counter is known to cover every stored policy.
     counter_seeded: regolith::sync::OnceCell<()>,
 }
 
-impl<S> PersistentZanzibarStore<S>
-where
-    S: Store,
-{
+impl PersistentZanzibarStore {
     /// Create from an existing Store with ACP namespace isolation.
-    pub fn from_store(store: Arc<S>) -> Self {
+    pub fn from_store<S>(store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
             store: NamespacedStore::new(store, Namespace::Acpstore),
             counter_seeded: regolith::sync::OnceCell::new(),
@@ -84,7 +81,7 @@ where
 
 // A path is only openable off-wasm; a browser store comes from OPFS or memory.
 #[cfg(not(target_arch = "wasm32"))]
-impl PersistentZanzibarStore<RegolithStore> {
+impl PersistentZanzibarStore {
     /// Open a persistent store at the given path.
     pub fn open(path: &std::path::Path) -> crate::Result<Self> {
         let store = RegolithStore::open(path)
@@ -98,10 +95,7 @@ const POLICY_COUNTER_KEY: &str = "/zanzibar/counter";
 
 const POLICY_PREFIX: &str = "/zanzibar/policy/";
 
-impl<S> PersistentZanzibarStore<S>
-where
-    S: Store,
-{
+impl PersistentZanzibarStore {
     fn policy_key(policy_id: &str) -> String {
         format!("{}{}", POLICY_PREFIX, policy_id)
     }
@@ -133,10 +127,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S> ZanzibarStore for PersistentZanzibarStore<S>
-where
-    S: Store,
-{
+impl ZanzibarStore for PersistentZanzibarStore {
     fn supports_transactions(&self) -> bool {
         true
     }
@@ -150,7 +141,7 @@ where
         mut attempt: ScopeAttempt,
     ) -> Result<Option<ScopeOutcome>> {
         let won = datastore::transact(
-            self.store.inner().as_ref(),
+            self.store.inner(),
             RetryOptions::new(max_attempts),
             move |txn| {
                 let scope: Arc<dyn ZanzibarStore> = Arc::new(
@@ -185,7 +176,7 @@ where
         &self,
         readonly: bool,
     ) -> Result<Option<Box<dyn zanzibar::store::ZanzibarScope>>> {
-        let txn = datastore::BasicTxn::new(self.store.inner().as_ref(), 0, readonly)
+        let txn = datastore::BasicTxn::new(self.store.inner(), 0, readonly)
             .await
             .map_err(|error| Error::Serialization(error.to_string()))?;
         Ok(Some(Box::new(super::transaction::OwnedZanzibarScope(txn))))

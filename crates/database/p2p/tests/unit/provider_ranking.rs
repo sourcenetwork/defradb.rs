@@ -31,7 +31,7 @@ fn context(alternate: bool) -> DagFetchContext {
 
 struct Fixture {
     transport: TestTransport,
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: Arc<DefraBlockstore>,
     root_cid: Cid,
 }
 

@@ -17,6 +17,9 @@ pub enum DocumentAcpConfig {
     /// Document ACP via a vera.rs node.
     #[cfg(feature = "vera")]
     Vera(crate::VeraConfig),
+    /// Document ACP with an operator-pinned ML-DSA finality transition.
+    #[cfg(feature = "vera")]
+    VeraTransition(crate::VeraConfig, crate::Mldsa65FinalityConfig),
     /// Document ACP via a provider the host built.
     #[cfg(feature = "vera")]
     Provider(crate::DocumentAcpProvider),
@@ -39,6 +42,8 @@ impl DocumentAcpConfig {
             #[cfg(feature = "vera")]
             Self::Vera(_) => "NodeBuilder::with_vera",
             #[cfg(feature = "vera")]
+            Self::VeraTransition(..) => "NodeBuilder::with_vera_transition",
+            #[cfg(feature = "vera")]
             Self::Provider(_) => "NodeBuilder::with_document_acp_provider",
             #[cfg(feature = "embedded-vera")]
             Self::EmbeddedVera(_) => "NodeBuilder::with_embedded_vera",
@@ -59,6 +64,7 @@ pub struct HttpConfig {
     pub(crate) router_transform: Option<defra_http::RouterTransform>,
     pub(crate) listener: Option<std::net::TcpListener>,
     pub(crate) collection_management: bool,
+    pub(crate) max_backup_size: u64,
 }
 
 #[cfg(feature = "http")]
@@ -83,6 +89,7 @@ impl HttpConfig {
             router_transform: None,
             listener: None,
             collection_management: false,
+            max_backup_size: defra_http::ServerConfig::default().max_backup_size,
         }
     }
 
@@ -113,6 +120,15 @@ impl HttpConfig {
     /// bound passes keeps running.
     pub fn with_commit_timeout(mut self, timeout: Duration) -> Self {
         self.commit_timeout = timeout;
+        self
+    }
+
+    /// Set the largest backup file a backup import over HTTP accepts, in
+    /// bytes.
+    ///
+    /// `0` sets no cap. With a cap, an import must send a Content-Length.
+    pub fn with_max_backup_size(mut self, bytes: u64) -> Self {
+        self.max_backup_size = bytes;
         self
     }
 
@@ -328,6 +344,11 @@ pub struct SyncTuning {
     /// Seconds between replicator retries, the last one repeating; `None`
     /// keeps the Go-compatible default ladder.
     pub replicator_retry_intervals: Option<Vec<u64>>,
+    /// How often the fallback sweep judges again the composites governance
+    /// deferred and the changes parked on an ACP refusal that nothing else
+    /// released. Default: one minute
+    /// ([`db::merge::governance::SWEEP_INTERVAL`]).
+    pub governance_sweep_interval: std::time::Duration,
 }
 
 #[cfg(feature = "p2p")]
@@ -347,6 +368,7 @@ impl Default for SyncTuning {
             gossip_deferral_peer_bytes: defaults.gossip_deferral_peer_bytes,
             gossip_deferral_total_bytes: defaults.gossip_deferral_total_bytes,
             replicator_retry_intervals: None,
+            governance_sweep_interval: db::merge::governance::SWEEP_INTERVAL,
         }
     }
 }
@@ -459,12 +481,18 @@ pub struct NodeConfig {
     pub index_build_gate: Option<IndexBuildGateHandle>,
     /// The gate collection actions pass after committing their start record.
     pub action_start_gate: Option<ActionStartGateHandle>,
+    /// The gate a backup export passes before it checks each document, and
+    /// tells when its task ends; `None` holds none.
+    pub backup_export_gate: Option<BackupExportGateHandle>,
     /// Documents an index backfill may index in one transaction; `None`
     /// uses the built-in page size.
     pub backfill_batch_docs: Option<usize>,
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner.
     pub commit_gate: Option<CommitGateHandle>,
+    /// The directory store backups go into (`defra.backup.store`); `None`
+    /// refuses them. Unused by a node whose store is in memory.
+    pub backup_dir: Option<std::path::PathBuf>,
 }
 
 impl NodeConfig {
@@ -509,6 +537,24 @@ impl std::fmt::Debug for IndexBuildGateHandle {
 }
 
 impl PartialEq for IndexBuildGateHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// An embedder's [`db::backup::ExportGate`], compared by identity.
+#[derive(Clone)]
+pub struct BackupExportGateHandle(pub Arc<dyn db::backup::ExportGate>);
+
+impl std::fmt::Debug for BackupExportGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BackupExportGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for BackupExportGateHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

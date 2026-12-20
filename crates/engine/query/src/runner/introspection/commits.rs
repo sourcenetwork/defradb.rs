@@ -97,6 +97,14 @@ pub(super) fn build_commit_count_field_arg() -> Enum {
         .item(EnumItem::new("links").description(d::COMMIT_LINKS))
 }
 
+/// Build the CommitStatus enum, the values of `Commit.status`.
+pub(super) fn build_commit_status_enum() -> Enum {
+    defra_core::DocumentStatus::ALL.into_iter().fold(
+        Enum::new("CommitStatus").description(d::COMMIT_STATUS),
+        |status, value| status.item(EnumItem::new(value.commit_status_name())),
+    )
+}
+
 /// Build the commitNumericFieldArg enum.
 pub(super) fn build_commit_numeric_field_arg() -> Enum {
     Enum::new("commitNumericFieldArg")

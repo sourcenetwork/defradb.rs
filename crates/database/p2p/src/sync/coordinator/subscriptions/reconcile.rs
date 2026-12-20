@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{Shared, TopicChange};
-use crate::transport::P2PTransport;
 use futures::FutureExt;
 
 pub(super) const RECONCILE_RETRY_MIN: Duration = Duration::from_millis(100);
@@ -27,10 +26,7 @@ enum Pass {
     Failed,
 }
 
-impl<T> Shared<T>
-where
-    T: P2PTransport,
-{
+impl Shared {
     /// Starts the reconciler of a collection, unless one runs already.
     pub(super) fn reconcile(self: &Arc<Self>, collection_id: String) {
         if self

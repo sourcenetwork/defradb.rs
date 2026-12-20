@@ -15,7 +15,7 @@ const SDL: &str = "type U @retention(maxDepth: 1) { n: Int g: Int }";
 /// More documents than one listing page holds, so the prune crosses pages.
 const DOCS: i64 = 150;
 
-async fn set_n(mutator: &AutoCommitMutator<RegolithStore>, doc_id: &DocID, n: i64) {
+async fn set_n(mutator: &AutoCommitMutator, doc_id: &DocID, n: i64) {
     let mut doc = Document::new(parsed(SDL));
     doc.set_id(doc_id.clone());
     doc.set("n", NormalValue::Int(n)).unwrap();

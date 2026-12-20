@@ -187,11 +187,11 @@ fn the_environment_uses_only_the_vera_name() {
             command.env("DEFRA_VERA_ADDRESS", value);
         }
         let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{stderr}"
         );
     }
 }

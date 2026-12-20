@@ -36,8 +36,7 @@ pub trait RefusalLimit {
     fn limit(&self) -> impl Future<Output = Option<u32>>;
 }
 
-/// A limit known without asking anyone: the field's `maxTokens` or a
-/// supported model's published limit.
+/// A limit known without asking anyone: the field's `maxTokens`.
 impl RefusalLimit for Option<u32> {
     fn limit(&self) -> impl Future<Output = Option<u32>> {
         std::future::ready(*self)

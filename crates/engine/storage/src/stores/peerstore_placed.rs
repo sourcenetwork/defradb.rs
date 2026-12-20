@@ -5,12 +5,9 @@
 use std::future::Future;
 
 use super::Peerstore;
-use crate::corekv::{Result, Store};
+use crate::corekv::Result;
 
-impl<S> Clone for Peerstore<S>
-where
-    S: Store,
-{
+impl Clone for Peerstore {
     fn clone(&self) -> Self {
         Self {
             store: self.store.clone(),
@@ -21,10 +18,7 @@ where
     }
 }
 
-impl<S> Peerstore<S>
-where
-    S: Store,
-{
+impl Peerstore {
     /// Runs the calls made through [`run`](Self::run) on `pool`.
     pub fn placed_on(mut self, pool: Option<&workers::Pool>) -> Self {
         self.pool = pool.cloned();
@@ -35,18 +29,13 @@ where
     pub fn pool(&self) -> Option<&workers::Pool> {
         self.pool.as_ref()
     }
-}
 
-impl<S> Peerstore<S>
-where
-    S: Store + 'static,
-{
     /// Runs `call` on this peerstore on the pool it is placed on: in place on
     /// a worker, or without a pool.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn run<T, F, Fut>(&self, call: F) -> Result<T>
     where
-        F: PeerstoreCall<S, Fut> + Send + 'static,
+        F: PeerstoreCall<Fut> + Send + 'static,
         Fut: Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -64,7 +53,7 @@ where
     #[cfg(target_arch = "wasm32")]
     pub async fn run<T, F, Fut>(&self, call: F) -> Result<T>
     where
-        F: PeerstoreCall<S, Fut>,
+        F: PeerstoreCall<Fut>,
         Fut: Future<Output = Result<T>>,
     {
         call(self.clone()).await
@@ -72,18 +61,9 @@ where
 }
 
 /// A call that owns a peerstore for its returned value.
-pub trait PeerstoreCall<S, Output>: FnOnce(Peerstore<S>) -> Output
-where
-    S: Store,
-{
-}
+pub trait PeerstoreCall<Output>: FnOnce(Peerstore) -> Output {}
 
-impl<Call, S, Output> PeerstoreCall<S, Output> for Call
-where
-    S: Store,
-    Call: FnOnce(Peerstore<S>) -> Output + ?Sized,
-{
-}
+impl<Call, Output> PeerstoreCall<Output> for Call where Call: FnOnce(Peerstore) -> Output + ?Sized {}
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {

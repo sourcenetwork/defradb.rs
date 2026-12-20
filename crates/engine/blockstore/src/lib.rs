@@ -38,10 +38,12 @@
 //! let verified_data = blockstore.get(&cid).await?; // Will verify hash
 //! ```
 
+mod dyn_blockstore;
 mod error;
 mod traits;
 mod verify;
 
+pub use dyn_blockstore::DynBlockstore;
 pub use error::{Error, Result};
 pub use traits::Blockstore;
 pub use verify::verify_block_cid;
@@ -60,6 +62,24 @@ use storage::stores::BlockWrite;
 use storage::stores::Blockstore as InternalBlockstore;
 use tracing::instrument;
 
+/// Runs `$body` on `$pool` on native; on wasm the browser page thread is the
+/// single worker so it runs in place.
+macro_rules! run_on_pool {
+    ($pool:expr, $body:expr) => {{
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            workers::run_on($pool, workers::Target::LeastLoaded, move || $body)
+                .await
+                .map_err(pool_error)?
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = $pool;
+            $body.await
+        }
+    }};
+}
+
 /// DefraDB blockstore implementation
 ///
 /// Wraps the internal storage::stores::Blockstore with a clean public API.
@@ -70,11 +90,8 @@ use tracing::instrument;
 /// blocks and merge marks. A read is zero-copy: the `Bytes` it returns hold
 /// the engine's own bytes, which stay unchanged for as long as they are held,
 /// whatever the store does after.
-pub struct DefraBlockstore<S>
-where
-    S: Store,
-{
-    store: InternalBlockstore<S>,
+pub struct DefraBlockstore {
+    store: InternalBlockstore,
     /// Whether to verify hash on read
     rehash: AtomicBool,
     /// The engine retry policy every block write runs under.
@@ -84,10 +101,7 @@ where
     pool: Option<workers::Pool>,
 }
 
-impl<S> fmt::Debug for DefraBlockstore<S>
-where
-    S: Store,
-{
+impl fmt::Debug for DefraBlockstore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DefraBlockstore")
             .field("rehash", &self.rehash.load(Ordering::Relaxed))
@@ -95,10 +109,7 @@ where
     }
 }
 
-impl<S> DefraBlockstore<S>
-where
-    S: Store + 'static,
-{
+impl DefraBlockstore {
     /// Create a new blockstore
     ///
     /// # Arguments
@@ -107,7 +118,10 @@ where
     /// * `is_p2p` - If true, enables merge tracking for P2P synchronization.
     ///   Blocks put in P2P mode are initially marked as "unmerged"
     ///   until explicitly merged via `mark_as_merged`.
-    pub fn new(store: Arc<S>, is_p2p: bool) -> Self {
+    pub fn new<S>(store: Arc<S>, is_p2p: bool) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
             store: InternalBlockstore::new(store, is_p2p),
             rehash: AtomicBool::new(false),
@@ -123,43 +137,13 @@ where
         self
     }
 
-    /// Runs `call` with the store on the pool the blockstore is placed on: in
-    /// place on a worker, or without a pool.
-    #[cfg(not(target_arch = "wasm32"))]
-    async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
-    where
-        F: BlockstoreCall<S, Fut> + Send + 'static,
-        Fut: std::future::Future<Output = Result<T>> + 'static,
-        T: Send + 'static,
-    {
-        let store = self.store.clone();
-        workers::run_on(
-            self.pool.as_ref(),
-            workers::Target::LeastLoaded,
-            move || call(store),
-        )
-        .await
-        .map_err(|error| Error::Internal(error.report("block store call").to_string()))?
-    }
-
-    /// A browser's one worker is the page's thread: the call runs in place.
-    #[cfg(target_arch = "wasm32")]
-    async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
-    where
-        F: BlockstoreCall<S, Fut>,
-        Fut: std::future::Future<Output = Result<T>>,
-    {
-        call(self.store.clone()).await
-    }
-
     /// Writes `writes` in one engine transaction, on the pool.
     async fn write(&self, writes: Vec<BlockWrite>) -> Result<()> {
-        let retry = self.retry;
-        self.on_pool(move |store| async move {
+        let (store, retry) = (self.store.clone(), self.retry);
+        run_on_pool!(self.pool.as_ref(), async move {
             store.write_blocks(retry, writes).await?;
             Ok(())
         })
-        .await
     }
 
     /// Re-run a conflicting block write up to `max_txn_retries` times, the
@@ -225,19 +209,14 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> Blockstore for DefraBlockstore<S>
-where
-    S: Store + 'static,
-{
+impl Blockstore for DefraBlockstore {
     #[instrument(level = "trace", skip(self))]
     async fn get(&self, cid: &Cid) -> Result<Option<Bytes>> {
-        let at = *cid;
-        let result = self
-            .on_pool(move |store| async move {
-                let txn = store.new_txn(true).await?;
-                Ok(block_txn(&*txn)?.get_block(&at).await?)
-            })
-            .await?;
+        let (store, at) = (self.store.clone(), *cid);
+        let result = run_on_pool!(self.pool.as_ref(), async move {
+            let txn = store.new_txn(true).await?;
+            Ok::<_, Error>(block_txn(&*txn)?.get_block(&at).await?)
+        })?;
 
         if self.rehash.load(Ordering::Acquire) {
             if let Some(ref data) = result {
@@ -272,20 +251,19 @@ where
     }
 
     async fn has(&self, cid: &Cid) -> Result<bool> {
-        let at = *cid;
-        self.on_pool(move |store| async move {
+        let (store, at) = (self.store.clone(), *cid);
+        run_on_pool!(self.pool.as_ref(), async move {
             let txn = store.new_txn(true).await?;
             Ok(block_txn(&*txn)?.has_block(&at).await?)
         })
-        .await
     }
 
     async fn has_many(&self, cids: &[Cid]) -> Result<Vec<bool>> {
         if cids.is_empty() {
             return Ok(Vec::new());
         }
-        let cids = cids.to_vec();
-        self.on_pool(move |store| async move {
+        let (store, cids) = (self.store.clone(), cids.to_vec());
+        run_on_pool!(self.pool.as_ref(), async move {
             let txn = store.new_txn(true).await?;
             let bs_txn = block_txn(&*txn)?;
             let mut present = Vec::with_capacity(cids.len());
@@ -294,7 +272,6 @@ where
             }
             Ok(present)
         })
-        .await
     }
 
     async fn delete(&self, cid: &Cid) -> Result<()> {
@@ -302,17 +279,16 @@ where
     }
 
     async fn get_size(&self, cid: &Cid) -> Result<Option<usize>> {
-        let block_key = BlockstoreKey::new(*cid);
-        self.on_pool(move |store| async move {
+        let (store, block_key) = (self.store.clone(), BlockstoreKey::new(*cid));
+        run_on_pool!(self.pool.as_ref(), async move {
             let txn = store.new_txn(true).await?;
             Ok(txn.get_size(&block_key.bytes()).await?)
         })
-        .await
     }
 
     async fn all_cids(&self) -> Result<Vec<Cid>> {
-        self.on_pool(|store| async move { all_cids(&store).await })
-            .await
+        let store = self.store.clone();
+        run_on_pool!(self.pool.as_ref(), async move { all_cids(&store).await })
     }
 
     fn hash_on_read(&self, enabled: bool) {
@@ -320,8 +296,8 @@ where
     }
 
     async fn is_merged(&self, cid: &Cid) -> Result<bool> {
-        let at = *cid;
-        self.on_pool(move |store| async move {
+        let (store, at) = (self.store.clone(), *cid);
+        run_on_pool!(self.pool.as_ref(), async move {
             let txn = store.new_txn(true).await?;
             let bs_txn = block_txn(&*txn)?;
             if !bs_txn.has_block(&at).await? {
@@ -329,7 +305,6 @@ where
             }
             Ok(bs_txn.is_merged(&at).await?)
         })
-        .await
     }
 
     async fn mark_as_merged(&self, cid: &Cid) -> Result<()> {
@@ -345,11 +320,11 @@ where
     }
 
     async fn get_unmerged(&self) -> Result<Vec<Cid>> {
-        self.on_pool(|store| async move {
+        let store = self.store.clone();
+        run_on_pool!(self.pool.as_ref(), async move {
             let txn = store.new_txn(true).await?;
             Ok(block_txn(&*txn)?.get_unmerged_cids().await?)
         })
-        .await
     }
 }
 
@@ -361,10 +336,7 @@ fn block_txn(txn: &dyn storage::corekv::Txn) -> Result<&BlockstoreTxn> {
 }
 
 /// Every block's CID, skipping the merge markers.
-async fn all_cids<S>(store: &InternalBlockstore<S>) -> Result<Vec<Cid>>
-where
-    S: Store,
-{
+async fn all_cids(store: &InternalBlockstore) -> Result<Vec<Cid>> {
     let txn = store.new_txn(true).await?;
 
     // Iterate all keys that don't start with merge prefix
@@ -395,19 +367,11 @@ where
     Ok(cids)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn pool_error(error: workers::Error) -> Error {
+    Error::Internal(error.report("block store call").to_string())
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "placed_tests.rs"]
 mod placed_tests;
-
-trait BlockstoreCall<S, Output>: FnOnce(InternalBlockstore<S>) -> Output
-where
-    S: Store,
-{
-}
-
-impl<Call, S, Output> BlockstoreCall<S, Output> for Call
-where
-    S: Store,
-    Call: FnOnce(InternalBlockstore<S>) -> Output + ?Sized,
-{
-}

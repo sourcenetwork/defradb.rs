@@ -1,45 +1,34 @@
-//! [`Client`] over one node's database: its transaction registry, the runner
-//! its exports read through and its document ACP.
+//! [`Client`] over one node's database: its transaction registry and its
+//! document ACP.
 
 use std::sync::Arc;
 
 use defra_core::RequestContext;
 use identity::Did;
-use query::{QueryExecutor, QueryLimits};
+use query::QueryLimits;
 use schema::{CollectionSelector, CollectionVersion};
-use storage::corekv::Store;
 
 use super::Client;
-use crate::backup::{ImportHost, ImportStats};
 use crate::block::BlockError;
 use crate::{
     DbTransactionRegistry, DocAcpError, DocRelationship, DocumentRelationships, RelationshipChange,
 };
 
 /// The client API of one node.
-pub struct DbClient<S>
-where
-    S: Store + 'static,
-{
-    registry: Arc<DbTransactionRegistry<S>>,
-    runner: Arc<dyn QueryExecutor>,
+pub struct DbClient {
+    registry: Arc<DbTransactionRegistry>,
     document_acp: Arc<dyn acp::DocumentACP>,
     /// `None` on a node that runs without document ACP.
-    relationships: Option<DocumentRelationships<S>>,
+    relationships: Option<DocumentRelationships>,
     query_limits: QueryLimits,
 }
 
-impl<S> DbClient<S>
-where
-    S: Store + 'static,
-{
-    /// The client API over `registry`, exporting through `runner`, deciding
-    /// document access through `document_acp`, the document ACP the node
-    /// installed on its database, and parsing view queries within
-    /// `query_limits`.
+impl DbClient {
+    /// The client API over `registry`, deciding document access through
+    /// `document_acp`, the document ACP the node installed on its database,
+    /// and parsing view queries within `query_limits`.
     pub fn new(
-        registry: Arc<DbTransactionRegistry<S>>,
-        runner: Arc<dyn QueryExecutor>,
+        registry: Arc<DbTransactionRegistry>,
         document_acp: Arc<dyn acp::DocumentACP>,
         query_limits: QueryLimits,
     ) -> Self {
@@ -49,7 +38,6 @@ where
                 Arc::clone(&document_acp),
             )),
             registry,
-            runner,
             document_acp,
             query_limits,
         }
@@ -62,7 +50,7 @@ where
         self
     }
 
-    fn relationships(&self) -> crate::Result<&DocumentRelationships<S>> {
+    fn relationships(&self) -> crate::Result<&DocumentRelationships> {
         self.relationships
             .as_ref()
             .ok_or_else(|| DocAcpError::NotEnabled.into())
@@ -87,10 +75,7 @@ fn block_caller(context: &RequestContext) -> crate::Result<acp::Identity> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S> Client for DbClient<S>
-where
-    S: Store + 'static,
-{
+impl Client for DbClient {
     async fn add_collection(
         &self,
         context: &RequestContext,
@@ -131,29 +116,57 @@ where
         self.registry.gc_downsample_views_as(context, names).await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn export_backup(
         &self,
         context: &RequestContext,
-        collections: &[String],
-        pretty: bool,
-    ) -> crate::Result<String> {
-        crate::backup::export_database_as(
+        options: crate::backup::ExportOptions,
+    ) -> crate::Result<crate::backup::BackupStream> {
+        crate::backup::export_backup_as(context, self.registry.db(), options).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn may_export_backup(&self, context: &RequestContext) -> crate::Result<()> {
+        crate::backup::may(
             context,
             self.registry.db(),
-            &self.runner,
-            collections,
-            pretty,
+            acp::nac::NodePermission::BackupExport,
+            crate::DevelopmentOperation::BackupExport,
         )
         .await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn import_backup(
         &self,
         context: &RequestContext,
-        host: &dyn ImportHost,
-        data: &str,
-    ) -> crate::Result<ImportStats> {
-        crate::backup::import_database_as(context, self.registry.db(), host, data).await
+    ) -> crate::Result<crate::backup::BackupUpload> {
+        crate::backup::import_backup_as(context, self.registry.db()).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn create_store_backup(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<crate::backup::ListedStoreBackup> {
+        crate::backup::create_store_backup_as(context, self.registry.db()).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn list_store_backups(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<Vec<crate::backup::ListedStoreBackup>> {
+        crate::backup::list_store_backups_as(context, self.registry.db()).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn purge_store_backups(
+        &self,
+        context: &RequestContext,
+        keep: usize,
+    ) -> crate::Result<()> {
+        crate::backup::purge_store_backups_as(context, self.registry.db(), keep).await
     }
 
     async fn print_dump(&self, context: &RequestContext) -> crate::Result<Vec<String>> {

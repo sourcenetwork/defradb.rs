@@ -43,6 +43,11 @@ pub trait AggregateOp: Send + Sync + 'static {
     /// Initialize accumulator state
     fn init_accumulator() -> Self::Accumulator;
 
+    /// Initialize SUM using the declared precision, even for whole Float values.
+    fn init_accumulator_as(_float: bool) -> Self::Accumulator {
+        Self::init_accumulator()
+    }
+
     /// Accumulate a value from a document field
     fn accumulate(acc: &mut Self::Accumulator, value: Option<&JsonValue>);
 
@@ -79,6 +84,8 @@ where
     field_index: usize,
     /// Index in the document where result should be stored
     aggregate_index: usize,
+    /// Whether the target field stores floating-point numbers
+    float: bool,
     /// Accumulator state for non-grouped mode
     accumulator: Op::Accumulator,
     /// Current document with result
@@ -119,6 +126,7 @@ where
             document_mapping,
             field_index,
             aggregate_index,
+            float: false,
             accumulator: Op::init_accumulator(),
             current_doc: Doc::default(),
             done: false,
@@ -140,6 +148,13 @@ where
         aggregate_index: usize,
     ) -> Self {
         Self::new_with_field(source, document_mapping, 0, aggregate_index)
+    }
+
+    /// Use floating arithmetic even if every projected value is whole.
+    pub fn with_float(mut self, float: bool) -> Self {
+        self.float = float;
+        self.accumulator = Op::init_accumulator_as(float);
+        self
     }
 
     pub fn with_child_aggregate_source(mut self, group_index: usize, field_name: String) -> Self {
@@ -200,7 +215,7 @@ where
     Op: AggregateOp,
 {
     async fn init(&mut self) -> Result<()> {
-        self.accumulator = Op::init_accumulator();
+        self.accumulator = Op::init_accumulator_as(self.float);
         self.done = false;
         self.started = false;
         self.grouped_mode = false;
@@ -231,7 +246,7 @@ where
                 return Ok(false);
             }
             let doc = self.source.value();
-            let mut acc = Op::init_accumulator();
+            let mut acc = Op::init_accumulator_as(self.float);
             if let Some(JsonValue::Array(items)) = doc.get(group_index) {
                 Op::accumulate_from_group(&mut acc, items, field_name);
             }
@@ -263,7 +278,7 @@ where
             if let Some(group_docs) = self.source.current_group_docs() {
                 self.grouped_mode = true;
                 let filtered = self.filter_and_limit_docs(group_docs);
-                let mut acc = Op::init_accumulator();
+                let mut acc = Op::init_accumulator_as(self.float);
                 for doc in &filtered {
                     if Op::REQUIRES_FIELD_INDEX {
                         Op::accumulate(&mut acc, doc.get(self.field_index));

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use p2p::sync::{FAILURE_RECORDER_LANES, FAILURE_RECORDER_LANE_CAPACITY};
-use p2p::transport::{P2PTransport, PeerAddr, PeerId};
+use p2p::transport::{DynTransport, P2PTransport, PeerAddr, PeerId};
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 
 use crate::TransportDocPusher;
@@ -65,14 +65,11 @@ pub use crate::retry_tasks::FailureRecorder;
 /// run beside each other; different peers' transactions commit together and
 /// share their device syncs (#3471, `RetryRecorderLanes.tla`). `stats` counts
 /// what the lanes hold and do.
-pub fn spawn_failure_recorder<S>(
-    peerstore: storage::stores::Peerstore<S>,
+pub fn spawn_failure_recorder(
+    peerstore: storage::stores::Peerstore,
     mut failures: p2p::sync::PushFailureReceiver,
     stats: Arc<p2p::sync::FailureRecorderStats>,
-) -> FailureRecorder
-where
-    S: storage::corekv::Store + 'static,
-{
+) -> FailureRecorder {
     let pool = peerstore.pool().cloned();
     let record = async move {
         let (lanes, inboxes): (Vec<_>, Vec<_>) = (0..FAILURE_RECORDER_LANES)
@@ -119,14 +116,12 @@ fn lane_of(hasher: &rapidhash::fast::RandomState, peer_id: &str) -> usize {
 /// One lane: take every record waiting, split them by peer in the order they
 /// came, and record the peers at once; the next round starts when this one is
 /// done.
-async fn run_lane<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+async fn run_lane(
+    peerstore: &storage::stores::Peerstore,
     stats: &p2p::sync::FailureRecorderStats,
     lane: usize,
     inbox: regolith::sync::BoundedReceiver<p2p::sync::PushFailure>,
-) where
-    S: storage::corekv::Store,
-{
+) {
     while let Some(first) = inbox.recv_async().await {
         let mut peers: Vec<Vec<p2p::sync::PushFailure>> = Vec::new();
         let mut next = Some(first);
@@ -156,13 +151,11 @@ async fn run_lane<S>(
 
 /// One peer's records in order: a run of marker registrations and
 /// acknowledgements as one transaction, any other record on its own.
-async fn record_peer<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+async fn record_peer(
+    peerstore: &storage::stores::Peerstore,
     stats: &p2p::sync::FailureRecorderStats,
     records: Vec<p2p::sync::PushFailure>,
-) where
-    S: storage::corekv::Store,
-{
+) {
     let mut run = Vec::new();
     for failure in records {
         if scope_record(&failure).is_some() {
@@ -201,13 +194,11 @@ fn scope_record(failure: &p2p::sync::PushFailure) -> Option<storage::stores::Sco
 /// failed shared transaction writes nothing and each record runs as its own
 /// single call ([`storage::stores::Peerstore::record_scopes`]), so an error
 /// costs only the record it belongs to.
-async fn record_run<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+async fn record_run(
+    peerstore: &storage::stores::Peerstore,
     stats: &p2p::sync::FailureRecorderStats,
     mut run: Vec<p2p::sync::PushFailure>,
-) where
-    S: storage::corekv::Store,
-{
+) {
     if run.len() <= 1 {
         if let Some(failure) = run.pop() {
             record_failure(peerstore, stats, failure).await;
@@ -239,13 +230,11 @@ async fn record_run<S>(
 
 /// Records one push failure on the peerstore: its marker, the generation its
 /// sender waits for, and the replicator's status.
-async fn record_failure<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+async fn record_failure(
+    peerstore: &storage::stores::Peerstore,
     stats: &p2p::sync::FailureRecorderStats,
     mut failure: p2p::sync::PushFailure,
-) where
-    S: storage::corekv::Store,
-{
+) {
     let durable_tx = failure.durable_tx.take();
 
     if failure.admission_only {
@@ -385,10 +374,7 @@ async fn record_failure<S>(
 
 /// Activate a dormant durable peer schedule after either transport reconnects,
 /// on the pool `peerstore` is placed on.
-pub async fn activate_retry_peer<S>(peerstore: &storage::stores::Peerstore<S>, peer_id: &PeerId)
-where
-    S: storage::corekv::Store + 'static,
-{
+pub async fn activate_retry_peer(peerstore: &storage::stores::Peerstore, peer_id: &PeerId) {
     let peer = peer_id.as_str().to_owned();
     let activated = peerstore
         .run(move |peerstore| async move { peerstore.activate_retry_peer(&peer).await })
@@ -404,14 +390,11 @@ where
     }
 }
 
-async fn redial_replicator<S, T>(
-    peerstore: &storage::stores::Peerstore<S>,
-    transport: &T,
+async fn redial_replicator(
+    peerstore: &storage::stores::Peerstore,
+    transport: &DynTransport,
     peer_id: &PeerId,
-) where
-    S: storage::corekv::Store + 'static,
-    T: P2PTransport,
-{
+) {
     let peer = peer_id.as_str().to_owned();
     let replicator = peerstore
         .run(move |peerstore| async move { peerstore.get_replicator(&peer).await })
@@ -481,14 +464,11 @@ impl ReconnectProbe {
 /// probe never writes the retry schedule: a successful dial raises
 /// `PeerConnected`, and that event remains the signal that activates the
 /// durable markers (`activate_retry_peer`).
-async fn run_reconnect_pass<S, T>(
-    peerstore: &storage::stores::Peerstore<S>,
-    transport: &T,
+async fn run_reconnect_pass(
+    peerstore: &storage::stores::Peerstore,
+    transport: &DynTransport,
     probes: &mut RapidHashMap<String, ReconnectProbe>,
-) where
-    S: storage::corekv::Store + 'static,
-    T: P2PTransport,
-{
+) {
     let Ok(peers) = retry_peers(peerstore).await else {
         return;
     };
@@ -528,16 +508,26 @@ async fn run_reconnect_pass<S, T>(
 }
 
 /// Run one marker-plus-rederive retry pass for any transport.
-pub async fn run_retry_pass<S, T>(
-    peerstore: &storage::stores::Peerstore<S>,
+pub async fn run_retry_pass<T>(
+    peerstore: &storage::stores::Peerstore,
     transport: &T,
     doc_pusher: &Arc<dyn TransportDocPusher>,
     se_repusher: Option<&Arc<dyn db::merge::SeArtifactRepusher>>,
     force: bool,
 ) where
-    S: storage::corekv::Store + 'static,
     T: P2PTransport,
 {
+    let transport = DynTransport::from_transport(transport.clone());
+    run_retry_pass_erased(peerstore, &transport, doc_pusher, se_repusher, force).await
+}
+
+async fn run_retry_pass_erased(
+    peerstore: &storage::stores::Peerstore,
+    transport: &DynTransport,
+    doc_pusher: &Arc<dyn TransportDocPusher>,
+    se_repusher: Option<&Arc<dyn db::merge::SeArtifactRepusher>>,
+    force: bool,
+) {
     if let Err(error) = doc_pusher.recover_replicator_installs().await {
         tracing::warn!(%error, "failed to recover interrupted replicator installs");
     }
@@ -794,26 +784,20 @@ impl PassReport {
 }
 
 /// The peers with a durable retry schedule.
-async fn retry_peers<S>(
-    peerstore: &storage::stores::Peerstore<S>,
-) -> storage::corekv::Result<Vec<(String, bytes::Bytes)>>
-where
-    S: storage::corekv::Store + 'static,
-{
+async fn retry_peers(
+    peerstore: &storage::stores::Peerstore,
+) -> storage::corekv::Result<Vec<(String, bytes::Bytes)>> {
     peerstore
         .run(|peerstore| async move { peerstore.get_replicator_retry_peers().await })
         .await
 }
 
 /// Up to `limit` of `peer`'s retry markers, in dispatch order.
-async fn retry_page<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+async fn retry_page(
+    peerstore: &storage::stores::Peerstore,
     peer: &str,
     limit: usize,
-) -> storage::corekv::Result<Vec<storage::stores::PushRetryMarker>>
-where
-    S: storage::corekv::Store + 'static,
-{
+) -> storage::corekv::Result<Vec<storage::stores::PushRetryMarker>> {
     let peer = peer.to_owned();
     peerstore
         .run(move |peerstore| async move { peerstore.get_retry_page(&peer, limit).await })
@@ -821,13 +805,10 @@ where
 }
 
 /// `peer`'s retry schedule.
-async fn retry_info<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+async fn retry_info(
+    peerstore: &storage::stores::Peerstore,
     peer: &str,
-) -> storage::corekv::Result<Option<bytes::Bytes>>
-where
-    S: storage::corekv::Store + 'static,
-{
+) -> storage::corekv::Result<Option<bytes::Bytes>> {
     let peer = peer.to_owned();
     peerstore
         .run(move |peerstore| async move { peerstore.get_retry_info(&peer).await })
@@ -836,16 +817,13 @@ where
 
 /// Moves `peer`'s schedule on one rung, or to `delay`, and its cursor past
 /// `resume_after`.
-async fn reschedule<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+async fn reschedule(
+    peerstore: &storage::stores::Peerstore,
     peer: &str,
     incarnation: u64,
     delay: Option<Duration>,
     resume_after: Option<&storage::stores::PushRetryMarker>,
-) -> storage::corekv::Result<bool>
-where
-    S: storage::corekv::Store + 'static,
-{
+) -> storage::corekv::Result<bool> {
     let peer = peer.to_owned();
     let resume_after = resume_after.cloned();
     peerstore
@@ -864,14 +842,12 @@ where
 
 /// Ends `peer`'s pass: clears its schedule when it is complete, and records
 /// its status.
-async fn finish_peer<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+async fn finish_peer(
+    peerstore: &storage::stores::Peerstore,
     peer_id: &str,
     incarnation: u64,
     complete: bool,
-) where
-    S: storage::corekv::Store + 'static,
-{
+) {
     let peer = peer_id.to_owned();
     let _ = peerstore
         .run(move |peerstore| async move {
@@ -881,14 +857,12 @@ async fn finish_peer<S>(
         .await;
 }
 
-async fn record_peer_finished<S>(
-    peerstore: &storage::stores::Peerstore<S>,
+async fn record_peer_finished(
+    peerstore: &storage::stores::Peerstore,
     peer_id: &str,
     incarnation: u64,
     complete: bool,
-) where
-    S: storage::corekv::Store,
-{
+) {
     let status = if complete {
         let _ = peerstore
             .clear_retry_peer_for_incarnation(peer_id, incarnation)
@@ -910,23 +884,19 @@ async fn record_peer_finished<S>(
 /// Run the one durable retry clock used by CLI, embedded, and defra-node, on
 /// the network edge `edge`: its timers and transport waits run there, its
 /// storage calls on the pool the peerstore is placed on.
-pub fn spawn_retry_loop<S, T>(
-    peerstore: storage::stores::Peerstore<S>,
-    transport: T,
+pub fn spawn_retry_loop(
+    peerstore: storage::stores::Peerstore,
+    transport: DynTransport,
     doc_pusher: Arc<dyn TransportDocPusher>,
     se_repusher: Option<Arc<dyn db::merge::SeArtifactRepusher>>,
     edge: &edge::Edge,
-) -> crate::RetryTask
-where
-    S: storage::corekv::Store + 'static,
-    T: P2PTransport,
-{
+) -> crate::RetryTask {
     let clock = edge.clone();
     let sweeps = async move {
         let replay = async {
             loop {
                 clock.sleep(p2p::sync::PERSISTED_RETRY_SWEEP_INTERVAL).await;
-                run_retry_pass(
+                run_retry_pass_erased(
                     &peerstore,
                     &transport,
                     &doc_pusher,
@@ -1252,7 +1222,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn in_memory_peerstore() -> storage::stores::Peerstore<storage::backends::RegolithStore> {
+    fn in_memory_peerstore() -> storage::stores::Peerstore {
         storage::stores::Peerstore::new(Arc::new(
             storage::backends::RegolithStore::in_memory().unwrap(),
         ))
@@ -1260,11 +1230,7 @@ pub(crate) mod tests {
 
     /// One replicator peer carrying a pending document marker, which is what
     /// puts it in `get_replicator_retry_peers`.
-    async fn seed_retry_peer(
-        peerstore: &storage::stores::Peerstore<storage::backends::RegolithStore>,
-        peer_id: &str,
-        address: &str,
-    ) {
+    async fn seed_retry_peer(peerstore: &storage::stores::Peerstore, peer_id: &str, address: &str) {
         let replicator = ReplicatorInfo::from_raw(
             peer_id.to_string(),
             vec!["collection-a".to_string()],
@@ -1287,10 +1253,7 @@ pub(crate) mod tests {
             .unwrap();
     }
 
-    async fn next_retry_unix(
-        peerstore: &storage::stores::Peerstore<storage::backends::RegolithStore>,
-        peer_id: &str,
-    ) -> u64 {
+    async fn next_retry_unix(peerstore: &storage::stores::Peerstore, peer_id: &str) -> u64 {
         let bytes = peerstore.get_retry_info(peer_id).await.unwrap().unwrap();
         storage::stores::RetryInfo::from_bytes(&bytes)
             .unwrap()
@@ -1306,7 +1269,12 @@ pub(crate) mod tests {
         let transport = FakeTransport::new(None);
         let mut probes = RapidHashMap::new();
 
-        run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(transport.clone()),
+            &mut probes,
+        )
+        .await;
 
         assert_eq!(transport.observations.load(Ordering::SeqCst), 1);
         assert!(
@@ -1332,7 +1300,12 @@ pub(crate) mod tests {
 
         let transport = FakeTransport::new(Some(Vec::new()));
         let mut probes = RapidHashMap::new();
-        run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(transport.clone()),
+            &mut probes,
+        )
+        .await;
 
         assert_eq!(transport.dialled().len(), 1, "the peer is still probed");
         assert_eq!(
@@ -1351,7 +1324,12 @@ pub(crate) mod tests {
         let mut probes = RapidHashMap::new();
 
         let start = p2p::rt::time::Instant::now();
-        run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(transport.clone()),
+            &mut probes,
+        )
+        .await;
 
         assert_eq!(
             transport.dialled().len(),
@@ -1377,10 +1355,20 @@ pub(crate) mod tests {
         // Each pass takes a bounded bite, and consecutive passes walk the rest
         // of the fleet rather than re-dialling the peers already probed.
         for pass in 1..=5 {
-            run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+            run_reconnect_pass(
+                &peerstore,
+                &DynTransport::from_transport(transport.clone()),
+                &mut probes,
+            )
+            .await;
             assert_eq!(transport.dialled().len(), RECONNECT_DIALS_PER_PASS * pass);
         }
-        run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(transport.clone()),
+            &mut probes,
+        )
+        .await;
         assert_eq!(
             transport.dialled().len(),
             peers,
@@ -1396,27 +1384,46 @@ pub(crate) mod tests {
         let disconnected = FakeTransport::new(Some(Vec::new()));
         let mut probes = RapidHashMap::new();
 
-        run_reconnect_pass(&peerstore, &disconnected, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(disconnected.clone()),
+            &mut probes,
+        )
+        .await;
         assert_eq!(disconnected.dialled().len(), 1);
         assert_eq!(probes["peer-a"].backoff, RECONNECT_BACKOFF_MIN * 2);
 
-        run_reconnect_pass(&peerstore, &disconnected, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(disconnected.clone()),
+            &mut probes,
+        )
+        .await;
         assert_eq!(disconnected.dialled().len(), 1, "still inside the backoff");
 
         nuclei::time::advance(RECONNECT_BACKOFF_MIN).await;
-        run_reconnect_pass(&peerstore, &disconnected, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(disconnected.clone()),
+            &mut probes,
+        )
+        .await;
         assert_eq!(disconnected.dialled().len(), 2);
         assert_eq!(probes["peer-a"].backoff, RECONNECT_BACKOFF_MIN * 4);
 
         // `PeerConnected` is what activates the durable markers. Once the peer
         // is back, the probe's only job is to forget its backoff.
         let connected = FakeTransport::new(Some(vec![PeerId::new("peer-a".to_string())]));
-        run_reconnect_pass(&peerstore, &connected, &mut probes).await;
+        run_reconnect_pass(
+            &peerstore,
+            &DynTransport::from_transport(connected.clone()),
+            &mut probes,
+        )
+        .await;
         assert!(connected.dialled().is_empty());
         assert!(probes.is_empty());
     }
 
-    #[cfg(feature = "pinc")]
     mod pinc_probe {
         use std::future::Future;
         use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -1459,7 +1466,12 @@ pub(crate) mod tests {
                 task.await.unwrap();
 
                 let mut probes = RapidHashMap::new();
-                run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+                run_reconnect_pass(
+                    &peerstore,
+                    &DynTransport::from_transport(transport.clone()),
+                    &mut probes,
+                )
+                .await;
 
                 assert!(
                     probes.is_empty(),
@@ -1495,7 +1507,12 @@ pub(crate) mod tests {
                 let local_addr = transport.listen_addresses().await.unwrap()[0].clone();
 
                 let mut probes = RapidHashMap::new();
-                run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+                run_reconnect_pass(
+                    &peerstore,
+                    &DynTransport::from_transport(transport.clone()),
+                    &mut probes,
+                )
+                .await;
 
                 // The pass returns only after its dial failed or timed out,
                 // so the dial's first packet is already in the socket.

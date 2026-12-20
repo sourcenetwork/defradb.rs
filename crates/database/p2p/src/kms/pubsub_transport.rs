@@ -22,7 +22,7 @@ use tracing::{debug, warn};
 use crate::peer_identity::PeerIdentityResolver;
 use crate::pubsub_rpc::{derive_request_id, Correlator, InternalResponse, PublishOptions};
 use crate::topics::{DefraTopic, ENCRYPTION_TOPIC, HYBRID_ENCRYPTION_TOPIC};
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::{DynTransport, P2PTransport, PeerId};
 
 /// Upper bound on how long `send_request` waits for at least one peer to be
 /// known as an encryption-topic subscriber before publishing. A peer's join
@@ -55,17 +55,14 @@ const REPUBLISH_INTERVAL: Duration = Duration::from_secs(1);
 /// replay parallelism bound: each buffered request replays as its own task.
 const PENDING_CAP: usize = 32;
 
-/// Gossip-backed `KeyTransport`, generic over the underlying P2P transport.
+/// Gossip-backed `KeyTransport` over [`DynTransport`].
 ///
 /// Outgoing fetches are correlated by request-CID via [`Correlator`]; replies
 /// arrive on the local `encryption/<self>/_response` sub-topic as
 /// `internalResponse` envelopes. Hybrid requests and legacy refusals share the
 /// caller's reply sub-topic.
-pub struct PubsubKeyTransport<T>
-where
-    T: P2PTransport,
-{
-    transport: T,
+pub struct PubsubKeyTransport {
+    transport: DynTransport,
     identity_resolver: Arc<dyn PeerIdentityResolver>,
     handler: AtomOption<Arc<dyn IncomingHandler>>,
     correlator: Correlator,
@@ -91,21 +88,25 @@ where
     subscribed: regolith::sync::Notify,
 }
 
-impl<T> PubsubKeyTransport<T>
-where
-    T: P2PTransport,
-{
+impl PubsubKeyTransport {
     /// Register both request topics and the local reply topic for raw routing.
     /// The caller joins them ([`topics`](Self::topics)). Requests that arrive
     /// before a handler is installed are replayed on `edge`.
-    pub async fn new(
+    pub async fn new<T>(
         transport: T,
         identity_resolver: Arc<dyn PeerIdentityResolver>,
         edge: Edge,
-    ) -> crate::Result<Arc<Self>> {
-        Self::new_port(transport, identity_resolver, edge)
-            .await
-            .map_err(crate::Error::Kms)
+    ) -> crate::Result<Arc<Self>>
+    where
+        T: P2PTransport,
+    {
+        Self::new_port(
+            DynTransport::from_transport(transport),
+            identity_resolver,
+            edge,
+        )
+        .await
+        .map_err(crate::Error::Kms)
     }
 
     /// Called by the sync coordinator when a peer subscribes to `topic`: a
@@ -373,7 +374,7 @@ where
     }
 
     pub(crate) async fn new_port(
-        transport: T,
+        transport: DynTransport,
         identity_resolver: Arc<dyn PeerIdentityResolver>,
         edge: Edge,
     ) -> KmsResult<Arc<Self>> {
@@ -416,10 +417,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<T> KeyTransport for PubsubKeyTransport<T>
-where
-    T: P2PTransport,
-{
+impl KeyTransport for PubsubKeyTransport {
     fn name(&self) -> &'static str {
         "pubsub"
     }
@@ -1603,13 +1601,12 @@ mod tests {
     }
 
     trait AssertBufferedRequestIsServedCallback:
-        FnOnce(Arc<PubsubKeyTransport<RacyTransport>>, Arc<dyn IncomingHandler>)
+        FnOnce(Arc<PubsubKeyTransport>, Arc<dyn IncomingHandler>)
     {
     }
 
     impl<CallbackImplementation> AssertBufferedRequestIsServedCallback for CallbackImplementation where
-        CallbackImplementation:
-            FnOnce(Arc<PubsubKeyTransport<RacyTransport>>, Arc<dyn IncomingHandler>) + ?Sized
+        CallbackImplementation: FnOnce(Arc<PubsubKeyTransport>, Arc<dyn IncomingHandler>) + ?Sized
     {
     }
 }

@@ -1,118 +1,76 @@
-//! Database export and import, and the store dump: the one implementation
-//! HTTP, the CLI, FFI and the embedded node call.
+//! Block backup export, import and offline checks, and the store dump: the
+//! one implementation HTTP, the CLI, FFI and the embedded node call.
 
-mod alias;
-mod batch;
+/// The key marking a collection an import activated, by its collection ID:
+/// its value is the version ID it activated. A served version of such a
+/// collection may reconcile relation metadata a later chain file or a
+/// corrected retry supplies; a version the operator declared has no mark
+/// (`defra.backup.car.import.relations`).
+pub(crate) fn activated_collection_key(collection_id: &str) -> Vec<u8> {
+    format!("/backup/activated/collection/{collection_id}").into_bytes()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod access;
+#[cfg(not(target_arch = "wasm32"))]
+mod car_check;
+#[cfg(not(target_arch = "wasm32"))]
+mod car_export;
+#[cfg(not(target_arch = "wasm32"))]
+mod car_import;
+#[cfg(not(target_arch = "wasm32"))]
+mod crypt;
 mod dump;
 mod error;
-mod export;
-mod host;
-mod import;
+mod export_gate;
+#[cfg(not(target_arch = "wasm32"))]
+mod links;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use links::links_of;
+mod pending;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod seal;
+#[cfg(not(target_arch = "wasm32"))]
+mod store;
 
-pub use error::BackupError;
-pub use export::{export_database, export_database_as};
-pub use host::{DbJob, ImportHost, RunnerHost};
-pub use import::{import_database, import_database_as, ImportStats};
-
-use serde_json::Value as JsonValue;
-
-use schema::{CollectionVersion, FieldKind};
-
-/// Classified field information from a collection schema.
-pub struct FieldInfo {
-    pub name: String,
-    pub is_relation: bool,
-    pub is_self_ref: bool,
-    pub is_array: bool,
-    pub is_primary: bool,
-}
-
-/// Classify fields from the typed schema, detecting scalar, relation,
-/// and self-referencing fields.
-pub fn classify_schema_fields(schema: &CollectionVersion) -> Vec<FieldInfo> {
-    let collection_id = &schema.collection_id;
-    let mut result = Vec::new();
-
-    for field in &schema.fields {
-        if field.name == "_docID" {
-            continue;
-        }
-
-        match &field.kind {
-            FieldKind::Scalar(_) | FieldKind::ScalarArray(_) if field.relation_name.is_none() => {
-                result.push(FieldInfo {
-                    name: field.name.clone(),
-                    is_relation: false,
-                    is_self_ref: false,
-                    is_array: field.kind.is_array(),
-                    is_primary: false,
-                });
-            }
-            FieldKind::SelfRef { is_array, .. } => {
-                result.push(FieldInfo {
-                    name: field.name.clone(),
-                    is_relation: true,
-                    is_self_ref: true,
-                    is_array: *is_array,
-                    is_primary: field.is_primary,
-                });
-            }
-            FieldKind::Relation {
-                collection_id: target_id,
-                is_array,
-            } => {
-                let is_self_ref = target_id == collection_id;
-                result.push(FieldInfo {
-                    name: field.name.clone(),
-                    is_relation: true,
-                    is_self_ref,
-                    is_array: *is_array,
-                    is_primary: field.is_primary,
-                });
-            }
-            FieldKind::Named { is_array, .. } => {
-                result.push(FieldInfo {
-                    name: field.name.clone(),
-                    is_relation: true,
-                    is_self_ref: false,
-                    is_array: *is_array,
-                    is_primary: field.is_primary,
-                });
-            }
-            _ => {}
-        }
-    }
-    result
-}
-
-/// Convert a JSON value to GraphQL input syntax.
-///
-/// GraphQL uses bare identifiers for object keys (not quoted strings like JSON).
-/// This converts: {"name": "Alice", "age": 30} to {name: "Alice", age: 30}
-pub fn json_to_graphql_input(value: &JsonValue) -> String {
-    match value {
-        JsonValue::Null => "null".to_string(),
-        JsonValue::Bool(b) => b.to_string(),
-        JsonValue::Number(n) => n.to_string(),
-        JsonValue::String(s) => {
-            let escaped = s
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-                .replace('\r', "\\r")
-                .replace('\t', "\\t");
-            format!("\"{}\"", escaped)
-        }
-        JsonValue::Array(arr) => {
-            let items: Vec<String> = arr.iter().map(json_to_graphql_input).collect();
-            format!("[{}]", items.join(", "))
-        }
-        JsonValue::Object(obj) => {
-            let fields: Vec<String> = obj
-                .iter()
-                .map(|(k, v)| format!("{}: {}", k, json_to_graphql_input(v)))
-                .collect();
-            format!("{{{}}}", fields.join(", "))
-        }
-    }
-}
+#[cfg(not(target_arch = "wasm32"))]
+pub use access::may;
+#[cfg(not(target_arch = "wasm32"))]
+pub use car_check::{InspectedCollection, Inspection, Inspector, Verifier, VerifyFile};
+#[cfg(not(target_arch = "wasm32"))]
+pub use car_export::{
+    compact, export_backup, export_backup_as, file_sources, read_chain, read_headers, write_end,
+    write_file, write_request, write_source, BackupStream, ChainDocs, ChainEntry, ChainHeader,
+    ChainInput, ChainRequest, ChainSource, ChainSpool, Emit, ExportOptions, ParentHeader,
+    SpoolSource,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use car_import::allowed_in;
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "testing")))]
+pub use car_import::GatherCallback;
+#[cfg(not(target_arch = "wasm32"))]
+pub use car_import::{
+    import_backup, import_backup_as, prepare_import, BackupUpload, ImportRun, PendingImport,
+    UPLOAD_FRAMES,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use crypt::{
+    choose, choose_chain, decrypt, decrypt_all, encrypt, encrypt_all, environment_passphrase,
+    environment_passphrase_with, identities_for, identities_for_with, identity_path,
+    identity_path_with, is_encrypted, keys, keys_with, passphrase, Cipher, Decrypted, Encrypted,
+    Identities, KeyEnvironment, ProcessEnvironment, Reading, AGE_MAGIC,
+};
+pub use error::{BackupError, ChainCollections, ChainError, ChainOrder};
+pub use export_gate::{ExportGate, ExportStep};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use pending::ImportTurn;
+pub(crate) use pending::{awaits_import, release, ImportTurns, IMPORT_TURN};
+#[cfg(not(target_arch = "wasm32"))]
+pub use seal::{
+    refusal as seal_refusal, seal_with, verify as verify_seal, verify_as as verify_seal_as,
+    NodeSigner,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use storage::{ListedStoreBackup, StoreBackup};
+#[cfg(not(target_arch = "wasm32"))]
+pub use store::{create_store_backup_as, list_store_backups_as, purge_store_backups_as};

@@ -24,6 +24,7 @@ struct Lists {
     away: AtomicBool,
     /// The provider takes no list.
     no_lists: bool,
+    certificate: Option<acp::VeraRegistrationReceipt>,
 }
 
 impl Lists {
@@ -111,6 +112,47 @@ impl VeraProvider for Lists {
         Ok(())
     }
 
+    async fn register_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+    ) -> std::result::Result<Option<acp::VeraRegistrationReceipt>, ProviderError> {
+        if let [object] = objects {
+            self.register_object(
+                token,
+                object.policy_id,
+                object.resource,
+                object.object_id,
+                object.relationships,
+            )
+            .await?;
+        } else {
+            self.register_objects(token, objects).await?;
+        }
+        Ok(self.certificate)
+    }
+
+    fn view_journal_id(&self) -> Option<acp::ViewJournalId> {
+        Some(acp::ViewJournalId::from_bytes([8; 16]))
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+        permit: acp::ViewRegistrationPermit,
+    ) -> (crate::Result<()>, Option<acp::ViewRegistrationHandoff>) {
+        let result = self.register_view_objects(token, objects).await.map(drop);
+        let handoff = self
+            .certificate
+            .map(|receipt| acp::ViewRegistrationHandoff {
+                id: permit.attempt,
+                receipt,
+                created: result.is_ok(),
+            });
+        (result, handoff)
+    }
+
     async fn archive_object(
         &self,
         _: &str,
@@ -181,6 +223,21 @@ impl VeraProvider for Lists {
         _: &str,
     ) -> std::result::Result<Option<String>, ProviderError> {
         unreachable!("no decision is made here")
+    }
+}
+
+#[derive(Default)]
+struct Dispatch(SegQueue<acp::AppAttemptId>);
+
+#[async_trait]
+impl acp::ViewRegistrationDispatch for Dispatch {
+    async fn release(
+        &self,
+        attempt: acp::AppAttemptId,
+        journal: acp::ViewJournalId,
+    ) -> acp::Result<acp::ViewRegistrationPermit> {
+        self.0.push(attempt);
+        Ok(acp::ViewRegistrationPermit { attempt, journal })
     }
 }
 
@@ -298,4 +355,95 @@ async fn a_provider_that_takes_no_list_is_sent_each_alone() {
         .unwrap();
     assert!(provider.lists().is_empty());
     assert_eq!(provider.singles(), docs);
+}
+
+#[nuclei::test]
+async fn legacy_view_registration_succeeds_without_claiming_creation() {
+    let provider = Arc::new(Lists {
+        no_lists: true,
+        ..Lists::default()
+    });
+    let docs = ids(3);
+    let answer = acp_of(&provider)
+        .register_view_objects(&owner(), &objects(&docs))
+        .await;
+    answer.result.unwrap();
+    assert!(answer.created.is_empty());
+    assert!(answer.receipts.is_empty());
+    assert_eq!(answer.unattributed, vec![0, 1, 2]);
+    assert_eq!(provider.singles(), docs);
+}
+
+#[nuclei::test]
+async fn view_registration_keeps_the_receipt_for_the_created_prefix_after_refusal() {
+    let docs = ids(3);
+    let receipt = acp::VeraRegistrationReceipt {
+        deployment: 7,
+        submission: [19; 32],
+        revision: 21,
+        execution_block: Some([29; 32]),
+        sequence: 3,
+    };
+    let provider = Arc::new(Lists {
+        certificate: Some(receipt),
+        ..Lists::refusing(&docs[1])
+    });
+    let answer = acp_of(&provider)
+        .register_view_objects(&owner(), &objects(&docs))
+        .await;
+    let Err(acp::Error::Registration(failure)) = answer.result else {
+        panic!("expected the second registration to fail");
+    };
+    assert_eq!(failure.index, 1);
+    assert_eq!(answer.created, vec![0]);
+    assert_eq!(answer.receipts, vec![(0, receipt)]);
+    assert!(answer.unattributed.is_empty());
+    assert_eq!(provider.lists(), vec![docs.clone()]);
+    assert_eq!(provider.singles(), docs[..2]);
+}
+
+#[nuclei::test]
+async fn a_refused_bound_list_and_its_fallback_use_distinct_durable_ids() {
+    let docs = ids(3);
+    let receipt = acp::VeraRegistrationReceipt {
+        deployment: 7,
+        submission: [19; 32],
+        revision: 21,
+        execution_block: Some([29; 32]),
+        sequence: 3,
+    };
+    let provider = Arc::new(Lists {
+        certificate: Some(receipt),
+        ..Lists::refusing(&docs[1])
+    });
+    let attempts: Vec<_> = [(0, 3), (0, 1), (1, 1), (2, 1)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (start, len))| acp::ViewRegistrationAttempt {
+            id: acp::AppAttemptId::from_bytes([index as u8; 16]),
+            start,
+            len,
+        })
+        .collect();
+    let dispatch = Dispatch::default();
+    let (answer, handoffs) = acp_of(&provider)
+        .register_bound_view_objects(&owner(), &objects(&docs), &attempts, &dispatch)
+        .await;
+    assert!(answer.result.is_err());
+    assert_eq!(answer.created, vec![0]);
+    assert_eq!(
+        std::iter::from_fn(|| dispatch.0.pop()).collect::<Vec<_>>(),
+        vec![attempts[0].id, attempts[1].id, attempts[2].id],
+    );
+    assert_eq!(
+        handoffs
+            .into_iter()
+            .map(|handoff| (handoff.id, handoff.created))
+            .collect::<Vec<_>>(),
+        vec![
+            (attempts[0].id, false),
+            (attempts[1].id, true),
+            (attempts[2].id, false)
+        ],
+    );
 }
