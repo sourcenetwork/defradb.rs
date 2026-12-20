@@ -43,7 +43,7 @@ use super::local_link::LinkAddr;
 use super::node_carrier;
 use super::reply_table::ReplyTable;
 use super::services::ALPN_MUX;
-use super::stream_protocols::{StreamProtocols, MAX_STREAMS_PER_PEER};
+use super::stream_protocols::{StreamProtocols, MAX_STREAMS_PER_CONNECTION};
 use super::token::PincResponseToken;
 use super::topics::PublishCounters;
 use super::transport::PincTransport;
@@ -56,13 +56,13 @@ use super::{Error as PincError, Result as PincResult};
 /// ([`PincTransport::max_raw_publish`](super::PincTransport)).
 pub(super) const MAX_TOPIC_MESSAGE: usize = 64 * 1024;
 
-/// The endpoint's sizes: `connections` sessions, [`MAX_STREAMS_PER_PEER`]
-/// streams per peer, room for a topic per document (pinc's ceiling), and
+/// The endpoint's sizes: `connections` sessions, [`MAX_STREAMS_PER_CONNECTION`]
+/// streams per connection, room for a topic per document (pinc's ceiling), and
 /// [`MAX_TOPIC_MESSAGE`].
 pub(super) fn limits(connections: usize) -> pinc::Limits {
     pinc::Limits {
         connections,
-        streams: MAX_STREAMS_PER_PEER,
+        streams: MAX_STREAMS_PER_CONNECTION,
         topics: 4096,
         topic_message: MAX_TOPIC_MESSAGE,
         ..pinc::Limits::default()
