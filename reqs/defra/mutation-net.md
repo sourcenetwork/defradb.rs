@@ -483,6 +483,7 @@ A migration transform registered on one node stays attached to the definition a 
 # `defra.net.sync.exact_fetch`: A DAG fetch is sent only what the receiver lacks
 
 - **Parents:** ["defra"]
+- **Scope:** "The provider-rotation shed path and the 10,000-block reply cap are covered by crate tests in `crates/database/p2p/tests/unit/dag_fetch_haves.rs`: `a_busy_first_provider_leaves_the_root_named_for_the_alternate`, `a_partial_rooted_response_moves_later_requests_to_the_frontier`, `a_doc_sync_fetch_past_the_reply_cap_advances_to_the_frontier`, and `a_deferred_root_named_window_leaves_the_flag_clear`. Testo cannot force overlapping CAR serves to shed a request deterministically (whether a serve waits depends on request overlap), and the reply cap needs a history of over 4,000 updates (over 10,000 blocks) whose merge through a testo scenario is impractical; the crate tests drive the production fetch path directly on such a DAG."
 
 A node fetching a document's DAG from a defradb.rs peer names the composite heads it holds, and a few of their ancestors. The peer leaves out every block those heads reach, so the fetch carries the blocks the node is missing and not the history both already hold. A Go peer, or an older defradb.rs one, keeps today's messages and today's answers.
 

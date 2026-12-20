@@ -412,6 +412,57 @@ async fn a_partial_rooted_response_moves_later_requests_to_the_frontier() {
     );
 }
 
+/// A root-named request that observes partial progress and is then deferred
+/// by local contention did not land a root-named reply: the in-place retry
+/// must still be free to name the root instead of asking for a frontier.
+#[nuclei::test(start_paused = true)]
+async fn a_deferred_root_named_window_leaves_the_flag_clear() {
+    let store = || {
+        Arc::new(DefraBlockstore::new(
+            Arc::new(RegolithStore::in_memory().unwrap()),
+            true,
+        ))
+    };
+    let (provider, receiver) = (store(), store());
+    let mut dag = DocDag::default();
+    let update = dag.update(&["name"], 1);
+    let (root, root_data) = update.last().unwrap().clone();
+    let child = update.first().unwrap().0;
+    for (cid, data) in &update {
+        provider.put(cid, data).await.unwrap();
+    }
+    receiver.put(&root, &root_data).await.unwrap();
+    let unseen = make_cid(b"unserved");
+    let transport = TestTransport::new(receiver.clone(), RapidHashMap::new());
+    transport.set_closure_provider(provider);
+    let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
+    transport.set_early_deferred_completion(completion.clone());
+    let mut context = DagFetchContext::new(
+        "doc-id".to_string(),
+        "collection-id".to_string(),
+        "creator-id".to_string(),
+        PeerId::new("remote-peer".to_string()),
+    )
+    .with_block_sync_completions(completion);
+
+    let outcome = poll_fetch_blocks(
+        &root,
+        &[child, unseen],
+        &DynTransport::from_transport(transport),
+        receiver.as_ref(),
+        &PeerId::new("remote-peer".to_string()),
+        &mut context,
+        ClosureDepth::initial(),
+    )
+    .await;
+
+    assert_eq!(outcome, ProviderWindowOutcome::Deferred);
+    assert!(
+        !context.rooted_frontier_only(),
+        "a Deferred window must leave rooted_frontier_only clear"
+    );
+}
+
 /// DocSync builds its fetch context without rooted provider discovery. A
 /// receiver holding only the newest head, or none of it, names its root on the
 /// first request; a reply at the 10,000-block cap leaves the rest of the DAG

@@ -14,11 +14,11 @@
 //! not a composite keep the missing CIDs and the doubling cut, since naming
 //! the root would send those held blocks back.
 //!
-//! A root-named reply marks the fetch frontier-only once it arrives: a capped
-//! root-named reply would otherwise be repeated, so every later request asks
-//! for the advancing missing frontier at its cut. A provider that never
-//! answers or sheds the request leaves the next provider free to name the
-//! root.
+//! A root-named reply marks the fetch frontier-only once its final outcome is
+//! Complete or Partial: a capped root-named reply would otherwise be repeated,
+//! so every later request asks for the advancing missing frontier at its cut.
+//! A provider that never answers, sheds, defers or hits a size limit leaves
+//! the retry and the next provider free to name the root.
 
 use blockstore::Blockstore;
 use cid::Cid;

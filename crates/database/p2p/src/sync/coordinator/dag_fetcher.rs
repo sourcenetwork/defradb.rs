@@ -876,7 +876,6 @@ async fn fetch_dag_attempt(
         if iteration > 0 && state.quantum_spent() {
             return FetchAttemptOutcome::Preempted;
         }
-        let rooted_frontier_only_before = context.rooted_frontier_only();
         let missing = match selective_frontier.take() {
             Some(frontier) => frontier,
             None => {
@@ -919,6 +918,7 @@ async fn fetch_dag_attempt(
         );
 
         let mut made_progress = false;
+        let mut rooted_named = false;
         for batch in missing.chunks(SELECTIVE_FETCH_BATCH_SIZE) {
             if !context.is_current() {
                 break;
@@ -926,11 +926,12 @@ async fn fetch_dag_attempt(
             if made_progress && state.quantum_spent() {
                 return FetchAttemptOutcome::Preempted;
             }
-            match poll_fetch_blocks_rotating(
-                &root_cid, batch, transport, blockstore, state, context,
-            )
-            .await
-            {
+            let rooted_frontier_only_before = context.rooted_frontier_only();
+            let batch_outcome =
+                poll_fetch_blocks_rotating(&root_cid, batch, transport, blockstore, state, context)
+                    .await;
+            rooted_named = !rooted_frontier_only_before && context.rooted_frontier_only();
+            match batch_outcome {
                 FetchBatchOutcome::Complete => {
                     made_progress = true;
                 }
@@ -959,9 +960,10 @@ async fn fetch_dag_attempt(
         if !made_progress {
             break;
         }
-        let rooted_named = !rooted_frontier_only_before && context.rooted_frontier_only();
         // A root-named request asked for the whole closure, not this cut: the
-        // first frontier request after it starts at the initial cut.
+        // first frontier request after it starts at the initial cut. If a
+        // later batch already ran at the current cut, the cut widens for the
+        // next iteration.
         if !rooted_named {
             state.depth.widen();
         }
@@ -1280,9 +1282,8 @@ async fn poll_fetch_rooted_provider(
         window_outcome(observed, ended_early, deferred, size_limit)
     };
     if named_root
-        && outcome != ProviderWindowOutcome::Superseded
         && matches!(
-            observed,
+            outcome,
             ProviderWindowOutcome::Complete | ProviderWindowOutcome::Partial
         )
     {
@@ -1664,9 +1665,8 @@ async fn poll_fetch_blocks(
         window_outcome(observed, ended_early, deferred, size_limit)
     };
     if named_root
-        && outcome != ProviderWindowOutcome::Superseded
         && matches!(
-            observed,
+            outcome,
             ProviderWindowOutcome::Complete | ProviderWindowOutcome::Partial
         )
     {
