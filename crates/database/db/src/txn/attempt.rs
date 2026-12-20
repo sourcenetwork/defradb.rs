@@ -85,17 +85,17 @@ where
 
 impl<F, T, E> RetryAttemptFn for DbAttemptWithTxn<F, E>
 where
-    F: MaybeSend + DbAttemptCallback<LentTxn, E, Value = T>,
+    F: MaybeSend + DbAttemptMutCallback<LentTxn, E, Value = T>,
     E: Send + 'static,
     T: Send + 'static,
 {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             let io = retry.begin_attempt_io()?;
-            let txn: LentTxn = Arc::new(self.db.new_db_txn(
+            let mut txn: LentTxn = Arc::new(self.db.new_db_txn(
                 datastore::BasicTxn::from_retry_attempt_io(io, 0, self.db.crdts().clone()),
             ));
-            let value = (self.run)(&txn)
+            let value = (self.run)(&mut txn)
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
             let txn = Arc::try_unwrap(txn).map_err(|_| {
@@ -186,7 +186,7 @@ impl crate::database::DB {
         run: F,
     ) -> std::result::Result<T, E>
     where
-        F: MaybeSend + 'static + DbAttemptCallback<LentTxn, E, Value = T>,
+        F: MaybeSend + 'static + DbAttemptMutCallback<LentTxn, E, Value = T>,
         E: From<Error> + Send + 'static,
         T: Send + 'static,
     {
@@ -220,18 +220,21 @@ pub(crate) trait DbAttemptCallback<Txn, E>:
 
 /// An attempt's work when it needs the attempt's own [`DbTxn`] by `mut`
 /// reference, which [`DbAttemptCallback`] lends only by shared reference.
-pub(crate) trait DbAttemptMutCallback<Txn>:
-    for<'transaction> FnMut(&'transaction mut Txn) -> MaybeBoxFuture<'transaction, Result<Self::Value>>
+pub(crate) trait DbAttemptMutCallback<Txn, E = Error>:
+    for<'transaction> FnMut(
+    &'transaction mut Txn,
+) -> MaybeBoxFuture<'transaction, std::result::Result<Self::Value, E>>
 {
     type Value: Send + 'static;
 }
 
-impl<Callback, Txn, Value> DbAttemptMutCallback<Txn> for Callback
+impl<Callback, Txn, Value, E> DbAttemptMutCallback<Txn, E> for Callback
 where
     Value: Send + 'static,
     Callback: for<'transaction> FnMut(
             &'transaction mut Txn,
-        ) -> MaybeBoxFuture<'transaction, Result<Value>>
+        )
+            -> MaybeBoxFuture<'transaction, std::result::Result<Value, E>>
         + ?Sized,
 {
     type Value = Value;
