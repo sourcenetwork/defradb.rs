@@ -261,13 +261,13 @@ impl Walk {
 }
 
 /// Collect the part of the closure below `wants` that is outside the closures
-/// of `haves`, under the same caps as [`collect_dag_blocks_within`].
+/// of `haves`, under the same caps as [`super::collect_dag_blocks_within`].
 ///
 /// A wanted CID is always served, even when a have reaches it: the receiver
 /// asked for it because it lacks it, unless it names it present. A present
 /// block is never served. With no have this responder holds, or with a wanted
 /// block that is not a composite, the walk falls back to
-/// [`collect_dag_blocks_within`] with `max_depth`, less the present blocks;
+/// [`super::collect_dag_blocks_within`] with `max_depth`, less the present blocks;
 /// so does a request with no held have that sets a finite `max_depth`.
 pub async fn collect_missing_region(
     blockstore: &dyn Blockstore,
