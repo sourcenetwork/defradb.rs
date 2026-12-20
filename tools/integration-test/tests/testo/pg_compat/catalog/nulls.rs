@@ -52,7 +52,11 @@ impl Action for NullPredicates {
 impl Session for NullPredicates {
     type Output = (Vec<Vec<String>>, Vec<String>);
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         for query in [
             "CREATE TABLE Samples (marker TEXT, n INTEGER, label TEXT)",
             "INSERT INTO Samples (marker, n, label) VALUES \
@@ -63,7 +67,7 @@ impl Session for NullPredicates {
         let mut results = Vec::with_capacity(CASES.len());
         for (predicate, _) in CASES {
             let query = format!("SELECT marker FROM Samples WHERE {predicate}");
-            results.push(sql(&mut client, &query).await?);
+            results.push(sql(&mut client, &query).await?.column());
         }
         // Neither mutation should touch the null row.
         for query in [
@@ -73,7 +77,7 @@ impl Session for NullPredicates {
             sql(&mut client, query).await?;
         }
         let remaining = sql(&mut client, "SELECT marker FROM Samples").await?;
-        Ok((results, remaining))
+        Ok((results, remaining.column()))
     }
 }
 

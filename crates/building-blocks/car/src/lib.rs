@@ -77,7 +77,7 @@ pub use section::{
     cid_len, record_cid, verify_block, CarHeader, Section, SectionReader, DAG_CBOR_CODEC, SHA2_256,
     SHA2_256_LEN,
 };
-pub use trailer::{trailer_cid, TrailerDigest};
+pub use trailer::{seal_message, trailer_cid, Seal, TrailerDigest, SEAL_DOMAIN};
 pub use varint::{decode as decode_varint, encode_into as encode_varint};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -87,4 +87,4 @@ pub use frames::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use reader::{ArchiveReader, Event, ReaderOptions};
 #[cfg(not(target_arch = "wasm32"))]
-pub use writer::{check_state, ArchiveWriter, Finish, WriterOptions};
+pub use writer::{check_state, ArchiveWriter, Finish, NoSeal, Sealer, WriterOptions};
