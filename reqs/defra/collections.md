@@ -652,7 +652,9 @@ A node with no background job configured refreshes every `@downsample` view on
 its own: once a window closes, the view's rows appear without `RefreshViews`.
 The job idles when no cached collection declares a downsample interval, and a
 collection that starts declaring one — added after a period with none — is
-picked up by the running job, not only by a node that started with it.
+picked up by the running job, not only by a node that started with it. This
+downsample job is the only automatic view refresh path; there is no separate
+`RefreshViews` scheduler for downsampled views.
 
 # `defra.downsample.sum.integer_window`: Integer downsample sums use the completed window total
 

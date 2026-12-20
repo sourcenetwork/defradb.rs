@@ -25,6 +25,9 @@ p2p = [
     "p2p/kms",
     "defra-p2p-adapter/pinc",
 ]
+# Standalone pinc hub (`spawn_pinc_hub`, `PincHubConfig`). Off by default so
+# embedded nodes without a hub omit the hub/relay stack.
+pinc-hub = ["p2p", "defra-pinc/hub"]
 # Opt in only when the application uses the OS keyring backend.
 system-keyring = ["keyring/system"]
 # Native host (event channel). Default-on.
