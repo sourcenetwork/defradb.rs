@@ -27,6 +27,8 @@ use crate::test_case::State;
 /// - `version_policy`: each version record without a policy given this one;
 /// - `version_collection`: each version record's collection replaced by the
 ///   collection ID captured under this name;
+/// - `version_relations_dropped`: each version record's relation metadata and
+///   field order cleared, as a file written before those keys existed;
 /// - `relationship_object`: each relationship record's document replaced by
 ///   the capture of that name;
 /// - `relationship_relation`: each relationship record's relation replaced
@@ -103,6 +105,8 @@ pub struct DamageBackup {
     pub version_policy: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_collection: Option<String>,
+    #[serde(default)]
+    pub version_relations_dropped: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relationship_object: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +149,7 @@ impl DamageBackup {
             || self.end_padding > 0
             || self.version_policy.is_some()
             || self.version_collection.is_some()
+            || self.version_relations_dropped
             || self.relationship_object.is_some()
             || self.relationship_relation.is_some()
             || self.policy_late
@@ -532,6 +537,10 @@ fn rewrite(
                                 id: id.clone(),
                                 resource: resource.clone(),
                             });
+                        }
+                        if damage.version_relations_dropped {
+                            version.relations.clear();
+                            version.field_order.clear();
                         }
                     }
                     Record::State(StateRecord::Relationship(relationship)) => {

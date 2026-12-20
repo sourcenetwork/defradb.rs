@@ -1,6 +1,15 @@
 //! Block backup export, import and offline checks, and the store dump: the
 //! one implementation HTTP, the CLI, FFI and the embedded node call.
 
+/// The key marking a collection an import activated, by its collection ID:
+/// its value is the version ID it activated. A served version of such a
+/// collection may reconcile relation metadata a later chain file or a
+/// corrected retry supplies; a version the operator declared has no mark
+/// (`defra.backup.car.import.relations`).
+pub(crate) fn activated_collection_key(collection_id: &str) -> Vec<u8> {
+    format!("/backup/activated/collection/{collection_id}").into_bytes()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod access;
 #[cfg(not(target_arch = "wasm32"))]

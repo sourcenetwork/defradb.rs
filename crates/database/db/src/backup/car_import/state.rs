@@ -8,7 +8,10 @@ use std::sync::Arc;
 
 use acp::ZanzibarStore;
 use blockstore::Blockstore;
-use car::record::{IndexDef, IndexKind, LensState, PolicyState, RelationshipState, VersionState};
+use car::record::{
+    CollectionSetRef, FieldTarget, IndexDef, IndexKind, LensState, PolicyState, RelationField,
+    RelationshipState, VersionState,
+};
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta};
 use defra_core::{LensWasmBlock, RequestContext};
@@ -17,8 +20,9 @@ use query::error::QueryError;
 use query::prepared::PreparedInputMemo;
 use rapidhash::RapidHashSet;
 use schema::{
-    CollectionVersion, FullTextIndexDescription, IndexedFieldDescription, OrderedIndexDescription,
-    PolicyDescription, VectorIndexDescription,
+    CType, CollectionSetDescription, CollectionVersion, FieldDescription, FieldKind,
+    FullTextIndexDescription, IndexedFieldDescription, OrderedIndexDescription, PolicyDescription,
+    ScalarKind, VectorIndexDescription,
 };
 use storage::corekv::Key;
 use storage::keys::systemstore::CollectionKey;
@@ -286,6 +290,304 @@ pub(super) async fn mark_branchable(
         .await
 }
 
+/// Gives each stored version the relation metadata and collection set its
+/// record carries, which no definition block states
+/// (`defra.backup.car.import.relations`): both sides of every relation with
+/// the fields the blocks leave out, and the set a circular schema's members
+/// belong to. A version the node serves under its name keeps what it serves
+/// unless an import activated its collection: then a later chain file or a
+/// corrected retry may reconcile the metadata of the version that import
+/// activated, while an operator-declared definition is never rewritten.
+pub(super) async fn relate(
+    caller: &RequestContext,
+    database: &Arc<DB>,
+    versions: &[VersionState],
+) -> crate::Result<()> {
+    let carried: Vec<Carried> = versions
+        .iter()
+        .filter(|version| {
+            version.collection_set.is_some()
+                || !version.relations.is_empty()
+                || !version.field_order.is_empty()
+        })
+        .map(|version| Carried {
+            version_id: version.version_id.to_string(),
+            set: version.collection_set.clone(),
+            relations: version.relations.clone(),
+            field_order: version.field_order.clone(),
+        })
+        .collect();
+    if carried.is_empty() {
+        return Ok(());
+    }
+    let carried = Arc::new(carried);
+    let (caller, checking) = (caller.clone(), Arc::clone(database));
+    database
+        .transact_db(move |txn| {
+            let carried = Arc::clone(&carried);
+            let (caller, checking) = (caller.clone(), Arc::clone(&checking));
+            Box::pin(async move {
+                super::run::allowed_in(&caller, &checking, txn).await?;
+                let systemstore = txn.systemstore()?;
+                for entry in carried.iter() {
+                    let key = CollectionKey::new(&entry.version_id).bytes();
+                    let Some(bytes) = systemstore.get(&key).await? else {
+                        continue;
+                    };
+                    let mut version: CollectionVersion =
+                        serde_json::from_slice(&bytes).map_err(|error| {
+                            BackupError::Corrupt(format!(
+                                "collection version {} does not decode: {error}",
+                                entry.version_id
+                            ))
+                        })?;
+                    // The stored schema omits the node-local root ID, which
+                    // the collection published below indexes under, as every
+                    // other load of a collection fills in.
+                    crate::collection::populate_collection_root_id(&systemstore, &mut version)
+                        .await?;
+                    let served_now = served(&systemstore, &version.name)
+                        .await?
+                        .is_some_and(|served| served.version_id == entry.version_id);
+                    if served_now {
+                        let owner_key =
+                            crate::backup::activated_collection_key(&version.collection_id);
+                        let owned = systemstore.get(&owner_key).await?.as_deref()
+                            == Some(entry.version_id.as_bytes());
+                        if !owned {
+                            tracing::debug!(
+                                version_id = %entry.version_id,
+                                "Backup relation metadata left as the node serves it"
+                            );
+                            continue;
+                        }
+                    }
+                    let mut changed = entry.set.as_ref().is_some_and(|set| {
+                        let described =
+                            CollectionSetDescription::new(set.id.to_string(), set.relative_id);
+                        let changed = version.collection_set.as_ref() != Some(&described);
+                        version.collection_set = Some(described);
+                        changed
+                    });
+                    for relation in &entry.relations {
+                        changed |= relate_field(&mut version.fields, relation)?;
+                    }
+                    // A version whose fields are already the source's needs
+                    // no write, order included. A record that states no order
+                    // states nothing about placement either: the exporters
+                    // write the key only beside the relations, so a version a
+                    // set alone changed keeps the order it holds rather than
+                    // taking one the file never mentioned.
+                    let states_order = !entry.field_order.is_empty() || !entry.relations.is_empty();
+                    if !changed
+                        && (!states_order || fields_in_order(&version.fields, &entry.field_order))
+                    {
+                        continue;
+                    }
+                    if states_order {
+                        order_fields(&mut version.fields, &entry.field_order);
+                    }
+                    // Every field of a version the node holds has a part ID,
+                    // and a relation's secondary side holds no value, so its
+                    // part answers nothing and is never written.
+                    crate::collection::parts::prepare(
+                        checking.store().as_ref(),
+                        &systemstore,
+                        &version,
+                    )
+                    .await?;
+                    let bytes = serde_json::to_vec(&version).map_err(|error| {
+                        BackupError::Corrupt(format!(
+                            "collection version {} does not encode: {error}",
+                            entry.version_id
+                        ))
+                    })?;
+                    systemstore.set(&key, &bytes).await?;
+                    if served_now {
+                        let collection = crate::collection::Collection::load_index_actions(
+                            version.clone(),
+                            &systemstore,
+                        )
+                        .await?;
+                        if txn.is_explicit() {
+                            txn.cache_collection_named(&version.name, collection.clone());
+                        }
+                        let collections = Arc::clone(&checking.collections);
+                        let name = version.name.clone();
+                        txn.on_commit(storage::corekv::OnCommit::OrderedAndWait(Box::new(
+                            move || {
+                                collections.publish_named(&name, collection, &[]);
+                            },
+                        )))?;
+                    }
+                }
+                Ok(())
+            })
+        })
+        .await
+}
+
+/// The metadata one version's record carries: what no definition block states.
+struct Carried {
+    version_id: String,
+    set: Option<CollectionSetRef>,
+    relations: Vec<RelationField>,
+    field_order: Vec<String>,
+}
+
+/// Applies the array flag a relation target records to the matching relation
+/// kind a definition block rebuilt. A block states the target but not whether
+/// the side holds many, so a primary array relation arrives `is_array: false`.
+fn reconcile_relation_array(existing: &mut FieldKind, recorded: &FieldKind) -> bool {
+    match (existing, recorded) {
+        (
+            FieldKind::Relation {
+                collection_id,
+                is_array,
+            },
+            FieldKind::Relation {
+                collection_id: target,
+                is_array: recorded_array,
+            },
+        ) if collection_id == target => {
+            let changed = *is_array != *recorded_array;
+            *is_array = *recorded_array;
+            changed
+        }
+        (
+            FieldKind::SelfRef {
+                relative_id,
+                is_array,
+            },
+            FieldKind::SelfRef {
+                relative_id: target,
+                is_array: recorded_array,
+            },
+        ) if relative_id == target => {
+            let changed = *is_array != *recorded_array;
+            *is_array = *recorded_array;
+            changed
+        }
+        (
+            FieldKind::Named { name, is_array },
+            FieldKind::Named {
+                name: target,
+                is_array: recorded_array,
+            },
+        ) if name == target => {
+            let changed = *is_array != *recorded_array;
+            *is_array = *recorded_array;
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Gives `fields` the relation `relation` names, answering whether that
+/// changed anything.
+fn relate_field(
+    fields: &mut Vec<FieldDescription>,
+    relation: &RelationField,
+) -> crate::Result<bool> {
+    let name = Some(relation.relation_name.clone());
+    let kind = relation.uncarried.as_ref().map(|uncarried| {
+        (
+            match &uncarried.target {
+                FieldTarget::Kind(code) => FieldKind::from_numeric_kind(*code),
+                FieldTarget::Collection { id, array } => {
+                    FieldKind::relation(id.to_string(), *array)
+                }
+                FieldTarget::Relative { relative_id, array } => {
+                    FieldKind::self_ref(relative_id.to_string(), *array)
+                }
+                FieldTarget::This { array } => FieldKind::self_ref("", *array),
+            },
+            CType::from_definition(uncarried.crdt, uncarried.custom_crdt.as_deref()),
+            uncarried.id.clone(),
+        )
+    });
+    if let Some(field) = fields.iter_mut().find(|field| field.name == relation.name) {
+        // A field the version already holds keeps its kind, CRDT and ID: its
+        // definition block states them, and only the relation is the record's.
+        let mut changed = field.relation_name != name || field.is_primary != relation.primary;
+        field.relation_name = name;
+        field.is_primary = relation.primary;
+        // A field no block carries can still have one, written by a patch that
+        // numbered it: such a block states no kind, no CRDT and no relation, so
+        // where the merged field holds none the record's shape replaces it.
+        if let Some((kind, crdt_type, id)) = &kind {
+            if field.kind == FieldKind::Scalar(ScalarKind::None) {
+                changed |= field.kind != *kind;
+                field.kind = kind.clone();
+            } else {
+                // A definition block omits whether a relation side holds an
+                // array, so the record's target restores that bit on the
+                // field the block rebuilt. Other fields, including the DocID
+                // companion of a single-object relation, are left alone.
+                changed |= reconcile_relation_array(&mut field.kind, kind);
+            }
+            if field.crdt_type == CType::None {
+                changed |= field.crdt_type != *crdt_type;
+                field.crdt_type = *crdt_type;
+            }
+            if field.id.is_empty() && !id.is_empty() {
+                changed = true;
+                field.id = id.clone();
+            }
+        }
+        return Ok(changed);
+    }
+    let Some((kind, crdt_type, id)) = kind else {
+        // A field a block carries is one the merge built, so a missing one
+        // means the version this node holds is not the record's. The record
+        // states no more than the relation, so it cannot restore the field.
+        return Err(BackupError::Corrupt(format!(
+            "the backup's version holds relation field {}, which the version this node restored \
+             from its blocks does not, and no definition block of the backup carries it",
+            relation.name
+        ))
+        .into());
+    };
+    let mut field = FieldDescription::new(id, relation.name.clone(), kind, crdt_type);
+    field.relation_name = name;
+    field.is_primary = relation.primary;
+    fields.push(field);
+    Ok(true)
+}
+
+/// Where a field belongs among the source's fields: its place in `order`, or,
+/// of a file that states no order, `_docID` first and the rest by name. A
+/// field the record does not name, one only the version the node already held
+/// has, belongs after the named ones rather than nowhere.
+fn place<'a>(field: &'a FieldDescription, order: &[String]) -> (bool, usize, &'a str) {
+    match order.iter().position(|name| name == &field.name) {
+        Some(position) => (false, position, ""),
+        None => (
+            !order.is_empty() || field.name != "_docID",
+            usize::MAX,
+            field.name.as_str(),
+        ),
+    }
+}
+
+/// Whether `fields` already come in the source's order.
+fn fields_in_order(fields: &[FieldDescription], order: &[String]) -> bool {
+    fields
+        .windows(2)
+        .all(|pair| place(&pair[0], order) <= place(&pair[1], order))
+}
+
+/// Puts `fields` in the order the source keeps them, as the record states it.
+///
+/// The version a restore rebuilt holds its fields in the order the definition
+/// blocks came in, which is not the source's: a collection's parser writes
+/// them by name, and a patch appends the fields it adds to a version that was
+/// already ordered, so neither the blocks nor the names can say where a field
+/// belongs. The record states the order instead.
+fn order_fields(fields: &mut [FieldDescription], order: &[String]) {
+    fields.sort_by(|a, b| place(a, order).cmp(&place(b, order)));
+}
+
 /// Activates each version the backup had active, of a collection the node
 /// has no active version of, then gives the node's active version of each
 /// such collection the indexes and encrypted indexes its record lists. A
@@ -498,6 +800,9 @@ async fn activate_unserved(
                             let mark = super::record::collection_mark(&header, collection_id);
                             let value = super::record::caller_value(&caller);
                             systemstore.set(&mark, &value).await?;
+                            let owner =
+                                crate::backup::activated_collection_key(collection_id);
+                            systemstore.set(&owner, version_id.as_bytes()).await?;
                             Ok(true)
                         }
                     }
@@ -838,7 +1143,7 @@ mod tests {
     use defra_core::RequestContext;
     use storage::RegolithStore;
 
-    use super::set_lenses;
+    use super::{order_fields, relate_field, set_lenses};
     use crate::{NacConfig, NacManager, DB};
 
     /// A lens the import would set is a write of the import's: one whose
@@ -935,5 +1240,80 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    /// A record that names a relation field no block carries, of a version
+    /// whose restored fields do not have it, is refused with the error the
+    /// requirement gives whole: the record states no more than the relation,
+    /// so it cannot restore the field, and serving the version would answer
+    /// one fewer field than the source did (`defra.backup.car.import.relations`).
+    #[test]
+    fn a_relation_field_no_block_carries_is_refused_by_name() {
+        use schema::{CType, FieldDescription, FieldKind, ScalarKind};
+
+        let mut fields = vec![FieldDescription::new(
+            "bafyreia".to_string(),
+            "_docID".to_string(),
+            FieldKind::Scalar(ScalarKind::DocID),
+            CType::LwwRegister,
+        )];
+        let relation = car::record::RelationField {
+            name: "dogs".to_string(),
+            relation_name: "dog_user".to_string(),
+            primary: false,
+            uncarried: None,
+        };
+        let error = relate_field(&mut fields, &relation).expect_err("a missing field is refused");
+        assert_eq!(
+            error.to_string(),
+            "the backup's version holds relation field dogs, which the version this node restored \
+             from its blocks does not, and no definition block of the backup carries it"
+        );
+    }
+
+    /// A field the record states the whole shape of is restored where the
+    /// version keeps it, in the source's order rather than at the end.
+    #[test]
+    fn a_carried_field_is_restored_in_the_stated_order() {
+        use schema::{CType, FieldDescription, FieldKind, ScalarKind};
+
+        let field = |name: &str| {
+            FieldDescription::new(
+                String::new(),
+                name.to_string(),
+                FieldKind::Scalar(ScalarKind::String),
+                CType::LwwRegister,
+            )
+        };
+        let mut fields = vec![field("_docID"), field("name"), field("note")];
+        let relation = car::record::RelationField {
+            name: "dogs".to_string(),
+            relation_name: "dog_user".to_string(),
+            primary: false,
+            uncarried: Some(car::record::UncarriedField {
+                id: "7".to_string(),
+                target: car::record::FieldTarget::Collection {
+                    id: car::record_cid(b"dogs").expect("cid"),
+                    array: true,
+                },
+                crdt: CType::Object.to_u8(),
+                custom_crdt: None,
+            }),
+        };
+        assert!(relate_field(&mut fields, &relation).expect("a carried field restores"));
+        assert_eq!(
+            fields.last().map(|field| field.name.as_str()),
+            Some("dogs"),
+            "it is added where it was met"
+        );
+        assert_eq!(fields.last().map(|field| field.id.as_str()), Some("7"));
+        // The order the source states files it beside the names, not at the end.
+        let order: Vec<String> = ["_docID", "dogs", "name", "note"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        order_fields(&mut fields, &order);
+        let names: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
+        assert_eq!(names, ["_docID", "dogs", "name", "note"]);
     }
 }

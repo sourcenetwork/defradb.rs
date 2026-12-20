@@ -773,6 +773,7 @@ impl Restore {
         let header = self
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
+        state::relate(&self.caller, &self.database, &versions).await?;
         state::activate(
             &self.caller,
             &self.database,
