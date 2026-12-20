@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use super::{connect, loopback, run, seed, TestNode, IO_TIMEOUT};
 use crate::protocol_stream::RECV_GATHER;
 use crate::{
-    InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol, RESET_CANCELLED,
+    InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol,
+    MAX_STREAMS_PER_PEER, RESET_CANCELLED,
 };
 use p2p::rt::mpsc;
 use p2p::transport::P2PTransport;
@@ -32,6 +33,12 @@ fn protocol(tag: &'static [u8], deadline: Duration) -> StreamProtocol {
         max_message: 1024,
         deadline,
     }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.registration")]
+fn the_named_peer_stream_limit_is_the_one_applied() {
+    assert_eq!(crate::hub::limits(1).streams, MAX_STREAMS_PER_PEER);
 }
 
 async fn serving(protocol: StreamProtocol, handler: Arc<dyn StreamHandler>) -> TestNode {

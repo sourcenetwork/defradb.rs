@@ -37,6 +37,7 @@ use super::hub_carrier::{accept_until, HubCarriers, Serves};
 use super::hub_members::{HubMembers, HubRefusals};
 use super::identity::pinc_identity;
 use super::services::ALPN_MUX;
+use super::stream_protocols::MAX_STREAMS_PER_PEER;
 use super::{Error, Result};
 
 /// The largest payload one topic message carries: pinc's default, and
@@ -52,11 +53,13 @@ pub(super) const MAX_TOPIC_MESSAGE: usize = 64 * 1024;
 /// after its handshake while the carriers that are up keep working.
 const MAX_CARRIERS: usize = 256;
 
-/// The endpoint's sizes: `connections` sessions, room for a topic per
-/// document (pinc's ceiling), and [`MAX_TOPIC_MESSAGE`].
+/// The endpoint's sizes: `connections` sessions, [`MAX_STREAMS_PER_PEER`]
+/// streams per peer, room for a topic per document (pinc's ceiling), and
+/// [`MAX_TOPIC_MESSAGE`].
 pub(super) fn limits(connections: usize) -> pinc::Limits {
     pinc::Limits {
         connections,
+        streams: MAX_STREAMS_PER_PEER,
         topics: 4096,
         topic_message: MAX_TOPIC_MESSAGE,
         ..pinc::Limits::default()
