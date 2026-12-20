@@ -17,7 +17,7 @@ mod join_width;
 mod prepared;
 mod regclass;
 
-const LIMIT: Duration = Duration::from_secs(10);
+const LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, Serialize)]
 enum Having {

@@ -351,6 +351,10 @@ struct JoinWalker<'docs> {
 
 type Projected<'docs> = (&'docs str, Option<&'docs Value>);
 
+trait VisitJoinedRow<'docs>: FnMut(&JoinWalker<'docs>) -> PgWireResult<()> {}
+
+impl<'docs, F> VisitJoinedRow<'docs> for F where F: FnMut(&JoinWalker<'docs>) -> PgWireResult<()> {}
+
 impl<'docs> JoinWalker<'docs> {
     #[cfg(test)]
     fn new(plan: &'docs JoinPlan, docs: &'docs [Vec<Value>]) -> Self {
@@ -476,12 +480,15 @@ impl<'docs> JoinWalker<'docs> {
 
     /// Ordinary queries stop before searching for another path. Grouped
     /// queries instead consume `advance` to exhaustion and page the groups.
-    async fn window(
+    async fn window<F>(
         &mut self,
         mut skip: usize,
         mut take: usize,
-        mut visit: impl FnMut(&Self) -> PgWireResult<()>,
-    ) -> PgWireResult<()> {
+        mut visit: F,
+    ) -> PgWireResult<()>
+    where
+        F: VisitJoinedRow<'docs>,
+    {
         while take != 0 && self.advance().await? {
             if skip != 0 {
                 skip -= 1;
