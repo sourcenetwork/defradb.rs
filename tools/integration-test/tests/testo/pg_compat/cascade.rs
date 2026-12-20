@@ -32,7 +32,11 @@ impl Action for Parents {
 impl Session for Parents {
     type Output = (Vec<[String; 2]>, Vec<String>, Vec<String>, Vec<String>);
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         for query in [
             "CREATE TABLE Stores (code INTEGER, city TEXT, shop TEXT)",
             "CREATE TABLE Staff (name TEXT, branch INTEGER REFERENCES Stores(code) ON DELETE CASCADE)",
@@ -75,7 +79,7 @@ impl Session for Parents {
         let stores = sql(&mut client, "SELECT code FROM Stores").await?;
         let staff = sql(&mut client, "SELECT name FROM Staff").await?;
         let shifts = sql(&mut client, "SELECT worker FROM Shifts").await?;
-        Ok((removed, stores, staff, shifts))
+        Ok((removed, stores.column(), staff.column(), shifts.column()))
     }
 }
 
@@ -117,9 +121,13 @@ impl Action for JsonObject {
 }
 
 impl Session for JsonFamily {
-    type Output = (Result<Vec<String>, WireError>, Vec<String>, Vec<String>);
+    type Output = (super::Response, Vec<String>, Vec<String>);
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         sql(&mut client, "CREATE TABLE Stores (code JSON)").await?;
         sql(
             &mut client,
@@ -141,7 +149,7 @@ impl Session for JsonFamily {
         let deletion = sql(&mut client, "DELETE FROM Stores").await;
         let stores = sql(&mut client, "SELECT code FROM Stores").await?;
         let staff = sql(&mut client, "SELECT store FROM Staff").await?;
-        Ok((deletion, stores, staff))
+        Ok((deletion, stores.column(), staff.column()))
     }
 }
 
@@ -180,13 +188,13 @@ impl Action for Composite {
 }
 
 impl Session for Composite {
-    type Output = (
-        Result<Vec<String>, WireError>,
-        Result<Vec<String>, WireError>,
-        Vec<String>,
-    );
+    type Output = (super::Response, super::Response, Vec<String>);
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         sql(&mut client, "CREATE TABLE Parent (code TEXT, city TEXT)").await?;
         let create = sql(
             &mut client,
@@ -211,7 +219,7 @@ impl Session for Composite {
         Ok((
             create,
             alter,
-            sql(&mut client, "SELECT city FROM Child").await?,
+            sql(&mut client, "SELECT city FROM Child").await?.column(),
         ))
     }
 }
@@ -281,7 +289,11 @@ impl Action for Cycle {
 impl Session for Cycle {
     type Output = CycleResult;
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         sql(
             &mut client,
             "CREATE TABLE Staff (name TEXT, manager TEXT REFERENCES Staff(name) ON DELETE CASCADE)",
@@ -371,25 +383,29 @@ impl Session for Cycle {
         let staged_nodes = sql(&mut client, "SELECT name FROM Node").await?;
         sql(&mut client, "ROLLBACK").await?;
         Ok(CycleResult {
-            deleted,
-            staff,
+            deleted: deleted.column(),
+            staff: staff.column(),
             repeat_tag,
-            remaining,
+            remaining: remaining.column(),
             self_tag,
-            after_self,
+            after_self: after_self.column(),
             cycle_tag,
-            left,
-            right,
+            left: left.column(),
+            right: right.column(),
             trunk_tag,
-            trunks: sql(&mut client, "SELECT name FROM Trunk ORDER BY name").await?,
+            trunks: sql(&mut client, "SELECT name FROM Trunk ORDER BY name")
+                .await?
+                .column(),
             // Every fixture has a non-null `a`, including the row with a null name.
-            branches: sql(&mut client, "SELECT a FROM Branch").await?,
-            leaves: sql(&mut client, "SELECT label FROM Leaf ORDER BY label").await?,
+            branches: sql(&mut client, "SELECT a FROM Branch").await?.column(),
+            leaves: sql(&mut client, "SELECT label FROM Leaf ORDER BY label")
+                .await?
+                .column(),
             missing_tag,
-            orphans,
+            orphans: orphans.column(),
             staged_tag,
-            staged_nodes,
-            restored_nodes: sql(&mut client, "SELECT name FROM Node").await?,
+            staged_nodes: staged_nodes.column(),
+            restored_nodes: sql(&mut client, "SELECT name FROM Node").await?.column(),
         })
     }
 }
@@ -431,7 +447,11 @@ impl Action for Selections {
 impl Session for Selections {
     type Output = Vec<(Vec<u8>, Vec<String>)>;
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         // The escaped name is both a root filter and a manager key. Its
         // report leads to another table, so discovery must escape it too.
         let quoted = "A\"B\\C\nD";
@@ -466,7 +486,9 @@ impl Session for Selections {
             ),
         )
         .await?;
-        let ids = sql(&mut client, "SELECT _docID FROM Staff WHERE name = 'byid'").await?;
+        let ids = sql(&mut client, "SELECT _docID FROM Staff WHERE name = 'byid'")
+            .await?
+            .column();
         let [id] = ids.as_slice() else {
             return Err(std::io::Error::other(format!(
                 "expected one Staff ID for byid, got {ids:?}"
@@ -486,7 +508,7 @@ impl Session for Selections {
         ] {
             let (_, tag) = sql_with_tag(&mut client, statement).await?;
             let labels = sql(&mut client, "SELECT label FROM Badge ORDER BY label").await?;
-            results.push((tag, labels));
+            results.push((tag, labels.column()));
         }
         Ok(results)
     }
@@ -505,17 +527,17 @@ fn a_cascade_follows_only_the_requested_rows() {
 struct Failures;
 
 struct FailureResult {
-    discovery: Result<Vec<String>, WireError>,
+    discovery: super::Response,
     first_roots: Vec<String>,
-    staged_error: Result<Vec<String>, WireError>,
+    staged_error: super::Response,
     staged_roots: Vec<String>,
     rolled_back: Vec<String>,
     restored_leaves: Vec<String>,
-    commit_error: Result<Vec<String>, WireError>,
+    commit_error: super::Response,
     commit_tag: Vec<u8>,
-    after_commit: Result<Vec<String>, WireError>,
+    after_commit: super::Response,
     committed_roots: Vec<String>,
-    deletion: Result<Vec<String>, WireError>,
+    deletion: super::Response,
     second_roots: Vec<String>,
     earlier_leaves: Vec<String>,
     later_leaves: Vec<String>,
@@ -589,7 +611,11 @@ async fn failed_delete(
 impl Session for Failures {
     type Output = FailureResult;
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         // ALTER records the foreign keys even when the named table is absent.
         // Only an intermediate table needs a discovery read of its own.
         for statement in [
@@ -646,20 +672,25 @@ impl Session for Failures {
         let deletion = sql(&mut client, "DELETE FROM SecondRoot").await;
         Ok(FailureResult {
             discovery,
-            first_roots,
+            first_roots: first_roots.column(),
             staged_error,
-            staged_roots,
-            rolled_back,
-            restored_leaves,
+            staged_roots: staged_roots.column(),
+            rolled_back: rolled_back.column(),
+            restored_leaves: restored_leaves.column(),
             commit_error,
             commit_tag,
             after_commit,
-            committed_roots,
+            committed_roots: committed_roots.column(),
             deletion,
-            second_roots: sql(&mut client, "SELECT name FROM SecondRoot ORDER BY name").await?,
+            second_roots: sql(&mut client, "SELECT name FROM SecondRoot ORDER BY name")
+                .await?
+                .column(),
             earlier_leaves: sql(&mut client, "SELECT owner FROM EarlierLeaf ORDER BY owner")
-                .await?,
-            later_leaves: sql(&mut client, "SELECT owner FROM LaterLeaf ORDER BY owner").await?,
+                .await?
+                .column(),
+            later_leaves: sql(&mut client, "SELECT owner FROM LaterLeaf ORDER BY owner")
+                .await?
+                .column(),
         })
     }
 }

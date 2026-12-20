@@ -25,6 +25,12 @@ pub const RESERVED_TAG_PREFIX: &[u8] = b"/defra-pinc/";
 /// longer than a day has, for every purpose, no deadline.
 pub const MAX_STREAM_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// The most peer-opened streams one connection may have open at once,
+/// Defra's own included. The endpoint applies this as its pinc session stream
+/// limit. It is per connection, not per peer: an endpoint can hold several
+/// connections to one peer, each with this limit.
+pub const MAX_STREAMS_PER_CONNECTION: u16 = 100;
+
 /// A protocol an embedder serves on the node's pinc connections.
 ///
 /// The opener writes the tag and one length-prefixed request. The serving
@@ -180,7 +186,8 @@ pub struct InboundStream {
 /// the node resets both halves of the stream at once and stops that task at
 /// its next `.await`; the room is freed when the task ends. A handler stuck in
 /// synchronous code keeps its room until it yields, never its stream. A peer
-/// has at most 64 streams open per connection, Defra's own included.
+/// may have at most [`MAX_STREAMS_PER_CONNECTION`] streams open per connection,
+/// Defra's own included.
 ///
 /// Handler futures must be `Send` because they run off the endpoint thread.
 /// The edge pool isolates a slow handler from pinc's socket, connections,

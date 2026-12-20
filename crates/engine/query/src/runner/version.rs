@@ -16,7 +16,6 @@ use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
 use crate::fetcher::{AnchoredDocument, HistoricalAnchor};
 use crate::mapper::{Requestable, Select};
-use crate::txn::TransactionRegistry;
 
 use super::chunk_access::ChunkReads;
 use super::plan;
@@ -29,11 +28,7 @@ struct HistoricalRelations<'query> {
     reader: Option<&'query Did>,
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     ///
     /// Reconstructs the document as it existed at the specified commit CID
     /// by walking the merkle DAG backwards and replaying CRDT deltas.
