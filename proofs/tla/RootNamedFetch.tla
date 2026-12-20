@@ -48,11 +48,11 @@
 \* the missing CIDs and the current cut); crates/database/p2p/src/sync/coordinator/
 \* dag_fetcher.rs poll_fetch_blocks and poll_fetch_rooted_provider (each
 \* request a rooted transport sends asks for what rooted_request names;
-\* poll_fetch_rooted_provider and poll_fetch_blocks set rooted_frontier_only
-\* once a root-named reply's final outcome is Complete or Partial, so later
-\* requests are the advancing frontier while a shed first provider leaves the
-\* flag clear; the model's rooted variable is that flag and its Shed step is a
-\* provider answering Busy before any reply lands);
+\* poll_fetch_rooted_provider and poll_fetch_blocks only set
+\* rooted_frontier_only after a root-named reply lands; a shed first provider
+\* leaves the flag clear for the next provider. The model's rooted variable
+\* is that flag and its Shed step is a provider answering Busy before any
+\* reply lands);
 \* crates/database/p2p/src/sync/coordinator/closure_depth.rs ClosureDepth::whole,
 \* initial and widen; crates/database/p2p/src/sync/car/region.rs collect_missing_region
 \* (the spine walk, and its depth-cut fallback for a want that is not a
@@ -223,7 +223,8 @@ Ask ==
         /\ round' = round + 1
         \* A later request doubles the cut for the next one.
         /\ cut' = IF round = 0 THEN cut ELSE cut * 2
-        \* A landed root-named reply switches the fetch to the advancing frontier.
+        \* A root-named reply keeps the flag as it is here; only Shed models a
+        \* provider that answers before a reply lands.
         /\ rooted' = (rooted \/ (round = 0 /\ RootNamedNow(world, rooted)))
         \* The fetch ends once the DAG is held, or gives up after five rounds.
         /\ phase' = IF Closure({Root}) \subseteq r \/ round >= 5 THEN "done" ELSE "ask"

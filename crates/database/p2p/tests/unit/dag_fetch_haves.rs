@@ -448,7 +448,7 @@ async fn a_deferred_root_named_window_leaves_the_flag_clear() {
     let outcome = poll_fetch_blocks(
         &root,
         &[child, unseen],
-        &DynTransport::from_transport(transport),
+        &DynTransport::from_transport(transport.clone()),
         receiver.as_ref(),
         &PeerId::new("remote-peer".to_string()),
         &mut context,
@@ -456,6 +456,15 @@ async fn a_deferred_root_named_window_leaves_the_flag_clear() {
     )
     .await;
 
+    assert_eq!(
+        transport.closure_rounds(),
+        vec![(ClosureDepth::whole().get(), 2)],
+        "the request must name the root whole and serve both its blocks"
+    );
+    assert!(
+        receiver.has(&child).await.unwrap(),
+        "the child must have landed before the deferral"
+    );
     assert_eq!(outcome, ProviderWindowOutcome::Deferred);
     assert!(
         !context.rooted_frontier_only(),
