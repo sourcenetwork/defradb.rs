@@ -6,7 +6,7 @@
 use crate::error::{Error, Result};
 use crate::index::backfill::BACKFILL_BATCH_DOCS;
 pub use crate::search::EmbeddingClientConfig;
-use crate::txn::DbTxn;
+use crate::txn::{DbTxn, ViewAcpCleanupClaim};
 use crate::NacManagerApi;
 use cid::Cid;
 use datastore::BasicTxn;
@@ -479,6 +479,10 @@ pub struct DB {
     /// behind. The registry provides cancellation-safe mutual exclusion for
     /// operations running in this database instance.
     pub active_actions: Arc<crate::database::action::ActionRegistry>,
+    /// The live AddView ACP cleanups, by the collection object they own.
+    pub(crate) view_acp_cleanup_events: HopscotchMap<String, Arc<ViewAcpCleanupClaim>, RandomState>,
+    /// Names one live ACP cleanup so stale durable claims cannot be mistaken
+    /// for it.
     replication_runtime: Arc<replication::ReplicationRuntime>,
 }
 
@@ -656,6 +660,7 @@ impl DB {
             txn_broadcaster: regolith::sync::OnceCell::new(),
             peer_id: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
+            view_acp_cleanup_events: HopscotchMap::with_hasher(RandomState::default()),
             replication_runtime: Arc::default(),
         })
     }
@@ -715,9 +720,10 @@ impl DB {
     async fn finish_open(&self) -> Result<()> {
         self.check_stored_crdts().await?;
         self.load_collections().await?;
-        // Before any migration can rewrite an incompatible store, decide
-        // whether this build can read its index keys at all.
+        // Before any migration or recovery can rewrite an incompatible store,
+        // decide whether this build can read its index keys at all.
         self.check_index_format().await?;
+        self.recover_view_acp_cleanup_claims().await?;
         self.initialize_collection_roots().await?;
         self.initialize_migrations().await?;
         self.migrate_document_parts().await?;
