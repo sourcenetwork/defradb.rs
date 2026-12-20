@@ -26,7 +26,7 @@
 \*
 \* Code it models (crates/database/p2p/src/sync):
 \*   coordinator/event_handler/mod.rs     handle_transport_event, handle_transport_event_with_admission  (rate and saturation refusals)
-\*   event_dispatcher.rs                   run_event_dispatcher  (a saturated head waits for a refusal worker, never dropped)
+\*   event_dispatcher.rs                   run_event_dispatcher, run_event_dispatcher_erased  (a saturated head waits for a refusal worker, never dropped)
 \*   coordinator/event_handler/gossip.rs  handle_gossip_message, defer_refused_gossip  (capacity refusal, durable deferral)
 \*   manager/process/gossip_deferral.rs   defer_gossip_head  (the budgets and the durable-only record)
 \*   manager/process/gossip_deferral.rs   drop_gossip_head  (the reported drop past a budget)

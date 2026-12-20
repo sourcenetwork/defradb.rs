@@ -7,16 +7,11 @@ use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::mapper::{Field, Filter, Mutation, Requestable, Select};
 use crate::plan::{AddInput, UpdateInput, UpsertInput};
-use crate::txn::TransactionRegistry;
 use identity::Did;
 
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Return the document IDs matching a filter, capped to `limit` results.
     pub async fn matching_doc_ids(
         &self,

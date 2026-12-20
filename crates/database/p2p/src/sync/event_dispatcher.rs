@@ -11,9 +11,11 @@
 
 use std::future::Future;
 use std::hash::Hash;
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use defra_core::thread_bounds::{MaybeBoxFuture, MaybeSend};
 use edge::{EdgeError, TaskSet};
 use futures::future::Fuse;
 use futures::FutureExt;
@@ -321,17 +323,70 @@ type ServeRequest<E> = (E, Option<Lease>);
 
 /// Returns a CAR-serve slot to the drain when its serve ends, a panic or a
 /// cancellation included, so the lane never loses a slot.
-struct ServeSlot<K: 'static> {
+struct ServeSlot<K>
+where
+    K: 'static,
+{
     peer: Option<K>,
     released: regolith::sync::UnboundedSender<K>,
 }
 
-impl<K: 'static> Drop for ServeSlot<K> {
+impl<K> Drop for ServeSlot<K>
+where
+    K: 'static,
+{
     fn drop(&mut self) {
         if let Some(peer) = self.peer.take() {
             let _ = self.released.try_send(peer);
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type DynDispatchHandler<'a, E> = dyn ErasedDispatchHandler<E> + Send + 'a;
+#[cfg(target_arch = "wasm32")]
+type DynDispatchHandler<'a, E> = dyn ErasedDispatchHandler<E> + 'a;
+
+trait ErasedDispatchHandler<E>: MaybeSend {
+    fn handle(&mut self, event: E, admission: DispatchAdmission) -> MaybeBoxFuture<'static, ()>;
+}
+
+struct BoxedDispatchHandler<Handler, HandlerFuture> {
+    handler: Handler,
+    _future: PhantomData<fn() -> HandlerFuture>,
+}
+
+impl<E, Handler, HandlerFuture> ErasedDispatchHandler<E>
+    for BoxedDispatchHandler<Handler, HandlerFuture>
+where
+    E: DispatchEvent + MaybeSend + 'static,
+    Handler: RunEventDispatcherCallback<E, HandlerFuture> + Clone + MaybeSend + 'static,
+    HandlerFuture: Future<Output = ()> + MaybeSend + 'static,
+{
+    fn handle(&mut self, event: E, admission: DispatchAdmission) -> MaybeBoxFuture<'static, ()> {
+        let handler = self.handler.clone();
+        Box::pin(async move {
+            handler(event, admission).await;
+        })
+    }
+}
+
+#[inline(never)]
+fn spawn_dispatched(
+    tasks: &mut TaskSet<()>,
+    work: MaybeBoxFuture<'static, ()>,
+    permit: Option<regolith::sync::OwnedSemaphorePermit>,
+    slot: Option<Lease>,
+    activity: Option<DispatchActivity>,
+    lease: Option<Lease>,
+) {
+    tasks.spawn(async move {
+        let _permit = permit;
+        let _slot = slot;
+        let _activity = activity;
+        let _lease = lease;
+        work.await;
+    });
 }
 
 type ServeSleep = Fuse<defra_core::thread_bounds::MaybeBoxFuture<'static, ()>>;
@@ -427,18 +482,31 @@ impl<E> GossipRefusal<E> {
 
 /// Drain transport events without ever waiting for a request-worker slot.
 pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
-    mut events: Source,
+    events: Source,
     edge: edge::Edge,
     diagnostics: Arc<DispatchDiagnostics>,
     handler: Handler,
 ) where
-    E: DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
+    E: DispatchEvent + MaybeSend + 'static,
     Source: DispatchSource<E>,
-    Handler: RunEventDispatcherCallback<E, HandlerFuture>
-        + Clone
-        + defra_core::thread_bounds::MaybeSend
-        + 'static,
-    HandlerFuture: Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
+    Handler: RunEventDispatcherCallback<E, HandlerFuture> + Clone + MaybeSend + 'static,
+    HandlerFuture: Future<Output = ()> + MaybeSend + 'static,
+{
+    let mut handler = BoxedDispatchHandler {
+        handler,
+        _future: PhantomData,
+    };
+    run_event_dispatcher_erased(events, edge, diagnostics, &mut handler).await;
+}
+
+async fn run_event_dispatcher_erased<E, Source>(
+    mut events: Source,
+    edge: edge::Edge,
+    diagnostics: Arc<DispatchDiagnostics>,
+    handler: &mut DynDispatchHandler<'_, E>,
+) where
+    E: DispatchEvent + MaybeSend + 'static,
+    Source: DispatchSource<E>,
 {
     let request_slots = Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS));
     let mut serves: ServeAdmission<
@@ -477,7 +545,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                     refuse(
                         &mut tasks,
                         &diagnostics,
-                        &handler,
+                        handler,
                         &rejection_slots,
                         &diagnostics.recovery_saturated_total,
                         event,
@@ -486,7 +554,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                 });
                 if let Some((peer, (event, lease))) = granted {
                     diagnostics.recovery_waited_total.fetch_add(1, Ordering::Relaxed);
-                    spawn_serve(&mut tasks, &diagnostics, &handler, &serve_released, peer, event, lease);
+                    spawn_serve(&mut tasks, &diagnostics, handler, &serve_released, peer, event, lease);
                 }
                 diagnostics.set_waiting_recovery(serves.waiting());
             }
@@ -497,7 +565,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                     refuse(
                         &mut tasks,
                         &diagnostics,
-                        &handler,
+                        handler,
                         &rejection_slots,
                         &diagnostics.recovery_saturated_total,
                         event,
@@ -508,14 +576,9 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
             }
             (permit, event, lease) = gossip_refusal.wait().fuse() => match permit {
                 Some(permit) => {
-                    let refusal_handler = handler.clone();
                     let activity = diagnostics.enter(DispatchActivityKind::Rejection);
-                    tasks.spawn(async move {
-                        let _permit = permit;
-                        let _activity = activity;
-                        let _lease = lease;
-                        refusal_handler(event, DispatchAdmission::Saturated).await;
-                    });
+                    let work = handler.handle(event, DispatchAdmission::Saturated);
+                    spawn_dispatched(&mut tasks, work, Some(permit), None, Some(activity), lease);
                 }
                 None => {
                     diagnostics
@@ -528,11 +591,8 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                     // The report names the peer and root as a node event. At
                     // most one per deadline: the head waited the whole
                     // deadline for a worker.
-                    let report_handler = handler.clone();
-                    tasks.spawn(async move {
-                        let _lease = lease;
-                        report_handler(event, DispatchAdmission::Dropped).await;
-                    });
+                    let work = handler.handle(event, DispatchAdmission::Dropped);
+                    spawn_dispatched(&mut tasks, work, None, None, None, lease);
                 }
             },
             queued = if refusal_waiting {
@@ -550,16 +610,11 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                     // the set is full; then wait for an owner to finish before
                     // retaining more work outside the transport queue.
                     let permit = completion_slots.acquire_owned(1).await;
-                    let completion_handler = handler.clone();
                     let activity = diagnostics.enter(DispatchActivityKind::Completion);
-                    tasks.spawn(async move {
-                        let _permit = permit;
-                        let _activity = activity;
-                        let _lease = lease;
-                        completion_handler(event, DispatchAdmission::Admitted).await;
-                    });
+                    let work = handler.handle(event, DispatchAdmission::Admitted);
+                    spawn_dispatched(&mut tasks, work, Some(permit), None, Some(activity), lease);
                 } else if class == DispatchClass::Inline {
-                    handler.clone()(event, DispatchAdmission::Admitted).await;
+                    handler.handle(event, DispatchAdmission::Admitted).await;
                     drop(lease);
                 } else if class == DispatchClass::Recovery {
                     let peer = event.serve_peer();
@@ -569,7 +624,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                             spawn_serve(
                                 &mut tasks,
                                 &diagnostics,
-                                &handler,
+                                handler,
                                 &serve_released,
                                 peer,
                                 event,
@@ -580,7 +635,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                         ServeOffer::Shed((event, lease)) => refuse(
                             &mut tasks,
                             &diagnostics,
-                            &handler,
+                            handler,
                             &rejection_slots,
                             &diagnostics.recovery_saturated_total,
                             event,
@@ -588,14 +643,9 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                         ),
                     }
                 } else if let Some(permit) = request_slots.acquire_owned(1).now_or_never() {
-                    let task_handler = handler.clone();
                     let activity = diagnostics.enter(DispatchActivityKind::Request);
-                    tasks.spawn(async move {
-                        let _permit = permit;
-                        let _activity = activity;
-                        let _lease = lease;
-                        task_handler(event, DispatchAdmission::Admitted).await;
-                    });
+                    let work = handler.handle(event, DispatchAdmission::Admitted);
+                    spawn_dispatched(&mut tasks, work, Some(permit), None, Some(activity), lease);
                 } else if event.kept_when_refused() {
                     diagnostics.saturated_total.fetch_add(1, Ordering::Relaxed);
                     diagnostics
@@ -610,7 +660,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                     refuse(
                         &mut tasks,
                         &diagnostics,
-                        &handler,
+                        handler,
                         &rejection_slots,
                         &diagnostics.admission_saturated_total,
                         event,
@@ -629,32 +679,32 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
 
 /// Run an admitted CAR serve; its [`ServeSlot`] hands the slot back to the
 /// drain when the handler returns.
-fn spawn_serve<E, K, Handler, HandlerFuture>(
+fn spawn_serve<E, K>(
     tasks: &mut TaskSet<()>,
     diagnostics: &Arc<DispatchDiagnostics>,
-    handler: &Handler,
+    handler: &mut DynDispatchHandler<'_, E>,
     released: &regolith::sync::UnboundedSender<K>,
     peer: K,
     event: E,
     lease: Option<Lease>,
 ) where
-    E: DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
-    K: defra_core::thread_bounds::MaybeSend + 'static,
-    Handler: RunEventDispatcherCallback<E, HandlerFuture> + Clone,
-    HandlerFuture: Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
+    E: DispatchEvent + MaybeSend + 'static,
+    K: MaybeSend + 'static,
 {
     let slot = ServeSlot {
         peer: Some(peer),
         released: released.clone(),
     };
     let activity = diagnostics.enter(DispatchActivityKind::Recovery);
-    let serve = handler.clone()(event, DispatchAdmission::Admitted);
-    tasks.spawn(async move {
-        let _slot = slot;
-        let _activity = activity;
-        let _lease = lease;
-        serve.await;
-    });
+    let serve = handler.handle(event, DispatchAdmission::Admitted);
+    spawn_dispatched(
+        tasks,
+        serve,
+        None,
+        Some(Box::new(slot)),
+        Some(activity),
+        lease,
+    );
 }
 
 /// Answer a request its lane could not take, counted against `lane_saturated`.
@@ -663,30 +713,23 @@ fn spawn_serve<E, K, Handler, HandlerFuture>(
 /// response stream. Keep those writes off the sole event drain. A stalled
 /// write keeps its bounded slot; subsequent excess tokens are dropped, closing
 /// the stream as an actionable transport failure for durable retry.
-fn refuse<E, Handler, HandlerFuture>(
+fn refuse<E>(
     tasks: &mut TaskSet<()>,
     diagnostics: &Arc<DispatchDiagnostics>,
-    handler: &Handler,
+    handler: &mut DynDispatchHandler<'_, E>,
     rejection_slots: &Arc<Semaphore>,
     lane_saturated: &AtomicU64,
     event: E,
     lease: Option<Lease>,
 ) where
-    E: DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
-    Handler: RunEventDispatcherCallback<E, HandlerFuture> + Clone,
-    HandlerFuture: Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
+    E: DispatchEvent + MaybeSend + 'static,
 {
     diagnostics.saturated_total.fetch_add(1, Ordering::Relaxed);
     lane_saturated.fetch_add(1, Ordering::Relaxed);
     if let Some(permit) = rejection_slots.acquire_owned(1).now_or_never() {
         let activity = diagnostics.enter(DispatchActivityKind::Rejection);
-        let rejection = handler.clone()(event, DispatchAdmission::Saturated);
-        tasks.spawn(async move {
-            let _permit = permit;
-            let _activity = activity;
-            let _lease = lease;
-            rejection.await;
-        });
+        let rejection = handler.handle(event, DispatchAdmission::Saturated);
+        spawn_dispatched(tasks, rejection, Some(permit), None, Some(activity), lease);
     } else {
         diagnostics
             .rejection_dropped_total

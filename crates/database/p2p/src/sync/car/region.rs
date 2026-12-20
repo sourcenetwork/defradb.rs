@@ -19,6 +19,13 @@
 //! composite (a branchable collection's block, whose heads are collection
 //! blocks and whose document composite is a plain link) takes the depth-cut
 //! closure instead, which holds no have back.
+//!
+//! The receiver may also name present blocks: blocks it holds without their
+//! closures, such as heads gossip stored before their history arrived. A
+//! present block is never sent, on either path, but the walk goes through it
+//! as wanted, so the history below it is still served. A request with presents
+//! and no held have takes the depth-cut fallback when a finite `max_depth` is
+//! set (always on the wire); with none it walks the spine, every block wanted.
 
 use std::collections::BinaryHeap;
 
@@ -29,13 +36,16 @@ use defra_core::{Block, CrdtDelta};
 use rapidhash::{RapidHashMap, RapidHashSet};
 
 use super::{
-    collect_dag_blocks_within, extract_links, CarCollectOutcome, CAR_MAX_BLOCKS, CAR_MAX_BYTES,
-    CAR_MAX_REPLY_BYTES,
+    collect_dag_blocks_within_excluding, extract_links, CarCollectOutcome, CAR_MAX_BLOCKS,
+    CAR_MAX_BYTES, CAR_MAX_REPLY_BYTES,
 };
 use crate::error::{Error, Result};
 
 /// The most have CIDs a responder reads from one request.
 pub const MAX_HAVE_CIDS: usize = 16;
+
+/// The most present CIDs a responder reads from one request.
+pub const MAX_PRESENT_CIDS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Colour {
@@ -93,17 +103,24 @@ struct Walk {
     held_reads: usize,
     held_bytes: usize,
     total_bytes: usize,
+    pending_reply: usize,
     served: RapidHashSet<Cid>,
+    served_reply: usize,
     wants: RapidHashSet<Cid>,
+    present: RapidHashSet<Cid>,
     outcome: CarCollectOutcome,
 }
 
 impl Walk {
     fn insert(&mut self, cid: Cid, data: Bytes, colour: Colour) {
         let shape = Shape::of(&data);
+        let present = self.present.contains(&cid);
         self.queue.push((shape.priority, cid));
         if colour == Colour::Wanted {
             self.pending_wanted += 1;
+            if !present {
+                self.pending_reply += 1;
+            }
         }
         self.entries.insert(
             cid,
@@ -111,14 +128,19 @@ impl Walk {
                 colour,
                 held_below: false,
                 popped: false,
-                data,
+                // Present blocks are never sent; keep only their shape so up
+                // to MAX_PRESENT_CIDS of them do not stay resident.
+                data: if present { Bytes::new() } else { data },
                 shape,
             },
         );
     }
 
-    fn room(&mut self) -> bool {
-        if self.served.len() + self.pending_wanted >= CAR_MAX_BLOCKS {
+    fn room(&mut self, present: bool) -> bool {
+        if present {
+            return true;
+        }
+        if self.served_reply + self.pending_reply >= CAR_MAX_BLOCKS {
             self.outcome.truncated_by_blocks = true;
             return false;
         }
@@ -130,15 +152,23 @@ impl Walk {
         blockstore: &dyn Blockstore,
         cid: &Cid,
     ) -> Result<Option<Bytes>> {
-        let remaining = CAR_MAX_REPLY_BYTES - self.total_bytes;
+        let present = self.present.contains(cid);
+        let remaining = if present {
+            CAR_MAX_REPLY_BYTES
+        } else {
+            CAR_MAX_REPLY_BYTES - self.total_bytes
+        };
         let data = self.outcome.read_block(blockstore, cid, remaining).await?;
         if let Some(data) = &data {
-            self.total_bytes += data.len();
+            if !present {
+                self.total_bytes += data.len();
+            }
         }
         Ok(data)
     }
 
     async fn mark_held(&mut self, blockstore: &dyn Blockstore, cid: Cid) -> Result<()> {
+        let present = self.present.contains(&cid);
         if let Some(entry) = self.entries.get_mut(&cid) {
             if entry.colour == Colour::Wanted && !entry.popped {
                 if self.wants.contains(&cid) {
@@ -146,7 +176,10 @@ impl Walk {
                 } else {
                     entry.colour = Colour::Held;
                     self.pending_wanted -= 1;
-                    self.total_bytes -= entry.data.len();
+                    if !present {
+                        self.pending_reply -= 1;
+                        self.total_bytes -= entry.data.len();
+                    }
                 }
             }
             return Ok(());
@@ -178,7 +211,11 @@ impl Walk {
     }
 
     async fn mark_wanted(&mut self, blockstore: &dyn Blockstore, cid: Cid) -> Result<()> {
-        if self.entries.contains_key(&cid) || self.served.contains(&cid) || !self.room() {
+        if self.entries.contains_key(&cid) || self.served.contains(&cid) {
+            return Ok(());
+        }
+        let present = self.present.contains(&cid);
+        if !self.room(present) {
             return Ok(());
         }
         if let Some(data) = self.read_wanted(blockstore, &cid).await? {
@@ -187,8 +224,13 @@ impl Walk {
         Ok(())
     }
 
+    /// A present block is walked as served but never sent.
     fn serve(&mut self, cid: Cid, data: Bytes) {
-        if self.served.insert(cid) {
+        if !self.served.insert(cid) {
+            return;
+        }
+        if !self.present.contains(&cid) {
+            self.served_reply += 1;
             self.outcome.blocks.push((cid, data));
         }
     }
@@ -201,7 +243,11 @@ impl Walk {
     ) -> Result<()> {
         let mut stack = roots;
         while let Some(cid) = stack.pop() {
-            if self.entries.contains_key(&cid) || self.served.contains(&cid) || !self.room() {
+            if self.entries.contains_key(&cid) || self.served.contains(&cid) {
+                continue;
+            }
+            let present = self.present.contains(&cid);
+            if !self.room(present) {
                 continue;
             }
             let Some(data) = self.read_wanted(blockstore, &cid).await? else {
@@ -218,24 +264,38 @@ impl Walk {
 /// of `haves`, under the same caps as [`collect_dag_blocks_within`].
 ///
 /// A wanted CID is always served, even when a have reaches it: the receiver
-/// asked for it because it lacks it. With no have this responder holds, or a
-/// wanted block that is not a composite, the walk falls back to
-/// [`collect_dag_blocks_within`] with `max_depth`.
+/// asked for it because it lacks it, unless it names it present. A present
+/// block is never served. With no have this responder holds, or with a wanted
+/// block that is not a composite, the walk falls back to
+/// [`collect_dag_blocks_within`] with `max_depth`, less the present blocks;
+/// so does a request with no held have that sets a finite `max_depth`.
 pub async fn collect_missing_region(
     blockstore: &dyn Blockstore,
     wants: &[Cid],
     haves: &[Cid],
+    present: &[Cid],
     max_depth: Option<u32>,
 ) -> Result<CarCollectOutcome> {
-    let mut walk = Walk::default();
+    let mut walk = Walk {
+        present: present.iter().take(MAX_PRESENT_CIDS).copied().collect(),
+        ..Walk::default()
+    };
     for have in haves.iter().take(MAX_HAVE_CIDS) {
         walk.mark_held(blockstore, *have).await?;
     }
-    if walk.entries.is_empty() {
-        return collect_dag_blocks_within(blockstore, wants, max_depth).await;
+    // With no have held here, the spine walk would serve the whole closure
+    // below every wanted block; a caller's max_depth still bounds it, so use
+    // the depth-cut fallback (which also leaves present blocks out). Haves
+    // ignore max_depth by contract.
+    if walk.entries.is_empty() && (walk.present.is_empty() || max_depth.is_some()) {
+        return fallback(blockstore, wants, &walk.present, max_depth).await;
     }
     for want in wants {
-        if !walk.wants.insert(*want) || !walk.room() {
+        if !walk.wants.insert(*want) {
+            continue;
+        }
+        let present = walk.present.contains(want);
+        if !walk.room(present) {
             continue;
         }
         if let Some(data) = walk.read_wanted(blockstore, want).await? {
@@ -243,7 +303,7 @@ pub async fn collect_missing_region(
             walk.insert(*want, data, Colour::Wanted);
             if let Some(entry) = walk.entries.get_mut(want) {
                 if !entry.shape.spine {
-                    return collect_dag_blocks_within(blockstore, wants, max_depth).await;
+                    return fallback(blockstore, wants, &walk.present, max_depth).await;
                 }
                 entry.held_below = named_held;
             }
@@ -265,6 +325,7 @@ pub async fn collect_missing_region(
         let held_below = entry.held_below;
         let spine = entry.shape.spine;
         let heads = entry.shape.heads.clone();
+        let present = walk.present.contains(&cid);
         match colour {
             Colour::Held => {
                 if spine {
@@ -275,6 +336,9 @@ pub async fn collect_missing_region(
             }
             Colour::Wanted => {
                 walk.pending_wanted -= 1;
+                if !present {
+                    walk.pending_reply -= 1;
+                }
                 let data = entry.data.clone();
                 let attachments = entry.shape.attachments.clone();
                 walk.serve(cid, data);
@@ -292,6 +356,17 @@ pub async fn collect_missing_region(
         }
     }
     Ok(walk.outcome)
+}
+
+/// The depth-cut closure below `wants`, less the blocks the receiver names
+/// present.
+async fn fallback(
+    blockstore: &dyn Blockstore,
+    wants: &[Cid],
+    present: &RapidHashSet<Cid>,
+    max_depth: Option<u32>,
+) -> Result<CarCollectOutcome> {
+    collect_dag_blocks_within_excluding(blockstore, wants, max_depth, Some(present)).await
 }
 
 #[cfg(test)]
