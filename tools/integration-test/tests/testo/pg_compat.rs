@@ -62,6 +62,72 @@ fn run_having(action: Having) {
     );
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+struct ParenthesizedAggregates;
+
+impl Action for ParenthesizedAggregates {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        state
+            .block_on(edge.spawn(check_parenthesized_aggregates(edge.clone())))
+            .unwrap();
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.aggregate_parentheses")]
+fn parenthesized_aggregate_arguments_resolve_columns() {
+    testo::action::execute::<State, ParenthesizedAggregates, ParenthesizedAggregates>(
+        State::default(),
+        &[ActionInstance::Sync(ParenthesizedAggregates)],
+    );
+}
+
+async fn check_parenthesized_aggregates(edge: edge::Edge) {
+    const QUERIES: &[&str] = &[
+        "CREATE TABLE Teams (team TEXT, bucket TEXT, points INTEGER)",
+        "INSERT INTO Teams (team, bucket, points) VALUES \
+         ('a', 'north', 1), ('b', 'north', 2), ('c', 'south', 5)",
+        "SELECT bucket, SUM((points)) AS total, MIN(((points))) AS low, MAX((points)) AS high \
+         FROM Teams GROUP BY bucket",
+        "SELECT bucket, (SUM((points))) AS total FROM Teams GROUP BY bucket",
+        "SELECT SUM((points)) AS total FROM Teams",
+    ];
+    let responses = run_session(edge, (QUERIES, &[] as &[&str])).await;
+    for (query, response) in QUERIES[..2].iter().zip(&responses[..2]) {
+        assert!(response.is_ok(), "{query}: {response:?}");
+    }
+    let grouped = responses[2].as_ref().unwrap();
+    assert_eq!(
+        grouped.fields,
+        [("bucket", 25), ("total", 20), ("low", 20), ("high", 20)]
+            .map(|(name, oid)| (name.to_owned(), oid))
+    );
+    let mut rows = grouped.rows.clone();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [["north", "3", "1", "2"], ["south", "5", "5", "5"]]
+            .map(|row| row.map(|value| Some(value.to_owned())))
+    );
+    let wrapped = responses[3].as_ref().unwrap();
+    assert_eq!(wrapped.fields, grouped.fields[..2]);
+    let mut rows = wrapped.rows.clone();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [["north", "3"], ["south", "5"]].map(|row| row.map(|value| Some(value.to_owned())))
+    );
+    let ungrouped = responses[4].as_ref().unwrap();
+    assert_eq!(
+        ungrouped.fields,
+        [("total", 20)].map(|(name, oid)| (name.to_owned(), oid))
+    );
+    assert_eq!(ungrouped.rows, [[Some("8".to_owned())]]);
+}
+
 type Row = Vec<Option<String>>;
 type Response = Result<QueryOutput, WireError>;
 
