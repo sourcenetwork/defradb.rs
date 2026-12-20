@@ -152,7 +152,7 @@ impl TransactionContext for Txn {
     }
 }
 
-async fn statement(runner: &QueryRunner<MockFetcher>, turn: &mut SharedTurn) -> QueryResponse {
+async fn statement(runner: &QueryRunner, turn: &mut SharedTurn) -> QueryResponse {
     let request = QueryRequest::new(QUERY).with_variables(serde_json::json!({ "v": 1 }));
     match runner
         .run_turn(turn, request, PreparedInputMemo::default(), Start::Text)

@@ -28,7 +28,7 @@ const SDL: &str = r#"
 const SHAPE: &str = "query { User(filter: {_and: [{age: {_gt: 2}}, {age: {_lt: 15}}]}, order: {name: ASC}) { name age } }";
 const OTHER: &str = "query { Item(order: {label: ASC}) { label weight } }";
 
-type Runner = QueryRunner<db::AutoCommitFetcher>;
+type Runner = QueryRunner;
 
 async fn seeded(docs: i64) -> (Arc<DB>, Vec<CollectionVersion>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
