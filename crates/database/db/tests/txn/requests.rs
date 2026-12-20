@@ -21,7 +21,7 @@ use storage::RegolithStore;
 
 use crate::common::owned::in_txn;
 
-type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
+type Runner = QueryRunner;
 
 async fn users_db() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());

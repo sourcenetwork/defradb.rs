@@ -4,7 +4,7 @@ use serde::Serialize;
 use testo::prelude::*;
 
 use self::BatchExpected::{Complete, Error, ReturnedIds, Rows, StoredIds};
-use super::{read_messages, run_session, send_query, sql, Messages, Session, WireError};
+use super::{run_session, sql, sql_with_tag, Session, WireError};
 
 mod paging;
 
@@ -243,27 +243,24 @@ impl Action for ValuesBatch {
         let mut returned_ids = None;
         for ((query, expected), response) in BATCH.iter().zip(responses) {
             match (expected, response) {
-                (Complete(tag, rows), Ok(messages)) => {
-                    assert_eq!(messages.command.as_slice(), *tag, "{query}");
-                    assert_eq!(messages.rows.as_slice(), *rows, "{query}");
+                (Complete(tag, rows), Ok((values, command))) => {
+                    assert_eq!(command.as_slice(), *tag, "{query}");
+                    assert_eq!(values.as_slice(), *rows, "{query}");
                 }
-                (Rows(rows), Ok(messages)) => {
-                    assert_eq!(messages.rows.as_slice(), *rows, "{query}");
+                (Rows(rows), Ok((values, _))) => {
+                    assert_eq!(values.as_slice(), *rows, "{query}");
                 }
-                (ReturnedIds, Ok(messages)) => {
-                    assert_eq!(messages.command, b"INSERT 0 2\0", "{query}");
-                    let [first, second] = messages.rows.as_slice() else {
-                        panic!(
-                            "{query}: expected two document IDs, got {:?}",
-                            messages.rows
-                        );
+                (ReturnedIds, Ok((ids, command))) => {
+                    assert_eq!(command, b"INSERT 0 2\0", "{query}");
+                    let [first, second] = ids.as_slice() else {
+                        panic!("{query}: expected two document IDs, got {ids:?}");
                     };
                     assert!(!first.is_empty() && !second.is_empty(), "{query}");
                     assert_ne!(first, second, "{query}");
-                    returned_ids = Some(messages.rows);
+                    returned_ids = Some(ids);
                 }
-                (StoredIds, Ok(messages)) => {
-                    assert_eq!(messages.rows, returned_ids.take().unwrap(), "{query}");
+                (StoredIds, Ok((ids, _))) => {
+                    assert_eq!(ids, returned_ids.take().unwrap(), "{query}");
                 }
                 (Error(code, message), Err(WireError::Server(body))) => {
                     let field = |tag| {
@@ -282,9 +279,13 @@ impl Action for ValuesBatch {
 }
 
 impl Session for ValuesBatch {
-    type Output = Vec<Result<Messages, WireError>>;
+    type Output = Vec<Result<(Vec<String>, Vec<u8>), WireError>>;
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         sql(&mut client, "CREATE TABLE Stores (city TEXT, label TEXT)").await?;
         sql(
             &mut client,
@@ -309,10 +310,9 @@ impl Session for ValuesBatch {
         .await?;
         let mut responses = Vec::with_capacity(BATCH.len());
         for (query, _) in BATCH {
-            send_query(&mut client, query).await?;
-            match read_messages(&mut client).await {
+            match sql_with_tag(&mut client, query).await {
                 Err(error @ WireError::Io(_)) => return Err(error),
-                response => responses.push(response),
+                response => responses.push(response.map(|(output, tag)| (output.column(), tag))),
             }
         }
         Ok(responses)
@@ -355,9 +355,13 @@ impl Action for ConflictTarget {
 }
 
 impl Session for ConflictTarget {
-    type Output = (Result<Vec<String>, WireError>, Vec<String>, Vec<String>);
+    type Output = (super::Response, Vec<String>, Vec<String>);
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         sql(
             &mut client,
             "CREATE TABLE Stores (city TEXT, branch TEXT, label TEXT)",
@@ -379,7 +383,7 @@ impl Session for ConflictTarget {
         )
         .await?;
         let updated = sql(&mut client, "SELECT label FROM Stores").await?;
-        Ok((refusal, values, updated))
+        Ok((refusal, values.column(), updated.column()))
     }
 }
 

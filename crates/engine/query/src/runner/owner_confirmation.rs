@@ -12,16 +12,12 @@
 
 use defra_core::RequestContext;
 
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 use crate::error::TransactionError;
 use crate::prepared::PreparedInputMemo;
-use crate::txn::{TransactionHandle, TransactionRegistry};
+use crate::txn::TransactionHandle;
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Commit `handle`, confirming first what its transaction was told by the
     /// provider. The look and the commit are one step where the transaction
     /// lives, so a transaction told nothing commits as it always did; on a

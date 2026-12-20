@@ -5,9 +5,12 @@ git-fetch-with-cli = true
 # Auto-detect available cores (M3 Ultra = 32)
 # jobs defaults to logical CPU count when omitted
 
-# Both flags every wasm build needs, in one place. A RUSTFLAGS environment
-# variable replaces this table wholesale rather than adding to it, so callers
-# must not set RUSTFLAGS for this target — that is what these live here for.
+# Base flags every wasm build needs. A RUSTFLAGS environment variable replaces
+# this table wholesale rather than adding to it; the five release `wasm32`
+# builds (`justfile`, `.github/workflows/{ci,perf,release}.yml`, including
+# `bench-wasm`) intentionally override `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS`
+# with these same base flags plus `-C opt-level=z` and must be updated in
+# lockstep if this list changes.
 #
 # getrandom 0.3 refuses to build for wasm32-unknown-unknown until a backend is
 # named, and it is reached transitively (ahash, via cached under bm25 in the
