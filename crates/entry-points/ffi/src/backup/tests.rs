@@ -579,7 +579,6 @@ fn an_export_with_no_key_is_refused_naming_the_identity_option() {
 /// backup must not depend on it. A child process keeps the process default
 /// changes to this test.
 #[test]
-#[mantra_macros::req_test("defra.backup.car.encrypt")]
 fn an_encrypted_export_runs_on_the_nodes_pool_when_the_process_default_is_down() {
     const CHILD: &str = "DEFRA_FFI_BACKUP_POOL_CHILD";
     const NAME: &str = "backup::tests::an_encrypted_export_runs_on_the_nodes_pool_when_the_process_default_is_down";
