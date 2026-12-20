@@ -105,6 +105,10 @@ async fn check_parenthesized_aggregates(edge: edge::Edge) {
         "SELECT (SUM(points)) AS total, 1 AS marker FROM Teams",
         "SELECT (COUNT(DISTINCT points+1)) FROM Teams",
         "SELECT (SUM(1)) FROM Teams",
+        "SELECT (COUNT(*) FILTER (WHERE points > 1)) FROM Teams",
+        "SELECT (SUM(DISTINCT points)) FROM Teams",
+        "SELECT bucket, COUNT(DISTINCT points) FROM Teams GROUP BY bucket",
+        "SELECT bucket, COUNT(DISTINCT 1) AS ones FROM Teams GROUP BY bucket",
     ];
     let responses = run_session(edge, (QUERIES, &[] as &[&str])).await;
     for (query, response) in QUERIES[..2].iter().zip(&responses[..2]) {
@@ -187,6 +191,26 @@ async fn check_parenthesized_aggregates(edge: edge::Edge) {
             14usize,
             "SELECT (SUM(1)) FROM Teams",
             "only COUNT accepts a constant argument; other aggregates require a column",
+        ),
+        (
+            15usize,
+            "SELECT (COUNT(*) FILTER (WHERE points > 1)) FROM Teams",
+            "aggregates do not support function modifiers",
+        ),
+        (
+            16usize,
+            "SELECT (SUM(DISTINCT points)) FROM Teams",
+            "DISTINCT is only supported for ungrouped COUNT aggregates",
+        ),
+        (
+            17usize,
+            "SELECT bucket, COUNT(DISTINCT points) FROM Teams GROUP BY bucket",
+            "DISTINCT is only supported for ungrouped COUNT aggregates",
+        ),
+        (
+            18usize,
+            "SELECT bucket, COUNT(DISTINCT 1) AS ones FROM Teams GROUP BY bucket",
+            "DISTINCT is only supported for ungrouped COUNT aggregates",
         ),
     ] {
         let message = format!("unsupported SQL: {expected}");
