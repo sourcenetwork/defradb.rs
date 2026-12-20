@@ -42,6 +42,12 @@
 \* receiver already stores, which would change it after it was created. The
 \* merge guard refuses both before anything is stored.
 \*
+\* A cutter can lie too: it can report a chunk's hash as anything but its text's.
+\* Every path that cuts a text with a cutter (an edit's write, a merge's
+\* rebuild, a document sync and a peer's chunk delete) checks each chunk's hash
+\* before anything is stored, so a lying cutter's chunk is refused. Without
+\* that check a merge's rebuild stores the chunk the cutter lied about.
+\*
 \* A peer may delete the article. That delete also deletes every chunk it
 \* stores, and each chunk delete travels on its own, so a chunk delete can reach
 \* a peer before the article's delete. A peer can also send a chunk delete no
@@ -70,6 +76,10 @@
 \*
 \* Code it models:
 \*   crates/engine/query/src/plan/chunk_parent.rs  parent_hashes (the read rule: cut the text)
+\*   crates/database/db/src/chunk/config.rs         verified_cut (the one check every cut
+\*                                                     makes: an edit's chunks, a merge's
+\*                                                     rebuild, a document sync's and a
+\*                                                     peer's chunk delete's)
 \*   crates/database/db/src/chunk/sync/mod.rs         plan_chunks (an edit's chunks, from its text;
 \*                                                     it refuses to encrypt a Text CRDT field's chunks)
 \*   crates/building-blocks/crdt/src/field/lww.rs            merge (the LWW text's tie break)
@@ -79,6 +89,7 @@
 \*   crates/database/db/src/chunk/peer_delete.rs      delete_verdict (a chunk delete waits for its article)
 \*   crates/database/db/src/merge/merge_handler/doc_identity.rs  resolve_composite_doc_id_in_txn (a delete needs its chunk's first block)
 \*   crates/database/db/src/merge/merge_handler/composite.rs     process_composite_delta_locked (older blocks merge first)
+\*   crates/database/db/src/chunk/config.rs         verified_cut (the one hash check every cut makes)
 \*   crates/database/db/src/chunk/rebuild.rs          reconcile (a merge builds the chunks it lacks,
 \*                                                     but not those of an encrypted text)
 \*   crates/database/db/src/chunk/source.rs           set_source (a chunk made again names its new commit)
@@ -86,6 +97,8 @@
 \*                                                     deletes the chunks it stores)
 \*   crates/database/db/src/chunk/follow.rs           current_chunk_ids (a document sync sends the
 \*                                                     chunks of the current text; ChunkFollow.tla)
+\*   crates/database/db/src/chunk/peer_delete.rs      parent_state (a peer's chunk delete cuts the
+\*                                                     text the same way)
 \*   crates/database/p2p/src/sync/coordinator/broadcast.rs  SyncCoordinator::push_jobs (a chunk's
 \*                                                     push follows its article's; ChunkFollow.tla)
 \*   crates/database/db/src/chunk/sync/write.rs       ChunkWrites::create (an unprotected parent's chunk blocks are unsigned)
@@ -108,6 +121,7 @@ CONSTANTS
   Peers,       \* the two peers, named "p1" and "p2"
   MaxEdits,    \* how many edits each peer makes, at most
   CheckHash,   \* TRUE: the merge refuses a chunk whose hash does not match its text (the fix)
+  CheckRebuildHash, \* TRUE: a merge's rebuild refuses a chunk whose hash is not its text's (the fix)
   Immutable,   \* TRUE: the merge refuses any change to a chunk that is already stored (the fix)
   Deletes,     \* TRUE: the article and its chunks can be deleted (kept off where a model would be too big)
   DeleteRule,  \* how a chunk delete is judged: "text" (the fix), "none" or "refuse"
@@ -126,6 +140,8 @@ ASSUME Peers = {"p1", "p2"}
 ASSUME MaxEdits \in Nat \ {0}
 \* The switches are yes-or-no.
 ASSUME CheckHash \in BOOLEAN
+\* Checking the hash of every chunk a rebuild cuts is on or off.
+ASSUME CheckRebuildHash \in BOOLEAN
 ASSUME Immutable \in BOOLEAN
 \* Deletes are on or off.
 ASSUME Deletes \in BOOLEAN
@@ -183,6 +199,10 @@ AllIds == AllChunks \X (Peers \cup {"any"})
 
 \* Whether an edit encrypts its text: never with encryption off.
 EncChoices == IF Encrypt THEN BOOLEAN ELSE {FALSE}
+
+\* Whether the cutter a merge's rebuild cuts with lies about a chunk's hash:
+\* never with the check on, since a lying cut is refused and builds nothing.
+LieChoices == IF CheckRebuildHash THEN {FALSE} ELSE BOOLEAN
 
 \* An edit: who made it, at which height, the text it wrote, and whether that
 \* text is encrypted.
@@ -328,7 +348,8 @@ Edit(p, t, x) ==
 \* With the fix the merge then builds the chunks of the text that won that p
 \* lacks, in the same transaction. A text that is encrypted is not built: when
 \* it is the new edit's, its writer's chunks are owed to p, and come with the
-\* article.
+\* article. Every chunk the rebuild cuts is checked: with the fix a cutter that
+\* reports a hash other than its text's is refused, so no such cut happens.
 MergeEdit(p) ==
   \E e \in made \ known[p] :                      \* an edit p lacks
     LET k == known[p] \cup {e}                      \* what p knows after the merge
@@ -337,14 +358,17 @@ MergeEdit(p) ==
         build == IF Rebuild /\ ~dead[p] /\ ~w.enc   \* a deleted article or an encrypted text builds nothing
                  THEN ChunksOf(t) \ chunks[p]        \* the chunks of t p lacks
                  ELSE {}
-    IN /\ known' = [known EXCEPT ![p] = k]          \* the edit is merged on p
+    IN \E lie \in LieChoices :                       \* whether the rebuild's cutter lies about a hash
+       /\ known' = [known EXCEPT ![p] = k]          \* the edit is merged on p
        /\ chunks' = [chunks EXCEPT ![p] = @ \cup build]                         \* p stores the built chunks
        /\ ids' = [ids EXCEPT ![p] = @ \cup {ChunkId(p, c) : c \in build}]       \* under p's IDs for them
+       \* Without the check, the chunks the lying cutter gave are stored forged.
+       /\ forged' = [forged EXCEPT ![p] = IF lie THEN @ \cup build ELSE @]
        \* With the fix, an encrypted text that just won is owed to p by its writer.
        /\ owed' = [owed EXCEPT ![p] = IF Ship /\ w.enc /\ w = e THEN @ \cup {e} ELSE @]
        \* A deleted chunk the merge builds again is made again.
        /\ gone' = [gone EXCEPT ![p] = IF Rebuild /\ ~w.enc THEN @ \ Remade(p, t) ELSE @]
-       /\ UNCHANGED <<made, count, forged, changed, dead, chunkDels, refused>>  \* nothing else changes
+       /\ UNCHANGED <<made, count, changed, dead, chunkDels, refused>>  \* nothing else changes
 
 \* The chunks of an owed encrypted edit reach p: the writer's documents for
 \* the edit's text, sent with the article's push or a document sync of it.

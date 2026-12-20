@@ -61,6 +61,7 @@
 \* deletes it, then merges the other edit and needs it again.
 \*
 \* Code it models:
+\*   crates/database/db/src/chunk/config.rs        verified_cut (the hash check every cut makes; ChunkMerge.tla)
 \*   crates/database/db/src/chunk/sync/mod.rs      ChunkWrites::sync_chunks (an edit's deletes and creates)
 \*   crates/database/db/src/chunk/sync/lookup.rs   ChunkCollection::stored_of, settle, waits (live chunks by hash, one kept per hash,
 \*                                                 the winner's first, a waiting one holds its hash)

@@ -54,6 +54,8 @@
 \*     decide a chunk by its parent too)
 \*   crates/database/db/src/chunk/sync/write.rs  ChunkWrites::publish, ChunkWrites::delete
 \*     (each chunk head, create or delete, carries its parent)
+\*   crates/database/db/src/chunk/config.rs  verified_cut (the hash check every cut makes;
+\*     ChunkMerge.tla)
 \*   crates/database/db/src/chunk/sync/mod.rs  ChunkWrites::sync_chunks (an edit deletes
 \*     the chunks its text no longer uses)
 \*   crates/database/db/src/chunk/sync/lookup.rs  ChunkCollection::waits (a chunk of a version

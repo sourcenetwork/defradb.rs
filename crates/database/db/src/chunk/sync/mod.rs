@@ -80,22 +80,9 @@ pub(crate) fn plan_chunks(
         // A text set to null uses no chunk, so its plan deletes them all.
         let chunks = match doc.get(field).and_then(NormalValue::as_str) {
             Some(text) => {
-                let cutter = crate::chunk::chunk_cutter(&schema.name, chunked, cutters)
+                let chunks = crate::chunk::verified_cut(&schema.name, chunked, cutters, text)
                     .map_err(|error| QueryError::execution(error.to_string()))?;
-                let cut = cutter.cut(text);
-                let chunks = distinct(&cut);
-                // Peers refuse a chunk whose hash is not its text's, so a
-                // cutter that misreports one must not get it stored here.
-                if let Some(chunk) = chunks
-                    .iter()
-                    .find(|chunk| chunk.hash != chunk_split::hash::text_hash(&chunk.text))
-                {
-                    return Err(QueryError::execution(format!(
-                        "@chunk cutter for {}.{field} returned a chunk whose hash {} is not its text's",
-                        schema.name, chunk.hash
-                    )));
-                }
-                chunks
+                distinct(&chunks)
                     .into_iter()
                     .map(|chunk| (chunk.text.clone(), chunk.hash.clone()))
                     .collect()
@@ -391,6 +378,7 @@ mod tests {
     /// A cutter that reports a hash other than its text's refuses the write,
     /// since peers would refuse the chunk.
     #[test]
+    #[mantra_macros::req_test("defra.chunk.cutter.hash")]
     fn a_chunk_whose_hash_is_not_its_texts_is_refused() {
         struct Misreporting;
         impl chunk_split::split::Cutter for Misreporting {
@@ -434,6 +422,7 @@ mod tests {
     /// A merge rebuild whose cutter reports a hash other than its text's is
     /// refused before any chunk is stored, as the write path refuses it.
     #[test]
+    #[mantra_macros::req_test("defra.chunk.cutter.hash")]
     fn a_rebuilt_chunk_whose_hash_is_not_its_texts_is_refused() {
         struct Misreporting;
         impl chunk_split::split::Cutter for Misreporting {

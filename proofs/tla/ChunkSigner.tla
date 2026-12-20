@@ -47,6 +47,8 @@
 \*     (the chunk is judged by its own signature as an update of its parent)
 \*   crates/database/db/src/merge/merge_handler/composite_persist.rs  persist_merged_document
 \*     (a new chunk is checked before it is stored)
+\*   crates/database/db/src/chunk/config.rs  verified_cut (the hash check every cut makes;
+\*     ChunkMerge.tla)
 \*   crates/database/db/src/chunk/sync/mod.rs  plan_chunks (a protected parent's chunks are signed)
 \*   crates/database/db/src/chunk/sync/write.rs  ChunkWrites::create (signs them)
 \*   crates/database/db/src/chunk/rebuild.rs  reconcile (builds no chunk of a protected parent)

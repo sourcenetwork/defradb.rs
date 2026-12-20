@@ -34,6 +34,14 @@ A field that names no cutter cuts with the built-in text cutter, whose name is `
 
 A field's `@chunk` definition records the cutter that cuts it, beside its `maxChars`, `overlap` and splitter version. The default `text` is left out of the stored definition, so a definition written before cutters were named reads back as the text cutter with the same bytes, the same collection ID and the same chunks; only another cutter is written out, and it changes both the definition's bytes and its ID, since another cutter cuts other chunks. A patch that names another cutter fails with an error containing `Changed: the @chunk cutter`: a field's cutter and splitter version cannot change, so another cutter is a new field or a new collection. A definition naming a cutter this node does not provide is refused when its chunks are cut or checked: a local declaration is refused as `defra.chunk.declare.unknown_cutter` says, and a definition received from a peer is kept as written and its text writes and merges fail until the node provides that cutter.
 
+# `defra.chunk.cutter.hash`: A cutter's chunk hash must be its text's
+
+- **Parents:** ["defra.chunk.cutter"]
+- **Scenarios:** ["chunk::cutter_hash::a_chunk_a_misreporting_cutter_rebuilds_is_refused", "db::chunk::sync::tests::a_chunk_whose_hash_is_not_its_texts_is_refused", "db::chunk::sync::tests::a_rebuilt_chunk_whose_hash_is_not_its_texts_is_refused"]
+- **Scope:** "the two `db::` checks are crate tests, not testo: they call `plan_chunks` and a merge's rebuild directly with a cutter they build in memory, which no testo client does; the testo test `chunk::cutter_hash::` builds its own node with a misreporting cutter and merges a Text CRDT edit, which is what a client sees"
+
+A chunk a cutter cuts must report the hash of its text, since a peer refuses a chunk whose hash is not its text's. Every path that cuts a chunked field's text with its cutter checks that before anything is stored or matched: an edit's write, a merge's rebuild of a Text CRDT field's chunks, a document sync's cut of the parent's current text and a peer's chunk delete's cut of it. A chunk whose `hash` is not `text_hash` of its text fails the write or the merge, and fails the sync or delete that cut it, with `@chunk cutter for {collection}.{field} returned a chunk whose hash {hash} is not its text's`, and nothing is stored.
+
 # `defra.chunk.declare`: Declaring a chunked field
 
 - **Parents:** ["defra.chunk"]
