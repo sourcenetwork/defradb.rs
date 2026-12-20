@@ -46,12 +46,22 @@ type PolicyRecord struct {
 
 // OpenDocumentACP opens the document ACP store of the Go node whose root
 // directory is root, read-only. A node that keeps none (one that never ran
-// with local document ACP) answers nil and no error.
+// with local document ACP) answers nil and no error. A store without its LOCK
+// file is refused: LevelDB writes one to open it, even read-only.
 func (s *Store) OpenDocumentACP() (*DocumentACP, error) {
 	dir := filepath.Join(s.root, documentACPDir)
-	if _, err := os.Stat(filepath.Join(dir, acpCoreDB+".db")); err != nil {
+	path := filepath.Join(dir, acpCoreDB+".db")
+	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
+		}
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(path, "LOCK")); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("the Go node's document ACP store %s has no LOCK file, which "+
+				"opening it would write, and conversion never changes the store: start and stop "+
+				"the Go node once, then convert", path)
 		}
 		return nil, err
 	}

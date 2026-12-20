@@ -58,10 +58,13 @@ func planAccess(s *store.Store, collections []collection, documents []document, 
 		return nil, err
 	}
 	plan := &access{}
-	held := make(map[string]bool, len(policies))
+	built := make(map[string]rustPolicy, len(policies))
 	for _, policy := range policies {
-		held[policy.ID] = true
-		body, err := policyBody(policy.ID, policy.Definition)
+		translated, err := translatePolicy(policy.ID, policy.Definition)
+		var body string
+		if err == nil {
+			body, err = translated.body()
+		}
 		if err != nil {
 			used := ""
 			if names := users[policy.ID]; len(names) > 0 {
@@ -70,11 +73,12 @@ func planAccess(s *store.Store, collections []collection, documents []document, 
 			return nil, fmt.Errorf("policy %s%s is one the Rust node refuses: %v: "+
 				"convert a store without it", policy.ID, used, err)
 		}
+		built[policy.ID] = translated
 		plan.policies = append(plan.policies, car.PolicyState{ID: policy.ID, Body: body})
 	}
 	missing := make(map[string][]string)
 	for id, names := range users {
-		if !held[id] {
+		if _, held := built[id]; !held {
 			missing[id] = names
 		}
 	}
@@ -85,16 +89,20 @@ func planAccess(s *store.Store, collections []collection, documents []document, 
 
 	// The objects the backup holds under each policy resource: a document by
 	// its own DocID, and a `@branchable` collection, whose creator registered
-	// it, by its collection ID. A relationship on any other object is left out,
-	// as the Rust exporter leaves it out.
+	// it, by its collection ID, each under its active version's policy. A
+	// relationship on any other object is left out, as the Rust exporter
+	// leaves it out.
 	covered := make(map[governed]map[string]bool)
 	cover := func(c *collection, object string) {
-		for _, under := range policiesOf(*c) {
-			if covered[under] == nil {
-				covered[under] = make(map[string]bool)
-			}
-			covered[under][object] = true
+		policy := c.active.Policy.Value()
+		if policy.ID == "" {
+			return
 		}
+		under := governed{policy: policy.ID, resource: policy.ResourceName}
+		if covered[under] == nil {
+			covered[under] = make(map[string]bool)
+		}
+		covered[under][object] = true
 	}
 	for _, doc := range documents {
 		cover(doc.collection, doc.ref.DocID)
@@ -112,7 +120,7 @@ func planAccess(s *store.Store, collections []collection, documents []document, 
 			return nil, err
 		}
 		for _, record := range records {
-			relationship, keep, err := relationshipOf(policy.ID, record, covered)
+			relationship, keep, err := relationshipOf(built[policy.ID], record, covered)
 			if err != nil {
 				return nil, err
 			}
@@ -152,19 +160,20 @@ func policiesOf(c collection) []governed {
 }
 
 // relationshipOf is the record a Go relationship is written as, and whether it
-// is on an object the backup holds.
+// is on an object the backup holds. A relationship the Rust node's import
+// would refuse against its policy is refused here, before anything is written.
 func relationshipOf(
-	policy string,
+	policy rustPolicy,
 	record *types.RelationshipRecord,
 	covered map[governed]map[string]bool,
 ) (car.RelationshipState, bool, error) {
 	relationship := record.Relationship
 	if relationship == nil || relationship.Object == nil || relationship.Subject == nil {
 		return car.RelationshipState{}, false,
-			fmt.Errorf("policy %s holds a relationship with no object or subject", policy)
+			fmt.Errorf("policy %s holds a relationship with no object or subject", policy.ID)
 	}
 	object := relationship.Object
-	if !covered[governed{policy: policy, resource: object.Resource}][object.Id] {
+	if !covered[governed{policy: policy.ID, resource: object.Resource}][object.Id] {
 		return car.RelationshipState{}, false, nil
 	}
 	if record.Archived {
@@ -173,64 +182,96 @@ func relationshipOf(
 		return car.RelationshipState{}, false, fmt.Errorf(
 			"the %s relationship on %s %s of policy %s is archived, which the Rust node has "+
 				"no form for: convert a store without it",
-			relationship.Relation, object.Resource, object.Id, policy)
+			relationship.Relation, object.Resource, object.Id, policy.ID)
 	}
 	subject, err := subjectOf(relationship.Subject)
+	if err == nil {
+		err = policy.checkRelationship(object.Resource, object.Id, relationship.Relation, subject)
+	}
 	if err != nil {
 		return car.RelationshipState{}, false, fmt.Errorf(
-			"the %s relationship on %s %s of policy %s: %w",
-			relationship.Relation, object.Resource, object.Id, policy, err)
+			"the %s relationship on %s %s of policy %s is one the Rust node refuses: %w: "+
+				"convert a store without it",
+			relationship.Relation, object.Resource, object.Id, policy.ID, err)
 	}
 	return car.RelationshipState{
-		Policy:   policy,
+		Policy:   policy.ID,
 		Resource: object.Resource,
 		Object:   object.Id,
 		Relation: relationship.Relation,
-		Subject:  subject,
+		Subject:  subject.text,
 	}, true, nil
+}
+
+// subject is a relationship's subject as the Rust node reads it back from the
+// record's text (`acp::parse_target_subject`): an actor (`Entity`), every actor
+// (`Wildcard`), or an object or the actors a relation of it names
+// (`EntitySet`, its relation empty for the object itself).
+type subject struct {
+	kind     string
+	resource string
+	object   string
+	relation string
+	text     string
 }
 
 // subjectOf is a Go relationship's subject as the record names it: an actor
 // by its DID, every actor as `*`, and the actors a relation of an object names
 // as `resource:object#relation` (`resource:object` for the object itself),
 // the object quoted when it holds a `#`.
-func subjectOf(subject *types.Subject) (string, error) {
-	switch kind := subject.Subject.(type) {
+func subjectOf(goSubject *types.Subject) (subject, error) {
+	switch kind := goSubject.Subject.(type) {
 	case *types.Subject_Actor:
-		if !strings.HasPrefix(kind.Actor.GetId(), "did:") {
-			return "", fmt.Errorf("its actor %q is not a DID, which the Rust node names "+
-				"every actor by", kind.Actor.GetId())
+		if !isDID(kind.Actor.GetId()) {
+			return subject{}, fmt.Errorf("its actor %q is not a DID the Rust node accepts "+
+				"(did:key, or did:opk and a 64-digit lowercase hex hash)", kind.Actor.GetId())
 		}
-		return kind.Actor.GetId(), nil
+		return subject{kind: "Entity", text: kind.Actor.GetId()}, nil
 	case *types.Subject_AllActors:
-		return "*", nil
+		return subject{kind: "Wildcard", text: "*"}, nil
 	case *types.Subject_ActorSet:
-		object, err := objectSubject(kind.ActorSet.GetObject())
-		if err != nil {
-			return "", err
+		relation := kind.ActorSet.GetRelation()
+		if relation == "" || strings.Contains(relation, "#") {
+			return subject{}, fmt.Errorf("its subject names relation %q, which the Rust node cannot name",
+				relation)
 		}
-		if kind.ActorSet.GetRelation() == "" || strings.Contains(kind.ActorSet.GetRelation(), "#") {
-			return "", fmt.Errorf("its subject names relation %q, which the Rust node cannot name",
-				kind.ActorSet.GetRelation())
-		}
-		return object + "#" + kind.ActorSet.GetRelation(), nil
+		set, err := objectSubject(kind.ActorSet.GetObject())
+		set.relation = relation
+		set.text += "#" + relation
+		return set, err
 	case *types.Subject_Object:
 		return objectSubject(kind.Object)
 	default:
-		return "", fmt.Errorf("its subject is of a kind the Rust node has no form for: %T", kind)
+		return subject{}, fmt.Errorf("its subject is of a kind the Rust node has no form for: %T", kind)
 	}
 }
 
-func objectSubject(object *types.Object) (string, error) {
+// objectSubject is an object as a subject. A resource named `did` is refused:
+// the Rust node reads `did:…` as an actor.
+func objectSubject(object *types.Object) (subject, error) {
 	resource, id := object.GetResource(), object.GetId()
-	if resource == "" || id == "" || strings.ContainsAny(resource, ":#\"") || strings.Contains(id, "\"") {
-		return "", fmt.Errorf("its subject names object %s:%s, which the Rust node cannot name",
+	if resource == "" || resource == "did" || id == "" || strings.ContainsAny(resource, ":#\"") ||
+		strings.Contains(id, "\"") {
+		return subject{}, fmt.Errorf("its subject names object %s:%s, which the Rust node cannot name",
 			resource, id)
 	}
+	text := id
 	if strings.Contains(id, "#") {
-		id = `"` + id + `"`
+		text = `"` + id + `"`
 	}
-	return resource + ":" + id, nil
+	return subject{kind: "EntitySet", resource: resource, object: id, text: resource + ":" + text}, nil
+}
+
+// isDID reports whether the Rust node accepts id as an actor's DID
+// (`identity::Did::new`): `did:key:…`, or `did:opk:` and a 64-digit lowercase
+// hex hash.
+func isDID(id string) bool {
+	if strings.HasPrefix(id, "did:key:") {
+		return true
+	}
+	hash, provider := strings.CutPrefix(id, "did:opk:")
+	return provider && len(hash) == 64 &&
+		strings.Trim(hash, "0123456789abcdef") == ""
 }
 
 // underPolicies names each collection and the policy it is under, in policy

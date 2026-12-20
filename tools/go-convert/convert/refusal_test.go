@@ -112,6 +112,33 @@ func TestAPoliciedCollectionWithoutItsPolicyIsRefused(t *testing.T) {
 	}
 }
 
+// TestAnACPStoreWithoutItsLockIsRefused requires a document ACP store with no
+// LOCK file to be refused, saying what to do, and left without one: LevelDB
+// writes a LOCK file to open a store, even read-only.
+func TestAnACPStoreWithoutItsLockIsRefused(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "policied")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+	lock := filepath.Join(root, "local_document_acp", "acp-core.db", "LOCK")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
+	if err == nil || !strings.Contains(err.Error(), "no LOCK file") ||
+		!strings.Contains(err.Error(), "start and stop the Go node") {
+		t.Fatalf("a document ACP store without its LOCK file: %v", err)
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatalf("the refusal wrote a LOCK file into the store: %v", err)
+	}
+}
+
 // TestARelationSetConverts requires a store holding a collection in a relation
 // set to convert (#4214): the set and every relation field are carried in the
 // version's record, which convert/relations_test.go checks field by field.
@@ -443,39 +470,35 @@ func TestWriteFileRefusesAPathInsideTheStore(t *testing.T) {
 }
 
 // TestWriteFileRefusesASourceDirectorySynlinkedOutsideTheStore requires the
-// resolved source data and keys directories to be protected when they are
-// symlinks to directories outside the node root, and ordinary destinations
-// beside them to keep working.
+// resolved source data, keys and document ACP directories to be protected when
+// they are symlinks to directories outside the node root, and ordinary
+// destinations beside them to keep working.
 func TestWriteFileRefusesASourceDirectorySynlinkedOutsideTheStore(t *testing.T) {
 	dir := filepath.Join("..", "fixtures", "plain")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
 
 	base := t.TempDir()
-	externalData := filepath.Join(base, "data")
-	externalKeys := filepath.Join(base, "keys")
-	if err := os.Rename(filepath.Join(root, "data"), externalData); err != nil {
-		t.Fatalf("move the data directory outside the root: %v", err)
-	}
-	if err := os.Symlink(externalData, filepath.Join(root, "data")); err != nil {
-		t.Fatalf("symlink the data directory: %v", err)
-	}
-	if err := os.Rename(filepath.Join(root, "keys"), externalKeys); err != nil {
-		t.Fatalf("move the keys directory outside the root: %v", err)
-	}
-	if err := os.Symlink(externalKeys, filepath.Join(root, "keys")); err != nil {
-		t.Fatalf("symlink the keys directory: %v", err)
+	for _, name := range []string{"data", "keys", "local_document_acp"} {
+		if err := os.Rename(filepath.Join(root, name), filepath.Join(base, name)); err != nil {
+			t.Fatalf("move the %s directory outside the root: %v", name, err)
+		}
+		if err := os.Symlink(filepath.Join(base, name), filepath.Join(root, name)); err != nil {
+			t.Fatalf("symlink the %s directory: %v", name, err)
+		}
 	}
 
-	manifest := filepath.Join(externalData, "MANIFEST")
-	manifestBefore, err := os.ReadFile(manifest)
-	if err != nil {
-		t.Fatalf("read the manifest: %v", err)
-	}
-	peerKey := filepath.Join(externalKeys, "peer-key")
-	peerKeyBefore, err := os.ReadFile(peerKey)
-	if err != nil {
-		t.Fatalf("read the peer key: %v", err)
+	held := make(map[string][]byte)
+	for _, path := range []string{
+		filepath.Join(base, "data", "MANIFEST"),
+		filepath.Join(base, "keys", "peer-key"),
+		filepath.Join(base, "local_document_acp", "acp-core.db", "CURRENT"),
+	} {
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		held[path] = before
 	}
 
 	s, err := store.Open(root)
@@ -484,26 +507,19 @@ func TestWriteFileRefusesASourceDirectorySynlinkedOutsideTheStore(t *testing.T) 
 	}
 	defer s.Close()
 
-	for _, path := range []string{manifest, peerKey} {
+	for path, before := range held {
 		if _, err := convert.WriteFile(path, s, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err == nil {
 			t.Fatalf("a backup inside the symlinked source directory was written to %s", path)
 		} else if !strings.Contains(err.Error(), "inside the source store") {
 			t.Fatalf("the refusal for %s does not say why: %v", path, err)
 		}
-	}
-	manifestAfter, err := os.ReadFile(manifest)
-	if err != nil {
-		t.Fatalf("read the manifest after the refusal: %v", err)
-	}
-	if !bytes.Equal(manifestBefore, manifestAfter) {
-		t.Fatal("a refused write changed the store's manifest")
-	}
-	peerKeyAfter, err := os.ReadFile(peerKey)
-	if err != nil {
-		t.Fatalf("read the peer key after the refusal: %v", err)
-	}
-	if !bytes.Equal(peerKeyBefore, peerKeyAfter) {
-		t.Fatal("a refused write changed the store's peer key")
+		after, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s after the refusal: %v", path, err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatalf("a refused write changed %s", path)
+		}
 	}
 
 	outside := filepath.Join(base, "backup.car")

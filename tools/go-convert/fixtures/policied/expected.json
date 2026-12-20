@@ -34,6 +34,40 @@
     "VersionID": "bafyreiaocr7a6mjluzdjc37jla45n6dkxaoltdeu2llt2qyyybhpuackwu"
   },
   {
+    "CollectionID": "bafyreiejp47g5dzy3fyn3namg5lqo5lzolagtw5w553wqycbyrwqu2dpf4",
+    "Fields": [
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreihqzhiz3iwro4jozp6kphq4sosg6ccoqcbiaf7rg5dmvea7aux55a",
+        "IsPrimary": false,
+        "Kind": 1,
+        "Name": "_docID",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 0
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreicpvzurfee34u4nhjbpkkov2xp2kbqxwgdj2vz7t22heq6s62vjpi",
+        "IsPrimary": false,
+        "Kind": 11,
+        "Name": "entry",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 1
+      }
+    ],
+    "IsActive": true,
+    "IsBranchable": true,
+    "IsMaterialized": true,
+    "Name": "Journal",
+    "Policy": {
+      "ID": "6059b03eebbc5c2a461679ead463004170b22010638939e91a46925e7c2657dd",
+      "ResourceName": "article"
+    },
+    "VersionID": "bafyreiejp47g5dzy3fyn3namg5lqo5lzolagtw5w553wqycbyrwqu2dpf4"
+  },
+  {
     "CollectionID": "bafyreibhpgygzsmki22sql5ejzcojrrxbc5iuhpydhdzxul5w2znc7zrgu",
     "Fields": [
       {

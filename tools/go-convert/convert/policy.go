@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -13,29 +15,30 @@ import (
 
 // A Go node keeps each document access-control policy as the definition its
 // creator gave it; the Rust node keeps the policy it builds from that
-// definition. policyBody builds the Rust node's policy from a Go policy's
+// definition. translatePolicy builds the Rust node's policy from a Go policy's
 // definition, under the Go policy's ID, as the Rust node's `add_policy` builds
 // one from the same text (`acp::policy_yaml`): the same checks refuse what the
 // Rust node would refuse, `owner` is injected first into each resource, each
 // permission becomes a relation computed as `owner` and its expression, and
 // each relation's `types` become its subject restriction. The ID is the Go
 // node's own, so the collections naming it keep naming it.
-func policyBody(id, definition string) (string, error) {
+func translatePolicy(id, definition string) (rustPolicy, error) {
 	parsed, err := parsePolicy(definition)
 	if err != nil {
-		return "", err
+		return rustPolicy{}, err
 	}
 	if parsed.Name == "" {
-		return "", errors.New("name required")
+		return rustPolicy{}, errors.New("name required")
 	}
 	if err := checkPermissionExpressions(parsed); err != nil {
-		return "", err
+		return rustPolicy{}, err
 	}
-	policy, err := buildPolicy(parsed, id)
-	if err != nil {
-		return "", err
-	}
-	body, err := json.Marshal(policy)
+	return buildPolicy(parsed, id)
+}
+
+// body is the policy as the Rust node's policy record holds it.
+func (p rustPolicy) body() (string, error) {
+	body, err := json.Marshal(p)
 	if err != nil {
 		return "", err
 	}
@@ -82,16 +85,200 @@ type parsedRelation struct {
 	Manages []string `yaml:"manages"`
 }
 
-// parsePolicy reads a definition, YAML or JSON (which is YAML), refusing a key
-// the Rust node does not know.
+// The bounds the Rust node reads a definition within (`bounded_yaml`): its
+// size, and the values and string bytes it expands to, alias copies included.
+const (
+	definitionLimit = 64 * 1024
+	expansionNodes  = 64 * 1024
+	expansionBytes  = 1024 * 1024
+)
+
+// parsePolicy reads a definition, YAML or JSON (which is YAML), as the Rust
+// node's `parse_policy_yaml` reads it: within its bounds, one document, each
+// value of the type its field holds (an explicit null reads as an empty list,
+// map or section, and as no `create`, but never as text), and no key the Rust
+// node does not know.
 func parsePolicy(definition string) (parsedPolicy, error) {
-	var parsed parsedPolicy
+	if len(definition) > definitionLimit {
+		return parsedPolicy{}, errors.New("policy definition exceeds 64 KiB")
+	}
+	var document yaml.Node
 	decoder := yaml.NewDecoder(strings.NewReader(definition))
-	decoder.KnownFields(true)
-	if err := decoder.Decode(&parsed); err != nil {
+	if err := decoder.Decode(&document); err != nil {
+		return parsedPolicy{}, fmt.Errorf("invalid policy YAML: %w", err)
+	}
+	if err := decoder.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return parsedPolicy{}, errors.New("invalid policy YAML: it holds more than one document")
+	}
+	budget := expansion{nodes: expansionNodes, bytes: expansionBytes}
+	if err := budget.charge(&document); err != nil {
+		return parsedPolicy{}, fmt.Errorf("invalid policy YAML: %w", err)
+	}
+	for _, value := range document.Content {
+		if err := policyShape.check(value, "policy"); err != nil {
+			return parsedPolicy{}, fmt.Errorf("invalid policy YAML: %w", err)
+		}
+	}
+	var parsed parsedPolicy
+	strict := yaml.NewDecoder(strings.NewReader(definition))
+	strict.KnownFields(true)
+	if err := strict.Decode(&parsed); err != nil {
 		return parsedPolicy{}, fmt.Errorf("invalid policy YAML: %w", err)
 	}
 	return parsed, nil
+}
+
+// expansion is what is left of the Rust node's budget for a definition's
+// values: each value, key and tag costs a node, each string and tag its bytes,
+// and an alias costs what it names, each time it is named.
+type expansion struct {
+	nodes int
+	bytes int
+}
+
+func (b *expansion) charge(node *yaml.Node) error {
+	node = resolved(node)
+	if node.Kind == yaml.DocumentNode {
+		for _, child := range node.Content {
+			if err := b.charge(child); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	b.nodes--
+	if !strings.HasPrefix(node.Tag, "!!") {
+		// A tag of its own: the Rust node holds the tag, then the value.
+		b.nodes--
+		b.bytes -= len(node.Tag)
+	}
+	if node.Kind == yaml.ScalarNode && isText(node) {
+		b.bytes -= len(node.Value)
+	}
+	if b.nodes < 0 {
+		return errors.New("policy YAML expansion exceeds node limit")
+	}
+	if b.bytes < 0 {
+		return errors.New("policy YAML expansion exceeds byte limit")
+	}
+	for _, child := range node.Content {
+		if err := b.charge(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// resolved is the node an alias names, or the node itself.
+func resolved(node *yaml.Node) *yaml.Node {
+	for node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	return node
+}
+
+// isText reports whether a scalar reads as text: a string, or a value under a
+// tag of its own, which the Rust node reads past.
+func isText(node *yaml.Node) bool {
+	return node.Tag == "!!str" || !strings.HasPrefix(node.Tag, "!!")
+}
+
+// yamlShape is the type a definition's value must have for the Rust node to read
+// it into its field.
+type yamlShape struct {
+	kind   shapeKind
+	elem   *yamlShape
+	fields map[string]*yamlShape
+}
+
+type shapeKind int
+
+const (
+	// shapeText is a `String`: text, never null.
+	shapeText shapeKind = iota
+	// shapeOptionalText is an `Option<String>`: text or null.
+	shapeOptionalText
+	// shapeList is a `Vec`: a sequence of elem, or null.
+	shapeList
+	// shapeTexts is a `BTreeMap<String, String>`: a mapping of text to text,
+	// or null.
+	shapeTexts
+	// shapeSection is a struct, or an `Option` of one: a mapping, or null.
+	shapeSection
+)
+
+var (
+	textShape     = &yamlShape{kind: shapeText}
+	textListShape = &yamlShape{kind: shapeList, elem: textShape}
+	relationShape = &yamlShape{kind: shapeSection, fields: map[string]*yamlShape{
+		"name": textShape, "doc": textShape, "types": textListShape, "manages": textListShape,
+	}}
+	relationsShape = &yamlShape{kind: shapeList, elem: relationShape}
+	policyShape    = &yamlShape{kind: shapeSection, fields: map[string]*yamlShape{
+		"name":        textShape,
+		"description": textShape,
+		"spec":        textShape,
+		"meta":        {kind: shapeTexts},
+		"actor":       {kind: shapeSection, fields: map[string]*yamlShape{"relations": relationsShape}},
+		"resources": {kind: shapeList, elem: &yamlShape{kind: shapeSection, fields: map[string]*yamlShape{
+			"name":        textShape,
+			"description": textShape,
+			"permissions": {kind: shapeList, elem: &yamlShape{kind: shapeSection, fields: map[string]*yamlShape{
+				"name": textShape, "doc": textShape, "expr": textShape,
+			}}},
+			"relations": relationsShape,
+			"collection": {kind: shapeSection, fields: map[string]*yamlShape{
+				"create": {kind: shapeOptionalText},
+			}},
+		}}},
+	}}
+)
+
+// check refuses a value at path the Rust node cannot read as this shape. A key
+// of a section the shape does not name is left to the strict decode.
+func (s *yamlShape) check(node *yaml.Node, path string) error {
+	node = resolved(node)
+	null := node.Kind == yaml.ScalarNode && node.Tag == "!!null"
+	switch {
+	case s.kind == shapeText && node.Kind == yaml.ScalarNode && isText(node):
+		return nil
+	case s.kind == shapeText:
+		return fmt.Errorf("%s: invalid type, expected a string", path)
+	case null:
+		return nil
+	case s.kind == shapeOptionalText && node.Kind == yaml.ScalarNode && isText(node):
+		return nil
+	case s.kind == shapeOptionalText:
+		return fmt.Errorf("%s: invalid type, expected a string or null", path)
+	case s.kind == shapeList && node.Kind == yaml.SequenceNode:
+		for i, element := range node.Content {
+			if err := s.elem.check(element, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	case s.kind == shapeList:
+		return fmt.Errorf("%s: invalid type, expected a sequence", path)
+	case node.Kind != yaml.MappingNode:
+		return fmt.Errorf("%s: invalid type, expected a mapping", path)
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key := resolved(node.Content[i])
+		if key.Kind != yaml.ScalarNode || !isText(key) {
+			return fmt.Errorf("%s: invalid type, expected a string key", path)
+		}
+		value := node.Content[i+1]
+		if s.kind == shapeTexts {
+			if err := textShape.check(value, path+"."+key.Value); err != nil {
+				return err
+			}
+		} else if field := s.fields[key.Value]; field != nil {
+			if err := field.check(value, path+"."+key.Value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // specification is the policy's `spec`: `none` or `defra`, any case.
@@ -491,21 +678,68 @@ func (p rustPolicy) check() error {
 }
 
 func (p rustPolicy) hasRelation(resource, relation string) bool {
-	for _, candidate := range p.Resources {
-		if candidate.Name == resource {
-			return candidate.hasRelation(relation)
-		}
-	}
-	return p.Actor != nil && p.Actor.Name == resource && p.Actor.hasRelation(relation)
+	found := p.resource(resource)
+	return found != nil && found.relation(relation) != nil
 }
 
-func (r rustResource) hasRelation(name string) bool {
-	for _, relation := range r.Relations {
-		if relation.Name == name {
-			return true
+// resource is the policy's resource of that name, its actor resource last.
+func (p rustPolicy) resource(name string) *rustResource {
+	for i := range p.Resources {
+		if p.Resources[i].Name == name {
+			return &p.Resources[i]
 		}
 	}
-	return false
+	if p.Actor != nil && p.Actor.Name == name {
+		return p.Actor
+	}
+	return nil
+}
+
+func (r rustResource) relation(name string) *rustRelation {
+	for i := range r.Relations {
+		if r.Relations[i].Name == name {
+			return &r.Relations[i]
+		}
+	}
+	return nil
+}
+
+// checkRelationship refuses a relationship the Rust node's import refuses
+// against the policy (`Relationship::validate`): an actor object or subject
+// that is not a DID, a relation the resource does not have, a subject naming a
+// resource or relation the policy does not have, and a subject the relation's
+// restriction does not admit.
+func (p rustPolicy) checkRelationship(resource, object, relation string, s subject) error {
+	isActor := func(name string) bool { return p.Actor != nil && p.Actor.Name == name }
+	if isActor(resource) && !isDID(object) {
+		return errors.New("actor object must be a DID")
+	}
+	if s.kind == "EntitySet" && isActor(s.resource) && !isDID(s.object) {
+		return errors.New("actor subject must be a DID")
+	}
+	found := p.resource(resource)
+	if found == nil || found.relation(relation) == nil {
+		return fmt.Errorf("relation '%s' not found on resource '%s'", relation, resource)
+	}
+	if s.kind == "EntitySet" {
+		exists := p.resource(s.resource) != nil
+		if s.relation != "" {
+			exists = p.hasRelation(s.resource, s.relation)
+		}
+		if !exists {
+			return fmt.Errorf("its subject names %s#%s, which the policy does not have",
+				s.resource, s.relation)
+		}
+	}
+	terminal := s
+	if s.kind == "EntitySet" && isActor(s.resource) && s.relation == "" {
+		terminal = subject{kind: "Entity"}
+	}
+	if restriction := found.relation(relation).SubjectRestriction; restriction != nil &&
+		!restriction.admits(terminal) {
+		return fmt.Errorf("its %s subject is not of a type relation '%s' declares", terminal.kind, relation)
+	}
+	return nil
 }
 
 func (p rustPolicy) checkExpression(resource string, expr expression) error {
@@ -562,6 +796,23 @@ func (r restriction) MarshalJSON() ([]byte, error) {
 		return json.Marshal(map[string]any{"AnyOf": r.anyOf})
 	default:
 		return nil, fmt.Errorf("subject restriction %q", r.kind)
+	}
+}
+
+// admits reports whether the restriction admits the subject, as the Rust
+// node's `SubjectRestriction::satisfies` does.
+func (r restriction) admits(s subject) bool {
+	switch r.kind {
+	case "Entity":
+		return s.kind == "Entity"
+	case "Actor":
+		return s.kind == "Entity" || s.kind == "Wildcard"
+	case "EntitySet":
+		return s.kind == "EntitySet" && s.resource == r.resource && s.relation == r.relation
+	case "AnyOf":
+		return slices.ContainsFunc(r.anyOf, func(inner restriction) bool { return inner.admits(s) })
+	default:
+		return false
 	}
 }
 

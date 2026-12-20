@@ -2,6 +2,7 @@ package convert
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -31,7 +32,7 @@ resources:
 // `owner` and its expression (`owner` alone with none), each relation's types
 // its subject restriction, and an actor resource with the actor's relations.
 func TestAPolicyBodyIsTheOneTheRustNodeBuilds(t *testing.T) {
-	body, err := policyBody("go-id", fixturePolicy)
+	body, err := translated(t, "go-id", fixturePolicy).body()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ resources:
   relations:
   - name: member
     types: [actor]`
-	body, err := policyBody("id", definition)
+	body, err := translated(t, "id", definition).body()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,8 +196,51 @@ func TestAPolicyTheRustNodeRefusesIsNotTranslated(t *testing.T) {
 			"  permissions:\n  - name: read\n    expr: a +",
 		"go short form": "name: p\nresources:\n  r:\n    relations:\n      a: {}",
 	} {
-		if body, err := policyBody("id", definition); err == nil {
-			t.Errorf("%s: translated to %s", name, body)
+		if policy, err := translatePolicy("id", definition); err == nil {
+			t.Errorf("%s: translated to %+v", name, policy)
+		}
+	}
+}
+
+// TestADefinitionIsReadAsTheRustNodeReadsIt requires a definition to be read
+// within the Rust node's bounds and types: one document of at most 64 KiB,
+// whose aliases expand to at most 64Ki values and 1 MiB of text, with text
+// where a field holds text, and an explicit null read as an empty list, map
+// or section, or as no `create`.
+func TestADefinitionIsReadAsTheRustNodeReadsIt(t *testing.T) {
+	bomb := "name: p\nl0: &l0 [x, x, x, x, x, x, x, x, x, x]\n"
+	for i := 1; i < 6; i++ {
+		bomb += fmt.Sprintf("l%d: &l%d [%s]\n", i, i,
+			strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*l%d, ", i-1), 10), ", "))
+	}
+	copies := "name: p\ns: &s " + strings.Repeat("a", 40_000) + "\nl: [" +
+		strings.TrimSuffix(strings.Repeat("*s, ", 30), ", ") + "]\n"
+	for name, tc := range map[string]struct {
+		definition string
+		refusal    string
+	}{
+		"null sections": {definition: "name: p\nmeta: null\nactor: null\nresources:\n- name: r\n" +
+			"  permissions: null\n  relations: null\n  collection: null"},
+		"no create":             {definition: "name: p\nresources:\n- name: r\n  collection:\n    create: null"},
+		"over 64 KiB":           {"name: p\ndescription: " + strings.Repeat("a", 64*1024), "exceeds 64 KiB"},
+		"two documents":         {"name: p\n---\nname: q", "more than one document"},
+		"a number as name":      {"name: 123", "policy.name: invalid type"},
+		"a null description":    {"name: p\ndescription: null", "policy.description: invalid type"},
+		"a number in meta":      {"name: p\nmeta: {k: 42}", "policy.meta.k: invalid type"},
+		"a null type":           {"name: p\nresources:\n- name: r\n  relations:\n  - name: a\n    types: [null]", "types[0]: invalid type"},
+		"a section as text":     {"name: p\nresources:\n- name: r\n  collection: anyone", "collection: invalid type"},
+		"aliases past values":   {bomb, "exceeds node limit"},
+		"aliases past its text": {copies, "exceeds byte limit"},
+	} {
+		policy, err := translatePolicy("id", tc.definition)
+		switch {
+		case tc.refusal == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case tc.refusal == "":
+		case err == nil:
+			t.Errorf("%s: translated to %+v", name, policy)
+		case !strings.Contains(err.Error(), tc.refusal):
+			t.Errorf("%s: refused without saying %q: %v", name, tc.refusal, err)
 		}
 	}
 }

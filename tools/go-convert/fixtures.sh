@@ -43,8 +43,10 @@
 #              (#4214, #4321).
 #   policied   a collection under a document access policy: documents its
 #              owner holds, one shared with a reader, one with every actor, one
-#              shared with no one, and one added with no identity; with the
-#              policy's text (policy.yaml) and what each identity saw.
+#              shared with no one, and one added with no identity; a
+#              `@branchable` collection under the same policy, which Go
+#              registers by its collection ID; with the policy's text
+#              (policy.yaml) and what each identity saw.
 #   unique     two documents sharing the value of a unique index Go added over
 #              them, which the restored node could not build,
 #              so the converter must refuse it naming both; archived with the
@@ -351,8 +353,10 @@ expected() {
 # A collection under a document access policy, beside one under none: the
 # owner (seed 1) adds the policy and four documents, shares one with the reader
 # (seed 2) and one with every actor, and keeps one to itself; the fourth is
-# added with no identity, so no one registered it. The stranger (seed 3) is
-# granted nothing. The snapshot asks as each of them and as no one.
+# added with no identity, so no one registered it. The owner then adds a
+# `@branchable` collection under the same policy and a document in it. The
+# stranger (seed 3) is granted nothing. The snapshot asks as each of them and
+# as no one.
 fill_policied() {
     local root="$1"
     cli collection add 'type User { name: String }' >/dev/null
@@ -376,6 +380,12 @@ fill_policied() {
         -r reader -a "$reader_did" >/dev/null
     cli acp document relationship add -i "$owner_key" -c Article --docID "$shared" \
         -r reader -a '*' >/dev/null
+    # A branchable collection under the same policy, added by the owner: Go
+    # registers the collection itself, by its collection ID, as the owner's.
+    cli collection add -i "$owner_key" \
+        "type Journal @branchable @policy(id: \"$policy_id\", resource: \"article\") { entry: String }" \
+        >/dev/null
+    cli document add -i "$owner_key" --collection-name Journal '{"entry":"Kept"}' >/dev/null
     asked_as=(1 2 3)
     cli collection describe > "$root/collections.json"
 }

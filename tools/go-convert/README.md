@@ -51,9 +51,12 @@ the policy from the Go definition exactly as the Rust node's `add_policy` would,
 under the Go node's policy ID, and every collection keeps naming it. The
 restored node then shows each identity the documents and commits the Go node
 showed it. The converter refuses, by name, a policy the Rust node would refuse
-to add, a policied collection whose policy the store does not hold (such as a
-node that ran on remote ACP), an archived relationship, and a subject the Rust
-node cannot name.
+to add (read within the Rust node's bounds: 64 KiB, one YAML document, alias
+expansion, value types), a policied collection whose policy the store does not
+hold (such as a node that ran on remote ACP), an archived relationship, a
+subject the Rust node cannot name, and a relationship the Rust node's import
+would refuse against its policy. A document ACP store with no LOCK file is
+refused rather than opened, because LevelDB would write one.
 
 A store holding a migration placeholder, a collection with a field default or
 an array size constraint, a GraphQL interface collection, a view whose query has
@@ -135,9 +138,10 @@ Seven fixtures:
   state record states them;
 - `policied`: `Article` under a document access-control policy, beside a plain
   `User`: of its four documents the owner shares one with a reader, one with
-  every actor and keeps one, and one was added with no identity; with the
-  policy's text, `policy.yaml`, and each query asked as the owner, the reader,
-  a stranger and no one;
+  every actor and keeps one, and one was added with no identity; `Journal`, a
+  `@branchable` collection the owner added under the same policy, with one
+  document; with the policy's text, `policy.yaml`, and each query asked as the
+  owner, the reader, a stranger and no one;
 - `unique`: two documents sharing the value of a unique index Go added over
   them, which the converter must refuse: it holds the refusal and no
   `store.car`.

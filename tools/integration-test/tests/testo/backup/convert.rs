@@ -455,6 +455,9 @@ fn articles_as(seed: Option<u64>, titles: &[&str]) -> Actions {
 /// Go node's relationships, not a reading of them: granting the reader again
 /// finds the grant already there, and the owner, whose ownership came with the
 /// document, can still grant the stranger, who then reads that document too.
+/// The rules are the Go policy's own: its `writer` relation, which no default
+/// policy has, lets the stranger update the document once granted, while the
+/// reader, who may read but not write, updates nothing.
 #[test]
 #[mantra_macros::req_test("defra.backup.convert.go.policy")]
 #[mantra_macros::req_test("defra.backup.convert.go.relationships")]
@@ -473,15 +476,39 @@ fn a_restored_policy_shows_each_identity_what_the_go_node_showed_it() {
         }
         .into()
     };
-    let grant = |document: &str, reader: u64, existed: bool| -> Actions {
+    let grant = |document: &str, relation: &str, target: u64, existed: bool| -> Actions {
         AddDACActorRelationship {
             collection: "Article".into(),
             doc_id: document.into(),
-            relation: "reader".into(),
-            target_identity_seed: Some(reader),
+            relation: relation.into(),
+            target_identity_seed: Some(target),
             expected_data: json!({ "existedAlready": existed }),
             common: Common {
                 identity_seed: Some(1),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    let retitle = |seed: u64,
+                   document: &str,
+                   title: &str,
+                   updated: Result<Value, &str>|
+     -> Actions {
+        let (expected_data, expected_error) = match updated {
+            Ok(data) => (json!({ "update_Article": data }), None),
+            Err(error) => (Value::Null, Some(error.to_owned())),
+        };
+        Request {
+            request: format!(
+                "mutation {{ update_Article(docID: \"{document}\", input: {{title: \"{title}\"}}) {{ title }} }}"
+            )
+            .into(),
+            expected_data,
+            expected_error,
+            common: Common {
+                identity_seed: Some(seed),
                 ..on("db0")
             },
             ..Default::default()
@@ -508,9 +535,26 @@ fn a_restored_policy_shows_each_identity_what_the_go_node_showed_it() {
         articles_as(None, &["Shared", "Public"]),
         commits_as(1, private_commits),
         commits_as(3, json!([])),
-        grant(&governed, 2, true),
-        grant(&private, 3, false),
+        grant(&governed, "reader", 2, true),
+        grant(&private, "reader", 3, false),
         articles_as(Some(3), &["Shared", "Private, edited", "Public"]),
+        retitle(
+            2,
+            &governed,
+            "Governed, by the reader",
+            Err("document not found or not authorized to access"),
+        ),
+        grant(&private, "writer", 3, false),
+        retitle(
+            3,
+            &private,
+            "Private, by the stranger",
+            Ok(json!([{ "title": "Private, by the stranger" }])),
+        ),
+        articles_as(
+            Some(1),
+            &["Governed", "Shared", "Private, by the stranger", "Public"],
+        ),
     ]);
 }
 

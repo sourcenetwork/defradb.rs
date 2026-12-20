@@ -5,22 +5,22 @@
       "Article": [
         {
           "_deleted": false,
-          "_docID": "bae-e34f5e4a-380f-5a8e-902d-c53e85e2e568",
+          "_docID": "bae-7b2a5603-bc21-5785-9644-0c4abd223c73",
           "title": "Governed"
         },
         {
           "_deleted": false,
-          "_docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5",
+          "_docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493",
           "title": "Shared"
         },
         {
           "_deleted": false,
-          "_docID": "bae-b9fed49b-dee6-5932-97d1-d130aa5502b7",
+          "_docID": "bae-3e89b3b5-0ce1-5b83-bb83-9af17500daf8",
           "title": "Private, edited"
         },
         {
           "_deleted": false,
-          "_docID": "bae-443f1263-4528-5f06-9915-e960374228ab",
+          "_docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14",
           "title": "Public"
         }
       ]
@@ -32,40 +32,40 @@
     "data": {
       "Article": [
         {
-          "_docID": "bae-e34f5e4a-380f-5a8e-902d-c53e85e2e568"
+          "_docID": "bae-7b2a5603-bc21-5785-9644-0c4abd223c73"
         },
         {
-          "_docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5"
+          "_docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493"
         },
         {
-          "_docID": "bae-b9fed49b-dee6-5932-97d1-d130aa5502b7"
+          "_docID": "bae-3e89b3b5-0ce1-5b83-bb83-9af17500daf8"
         },
         {
-          "_docID": "bae-443f1263-4528-5f06-9915-e960374228ab"
+          "_docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14"
         }
       ]
     },
     "identity": 1
   },
   {
-    "request": "query { _commits(docID: \"bae-e34f5e4a-380f-5a8e-902d-c53e85e2e568\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-7b2a5603-bc21-5785-9644-0c4abd223c73\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreibb445obasiafgosukozdff4buipicsohzgrhunvulh2yfqio7lcu",
-          "docID": "bae-e34f5e4a-380f-5a8e-902d-c53e85e2e568",
+          "cid": "bafyreidirycqtdnlsttn7zaigaguzom2kn4xayzlpiy2zv5xn5qszghs4a",
+          "docID": "bae-7b2a5603-bc21-5785-9644-0c4abd223c73",
           "fieldName": "title",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreihd5laa3m76gbdmv5ec52jl6ghu7yiwjgbl2jeyk2bcjiycjrsp64",
-          "docID": "bae-e34f5e4a-380f-5a8e-902d-c53e85e2e568",
+          "cid": "bafyreiefvesam4ecrrtrgia44icucpr6es54ibxahpk4nyuy2g6hmk5bp4",
+          "docID": "bae-7b2a5603-bc21-5785-9644-0c4abd223c73",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreibb445obasiafgosukozdff4buipicsohzgrhunvulh2yfqio7lcu",
+              "cid": "bafyreidirycqtdnlsttn7zaigaguzom2kn4xayzlpiy2zv5xn5qszghs4a",
               "fieldName": "title"
             }
           ]
@@ -75,24 +75,24 @@
     "identity": 1
   },
   {
-    "request": "query { _commits(docID: \"bae-d2f3d871-9104-5e48-a487-a9def3feeba5\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-366b5abc-a1a5-5e27-9f14-de33dc331493\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreia7ejx2ndfkk2yl3opclxi7ey26xt37oj7yhl5njabbu34tbpjsgm",
-          "docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5",
+          "cid": "bafyreieavzg5euf6wt6ds4refzle2l4ezqsjc4guiw72leoyafhtj5ag7e",
+          "docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493",
           "fieldName": "title",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreig7wq2jaey7tqs4gmprxh3uni6rgbwwy34y26swwoacnpuxah2nju",
-          "docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5",
+          "cid": "bafyreidw4ufpo6w2chosycudo2ouh62652lwpoi5ptdd2wipj4cb7vniiy",
+          "docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreia7ejx2ndfkk2yl3opclxi7ey26xt37oj7yhl5njabbu34tbpjsgm",
+              "cid": "bafyreieavzg5euf6wt6ds4refzle2l4ezqsjc4guiw72leoyafhtj5ag7e",
               "fieldName": "title"
             }
           ]
@@ -102,43 +102,43 @@
     "identity": 1
   },
   {
-    "request": "query { _commits(docID: \"bae-b9fed49b-dee6-5932-97d1-d130aa5502b7\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-3e89b3b5-0ce1-5b83-bb83-9af17500daf8\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreibjcyfp2vpduapp5qhvfkwysbektng6jo544suw3zjxjhuftnnvyu",
-          "docID": "bae-b9fed49b-dee6-5932-97d1-d130aa5502b7",
+          "cid": "bafyreifd3cwl2emmn46ilnzz3hp2beyvthtrjhj54loza54rc26rycdzce",
+          "docID": "bae-3e89b3b5-0ce1-5b83-bb83-9af17500daf8",
           "fieldName": "title",
           "height": 2,
           "links": []
         },
         {
-          "cid": "bafyreidfat6exblsonynrfnxer4nqqqnkltpctdzwfx44doxmpzyk6ov6m",
-          "docID": "bae-b9fed49b-dee6-5932-97d1-d130aa5502b7",
+          "cid": "bafyreicjf2awmrmtg7m7uvzeyq4qno3ihryss3wg55ocjqcx2epcpqnjfq",
+          "docID": "bae-3e89b3b5-0ce1-5b83-bb83-9af17500daf8",
           "fieldName": "title",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreigaojlcicub4zc5ggb66qzv54xgf4bkt36rrrcfybk2tnuwd2wyda",
-          "docID": "bae-b9fed49b-dee6-5932-97d1-d130aa5502b7",
+          "cid": "bafyreibmbbt2rfyunv34yxh5trghrqxad7edonu6g3wiwdd2nujfbreeqe",
+          "docID": "bae-3e89b3b5-0ce1-5b83-bb83-9af17500daf8",
           "fieldName": "_C",
           "height": 2,
           "links": [
             {
-              "cid": "bafyreibjcyfp2vpduapp5qhvfkwysbektng6jo544suw3zjxjhuftnnvyu",
+              "cid": "bafyreifd3cwl2emmn46ilnzz3hp2beyvthtrjhj54loza54rc26rycdzce",
               "fieldName": "title"
             }
           ]
         },
         {
-          "cid": "bafyreielicnbuca4mqvcgux6hujgpa2iq2fqspz2sz6kz77236k2rtrj7m",
-          "docID": "bae-b9fed49b-dee6-5932-97d1-d130aa5502b7",
+          "cid": "bafyreic7one5xjblr5brykt45lzglo5uwc4fb4gud25j3axwe3pbsknxpy",
+          "docID": "bae-3e89b3b5-0ce1-5b83-bb83-9af17500daf8",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreidfat6exblsonynrfnxer4nqqqnkltpctdzwfx44doxmpzyk6ov6m",
+              "cid": "bafyreicjf2awmrmtg7m7uvzeyq4qno3ihryss3wg55ocjqcx2epcpqnjfq",
               "fieldName": "title"
             }
           ]
@@ -148,24 +148,24 @@
     "identity": 1
   },
   {
-    "request": "query { _commits(docID: \"bae-443f1263-4528-5f06-9915-e960374228ab\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-bfc64231-92da-5314-bd82-903723f3ec14\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreic4jqzkj7lc5nqbyd4rqmwzoyypu6dzqgx4mqllpjmrzz63edmt4a",
-          "docID": "bae-443f1263-4528-5f06-9915-e960374228ab",
+          "cid": "bafyreiddiq3t53onn2vsyc5v2m75qgwmdtvub4tf3jg5fycnijno236saa",
+          "docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14",
           "fieldName": "title",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreidkzkfgarldcvnfi7uctavyzmyprzus3nwauffdqms7jfoaglkewq",
-          "docID": "bae-443f1263-4528-5f06-9915-e960374228ab",
+          "cid": "bafyreibl7p7almuncbzn5p757acquchn2tcg55fepdmhwzws7t7z5hvxiy",
+          "docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreic4jqzkj7lc5nqbyd4rqmwzoyypu6dzqgx4mqllpjmrzz63edmt4a",
+              "cid": "bafyreiddiq3t53onn2vsyc5v2m75qgwmdtvub4tf3jg5fycnijno236saa",
               "fieldName": "title"
             }
           ]
@@ -180,7 +180,7 @@
       "User": [
         {
           "_deleted": false,
-          "_docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9",
+          "_docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02",
           "name": "Ada"
         }
       ]
@@ -192,32 +192,101 @@
     "data": {
       "User": [
         {
-          "_docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9"
+          "_docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02"
         }
       ]
     },
     "identity": 1
   },
   {
-    "request": "query { _commits(docID: \"bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreiesasiwdcltq77omvkjnifigu4exmubn6hgmrfuhx73srzrci7bk4",
-          "docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9",
+          "cid": "bafyreifyeuwtzq7f4pzg4rqmg2uqybi5xb7at7abdnlbvtx2g7jtbqi6ya",
+          "docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02",
           "fieldName": "name",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreifwualojww4k4wpws5warjnh2hwbkghomkcgshe3y5v25tymgrbl4",
-          "docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9",
+          "cid": "bafyreicnecp5bppdyzexb6tdr5feqjs4lb3xdbrcx7mhhzzin72rra7n4i",
+          "docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreiesasiwdcltq77omvkjnifigu4exmubn6hgmrfuhx73srzrci7bk4",
+              "cid": "bafyreifyeuwtzq7f4pzg4rqmg2uqybi5xb7at7abdnlbvtx2g7jtbqi6ya",
               "fieldName": "name"
+            }
+          ]
+        }
+      ]
+    },
+    "identity": 1
+  },
+  {
+    "request": "query { Journal(showDeleted: true) { _docID _deleted entry } }",
+    "data": {
+      "Journal": [
+        {
+          "_deleted": false,
+          "_docID": "bae-8dfc94e7-6356-55fc-9c4c-39ac5e00beb7",
+          "entry": "Kept"
+        }
+      ]
+    },
+    "identity": 1
+  },
+  {
+    "request": "query { Journal { _docID } }",
+    "data": {
+      "Journal": [
+        {
+          "_docID": "bae-8dfc94e7-6356-55fc-9c4c-39ac5e00beb7"
+        }
+      ]
+    },
+    "identity": 1
+  },
+  {
+    "request": "query { _commits(docID: \"bae-8dfc94e7-6356-55fc-9c4c-39ac5e00beb7\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreiabncqzq7hp4c6aivsjwf2sxevn6sluso3chbaf2tlfcpol46ajyq",
+          "docID": "bae-8dfc94e7-6356-55fc-9c4c-39ac5e00beb7",
+          "fieldName": "entry",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreib2frs675fj7pncrpodwlbkt36dlursbg3wib4hgcd6lcmyxnlui4",
+          "docID": "bae-8dfc94e7-6356-55fc-9c4c-39ac5e00beb7",
+          "fieldName": "_C",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreiabncqzq7hp4c6aivsjwf2sxevn6sluso3chbaf2tlfcpol46ajyq",
+              "fieldName": "entry"
+            }
+          ]
+        }
+      ]
+    },
+    "identity": 1
+  },
+  {
+    "request": "query { _commits(filter: {fieldName: {_eq: null}}) { cid height links { cid fieldName } } }",
+    "data": {
+      "_commits": [
+        {
+          "cid": "bafyreicwyqvpph3kzmqaw3znyudpt56hwu7md7lptop57ikluhpebuutvu",
+          "height": 1,
+          "links": [
+            {
+              "cid": "bafyreib2frs675fj7pncrpodwlbkt36dlursbg3wib4hgcd6lcmyxnlui4",
+              "fieldName": "_C"
             }
           ]
         }
@@ -230,37 +299,37 @@
     "data": {
       "Article": [
         {
-          "_docID": "bae-e34f5e4a-380f-5a8e-902d-c53e85e2e568"
+          "_docID": "bae-7b2a5603-bc21-5785-9644-0c4abd223c73"
         },
         {
-          "_docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5"
+          "_docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493"
         },
         {
-          "_docID": "bae-443f1263-4528-5f06-9915-e960374228ab"
+          "_docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14"
         }
       ]
     },
     "identity": 2
   },
   {
-    "request": "query { _commits(docID: \"bae-e34f5e4a-380f-5a8e-902d-c53e85e2e568\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-7b2a5603-bc21-5785-9644-0c4abd223c73\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreibb445obasiafgosukozdff4buipicsohzgrhunvulh2yfqio7lcu",
-          "docID": "bae-e34f5e4a-380f-5a8e-902d-c53e85e2e568",
+          "cid": "bafyreidirycqtdnlsttn7zaigaguzom2kn4xayzlpiy2zv5xn5qszghs4a",
+          "docID": "bae-7b2a5603-bc21-5785-9644-0c4abd223c73",
           "fieldName": "title",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreihd5laa3m76gbdmv5ec52jl6ghu7yiwjgbl2jeyk2bcjiycjrsp64",
-          "docID": "bae-e34f5e4a-380f-5a8e-902d-c53e85e2e568",
+          "cid": "bafyreiefvesam4ecrrtrgia44icucpr6es54ibxahpk4nyuy2g6hmk5bp4",
+          "docID": "bae-7b2a5603-bc21-5785-9644-0c4abd223c73",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreibb445obasiafgosukozdff4buipicsohzgrhunvulh2yfqio7lcu",
+              "cid": "bafyreidirycqtdnlsttn7zaigaguzom2kn4xayzlpiy2zv5xn5qszghs4a",
               "fieldName": "title"
             }
           ]
@@ -270,24 +339,24 @@
     "identity": 2
   },
   {
-    "request": "query { _commits(docID: \"bae-d2f3d871-9104-5e48-a487-a9def3feeba5\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-366b5abc-a1a5-5e27-9f14-de33dc331493\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreia7ejx2ndfkk2yl3opclxi7ey26xt37oj7yhl5njabbu34tbpjsgm",
-          "docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5",
+          "cid": "bafyreieavzg5euf6wt6ds4refzle2l4ezqsjc4guiw72leoyafhtj5ag7e",
+          "docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493",
           "fieldName": "title",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreig7wq2jaey7tqs4gmprxh3uni6rgbwwy34y26swwoacnpuxah2nju",
-          "docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5",
+          "cid": "bafyreidw4ufpo6w2chosycudo2ouh62652lwpoi5ptdd2wipj4cb7vniiy",
+          "docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreia7ejx2ndfkk2yl3opclxi7ey26xt37oj7yhl5njabbu34tbpjsgm",
+              "cid": "bafyreieavzg5euf6wt6ds4refzle2l4ezqsjc4guiw72leoyafhtj5ag7e",
               "fieldName": "title"
             }
           ]
@@ -297,31 +366,31 @@
     "identity": 2
   },
   {
-    "request": "query { _commits(docID: \"bae-b9fed49b-dee6-5932-97d1-d130aa5502b7\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-3e89b3b5-0ce1-5b83-bb83-9af17500daf8\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": []
     },
     "identity": 2
   },
   {
-    "request": "query { _commits(docID: \"bae-443f1263-4528-5f06-9915-e960374228ab\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-bfc64231-92da-5314-bd82-903723f3ec14\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreic4jqzkj7lc5nqbyd4rqmwzoyypu6dzqgx4mqllpjmrzz63edmt4a",
-          "docID": "bae-443f1263-4528-5f06-9915-e960374228ab",
+          "cid": "bafyreiddiq3t53onn2vsyc5v2m75qgwmdtvub4tf3jg5fycnijno236saa",
+          "docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14",
           "fieldName": "title",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreidkzkfgarldcvnfi7uctavyzmyprzus3nwauffdqms7jfoaglkewq",
-          "docID": "bae-443f1263-4528-5f06-9915-e960374228ab",
+          "cid": "bafyreibl7p7almuncbzn5p757acquchn2tcg55fepdmhwzws7t7z5hvxiy",
+          "docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreic4jqzkj7lc5nqbyd4rqmwzoyypu6dzqgx4mqllpjmrzz63edmt4a",
+              "cid": "bafyreiddiq3t53onn2vsyc5v2m75qgwmdtvub4tf3jg5fycnijno236saa",
               "fieldName": "title"
             }
           ]
@@ -335,36 +404,57 @@
     "data": {
       "User": [
         {
-          "_docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9"
+          "_docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02"
         }
       ]
     },
     "identity": 2
   },
   {
-    "request": "query { _commits(docID: \"bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreiesasiwdcltq77omvkjnifigu4exmubn6hgmrfuhx73srzrci7bk4",
-          "docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9",
+          "cid": "bafyreifyeuwtzq7f4pzg4rqmg2uqybi5xb7at7abdnlbvtx2g7jtbqi6ya",
+          "docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02",
           "fieldName": "name",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreifwualojww4k4wpws5warjnh2hwbkghomkcgshe3y5v25tymgrbl4",
-          "docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9",
+          "cid": "bafyreicnecp5bppdyzexb6tdr5feqjs4lb3xdbrcx7mhhzzin72rra7n4i",
+          "docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreiesasiwdcltq77omvkjnifigu4exmubn6hgmrfuhx73srzrci7bk4",
+              "cid": "bafyreifyeuwtzq7f4pzg4rqmg2uqybi5xb7at7abdnlbvtx2g7jtbqi6ya",
               "fieldName": "name"
             }
           ]
         }
       ]
+    },
+    "identity": 2
+  },
+  {
+    "request": "query { Journal { _docID } }",
+    "data": {
+      "Journal": []
+    },
+    "identity": 2
+  },
+  {
+    "request": "query { _commits(docID: \"bae-8dfc94e7-6356-55fc-9c4c-39ac5e00beb7\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": []
+    },
+    "identity": 2
+  },
+  {
+    "request": "query { _commits(filter: {fieldName: {_eq: null}}) { cid height links { cid fieldName } } }",
+    "data": {
+      "_commits": []
     },
     "identity": 2
   },
@@ -373,41 +463,41 @@
     "data": {
       "Article": [
         {
-          "_docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5"
+          "_docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493"
         },
         {
-          "_docID": "bae-443f1263-4528-5f06-9915-e960374228ab"
+          "_docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14"
         }
       ]
     },
     "identity": 3
   },
   {
-    "request": "query { _commits(docID: \"bae-e34f5e4a-380f-5a8e-902d-c53e85e2e568\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-7b2a5603-bc21-5785-9644-0c4abd223c73\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": []
     },
     "identity": 3
   },
   {
-    "request": "query { _commits(docID: \"bae-d2f3d871-9104-5e48-a487-a9def3feeba5\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-366b5abc-a1a5-5e27-9f14-de33dc331493\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreia7ejx2ndfkk2yl3opclxi7ey26xt37oj7yhl5njabbu34tbpjsgm",
-          "docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5",
+          "cid": "bafyreieavzg5euf6wt6ds4refzle2l4ezqsjc4guiw72leoyafhtj5ag7e",
+          "docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493",
           "fieldName": "title",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreig7wq2jaey7tqs4gmprxh3uni6rgbwwy34y26swwoacnpuxah2nju",
-          "docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5",
+          "cid": "bafyreidw4ufpo6w2chosycudo2ouh62652lwpoi5ptdd2wipj4cb7vniiy",
+          "docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreia7ejx2ndfkk2yl3opclxi7ey26xt37oj7yhl5njabbu34tbpjsgm",
+              "cid": "bafyreieavzg5euf6wt6ds4refzle2l4ezqsjc4guiw72leoyafhtj5ag7e",
               "fieldName": "title"
             }
           ]
@@ -417,31 +507,31 @@
     "identity": 3
   },
   {
-    "request": "query { _commits(docID: \"bae-b9fed49b-dee6-5932-97d1-d130aa5502b7\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-3e89b3b5-0ce1-5b83-bb83-9af17500daf8\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": []
     },
     "identity": 3
   },
   {
-    "request": "query { _commits(docID: \"bae-443f1263-4528-5f06-9915-e960374228ab\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-bfc64231-92da-5314-bd82-903723f3ec14\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreic4jqzkj7lc5nqbyd4rqmwzoyypu6dzqgx4mqllpjmrzz63edmt4a",
-          "docID": "bae-443f1263-4528-5f06-9915-e960374228ab",
+          "cid": "bafyreiddiq3t53onn2vsyc5v2m75qgwmdtvub4tf3jg5fycnijno236saa",
+          "docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14",
           "fieldName": "title",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreidkzkfgarldcvnfi7uctavyzmyprzus3nwauffdqms7jfoaglkewq",
-          "docID": "bae-443f1263-4528-5f06-9915-e960374228ab",
+          "cid": "bafyreibl7p7almuncbzn5p757acquchn2tcg55fepdmhwzws7t7z5hvxiy",
+          "docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreic4jqzkj7lc5nqbyd4rqmwzoyypu6dzqgx4mqllpjmrzz63edmt4a",
+              "cid": "bafyreiddiq3t53onn2vsyc5v2m75qgwmdtvub4tf3jg5fycnijno236saa",
               "fieldName": "title"
             }
           ]
@@ -455,36 +545,57 @@
     "data": {
       "User": [
         {
-          "_docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9"
+          "_docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02"
         }
       ]
     },
     "identity": 3
   },
   {
-    "request": "query { _commits(docID: \"bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreiesasiwdcltq77omvkjnifigu4exmubn6hgmrfuhx73srzrci7bk4",
-          "docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9",
+          "cid": "bafyreifyeuwtzq7f4pzg4rqmg2uqybi5xb7at7abdnlbvtx2g7jtbqi6ya",
+          "docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02",
           "fieldName": "name",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreifwualojww4k4wpws5warjnh2hwbkghomkcgshe3y5v25tymgrbl4",
-          "docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9",
+          "cid": "bafyreicnecp5bppdyzexb6tdr5feqjs4lb3xdbrcx7mhhzzin72rra7n4i",
+          "docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreiesasiwdcltq77omvkjnifigu4exmubn6hgmrfuhx73srzrci7bk4",
+              "cid": "bafyreifyeuwtzq7f4pzg4rqmg2uqybi5xb7at7abdnlbvtx2g7jtbqi6ya",
               "fieldName": "name"
             }
           ]
         }
       ]
+    },
+    "identity": 3
+  },
+  {
+    "request": "query { Journal { _docID } }",
+    "data": {
+      "Journal": []
+    },
+    "identity": 3
+  },
+  {
+    "request": "query { _commits(docID: \"bae-8dfc94e7-6356-55fc-9c4c-39ac5e00beb7\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": []
+    },
+    "identity": 3
+  },
+  {
+    "request": "query { _commits(filter: {fieldName: {_eq: null}}) { cid height links { cid fieldName } } }",
+    "data": {
+      "_commits": []
     },
     "identity": 3
   },
@@ -493,39 +604,39 @@
     "data": {
       "Article": [
         {
-          "_docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5"
+          "_docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493"
         },
         {
-          "_docID": "bae-443f1263-4528-5f06-9915-e960374228ab"
+          "_docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14"
         }
       ]
     }
   },
   {
-    "request": "query { _commits(docID: \"bae-e34f5e4a-380f-5a8e-902d-c53e85e2e568\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-7b2a5603-bc21-5785-9644-0c4abd223c73\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": []
     }
   },
   {
-    "request": "query { _commits(docID: \"bae-d2f3d871-9104-5e48-a487-a9def3feeba5\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-366b5abc-a1a5-5e27-9f14-de33dc331493\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreia7ejx2ndfkk2yl3opclxi7ey26xt37oj7yhl5njabbu34tbpjsgm",
-          "docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5",
+          "cid": "bafyreieavzg5euf6wt6ds4refzle2l4ezqsjc4guiw72leoyafhtj5ag7e",
+          "docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493",
           "fieldName": "title",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreig7wq2jaey7tqs4gmprxh3uni6rgbwwy34y26swwoacnpuxah2nju",
-          "docID": "bae-d2f3d871-9104-5e48-a487-a9def3feeba5",
+          "cid": "bafyreidw4ufpo6w2chosycudo2ouh62652lwpoi5ptdd2wipj4cb7vniiy",
+          "docID": "bae-366b5abc-a1a5-5e27-9f14-de33dc331493",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreia7ejx2ndfkk2yl3opclxi7ey26xt37oj7yhl5njabbu34tbpjsgm",
+              "cid": "bafyreieavzg5euf6wt6ds4refzle2l4ezqsjc4guiw72leoyafhtj5ag7e",
               "fieldName": "title"
             }
           ]
@@ -534,30 +645,30 @@
     }
   },
   {
-    "request": "query { _commits(docID: \"bae-b9fed49b-dee6-5932-97d1-d130aa5502b7\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-3e89b3b5-0ce1-5b83-bb83-9af17500daf8\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": []
     }
   },
   {
-    "request": "query { _commits(docID: \"bae-443f1263-4528-5f06-9915-e960374228ab\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-bfc64231-92da-5314-bd82-903723f3ec14\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreic4jqzkj7lc5nqbyd4rqmwzoyypu6dzqgx4mqllpjmrzz63edmt4a",
-          "docID": "bae-443f1263-4528-5f06-9915-e960374228ab",
+          "cid": "bafyreiddiq3t53onn2vsyc5v2m75qgwmdtvub4tf3jg5fycnijno236saa",
+          "docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14",
           "fieldName": "title",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreidkzkfgarldcvnfi7uctavyzmyprzus3nwauffdqms7jfoaglkewq",
-          "docID": "bae-443f1263-4528-5f06-9915-e960374228ab",
+          "cid": "bafyreibl7p7almuncbzn5p757acquchn2tcg55fepdmhwzws7t7z5hvxiy",
+          "docID": "bae-bfc64231-92da-5314-bd82-903723f3ec14",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreic4jqzkj7lc5nqbyd4rqmwzoyypu6dzqgx4mqllpjmrzz63edmt4a",
+              "cid": "bafyreiddiq3t53onn2vsyc5v2m75qgwmdtvub4tf3jg5fycnijno236saa",
               "fieldName": "title"
             }
           ]
@@ -570,35 +681,53 @@
     "data": {
       "User": [
         {
-          "_docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9"
+          "_docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02"
         }
       ]
     }
   },
   {
-    "request": "query { _commits(docID: \"bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreiesasiwdcltq77omvkjnifigu4exmubn6hgmrfuhx73srzrci7bk4",
-          "docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9",
+          "cid": "bafyreifyeuwtzq7f4pzg4rqmg2uqybi5xb7at7abdnlbvtx2g7jtbqi6ya",
+          "docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02",
           "fieldName": "name",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreifwualojww4k4wpws5warjnh2hwbkghomkcgshe3y5v25tymgrbl4",
-          "docID": "bae-5b94ecbb-189b-5fe6-9b2b-2ed14dc75eb9",
+          "cid": "bafyreicnecp5bppdyzexb6tdr5feqjs4lb3xdbrcx7mhhzzin72rra7n4i",
+          "docID": "bae-e5d3f255-31bf-5305-b7d3-8f15fb2fdd02",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreiesasiwdcltq77omvkjnifigu4exmubn6hgmrfuhx73srzrci7bk4",
+              "cid": "bafyreifyeuwtzq7f4pzg4rqmg2uqybi5xb7at7abdnlbvtx2g7jtbqi6ya",
               "fieldName": "name"
             }
           ]
         }
       ]
+    }
+  },
+  {
+    "request": "query { Journal { _docID } }",
+    "data": {
+      "Journal": []
+    }
+  },
+  {
+    "request": "query { _commits(docID: \"bae-8dfc94e7-6356-55fc-9c4c-39ac5e00beb7\") { cid docID height fieldName links { cid fieldName } } }",
+    "data": {
+      "_commits": []
+    }
+  },
+  {
+    "request": "query { _commits(filter: {fieldName: {_eq: null}}) { cid height links { cid fieldName } } }",
+    "data": {
+      "_commits": []
     }
   }
 ]

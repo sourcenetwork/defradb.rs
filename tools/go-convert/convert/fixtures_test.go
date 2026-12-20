@@ -217,12 +217,13 @@ const (
 
 // TestPoliciedFixtureCarriesItsPolicyAndRelationships requires the policied
 // fixture's backup to carry what its Go node kept in its document ACP store:
-// the policy, after every version record and before the documents, its
-// collection's version naming it and its resource, and after everything else
-// one relationship per grant, sorted: the owner of each document its owner
-// added, the reader's grant and the grant to every actor, and none for the
-// document added with no identity. The document ACP store it reads is left as
-// it was, byte for byte.
+// the policy, after every version record and before the documents, each
+// policied collection's version naming it and its resource, and after
+// everything else one relationship per grant, sorted: the owner of each
+// document its owner added, the owner of the `@branchable` collection by its
+// collection ID, the reader's grant and the grant to every actor, and none for
+// the document added with no identity. The document ACP store it reads is left
+// as it was, byte for byte.
 func TestPoliciedFixtureCarriesItsPolicyAndRelationships(t *testing.T) {
 	dir := filepath.Join("..", "fixtures", "policied")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
@@ -275,7 +276,7 @@ func TestPoliciedFixtureCarriesItsPolicyAndRelationships(t *testing.T) {
 		switch record["kind"] {
 		case "version":
 			if policy, ok := record["policy"].(map[string]any); ok {
-				if policyID != "" || policy["resource"] != "article" {
+				if (policyID != "" && policy["id"] != policyID) || policy["resource"] != "article" {
 					t.Fatalf("version records name policies wrongly: %+v", record)
 				}
 				policyID, _ = policy["id"].(string)
@@ -285,8 +286,14 @@ func TestPoliciedFixtureCarriesItsPolicyAndRelationships(t *testing.T) {
 		case "relationship":
 			objects = append(objects, fmt.Sprintf("%s %s %s %s %s", record["policy"],
 				record["resource"], record["object"], record["relation"], record["subject"]))
-			grants = append(grants, fmt.Sprintf("%s %s %s %s",
-				record["policy"], record["resource"], record["relation"], record["subject"]))
+			object, _ := record["object"].(string)
+			if !strings.HasPrefix(object, "bae-") {
+				object = "collection " + object
+			} else {
+				object = "document"
+			}
+			grants = append(grants, fmt.Sprintf("%s %s %s %s %s",
+				record["policy"], record["resource"], object, record["relation"], record["subject"]))
 		}
 	}
 	if policyID == "" {
@@ -308,12 +315,29 @@ func TestPoliciedFixtureCarriesItsPolicyAndRelationships(t *testing.T) {
 	if !slices.IsSorted(objects) {
 		t.Fatalf("the relationships are not sorted: %q", objects)
 	}
+	// The Journal collection's ID, as the Go node reported it.
+	reported, err := os.ReadFile(filepath.Join(dir, "expected.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var collections []struct{ Name, CollectionID string }
+	if err := json.Unmarshal(reported, &collections); err != nil {
+		t.Fatal(err)
+	}
+	journal := slices.IndexFunc(collections, func(c struct{ Name, CollectionID string }) bool {
+		return c.Name == "Journal"
+	})
+	if journal < 0 || collections[journal].CollectionID == "" {
+		t.Fatal("the fixture reports no Journal collection ID")
+	}
 	want := []string{
-		policyID + " article owner " + ownerDID,
-		policyID + " article owner " + ownerDID,
-		policyID + " article owner " + ownerDID,
-		policyID + " article reader " + readerDID,
-		policyID + " article reader *",
+		policyID + " article document owner " + ownerDID,
+		policyID + " article document owner " + ownerDID,
+		policyID + " article document owner " + ownerDID,
+		policyID + " article document owner " + ownerDID,
+		policyID + " article collection " + collections[journal].CollectionID + " owner " + ownerDID,
+		policyID + " article document reader " + readerDID,
+		policyID + " article document reader *",
 	}
 	slices.Sort(want)
 	slices.Sort(grants)

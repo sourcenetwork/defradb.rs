@@ -72,8 +72,10 @@ format does not carry a field default or size constraint, an interface's
 embedded-only bit, a placeholder's definition, a view's transform or
 materialization, or an embedding configuration. So is a policy the Rust node
 would refuse to add, a policied collection whose policy the node's local
-document ACP store does not hold, and an archived relationship. A backup path
-inside the source node's root is refused before anything is written.
+document ACP store does not hold, an archived relationship, a relationship the
+Rust node's import would refuse against its policy, and a document ACP store
+with no LOCK file. A backup path inside the source node's root is refused
+before anything is written.
 `
 
 func main() {
