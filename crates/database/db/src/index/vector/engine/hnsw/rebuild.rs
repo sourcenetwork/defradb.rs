@@ -47,7 +47,7 @@ where
     pub async fn rebuild(&mut self) -> Result<()> {
         let mut corpus = Vec::new();
         self.store
-            .iterate_nodes(|node| {
+            .iterate_nodes(&mut |node| {
                 corpus.push((node.id, node.vector));
                 Ok(())
             })
