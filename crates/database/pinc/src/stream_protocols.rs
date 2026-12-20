@@ -88,8 +88,9 @@ pub struct StreamProtocol {
     /// both halves of its stream are reset.
     pub deadline: Duration,
     /// The most streams one peer may hold open for this protocol at once: at
-    /// least one. A stream past the limit is reset with [`RESET_BUSY`] before
-    /// its handler runs. Defaults to [`DEFAULT_MAX_STREAMS_PER_PEER`].
+    /// least one. A stream past the limit is reset with
+    /// [`RESET_BUSY`](crate::RESET_BUSY) before its handler runs. Defaults to
+    /// [`DEFAULT_MAX_STREAMS_PER_PEER`].
     pub max_streams_per_peer: usize,
 }
 
