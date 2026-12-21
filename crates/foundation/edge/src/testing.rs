@@ -38,11 +38,14 @@ pub fn edge() -> Edge {
 /// processes started together do not take each other's ports.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn reserved_loopback() -> std::net::SocketAddr {
+    use std::fs::TryLockError;
     use std::sync::atomic::{AtomicU16, Ordering};
 
     const FIRST: u16 = 20_000;
     const SPAN: u16 = 12_000;
     static NEXT: AtomicU16 = AtomicU16::new(0);
+    static LOCKS: Lazy<regolith::sync::SegQueue<std::fs::File>> =
+        Lazy::new(regolith::sync::SegQueue::new);
 
     let locks = std::env::temp_dir().join("defra-test-ports");
     std::fs::create_dir_all(&locks).expect("the test port lock directory");
@@ -55,21 +58,27 @@ pub fn reserved_loopback() -> std::net::SocketAddr {
             "no free loopback port below the ephemeral range"
         );
         let port = FIRST + (start + step) % SPAN;
-        let Ok(lock) = std::fs::OpenOptions::new()
+        let path = locks.join(port.to_string());
+        let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(locks.join(port.to_string()))
-        else {
-            continue;
-        };
-        if lock.try_lock().is_err() {
-            continue;
+            .open(&path)
+            .unwrap_or_else(|error| {
+                panic!("cannot open the test port lock {}: {error}", path.display())
+            });
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => continue,
+            Err(TryLockError::Error(error)) => {
+                panic!("cannot lock the test port lock {}: {error}", path.display());
+            }
         }
         if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
-            // The lock stays held until the process exits, when the OS closes
-            // the file and releases it: this process must not reuse the port.
-            std::mem::forget(lock);
+            // The locks stay held in the process-wide queue until the process
+            // exits, when the OS closes the files and releases them: this
+            // process must not reuse a port it handed out.
+            LOCKS.push(lock);
             return listener
                 .local_addr()
                 .expect("a bound loopback listener has its address");

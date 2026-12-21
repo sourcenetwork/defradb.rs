@@ -131,9 +131,14 @@ async fn node_serving(
     actor: EmbeddedVeraActor,
     policies: Vec<EmbeddedVeraPolicy>,
 ) -> (Node, std::net::SocketAddr) {
-    let node = starting(directory, actor, policies, Some(edge::testing::reserved_loopback()))
-        .await
-        .expect("hosted node");
+    let node = starting(
+        directory,
+        actor,
+        policies,
+        Some(edge::testing::reserved_loopback()),
+    )
+    .await
+    .expect("hosted node");
     let rpc = node.embedded_vera_rpc_addr().expect("bound RPC listener");
     (node, rpc)
 }

@@ -27,8 +27,7 @@ pub(in crate::host) async fn stopped_hybrid_holder(
         switching: Some(Switching::new(creator.clone(), Vec::new())),
     };
     settings.transport.device = Some(creator_seed.clone());
-    let host =
-        HostedNode::start_serving(settings, Some(edge::testing::reserved_loopback()), edge)
+    let host = HostedNode::start_serving(settings, Some(edge::testing::reserved_loopback()), edge)
         .await
         .expect("active host");
 
@@ -203,6 +202,29 @@ async fn a_device_with_no_enrolled_transport_can_still_approve_a_classical_term(
         Err(Error::Host(error)) if matches!(error.term_refusal(), Some(vera_node::TermRefusal::Approved(approved)) if **approved == change)
     ));
     host.stop().await.unwrap();
+}
+
+/// A restart listens where the first node bound, not where the host was
+/// configured to listen. A port-0 configuration would otherwise bind a new
+/// port on every switch, leaving the account's other devices dialing the old
+/// one.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
+async fn a_restart_binds_the_first_nodes_address_when_configured_for_port_zero() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let mut host = stopped_hybrid_holder(directory.path(), &edge).await;
+    let first = host.consensus_addr();
+    assert_ne!(first.port(), 0, "the first node bound a port");
+    // A host whose first node was asked for port 0 keeps that configuration,
+    // while the address it bound is concrete. The restart must use the bound
+    // address, not bind another port.
+    host.config.listen = "127.0.0.1:0".parse().expect("address");
+    let restarted = host.complete_switch().await;
+    let rebound = host.consensus_addr();
+    host.stop().await.expect("stop");
+    restarted.expect("restart the hybrid term");
+    assert_eq!(rebound, first);
 }
 
 #[nuclei::test]

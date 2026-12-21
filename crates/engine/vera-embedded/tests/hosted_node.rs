@@ -249,9 +249,7 @@ async fn a_node_on_port_zero_reports_the_port_it_bound() {
     let edge = edge::testing::edge();
     let mut asked = config(directories[0].path());
     asked.listen = "127.0.0.1:0".parse().expect("address");
-    let node = HostedNode::start(asked, &edge)
-        .await
-        .expect("hosted node");
+    let node = HostedNode::start(asked, &edge).await.expect("hosted node");
     let address = node.consensus_addr();
     assert_ne!(address.port(), 0, "the port the system chose");
 
