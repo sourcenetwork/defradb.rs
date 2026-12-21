@@ -2,7 +2,6 @@
 
 mod diskann_back_edges;
 mod diskann_clusters;
-mod diskann_duplicates;
 mod diskann_engine;
 mod diskann_memory_budget;
 mod diskann_pending_cache;

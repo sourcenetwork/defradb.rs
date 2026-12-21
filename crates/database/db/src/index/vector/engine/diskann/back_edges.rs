@@ -45,7 +45,7 @@ where
         }
         let mut record = codec::decode_record(&bytes, m)?;
         let base = decode(pq, &record.code);
-        record.neighbors = self.prune(pq, target, &base, std::mem::take(&mut record.neighbors));
+        record.neighbors = self.prune(pq, &base, std::mem::take(&mut record.neighbors));
         self.put_record(target, None, &record).await
     }
 
@@ -101,7 +101,7 @@ where
             }
         }
         let base = decode(pq, &code);
-        let neighbors = self.prune(pq, target, &base, neighbors);
+        let neighbors = self.prune(pq, &base, neighbors);
         self.put_record(target, located.cluster, &codec::Record { code, neighbors })
             .await
     }

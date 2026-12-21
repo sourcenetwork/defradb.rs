@@ -294,7 +294,7 @@ where
                 }
             }
             let base = decode(pq, &record.code);
-            let neighbors = self.prune(pq, id, &base, edges);
+            let neighbors = self.prune(pq, &base, edges);
             self.put_record(
                 id,
                 cluster,

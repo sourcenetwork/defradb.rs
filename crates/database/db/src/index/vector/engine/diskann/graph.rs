@@ -173,13 +173,9 @@ where
             }
             None => None,
         };
-        // Candidates are decoded codes, so the base is compared decoded too:
-        // raw and decoded distances agree only while the codebook is exact.
-        let base = decode(pq, code);
         let neighbors = self.prune(
             pq,
-            id,
-            &base,
+            vector,
             visited
                 .into_iter()
                 .filter(|visit| visit.id != id)
@@ -223,7 +219,6 @@ where
     pub(super) fn prune(
         &self,
         pq: &ProductQuantizer,
-        base_id: NodeId,
         base: &[f32],
         edges: Vec<(NodeId, Vec<u8>)>,
     ) -> Vec<(NodeId, Vec<u8>)> {
@@ -240,7 +235,7 @@ where
             })
             .collect();
         RobustPrune::new(self.params.alpha())
-            .select_ranked(base_id, &candidates, self.params.r as usize)
+            .select_ranked(&candidates, self.params.r as usize)
             .into_iter()
             .filter_map(|kept| codes.remove(&kept.id).map(|code| (kept.id, code)))
             .collect()
