@@ -3,7 +3,6 @@
 //! the trust root its host gives (`defra.acp.foreign_home_trust`).
 
 use std::future::Future;
-use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -66,12 +65,12 @@ async fn start(directory: &Path, chain_id: u64, actor: u8, serves: bool) -> Node
                 devices: Vec::new(),
             },
             device: EmbeddedVeraDevice::Alone,
-            listen: "127.0.0.1:0".parse().expect("address"),
+            listen: edge::testing::reserved_loopback(),
             dialable: None,
             start_deadline: PATIENCE,
             stop_deadline: Duration::from_secs(30),
             actor: EmbeddedVeraActor::Secp256k1Key(vec![actor; 32].into()),
-            rpc_listen: serves.then(|| SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+            rpc_listen: serves.then(edge::testing::reserved_loopback),
             worker_dir: directory.join("worker"),
             keyring,
             tuning: vera::AcpTuning::default(),

@@ -58,7 +58,7 @@ async fn populate(db: Arc<DB>, docs: i64) -> (Arc<DB>, Vec<CollectionVersion>) {
     (db, versions)
 }
 
-type Runner = QueryRunner<db::AutoCommitFetcher>;
+type Runner = QueryRunner;
 
 fn plain(db: &Arc<DB>, versions: &[CollectionVersion]) -> Runner {
     QueryRunner::new(db::AutoCommitFetcher::new(db.clone()), versions.to_vec())

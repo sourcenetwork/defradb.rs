@@ -9,15 +9,23 @@ repository.workspace = true
 description = "DefraDB database and collection management"
 
 [features]
-default = ["native", "wasmtime-runtime", "machine-code"]
+default = ["native", "wasmtime-runtime", "machine-code", "car-backup"]
 native = ["acp/native"]
+# Portable block archives (CAR export, import and offline verification).
+car-backup = ["dep:car", "dep:age", "dep:nuclei", "dep:tempfile"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
 # Compile hot queries to machine code. Default-on; without it they run vectorized.
 machine-code = ["query/machine-code"]
+p2p = ["dep:p2p"]
 testing = []
 
 [lib]
 bench = false
+
+[[test]]
+name = "backup_history"
+path = "tests/backup_history/main.rs"
+required-features = ["car-backup"]
 
 [dependencies]
 web-time.workspace = true
@@ -96,14 +104,24 @@ events = { path = "../../foundation/events", default-features = false, features 
 lens = { path = "../../foundation/lens", default-features = false }
 telemetry = { path = "../../building-blocks/telemetry" }
 
-p2p = { path = "../../database/p2p", default-features = false }
+p2p = { path = "../../database/p2p", default-features = false, optional = true }
 
 # Block backups: the archive codec, whose zstd framing is native-only, and
 # the relationship records a backup reads out of the ACP store; also the
 # store wrappers the NAC tests race a decision against another commit with.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-car = { path = "../../building-blocks/car" }
+car = { path = "../../building-blocks/car", optional = true }
 zanzibar = { path = "../../building-blocks/zanzibar" }
+# The files an incremental export's spool and a compaction's scratch space
+# read and write, off the caller's thread.
+nuclei = { workspace = true, optional = true }
+# The scratch files an incremental export spools a parent chain to, and a
+# compaction spools blocks to (`defra.backup.car.incremental`,
+# `defra.backup.car.compact`).
+tempfile = { version = "3", optional = true }
+# Encrypting a backup file, and reading one back
+# (`defra.backup.car.encrypt`).
+age = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # A transaction's actor on the page's executor when the page is not driving

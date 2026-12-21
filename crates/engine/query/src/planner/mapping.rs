@@ -128,6 +128,23 @@ impl Planner {
             }
         }
 
+        // Ordering-only fields: available to the ordering node, not rendered.
+        if let Some(order_by) = &select.order_by {
+            for condition in &order_by.conditions {
+                if let Some(field_name) = condition.fields.first() {
+                    if mapping.first_index_of_name(field_name).is_some()
+                        || mapping.try_find_index_from_render_key(field_name).is_some()
+                    {
+                        continue;
+                    }
+                    if collection.field_by_name(field_name).is_some() {
+                        let index = mapping.next_index();
+                        mapping.add(index, field_name);
+                    }
+                }
+            }
+        }
+
         Ok(mapping)
     }
 
