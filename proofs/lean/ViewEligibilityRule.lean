@@ -59,17 +59,20 @@ The proofs:
 - `delivered_eligible_both`: a version moves only when the view is eligible on both nodes;
   RED witness `red_send_only_check_admits_ineligible`: with the check on the sender only, a
   receiver whose source has a policy admits a version of a view not eligible on it;
-- `receive_take_needs_all`, `receive_ineligible_never_taken`, `receive_invalid_last`: the
-  receive gate's verdict, with its refusals in the order the user chose: a view not held here
-  is not served, a held view not eligible here is not syncable, then the pushed definition must
-  be served or building, and last the pushed blocks must be valid, since checking a header
-  needs its view definition.
+- `receive_take_needs_all`, `receive_ineligible_never_taken`, `receive_maintained_never_taken`,
+  `receive_invalid_last`: the receive gate's verdict, with its refusals in the order the user
+  chose: a view not held here is not served, a held view not eligible here is not syncable, a
+  view this node maintains takes no other node's versions yet (only a view-only peer takes
+  versions until admission on maintaining nodes is built), then the pushed definition must be
+  served or building, and last the pushed blocks must be valid, since checking a header needs
+  its view definition.
 
 Rust this stands for:
 - `crates/foundation/schema/src/definition_validation/global_validators.rs`
   `validate_materialized_has_no_policy`: why a view's own policy never reaches this check;
 - `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the refusal a direct push
-  gets, which gains `ViewNotSyncable`, `ViewDefinitionNotServed` and `ViewBlockInvalid`;
+  gets, which gains `ViewNotSyncable`, `ViewMaintainedHere`, `ViewDefinitionNotServed` and
+  `ViewBlockInvalid`;
 - planned: the eligibility check `view_sync_eligibility` (planned), module `db::view`, called
   by every send and admission path, by `AddP2PCollections` and by the replicator's collection
   check; it reads the active definition's scope from `db::view::grouping` (planned).
@@ -581,6 +584,9 @@ inductive Verdict where
   | take
   -- Refuse: the view is not eligible for sync here (`ViewNotSyncable`).
   | notSyncable
+  -- Refuse: this node maintains the view, and takes no other node's versions of it yet
+  -- (`ViewMaintainedHere`).
+  | maintainedHere
   -- Refuse: the pushed definition is neither served nor building here (`ViewDefinitionNotServed`).
   | notServed
   -- Refuse: the header or an item the push carries is invalid (`ViewBlockInvalid`).
@@ -588,13 +594,17 @@ inductive Verdict where
   deriving DecidableEq
 
 -- The verdict, in the order the user chose: a view this node does not hold is not served; a
--- held view not eligible here is not syncable; otherwise the pushed definition must be served
--- or building; and the blocks the push carries must be valid under that definition.
-def receive (held eligibleHere servedOrBuilding valid : Bool) : Verdict :=
+-- held view not eligible here is not syncable; a view this node maintains takes nothing from
+-- peers yet; otherwise the pushed definition must be served or building; and the blocks the
+-- push carries must be valid under that definition.
+def receive (held eligibleHere maintained servedOrBuilding valid : Bool) : Verdict :=
   -- No definition of the view here: nothing to decide eligibility from.
   if !held then .notServed
   -- Not eligible here, whatever definition was pushed.
   else if !eligibleHere then .notSyncable
+  -- Maintained here: this node serves only the versions it writes, until admission on
+  -- maintaining nodes is built.
+  else if maintained then .maintainedHere
   -- Eligible, but the pushed definition is not the one served or being built.
   else if !servedOrBuilding then .notServed
   -- Served, but a block it carries is invalid: the whole push is refused.
@@ -602,23 +612,28 @@ def receive (held eligibleHere servedOrBuilding valid : Bool) : Verdict :=
   -- Eligible, served and valid: take it.
   else .take
 
--- A push is taken only when the view is held and eligible here, its definition is served or
--- building, and every block it carries is valid.
-theorem receive_take_needs_all (held e s v : Bool) (h : receive held e s v = .take) :
-    held = true ∧ e = true ∧ s = true ∧ v = true := by
+-- A push is taken only when the view is held and eligible here, not maintained here, its
+-- definition is served or building, and every block it carries is valid.
+theorem receive_take_needs_all (held e m s v : Bool) (h : receive held e m s v = .take) :
+    held = true ∧ e = true ∧ m = false ∧ s = true ∧ v = true := by
   -- Every combination, checked.
-  cases held <;> cases e <;> cases s <;> cases v <;> simp_all [receive]
+  cases held <;> cases e <;> cases m <;> cases s <;> cases v <;> simp_all [receive]
 
 -- A view not eligible here is never taken, whatever definition the push names.
-theorem receive_ineligible_never_taken (held s v : Bool) : receive held false s v ≠ .take := by
+theorem receive_ineligible_never_taken (held m s v : Bool) : receive held false m s v ≠ .take := by
   -- Every combination, checked.
-  cases held <;> cases s <;> cases v <;> simp [receive]
+  cases held <;> cases m <;> cases s <;> cases v <;> simp [receive]
+
+-- A view this node maintains never takes another node's version, whatever the push carries.
+theorem receive_maintained_never_taken (held e s v : Bool) : receive held e true s v ≠ .take := by
+  -- Every combination, checked.
+  cases held <;> cases e <;> cases s <;> cases v <;> simp [receive]
 
 -- A push is called invalid only under a definition this node serves or builds for a view
--- eligible here: the one the blocks were checked against.
-theorem receive_invalid_last (held e s v : Bool) (h : receive held e s v = .invalid) :
-    held = true ∧ e = true ∧ s = true ∧ v = false := by
+-- eligible here and not maintained here: the one the blocks were checked against.
+theorem receive_invalid_last (held e m s v : Bool) (h : receive held e m s v = .invalid) :
+    held = true ∧ e = true ∧ m = false ∧ s = true ∧ v = false := by
   -- Every combination, checked.
-  cases held <;> cases e <;> cases s <;> cases v <;> simp_all [receive]
+  cases held <;> cases e <;> cases m <;> cases s <;> cases v <;> simp_all [receive]
 
 end ViewEligibilityRule
