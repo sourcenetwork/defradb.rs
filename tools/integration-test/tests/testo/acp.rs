@@ -82,6 +82,7 @@ mod dac {
     mod p2p {
         mod eventually_consistent_demo;
         mod exchange;
+        mod fork;
         mod incoming_genesis;
         mod public_update;
         mod replicator;

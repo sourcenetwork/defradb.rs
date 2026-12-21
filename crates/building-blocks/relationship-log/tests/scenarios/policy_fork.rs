@@ -137,3 +137,53 @@ fn pf6_refused_then_valid() {
         },
     );
 }
+
+/// The stage 7 case: the owner bumps C to each side of a fork without
+/// either bump having seen the other. Rev1 is the genesis and manages
+/// nothing; Rev0 lets rel2 manage rel0, Rev2 lets rel1 manage rel0, and Rev0
+/// has the lower CID. On each side a manager grants rel0 after the bump to
+/// it. A node that holds only Rev2 counts the grant made under Rev2; once
+/// Rev0 arrives, only the grant made under Rev0 counts, and the bump to Rev2
+/// stands with no effect.
+#[test]
+fn two_bumps_to_opposite_sides_of_a_fork_only_the_winners_counts() {
+    let ops = [
+        grant("G0", "Owner", &[], tuple("C", "rel2", "User0")),
+        grant("G1", "Owner", &["G0"], tuple("C", "rel1", "User1")),
+        bump("B0", "Owner", &["G1"], "C", "rev0"),
+        bump("B2", "Owner", &["G1"], "C", "rev2"),
+        grant("U0", "User0", &["B0"], tuple("C", "rel0", "User0")),
+        grant("U1", "User1", &["B2"], tuple("C", "rel0", "User1")),
+    ];
+    let rev1 = ("rev1", None, &[][..]);
+    let rev0 = ("rev0", Some("rev1"), &[("rel2", "rel0")][..]);
+    let rev2 = ("rev2", Some("rev1"), &[("rel1", "rel0")][..]);
+    let losing_side = settled("rev1", &[rev1, rev2]);
+    check(
+        &evaluate(&ops, &losing_side),
+        Expect {
+            valid: &["B0", "B2", "G0", "G1", "U1"],
+            finals: &["B0", "B2", "G0", "G1"],
+            refused: &["U0"],
+            tuples: vec![
+                tuple("C", "rel2", "User0"),
+                tuple("C", "rel1", "User1"),
+                tuple("C", "rel0", "User1"),
+            ],
+        },
+    );
+    let both = settled("rev1", &[rev1, rev0, rev2]);
+    check(
+        &evaluate(&ops, &both),
+        Expect {
+            valid: &["B0", "B2", "G0", "G1", "U0"],
+            finals: &["B0", "B2", "G0", "G1"],
+            refused: &["U1"],
+            tuples: vec![
+                tuple("C", "rel2", "User0"),
+                tuple("C", "rel1", "User1"),
+                tuple("C", "rel0", "User0"),
+            ],
+        },
+    );
+}

@@ -1,4 +1,5 @@
-//! Two revisions following one: the lowest CID wins, both are kept.
+//! Two revisions following one: the lowest CID wins, both are kept and
+//! marked as forked.
 
 use integration_test::actions::GetDACPolicyRevisions;
 use integration_test::m;
@@ -37,8 +38,8 @@ fn a_fork_keeps_both_sides_and_one_is_void() {
             "p",
             json!([
                 m::object(json!({ "CID": m::r("p_genesis"), "State": "inForce" })),
-                m::object(json!({ "CID": cid(), "State": "current" })),
-                m::object(json!({ "CID": cid(), "State": "void" })),
+                m::object(json!({ "CID": cid(), "State": "current", "Forked": true })),
+                m::object(json!({ "CID": cid(), "State": "void", "Forked": true })),
             ]),
         ),
         GetDACPolicyRevisions {
