@@ -450,15 +450,19 @@ fn park_loop(deadline: Option<std::time::Instant>, step: &mut dyn PollStep) -> c
     let waker = std::task::Waker::from(Arc::clone(&wake));
     let mut cx = Context::from_waker(&waker);
     loop {
-        // Forget old wakes before the poll: a wake during it sets the flag
-        // again, and the loop below then polls once more instead of parking.
-        wake.woken.store(false, Ordering::Relaxed);
         if step.poll_step(&mut cx) {
             return Ok(());
         }
-        // A park can return with no wake (a token left over from a nested
-        // park, a spurious return), so the flag decides, not the park.
-        while !wake.woken.load(Ordering::Acquire) {
+        // After every pending poll, so a future that wakes itself and stays
+        // pending still ends at its deadline.
+        if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            return Err(Error::TimedOut);
+        }
+        // The swap takes the wake it reads, and a wake that came during the
+        // poll is still set here, so the loop polls once more instead of
+        // parking. A park can return with no wake (a token left over from a
+        // nested park, a spurious return), so the flag decides, not the park.
+        while !wake.woken.swap(false, Ordering::AcqRel) {
             match deadline {
                 None => std::thread::park(),
                 Some(deadline) => {
@@ -477,7 +481,7 @@ fn park_loop(deadline: Option<std::time::Instant>, step: &mut dyn PollStep) -> c
 #[cfg(not(target_family = "wasm"))]
 struct Unpark {
     thread: std::thread::Thread,
-    /// Set by every wake, cleared by the loop before each poll.
+    /// Set by every wake, taken by the loop after each pending poll.
     woken: std::sync::atomic::AtomicBool,
 }
 
@@ -600,6 +604,20 @@ mod tests {
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "the loop waited for its deadline: the wake was lost"
+        );
+    }
+
+    /// A future that wakes itself and stays pending never sleeps, so the
+    /// deadline is checked after the poll, not only before a sleep.
+    #[test]
+    fn a_future_that_wakes_itself_still_times_out() {
+        let future = std::future::poll_fn(|cx| {
+            cx.waker().wake_by_ref();
+            Poll::<()>::Pending
+        });
+        assert_eq!(
+            block_on_timeout(future, Duration::from_millis(100)),
+            Err(Error::TimedOut)
         );
     }
 
