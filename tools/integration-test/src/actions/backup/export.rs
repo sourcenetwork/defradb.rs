@@ -96,7 +96,7 @@ impl Op for ExportBackup {
                 .map(|name| state.backups.path(name, false))
                 .collect::<crate::Result<Vec<_>>>()?;
             let chain = state
-                .block_on(db::backup::read_chain(&parents, identities.as_ref()))
+                .block_on(db::backup::read_chain(&parents, identities.as_ref(), None))
                 .map_err(|e| Failure::operation(e.to_string()))?;
             options.parent = Some(chain);
         }
@@ -146,7 +146,7 @@ impl Op for ExportBackup {
                 let mut file = std::fs::File::create(&path)
                     .map_err(|e| format!("failed to create file: {e}"))?;
                 let mut encrypted = match &cipher {
-                    Some(cipher) => Some(db::backup::encrypt(cipher).await?),
+                    Some(cipher) => Some(db::backup::encrypt(None, cipher).await?),
                     None => None,
                 };
                 while let Some(chunk) = stream.next().await? {

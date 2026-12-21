@@ -47,7 +47,7 @@ class Grouping(unittest.TestCase):
 
     def test_a_ci_fast_label_is_labelled_though_it_names_no_lane(self):
         # ci:fast runs only the fast checks: no testo and no optional job.
-        fast = {**SINGLE, "Lint (default)": {}, "Dependency checks": {}, "Docs": {}, "OpenAPI snapshot": {}}
+        fast = {**SINGLE, "Lint (default)": {}, "Dependency checks": {}, "Docs": {}, "OpenAPI": {}}
         self.assertEqual(self.group(fast, True), "CI / labelled PR")
 
     def test_a_car_format_label_stays_labelled_until_car_runs_on_every_pull_request(self):
