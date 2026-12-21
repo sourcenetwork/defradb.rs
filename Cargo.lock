@@ -3453,6 +3453,7 @@ dependencies = [
  "pinc-connect",
  "pinc-core",
  "pinc-crypto",
+ "prolly",
  "rand 0.10.3",
  "rapidhash",
  "regolith",

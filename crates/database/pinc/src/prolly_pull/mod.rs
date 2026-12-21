@@ -1,0 +1,160 @@
+//! The prolly tree pull: a stream protocol that compares a peer's prolly tree
+//! with the local one and fetches only the nodes of the subtrees that differ.
+//!
+//! One stream is one pull. The opener's first message asks for a root (its
+//! [`RootExchange`] says what the request and the answer carry); the
+//! responder answers from its [`TreeSource`] and binds the stream to the tree
+//! it answered with. If the roots are equal the opener finishes the stream at
+//! once. Otherwise it walks down with [`prolly::RemoteWalk`], asking for the
+//! nodes each level needs by CID ([`ProllyNodeRequest`]); the responder
+//! answers each request with a page of them, a run from the front of the list
+//! within [`NODE_PAGE_BYTES`] ([`ProllyNodeReply`]), and the opener asks again
+//! for the rest. Every message on the stream is signed and checked
+//! ([`crate::verify_signed`]); one that fails is taken as never received.
+//!
+//! The protocol knows nothing of what a tree holds: the exchange and the
+//! source are the caller's. The pull it carries is modeled in
+//! `proofs/tla/ProllySync.tla`, the walk in `proofs/tla/ProllyRemoteWalk.tla`
+//! and `proofs/lean/ProllyRemoteWalk.lean`, and the signer's fields in
+//! `proofs/lean/ViewSyncMessages.lean`.
+//!
+//! [`ProllyNodeRequest`]: p2p::message::ProllyNodeRequest
+//! [`ProllyNodeReply`]: p2p::message::ProllyNodeReply
+
+mod frame;
+mod pull;
+mod serve;
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use cid::{multihash::Multihash, Cid};
+use p2p::message::{ProllyRootAnswer, ProllyRootRequest, SignedMessage};
+use p2p::transport::PeerId;
+use prolly::Hash;
+
+use super::services::Priority;
+use super::stream_protocols::StreamProtocol;
+use super::Result;
+
+pub use pull::{Pull, PullWalk};
+pub use serve::PullHandler;
+
+/// The tag of the pull whose root exchange is [`ProllyExchange`].
+pub const PROLLY_PULL_TAG: &[u8] = b"/defra/prolly-pull/1";
+
+/// The largest request: the root request, and each node request after it.
+pub const MAX_PULL_REQUEST: usize = 64 * 1024;
+
+/// The most nodes one node request may ask for.
+pub const MAX_NODES_PER_REQUEST: usize = 1024;
+
+/// The node bytes one reply carries at most, unless its first node alone is
+/// larger.
+pub const NODE_PAGE_BYTES: usize = 1024 * 1024;
+
+/// The largest reply an opener reads: a page, one node past it, and the
+/// signer's fields.
+pub const MAX_PULL_REPLY: usize = NODE_PAGE_BYTES + prolly::MAX_CHUNK_BYTES + 64 * 1024;
+
+/// How long either side waits for the other's next message.
+pub const PULL_MESSAGE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long the responder serves one pull, from its request.
+pub const PULL_STREAM_DEADLINE: Duration = Duration::from_secs(10 * 60);
+
+/// The multicodec of a node's CID: raw.
+const RAW: u64 = 0x55;
+/// The multihash code of a node's CID: SHA-256.
+const SHA2_256: u64 = 0x12;
+
+/// The stream protocol a pull runs under `tag`.
+pub const fn stream_protocol(tag: &'static [u8]) -> StreamProtocol {
+    StreamProtocol::new(tag, Priority::Sync, MAX_PULL_REQUEST, PULL_STREAM_DEADLINE)
+}
+
+/// What a pull's first message and its answer carry.
+pub trait RootExchange: Send + Sync + 'static {
+    /// The opener's root request.
+    type Request: SignedMessage + Send + Sync + 'static;
+    /// The responder's answer.
+    type Answer: SignedMessage + Send + Sync + 'static;
+
+    /// The tree an answer offers: `None` when the responder serves none for
+    /// the request, `Some(None)` for an empty tree.
+    fn offered(answer: &Self::Answer) -> Option<Option<Cid>>;
+}
+
+/// The generic root exchange: an opaque tree selector, answered with the
+/// tree's root and whether one is served.
+pub struct ProllyExchange;
+
+impl RootExchange for ProllyExchange {
+    type Request = ProllyRootRequest;
+    type Answer = ProllyRootAnswer;
+
+    fn offered(answer: &ProllyRootAnswer) -> Option<Option<Cid>> {
+        answer.served.then_some(answer.root)
+    }
+}
+
+/// Answers root requests, with the nodes of the tree each answer offers.
+#[async_trait]
+pub trait TreeSource: Send + Sync + 'static {
+    /// The messages of the root exchange.
+    type Exchange: RootExchange;
+    /// The nodes of one offered tree.
+    type Nodes: NodeSource;
+
+    /// The answer to `peer`'s root request, unsigned (the handler signs it),
+    /// and the nodes of the tree it offers, as that tree stood when answered.
+    /// A request the source will not serve gets an answer offering none.
+    async fn answer(
+        &self,
+        peer: &PeerId,
+        request: &<Self::Exchange as RootExchange>::Request,
+    ) -> Result<(
+        <Self::Exchange as RootExchange>::Answer,
+        Option<Self::Nodes>,
+    )>;
+}
+
+/// The nodes of one offered tree, by hash.
+#[async_trait]
+pub trait NodeSource: Send {
+    /// The encoding of the node under `hash`, if the offered tree holds it.
+    async fn node(&mut self, hash: &Hash) -> Result<Option<Vec<u8>>>;
+}
+
+/// The CID naming the node whose encoding hashes to `hash`.
+pub fn node_cid(hash: &Hash) -> Cid {
+    let digest = Multihash::<64>::wrap(SHA2_256, &hash.0)
+        .unwrap_or_else(|_| unreachable!("a 32-byte digest fits a 64-byte multihash"));
+    Cid::new_v1(RAW, digest)
+}
+
+/// The node hash a CID names, if it names a node the way [`node_cid`] does.
+pub fn node_hash(cid: &Cid) -> Option<Hash> {
+    if cid.version() != cid::Version::V1 || cid.codec() != RAW || cid.hash().code() != SHA2_256 {
+        return None;
+    }
+    Hash::from_slice(cid.hash().digest()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_cid_reads_back_as_its_hash() {
+        let hash = Hash::of(b"node");
+        assert_eq!(node_hash(&node_cid(&hash)), Some(hash));
+        let dag = Cid::new_v1(0x71, *node_cid(&hash).hash());
+        assert_eq!(node_hash(&dag), None);
+    }
+
+    #[test]
+    fn the_pull_protocol_is_valid() {
+        stream_protocol(PROLLY_PULL_TAG).validate().unwrap();
+    }
+}
