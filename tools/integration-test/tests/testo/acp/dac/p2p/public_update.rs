@@ -1,9 +1,8 @@
-//! A document created without an identity under a policy is public, and an
-//! update to it replicates like any other: unsigned between local-DAC
-//! nodes; signed between remote-DAC (Vera) nodes, where the document's
-//! signed first block states that it has no owner, so the receiving node
-//! takes it as public instead of waiting for a registration. A node in Vera
-//! mode signs every block it writes and refuses a write that asks for none.
+//! A document signed by its owner replicates its updates between local-DAC
+//! nodes. Between remote-DAC (Vera) nodes an anonymous document's signed
+//! first block states that it has no owner, so the receiving node takes it
+//! as public instead of waiting for a registration. A node in Vera mode
+//! signs every block it writes and refuses a write that asks for none.
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACPolicy, AddDoc, AddReplicator, NewNode, Request, UpdateDoc,
@@ -45,6 +44,18 @@ fn on(node: &str) -> Common {
 fn node(name: &str, seed: u64) -> Actions {
     NewNode {
         node_identity_seed: Some(seed),
+        network: true,
+        with_identity: true,
+        common: on(name),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn signing_node(name: &str, seed: u64) -> Actions {
+    NewNode {
+        node_identity_seed: Some(seed),
+        enable_signing: true,
         network: true,
         with_identity: true,
         common: on(name),
@@ -113,9 +124,10 @@ fn synced(head: &str, node: &str) -> Actions {
     }
 }
 
-/// db0 replicates to db1; a document added and then updated on db0 without
-/// an identity reaches db1 with its update.
-fn replicate_public_update(mut actions: Vec<Actions>) -> Vec<Actions> {
+/// db0 replicates to db1; a document added and then updated on db0 reaches
+/// db1 with its update. `identity_seed` is `None` for an anonymous remote-DAC
+/// document and the owner's seed for a local-DAC document.
+fn replicate_update(mut actions: Vec<Actions>, identity_seed: Option<u64>) -> Vec<Actions> {
     actions.extend([
         AddReplicator {
             target: "db1".into(),
@@ -127,6 +139,7 @@ fn replicate_public_update(mut actions: Vec<Actions>) -> Vec<Actions> {
             collection: "Users".into(),
             doc_map: Some(json!({ "name": "before" })),
             common: Common {
+                identity_seed,
                 capture: captures([("doc", "/docID")]),
                 retry: true,
                 ..on("db0")
@@ -142,6 +155,7 @@ fn replicate_public_update(mut actions: Vec<Actions>) -> Vec<Actions> {
             doc_map: json!({ "name": "after" }),
             expected_data: json!({}),
             common: Common {
+                identity_seed,
                 retry: true,
                 ..on("db0")
             },
@@ -153,7 +167,10 @@ fn replicate_public_update(mut actions: Vec<Actions>) -> Vec<Actions> {
         Request {
             request: Text::from("query { Users { name } }"),
             expected_data: json!({ "Users": [{ "name": "after" }] }),
-            common: on("db1"),
+            common: Common {
+                identity_seed,
+                ..on("db1")
+            },
             ..Default::default()
         }
         .into(),
@@ -163,8 +180,8 @@ fn replicate_public_update(mut actions: Vec<Actions>) -> Vec<Actions> {
 
 #[test]
 #[mantra_macros::req_test("go.acp.dac.p2p.local-dac")]
-fn an_unsigned_update_to_a_public_document_replicates_between_local_dac_nodes() {
-    let mut actions = vec![node("db0", 0), node("db1", 1)];
+fn a_signed_update_replicates_between_local_dac_nodes() {
+    let mut actions = vec![signing_node("db0", 0), node("db1", 1)];
     actions.push(policy("db0", "policy0"));
     actions.push(policy("db1", "policy1"));
     actions.extend(collection("db0", "policy0"));
@@ -172,7 +189,7 @@ fn an_unsigned_update_to_a_public_document_replicates_between_local_dac_nodes() 
     TestCase {
         id: integration_test::scenario_id!(),
         without_db: true,
-        ..TestCase::from_actions(replicate_public_update(actions))
+        ..TestCase::from_actions(replicate_update(actions, Some(2)))
     }
     .execute();
 }
@@ -202,7 +219,7 @@ fn a_document_added_without_an_identity_is_public_on_a_remote_dac_peer_with_its_
     for db in ["db0", "db1"] {
         actions.extend(collection(db, "policy"));
     }
-    let mut actions = replicate_public_update(actions);
+    let mut actions = replicate_update(actions, None);
     actions.extend([
         Request {
             request: Text::from("query { Users { name } }"),

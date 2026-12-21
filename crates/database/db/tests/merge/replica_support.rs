@@ -360,6 +360,23 @@ impl Source {
 
     async fn build(sdl: &str, acp: Option<Arc<dyn DocumentACP>>) -> Self {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
+        Self::build_with_store(store, sdl, acp).await
+    }
+
+    /// A creator's node using this node's own Local ACP provider.
+    pub(crate) async fn in_local_mode() -> Self {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let acp: Arc<dyn DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(store.clone()),
+        )));
+        Self::build_with_store(store, USERS_SDL, Some(acp)).await
+    }
+
+    async fn build_with_store(
+        store: Arc<RegolithStore>,
+        sdl: &str,
+        acp: Option<Arc<dyn DocumentACP>>,
+    ) -> Self {
         let db = Arc::new(DB::from_arc(store.clone()).unwrap());
         if let Some(acp) = acp {
             db.set_document_acp(acp);
@@ -395,6 +412,23 @@ impl Source {
     pub(crate) async fn create(&self, by: &Key, name: &str) -> (String, Composite) {
         let mut doc = self.document();
         doc.set("name", NormalValue::String(name.into())).unwrap();
+        set_signing_config(Some(by.signing.clone()));
+        let created = defra_core::signing::scope_broadcast_creator_did(
+            None,
+            AutoCommitMutator::new(self.db.clone()).create("Users", doc),
+        )
+        .await;
+        set_signing_config(None);
+        let created = created.unwrap();
+        (
+            created.doc_id.to_string(),
+            (created.commit_cid.unwrap(), created.commit_block.unwrap()),
+        )
+    }
+
+    /// `by` creates a signed document that sets no fields.
+    pub(crate) async fn create_empty(&self, by: &Key) -> (String, Composite) {
+        let doc = self.document();
         set_signing_config(Some(by.signing.clone()));
         let created = defra_core::signing::scope_broadcast_creator_did(
             None,
@@ -660,6 +694,24 @@ impl Receiver {
         composite: &Composite,
     ) -> MergeOutcome {
         self.try_receive_as(from, doc_id, composite, "")
+            .await
+            .unwrap()
+    }
+
+    pub(crate) async fn receive_restore(
+        &self,
+        from: &Source,
+        doc_id: &str,
+        composite: &Composite,
+        creator: &str,
+    ) -> MergeOutcome {
+        self.copy_blocks(from, composite).await;
+        self.handler
+            .handle_block(
+                &composite.0,
+                &composite.1,
+                BlockMetadata::restore(doc_id, &self.collection_id, creator),
+            )
             .await
             .unwrap()
     }

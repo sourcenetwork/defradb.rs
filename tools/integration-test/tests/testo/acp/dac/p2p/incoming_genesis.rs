@@ -4,7 +4,7 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
-    DeleteDACActorRelationship, GenesisReadAccessSpec, NewNode, Request, UpdateDoc, Wait,
+    BlocksAbsent, DeleteDACActorRelationship, GenesisReadAccessSpec, NewNode, Request, UpdateDoc,
     WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
@@ -252,6 +252,13 @@ fn a_replica_checks_updates_against_its_owner_policy() {
         reads(Some(OWNER), json!([{ "name": "Alicia" }])),
         reads(Some(FOREIGN), json!([])),
         reads(None, json!([])),
+        Request {
+            request: Text::from("query { Users { name } }"),
+            expected_data: json!({ "Users": [{ "name": "Alicia" }] }),
+            common: as_seed("db0", Some(OWNER)),
+            ..Default::default()
+        }
+        .into(),
     ]);
     run(integration_test::scenario_id!(), actions);
 }
@@ -323,21 +330,40 @@ fn an_unsigned_replica_is_refused_on_a_local_acp_node() {
             ..Default::default()
         }
         .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Unsigned" })),
+            common: Common {
+                capture: captures([("unsigned", "/docID")]),
+                ..as_seed("db0", Some(OWNER))
+            },
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("unsigned")),
+            common: Common {
+                capture: captures([("unsignedHead", "/cid")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
         AddReplicator {
             target: "db1".into(),
             common: on("db0"),
             ..Default::default()
         }
         .into(),
-        AddDoc {
-            collection: "Users".into(),
-            doc_map: Some(json!({ "name": "Unsigned" })),
-            common: as_seed("db0", Some(OWNER)),
+        WaitForPeersEvents {
+            replicator_completed: Some("db1".into()),
+            millis: Some(30_000),
+            common: on("db0"),
             ..Default::default()
         }
         .into(),
-        Wait {
-            millis: Some(500),
+        BlocksAbsent {
+            cids: vec![Text::reference("unsignedHead")],
             common: on("db1"),
             ..Default::default()
         }
