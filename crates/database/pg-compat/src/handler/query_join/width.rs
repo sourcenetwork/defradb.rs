@@ -57,6 +57,7 @@ fn grouping_scratch_overlaps_retained_keys_but_not_encoded_rows() {
             .unwrap()
     };
 
+    // At 1.5 keys the lookup key fits, but not its retained copy.
     // Skip the sole group so row encoding cannot cause the refusal.
     assert!(matches!(
         run(1, scratch + scratch / 2),

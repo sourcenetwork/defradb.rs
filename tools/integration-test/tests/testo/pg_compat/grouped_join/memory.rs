@@ -96,8 +96,8 @@ impl Session for Memory {
         assert!(row[1..6001].iter().all(Option::is_none));
         assert_eq!(row[6001].as_deref(), Some("orphan"));
 
-        // Only one input field is fetched, but the grouping key occurs twice
-        // in memory while the first group is retained.
+        // The lookup and retained keys overlap. At 24 bytes per entry,
+        // 2 × 1,500 entries need 72,000 bytes; 2 × 3,000 exceed 128 KiB.
         let skipped_group = |width: usize| {
             format!(
                 "SELECT COUNT(*) {left} GROUP BY {}l.label OFFSET 1",
