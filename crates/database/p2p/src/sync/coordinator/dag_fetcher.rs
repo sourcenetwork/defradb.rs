@@ -187,7 +187,9 @@ where
     let local = local_missing_links(blockstore.as_ref(), &root_cid, &diagnostics).await;
     if let Some((root_data, missing)) = local.as_ref() {
         if missing.as_ref().is_some_and(Vec::is_empty) {
-            emit_dag_ready(&event_tx, root_cid, &context, root_data).await;
+            if !emit_dag_ready(&event_tx, root_cid, &context, root_data).await {
+                return (FetchTaskEnd::Settled, AttemptSample::Skipped);
+            }
             return (FetchTaskEnd::Settled, AttemptSample::Complete);
         }
         let haves = root_haves(blockstore.as_ref(), root_data, context.haves()).await;
@@ -251,7 +253,9 @@ where
             };
             let prewalked_missing = match local {
                 Some((root_data, Some(missing))) if missing.is_empty() => {
-                    emit_dag_ready(&event_tx, root_cid, &context, &root_data).await;
+                    if !emit_dag_ready(&event_tx, root_cid, &context, &root_data).await {
+                        return (FetchTaskEnd::Settled, AttemptSample::Skipped);
+                    }
                     return (FetchTaskEnd::Settled, AttemptSample::Complete);
                 }
                 Some((_, missing)) => missing,
@@ -322,7 +326,9 @@ where
 
         match outcome {
             FetchAttemptOutcome::Complete(root_data) => {
-                emit_dag_ready(&event_tx, root_cid, &context, &root_data).await;
+                if !emit_dag_ready(&event_tx, root_cid, &context, &root_data).await {
+                    return (FetchTaskEnd::Settled, AttemptSample::Skipped);
+                }
                 return (FetchTaskEnd::Settled, sample);
             }
             FetchAttemptOutcome::Unservable => {
@@ -845,11 +851,24 @@ async fn emit_dag_ready(
     root_cid: Cid,
     context: &DagFetchContext,
     root_data: &[u8],
-) {
+) -> bool {
     let mut context = context.clone();
-    if let Err(error) = context.resolve_collection_from_block(root_data).await {
-        warn!(%root_cid, %error, "Failed to resolve DocSync DAG collection; withholding this head");
-        return;
+    // A clock-owned root is due again after a backoff when this returns false;
+    // any other caller has no later dispatch, so the lookup retries here.
+    let attempts = if context.is_clock_owned() {
+        1
+    } else {
+        MAX_FETCH_ATTEMPTS
+    };
+    let mut attempt = 1;
+    while let Err(error) = context.resolve_collection_from_block(root_data).await {
+        if attempt >= attempts {
+            warn!(%root_cid, %error, attempt, "Failed to resolve DocSync DAG collection; withholding this head");
+            return false;
+        }
+        attempt += 1;
+        debug!(%root_cid, %error, attempt, "Retrying DocSync DAG collection lookup");
+        crate::rt::time::sleep(retry_backoff(attempt)).await;
     }
     if event_tx
         .clone()
@@ -862,6 +881,7 @@ async fn emit_dag_ready(
             "Failed to emit DagReady after DAG fetch"
         );
     }
+    true
 }
 
 async fn count_missing<B>(blockstore: &Arc<B>, cids: &[Cid]) -> usize

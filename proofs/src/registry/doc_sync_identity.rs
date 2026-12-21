@@ -5,12 +5,12 @@ pub(super) const CRATES: &str = "p2p, db";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "DocSync stable identity",
-        name: "Identity / Classification / Isolation / ReadBudget",
+        name: "Identity / Classification / Isolation / ReadBudget / Retained",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs handle_doc_sync_reply; crates/database/p2p/src/sync/coordinator/dag_context.rs DagFetchContext::resolve_collection_from_block; crates/database/p2p/src/sync/coordinator/dag_fetcher.rs emit_dag_ready; crates/database/db/src/merge/head_provider.rs DbHeadProvider::collection_id_for_version",
-        model_ref: "MC_DocSyncIdentity_{Green,Red_Fetch,Red_Grant,Red_Isolation,Red_Placeholder,Red_Empty,Red_Cache}.cfg",
+        model_ref: "MC_DocSyncIdentity_{Green,Red_Fetch,Red_Grant,Red_Isolation,Red_Placeholder,Red_Empty,Red_Cache,Red_Drop}.cfg",
         tiers: &[Behavioral],
-        bound_by: "tools/integration-test/tests/testo/net/sync/remerge_collection.rs schema_patch_remerge_with_complete_dags, schema_patch_remerge_with_incomplete_dags; crates/database/p2p/tests/unit/doc_sync_identity.rs lookup_failure_does_not_suppress_other_heads_or_next_page; crates/database/p2p/tests/unit/doc_sync_fetched_identity.rs fetched_heads_resolve_stable_identity_before_classification, fetched_head_lookup_failure_withholds_delivery",
+        bound_by: "tools/integration-test/tests/testo/net/sync/remerge_collection.rs schema_patch_remerge_with_complete_dags, schema_patch_remerge_with_incomplete_dags; crates/database/p2p/tests/unit/doc_sync_identity.rs lookup_failure_does_not_suppress_other_heads_or_next_page; crates/database/p2p/tests/unit/doc_sync_fetched_identity.rs fetched_heads_resolve_stable_identity_before_classification, fetched_head_lookup_failure_withholds_delivery, fetched_head_transient_lookup_failure_is_retried",
     },
     Property {
         family: "DocSync stable identity",

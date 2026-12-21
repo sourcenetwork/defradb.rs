@@ -501,8 +501,10 @@ where
                             )
                             .with_collection_resolver(self.subscriptions.head_provider.clone());
                             if let Err(error) = context.resolve_collection_from_block(&data).await {
+                                // The fetch path finds the DAG local and retries the lookup.
                                 tracing::warn!(%cid, %doc_id, %error,
-                                    "Failed to resolve DocSync head collection; withholding this head");
+                                    "Failed to resolve DocSync head collection; retrying through the DAG fetcher");
+                                cids_to_fetch.push((cid, doc_id));
                                 continue;
                             }
                             tracing::info!(
