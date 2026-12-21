@@ -158,6 +158,19 @@ impl PatchCollection {
     }
 }
 
+impl PatchCollection {
+    /// The patch as the node reads it: a Go node gets Go's spelling of the
+    /// view settings, and fails on a setting Go has none for.
+    fn patch_on(&self, state: &State) -> crate::Result<String> {
+        let patch = self.patch.as_str();
+        if !state.node(self.common.node())?.is_go() {
+            return Ok(patch.to_owned());
+        }
+        crate::actions::shared::patch_for_go(patch)
+            .map_err(|e| Failure::unsupported(format!("{} {e} on a Go node", Self::name())))
+    }
+}
+
 impl Action for PatchCollection {
     type TState = State;
 
@@ -169,8 +182,24 @@ impl Action for PatchCollection {
 impl HttpRun for PatchCollection {
     fn execute_http(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
-            if !action.r#async {
-                return action.run_http_now(state);
+            action.check_arguments()?;
+            let txn = state.txn_id(action.txn);
+            let patch = action.patch_on(state)?;
+            let migration = action.lens.as_ref().map(Lens::to_wire);
+            let in_txn = txn.is_some();
+            state
+                .http_as(
+                    action.common.node(),
+                    action.common.identity_seed,
+                    |client| async move {
+                        client
+                            .patch_collection(txn.as_deref(), &patch, migration.as_ref())
+                            .await
+                    },
+                )?
+                .map_err(|e| Failure::operation(e.to_string()))?;
+            if !in_txn {
+                state.wait_for_indexes_built(action.common.node())?;
             }
             action.spawn(state, Self::run_http_now)?;
             Ok(json!({}))

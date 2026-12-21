@@ -11,7 +11,6 @@ use schema::CollectionSelector;
 use schema::CollectionVersion;
 use std::sync::Arc;
 use storage::corekv::Key;
-use storage::corekv::OnCommit;
 
 pub use views::is_refreshable_view;
 
@@ -71,7 +70,7 @@ pub(crate) async fn owns_refresh(
             == generation)
 }
 
-async fn registered_version_ids(txn: &LentTxn) -> Result<RapidHashSet<String>> {
+pub(super) async fn registered_version_ids(txn: &LentTxn) -> Result<RapidHashSet<String>> {
     let systemstore = txn.systemstore()?;
     let registered = crate::collection::ops::registered_collection_names(&systemstore).await?;
     Ok(registered.values().cloned().collect())
@@ -103,37 +102,8 @@ impl crate::database::DB {
         let context = context.cloned();
         let result = async move {
             checkpoint?;
-            self.transact_db_with_txn(move |txn| {
-                let db = db.clone();
-                let context = context.clone();
-                let actions = attempt_actions.clone();
-                let targets = attempt_targets.clone();
-                Box::pin(async move {
-                    if let Some(context) = &context {
-                        db.check_node_access_in_txn(
-                            context,
-                            txn.acpstore()?,
-                            acp::nac::NodePermission::ViewRefresh,
-                        )
-                        .await?;
-                    }
-                    db.refresh_views_with_txn(txn, &targets, &actions, db.lens_store().clone())
-                        .await?;
-                    for action in actions.iter() {
-                        db.stage_action_completion(&txn.systemstore()?, action)
-                            .await?;
-                    }
-                    if !actions.is_empty() {
-                        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-                            for action in actions.iter() {
-                                db.publish_completed_action(action);
-                            }
-                        })))?;
-                    }
-                    Ok(())
-                })
-            })
-            .await
+            db.paged_refresh(context, attempt_targets, attempt_actions)
+                .await
         }
         .await;
         let actions = Arc::into_inner(actions).expect("view refresh attempt released its actions");
@@ -375,9 +345,20 @@ impl crate::database::DB {
         let fetcher = crate::read::doc::DbDocFetcher::lent(txn);
         let rows =
             views::run_view_query(fetcher, collection, collections, registered, lenses).await?;
-        views::replace_cache_rows(&txn.datastore()?, collection.root_id, &rows)
-            .await
-            .map_err(Error::Datastore)
+        let generation = views::generation::Generation {
+            id: self.allocate_view_generation().await?,
+            version_id: collection.version_id.clone(),
+        };
+        views::replace_cache_rows(
+            &txn.headstore()?,
+            &txn.datastore()?,
+            collection.root_id,
+            &collection.name,
+            generation,
+            &rows,
+        )
+        .await?;
+        Ok(())
     }
 
     /// Get all active collections as CollectionVersion objects (internal helper).

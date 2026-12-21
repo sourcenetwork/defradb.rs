@@ -110,7 +110,7 @@ fn a_failed_cache_write_restores_every_view_and_can_be_retried() {
             let error = registry.add_view(
                 &request,
                 "Source { name }",
-                "type Unbuilt @materialized(if: true) { name: String }",
+                "type Unbuilt @storage(mode: Materialized) { name: String }",
                 None,
                 Default::default(),
             ).await.unwrap_err();
@@ -129,7 +129,7 @@ fn a_failed_cache_write_restores_every_view_and_can_be_retried() {
         }
         let views = registry.add_view(
             &context, "Source { name }",
-            "type First @materialized(if: true) { name: String } type Second @materialized(if: true) { name: String }",
+            "type First @storage(mode: Materialized) { name: String } type Second @storage(mode: Materialized) { name: String }",
             None, Default::default(),
         ).await.unwrap();
         let mut second = document::Document::new(schema.clone());
@@ -246,7 +246,7 @@ fn a_source_delete_before_commit_conflicts_an_explicit_refresh() {
             .add_view(
                 &context,
                 "Source { name }",
-                "type Cached @materialized(if: true) { name: String }",
+                "type Cached @storage(mode: Materialized) { name: String }",
                 None,
                 Default::default(),
             )
@@ -304,7 +304,7 @@ fn an_explicit_refresh_waits_for_an_owned_recovery_batch() {
             .add_view(
                 &context,
                 "Source { name }",
-                "type Cached @materialized(if: true) { name: String }",
+                "type Cached @storage(mode: Materialized) { name: String }",
                 None,
                 Default::default(),
             )
@@ -371,7 +371,7 @@ fn recovery_does_not_publish_completion_for_a_retired_live_refresh() {
             .add_view(
                 &context,
                 "Source { name }",
-                "type Cached @materialized(if: true) { name: String }",
+                "type Cached @storage(mode: Materialized) { name: String }",
                 None,
                 Default::default(),
             )

@@ -1,0 +1,147 @@
+//! A view's generation record, `h/vg/[ViewColl]`: the generation queries
+//! read, the one a build is filling, and whether the view was truncated.
+
+use datastore::NamespaceView;
+use storage::corekv::Key;
+use storage::keys::utils::{decode_uvarint_ascending, encode_uvarint_ascending};
+use storage::keys::view::ViewGenerationKey;
+
+use crate::error::{Error, Result};
+
+/// One generation and the view definition its output is of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Generation {
+    /// The generation's short ID, from `Db::allocate`.
+    pub id: u64,
+    /// The version ID of the definition the generation holds output of.
+    pub version_id: String,
+}
+
+/// What `h/vg/` holds for one view.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GenerationRecord {
+    /// The generation queries read; none before a first build completes.
+    pub serving: Option<Generation>,
+    /// The generation a running build fills, if one runs.
+    pub building: Option<Generation>,
+    /// Set by a truncate of the view; cleared when a build completes.
+    pub truncated: bool,
+    /// Whether the mark was set while the view was stored `OnDemand`.
+    pub truncated_on_demand: bool,
+}
+
+const SERVING: u8 = 1;
+const BUILDING: u8 = 1 << 1;
+const TRUNCATED: u8 = 1 << 2;
+const TRUNCATED_ON_DEMAND: u8 = 1 << 3;
+
+impl GenerationRecord {
+    /// The record's bytes: a flags byte, then the serving and the building
+    /// generation where present, each its ID and its version ID's length
+    /// as ordered uvarints and the version ID's bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let flags = [
+            (self.serving.is_some(), SERVING),
+            (self.building.is_some(), BUILDING),
+            (self.truncated, TRUNCATED),
+            (self.truncated_on_demand, TRUNCATED_ON_DEMAND),
+        ]
+        .iter()
+        .filter(|(set, _)| *set)
+        .fold(0, |flags, (_, bit)| flags | bit);
+        let mut bytes = vec![flags];
+        for generation in [&self.serving, &self.building].into_iter().flatten() {
+            bytes = encode_uvarint_ascending(bytes, generation.id);
+            bytes = encode_uvarint_ascending(bytes, generation.version_id.len() as u64);
+            bytes.extend_from_slice(generation.version_id.as_bytes());
+        }
+        bytes
+    }
+
+    /// The record `bytes` hold, or why they are not one.
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let (&flags, mut rest) = bytes
+            .split_first()
+            .ok_or_else(|| Error::CorruptGenerationRecord("empty record".into()))?;
+        if flags & !(SERVING | BUILDING | TRUNCATED | TRUNCATED_ON_DEMAND) != 0 {
+            return Err(Error::CorruptGenerationRecord(format!(
+                "unknown flags {flags:#04x}"
+            )));
+        }
+        let mut read = |present: bool| -> Result<Option<Generation>> {
+            if !present {
+                return Ok(None);
+            }
+            let (after, id) = decode_uvarint_ascending(rest).map_err(corrupt)?;
+            let (after, len) = decode_uvarint_ascending(after).map_err(corrupt)?;
+            let len = usize::try_from(len).map_err(corrupt)?;
+            let version = after
+                .get(..len)
+                .ok_or_else(|| Error::CorruptGenerationRecord("version ID cut short".into()))?;
+            let version_id = String::from_utf8(version.to_vec()).map_err(corrupt)?;
+            rest = &after[len..];
+            Ok(Some(Generation { id, version_id }))
+        };
+        let serving = read(flags & SERVING != 0)?;
+        let building = read(flags & BUILDING != 0)?;
+        if !rest.is_empty() {
+            return Err(Error::CorruptGenerationRecord("trailing bytes".into()));
+        }
+        Ok(Self {
+            serving,
+            building,
+            truncated: flags & TRUNCATED != 0,
+            truncated_on_demand: flags & TRUNCATED_ON_DEMAND != 0,
+        })
+    }
+}
+
+fn corrupt<E>(error: E) -> Error
+where
+    E: std::fmt::Display,
+{
+    Error::CorruptGenerationRecord(error.to_string())
+}
+
+/// The record of the view `view` with a validated get: a transaction that
+/// decides on it aborts when another changes it first.
+pub async fn read_record(headstore: &NamespaceView, view: u32) -> Result<GenerationRecord> {
+    match headstore.get(&ViewGenerationKey::new(view).bytes()).await? {
+        Some(bytes) => GenerationRecord::decode(&bytes),
+        None => Ok(GenerationRecord::default()),
+    }
+}
+
+/// The generation queries of the view `view` read, as a snapshot read that
+/// decides nothing and is never validated.
+pub async fn serving_generation(headstore: &NamespaceView, view: u32) -> Result<Option<u64>> {
+    match headstore
+        .get_parts(&ViewGenerationKey::new(view).bytes(), &[])
+        .await?
+    {
+        Some(bytes) => Ok(GenerationRecord::decode(&bytes)?
+            .serving
+            .map(|generation| generation.id)),
+        None => Ok(None),
+    }
+}
+
+/// Writes the record of the view `view`.
+pub async fn write_record(
+    headstore: &NamespaceView,
+    view: u32,
+    record: &GenerationRecord,
+) -> Result<()> {
+    headstore
+        .set(&ViewGenerationKey::new(view).bytes(), &record.encode())
+        .await?;
+    Ok(())
+}
+
+/// Removes the record of the view `view`, with the view.
+pub async fn delete_record(headstore: &NamespaceView, view: u32) -> Result<()> {
+    headstore
+        .delete(&ViewGenerationKey::new(view).bytes())
+        .await?;
+    Ok(())
+}

@@ -48,7 +48,8 @@ fn materialized_view_filters_orders_and_limits_a_large_cache() {
             .into(),
             AddView {
                 query: "User { name score }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String score: Int }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String score: Int }"
+                    .into(),
                 ..Default::default()
             }
             .into(),
@@ -101,7 +102,8 @@ fn a_view_orders_by_a_field_it_does_not_return() {
             .into(),
             AddView {
                 query: "User { name score }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String score: Int }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String score: Int }"
+                    .into(),
                 ..Default::default()
             }
             .into(),
@@ -147,7 +149,7 @@ async fn corrupt_materialized_view_cache_row() {
         .add_view(
             &context,
             "Source { value }",
-            "type Cached @materialized(if: true) { value: Int }",
+            "type Cached @storage(mode: Materialized) { value: Int }",
             None,
             query::QueryLimits::default(),
         )
@@ -531,7 +533,7 @@ async fn materialized_view_paging() {
         .add_view(
             &context,
             "User { name score }",
-            "type UserView @materialized(if: true) { name: String score: Int }",
+            "type UserView @storage(mode: Materialized) { name: String score: Int }",
             None,
             query::QueryLimits::default(),
         )

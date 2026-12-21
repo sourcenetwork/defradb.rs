@@ -22,7 +22,7 @@ fn view(txn: Option<usize>) -> AddView {
     AddView {
         txn,
         query: "User { name }".into(),
-        sdl: "type UserView @materialized(if: true) { name: String }".into(),
+        sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
         ..Default::default()
     }
 }
@@ -389,7 +389,7 @@ fn failed_autocommit_add_view_leaves_a_visible_action() {
             .into(),
             AddView {
                 query: "User { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 expected_error: Some("collection not found".into()),
                 ..Default::default()
             }

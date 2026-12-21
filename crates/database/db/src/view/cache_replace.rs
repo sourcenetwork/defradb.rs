@@ -1,8 +1,12 @@
 //! A test's view cache replacement as its own retried transaction.
 
 use datastore::BasicTxn;
+use std::sync::atomic::{AtomicU64, Ordering};
 use storage::corekv::{RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryTxn};
 use views::replace_cache_rows;
+
+/// Each attempt builds in a generation of its own, as a refresh allocates one.
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1 << 40);
 
 /// One view cache replacement as its own retried transaction, fenced to the
 /// root, definition and refresh generation it was prepared for.
@@ -38,9 +42,20 @@ impl RetryAttemptFn for ReplaceViewCache {
                     crate::Error::CollectionVersionNotFound(self.version_id.clone()),
                 ));
             }
-            replace_cache_rows(&txn.datastore(), self.collection_id, &self.rows)
-                .await
-                .map_err(retry_io_error)?;
+            let generation = views::generation::Generation {
+                id: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+                version_id: self.version_id.clone(),
+            };
+            replace_cache_rows(
+                &txn.headstore(),
+                &txn.datastore(),
+                self.collection_id,
+                &self.version_id,
+                generation,
+                &self.rows,
+            )
+            .await
+            .map_err(|error| crate::error::retry_io_error(crate::Error::from(error)))?;
             let (io, callbacks) = txn.into_retry_attempt().map_err(retry_io_error)?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(()) as RetryAttemptValue)

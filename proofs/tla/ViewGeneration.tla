@@ -87,9 +87,10 @@
 \* Code it models (planned code is marked so; the rest exists today and changes):
 \*   crates/database/db/src/view/ops.rs              DB::refresh_views (refresh: join, follow-up,
 \*                                                  start a build), DB::build_view_cache (a build)
-\*   crates/database/db/src/view/cache_replace.rs    ReplaceViewCache, replace_cache_rows (the page
-\*                                                  writes; planned to write position keys under a
-\*                                                  generation, a page per transaction)
+\*   crates/database/db/src/view/paged.rs            DB::paged_refresh (a build a page per
+\*                                                  transaction, then the switch)
+\*   crates/database/views/src/cache.rs              replace_cache_rows (a whole build in the
+\*                                                  caller's transaction; planned: position keys)
 \*   crates/database/db/src/txn/registry/views.rs    materialize_view, refresh_views_in_txn (today
 \*                                                  they build in the caller's transaction; planned:
 \*                                                  a build starts after the commit, ViewTxnBuildStart)
@@ -98,8 +99,9 @@
 \*   crates/database/db/src/definition/patch/mod.rs  patch_collection (a change of ViewStorage)
 \*   crates/database/db/src/database/action.rs       register_action_with_subject, complete_action,
 \*                                                  fail_action (the REFRESH_DATASTORE record)
-\*   planned: db::view::generation::record  ViewGenerationRecord (h/vg/)
-\*   planned: db::view::generation::build   build_page, switch_to_built
+\*   crates/database/views/src/generation/record.rs  GenerationRecord, read_record (h/vg/)
+\*   crates/database/views/src/generation/build.rs   start_build, write_page, complete_build,
+\*                                                  fail_build, activate, abandon_build, truncate
 \*   planned: db::view::generation::sweep   sweep_generation
 \*   planned: db::view::maintenance::drain  drain_view_notes
 EXTENDS Naturals, Integers, FiniteSets

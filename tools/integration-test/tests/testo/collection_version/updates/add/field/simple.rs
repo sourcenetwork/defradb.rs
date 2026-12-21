@@ -204,7 +204,7 @@ fn collection_version_updates_add_field_simple_do_not_set_default_version_is_que
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": {
@@ -527,7 +527,7 @@ fn collection_version_updates_add_field_simple() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": {

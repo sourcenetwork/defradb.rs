@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 ///
 /// Embedded-only views are excluded, unlike Go: they cannot be queried.
 pub fn is_refreshable_view(collection: &CollectionVersion) -> bool {
-    collection.query.is_some() && collection.is_materialized && !collection.is_embedded_only
+    collection.is_stored_view() && !collection.is_embedded_only
 }
 
 /// The views of `collections` a refresh with `options` rebuilds, or why it

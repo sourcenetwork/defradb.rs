@@ -63,7 +63,7 @@ impl ViewCacheStream for VecViewCacheStream {
 
 /// CachedViewFetcher reads documents from a materialized view's cache.
 ///
-/// When a view is marked as materialized (is_materialized = true), query results
+/// When this node stores a view (its `ViewStorage` is not `OnDemand`), query results
 /// are cached. This node reads from that cache instead of executing the view query.
 pub struct CachedViewFetcher {
     /// Collection root ID for constructing ViewCacheKey prefixes

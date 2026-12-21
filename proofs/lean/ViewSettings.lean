@@ -35,16 +35,19 @@ We prove:
   patched and keeps its patch when activated (`patch_survives_activation`);
   and patching a local value never changes a version ID (`patch_keeps_id`).
 
-The Rust this models. Existing: `crates/foundation/schema/src/collection.rs`
-(`CollectionVersion`, `is_materialized`, `is_active`), the validators in
-`crates/foundation/schema/src/definition_validation/global_validators.rs`
-(`validate_collection_materialized`, `validate_materialized_has_no_policy`),
-and the merge handler that fills a received version's local fields,
-`crates/database/db/src/merge/merge_handler/definition.rs`. Planned (#3647,
-"Configuration"): the `ViewStorage`, `ViewHeadMerge` and
-`ViewSourceRetention` fields and enums on `CollectionVersion`, the
-`@storage`, `@headMerge` and `@sourceRetention` directives, and the
-carry-forward of local values to a new version.
+The Rust this models: `crates/foundation/schema/src/view_settings.rs`
+(`ViewStorage`, `ViewHeadMerge`, `ViewSourceRetention`, `ViewSetting`, and
+the `IsMaterialized` flag read as `ViewStorage`), their fields on
+`CollectionVersion` in `crates/foundation/schema/src/collection.rs`, the
+validators in `crates/foundation/schema/src/definition_validation/global_validators.rs`
+(`validate_collection_materialized`, `validate_materialized_has_no_policy`,
+`validate_view_settings_on_views`), the `@storage`, `@headMerge` and
+`@sourceRetention` directives in `crates/engine/query/src/sdl_parse/fields.rs`
+(`parse_view_setting`), the patch check in
+`crates/database/db/src/definition/patch/validate.rs` (`check_view_settings`),
+and the merge handler that copies a received version's local values from the
+version active here, `crates/database/db/src/merge/merge_handler/definition.rs`
+(`active_view_settings`).
 -/
 
 namespace ViewSettings

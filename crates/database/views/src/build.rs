@@ -35,7 +35,7 @@ where
         .cloned()
         .map(|mut col| {
             if col.name == view.name {
-                col.is_materialized = false;
+                col.view_storage = schema::ViewStorage::OnDemand;
             }
             col
         })
