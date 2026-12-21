@@ -32,7 +32,7 @@ fn col_version_update_remove_view_does_not_deadlock_if_deleting_version_with_no_
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: true) {
+                    type UserView @storage(mode: Materialized) {
                         name: String
                         fullName: String
                     }

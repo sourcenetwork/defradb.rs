@@ -64,23 +64,26 @@ impl Key for DatastoreSE {
     }
 }
 
-/// ViewCacheKey: Caches view/query result items
+/// ViewCacheKey: one row of a stored view's output, in one generation of it
 ///
-/// Structure: `/collection/vi/[CollectionRootID]/[ItemID]`
-/// Example: /collection/vi/1/5
+/// Structure: `/collection/vi/[CollectionRootID]/[Generation]/[ItemID]`
+/// Example: /collection/vi/1/3/5
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewCacheKey {
     /// Collection short ID (varint-encoded)
     pub collection_id: u32,
+    /// The generation the row belongs to (varint-encoded)
+    pub generation: u64,
     /// Item ID (varint-encoded)
     pub item_id: u64,
 }
 
 impl ViewCacheKey {
     /// Create a new ViewCacheKey
-    pub fn new(collection_id: u32, item_id: u64) -> Self {
+    pub fn new(collection_id: u32, generation: u64, item_id: u64) -> Self {
         Self {
             collection_id,
+            generation,
             item_id,
         }
     }
@@ -90,10 +93,18 @@ impl ViewCacheKey {
         b"/collection/vi/".to_vec()
     }
 
-    /// Create a prefix for a specific collection's view cache
+    /// The prefix of every row of a view, in every generation
     pub fn collection_prefix(collection_id: u32) -> Vec<u8> {
         let mut buf = Self::view_cache_prefix();
         buf = encode_uvarint_ascending(buf, collection_id as u64);
+        buf.push(SEPARATOR);
+        buf
+    }
+
+    /// The prefix of every row of one generation of a view
+    pub fn generation_prefix(collection_id: u32, generation: u64) -> Vec<u8> {
+        let mut buf = Self::collection_prefix(collection_id);
+        buf = encode_uvarint_ascending(buf, generation);
         buf.push(SEPARATOR);
         buf
     }
@@ -101,14 +112,14 @@ impl ViewCacheKey {
 
 impl Key for ViewCacheKey {
     fn bytes(&self) -> Vec<u8> {
-        let mut buf = Self::view_cache_prefix();
-        buf = encode_uvarint_ascending(buf, self.collection_id as u64);
-        buf.push(SEPARATOR);
-        buf = encode_uvarint_ascending(buf, self.item_id);
-        buf
+        let buf = Self::generation_prefix(self.collection_id, self.generation);
+        encode_uvarint_ascending(buf, self.item_id)
     }
 
     fn to_string(&self) -> String {
-        format!("/collection/vi/{}/{}", self.collection_id, self.item_id)
+        format!(
+            "/collection/vi/{}/{}/{}",
+            self.collection_id, self.generation, self.item_id
+        )
     }
 }

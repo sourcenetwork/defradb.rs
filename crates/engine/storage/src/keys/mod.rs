@@ -47,6 +47,7 @@ pub mod headstore;
 pub mod peerstore;
 pub mod systemstore;
 pub mod utils;
+pub mod view;
 pub mod view_acp_cleanup;
 
 // Re-export commonly used types
@@ -101,7 +102,7 @@ mod tests {
         let _: Box<dyn Key> = Box::new(PrimaryDataStoreKey::new(1, 42));
         let _: Box<dyn Key> = Box::new(IndexDataStoreKey::new(1, 2, vec![]));
         let _: Box<dyn Key> = Box::new(DatastoreSE::new("col", "idx", vec![], "doc"));
-        let _: Box<dyn Key> = Box::new(ViewCacheKey::new(1, 5));
+        let _: Box<dyn Key> = Box::new(ViewCacheKey::new(1, 0, 5));
         let _: Box<dyn Key> = Box::new(CRDTValueKey::new("schema", b"doc".to_vec(), "field"));
         let _: Box<dyn Key> = Box::new(CRDTPriorityKey::new("schema", b"doc".to_vec(), "field"));
         let _: Box<dyn Key> = Box::new(CRDTNoncePrefix::new("schema", b"doc".to_vec(), "field"));
@@ -154,7 +155,7 @@ mod tests {
         let _d2 = PrimaryDataStoreKey::new(1, 42);
         let _d3 = IndexDataStoreKey::new(1, 2, vec![]);
         let _d4 = DatastoreSE::new("c", "i", vec![], "d");
-        let _d5 = ViewCacheKey::new(1, 5);
+        let _d5 = ViewCacheKey::new(1, 0, 5);
         let _d6 = CRDTValueKey::new("s", b"d".to_vec(), "f");
         let _d7 = CRDTPriorityKey::new("s", b"d".to_vec(), "f");
         let _d8 = CRDTNoncePrefix::new("s", b"d".to_vec(), "f");

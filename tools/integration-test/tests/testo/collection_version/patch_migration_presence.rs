@@ -36,7 +36,7 @@ fn collection_version_patch_none_migration_no_transform_recorded() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": {
@@ -87,7 +87,7 @@ fn collection_version_patch_some_empty_migration_transform_recorded() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": {

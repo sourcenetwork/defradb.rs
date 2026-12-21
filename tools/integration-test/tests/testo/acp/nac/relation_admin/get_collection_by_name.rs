@@ -75,7 +75,7 @@ fn nac_admin_relation_can_get_collection_by_name() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": null,
                             "Fields": [

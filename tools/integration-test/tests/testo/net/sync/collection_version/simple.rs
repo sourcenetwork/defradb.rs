@@ -254,7 +254,7 @@ fn sync_col_version_with_initial_col_version() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -295,7 +295,7 @@ fn sync_col_version_with_initial_col_version() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,

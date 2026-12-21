@@ -1,6 +1,7 @@
 mod event_type;
 mod expected_action;
 mod filter;
+mod go_view_settings;
 mod index_gate;
 mod index_spec;
 mod key_type;
@@ -14,6 +15,7 @@ mod write_validator;
 pub use event_type::EventType;
 pub use expected_action::ExpectedAction;
 pub use filter::Filter;
+pub use go_view_settings::{patch_for_go, sdl_for_go, view_setting_directive, Unmapped};
 pub use index_gate::IndexGate;
 pub use index_spec::{IndexField, IndexSpec};
 pub use key_type::KeyType;

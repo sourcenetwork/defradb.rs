@@ -362,8 +362,11 @@ impl LensedAutoCommitFetcher {
         let datastore = txn.datastore().map_err(|e| {
             query::error::QueryError::execution(format!("failed to get datastore: {}", e))
         })?;
+        let headstore = txn.headstore().map_err(|e| {
+            query::error::QueryError::execution(format!("failed to get headstore: {}", e))
+        })?;
 
-        let items = views::read_cache_items(&datastore, collection_id).await;
+        let items = views::read_cache_items(&headstore, &datastore, collection_id).await;
 
         let _ = txn.discard();
         items

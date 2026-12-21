@@ -27,7 +27,7 @@ fn view_simple_with_embeddings_does_not_generate_embedding() {
                     }
                 "#.into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                         name_v: [Float32!] @embedding(fields: ["name"], provider: "ollama", model: "nomic-embed-text",  url: "http://localhost:11434/api")
                     }

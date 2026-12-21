@@ -90,7 +90,7 @@ fn a_view_row_committed_during_single_delete_keeps_the_view() {
             .add_view(
                 &context,
                 "Users { name }",
-                "type Cached @materialized(if: true) { name: String }",
+                "type Cached @storage(mode: Materialized) { name: String }",
                 None,
                 query::QueryLimits::default(),
             )
@@ -106,7 +106,7 @@ fn a_view_row_committed_during_single_delete_keeps_the_view() {
         control.write.store(Some((
             namespaced(
                 Namespace::Datastore,
-                &ViewCacheKey::new(view.root_id, 0).bytes(),
+                &ViewCacheKey::new(view.root_id, 0, 0).bytes(),
             ),
             br#"{"name":"Alice"}"#.to_vec(),
         )));

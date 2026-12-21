@@ -30,12 +30,12 @@ const TWO_VIEWS: &str = r#"
 const ONE_VIEW: &str =
     r#"type UserView @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
-const FIRST_VIEW: &str = r#"type FirstView @materialized(if: false) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
+const FIRST_VIEW: &str = r#"type FirstView @storage(mode: OnDemand) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
-pub(super) const ONE_MATERIALIZED_VIEW: &str = r#"type UserView @materialized(if: true) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
+pub(super) const ONE_MATERIALIZED_VIEW: &str = r#"type UserView @storage(mode: Materialized) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
 /// Not materialized, so it claims no refresh action a twin would wait on.
-pub(super) const LIVE_VIEW: &str = r#"type UserView @materialized(if: false) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
+pub(super) const LIVE_VIEW: &str = r#"type UserView @storage(mode: OnDemand) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
 pub(super) fn materialized_view() -> CollectionVersion {
     let mut view = query::parse_sdl(r#"type UserView { name: String }"#)
@@ -49,7 +49,7 @@ pub(super) fn materialized_view() -> CollectionVersion {
     .unwrap()
     .remove(0);
     view.query = Some(QuerySource::new(query::select_to_go_json(&select)));
-    view.is_materialized = true;
+    view.view_storage = schema::ViewStorage::Materialized;
     view
 }
 

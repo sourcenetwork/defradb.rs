@@ -43,7 +43,7 @@ fn debug_explain_request_with_view_with_transform() {
                     }
                 "#.into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         fullName: String
                     }
                 "#.into(),

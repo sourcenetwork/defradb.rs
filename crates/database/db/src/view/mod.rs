@@ -5,5 +5,6 @@
 mod cache_replace;
 mod client;
 pub(crate) mod ops;
+mod paged;
 
 pub use client::ViewError;

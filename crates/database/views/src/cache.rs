@@ -6,46 +6,40 @@ use bytes::Bytes;
 use datastore::NamespaceView;
 use query::error::QueryError;
 use query::fetcher::{ViewCacheItem, ViewCachePage, ViewCacheStream};
-use storage::corekv::{IterOptions, Iterator, Key};
+use storage::corekv::{IterOptions, Iterator};
+
+use crate::generation::{self, Generation};
 use storage::keys::datastore::ViewCacheKey;
 use storage::keys::utils::decode_uvarint_ascending;
 
-/// Replaces the cached rows of the view `collection_id` with `rows` in the
-/// transaction behind `datastore`. The old key range is read with
-/// validation, so a row another transaction adds after the scan makes this
-/// one conflict at commit instead of surviving the replacement.
+/// Builds the view `name` (`view`) whole in the caller's transaction: a new
+/// `generation` holding `rows`, served from that transaction's commit, the
+/// one it replaces removed. A build inside an explicit transaction, and the
+/// build `AddView` runs, take this path; an autocommit refresh writes a page
+/// per transaction instead.
 pub async fn replace_cache_rows(
+    headstore: &NamespaceView,
     datastore: &NamespaceView,
-    collection_id: u32,
+    view: u32,
+    name: &str,
+    generation: Generation,
     rows: &[Vec<u8>],
-) -> datastore::Result<()> {
-    let prefix = ViewCacheKey::collection_prefix(collection_id);
-    let opts = IterOptions::new()
-        .with_prefix(prefix)
-        .with_keys_only(true)
-        .with_validation(true);
-    let mut iter = datastore.iterator(opts).await?;
-    let mut old_keys = Vec::new();
-    while let Some(pair) = iter.next().await? {
-        old_keys.push(pair.key.to_vec());
-    }
-    iter.close().await?;
-    for key in old_keys {
-        datastore.delete(&key).await?;
-    }
-    for (index, row) in rows.iter().enumerate() {
-        let key = ViewCacheKey::new(collection_id, index as u64);
-        datastore.set(&key.bytes(), row).await?;
-    }
-    Ok(())
+) -> crate::Result<()> {
+    let id = generation.id;
+    generation::start_build(headstore, view, generation).await?;
+    generation::write_page(headstore, datastore, view, name, id, 0, rows).await?;
+    generation::complete_build(headstore, datastore, view, name, id).await
 }
 
-/// Every stored row of the view `collection_id`, in order.
+/// Every row the view `collection_id` serves, in order.
 pub async fn read_cache_items(
+    headstore: &NamespaceView,
     datastore: &NamespaceView,
     collection_id: u32,
 ) -> query::error::Result<Vec<Bytes>> {
-    let prefix = ViewCacheKey::collection_prefix(collection_id);
+    let Some(prefix) = serving_prefix(headstore, collection_id).await? else {
+        return Ok(Vec::new());
+    };
     let opts = IterOptions::new().with_prefix(prefix);
     let mut iter = datastore
         .iterator(opts)
@@ -67,6 +61,20 @@ pub async fn read_cache_items(
     Ok(items)
 }
 
+/// The key prefix of the generation the view serves, or `None` when it
+/// serves none yet.
+async fn serving_prefix(
+    headstore: &NamespaceView,
+    collection_id: u32,
+) -> query::error::Result<Option<Vec<u8>>> {
+    let serving = generation::serving_generation(headstore, collection_id)
+        .await
+        .map_err(|error| {
+            QueryError::execution(format!("failed to read view generation: {error}"))
+        })?;
+    Ok(serving.map(|generation| ViewCacheKey::generation_prefix(collection_id, generation)))
+}
+
 /// A bounded stream over a stored view's rows. The caller keeps the
 /// transaction behind the datastore it was opened on alive while it reads.
 pub struct CacheStream {
@@ -75,9 +83,18 @@ pub struct CacheStream {
 }
 
 impl CacheStream {
-    /// Opens the stream over the view `collection_id`'s rows.
-    pub async fn open(datastore: &NamespaceView, collection_id: u32) -> query::error::Result<Self> {
-        let prefix = ViewCacheKey::collection_prefix(collection_id);
+    /// Opens the stream over the rows the view `collection_id` serves.
+    pub async fn open(
+        headstore: &NamespaceView,
+        datastore: &NamespaceView,
+        collection_id: u32,
+    ) -> query::error::Result<Self> {
+        let Some(prefix) = serving_prefix(headstore, collection_id).await? else {
+            return Ok(Self {
+                iter: None,
+                prefix: Vec::new(),
+            });
+        };
         let opts = IterOptions::new().with_prefix(prefix.clone());
         let iter = datastore.iterator(opts).await.map_err(|error| {
             QueryError::execution(format!("failed to iterate view cache: {error}"))

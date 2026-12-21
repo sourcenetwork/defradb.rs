@@ -61,8 +61,10 @@ Rust this stands for:
 - `crates/engine/storage/src/keys/utils/mod.rs` `encode_uvarint_ascending`, `read_uvarint`;
 - `crates/engine/storage/src/keys/datastore/data_store_key.rs` `DataStoreKey`,
   `collection_prefix`: the document-value keys `d/[Coll]/...`;
+- `crates/engine/storage/src/keys/view/generation.rs` `ViewGenerationKey` and its decoder;
+  the `h/vg/` row of `FAMILIES`;
 - planned: `crates/engine/storage/src/keys/view/` (planned) `ViewGroupHeadKey`,
-  `ViewGenerationKey`, `ViewSplitCountKey`, `ViewEntryCountKey`, `ViewReverseKey`,
+  `ViewSplitCountKey`, `ViewEntryCountKey`, `ViewReverseKey`,
   `ViewMemberKey`, `ViewPositionKey`, `ViewStagingKey` (all planned) and their decoders.
 -/
 namespace ViewStateKeys

@@ -63,7 +63,7 @@ fn col_version_update_replace_query_source_transform() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         fullName: String
                     }
                 "#

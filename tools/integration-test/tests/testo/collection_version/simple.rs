@@ -26,7 +26,7 @@ fn col_version_simple_adds_col_given_empty_type() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [

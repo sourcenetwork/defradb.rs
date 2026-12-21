@@ -4,7 +4,7 @@ use crate::{
     ChunkSource, ChunkedField, CollectionSetDescription, CollectionSource,
     EncryptedIndexDescription, FieldDescription, FieldKind, FullTextIndexDescription,
     IndexDescription, PolicyDescription, QuerySource, Result, SchemaError,
-    VectorEmbeddingDescription,
+    VectorEmbeddingDescription, ViewHeadMerge, ViewSourceRetention, ViewStorage,
 };
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -138,9 +138,20 @@ pub struct CollectionVersion {
     #[serde(rename = "IsActive", default = "default_active")]
     pub is_active: bool,
 
-    /// Whether collection items are cached (materialized) or computed at query-time
-    #[serde(rename = "IsMaterialized", default)]
-    pub is_materialized: bool,
+    /// How this node holds the view's output; `Materialized` on a collection
+    /// that is not a view. A record stored before this replaced
+    /// `IsMaterialized` reads its flag: true is `Materialized`, false
+    /// `OnDemand`.
+    #[serde(rename = "ViewStorage", alias = "IsMaterialized", default)]
+    pub view_storage: ViewStorage,
+
+    /// Whether this node merges competing heads of the view by running it again.
+    #[serde(rename = "ViewHeadMerge", default)]
+    pub view_head_merge: ViewHeadMerge,
+
+    /// Which source versions this node keeps for the view.
+    #[serde(rename = "ViewSourceRetention", default)]
+    pub view_source_retention: ViewSourceRetention,
 
     /// Optional bucket interval for downsampled collections.
     #[serde(
@@ -275,7 +286,9 @@ impl CollectionVersion {
             policy_cid: None,
             governance_root: None,
             is_active: true,
-            is_materialized: true,
+            view_storage: ViewStorage::Materialized,
+            view_head_merge: ViewHeadMerge::Off,
+            view_source_retention: ViewSourceRetention::NoHistory,
             downsample_interval: None,
             downsample_time_field: None,
             downsample_retention: None,
@@ -290,6 +303,19 @@ impl CollectionVersion {
             embedding_generation: None,
             root_id: 0,
         }
+    }
+
+    /// Whether this version takes view settings: a view, or a downsample
+    /// collection, whose output is built from a source query too.
+    pub fn holds_view_settings(&self) -> bool {
+        self.query.is_some()
+            || self.downsample_source.is_some()
+            || self.downsample_interval.is_some()
+    }
+
+    /// Whether this version is a view this node stores the output of.
+    pub fn is_stored_view(&self) -> bool {
+        self.query.is_some() && self.view_storage.is_stored()
     }
 
     /// Whether this is a `@chunk` collection, written only through its parent.
@@ -496,7 +522,7 @@ impl CollectionVersion {
     }
 
     fn validate_materialization(&self) -> Result<()> {
-        if self.query.is_none() && !self.is_materialized {
+        if !self.holds_view_settings() && !self.view_storage.is_stored() {
             return Err(SchemaError::NonMaterializedCollection(self.name.clone()));
         }
         Ok(())
@@ -600,7 +626,7 @@ impl CollectionVersion {
                     self.name
                 )));
             }
-            if !self.is_materialized {
+            if !self.view_storage.is_stored() {
                 return Err(SchemaError::InvalidDownsample(format!(
                     "downsampled collections must be materialized. Collection: {}",
                     self.name

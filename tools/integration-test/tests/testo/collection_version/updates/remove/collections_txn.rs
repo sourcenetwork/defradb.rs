@@ -134,7 +134,7 @@ fn col_version_update_remove_collection_get_collections_should_not_return_collec
                         m::object(json!({
                             "Name": "Books",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": null,
                             "Fields": [

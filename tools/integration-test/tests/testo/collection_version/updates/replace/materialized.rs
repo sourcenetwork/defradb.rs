@@ -30,8 +30,8 @@ fn col_version_update_replace_is_materialized_given_false_and_collection_errors(
 					[
 						{
 							"op": "replace",
-							"path": "/bafyreibhpgygzsmki22sql5ejzcojrrxbc5iuhpydhdzxul5w2znc7zrgu/IsMaterialized",
-							"value": false
+							"path": "/bafyreibhpgygzsmki22sql5ejzcojrrxbc5iuhpydhdzxul5w2znc7zrgu/ViewStorage",
+							"value": "OnDemand"
 						}
 					]
 				"#
@@ -59,7 +59,8 @@ fn col_version_update_replace_is_materialized_given_false_and_view_errors_if_not
                     type User {
                         name: String
                     }
-                "#.into(),
+                "#
+                .into(),
                 ..Default::default()
             }
             .into(),
@@ -74,12 +75,14 @@ fn col_version_update_replace_is_materialized_given_false_and_view_errors_if_not
                     User {
                         name
                     }
-                "#.into(),
+                "#
+                .into(),
                 sdl: r#"
-                    type UserView @materialized(if: true) {
+                    type UserView @storage(mode: Materialized) {
                         name: String
                     }
-                "#.into(),
+                "#
+                .into(),
                 ..Default::default()
             }
             .into(),
@@ -88,16 +91,17 @@ fn col_version_update_replace_is_materialized_given_false_and_view_errors_if_not
 					[
 						{
 							"op": "replace",
-							"path": "/UserView/IsMaterialized",
-							"value": false
+							"path": "/UserView/ViewStorage",
+							"value": "OnDemand"
 						}
 					]
-				"#.into(),
-                expected_error: Some("cannot dematerialize a materialized view that has data, first truncate it and then try again.".into()),
+				"#
+                .into(),
                 ..Default::default()
             }
             .into(),
         ],
+        // Deviates from Go: Go refuses to dematerialize a view that holds data until it is truncated; defradb.rs changes a stored view to OnDemand whether or not it holds output and removes the output in the background (defra.view.settings.storage.change).
         ..Default::default()
     }
     .execute();
@@ -127,7 +131,7 @@ fn col_version_update_replace_is_materialized_given_false_and_view() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -151,8 +155,8 @@ fn col_version_update_replace_is_materialized_given_false_and_view() {
 					[
 						{
 							"op": "replace",
-							"path": "/UserView/IsMaterialized",
-							"value": false
+							"path": "/UserView/ViewStorage",
+							"value": "OnDemand"
 						}
 					]
 				"#
@@ -174,7 +178,7 @@ fn col_version_update_replace_is_materialized_given_false_and_view() {
                         m::object(json!({
                             "Name": "UserView",
                             "IsActive": true,
-                            "IsMaterialized": false,
+                            "ViewStorage": "OnDemand",
                             "IsBranchable": false,
                             "PreviousVersion": null,
                         })),

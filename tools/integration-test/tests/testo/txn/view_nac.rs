@@ -18,13 +18,13 @@ const QUERY: &str = r#"
 "#;
 
 const SDL: &str = r#"
-    type UserView @materialized(if: false) {
+    type UserView @storage(mode: OnDemand) {
         name: String
     }
 "#;
 
 const TXN_SDL: &str = r#"
-    type UserTxnView @materialized(if: false) {
+    type UserTxnView @storage(mode: OnDemand) {
         name: String
     }
 "#;

@@ -67,7 +67,7 @@ fn scenario(legacy: bool, missing_blocks: bool, transactional: bool, id: &'stati
             .into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type Names @materialized(if: false) { fullName: String }".into(),
+                sdl: "type Names @storage(mode: OnDemand) { fullName: String }".into(),
                 transform_cid: Some(Text::reference("lens")),
                 ..Default::default()
             }

@@ -52,7 +52,7 @@ fn view_one_to_many_with_transform_adding_inner_docs() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         books: [BookView]
                     }
@@ -157,7 +157,7 @@ fn view_one_to_many_with_transform_on_outer() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         fullName: String
                         books: [BookView]
                     }

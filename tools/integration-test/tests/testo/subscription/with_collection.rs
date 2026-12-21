@@ -306,7 +306,7 @@ fn a_live_views_subscription_skips_no_source_update() {
             .into(),
             AddView {
                 query: "Doc { label }".into(),
-                sdl: "type DocView @materialized(if: false) { label: String }".into(),
+                sdl: "type DocView @storage(mode: OnDemand) { label: String }".into(),
                 ..Default::default()
             }
             .into(),

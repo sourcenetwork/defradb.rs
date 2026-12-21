@@ -54,7 +54,7 @@ fn txn_add_lens_with_commit_succeeds() {
                     }
                 "#.into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         fullName: String
                     }
                 "#.into(),
@@ -136,7 +136,7 @@ fn txn_add_lens_without_commit_fails() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         fullName: String
                     }
                 "#

@@ -35,7 +35,7 @@ fn collection_version_with_one_one_one_many_self_ref() {
                         m::object(json!({
                             "Name": "Dev_RC_Domain",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [
@@ -80,7 +80,7 @@ fn collection_version_with_one_one_one_many_self_ref() {
                         m::object(json!({
                             "Name": "Dev_RC_RedirectRoute",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [

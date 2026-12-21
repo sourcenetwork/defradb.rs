@@ -1135,7 +1135,9 @@ impl<'a> SdlParser<'a> {
         collection.encrypted_indexes = encrypted_indexes;
         collection.fulltext_indexes = fulltext_indexes;
         collection.vector_embeddings = vector_embeddings;
-        collection.is_materialized = type_def.directives.is_materialized;
+        collection.view_storage = type_def.directives.view_settings.storage;
+        collection.view_head_merge = type_def.directives.view_settings.head_merge;
+        collection.view_source_retention = type_def.directives.view_settings.source_retention;
         collection.downsample_interval = type_def.directives.downsample_interval.clone();
         collection.downsample_time_field = type_def.directives.downsample_time_field.clone();
         collection.downsample_retention = type_def.directives.downsample_retention.clone();

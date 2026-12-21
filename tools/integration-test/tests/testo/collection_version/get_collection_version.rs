@@ -109,7 +109,7 @@ fn get_collection_version_returns_all_collections() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Books",
                             "PreviousVersion": null,
@@ -127,7 +127,7 @@ fn get_collection_version_returns_all_collections() {
                         })),
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": {
@@ -157,7 +157,7 @@ fn get_collection_version_returns_all_collections() {
                         })),
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -222,7 +222,7 @@ fn get_collection_version_returns_collection_for_given_name() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": {
@@ -252,7 +252,7 @@ fn get_collection_version_returns_collection_for_given_name() {
                         })),
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -317,7 +317,7 @@ fn get_collection_version_returns_collection_for_given_root() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -337,7 +337,7 @@ fn get_collection_version_returns_collection_for_given_root() {
                         })),
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": {

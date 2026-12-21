@@ -69,7 +69,7 @@ fn only_materialized_views_are_refreshable() {
     );
 
     let mut unmaterialized = materialized("OrdersView");
-    unmaterialized.is_materialized = false;
+    unmaterialized.view_storage = schema::ViewStorage::OnDemand;
     assert!(
         !is_refreshable_view(&unmaterialized),
         "an unmaterialized view has no cache to rebuild"

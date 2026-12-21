@@ -38,7 +38,7 @@ fn txn_refresh_view_with_commit_succeeds() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: true) {
+                    type UserView @storage(mode: Materialized) {
                         name: String
                     }
                 "#

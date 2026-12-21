@@ -309,10 +309,10 @@ impl DbMergeHandler {
             schema.previous_version = Some(CollectionSource::new(head_cid));
         }
 
-        // Views (collections with a query_select) are non-materialized and carry query metadata.
-        // Regular collections are materialized.
+        // Views (collections with a query_select) carry query metadata. Their
+        // local settings are taken from the version active here, in the
+        // transaction that stores this one (`defra.view.settings.local`).
         if let Some(ref query_bytes) = payload.query_select {
-            schema.is_materialized = false;
             if let Ok(query_value) = serde_json::from_slice::<serde_json::Value>(query_bytes) {
                 let mut source = QuerySource::new(query_value);
                 if let Some(ref transform_cid) = payload.query_transform {
@@ -325,8 +325,6 @@ impl DbMergeHandler {
                     "Failed to decode query_select JSON bytes for view collection"
                 );
             }
-        } else if schema.query.is_none() {
-            schema.is_materialized = true;
         }
 
         if let Some(error) = definition_chunks::chunk_settings_error(previous.as_ref(), &schema) {
@@ -403,6 +401,16 @@ impl DbMergeHandler {
             if let Some(error) = self.chunk_parent_error(&systemstore, &schema).await? {
                 return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
             }
+            let settings = if schema.query.is_some() {
+                active_view_settings(&systemstore, &collection_id)
+                    .await
+                    .map_err(MergeError::Database)?
+            } else {
+                schema::ViewSettings::default()
+            };
+            schema.view_storage = settings.storage;
+            schema.view_head_merge = settings.head_merge;
+            schema.view_source_retention = settings.source_retention;
             schema.root_id = self
                 .db
                 .ensure_persisted_collection_short_id(&systemstore, &collection_id)
@@ -522,7 +530,7 @@ impl DbMergeHandler {
             collection_name = %collection_name,
             version_id = %version_id,
             is_active = schema.is_active,
-            is_materialized = schema.is_materialized,
+            view_storage = ?schema.view_storage,
             "Stored synced collection schema"
         );
 
@@ -647,6 +655,28 @@ impl DbMergeHandler {
 /// from anywhere else: a writer that put a `policy` link on an ungoverned
 /// definition would otherwise have us derive a collection ID no author ever
 /// derived, and silently stop being its replica.
+/// The local settings of the version of `collection_id` active on this node,
+/// read with validated gets, so a patch of them that commits first aborts the
+/// merge and its re-run copies the patched values. The defaults when no
+/// version is active here, as for a view's first version received.
+async fn active_view_settings(
+    systemstore: &datastore::NamespaceView,
+    collection_id: &str,
+) -> crate::Result<schema::ViewSettings> {
+    let versions =
+        crate::definition::loader::get_collections_by_collection_id(systemstore, collection_id)
+            .await?;
+    Ok(versions
+        .iter()
+        .find(|version| version.is_active && !version.is_placeholder)
+        .map(|version| schema::ViewSettings {
+            storage: version.view_storage,
+            head_merge: version.view_head_merge,
+            source_retention: version.view_source_retention,
+        })
+        .unwrap_or_default())
+}
+
 fn collection_id_of(version_id: &Cid, block: &Block) -> Result<String, MergeError> {
     let CrdtDelta::CollectionDefinition(payload) = &block.delta else {
         return Ok(version_id.to_string());

@@ -54,7 +54,7 @@ fn view_one_to_one_with_transform_on_outer() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         fullName: String
                         book: BookView
                     }

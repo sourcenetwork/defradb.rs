@@ -50,7 +50,7 @@ fn col_version_update_copy_name() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Books",
                             "PreviousVersion": {

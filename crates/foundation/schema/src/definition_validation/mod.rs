@@ -139,6 +139,7 @@ const GLOBAL_VALIDATORS: &[Validator] = &[
     validate_relation_name_unique,
     validate_collection_materialized,
     validate_materialized_has_no_policy,
+    validate_view_settings_on_views,
     validate_embedding_and_kind_compatible,
     validate_embedding_fields_for_generation,
     validate_vector_index_metrics,

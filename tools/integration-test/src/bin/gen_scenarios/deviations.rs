@@ -1,8 +1,10 @@
 //! Go scenarios that defradb.rs runs with a step changed, by scenario ID: the
 //! edits and the reason each generated test carries. A deviation keeps what
-//! the scenario checks and changes only a value Go's harness supplies that
-//! cannot hold on defradb.rs. Generation applies the edits, and the round trip
-//! applies them to the corpus scenario before it compares.
+//! the scenario checks and changes only a value Go's harness supplies, or a
+//! behaviour defradb.rs deliberately changes, that cannot hold on defradb.rs.
+//! Generation applies the edits, and the round trip applies them to the
+//! corpus scenario before it compares. Both first spell Go's view
+//! materialization as defradb.rs does (`view_settings`).
 
 use serde_json::Value;
 
@@ -30,6 +32,13 @@ enum Edit {
     /// Every `query.benchmarkIndex` step expects the indexed query to beat the
     /// base one by `factor` rather than Go's factor.
     BenchmarkFactor { factor: u64 },
+    /// Every step of op `op` succeeds rather than failing with Go's error.
+    ExpectSuccess { op: &'static str },
+    /// Every expected `ViewStorage` of a step of op `op` is `storage`.
+    ViewStorage {
+        op: &'static str,
+        storage: &'static str,
+    },
 }
 
 const BRANCHABLE: &[Edit] = &[
@@ -78,7 +87,32 @@ const INDEX_SPEEDUP_REASON: &str = "Go requires the indexed query to run at leas
      defradb.rs compiles the non-indexed filter, so at 500 documents both queries cost little more \
      than a request does, and the test requires the indexed query to be faster.";
 
+const DEMATERIALIZE_WITH_DATA: &[Edit] = &[Edit::ExpectSuccess { op: "schema.patch" }];
+
+const DEMATERIALIZE_WITH_DATA_REASON: &str = "Go refuses to dematerialize a view that holds data \
+     until it is truncated; defradb.rs changes a stored view to OnDemand whether or not it holds \
+     output and removes the output in the background (defra.view.settings.storage.change).";
+
+const SYNCED_VIEW_STORAGE: &[Edit] = &[Edit::ViewStorage {
+    op: "collection.listFiltered",
+    storage: "Materialized",
+}];
+
+const SYNCED_VIEW_STORAGE_REASON: &str = "Go stores a view version received over P2P as not \
+     materialized; defradb.rs gives it the settings of the version active on the receiving node, \
+     or the defaults, Materialized, for a first version (defra.view.settings.local).";
+
 const ENTRIES: &[(&str, &[Edit], &str)] = &[
+    (
+        "collection_version.updates.replace.col-version-update-replace-is-materialized-given-false-and-view-errors-if-not-truncated",
+        DEMATERIALIZE_WITH_DATA,
+        DEMATERIALIZE_WITH_DATA_REASON,
+    ),
+    (
+        "net.sync.collection_version.sync-col-version-with-view",
+        SYNCED_VIEW_STORAGE,
+        SYNCED_VIEW_STORAGE_REASON,
+    ),
     (
         "acp.dac.p2p.subscribe_grant_race.acp_p2_p_subscribe_multi_block_doc_non_creator_reads_after_grants_land_remote_dac",
         GRANT_RACE_SIGNING,
@@ -115,10 +149,11 @@ const ENTRIES: &[(&str, &[Edit], &str)] = &[
 const BY_OP: &[(&str, &[Edit], &str)] =
     &[("query.benchmarkIndex", INDEX_SPEEDUP, INDEX_SPEEDUP_REASON)];
 
-/// Applies the deviation of scenario `id`, or of an op its `steps` run, to
-/// `steps`, the corpus steps in wire form, and returns its reason; `None`, and
-/// `steps` untouched, when there is none.
+/// Spells Go's view materialization in `steps`, the corpus steps in wire form,
+/// as defradb.rs does, then applies the deviation of scenario `id`, or of an
+/// op its `steps` run, and returns its reason; `None` when there is none.
 pub fn apply(id: &str, steps: &mut [Value]) -> Option<&'static str> {
+    super::view_settings::translate(steps);
     let (_, edits, reason) = ENTRIES
         .iter()
         .find(|(entry, _, _)| *entry == id)
@@ -186,6 +221,17 @@ fn edit_step(edit: &Edit, step: &mut Value) {
                 Value::String("signature.verify".to_owned()),
             );
         }
+        Edit::ExpectSuccess { op: target } if op == *target => {
+            map.remove("expectError");
+        }
+        Edit::ViewStorage {
+            op: target,
+            storage,
+        } if op == *target => {
+            if let Some(expect) = map.get_mut("expect") {
+                view_storage(expect, storage);
+            }
+        }
         Edit::SigningNode { node } if op.starts_with("node.open") => {
             if map.get("node").and_then(Value::as_str) != Some(*node) {
                 return;
@@ -196,6 +242,25 @@ fn edit_step(edit: &Edit, step: &mut Value) {
             );
             map.remove("network");
             map.remove("enableSigning");
+        }
+        _ => {}
+    }
+}
+
+fn view_storage(value: &mut Value, storage: &str) {
+    match value {
+        Value::Object(map) => {
+            if let Some(field) = map.get_mut("ViewStorage") {
+                *field = Value::String(storage.to_owned());
+            }
+            for child in map.values_mut() {
+                view_storage(child, storage);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                view_storage(item, storage);
+            }
         }
         _ => {}
     }

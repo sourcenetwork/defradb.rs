@@ -479,6 +479,15 @@ impl crate::database::DB {
                 crate::database::action::retire_active_refresh(&systemstore, &collection_id)
                     .await?;
             }
+            if target_schema.query.is_some() {
+                views::generation::activate(
+                    &txn.headstore()?,
+                    target_schema.root_id,
+                    version_id,
+                    target_schema.view_storage,
+                )
+                .await?;
+            }
             target_schema.is_active = true;
 
             // Store the updated target schema
@@ -803,20 +812,6 @@ impl crate::database::DB {
         version: &CollectionVersion,
     ) -> Result<()> {
         ensure_collection_empty(&txn.datastore()?, version).await
-    }
-
-    /// Dematerialization only concerns the current version's storage kind.
-    pub(crate) async fn collection_has_data_with_txn(
-        &self,
-        txn: &DbTxn,
-        version: &CollectionVersion,
-    ) -> Result<bool> {
-        let datastore = txn.datastore()?;
-        if version.query.is_some() {
-            has_view_rows(&datastore, version.root_id).await
-        } else {
-            has_document_rows(&datastore, &version.collection_id).await
-        }
     }
 }
 

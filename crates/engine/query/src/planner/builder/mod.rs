@@ -345,9 +345,9 @@ impl Planner {
             .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?
             .clone();
 
-        // Route views through either the cached or live view planner based on materialization.
+        // A view this node stores reads its stored output; an `OnDemand` one runs live.
         if let Some(ref query_source) = collection.query {
-            if collection.is_materialized {
+            if collection.view_storage.is_stored() {
                 return self.build_cached_view_plan(select, &collection);
             }
             return self.build_view_plan(select, &collection, query_source);

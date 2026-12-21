@@ -240,6 +240,11 @@ pub enum QueryError {
     #[error("parse error: {0}")]
     Parse(String),
 
+    /// A view setting directive (`@storage`, `@headMerge`,
+    /// `@sourceRetention`, or the `@materialized` they replace) refused.
+    #[error("{0}")]
+    ViewSettingDirective(String),
+
     /// A write asked for no signature on a node in Vera mode.
     #[error(transparent)]
     UnsignedWriteInVeraMode(#[from] defra_core::signing_mode::UnsignedWriteInVeraMode),
@@ -468,6 +473,7 @@ impl QueryError {
             #[cfg(target_arch = "wasm32")]
             Self::FullTextAnalyzerUnavailable(_) => true,
             Self::Parse(_)
+            | Self::ViewSettingDirective(_)
             | Self::UnsignedWriteInVeraMode(_)
             | Self::MutationName(_)
             | Self::UnknownMutationCollection(_)

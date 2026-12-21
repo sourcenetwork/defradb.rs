@@ -788,7 +788,7 @@ fn an_in_place_patch_caches_a_renamed_view_under_its_registered_name() {
             .add_view(
                 &context,
                 "Source { name }",
-                "type Rollup @materialized(if: false) { name: String }",
+                "type Rollup @storage(mode: OnDemand) { name: String }",
                 None,
                 Default::default(),
             )
@@ -819,7 +819,7 @@ fn an_in_place_patch_caches_a_renamed_view_under_its_registered_name() {
         patch(
             &db,
             &mut txn,
-            json!([{ "op": "replace", "path": "/Rollup/IsMaterialized", "value": true }]),
+            json!([{ "op": "replace", "path": "/Rollup/ViewStorage", "value": "Materialized" }]),
         )
         .await;
         assert_eq!(

@@ -35,7 +35,7 @@ fn view_one_to_many_with_aliased_count() {
                     }
                 "#.into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         numberOfBooks: Int
                     }
@@ -113,7 +113,7 @@ fn view_one_to_many_with_count_errors() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         COUNT: Int
                     }
@@ -210,7 +210,7 @@ fn view_one_to_many_with_count_in_query_but_not_sdl() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#

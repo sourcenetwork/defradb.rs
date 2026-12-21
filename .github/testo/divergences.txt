@@ -297,3 +297,10 @@ testo mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch
 testo query::simple::with_version_nested::version_orders_a_nested_selection_and_names_its_type
 # Go names a commit signature's `__typename` "signature", not its schema type `Signature`; Rust returns the type name.
 testo query::simple::with_version_nested::version_renders_the_commit_signature
+
+# Go refuses to dematerialize a view that holds data until it is truncated; defradb.rs
+# changes a stored view to OnDemand whether or not it holds output (defra.view.settings.storage.change).
+testo collection_version::updates::replace::materialized::col_version_update_replace_is_materialized_given_false_and_view_errors_if_not_truncated
+# Go stores a view version received over P2P as not materialized; defradb.rs gives a first
+# version the default ViewStorage, Materialized (defra.view.settings.local).
+testo net::sync::collection_version::view::sync_col_version_with_view

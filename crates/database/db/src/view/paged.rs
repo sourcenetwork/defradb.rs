@@ -1,0 +1,228 @@
+//! An autocommit refresh as a paged build: each view's build starts in a new
+//! generation, writes its output a page per transaction, and switches the
+//! view to it in one last transaction with the refresh's action outcome.
+//! Queries read the generation served before until that switch commits.
+
+use std::sync::Arc;
+
+use schema::CollectionVersion;
+use storage::corekv::{OnCommit, Store};
+use views::generation::{self, Generation};
+
+use crate::database::action::ActionExecutionLease;
+use crate::error::{Error, Result};
+
+/// The key the view generation short IDs are allocated from.
+const VIEW_GENERATION_SEQUENCE: &[u8] = b"s/seq/view-generation";
+
+/// One view's build in progress: the view and the generation it fills.
+#[derive(Clone)]
+struct Build {
+    view: CollectionVersion,
+    generation: u64,
+}
+
+impl crate::database::DB {
+    /// A new generation short ID; never reused.
+    pub(crate) async fn allocate_view_generation(&self) -> Result<u64> {
+        Ok(self
+            .store()
+            .allocate(VIEW_GENERATION_SEQUENCE, 1)
+            .await
+            .map_err(Error::Storage)?
+            .start)
+    }
+
+    pub(super) async fn paged_refresh(
+        self: &Arc<Self>,
+        context: Option<defra_core::RequestContext>,
+        targets: Arc<Vec<CollectionVersion>>,
+        actions: Arc<Vec<ActionExecutionLease>>,
+    ) -> Result<()> {
+        let mut builds = Vec::with_capacity(targets.len());
+        for view in targets.iter() {
+            builds.push(Build {
+                view: view.clone(),
+                generation: self.allocate_view_generation().await?,
+            });
+        }
+        let builds = Arc::new(builds);
+        self.start_builds(context.clone(), builds.clone()).await?;
+        for build in builds.iter() {
+            if let Err(error) = self.fill_generation(build).await {
+                self.fail_generation(build).await;
+                return Err(error);
+            }
+        }
+        self.switch_builds(builds, actions).await
+    }
+
+    async fn start_builds(
+        self: &Arc<Self>,
+        context: Option<defra_core::RequestContext>,
+        builds: Arc<Vec<Build>>,
+    ) -> Result<()> {
+        let db = self.clone();
+        self.transact_db_with_txn(move |txn| {
+            let db = db.clone();
+            let context = context.clone();
+            let builds = builds.clone();
+            Box::pin(async move {
+                if let Some(context) = &context {
+                    db.check_node_access_in_txn(
+                        context,
+                        txn.acpstore()?,
+                        acp::nac::NodePermission::ViewRefresh,
+                    )
+                    .await?;
+                }
+                let headstore = txn.headstore()?;
+                for build in builds.iter() {
+                    generation::start_build(
+                        &headstore,
+                        build.view.root_id,
+                        Generation {
+                            id: build.generation,
+                            version_id: build.view.version_id.clone(),
+                        },
+                    )
+                    .await?;
+                }
+                Ok::<_, Error>(())
+            })
+        })
+        .await
+    }
+
+    /// Runs the view's query on one snapshot and writes its output into the
+    /// build's generation, a page per transaction. A page whose build was
+    /// abandoned fails with why.
+    async fn fill_generation(self: &Arc<Self>, build: &Build) -> Result<()> {
+        let rows = Arc::new(self.view_rows(&build.view).await?);
+        for page in generation::pages(&rows) {
+            let rows = rows.clone();
+            let build = build.clone();
+            self.transact_db_with_txn(move |txn| {
+                let rows = rows.clone();
+                let build = build.clone();
+                let page = page.clone();
+                Box::pin(async move {
+                    generation::write_page(
+                        &txn.headstore()?,
+                        &txn.datastore()?,
+                        build.view.root_id,
+                        &build.view.name,
+                        build.generation,
+                        page.start as u64,
+                        &rows[page],
+                    )
+                    .await?;
+                    Ok::<_, Error>(())
+                })
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn view_rows(&self, view: &CollectionVersion) -> Result<Vec<Vec<u8>>> {
+        let txn = Arc::new(self.new_txn(true).await?);
+        let rows = async {
+            let collections = self.get_all_collection_versions_with_txn(&txn).await?;
+            let registered = super::ops::registered_version_ids(&txn).await?;
+            let fetcher = crate::read::doc::DbDocFetcher::lent(&txn);
+            Ok::<_, Error>(
+                views::run_view_query(
+                    fetcher,
+                    view,
+                    &collections,
+                    &registered,
+                    self.lens_store().clone(),
+                )
+                .await?,
+            )
+        }
+        .await;
+        if let Some(txn) = Arc::into_inner(txn) {
+            let _ = txn.discard();
+        }
+        rows
+    }
+
+    /// Ends a failed build, so the view keeps serving what it served. A
+    /// failure to record that leaves the build to be replaced by the next.
+    async fn fail_generation(self: &Arc<Self>, build: &Build) {
+        let build = build.clone();
+        let result: Result<()> = self
+            .transact_db_with_txn(move |txn| {
+                let build = build.clone();
+                Box::pin(async move {
+                    generation::fail_build(
+                        &txn.headstore()?,
+                        &txn.datastore()?,
+                        build.view.root_id,
+                        build.generation,
+                    )
+                    .await?;
+                    Ok::<_, Error>(())
+                })
+            })
+            .await;
+        if let Err(error) = result {
+            tracing::warn!(%error, "a failed view build could not be ended");
+        }
+    }
+
+    /// Switches every view to its built generation, fenced to the action
+    /// that selected it, and settles the refresh's actions in the same commit.
+    async fn switch_builds(
+        self: &Arc<Self>,
+        builds: Arc<Vec<Build>>,
+        actions: Arc<Vec<ActionExecutionLease>>,
+    ) -> Result<()> {
+        let db = self.clone();
+        self.transact_db_with_txn(move |txn| {
+            let db = db.clone();
+            let builds = builds.clone();
+            let actions = actions.clone();
+            Box::pin(async move {
+                let headstore = txn.headstore()?;
+                let datastore = txn.datastore()?;
+                for build in builds.iter() {
+                    let view = &build.view;
+                    let action = actions
+                        .iter()
+                        .find(|action| action.collection_id() == view.collection_id.as_str())
+                        .expect("claimed view has its action");
+                    if !action
+                        .owns_view_refresh(&txn.systemstore()?, view.root_id, &view.version_id)
+                        .await?
+                    {
+                        return Err(Error::CollectionVersionNotFound(view.version_id.clone()));
+                    }
+                    generation::complete_build(
+                        &headstore,
+                        &datastore,
+                        view.root_id,
+                        &view.name,
+                        build.generation,
+                    )
+                    .await?;
+                }
+                for action in actions.iter() {
+                    db.stage_action_completion(&txn.systemstore()?, action)
+                        .await?;
+                }
+                if !actions.is_empty() {
+                    txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                        for action in actions.iter() {
+                            db.publish_completed_action(action);
+                        }
+                    })))?;
+                }
+                Ok::<_, Error>(())
+            })
+        })
+        .await
+    }
+}

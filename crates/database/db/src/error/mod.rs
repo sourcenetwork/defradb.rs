@@ -828,6 +828,7 @@ impl From<views::Error> for Error {
     fn from(error: views::Error) -> Self {
         match error {
             views::Error::Datastore(source) => Self::Datastore(source),
+            views::Error::Storage(source) => Self::Storage(source),
             other => Self::Other(other.to_string()),
         }
     }
