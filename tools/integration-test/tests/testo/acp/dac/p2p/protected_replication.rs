@@ -3,7 +3,7 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator, NewNode,
-    Request, Wait, WaitForPeersEvents, WaitForSync,
+    Request, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::identity::NODE_IDENTITY_BASE;
@@ -59,6 +59,10 @@ fn collection(policy: &str) -> Text {
     ])
 }
 
+fn public_collection() -> Text {
+    Text::from("type Public { name: String }")
+}
+
 #[test]
 #[mantra_macros::req_test("defra.net.replicator.read_gate")]
 fn a_protected_document_is_withheld_until_the_replicator_can_read_it() {
@@ -112,6 +116,18 @@ fn a_protected_document_is_withheld_until_the_replicator_can_read_it() {
             ..Default::default()
         }
         .into(),
+        AddCollection {
+            sdl: public_collection(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: public_collection(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
         WaitForPeersEvents {
             start: true,
             common: on("db0"),
@@ -121,6 +137,67 @@ fn a_protected_document_is_withheld_until_the_replicator_can_read_it() {
         WaitForPeersEvents {
             start: true,
             common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Alice" })),
+            common: Common {
+                capture: captures([("private", "/docID")]),
+                retry: true,
+                ..as_seed("db0", OWNER)
+            },
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("private")),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Bob" })),
+            common: Common {
+                capture: captures([("shared", "/docID")]),
+                retry: true,
+                ..as_seed("db0", OWNER)
+            },
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("shared")),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddDACActorRelationship {
+            collection: "Users".into(),
+            doc_id: Text::reference("shared"),
+            relation: "reader".into(),
+            target_identity_node: Some("db1".into()),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db0", OWNER),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Public".into(),
+            doc_map: Some(json!({ "name": "Carol" })),
+            common: Common {
+                capture: captures([("public", "/docID")]),
+                retry: true,
+                ..as_seed("db0", OWNER)
+            },
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("public")),
+            common: on("db0"),
             ..Default::default()
         }
         .into(),
@@ -130,31 +207,27 @@ fn a_protected_document_is_withheld_until_the_replicator_can_read_it() {
             ..Default::default()
         }
         .into(),
-        AddDoc {
-            collection: "Users".into(),
-            doc_map: Some(json!({ "name": "Alice" })),
-            common: Common {
-                capture: captures([("doc", "/docID")]),
-                retry: true,
-                ..as_seed("db0", OWNER)
-            },
-            ..Default::default()
-        }
-        .into(),
-        WaitForSync {
-            doc_id: Some(Text::reference("doc")),
+        WaitForPeersEvents {
+            replicator_completed: Some("db1".into()),
+            millis: Some(30_000),
             common: on("db0"),
             ..Default::default()
         }
         .into(),
-        Wait {
-            millis: Some(750),
+        WaitForSync {
+            doc_id: Some(Text::reference("shared")),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("public")),
             common: on("db1"),
             ..Default::default()
         }
         .into(),
         Request {
-            request: Text::from("query { Users { name } }"),
+            request: Text::from(r#"query { Users(filter: {name: {_eq: "Alice"}}) { name } }"#),
             expected_data: json!({ "Users": [] }),
             common: as_seed("db1", OWNER),
             ..Default::default()
@@ -163,7 +236,7 @@ fn a_protected_document_is_withheld_until_the_replicator_can_read_it() {
         Request {
             request: Text::concat([
                 Text::from("query { _commits(docID: \""),
-                Text::reference("doc"),
+                Text::reference("private"),
                 Text::from("\") { cid } }"),
             ]),
             expected_data: json!({ "_commits": m::length(0) }),
@@ -171,19 +244,9 @@ fn a_protected_document_is_withheld_until_the_replicator_can_read_it() {
             ..Default::default()
         }
         .into(),
-        AddDACActorRelationship {
-            collection: "Users".into(),
-            doc_id: Text::reference("doc"),
-            relation: "reader".into(),
-            target_identity_seed: Some(AS_RECEIVER),
-            expected_data: json!({ "existedAlready": false }),
-            common: as_seed("db0", OWNER),
-            ..Default::default()
-        }
-        .into(),
         Request {
-            request: Text::from("query { Users { name } }"),
-            expected_data: json!({ "Users": [{ "name": "Alice" }] }),
+            request: Text::from(r#"query { Users(filter: {name: {_eq: "Bob"}}) { name } }"#),
+            expected_data: json!({ "Users": [{ "name": "Bob" }] }),
             common: Common {
                 eventually: Some(Eventually {
                     timeout_millis: Some(10_000),
@@ -194,11 +257,41 @@ fn a_protected_document_is_withheld_until_the_replicator_can_read_it() {
             ..Default::default()
         }
         .into(),
+        Request {
+            request: Text::from("query { Public { name } }"),
+            expected_data: json!({ "Public": [{ "name": "Carol" }] }),
+            common: as_seed("db1", OWNER),
+            ..Default::default()
+        }
+        .into(),
+        AddDACActorRelationship {
+            collection: "Users".into(),
+            doc_id: Text::reference("private"),
+            relation: "reader".into(),
+            target_identity_node: Some("db1".into()),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db0", OWNER),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: Text::from(r#"query { Users(filter: {name: {_eq: "Alice"}}) { name } }"#),
+            expected_data: json!({ "Users": [{ "name": "Alice" }] }),
+            common: Common {
+                eventually: Some(Eventually {
+                    timeout_millis: Some(10_000),
+                    interval_millis: Some(200),
+                }),
+                ..as_seed("db1", AS_RECEIVER)
+            },
+            ..Default::default()
+        }
+        .into(),
     ];
     actions.push(
         Request {
-            request: Text::from("query { Users { name } }"),
-            expected_data: json!({ "Users": [{ "name": "Alice" }] }),
+            request: Text::from("query { Users(order: {name: ASC}) { name } }"),
+            expected_data: json!({ "Users": [{ "name": "Alice" }, { "name": "Bob" }] }),
             common: as_seed("db0", OWNER),
             ..Default::default()
         }

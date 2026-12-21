@@ -289,3 +289,8 @@ testo mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch
 # protected genesis's signer as owner, checks replicated updates against the owner policy, and refuses unsigned replicas.
 # Covered by acp::dac::p2p::incoming_genesis::a_replica_of_a_collection_not_opted_in_is_owned_by_its_signer,
 # a_replica_checks_updates_against_its_owner_policy, and an_unsigned_replica_is_refused_on_a_local_acp_node.
+
+# Go treats a replicator registration as sufficient to receive every protected document; Rust
+# withholds a protected document from a replicator whose node identity cannot read it, then sends
+# it after the owner grants read access.
+# Covered by acp::dac::p2p::protected_replication::a_protected_document_is_withheld_until_the_replicator_can_read_it.

@@ -113,12 +113,6 @@ fn replicated(access: Option<Box<GenesisReadAccessSpec>>, fields: Value) -> Vec<
         ]);
     }
     actions.extend([
-        AddReplicator {
-            target: "db1".into(),
-            common: on("db0"),
-            ..Default::default()
-        }
-        .into(),
         AddDoc {
             collection: "Users".into(),
             doc_map: Some(fields),
@@ -132,10 +126,32 @@ fn replicated(access: Option<Box<GenesisReadAccessSpec>>, fields: Value) -> Vec<
         .into(),
         WaitForSync {
             doc_id: Some(Text::reference("doc")),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddDACActorRelationship {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            relation: "reader".into(),
+            target_identity_node: Some("db1".into()),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db0", Some(OWNER)),
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("doc")),
             common: Common {
                 capture: captures([("head", "/cid")]),
                 ..on("db0")
             },
+            ..Default::default()
+        }
+        .into(),
+        AddReplicator {
+            target: "db1".into(),
+            common: on("db0"),
             ..Default::default()
         }
         .into(),
@@ -346,6 +362,16 @@ fn an_unsigned_replica_is_refused_on_a_local_acp_node() {
                 capture: captures([("unsignedHead", "/cid")]),
                 ..on("db0")
             },
+            ..Default::default()
+        }
+        .into(),
+        AddDACActorRelationship {
+            collection: "Users".into(),
+            doc_id: Text::reference("unsigned"),
+            relation: "reader".into(),
+            target_identity_node: Some("db1".into()),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db0", Some(OWNER)),
             ..Default::default()
         }
         .into(),
