@@ -16,7 +16,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/entry-points/defra-node/src/lib.rs Node::teardown; crates/entry-points/cli/src/commands/start/run.rs Node::run_until; crates/engine/query/src/sagax_bridge/mod.rs SagaxRuntime::close; crates/database/db/src/compiled_queries/mod.rs CompiledQueries::start, CompiledQueries::into_task",
         model_ref: "CompiledQueryCacheLock_{Green,Red_ReleaseAfterClose}.cfg",
         tiers: &[Behavioral],
-        bound_by: "crates/entry-points/defra-node/tests/compiled_query_release.rs a_reopened_node_always_finds_its_compiled_query_directory_free",
+        bound_by: "crates/entry-points/defra-node/tests/compiled_query_release.rs a_reopened_node_always_finds_its_compiled_query_directory_free; tools/integration-test/tests/testo/node/compiled_queries.rs a_closed_node_leaves_its_compiled_query_directory_free",
     },
     Property {
         // The lock belongs to the cache, never to the process or to the runtime value that happens
