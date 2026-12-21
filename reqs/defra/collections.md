@@ -122,7 +122,7 @@ Adding a `Boolean`, `String`, `DateTime` or `ID` (DocID) field by kind ID or by 
 - **Parents:** ["go.collection_version.patch.add_field.kind"]
 - **Scenarios:** ["collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-blob", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-blob-substitution-with-add", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-blob-with-add", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-json", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-json-substitution-with-add", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-json-with-add"]
 
-Adding a `Blob` or `JSON` field by kind ID or by name makes it queryable, and documents created afterwards store and return hex blobs and JSON values.
+Adding a `JSON` field by kind ID or by name makes it queryable, and documents created afterwards store and return JSON values. A patch adding a `Blob` field without piece settings is refused: every `Blob` field states how it is cut (`defra.blob.pieces.enforced`), so a patch naming one with no `Pieces` fails with `@pieces is required on a Blob field` and nothing is stored.
 
 # `go.collection_version.patch.add_field.kind.invalid`: Invalid kinds
 
@@ -598,6 +598,13 @@ and leaves the previous rows visible.
 Concurrent refreshes can evaluate different source snapshots. An older
 evaluation can still publish after a newer one, including when its cache write
 retries. Preserving source snapshot order at publication is follow-up work.
+
+# `defra.view.query.streaming_cache`: Query a materialized view a page at a time
+
+- **Scenarios:** ["view::simple::streaming_cache::materialized_view_filters_orders_and_limits_a_large_cache", "view::simple::streaming_cache::a_view_orders_by_a_field_it_does_not_return", "view::simple::streaming_cache::a_materialized_view_query_reads_its_cache_a_bounded_page_at_a_time", "view::simple::streaming_cache::a_corrupt_materialized_view_cache_row_fails_the_query"]
+- **Scope:** "The corrupt-row case and the paging instrumentation run on an in-process node because no client write path can create a malformed cache row and no client configures a counting store."
+
+A query of a materialized view reads its cache a bounded page at a time, with one storage boundary crossing per page, and applies its filter, order and limit without first collecting the whole cache. An ordered query without a limit buffers every matching row before sorting, so it may hold the whole cache when every row matches; an ordered query with a limit and offset retains at most `limit + offset` rows while scanning. A cached row that cannot be decoded fails the query with `materialized view '<view>' cache row <position> could not be decoded: <reason>` instead of disappearing from the result.
 
 # `defra.wasm.collection_objects`: The wasm client returns Go-shaped collection version objects
 

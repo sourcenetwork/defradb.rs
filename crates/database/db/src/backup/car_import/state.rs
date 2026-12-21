@@ -104,7 +104,7 @@ pub(super) async fn store_policies(
             let shared = Arc::clone(&shared);
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
-                super::run::allowed_in(&caller, &checking, txn).await?;
+                crate::backup::allowed_in(&caller, &checking, txn).await?;
                 let (names, parsed) = &*shared;
                 let systemstore = txn.systemstore()?;
                 for (name, collection_id) in names {
@@ -177,7 +177,7 @@ pub(super) async fn name_policies(
             let named = Arc::clone(&named);
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
-                super::run::allowed_in(&caller, &checking, txn).await?;
+                crate::backup::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
                 for (version_id, policy) in named.iter() {
                     let key = CollectionKey::new(version_id).bytes();
@@ -252,7 +252,7 @@ pub(super) async fn mark_branchable(
             let marked = Arc::clone(&marked);
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
-                super::run::allowed_in(&caller, &checking, txn).await?;
+                crate::backup::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
                 for version_id in marked.iter() {
                     let key = CollectionKey::new(version_id).bytes();
@@ -327,7 +327,7 @@ pub(super) async fn relate(
             let carried = Arc::clone(&carried);
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
-                super::run::allowed_in(&caller, &checking, txn).await?;
+                crate::backup::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
                 for entry in carried.iter() {
                     let key = CollectionKey::new(&entry.version_id).bytes();
@@ -761,7 +761,7 @@ async fn activate_unserved(
                     header,
                 );
                 Box::pin(async move {
-                    super::run::allowed_in(&caller, &database, txn).await?;
+                    crate::backup::allowed_in(&caller, &database, txn).await?;
                     let (name, collection_id, version_id) = &*names;
                     let systemstore = txn.systemstore()?;
                     let key = CollectionKey::new(version_id).bytes();
@@ -854,16 +854,13 @@ where
 
 /// Sets each lens migration a record names whose destination version has no
 /// transform yet, its modules read from the lens blocks the backup stored.
-pub(super) async fn set_lenses<B>(
+pub(super) async fn set_lenses(
     database: &Arc<DB>,
-    blockstore: &B,
+    blockstore: &dyn Blockstore,
     caller: &RequestContext,
     context: &RequestContext,
     lenses: Vec<LensState>,
-) -> crate::Result<()>
-where
-    B: Blockstore,
-{
+) -> crate::Result<()> {
     for lens in lenses {
         let destination = lens.destination.to_string();
         let transformed = database
@@ -919,7 +916,7 @@ where
                 );
                 let config = config.clone();
                 Box::pin(async move {
-                    super::run::allowed_in(&caller, &database, txn).await?;
+                    crate::backup::allowed_in(&caller, &database, txn).await?;
                     database
                         .stage_migration_in_txn_as(&context, txn, config)
                         .await
@@ -933,11 +930,8 @@ where
 }
 
 /// The bytes of the lens module whose block is `cid`, its chunks joined.
-async fn wasm<B>(blockstore: &B, cid: &Cid) -> crate::Result<Vec<u8>>
-where
-    B: Blockstore,
-{
-    match decode::<LensWasmBlock, _>(blockstore, cid).await? {
+async fn wasm(blockstore: &dyn Blockstore, cid: &Cid) -> crate::Result<Vec<u8>> {
+    match decode::<LensWasmBlock>(blockstore, cid).await? {
         LensWasmBlock::Direct { wasm_bytes } => Ok(wasm_bytes),
         LensWasmBlock::Chunked { chunks } => {
             let mut bytes = Vec::new();
@@ -951,10 +945,9 @@ where
     }
 }
 
-async fn decode<T, B>(blockstore: &B, cid: &Cid) -> crate::Result<T>
+async fn decode<T>(blockstore: &dyn Blockstore, cid: &Cid) -> crate::Result<T>
 where
     T: serde::de::DeserializeOwned,
-    B: Blockstore,
 {
     let Some(bytes) = blockstore.get(cid).await.map_err(BackupError::from)? else {
         return Err(BackupError::MissingBlock(*cid).into());
@@ -1090,7 +1083,7 @@ pub(super) async fn store_relationships(
             let headers = Arc::clone(&headers);
             let (caller, checking) = (caller.clone(), Arc::clone(&checking));
             Box::pin(async move {
-                super::run::allowed_in(&caller, &checking, txn).await?;
+                crate::backup::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
                 let store = acp::zanzibar::store::TransactionZanzibarStore::new(txn.acpstore()?);
                 let caller_value = super::record::caller_value(&caller);

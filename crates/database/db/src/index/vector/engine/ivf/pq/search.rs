@@ -9,34 +9,27 @@ use crate::index::vector::engine::ann::{Admit, Neighbor};
 use crate::index::vector::engine::ivf;
 use crate::index::vector::quantize::Quantizer;
 use crate::index::vector::store::{NodeId, VectorNodeStore};
-use defra_core::vector::Element;
 
 impl<S> IvfPq<S>
 where
     S: VectorNodeStore,
 {
-    pub(super) async fn search_lists<E, A>(
+    pub(super) async fn search_lists(
         &self,
         state: &TrainedState,
-        query: &[E],
+        query: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
-    ) -> Result<Vec<Neighbor>>
-    where
-        E: Element,
-        A: Admit,
-    {
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
         if k == 0 {
             return Ok(Vec::new());
         }
 
-        let query = self.metric().prepare(query);
-
         let (coarse, quantizer) = self.trained_parts(state).await?;
 
         // `effort` overrides nprobe the way ef_search does for a graph.
-        let lists = ivf::probe_lists(query.as_slice(), coarse, self.params().nprobe, effort);
+        let lists = ivf::probe_lists(query, coarse, self.params().nprobe, effort);
 
         // PQ only shortlists. Keeping `rerank` candidates per result and
         // re-scoring them against the stored vectors is what lets the answer
@@ -56,7 +49,7 @@ where
                 .iterate_aux(
                     codec::LIST,
                     &codec::list_prefix(list as u32),
-                    |key, code| {
+                    &mut |key, code| {
                         let id = codec::node_from_list_key(key)?;
                         if admit.admits(id) {
                             hits.push((id, quantizer.distance(&table, code)));
@@ -87,7 +80,7 @@ where
             }
             out.push(Neighbor {
                 id: candidate.id,
-                distance: metric.distance_stored(query.as_slice(), &node.vector),
+                distance: metric.distance_stored(query, &node.vector),
             });
         }
         out.sort_by(|a, b| {

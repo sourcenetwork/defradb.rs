@@ -389,6 +389,8 @@ fn purge_removes_the_embedded_vera_state() {
                 integration_test::scenario::identity::private_key_hex(1).into(),
                 "--vera-deployment-id".into(),
                 "9407".into(),
+                "--vera-embedded-listen".into(),
+                edge::testing::reserved_loopback().to_string().into(),
             ],
             ..Default::default()
         }),
@@ -419,6 +421,8 @@ fn defradb_start_refuses_a_keyring_climbing_into_the_vera_state() {
                 integration_test::scenario::identity::private_key_hex(1).into(),
                 "--vera-deployment-id".into(),
                 "9407".into(),
+                "--vera-embedded-listen".into(),
+                edge::testing::reserved_loopback().to_string().into(),
                 "--keyring-path".into(),
                 "x/../vera/keys".into(),
             ],

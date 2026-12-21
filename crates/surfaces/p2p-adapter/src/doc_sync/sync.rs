@@ -12,8 +12,9 @@ type DocSyncRequestObserver<P> = dyn Fn(&P, &p2p::message::DocSyncRequest) + Sen
 /// for the merges those requests trigger.
 ///
 /// `overall_timeout` and `parallelism` are the caller's: pinc waits 10s and
-/// dispatches up to 16 sends at once. A send confirms a reply, so a silent peer
-/// with nothing merged is reported as a timeout.
+/// dispatches up to `SyncConfig::max_active_completions` sends at once, 16 by
+/// default. A send confirms a reply, so a silent peer with nothing merged is
+/// reported as a timeout.
 ///
 /// `Ok` returned before the timeouts means every asked document merged. `Ok`
 /// after the idle or overall timeout means only that the sync stopped
@@ -320,7 +321,7 @@ mod tests {
 
     /// #1314 review: the budget is one deadline for the whole round, not a
     /// fresh one per peer. Refills spawn after a `join_next`, so a relative
-    /// timeout would restart the budget on every wave — with pinc's
+    /// timeout would restart the budget on every wave — with pinc's default
     /// parallelism of 16, any node with more peers than that overruns the
     /// caller's deadline by roughly one budget per wave. Three peers at
     /// parallelism 1 is the smallest shape that has waves at all.

@@ -297,6 +297,7 @@ impl CompactArgs {
                 identities.cloned(),
                 self.include_keys,
                 &mut sink,
+                None,
             )
             .await
         };
@@ -455,7 +456,7 @@ impl PlainFile {
                 drop(file);
                 Ok(Self {
                     file: None,
-                    plain: Some(db::backup::decrypt(path.to_path_buf(), identities)),
+                    plain: Some(db::backup::decrypt(None, path.to_path_buf(), identities)),
                     offset: 0,
                     path: path.to_path_buf(),
                 })
