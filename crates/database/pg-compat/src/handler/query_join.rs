@@ -338,9 +338,9 @@ struct JoinWalker<'docs> {
 
 type Projected<'docs> = (&'docs str, Option<&'docs Value>);
 
-trait VisitJoinedRow<'docs>: FnMut(&[Projected<'docs>]) -> PgWireResult<()> {}
+trait VisitJoinedRow<'docs>: FnMut(&JoinWalker<'docs>) -> PgWireResult<()> {}
 
-impl<'docs, F> VisitJoinedRow<'docs> for F where F: FnMut(&[Projected<'docs>]) -> PgWireResult<()> {}
+impl<'docs, F> VisitJoinedRow<'docs> for F where F: FnMut(&JoinWalker<'docs>) -> PgWireResult<()> {}
 
 impl<'docs> JoinWalker<'docs> {
     #[cfg(test)]
@@ -455,6 +455,16 @@ impl<'docs> JoinWalker<'docs> {
         self.primary_pos += 1;
     }
 
+    fn projected(&self) -> impl Iterator<Item = Projected<'docs>> + '_ {
+        self.plan.projection.iter().map(|item| {
+            let JoinItem::Column { source, alias } = item else {
+                unreachable!("ordinary join projections contain only bound columns")
+            };
+            let doc = self.row[source.slot()];
+            (alias.as_str(), doc.get(&source.field))
+        })
+    }
+
     /// Ordinary queries stop before searching for another path. Grouped
     /// queries instead consume `advance` to exhaustion and page the groups.
     async fn window<F>(
@@ -466,21 +476,12 @@ impl<'docs> JoinWalker<'docs> {
     where
         F: VisitJoinedRow<'docs>,
     {
-        let mut columns = Vec::new();
         while take != 0 && self.advance().await? {
             if skip != 0 {
                 skip -= 1;
                 continue;
             }
-            columns.clear();
-            for item in &self.plan.projection {
-                let JoinItem::Column { source, alias } = item else {
-                    continue;
-                };
-                let doc = self.row[source.slot()];
-                columns.push((alias.as_str(), doc.get(&source.field)));
-            }
-            visit(&columns)?;
+            visit(self)?;
             take -= 1;
         }
         Ok(())
@@ -605,8 +606,8 @@ async fn encode_join_rows(
             encoder
                 .budget
                 .debit(2 * size_of::<PgWireResult<DataRow>>())?;
-            for ((_, value), field) in row.iter().zip(schema.iter()) {
-                encoder.value(*value, field)?;
+            for ((_, value), field) in row.projected().zip(schema.iter()) {
+                encoder.value(value, field)?;
             }
             encoded.push(Ok(encoder.take_row(schema.len())));
             Ok(())
@@ -650,7 +651,7 @@ mod walk_tests {
         let mut rows = Vec::new();
         walker
             .window(skip, take, |row| {
-                rows.push(row.to_vec());
+                rows.push(row.projected().collect());
                 Ok(())
             })
             .now_or_never()
