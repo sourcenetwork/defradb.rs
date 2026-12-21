@@ -21,14 +21,16 @@ use serde_json::Value as JsonValue;
 use storage::RegolithStore;
 
 const SDL: &str = r#"
-    type User { name: String age: Int }
+    type User { name: String age: Int b: Int c: Int d: Int e: Int }
     type Item { label: String weight: Int }
 "#;
 
-const SHAPE: &str = "query { User(filter: {_and: [{age: {_gt: 2}}, {age: {_lt: 15}}]}, order: {name: ASC}) { name age } }";
+/// Five integer comparisons: the multi-filter gate picks a native stage on every SIMD tier, so a
+/// node compiles the shape on its first run under default options.
+const SHAPE: &str = "query { User(filter: {_and: [{age: {_gt: 2}}, {b: {_gt: 2}}, {c: {_gt: 2}}, {d: {_gt: 2}}, {e: {_lt: 15}}]}, order: {name: ASC}) { name age } }";
 const OTHER: &str = "query { Item(order: {label: ASC}) { label weight } }";
 
-type Runner = QueryRunner<db::AutoCommitFetcher>;
+type Runner = QueryRunner;
 
 async fn seeded(docs: i64) -> (Arc<DB>, Vec<CollectionVersion>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -48,6 +50,11 @@ async fn seeded(docs: i64) -> (Arc<DB>, Vec<CollectionVersion>) {
             doc.set(text, NormalValue::String(format!("n-{seq:02}")))
                 .unwrap();
             doc.set(number, NormalValue::Int(seq)).unwrap();
+            if version.name == "User" {
+                for field in ["b", "c", "d", "e"] {
+                    doc.set(field, NormalValue::Int(seq)).unwrap();
+                }
+            }
             mutator.create(&version.name, doc).await.unwrap();
         }
     }
@@ -339,4 +346,52 @@ fn a_collection_added_after_the_start_is_known_to_the_shapes_peers_tell() {
     assert!(ends.inbox.offer(&message));
     wait_until("the shape to be prepared", || handle.stats().received == 1);
     assert_eq!(handle.stats().refused, 0);
+}
+
+#[test]
+fn dropping_sharing_ends_counts_compiled_shapes_as_unsent() {
+    let (db, versions) = workers::block_on(seeded(20)).unwrap();
+    let handle = workers::block_on(CompiledQueries::start(
+        &db,
+        CompiledQueryOptions::default().with_sharing(true),
+    ))
+    .unwrap()
+    .unwrap();
+    let ends = handle.share().expect("sharing is on");
+    drop(ends);
+
+    let runner =
+        Runner::new(db::AutoCommitFetcher::new(db), versions).with_sagax(handle.runtime().clone());
+    let response = workers::block_on(runner.execute(QueryRequest::new(SHAPE))).unwrap();
+    assert!(!response.has_errors(), "{:?}", response.errors);
+    wait_until("the dropped ends to refuse the compiled shape", || {
+        handle.stats().unsent >= 1
+    });
+    assert_eq!(handle.stats().shared, 0);
+}
+
+#[test]
+fn compiled_shapes_reach_the_sharing_outbox() {
+    let (db, versions) = workers::block_on(seeded(20)).unwrap();
+    let handle = workers::block_on(CompiledQueries::start(
+        &db,
+        CompiledQueryOptions::default().with_sharing(true),
+    ))
+    .unwrap()
+    .unwrap();
+    let mut ends = handle.share().expect("sharing is on");
+
+    let runner =
+        Runner::new(db::AutoCommitFetcher::new(db), versions).with_sagax(handle.runtime().clone());
+    let response = workers::block_on(runner.execute(QueryRequest::new(SHAPE))).unwrap();
+    assert!(!response.has_errors(), "{:?}", response.errors);
+
+    let message = workers::block_on(workers::timeout(
+        Duration::from_secs(10),
+        ends.outbox.recv(),
+    ))
+    .unwrap()
+    .expect("compiled shape arrived in outbox")
+    .expect("outbox stayed open");
+    assert!(decode_shared_plan(&message).is_some());
 }

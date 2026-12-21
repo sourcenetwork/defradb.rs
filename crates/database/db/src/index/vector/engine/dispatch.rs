@@ -1,8 +1,9 @@
 //! Dispatch over the configured algorithm.
 //!
-//! An enum rather than `Box<dyn VectorIndexEngine>`: the trait is generic over
-//! the element width and the admission predicate, so it is not object-safe and
-//! making it so would cost a monomorphised kernel per call site.
+//! An enum rather than `Box<dyn VectorIndexEngine>`: the trait's default
+//! `insert` and `search_where` methods are generic over the element width so
+//! callers pass `&[E]` without boxing the engine, and each variant stays inline
+//! without a heap allocation.
 
 use super::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
 use super::diskann::DiskAnn;
@@ -13,7 +14,7 @@ use super::ivf::pq::IvfPq;
 use super::ssg::Ssg;
 use crate::index::error::Result;
 use crate::index::vector::store::{NodeId, VectorNodeStore};
-use defra_core::vector::Element;
+use defra_core::vector::Metric;
 
 #[derive(Debug)]
 pub enum Engine<S> {
@@ -48,11 +49,12 @@ where
         dispatch!(self, e => e.kind())
     }
 
-    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
-    where
-        E: Element,
-    {
-        dispatch!(self, e => e.insert(id, vector).await)
+    fn metric(&self) -> Metric {
+        dispatch!(self, e => e.metric())
+    }
+
+    async fn insert_prepared(&mut self, id: NodeId, vector: Vec<f32>) -> Result<()> {
+        dispatch!(self, e => e.insert_prepared(id, vector).await)
     }
 
     async fn delete(&mut self, id: NodeId) -> Result<bool> {
@@ -75,17 +77,13 @@ where
         dispatch!(self, e => e.build().await.map(|_| ()))
     }
 
-    async fn search_where<E, A>(
+    async fn search_prepared(
         &self,
-        query: &[E],
+        query: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
-    ) -> Result<Vec<Neighbor>>
-    where
-        E: Element,
-        A: Admit,
-    {
-        dispatch!(self, e => e.search_where(query, k, effort, admit).await)
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
+        dispatch!(self, e => e.search_prepared(query, k, effort, admit).await)
     }
 }

@@ -11,6 +11,7 @@
 use std::future::Future;
 
 use super::{default_pool, Pool, Submit, Target};
+use crate::worker::{Admitted, Job};
 
 /// Runs the future `make` builds to its end: on the calling worker when
 /// called on one; otherwise on `pool`, or on the process's default pool
@@ -39,13 +40,18 @@ where
     if crate::worker::on_worker() {
         return crate::worker::spawn_named(name, make());
     }
-    let options = Submit {
-        name: Some(name),
-        bytes: None,
-    };
+    let admitted = admit_for_spawn(pool, std::mem::size_of::<F>())?;
+    let (start, fail, completion) = Job::prepare(make);
+    Pool::push_job(Target::LeastLoaded, name, admitted, start, fail);
+    Ok(completion)
+}
+
+/// Non-generic admission for [`spawn`] when called off any worker.
+#[inline(never)]
+fn admit_for_spawn(pool: Option<&Pool>, bytes: usize) -> crate::Result<Admitted> {
     match pool {
-        Some(pool) => submit_now(pool, Target::LeastLoaded, options, make),
-        None => submit_now(&default_pool()?, Target::LeastLoaded, options, make),
+        Some(pool) => pool.admit_blocking(Target::LeastLoaded, bytes),
+        None => default_pool()?.admit_blocking(Target::LeastLoaded, bytes),
     }
 }
 
@@ -64,21 +70,26 @@ where
 /// # Ok(())
 /// # }
 /// ```
-pub async fn run_on<F, Fut>(
+#[track_caller]
+pub fn run_on<F, Fut>(
     pool: Option<&Pool>,
     target: Target,
     make: F,
-) -> crate::Result<Fut::Output>
+) -> impl Future<Output = crate::Result<Fut::Output>> + '_
 where
     F: crate::TaskFactory<Future = Fut> + Send + 'static,
     Fut: Future + 'static,
     Fut::Output: Send + 'static,
 {
-    match pool {
-        Some(pool) if !crate::worker::on_worker() => {
-            pool.submit(target, make).await?.cancel_on_drop().await
-        }
-        _ => Ok(make().await),
+    let name = std::panic::Location::caller().file();
+    async move {
+        let Some(pool) = pool.filter(|_| !crate::worker::on_worker()) else {
+            return Ok(make().await);
+        };
+        let admitted = pool.admit(target, std::mem::size_of::<F>()).await?;
+        let (start, fail, completion) = Job::prepare(make);
+        Pool::push_job(target, name, admitted, start, fail);
+        completion.cancel_on_drop().await
     }
 }
 
@@ -103,6 +114,7 @@ where
 
 /// Submits `make` from a caller that cannot await (off any worker): with
 /// room now, at once; without, waiting for room on the calling plain thread.
+#[track_caller]
 pub(super) fn submit_now<F, Fut>(
     pool: &Pool,
     target: Target,
@@ -114,46 +126,13 @@ where
     Fut: Future + 'static,
     Fut::Output: Send + 'static,
 {
-    match pool
-        .handle
-        .shared
-        .admit_now(target, std::mem::size_of::<F>())?
-    {
-        Some(admitted) => Ok(Pool::launch(target, options, admitted, make)),
-        None => wait_for_room(pool, target, options, make),
-    }
-}
-
-/// No room now: wait for it on this plain thread, which is never a worker.
-#[cfg(not(target_family = "wasm"))]
-fn wait_for_room<F, Fut>(
-    pool: &Pool,
-    target: Target,
-    options: Submit,
-    make: F,
-) -> crate::Result<crate::Completion<Fut::Output>>
-where
-    F: crate::TaskFactory<Future = Fut> + Send + 'static,
-    Fut: Future + 'static,
-    Fut::Output: Send + 'static,
-{
-    crate::completion::block_on(pool.submit_with(target, options, make))?
-}
-
-/// A browser has no thread to wait on.
-#[cfg(target_family = "wasm")]
-fn wait_for_room<F, Fut>(
-    _pool: &Pool,
-    _target: Target,
-    _options: Submit,
-    _make: F,
-) -> crate::Result<crate::Completion<Fut::Output>>
-where
-    F: crate::TaskFactory<Future = Fut> + Send + 'static,
-    Fut: Future + 'static,
-    Fut::Output: Send + 'static,
-{
-    Err(crate::Error::Full)
+    let caller = std::panic::Location::caller().file();
+    let name = options.name.unwrap_or(caller);
+    let bytes = options.bytes.unwrap_or(std::mem::size_of::<F>());
+    let admitted = pool.admit_blocking(target, bytes)?;
+    let (start, fail, completion) = Job::prepare(make);
+    Pool::push_job(target, name, admitted, start, fail);
+    Ok(completion)
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

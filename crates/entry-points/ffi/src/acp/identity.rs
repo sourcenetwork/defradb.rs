@@ -50,7 +50,10 @@ pub unsafe fn defra_identity_new_from_bearer_token(
 }
 
 /// Sets the node's identity, which signs the node's blocks when signing is
-/// enabled, to the one `identity_ptr` names; 0 clears it.
+/// enabled, to the one `identity_ptr` names; 0 clears it. On a node started
+/// with `genesis_readers`, a replicated document registered from then on
+/// grants its reader to this identity, and to nobody once it is cleared: the
+/// database reads the receiver from this same record (`IdentityReceiver`).
 #[no_mangle]
 pub extern "C" fn defra_node_set_identity(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {

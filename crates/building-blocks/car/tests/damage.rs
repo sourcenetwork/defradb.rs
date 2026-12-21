@@ -1217,7 +1217,7 @@ fn a_writer_refuses_a_record_payload_as_a_block() {
         other => panic!("expected the header record to be refused, got {other:?}"),
     }
     // A record of another kind goes to `record()`, not here.
-    let doc = Record::Doc(car::DocRecord::new(cid, cid, vec![cid]));
+    let doc = Record::Doc(car::DocRecord::new(cid, cid, vec![cid], None));
     let doc_bytes = doc.encode().expect("doc");
     let doc_cid = record_cid(&doc_bytes).expect("cid");
     assert!(matches!(
@@ -1587,7 +1587,7 @@ fn the_hold_counts_block_bytes_a_record_does_not_add() {
     // would add — which the documentation says is not counted.
     let payload = vec![9u8; 8192];
     let cid = record_cid(&payload).expect("cid");
-    let doc = Record::Doc(car::DocRecord::new(cid, cid, vec![cid]));
+    let doc = Record::Doc(car::DocRecord::new(cid, cid, vec![cid], None));
 
     let written = |records: &[Record]| {
         let mut writer = ArchiveWriter::new(WriterOptions {
@@ -2246,6 +2246,7 @@ fn a_record_the_readers_decoder_refuses_is_never_written() {
         record_cid(b"genesis").expect("cid"),
         record_cid(b"collection").expect("cid"),
         vec![record_cid(b"head").expect("cid")],
+        None,
     ));
     let mut writer = ArchiveWriter::new(WriterOptions::default()).expect("writer");
     writer.header(&header_record()).expect("header");
