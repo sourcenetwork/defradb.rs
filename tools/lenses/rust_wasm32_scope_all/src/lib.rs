@@ -4,9 +4,4 @@
 
 //! A passthrough lens that declares `shared_state` All (0).
 
-include!("../../scope_passthrough.rs");
-
-#[unsafe(no_mangle)]
-pub extern "C" fn shared_state() -> i32 {
-    0
-}
+scope_passthrough::scope_lens!(0);
