@@ -6,8 +6,10 @@ license.workspace = true
 description = "Reusable embedded DefraDB node builder"
 
 [features]
-default = ["native", "vera", "wasmtime-runtime", "machine-code"]
-http = ["dep:defra-http", "defra-http/server", "dep:axum"]
+default = ["native", "vera", "wasmtime-runtime", "machine-code", "car-backup"]
+http = ["dep:defra-http", "defra-http/server", "dep:axum", "car-backup"]
+# Portable CAR block archive support. Whole-store backups remain independent.
+car-backup = ["db/car-backup"]
 # HTTP/2 on the HTTP client and optional HTTP server (pulls `h2` and `tokio-util`).
 http2 = ["defra-http?/http2", "net/http2"]
 # The managed P2P system (transport kind, push options, KMS) without a transport:
@@ -17,11 +19,15 @@ managed-p2p = ["dep:defra-p2p-adapter", "dep:kms", "dep:blockstore"]
 p2p = [
     "native",
     "managed-p2p",
+    "db/p2p",
     "dep:p2p",
     "dep:defra-pinc",
     "p2p/kms",
     "defra-p2p-adapter/pinc",
 ]
+# Standalone pinc hub (`spawn_pinc_hub`, `PincHubConfig`). Off by default so
+# embedded nodes without a hub omit the hub/relay stack.
+pinc-hub = ["p2p", "defra-pinc/hub"]
 # Opt in only when the application uses the OS keyring backend.
 system-keyring = ["keyring/system"]
 # Native host (event channel). Default-on.
@@ -87,7 +93,6 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 axum = { workspace = true, optional = true }
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # Optional — HTTP server
 defra-http = { path = "../../surfaces/http", default-features = false, optional = true }
@@ -127,8 +132,8 @@ mantra-macros = "0.9"
 vera-client = { version = "0.3.0", default-features = false }
 # The genesis record of a home that lists several devices' voter keys, each
 # generated in its own device's directory.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
-vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
 vera-domain = "0.3.0"
 commonware-codec.workspace = true
 # One-shot submission fault injection for embedded Vera takeover retry tests.
@@ -142,6 +147,7 @@ zstd.workspace = true
 tar = "0.4"
 # Per-thread CPU time in the p2p_bench concurrent-writers benchmark.
 libc = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [lints]
 workspace = true

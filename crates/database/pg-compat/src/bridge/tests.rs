@@ -85,6 +85,12 @@ fn quoted_operands_follow_the_column_before_signs_apply() {
         ("active = 'TRUE'", "active = true"),
         ("active = 'FaLsE'", "active = false"),
         ("n = -'42'", "n = -42"),
+        ("n = - -'-9223372036854775808'", "n = -9223372036854775808"),
+        ("n = - - -9223372036854775808", "n = -9223372036854775808"),
+        ("n = - -9223372036854775807", "n = 9223372036854775807"),
+        ("n = - -3.5", "n = 3.5"),
+        ("n = - -1e3", "n = 1e3"),
+        ("f = - -9223372036854775808", "f = 9223372036854775808"),
         ("n IN (+'+42', '007')", "n IN (42, 7)"),
         ("f BETWEEN -'3.50' AND '3.50'", "f BETWEEN -3.5 AND 3.5"),
     ] {
@@ -107,6 +113,28 @@ fn quoted_operands_follow_the_column_before_signs_apply() {
         translate("UPDATE t SET f = '3.50', n = '007'").unwrap(),
         translate("UPDATE t SET f = 3.5, n = 7").unwrap()
     );
+    for (predicate, operand) in [
+        ("n = - -9223372036854775808", "9223372036854775808"),
+        ("n = - -'9223372036854775808'", "9223372036854775808"),
+        (
+            "n IN (1, - -'+9223372036854775808')",
+            "+9223372036854775808",
+        ),
+        (
+            "n BETWEEN -9223372036854775809 AND 0",
+            "-9223372036854775809",
+        ),
+    ] {
+        for statement in ["SELECT name FROM t", "UPDATE t SET n = 1"] {
+            let sql = format!("{statement} WHERE {predicate}");
+            let error = translate(&sql).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("unsupported SQL: invalid integer: {operand}"),
+                "{sql}"
+            );
+        }
+    }
     for (assignment, expected) in [
         ("n = 'Alice'", "invalid integer: Alice"),
         ("n = +'abc'", "invalid integer: abc"),
@@ -623,8 +651,21 @@ fn begin_commit_discard() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.transaction.abort")]
 fn abort_rolls_back_and_lookalikes_are_not_transaction_control() {
-    for sql in ["ABORT", " abort ", "ABORT;", "/* comment */ ABORT ;"] {
+    for sql in [
+        "ABORT",
+        " abort ",
+        "ABORT;",
+        "/* comment */ ABORT ;",
+        "-- comment\nABORT",
+        "ABORT WORK",
+        "ABORT TRANSACTION",
+        "ABORT AND CHAIN",
+        "ABORT AND NO CHAIN",
+        "ABORT WORK AND NO CHAIN;",
+        "ABORT TRANSACTION AND CHAIN;",
+    ] {
         assert!(is_transaction_control(sql), "{sql}");
         assert_eq!(
             sql_to_graphql(sql).unwrap(),
@@ -640,7 +681,20 @@ fn abort_rolls_back_and_lookalikes_are_not_transaction_control() {
         "SELECT 'ABORT'",
         r#"SELECT "ABORT" FROM User"#,
         "SELECT 1; ABORT",
+        "ABORTED",
+        "ABORT;;",
+        "ABORT WORK TRANSACTION",
+        "ABORT NO CHAIN",
+        "ABORT AND",
     ] {
+        assert!(!is_transaction_control(sql), "{sql}");
+        assert!(
+            !matches!(sql_to_graphql(sql), Ok(SqlStatement::Rollback)),
+            "{sql}"
+        );
+    }
+
+    for sql in ["BEGINX", "COMMITTED", "ROLLBACKED", "START TRANSACTIONX"] {
         assert!(!is_transaction_control(sql), "{sql}");
     }
 }
@@ -890,7 +944,11 @@ fn count_params_follows_the_lexer() {
 #[test]
 fn extract_table_from_select() {
     assert_eq!(
-        statement_table(&parse_statement("SELECT name FROM users WHERE id = 1").unwrap()),
+        statement_table(
+            &parse_statement("SELECT name FROM users WHERE id = 1")
+                .unwrap()
+                .unwrap()
+        ),
         Some("users".into())
     );
 }
@@ -898,14 +956,21 @@ fn extract_table_from_select() {
 #[test]
 fn extract_table_from_insert() {
     assert_eq!(
-        statement_table(&parse_statement("INSERT INTO users (name) VALUES ('a')").unwrap()),
+        statement_table(
+            &parse_statement("INSERT INTO users (name) VALUES ('a')")
+                .unwrap()
+                .unwrap()
+        ),
         Some("users".into())
     );
 }
 
 #[test]
 fn extract_table_from_begin() {
-    assert_eq!(statement_table(&parse_statement("BEGIN").unwrap()), None);
+    assert_eq!(
+        statement_table(&parse_statement("BEGIN").unwrap().unwrap()),
+        None
+    );
 }
 
 // ── ILIKE / BETWEEN / NOT tests ──

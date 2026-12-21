@@ -32,8 +32,10 @@
 \*     turns it off, so a read opened before the binding decides by the
 \*     policy the binding wrote afterwards.
 \*
-\* Rust: crates/engine/query/src/runner/pinned.rs PinnedProvider treating a
-\* pinned version as governed by CollectionProvider::effective_policy_for_version;
+\* Rust: crates/engine/query/src/runner/pinned.rs PinnedProvider and
+\* crates/engine/query/src/txn/collections.rs TxnCollections both use
+\* crates/engine/query/src/collection_provider.rs with_effective_policy
+\* to ask CollectionProvider::effective_policy_for_version;
 \* crates/database/db/src/collection/provider.rs
 \* TxnCollectionProvider::effective_policy_for_version (the snapshot-scoped
 \* read) and DB::effective_policy_for_version in

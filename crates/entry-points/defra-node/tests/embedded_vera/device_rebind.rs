@@ -1,4 +1,4 @@
-//! A device on a port the system picked, started again in place by a
+//! A device on a reserved loopback port, started again in place by a
 //! switch: it binds the port its first node bound, so the devices that dial
 //! it still reach it.
 
@@ -49,7 +49,7 @@ fn a_switch_binds_the_port_the_first_node_bound() {
         )
         .await;
         let address = bound(&phone);
-        assert_ne!(address.port(), 0, "the port the system chose");
+        assert_ne!(address.port(), 0, "the node bound a port");
         laptop.shutdown().await.expect("laptop shutdown");
         drop(laptop);
 

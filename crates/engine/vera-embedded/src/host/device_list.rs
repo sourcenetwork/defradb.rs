@@ -135,9 +135,51 @@ impl HostedNode {
         evidence: &DeviceTransportEvidence,
         minimum: u64,
     ) -> crate::Result<Option<DeviceTransportKey>> {
-        if context.genesis_id != self.genesis_id() || evidence.height() < minimum {
+        if context.genesis_id != self.genesis_id() {
             return Err(HostError::Trust(
-                "transport proof does not match the expected home or height".into(),
+                "transport proof does not match the expected home".into(),
+            )
+            .into());
+        }
+        let binding = self
+            .verified_device_transport(&context.device, evidence, minimum)
+            .await?;
+        if binding
+            .as_ref()
+            .is_some_and(|key| key.admission != context.admission)
+        {
+            return Err(HostError::Trust(
+                "transport proof does not certify the expected admission".into(),
+            )
+            .into());
+        }
+        Ok(binding)
+    }
+
+    /// Whether an authenticated record at or above `minimum` enrolls this
+    /// device's hybrid transport key. An unavailable proof is an error,
+    /// never a statement of absence.
+    pub async fn device_transport_enrolled_at_least(
+        &self,
+        device: &[u8; 32],
+        minimum: u64,
+    ) -> crate::Result<bool> {
+        let evidence = self.read_device_transport_evidence(device, minimum).await?;
+        Ok(self
+            .verified_device_transport(device, &evidence, minimum)
+            .await?
+            .is_some())
+    }
+
+    async fn verified_device_transport(
+        &self,
+        device: &[u8; 32],
+        evidence: &DeviceTransportEvidence,
+        minimum: u64,
+    ) -> crate::Result<Option<DeviceTransportKey>> {
+        if evidence.height() < minimum {
+            return Err(HostError::Trust(
+                "transport proof does not match the expected height".into(),
             )
             .into());
         }
@@ -150,30 +192,30 @@ impl HostedNode {
         {
             super::Bounded::Done(result) => result?,
             super::Bounded::Elapsed => {
-                return Err(HostError::Trust(
-                    "transport proof committee catch-up timed out".into(),
+                return Err(
+                    HostError::Trust("transport proof committee catch-up timed out".into()).into(),
                 )
-                .into());
             }
             super::Bounded::Stopped => return Err(HostError::NotRunning.into()),
             super::Bounded::Runtime(error) => return Err(HostError::Runtime(error).into()),
         }
-        let binding = self
+        Ok(self
             .finality
-            .with_schedule(|trust| {
-                evidence.verify(&context.genesis_id, &context.device, minimum, trust)
-            })?
-            .map_err(|error| HostError::Trust(error.to_string()))?;
-        if binding
-            .as_ref()
-            .is_some_and(|key| key.admission != context.admission)
-        {
-            return Err(HostError::Trust(
-                "transport proof does not certify the expected admission".into(),
-            )
-            .into());
-        }
-        Ok(binding)
+            .with_schedule(|trust| evidence.verify(&self.genesis_id(), device, minimum, trust))?
+            .map_err(|error| HostError::Trust(error.to_string()))?)
+    }
+
+    /// Whether the running host was configured with the device seed named by
+    /// this certified binding. A backup can hold the seed before the holder's
+    /// first hybrid term enables its hybrid handshake signer.
+    pub fn has_device_transport(&self, binding: &DeviceTransportKey) -> bool {
+        binding.genesis_id == self.genesis_id()
+            && self
+                .config
+                .transport
+                .device
+                .as_ref()
+                .is_some_and(|seed| seed.public_key() == binding.public_key)
     }
 
     /// Report the live handshake suites and connections of the local Vera node.

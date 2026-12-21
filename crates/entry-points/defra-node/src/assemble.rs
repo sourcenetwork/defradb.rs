@@ -237,6 +237,11 @@ where
     }
     if let Some(identity) = node_p2p_identity.as_ref() {
         db_options = db_options.with_node_identity_arc(identity.clone());
+    } else if let Some(did) = node_identity_did.as_ref() {
+        // A node whose identity is a registered remote signer holds no key
+        // here, so its backups are sealed through that signer
+        // (`defra.backup.car.seal`).
+        db_options = db_options.with_node_identity_did(did.clone());
     }
     // The database's own merges, a backup restore's among them, walk as far
     // as the transport's.

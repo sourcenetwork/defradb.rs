@@ -320,6 +320,11 @@ pub struct SyncTuning {
     /// request past it waits briefly, then is answered busy. Each serve holds
     /// up to 32 MiB. Default: 16.
     pub max_active_car_serves: usize,
+    /// Maximum completion events (fetch completions, replies, peer lifecycle)
+    /// handled at once by the event dispatcher. Values below 1 are normalized
+    /// to 1, values above `regolith::sync::Semaphore::MAX_PERMITS`
+    /// (`usize::MAX >> 6`) to that limit. Default: 16.
+    pub max_active_completions: usize,
     /// Maximum document IDs accepted in a single DocSync request. Default: 1000.
     pub max_doc_sync_request_doc_ids: usize,
     /// Per-peer rate limit burst capacity (max tokens in bucket). Default: 500.
@@ -359,6 +364,7 @@ impl Default for SyncTuning {
             max_concurrent_dag_fetches: defaults.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: defaults.max_concurrent_push_tasks,
             max_active_car_serves: defaults.max_active_car_serves,
+            max_active_completions: defaults.max_active_completions,
             max_doc_sync_request_doc_ids: defaults.max_doc_sync_request_doc_ids,
             rate_limit_burst: defaults.rate_limit_burst,
             rate_limit_rate: defaults.rate_limit_rate,
@@ -380,6 +386,7 @@ impl SyncTuning {
             max_concurrent_dag_fetches: self.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: self.max_concurrent_push_tasks,
             max_active_car_serves: self.max_active_car_serves,
+            max_active_completions: self.max_active_completions,
             max_doc_sync_request_doc_ids: self.max_doc_sync_request_doc_ids,
             rate_limit_burst: self.rate_limit_burst,
             rate_limit_rate: self.rate_limit_rate,
@@ -612,5 +619,32 @@ impl std::fmt::Debug for ReplicationFilterHandle {
 impl PartialEq for ReplicationFilterHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(all(test, feature = "p2p"))]
+mod sync_tuning_tests {
+    use super::SyncTuning;
+
+    #[test]
+    fn default_sync_tuning_sets_max_active_completions() {
+        let tuning = SyncTuning::default();
+        assert_eq!(
+            tuning.max_active_completions,
+            p2p::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS
+        );
+        assert_eq!(tuning.max_active_completions, 16);
+        assert_eq!(tuning.sync_config().max_active_completions, 16);
+    }
+
+    #[test]
+    fn custom_max_active_completions_flows_into_sync_config() {
+        for value in [0, 2, 32] {
+            let tuning = SyncTuning {
+                max_active_completions: value,
+                ..SyncTuning::default()
+            };
+            assert_eq!(tuning.sync_config().max_active_completions, value);
+        }
     }
 }

@@ -28,7 +28,9 @@ pub(crate) enum DescribeTarget {
 /// Check the parsed FROM shape before the SELECT/RETURNING fallback: a query
 /// can start with WITH, and a comma join has no JOIN keyword.
 pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
-    let mut statement = super::parse_statement(sql)?;
+    let Some(mut statement) = super::parse_statement(sql)? else {
+        return Ok(DescribeTarget::NoData);
+    };
     if let Statement::Query(query) = &mut statement {
         if let Some(plan) = join::describe_query(query)? {
             return Ok(DescribeTarget::Join(plan));

@@ -34,7 +34,7 @@ enum Change {
 /// The other caller's write, run while the racing add stages its collection.
 struct Script {
     db: OnceCell<std::sync::Weak<DB>>,
-    nac: OnceCell<std::sync::Weak<NacManager<PersistentZanzibarStore>>>,
+    nac: OnceCell<std::sync::Weak<NacManager>>,
     change: std::sync::Mutex<Option<Change>>,
     running: AtomicBool,
 }
@@ -117,7 +117,7 @@ impl Store for RacingStore {
 /// another caller's change while an add stages.
 struct Racing {
     db: Arc<DB>,
-    nac: Arc<NacManager<PersistentZanzibarStore>>,
+    nac: Arc<NacManager>,
     script: Arc<Script>,
 }
 

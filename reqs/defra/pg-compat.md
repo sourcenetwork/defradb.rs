@@ -1,3 +1,14 @@
+# `defra.pg_compat.empty_describe`: An empty statement has no result fields
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::prepared::empty_describe_returns_no_data"]
+
+When parsing succeeds but finds no statement, `Describe` returns `NoData` for both a prepared statement and its bound portal. Executing the portal returns `EmptyQueryResponse` (`I`). This applies to both an empty string and comment-only SQL such as `/* current_schema */`.
+
+In an aborted transaction, an empty simple query or portal execution still returns `EmptyQueryResponse`. It leaves the transaction aborted: the next ordinary statement fails with `25P02` until the transaction ends.
+
+Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalog.pg_type WHERE (`, portal `Describe` reports SQLSTATE `42601`. If the client skips `Describe`, `Execute` reports the same SQLSTATE.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]
@@ -8,7 +19,7 @@ In a single-table `SELECT`, `UPDATE` or `DELETE`, or a `SELECT` with a join, a `
 # `defra.pg_compat.signed_literals`: Unary signs on SQL literals
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["pg_compat::conflict_target::upsert_values_batch_is_atomic", "pg_compat::catalog::plus::prepared_plus_follows_the_column", "bridge::tests::unary_plus_in_numeric_predicates_preserves_the_value", "bridge::tests::signs_require_numeric_literals", "bridge::tests::quoted_operands_follow_the_column_before_signs_apply"]
+- **Scenarios:** ["pg_compat::conflict_target::upsert_values_batch_is_atomic", "pg_compat::catalog::plus::prepared_plus_follows_the_column", "pg_compat::prepared::delete_refuses_unrepresentable_integer_filters", "bridge::tests::unary_plus_in_numeric_predicates_preserves_the_value", "bridge::tests::signs_require_numeric_literals", "bridge::tests::quoted_operands_follow_the_column_before_signs_apply"]
 
 In a `WHERE` comparison, `IN` list or `BETWEEN` bound, unary `+` preserves a numeric literal's value and unary `-` negates it. A cast around a literal does not change this rule. For example, `age = +22` matches the same rows as `age = 22`.
 
@@ -16,7 +27,11 @@ In these predicates, `VALUES` rows and `SET` assignments, applying either sign t
 
 For example, `'007'` compares as `7` in an integer column and `'3.50'` as `3.5` in a floating-point column. Text comparisons keep the original spelling. In a Boolean column, unsigned quoted `'TRUE'` and `'FaLsE'` become Boolean values regardless of ASCII case. Other quoted text such as `'Alice'` remains a string during translation.
 
-Invalid or out-of-range quoted integers fail with SQLSTATE `42601` and `unsupported SQL: invalid integer: <text>`. Invalid or nonfinite quoted floats fail with `42601` and `unsupported SQL: invalid float: <text>`. If the integer parses but negating it would overflow, the error is `42601`, `unsupported SQL: integer overflow negating <text>`. Each message uses the original text without the surrounding quotes.
+Invalid or out-of-range quoted integers fail with SQLSTATE `42601` and `unsupported SQL: invalid integer: <text>`. Invalid or nonfinite quoted floats fail with `42601` and `unsupported SQL: invalid float: <text>`. If the integer parses but negating it would overflow, the error is `42601`, `unsupported SQL: integer overflow negating <text>`. Each message uses the original operand inside the quotes, including any leading `+` or `-`, without the quotes or outer operators. Thus `-'-9223372036854775808'` fails with `unsupported SQL: integer overflow negating -9223372036854775808`. Outer signs combine before negation, so `- -'-9223372036854775808'` succeeds and keeps the minimum integer.
+
+Quoted integer text must fit **before** the outer signs apply. For example, `- -'9223372036854775808'` reports `unsupported SQL: invalid integer: 9223372036854775808`, while `- -'+9223372036854775808'` reports `unsupported SQL: invalid integer: +9223372036854775808`. Both fail with `42601`.
+
+In `SELECT` and `UPDATE` predicates on integer columns, a bare integer must fit the signed 64-bit range **after** combining its signs. Thus `-9223372036854775808` and `- - -9223372036854775808` are valid, but `- -9223372036854775808` fails with `42601` and `unsupported SQL: invalid integer: 9223372036854775808`. This predicate check does not apply to `VALUES` or `SET` expressions, decimal or exponent literals, floating-point columns or the wider JSON integer range in `DELETE` filters (see `defra.pg_compat.cascade.parents`).
 
 # `defra.pg_compat.having.exact_equality`: HAVING compares computed numbers without a tolerance
 
@@ -50,6 +65,19 @@ Rejections use SQLSTATE `42601` and these messages:
 Grouped `HAVING` predicates combine supported comparisons with `AND` and `OR`. `AND` binds more tightly than `OR`, and parentheses override that precedence. Comparisons support `=`, `!=`, `<>`, `<`, `<=`, `>`, and `>=`. An unsupported binary operator fails with SQLSTATE `42601` and `unsupported SQL: unsupported HAVING operator: <operator>`. Other predicate forms fail with SQLSTATE `42601` and `unsupported SQL: unsupported HAVING expression: <expression>`.
 
 These requirements cover only an explicit `GROUP BY` list over a single `FROM` table. `GROUP BY ALL` does not reach the grouped binder. The ungrouped single-table aggregate path ignores `HAVING`. Joins with `HAVING` and comma-separated `FROM` lists are rejected.
+
+# `defra.pg_compat.aggregate_parentheses`: Parenthesized aggregate arguments resolve columns
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::parenthesized_aggregate_arguments_resolve_columns"]
+
+In a single-table aggregate query, with or without `GROUP BY`, parentheses around an aggregate's column argument or around the aggregate call do not change column resolution. `SUM((points))`, `MIN(((points)))`, `MAX((points))` and `(SUM((points)))` aggregate the `points` column: `SELECT bucket, SUM((points)) AS total, MIN(((points))) AS low, MAX((points)) AS high FROM Teams GROUP BY bucket` returns each group's total, low and high, and `SELECT SUM((points)) AS total FROM Teams` returns the table total. `COUNT(*)` remains valid.
+
+Aggregate-only projections are required in an ungrouped aggregate query. `SELECT (SUM(points)) AS total, 1 AS marker FROM Teams` fails with SQLSTATE `42601` and `unsupported SQL: unsupported SELECT expression: 1`.
+
+`COUNT` accepts a constant literal argument as well as a column. A non-NULL constant counts every row like `COUNT(*)`: with the three-row table above, `SELECT COUNT(1) AS total FROM Teams`, `SELECT COUNT('x') AS total FROM Teams` and `SELECT (COUNT(1)) AS total FROM Teams` each return 3, and `SELECT bucket, COUNT(1) AS total FROM Teams GROUP BY bucket` returns `north` 2 and `south` 1 (likewise for `COUNT('x')` and `(COUNT(1))`). In an ungrouped query, `COUNT(DISTINCT <non-NULL constant>)` returns 1 when the input has at least one row and 0 otherwise, and `COUNT(NULL)` returns 0. Parentheses around the constant or the aggregate call do not change these results.
+
+Any other aggregate argument that is not a column, `*` for `COUNT`, or a `COUNT` constant literal, including `SELECT (COUNT(DISTINCT points+1)) FROM Teams`, zero or multiple arguments, named arguments, or `*` outside `COUNT(*)`, fails with SQLSTATE `42601` and `unsupported SQL: aggregates require one column argument or COUNT(*)`. A constant literal argument to `SUM`, `MIN`, `MAX` or `AVG`, such as `SELECT (SUM(1)) FROM Teams`, fails with SQLSTATE `42601` and `unsupported SQL: only COUNT accepts a constant argument; other aggregates require a column`. Aggregate function modifiers other than `DISTINCT` on a column, including `FILTER`, `OVER`, ordering, null treatment, and `WITHIN GROUP`, fail with SQLSTATE `42601` and `unsupported SQL: aggregates do not support function modifiers`; for example, `SELECT (COUNT(*) FILTER (WHERE points > 1)) FROM Teams`. `DISTINCT` is rejected outside an ungrouped `COUNT` aggregate: `SELECT (SUM(DISTINCT points)) FROM Teams`, grouped `SELECT bucket, COUNT(DISTINCT points) FROM Teams GROUP BY bucket`, and grouped `SELECT bucket, COUNT(DISTINCT 1) FROM Teams GROUP BY bucket` fail with SQLSTATE `42601` and `unsupported SQL: DISTINCT is only supported for ungrouped COUNT aggregates`.
 
 # `defra.pg_compat.catalog`: Metadata discovery over the Postgres wire protocol
 
@@ -136,7 +164,7 @@ Statement `Describe` and `Execute` report predicate binding and translation erro
 A `text` key compared to an array reports `42883`, `operator does not exist: text = jsonb` (or `jsonb = text` in reverse order); two array keys fail with `0A000`, `JOIN ON does not support jsonb equality`. This restriction does not apply to scalar JSONB fields.
 
 Outer `LIMIT` and `OFFSET` apply to the rows left by each inner page of a parenthesized join. For a parenthesized join only, `ORDER BY` or `FETCH` at any level, including inside the innermost parentheses, fails with `42601`, `unsupported SQL: ORDER BY or FETCH with parenthesized JOIN`. Statement `Describe` and `Execute` report this error before resolving input tables, predicates or ordering expressions.
-Whitespace and line or block comments after opening parentheses do not change this rule or the columns of a valid join. On a join without a `WHERE` clause both stages reject a negative `LIMIT` or `OFFSET` with `42601` before resolving the input tables. Statement `Describe` allows parameter placeholders in these bounds and in predicate values. Portal `Describe` and `Execute` use the current binding and reject negative or unresolved bounds with `42601`. A literal or bound `NULL` means no limit or zero offset, respectively.
+Whitespace and line or block comments after opening parentheses do not change this rule or the columns of a valid join. On a join without a `WHERE` clause both stages reject a negative `LIMIT` or `OFFSET` with `42601` before resolving the input tables. Statement `Describe` allows parameter placeholders in these bounds and in predicate values. Portal `Describe` and `Execute` use the current binding and reject negative or unresolved bounds with `42601`. A literal or bound `NULL` means no limit or zero offset, respectively, even through parentheses, integer casts and unary signs. Repeated unary plus preserves a nonnegative integer bound; unary minus is supported only for `NULL`.
 
 Comparing numeric and text keys fails with `42883` rather than producing an empty join. DateTime keys match by instant, even under different UTC offsets. A self-join can use different aliases for the same collection; each occurrence has its own predicates and output slots. On the right of a `LEFT JOIN`, a comparison that excludes unmatched rows permits an `IS NULL` conjunct in either order. `NOT (column IS NULL)` and `column IS NOT NULL` both exclude unmatched rows. Statement `Describe` checks these restrictions before parameter values are supplied.
 
