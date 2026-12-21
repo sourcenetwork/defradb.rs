@@ -28,11 +28,6 @@ ignore = [
     # direct alloy pin is already at the latest workspace version.
     "RUSTSEC-2024-0436",
 
-    # unsafe-libyaml — unmaintained. Pulled by serde_yaml 0.9, itself
-    # deprecated, which acp reads policies with. Removable when acp moves to
-    # a maintained YAML crate.
-    "RUSTSEC-2024-0449",
-
     # atomic-polyfill — unmaintained. Pulled by heapless 0.7 through
     # postcard inside cranelift (wasmtime), only on targets without native
     # atomics. Removable when postcard moves to heapless 0.8+.

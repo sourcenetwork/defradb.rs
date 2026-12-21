@@ -540,8 +540,24 @@ pub(crate) fn store_named(config: Option<&str>, start_args: &[String]) -> bool {
 /// Whether a `config.yaml` body sets `section.key`, whatever its value: the
 /// loaded config cannot tell a key written as its default from one left out.
 pub(crate) fn config_names(config: Option<&str>, section: &str, key: &str) -> bool {
+    let mut budget = serde_saphyr::Budget::default();
+    budget.enforce_alias_anchor_ratio = false;
+
+    let mut options = serde_saphyr::Options::default();
+    options.budget = Some(budget);
+    options.strict_booleans = true;
+    options.leading_zero_numbers_as_strings = true;
+    options.underscored_numbers_as_strings = true;
+    options.merge_keys = serde_saphyr::MergeKeyPolicy::AsOrdinary;
+    options.reject_unsupported_tags = true;
+    // Keep non-finite floats as strings so `serde_json::Value` still parses
+    // configs setting e.g. `p2p_rate_limit_rate: .inf` instead of returning false.
+    options.non_finite_float_policy = serde_saphyr::NonFiniteFloatPolicy::AsString;
+    options.with_snippet = false;
     config
-        .and_then(|body| serde_yaml::from_str::<serde_yaml::Value>(body).ok())
+        .and_then(|body| {
+            serde_saphyr::from_str_with_options::<serde_json::Value>(body, options).ok()
+        })
         .is_some_and(|file| file.get(section).and_then(|s| s.get(key)).is_some())
 }
 
