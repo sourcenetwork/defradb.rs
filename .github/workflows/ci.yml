@@ -18,7 +18,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
+  # A pull request and a manual run on its branch share a group, so a push
+  # cancels the manual run; main, the queue and scheduled runs keep their own.
+  # The source repository keeps two forks' same-named branches apart.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' && github.ref != 'refs/heads/main' }}
 
 env:
@@ -93,6 +96,7 @@ jobs:
     steps:
       - uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const sha = context.payload.pull_request.head.sha;
             const deadline = Date.now() + 10 * 60 * 1000;
@@ -160,6 +164,7 @@ jobs:
     steps:
       - uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const self = 'Stop at the first failure';
             // continue-on-error jobs: a failure there costs compile time, never the entry.
@@ -226,6 +231,7 @@ jobs:
         env:
           COMPILER_CACHE: ${{ vars.COMPILER_CACHE }}
         with:
+          retries: 3
           script: |
             const pr = context.eventName === 'pull_request';
             // Only the top of a stack runs CI: a pull request below it is tested by
@@ -236,15 +242,16 @@ jobs:
             const lower = !!stack && stack.position < stack.size;
             if (lower) core.info(`stack #${stack.number} pos ${stack.position}/${stack.size}: below the top, runs no suite`);
             // A ci:<job> label on a pull request runs that merge-queue job alone, with
-            // only the builds it needs; ci:full runs the whole suite, heavy jobs
-            // included. queue-failure-labels.yml adds the label of each job that
-            // ejected the pull request from the queue.
+            // only the builds it needs; ci:fast runs the fast checks on a single pull
+            // request; ci:full runs the whole suite, heavy jobs included.
+            // queue-failure-labels.yml adds the label of each job that ejected the
+            // pull request from the queue.
             const labels = pr && !lower ? context.payload.pull_request.labels.map((l) => l.name) : [];
-            // A pull request runs only Merge gate's own review checks, plus the jobs
-            // its ci:<job> labels name. The merge queue runs the suite for it, once per
-            // stack; ci:full brings it back on the pull request, at the top of its stack
-            // or in none. perf-pr.yml and native-consumer.yml repeat this predicate for
-            // their own suites.
+            // A pull request runs Merge gate's own review checks and the cheap hosted
+            // checks every pull request gets, plus the jobs its ci:<job> labels name.
+            // The merge queue runs the suite for it, once per stack; ci:full brings it
+            // back on the pull request, at the top of its stack or in none. perf-pr.yml
+            // and native-consumer.yml repeat this predicate for their own suites.
             const single = pr && (lower || !labels.includes('ci:full'));
             // The tree this run tests. A pull request run tests its head merged with
             // its base, which is not always the head's own tree.
@@ -336,14 +343,17 @@ jobs:
             // name; one below the top of a stack reads no labels at all.
             const full = !reused && !single;
             // Every gate below is a plain boolean, so a skipped job is a job the
-            // scope did not ask for, whenever it was skipped. `fast` is the cheap
-            // checks (lint, dependency checks, docs, OpenAPI); `full` is the tree
-            // jobs (unit tests, binaries, testo), with `binaries`, `go` and `testo`
-            // set below for a labelled job too; `code_shape` the lint tools. A
-            // single pull request asks for none of them: only Merge gate's own
-            // checks, Format and scripts, C API compatibility, which all compile
-            // nothing, and the jobs its ci:<job> labels name.
-            const fast = !reused && !single;
+            // scope did not ask for, whenever it was skipped. `fast` is the suite's
+            // quick checks (lint, dependency checks, docs, OpenAPI); `full` is the
+            // tree jobs (unit tests, binaries, testo), with `binaries`, `go` and
+            // `testo` set below for a labelled job too; `code_shape` the lint tools.
+            // A single pull request asks for none of them: besides Merge gate's own
+            // checks, Format and scripts, C API compatibility and the cheap CAR
+            // format check, it runs only the jobs its ci:<job> labels name. A pull
+            // request below the top of a stack reads no labels, so it runs those
+            // same checks and nothing else. `ci:fast` turns the fast checks on for
+            // a single pull request; its ci: label still waits for approval.
+            const fast = !reused && (!single || labels.includes('ci:fast'));
             const codeShape = !codeShapeReused && !single;
             core.setOutput('single', single ? 'true' : 'false');
             core.setOutput('fast', fast ? 'true' : 'false');
@@ -357,11 +367,14 @@ jobs:
             // instead of sccache; the COMPILER_CACHE variable switches every run.
             core.setOutput('compiler_cache', labels.includes('cache:kache') ? 'kache' : (process.env.COMPILER_CACHE || 'sccache'));
             core.setOutput('heavy', heavy ? 'true' : 'false');
+            // Every pull request, including one below the top of its stack, checks
+            // the CAR backup sample on a hosted runner, so a stale sample fails the
+            // pull request rather than ejecting a queue group.
             const run = {
               feature_checks: want('feature-checks'),
               feature_tests: want('feature-tests'),
               wasm: want('wasm'),
-              car_format: want('car-format'),
+              car_format: want('car-format') || pr,
               lean: want('lean'),
               // The io variants are Conformance lanes, so their label runs Conformance.
               conformance: want('conformance') || want('io-variants'),
@@ -644,6 +657,7 @@ jobs:
         id: accept
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             let labels = [];
             if (context.eventName === 'pull_request') {
@@ -1038,7 +1052,8 @@ jobs:
   # A backup file is a CAR a go-car reader must accept and a zstd reader must
   # decompress: the sample the crate writes is decompressed with `zstd -d` and
   # listed with go-car's `car`, and the block count must be the one the sample
-  # test asserts. Cheap on purpose: one test, one Go install, no node.
+  # test asserts. Cheap on purpose: one test, one Go install, no node, so every
+  # pull request runs it, a single one included.
   car-format:
     name: CAR format check
     needs: ci-scope
@@ -1599,14 +1614,17 @@ jobs:
           exit $status
 
       # A pull request from a fork runs with a read-only token, so the table
-      # stays in the step summary there.
-      - name: Comment on the pull request
+      # stays in the step summary there. The lookup and the update are safe to
+      # retry; the create is not, since a retried POST can post the table twice.
+      - name: Find the pull request's summary comment
+        id: summary-comment
         if: >-
           always() && hashFiles('testo-summary.md') != '' && (github.event_name == 'merge_group'
           || (github.event_name == 'pull_request'
           && github.event.pull_request.head.repo.full_name == github.repository))
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const table = require('fs').readFileSync('testo-summary.md', 'utf8');
             const marker = '<!-- defradb-testo-summary -->';
@@ -1621,14 +1639,30 @@ jobs:
             const sha = queue ? context.payload.merge_group.head_sha : context.payload.pull_request.head.sha;
             const source = queue ? 'the merge queue run' : 'this pull request run (${{ needs.ci-scope.outputs.testo_clients }}; the merge queue runs every client)';
             const body = `${marker}\n# Testo summary\n\nFrom [${source}](${run}) on \`${sha.slice(0, 9)}\`.\n\n${table}`;
-            const { owner, repo } = context.repo;
-            const existing = (await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number }))
+            require('fs').writeFileSync('testo-comment.md', body);
+            const existing = (await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number }))
               .find(c => c.body && c.body.includes(marker));
-            if (existing) {
-              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
-            } else {
-              await github.rest.issues.createComment({ owner, repo, issue_number, body });
-            }
+            core.setOutput('issue_number', String(issue_number));
+            core.setOutput('comment_id', existing ? String(existing.id) : '');
+      - name: Update the summary comment
+        if: always() && steps.summary-comment.outcome == 'success' && steps.summary-comment.outputs.comment_id != ''
+        uses: actions/github-script@v9
+        env:
+          COMMENT_ID: ${{ steps.summary-comment.outputs.comment_id }}
+        with:
+          retries: 3
+          script: |
+            const body = require('fs').readFileSync('testo-comment.md', 'utf8');
+            await github.rest.issues.updateComment({ ...context.repo, comment_id: Number(process.env.COMMENT_ID), body });
+      - name: Create the summary comment
+        if: always() && steps.summary-comment.outcome == 'success' && steps.summary-comment.outputs.comment_id == ''
+        uses: actions/github-script@v9
+        env:
+          ISSUE_NUMBER: ${{ steps.summary-comment.outputs.issue_number }}
+        with:
+          script: |
+            const body = require('fs').readFileSync('testo-comment.md', 'utf8');
+            await github.rest.issues.createComment({ ...context.repo, issue_number: Number(process.env.ISSUE_NUMBER), body });
 
   # The one required check besides Validate title. A job passes when it
   # succeeded, or was skipped and ci-scope did not ask for it; a job skipped
@@ -1679,6 +1713,7 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const decision = new Map();
             const reviews = await github.paginate(github.rest.pulls.listReviews, {
@@ -1710,6 +1745,7 @@ jobs:
         env:
           TOP: ${{ needs.ci-scope.outputs.mirror }}
         with:
+          retries: 3
           script: |
             const top = Number(process.env.TOP);
             const own = Number(context.payload.merge_group.head_ref.match(/\/pr-(\d+)-[0-9a-f]+$/)[1]);

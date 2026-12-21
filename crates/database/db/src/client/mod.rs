@@ -60,7 +60,7 @@ pub trait Client: MaybeSendSync {
     /// A block backup of `options.collections`, or of every collection when
     /// it is empty (`defra.backup.car.export`): the file's bytes as the
     /// export writes them. Every refusal comes back here, before any byte.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     async fn export_backup(
         &self,
         context: &RequestContext,
@@ -77,7 +77,7 @@ pub trait Client: MaybeSendSync {
     /// Starts restoring a block backup (`defra.backup.car.import`): the
     /// caller pushes the file's bytes into the upload and finishes it. Every
     /// refusal comes back here, before any byte is read.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     async fn import_backup(
         &self,
         context: &RequestContext,

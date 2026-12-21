@@ -848,6 +848,21 @@ impl VeraRsProvider {
             .map_err(|error| ProviderError::Unavailable(error.to_string()))?
     }
 
+    async fn read_worker_binding(
+        &self,
+        signer: &[u8; 48],
+    ) -> crate::Result<acp_light_client::RecordResponse> {
+        let key = command_key_record_key(signer);
+        verified(self.light_client.header_chain(), || async {
+            self.light_client
+                .read_current_record(ModuleId::Vera, &key)
+                .await
+                .map_err(ProofReadError::from)
+        })
+        .await
+        .map_err(|error| ProviderError::Unavailable(error.to_string()))
+    }
+
     /// Whether the provider may decide and send now, and the term last
     /// checked: not while a switch of the deployment's active device is
     /// unchecked, nor once the node could not tell what one voided. A switch
@@ -1060,6 +1075,58 @@ impl VeraProvider for VeraRsProvider {
         self.stage_worker_key(0).await
     }
 
+    async fn hybrid_worker_enrolled(&self) -> crate::Result<bool> {
+        let epoch = self.admitted().await?;
+        let genesis = *self.genesis_id.get().ok_or_else(|| {
+            ProviderError::Config("hybrid signing requires an authenticated Vera genesis".into())
+        })?;
+        let signer = *nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
+            .await
+            .map_err(|error| ProviderError::Unavailable(error.to_string()))?
+            .public_key();
+        let unavailable =
+            |error: String| ProviderError::Unavailable(format!("Vera worker binding: {error}"));
+        let head = self.client.holder_finalized_head(self.deployment).await?;
+        let holder = self
+            .trust
+            .verified(&head)
+            .await
+            .map_err(|error| unavailable(error.to_string()))?;
+        if holder.term != epoch {
+            return Err(unavailable(
+                "the holder's finalized head is from a different term".into(),
+            ));
+        }
+        edge::compat(
+            self.light_client
+                .wait_for_height(holder.height, self.sync_timeout),
+        )
+        .await
+        .map_err(|error| unavailable(error.to_string()))?;
+        let response = self.read_worker_binding(&signer).await?;
+        let revision = self
+            .trust
+            .finalized_block(&response.revision)
+            .map_err(|error| unavailable(error.to_string()))?;
+        check_worker_binding_revision(
+            (holder.height, holder.term, holder.id()),
+            (revision.height, revision.term, revision.id()),
+        )?;
+        let enrolled = if let Some(record) = response.record.value {
+            let binding = CommandKeyRecord::decode(&record)
+                .map_err(|error| unavailable(error.to_string()))?;
+            let worker = nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
+                .await
+                .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
+            worker.verify_first_hybrid_binding(genesis, &binding)?;
+            true
+        } else {
+            false
+        };
+        self.follower.still(epoch, &ReadScope::Unscoped)?;
+        Ok(enrolled)
+    }
+
     async fn stage_hybrid_worker_rotation(
         &self,
         expected_generation: std::num::NonZeroU64,
@@ -1081,15 +1148,7 @@ impl VeraProvider for VeraRsProvider {
             .spawn_blocking(move || worker.verify_staged_rotation(&change_for_keyring))
             .await
             .map_err(|error| ProviderError::Unavailable(error.to_string()))??;
-        let key = command_key_record_key(&change.signer);
-        let response = verified(self.light_client.header_chain(), || async {
-            self.light_client
-                .read_current_record(ModuleId::Vera, &key)
-                .await
-                .map_err(ProofReadError::from)
-        })
-        .await
-        .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
+        let response = self.read_worker_binding(&change.signer).await?;
         let record = response
             .record
             .value

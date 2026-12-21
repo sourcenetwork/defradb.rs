@@ -49,6 +49,16 @@ test("a single pull request starts no testo job, though its matrix is named", as
   ]);
 });
 
+test("ci:fast on a single pull request leaves testo to the queue", async () => {
+  const outputs = await scope("pull_request", ["ci:fast"]);
+  expect(outputs.fast).toBe("true");
+  expect(outputs.full).toBe("false");
+  expect(outputs.testo).toBe("false");
+  expect(JSON.parse(outputs.testo_matrix).include.map((row: any) => row.client)).toEqual([
+    "in-process", "in-process-secondary-index",
+  ]);
+});
+
 test("adding other clients leaves the indexed lane in-process", async () => {
   for (const outputs of [
     await scope("pull_request", ["ci:full"]),
