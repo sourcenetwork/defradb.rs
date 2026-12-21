@@ -145,8 +145,8 @@ mod unit_tests {
     }
 
     /// A manager over the same stored state, as a restarted node builds one.
-    fn restarted(store: &std::sync::Arc<Stored>, config: NacConfig) -> db::NacManager<Stored> {
-        db::NacManager::new(std::sync::Arc::clone(store), config)
+    fn restarted(store: &std::sync::Arc<Stored>, config: NacConfig) -> db::NacManager {
+        db::NacManager::new(store.clone(), config)
     }
 
     /// Go's TestNAC_DisableSuccessfullyThenRestartWithStartArgs_RemainsDisabled:

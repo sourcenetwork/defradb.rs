@@ -2,15 +2,16 @@
 \* The story: a node restores a CAR block backup that is cut into independent
 \* zstd frames. A frame holds blocks and records. Within a frame the restorer
 \* stores the frame's blocks (a put, idempotent, which marks each block
-\* unmerged), walks the blocks in order, then applies the frame's state
+\* unmerged and, for a block the node did not hold, writes its pending mark),
+\* walks the blocks in order, then applies the frame's state
 \* records. Walking a block is two steps, and only the first one is in an
 \* engine transaction:
 \*   - apply: the block's counter delta is written and an APPLIED key is
 \*     claimed in the merge transaction, so a second pass finds the key and
 \*     applies nothing; the transaction commits;
-\*   - finalize: after the commit, the blockstore's merged mark is set by a
-\*     callback that logs and returns if the write fails, so the mark can be
-\*     missing while the delta is durable.
+\*   - finalize: after the commit, the blockstore's merged mark is set and
+\*     the pending mark cleared, in a write that can fail on its own, so the
+\*     mark can be missing while the delta is durable.
 \*
 \* Relationships are records, not blocks, and are restored by reconciling a
 \* set, not by replaying edges. A backup holds the complete relationship set
@@ -35,9 +36,12 @@
 \* records at all, so they reconcile nothing.
 \*
 \* Who acts: one restorer, the crash that kills it between any two of its steps
-\* (at most MaxCrashes times), the markstore's write failing on its own - that
-\* is not a crash: the callback logs the error and the run carries on - and a
-\* user, who may grant r2 on the node again after the first import finishes.
+\* and the refusal that stops it there (at most MaxCrashes times together),
+\* the markstore's write failing on its own - that is not a crash: the run
+\* carries on and retries it - a user, who may grant r2 on the node again
+\* after the first import finishes, the node's governance sweep, a peer
+\* that offers the source's history, each block of it once, and the orphan
+\* sweep, which deletes a block that waits unmerged and no document owns.
 \*
 \* What happens: the restorer works on the frame its cursor is on, one block at
 \* a time: it visits the next block (applying its delta unless the APPLIED key
@@ -70,6 +74,21 @@
 \* the first import in place, though the archive does not hold it. At most one
 \* reimport is modelled.
 \*
+\* The node may hold some of the backup's blocks before the run starts: an
+\* import of a later backup, taken after a document was purged from a
+\* `@branchable` collection, stored that document's history, unmerged and
+\* pending, and never applied it. The blockstore's merged mark is set only on
+\* a block whose delta is applied, by this import's finalize or by a peer's
+\* merge, so it is the mark a re-run skips by. Two other readers depend on
+\* it. Peer-to-peer sync merges a block the node holds unmerged and
+\* passes over a merged one, so a block a refused or crashed run left must
+\* never carry the mark unapplied: the peer's offer of it would be dropped
+\* and the source's history never applied. And the governance sweep, which
+\* runs beside the import, takes a block waiting there, merges it as a peer's
+\* and forwards it to the node's peers: it passes over a block with a
+\* pending mark, which an import stored, and the import keeps that mark
+\* until the block is merged, through a refusal too.
+\*
 \* What must never happen:
 \*   1. a block's counter delta is applied twice - INV_ExactlyOnce. The
 \*      APPLIED key is what prevents it: merge skips a block whose key is
@@ -88,7 +107,17 @@
 \*   5. the reimport changes anything - INV_ReimportNoOp. It starts from a
 \*      finished run whose backup the node recorded, so it has nothing to do,
 \*      and re-removing a locally re-granted relationship would be a change;
-\*   6. (liveness) the run stops making progress forever with work left, or a
+\*   6. a block the import stored is forwarded to the node's peers -
+\*      INV_StaysLocal. An import is not replication;
+\*   7. a block a peer offered is left unapplied - INV_PeerHeals. Whatever a
+\*      refused or crashed run left, the source's history still applies when
+\*      a peer offers it;
+\*   8. a pending mark outlives its block's merge - INV_NoStalePending;
+\*   9. the orphan sweep deletes a block a running import needs - one it
+\*      stored, or one the node held unmerged that it tagged, and has not
+\*      merged - INV_ImportKeepsBlocks. An import of a large file runs for
+\*      longer than the sweep's TTL, and one that lost a block would stop;
+\*  10. (liveness) the run stops making progress forever with work left, or a
 \*      run that finishes later changes - PROP_Finishes.
 \* What must happen: under weak fairness on the restore's own steps and on the
 \* successful mark retry, and with a bounded number of crashes, the run
@@ -97,17 +126,57 @@
 \* PROP_Finishes.
 \*
 \* The things a run changes are the frame-entry (skip or walk) check, the
-\* APPLIED guard, the mark retry, the record part of the skip check, the rule
-\* that the entry may not walk a frame it should skip, the removal of a
-\* revoked relationship, the removal part of the skip check, the limit that
-\* keeps a removal to what the parent chain held, and the recorded-CID check
-\* that makes a reimport a no-op. GREEN has all of them. Each RED cfg removes
-\* exactly one:
+\* mark that check reads, the APPLIED guard, the mark retry, the record part
+\* of the skip check, the rule that the entry may not walk a frame it should
+\* skip, the removal of a revoked relationship, the removal part of the skip
+\* check, the limit that keeps a removal to what the parent chain held, the
+\* recorded-CID check that makes a reimport a no-op, storing blocks unmerged,
+\* the sweep's pending check, keeping pending marks on a refusal, the
+\* orphan sweep leaving a pending block while an import runs, the pending
+\* mark being the to-merge mark, a peer's deferred merge leaving the tag
+\* while an import runs, the import tagging a block the node held unmerged,
+\* the orphan sweep deciding again once an import took its turn, and the
+\* import that ends releasing what a peer deferred while it ran. GREEN
+\* has all of them; it is checked in two configs, one without the orphan
+\* sweep and one without a peer's offer (GcRuns, PeerOffers), so each
+\* finishes in the suite's time. Each RED cfg removes exactly one:
 \*   Red_SkipStored  a re-run skips a frame whose blocks are stored but not
 \*     finalized (the skip check reads the blockstore for presence instead of
 \*     the merged mark): the crash caught the frame before it walked a block,
 \*     the re-run skips it, and the run finishes with those blocks never
 \*     applied or finalized (INV_Complete).
+\*   Red_StoreMerged  blocks are stored with the blockstore's merged mark
+\*     before they are applied, as #4176 first did: a run stops before it
+\*     applies one, a peer offers it, peer-to-peer sync passes over a block
+\*     marked merged, and the source's history is never applied
+\*     (INV_PeerHeals).
+\*   Red_NoPendingGuard  the sweep does not read the pending mark: it takes
+\*     a block the import stored and has not merged yet from the unmerged set
+\*     and forwards it to the node's peers (INV_StaysLocal).
+\*   Red_DropPendingOnRefusal  a refused run clears the pending marks of the
+\*     blocks it stored and did not merge: the sweep then takes one and
+\*     forwards it (INV_StaysLocal).
+\*   Red_PendingKeyOutlivesMerge  the pending mark is a key of its own that
+\*     only the import's merge clears: a peer that merges a block a refused
+\*     import left leaves it behind (INV_NoStalePending).
+\*   Red_GcIgnoresPending  the orphan sweep deletes a block a running import
+\*     stored and has not merged: its mark is older than the sweep's TTL,
+\*     as every block of a large import's first hours is, and the import
+\*     loses history its head needs (INV_ImportKeepsBlocks).
+\*   Red_ReleaseWhileImporting  a peer's deferred merge drops the import's
+\*     tag of a block a running import stored, and the orphan sweep deletes
+\*     it (INV_ImportKeepsBlocks).
+\*   Red_NoRetagHeld  the import leaves untagged a block the node held
+\*     unmerged, a peer's fetch, and the orphan sweep deletes it while the
+\*     import needs it (INV_ImportKeepsBlocks).
+\*   Red_NoTurnGuard  an orphan sweep decision that read no import running
+\*     commits after an import took its turn and found a block a refused run
+\*     left still tagged, so wrote nothing to it: the block goes while the
+\*     import needs it (INV_ImportKeepsBlocks).
+\*   Red_NoReleaseAtEnd  the node does not remember the blocks a peer's
+\*     merge deferred while the import ran, so a refused import leaves
+\*     them tagged as its own for good, and the governance sweep never
+\*     takes them up (INV_DeferredIsPeers).
 \*   Red_NoMergeGuard  apply does not read the APPLIED key: the crash caught a
 \*     frame after a block's delta committed and before its merged mark, the
 \*     re-run walks the frame again, and that block's delta is applied a
@@ -143,21 +212,39 @@
 \*     recorded and reconciles again: the user re-granted r2 after the import,
 \*     and the reimport deletes it though a recorded backup changes nothing
 \*     (INV_ReimportNoOp).
+\*   Red_PeerRecheckMissing  a peer's release remembers the block its check
+\*     left the import's and returns without releasing it: the last import's
+\*     end took an empty list between the check and the remember, so the
+\*     block stays tagged with no import left, and the governance sweep never
+\*     takes it up (INV_DeferredIsPeers).
+\*   Red_NoRecheckAfterRefusal  the release whose write found an import
+\*     running puts its block back and returns without re-checking: the
+\*     import that refused the write ends before the block is back, and no
+\*     end is left to release it (INV_DeferredIsPeers).
 \*
 \* What is abstracted: a block is its counter delta (+1); apply is one
 \* atomic step that writes the delta and claims the APPLIED key, because the
 \* key and the CRDT write share the engine transaction, and finalize is a
 \* separate step after it, because the merged mark is set after commit; the
 \* in-flight position lost by a crash is one box, the block visited and not
-\* yet finalized; storing marks a block unmerged and never clears a merged
-\* mark (a put of a block already stored is a no-op); the counter is clipped
+\* yet finalized; storing puts a block in unmerged (with the blockstore's
+\* merged mark under StoreMerged) and never clears a merged mark (a put of a
+\* block already stored is a no-op); a refusal is a crash that keeps or
+\* drops the pending marks, as the run's error leaves them; a peer's offer
+\* is one step that stores, applies and marks the block, or passes over it
+\* when it is marked merged; the orphan sweep's check of the import's turn
+\* and its delete are one step, since a sweep transaction that read no
+\* import running and commits after one took its turn decides again; the
+\* sweep deletes only a block whose delta is not applied, as a document
+\* owns any other; the counter is clipped
 \* at MaxApplies, which any value above one already breaks; the mark write
 \* failing is a step of its own, after which the run keeps going exactly as
 \* the code's callback does; a relationship is one tuple and dest is the set
 \* of tuples the destination holds, so an install or a removal that finds the
 \* tuple already in the state it wants is a no-op; the user's re-grant is one
-\* tuple added to dest after the first import; three frames - two of two
-\* blocks, and one of no blocks and the relationship records; one reimport;
+\* tuple added to dest after the first import; three frames - one of two
+\* blocks, one of one, and one of no blocks and the relationship records;
+\* one reimport;
 \* every re-run starts at frame one and walks each frame in order.
 \*
 \* Code it models:
@@ -191,15 +278,62 @@
 \*     which writes the tuple under a key derived from the tuple itself, and
 \*     delete_relationship, which deletes that key and its index entry only
 \*     when the tuple exists, so removing a relationship is idempotent.
-\* The frame-entry check, the mark retry, the relationship reconciliation and
-\* the recorded-CID check are not written yet: they are the restore of #4114.
+\* The restore of #4114 is crates/database/db/src/backup/car_import/restore.rs
+\* Restore: in one transaction it stores each block the node does not hold
+\* unmerged, with a to-merge mark that names the import, the pending mark
+\* (Restore::flush, crates/engine/storage/src/stores/blockstore.rs
+\* import_marker_value; the store), merges each head through the merge
+\* handler and then marks merged the head and every block it links that is
+\* unmerged, which removes the mark and so its pending tag
+\* (Restore::merge_head, Restore::settle, Restore::mark_merged; the
+\* finalize; a batch of documents' heads at a time in restore/batch.rs
+\* Restore::merge_pending, which BackupRestoreBatch models). Run again, it
+\* reads every block again and merges every
+\* head again (Restore::merge_head): the APPLIED guard applies nothing of a
+\* head applied before, and the settle walk stops at a head marked merged, so
+\* a frame the model skips (the skip check) is one whose every head the code
+\* merges as a no-op, at a finer grain than this model's frame-entry check.
+\* A refused run returns
+\* its error and leaves its pending marks (Refuse). The governance sweep is
+\* crates/database/db/src/merge/governance/sweep.rs sweep_unmerged_governed,
+\* which reads the blockstore's get_unmerged and passes over a block
+\* crates/database/db/src/backup/pending.rs awaits_import finds
+\* (sweep_candidate), and dispatch.rs redrive_deferred, which forwards what
+\* it merges (Sweep). A peer's offer is
+\* crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs
+\* handle_doc_sync_reply_with_expectation, which merges a block the node holds
+\* unmerged and passes over a merged one, marks merged what it merges, and
+\* through crates/database/db/src/merge/merge_handler/dispatch.rs
+\* release_from_import takes a block its merge left unmerged from the import
+\* (PeerOffer). An import takes its
+\* turn as it starts and holds it until it ends
+\* (crates/database/db/src/backup/car_import/run.rs import,
+\* crates/database/db/src/backup/pending.rs ImportTurn::take; Resume, Stop);
+\* the orphan sweep is crates/database/db/src/block/orphan_gc.rs
+\* decide_orphans and decide_in, which read the turn, then whether an import
+\* runs, leave a pending block while one does and delete any other expired
+\* unowned block with its pending mark, in a transaction an import's turn
+\* or a write of what it read makes run again (GcDecide, GcCommit). The
+\* import tags a block it needs the node held unmerged in the transaction
+\* that stores the others (Restore::flush; Store), and a peer's merge leaves
+\* the tag while an import runs (crates/database/db/src/backup/pending.rs
+\* release; PeerCheck, PeerRemember, and its release loop's ReleaseTake,
+\* WriteStep, RefuseStep and PutBackStep). A
+\* finished import records its trailer CID (car_import/record.rs record), and
+\* a recorded backup is skipped whole (car_import/record.rs imported), the
+\* reimport. Relationships are installed, never removed
+\* (car_import/state.rs store_relationships): the code restores full backups
+\* only and refuses an incremental one, so the removal of what a parent held
+\* is #4116's.
 \* The frames themselves are the compression cut of #4113, and the records are
 \* the state records of defra.backup.car.format.records.
 EXTENDS Naturals, Sequences
 
-\* How the archive was cut into frames: two frames of two blocks each, and a
-\* last frame that holds this backup's relationship records and no blocks.
-Frames == << <<"b1", "b2">>, <<"b3", "b4">>, <<>> >>
+\* How the archive was cut into frames: two block frames, one of two blocks
+\* and one of one, and a last frame that holds this backup's relationship
+\* records and no blocks. Three blocks are enough to witness every bug the
+\* model checks, and keep each config well under a minute.
+Frames == << <<"b1", "b2">>, <<"b3">>, <<>> >>
 
 \* The relationships this backup holds: r1. An incremental's state records are
 \* the complete set as of its snapshot, not a change list, so this is every
@@ -222,16 +356,46 @@ Regranted == "r2"
 \* granted, and the set the removal step is quantified over.
 Relationships == This \cup Parent \cup Local
 
+\* The block the node holds before the run: the history a later backup's
+\* import stored for a document it purged, unmerged and pending, and never
+\* applied here. It is this backup's first frame.
+PlainHeld == {"b1"}
+
+\* A block the node fetched from a peer before the run and never merged:
+\* stored unmerged, with a to-merge mark that names no import. It is this
+\* backup's first frame. Frame two's b3 is what the backup brings and the
+\* node does not hold yet, so storing a new block is reachable.
+PeerFetched == {"b2"}
+
+\* A block a peer fetched for a document outside this backup: stored
+\* unmerged with a to-merge mark, and pending because an import tagged it
+\* while it ran. No head of this backup finalizes it, so its tag stays until
+\* the last import ends and releases what a peer deferred while it ran.
+PeerPending == {"p"}
+
 CONSTANTS
   MergeGuard,          \* whether apply reads the APPLIED key (the apply guard)
   MarkRetry,           \* whether a missing merged mark is retried (#4114)
   SkipStored,          \* whether the skip check reads stored blocks (the bug)
+  StoreMerged,         \* whether blocks are stored with the blockstore's merged mark (the bug)
+  PendingGuard,        \* whether the sweep passes over a pending block (the guard)
+  DropPendingOnRefusal,\* whether a refusal clears the pending marks (the bug)
   SkipIgnoresRecords,  \* whether the skip check ignores the frame's records (the bug)
   WalkDone,            \* whether the entry may walk a frame already durable (the bug)
   Reconcile,           \* whether the import removes what its parent held (the guard; FALSE is insert-only)
   SkipNeedsRemoval,    \* whether the skip check asks that the removals are done (FALSE is the bug)
   KeepLocal,           \* whether a removal is limited to Parent \ This (FALSE removes local grants, the bug)
   RecordedCheck,       \* whether a recorded trailer CID makes a reimport a no-op (FALSE is the bug)
+  GcPendingGuard,      \* whether the orphan sweep leaves a pending block while an import runs (the guard)
+  PendingInMark,       \* whether the pending mark is the to-merge mark, gone with it (FALSE: a key of its own, the bug)
+  ReleaseGuard,        \* whether a peer's deferred merge leaves the import's tag while an import runs (the guard)
+  RetagHeld,           \* whether the import tags a block it needs that the node held unmerged (the guard)
+  TurnGuard,           \* whether an orphan sweep decision an import's turn overtook runs again (the guard)
+  ReleaseAtEnd,        \* whether an import that ends releases what a peer deferred while it ran (the guard)
+  PeerRecheck,         \* whether a release that remembered goes on to release what it remembered (the guard)
+  PeerRecheckAwait,    \* whether a release whose write was refused goes on to release after the put-back (the guard)
+  GcRuns,              \* whether the orphan sweep runs: GREEN checks it in one config, the rest in another
+  PeerOffers,          \* whether a peer offers the source's history: off where the orphan sweep is checked
   MaxCrashes           \* how often the node may crash; a bound, so the run can finish
 
 \* The counter is clipped here; a block applied more than once already breaks
@@ -266,8 +430,13 @@ FrameDrop(i) ==
     ELSE IF KeepLocal THEN Parent \ This ELSE Relationships \ This
 
 \* Every block the archive holds: the two block frames' contents (the record
-\* frame holds none, so it adds nothing).
+\* frame holds none, so it adds nothing). Init leaves b3 out of stored, so
+\* Store must put it in; only then can it be visited and finalized.
 Blocks == FrameSet(1) \cup FrameSet(2) \cup FrameSet(3)
+
+\* Every block the model's stored state may hold: the archive's and the
+\* peer-pending one outside it.
+Domain == Blocks \cup PeerPending
 
 \* Every record the archive holds: the relationships whose installation and
 \* removal are effects of the run.
@@ -280,11 +449,13 @@ Nobody == "none"
 \* finished), the index of the next block of that frame to visit, the block it
 \* visited and has not yet finalized, whether this invocation started with
 \* durable state from an earlier one, which invocation this is, the blocks
-\* stored, the blocks whose delta and APPLIED key committed, the blocks whose
-\* merged mark is set, the destination's relationship set, the relationships
-\* the user granted since the first import, how many times each block's delta
-\* was applied, whether a durable frame was walked, whether the second
-\* invocation changed anything, and how often the node crashed.
+\* stored, the blocks whose delta and APPLIED key committed, the blocks with
+\* the blockstore's merged mark, the blocks with a pending mark, the
+\* destination's relationship set, the relationships the user granted since
+\* the first import, how many times each block's delta was applied, whether a
+\* durable frame was walked, whether the second invocation changed anything,
+\* whether the sweep forwarded a stored block, the blocks a peer offered, and
+\* how often the node crashed or refused the run.
 VARIABLES
   pos,        \* the frame the restorer is on, Len(Frames) + 1 when finished
   at,         \* the index of the next block of that frame to visit
@@ -293,17 +464,36 @@ VARIABLES
   invocations,\* 1 for the first run, 2 for the one reimport
   stored,     \* the blocks in the blockstore, merged or not
   applied,    \* the blocks whose delta and APPLIED key committed
-  finalized,  \* the blocks whose merged mark is set
+  finalized,  \* the blocks with the blockstore's merged mark
+  pendingKeys,\* the blocks with an import's pending mark
   dest,       \* the relationships the destination holds
   granted,    \* the relationships the user granted on the node after the import
   count,      \* count[b]: how many times block b's counter delta was applied
   rewalked,   \* a frame whose effects were all durable was walked (the bug's mark)
   changed,    \* the second invocation made a durable change
-  crashes     \* how often the node crashed so far
+  forwarded,  \* the sweep forwarded a block the import stored
+  offered,    \* the blocks a peer offered the node
+  crashes,    \* how often the node crashed or refused the run so far
+  running,    \* the import runs: it holds its turn until it crashes or is refused
+  lost,       \* the orphan sweep deleted a block a running import needs
+  needed,     \* the blocks this run stored or tagged and needs until it merges them
+  deferred,   \* the blocks a peer sent whose merge was deferred, left unmerged
+  gcRead,     \* the block an open orphan sweep decision will delete, or Nobody
+  gcTagged,   \* whether that block was pending when the decision read it
+  gcStale,    \* an import took its turn since the decision read the turn
+  held,       \* the blocks a peer deferred while an import ran, remembered to release
+  taken,      \* the block a release's loop took, in flight in its write, or Nobody
+  checking,   \* the block a peer's deferral is in flight for: checked, not yet remembered
+  recheck,    \* whether a release's loop has a pass to make: after a remember, or a refusal
+  inflight,   \* whether a release's write is in flight for what it took
+  refused,    \* whether that write refused and the list is still to go back
+  stuck       \* an import ended and left a block a peer deferred tagged as its own
 
 \* Every variable, for the clauses that keep them unchanged.
 vars == <<pos, at, pending, rerun, invocations, stored, applied, finalized,
-          dest, granted, count, rewalked, changed, crashes>>
+          pendingKeys, dest, granted, count, rewalked, changed, forwarded,
+          offered, crashes, running, lost, needed, deferred, gcRead, gcTagged,
+          gcStale, held, taken, checking, recheck, inflight, refused, stuck>>
 
 \* Every variable holds a value of the shape it should.
 TypeOK ==
@@ -313,17 +503,42 @@ TypeOK ==
   /\ pending = Nobody \/ pending \in applied  \* a visit always applied or found its key
   /\ rerun \in BOOLEAN
   /\ invocations \in 1..MaxInvocations
-  /\ stored \subseteq Blocks
+  /\ stored \subseteq Domain
   /\ applied \subseteq stored
-  /\ finalized \subseteq applied
+  /\ finalized \subseteq stored
+  /\ pendingKeys \subseteq stored
   /\ dest \subseteq Relationships
   /\ granted \subseteq Relationships
-  /\ count \in [Blocks -> 0..MaxApplies]
+  /\ count \in [Domain -> 0..MaxApplies]
   /\ rewalked \in BOOLEAN
   /\ changed \in BOOLEAN
+  /\ forwarded \in BOOLEAN
+  /\ offered \subseteq Blocks
   /\ crashes \in 0..MaxCrashes
+  /\ running \in BOOLEAN
+  /\ lost \in BOOLEAN
+  /\ needed \subseteq Blocks
+  /\ deferred \subseteq Domain
+  /\ gcRead \in Blocks \cup {Nobody}
+  /\ gcTagged \in BOOLEAN
+  /\ gcStale \in BOOLEAN
+  /\ held \subseteq deferred
+  /\ taken \in Domain \cup {Nobody}
+  /\ taken = Nobody \/ taken \in deferred
+  /\ taken = Nobody \/ taken \notin held
+  /\ inflight => taken # Nobody
+  \* A release's taken block and its write's in-flight or refused state go
+  \* together: one is taken exactly while a step still holds it. A sanity
+  \* check of the model's shape, not a property of the code.
+  /\ (taken # Nobody) <=> (inflight \/ refused)
+  /\ checking \in Domain \cup {Nobody}
+  /\ checking = Nobody \/ checking \in deferred
+  /\ recheck \in BOOLEAN
+  /\ inflight \in BOOLEAN
+  /\ refused \in BOOLEAN
+  /\ stuck \in BOOLEAN
 
-\* The frame's blocks all have their merged mark.
+\* The frame's blocks all have the blockstore's merged mark.
 FrameMarksDone(i) == FrameSet(i) \subseteq finalized
 
 \* The frame's relationship work is done: every relationship the backup holds
@@ -350,11 +565,10 @@ SkipRecordsDone(i) ==
   IF SkipNeedsRemoval THEN FrameRecordsDone(i) ELSE FrameRecords(i) \subseteq dest
 
 \* Whether a re-run may skip frame i: its effects are durable. With SkipStored
-\* (the bug) the check asks the blockstore whether the blocks are there instead
-\* of whether their merged mark is set, so a frame the crash caught before its
-\* walk looks done; with SkipIgnoresRecords (the bug) the check leaves the
-\* records out, so the record frame looks done before its relationships are
-\* reconciled.
+\* (the bug) the check asks the blockstore whether the blocks are there
+\* instead of whether they are marked merged, so a frame the crash caught
+\* before its walk looks done; with SkipIgnoresRecords (the bug) the check leaves the records out, so the
+\* record frame looks done before its relationships are reconciled.
 FrameSkippable(i) ==
   /\ FrameSet(i) \subseteq (IF SkipStored THEN stored ELSE finalized)
   /\ (SkipIgnoresRecords \/ SkipRecordsDone(i))
@@ -368,25 +582,44 @@ Applies(b) == ~(b \in applied /\ MergeGuard)
 OnReimport == invocations = MaxInvocations
 
 \* A fresh run of this backup on a node that already imported its parent: frame
-\* one, its first block, nothing in flight, no block stored, no delta applied,
-\* no mark set, the destination holding what the parent installed and the
-\* node's own grant, the user having granted nothing since, a counter at zero,
-\* no rewalk, no reimport change, one invocation, no crash.
+\* one, its first block, nothing in flight, only the purged history stored,
+\* unmerged and pending (merged under StoreMerged, the bug), no delta
+\* applied, the destination holding what the parent installed and the node's
+\* own grant, the user having granted nothing since, a counter at zero, no
+\* rewalk, no reimport change, nothing forwarded or offered, one invocation,
+\* no crash.
 Init ==
   /\ pos = 1
   /\ at = 1
   /\ pending = Nobody
   /\ rerun = FALSE
   /\ invocations = 1
-  /\ stored = {}
+  /\ stored = PlainHeld \cup PeerFetched \cup PeerPending  \* b3 is brought by the backup, not yet stored
   /\ applied = {}
-  /\ finalized = {}
+  /\ finalized = IF StoreMerged THEN PlainHeld ELSE {}
+  /\ pendingKeys = PlainHeld \cup PeerPending
   /\ dest = Parent \cup Local
   /\ granted = {}
-  /\ count = [b \in Blocks |-> 0]
+  /\ count = [b \in Domain |-> 0]
   /\ rewalked = FALSE
   /\ changed = FALSE
+  /\ forwarded = FALSE
+  /\ offered = {}
   /\ crashes = 0
+  /\ running = TRUE
+  /\ lost = FALSE
+  /\ needed = {}
+  /\ deferred = {}
+  /\ gcRead = Nobody
+  /\ gcTagged = FALSE
+  /\ gcStale = FALSE
+  /\ held = {}
+  /\ taken = Nobody
+  /\ checking = Nobody
+  /\ recheck = FALSE
+  /\ inflight = FALSE
+  /\ refused = FALSE
+  /\ stuck = FALSE
 
 \* The restorer stores its frame's blocks. A block already stored is left as
 \* it is (a put is idempotent, so a merged mark is never cleared). The frame
@@ -398,8 +631,22 @@ Store ==
      \/ ~FrameSkippable(pos)                 \* the frame has work left
      \/ WalkDone                              \* the bug: walk a durable frame
   /\ stored' = stored \cup FrameSet(pos)
-  /\ UNCHANGED <<pos, at, pending, rerun, invocations, applied, finalized,
-                 dest, granted, count, rewalked, changed, crashes>>
+  \* A block the node did not hold gets a pending mark, written with the
+  \* block, so no block of the import waits unmerged without one; with
+  \* RetagHeld (the guard) so does one the node held unmerged untagged, a
+  \* peer's fetch, since the run needs it as much.
+  /\ pendingKeys' = pendingKeys \cup (FrameSet(pos) \ stored)
+                     \cup (IF RetagHeld THEN (FrameSet(pos) \cap stored) \ finalized
+                                         ELSE {})
+  \* The run needs every block of its frame not yet merged until it merges it.
+  /\ needed' = needed \cup (FrameSet(pos) \ finalized)
+  \* Without StoreMerged (the guard) a block first stored here waits unmerged
+  \* until it is finalized; with it (the bug) it goes in merged, unapplied.
+  /\ finalized' = IF StoreMerged THEN finalized \cup (FrameSet(pos) \ stored)
+                                  ELSE finalized
+  /\ UNCHANGED <<pos, at, pending, rerun, invocations, applied, dest, granted,
+                 count, rewalked, changed, crashes, forwarded, offered,
+                 inflight, taken, refused>>
 
 \* The restorer visits the next block of its frame: it applies the block's
 \* counter delta and claims its APPLIED key, in one step, unless the key is
@@ -428,27 +675,32 @@ ApplyAt ==
                UNCHANGED <<applied, count>>
      /\ pending' = b                         \* left for the finalize step
      /\ at' = at + 1
-     \* A visit at a frame's first block of a frame whose effects are all
-     \* durable is exactly the walk a skip should have replaced.
-     /\ rewalked' = (rewalked \/ (at = 1 /\ FrameDone(pos)))
+     \* A visit at a re-run's first block of a frame whose effects are all
+     \* durable is exactly the walk a skip should have replaced. A first run
+     \* walks every frame, one a peer's history completed included.
+     /\ rewalked' = (rewalked \/ (at = 1 /\ rerun /\ FrameDone(pos)))
      \* An apply the reimport makes would change what the first run left.
      /\ changed' = (changed \/ (OnReimport /\ Applies(b)))
   /\ UNCHANGED <<pos, stored, finalized, dest, granted, rerun, invocations,
-                 crashes>>
+                 crashes, pendingKeys, forwarded, offered, inflight, taken,
+                 refused>>
 
-\* The transaction has committed: the restorer sets the visited block's merged
-\* mark in the blockstore. This is the step a crash can come between.
+\* The transaction has committed: the restorer sets the visited block's
+\* blockstore merged mark and clears its pending mark, in one write. This is
+\* the step a crash can come between.
 FinalizeAt ==
   /\ pos <= Len(Frames)
   /\ pending # Nobody                        \* a visited block is waiting
   /\ finalized' = finalized \cup {pending}   \* its merged mark is set
+  /\ pendingKeys' = pendingKeys \ {pending}  \* and its pending mark cleared
   /\ pending' = Nobody
   \* A finalize the reimport makes would change what the first run left, even
   \* a second mark on a block it already marked: the reimport is meant to
   \* finalize nothing.
   /\ changed' = (changed \/ OnReimport)
   /\ UNCHANGED <<pos, at, stored, applied, dest, granted, rerun, invocations,
-                 count, rewalked, crashes>>
+                 count, rewalked, crashes, forwarded, offered, inflight,
+                 taken, refused>>
 
 \* The merged mark's write fails. This is not a crash: mark_batch_as_merged
 \* returns an error, the callback logs it and returns, and the run goes on. The
@@ -459,7 +711,8 @@ FinalizeLost ==
   /\ pending # Nobody                        \* a visited block was waiting
   /\ pending' = Nobody                       \* the write failed; the run moves on
   /\ UNCHANGED <<pos, at, finalized, stored, applied, dest, granted, rerun,
-                 invocations, count, rewalked, changed, crashes>>
+                 invocations, count, rewalked, changed, crashes, pendingKeys,
+                 forwarded, offered, inflight, taken, refused>>
 
 \* Before leaving a frame, the restorer re-reads the frame's merged marks and
 \* retries one that is missing. The retry only sets the mark: it never applies
@@ -473,9 +726,11 @@ RetryMarks(b) ==
   /\ b \in FrameSet(pos) \ finalized         \* this block's mark is missing
   /\ b \in applied                           \* its delta committed, so no re-apply
   /\ finalized' = finalized \cup {b}         \* only the mark is set
+  /\ pendingKeys' = pendingKeys \ {b}        \* and the pending mark cleared
   /\ changed' = (changed \/ OnReimport)      \* a mark set on the reimport is a change
   /\ UNCHANGED <<pos, at, pending, stored, applied, dest, granted, rerun,
-                 invocations, count, rewalked, crashes>>
+                 invocations, count, rewalked, crashes, forwarded, offered,
+                 inflight, taken, refused>>
 
 \* The frame's relationships are reconciled once its blocks are walked: every
 \* relationship the backup holds that dest lacks is installed. A relationship
@@ -490,7 +745,9 @@ InstallRecord(r) ==
   /\ dest' = dest \cup {r}                   \* the install is a set insert
   /\ changed' = (changed \/ OnReimport)      \* an install on the reimport is a change
   /\ UNCHANGED <<pos, at, pending, stored, applied, finalized, granted, rerun,
-                 invocations, count, rewalked, crashes>>
+                 invocations, count, rewalked, crashes, pendingKeys,
+                 forwarded, offered, inflight, taken,
+                 refused>>
 
 \* The frame's relationships are reconciled once its blocks are walked: every
 \* relationship this frame must drop - one its parent chain held and the
@@ -510,12 +767,14 @@ RemoveRevoked(r) ==
   /\ dest' = dest \ {r}                      \* the removal is a set delete
   /\ changed' = (changed \/ OnReimport)      \* a removal on the reimport is a change
   /\ UNCHANGED <<pos, at, pending, stored, applied, finalized, granted, rerun,
-                 invocations, count, rewalked, crashes>>
+                 invocations, count, rewalked, crashes, pendingKeys,
+                 forwarded, offered, inflight, taken,
+                 refused>>
 
 \* On a re-run, a frame whose effects are all durable is skipped: it is not
 \* stored, walked or finalized, and the cursor moves to the next frame. With
-\* SkipStored, SkipIgnoresRecords or SkipNeedsRemoval (the bugs) the check can
-\* call a frame done that still has work, and the skip loses that work.
+\* SkipStored, SkipIgnoresRecords or SkipNeedsRemoval (the bugs) the check
+\* can call a frame done that still has work, and the skip loses that work.
 SkipFrame ==
   /\ pos <= Len(Frames)
   /\ rerun                                   \* only a re-run skips
@@ -525,7 +784,8 @@ SkipFrame ==
   /\ pos' = pos + 1                          \* the whole frame is skipped
   /\ at' = 1
   /\ UNCHANGED <<pending, stored, applied, finalized, dest, granted, count,
-                 rewalked, changed, rerun, invocations, crashes>>
+                 rewalked, changed, rerun, invocations, crashes, pendingKeys,
+                 forwarded, offered, inflight, taken, refused>>
 
 \* The restorer moves on once it has walked its whole frame, finalized its last
 \* block, retried every missing mark, and reconciled its relationships.
@@ -537,7 +797,8 @@ Advance ==
   /\ pos' = pos + 1
   /\ at' = 1
   /\ UNCHANGED <<pending, stored, applied, finalized, dest, granted, count,
-                 rewalked, changed, rerun, invocations, crashes>>
+                 rewalked, changed, rerun, invocations, crashes, pendingKeys,
+                 forwarded, offered, inflight, taken, refused>>
 
 \* The node crashes. The re-run starts at frame one; what committed - the
 \* stored blocks, the applied blocks with their deltas and keys, the finalized
@@ -552,8 +813,80 @@ Crash ==
   /\ pos' = 1
   /\ at' = 1
   /\ pending' = Nobody                      \* in-flight work is lost
+  /\ UNCHANGED <<stored, applied, finalized, pendingKeys, dest, granted,
+                 count, rewalked, changed, invocations, forwarded, offered,
+                 taken, inflight, stuck, refused>>
+
+\* The import is refused part way - a damaged block, a head a check refuses,
+\* a file cut short - and is run again later, from frame one, on what it
+\* left. It shares the crash bound. The run returns its error and leaves the
+\* pending marks of what it stored and did not merge; with
+\* DropPendingOnRefusal (the bug) it clears them on the way out. Its end
+\* releases the blocks a peer deferred while it ran (ReleaseAtEnd): their
+\* tags go, so the governance sweep takes them up. Without it (the bug) they
+\* stay the import's though no import runs to merge them.
+Refuse ==
+  /\ pos <= Len(Frames)                     \* only a running import is refused
+  /\ crashes < MaxCrashes                   \* bounded with the crashes
+  /\ crashes' = crashes + 1
+  /\ rerun' = TRUE                          \* the next attempt starts on durable state
+  /\ pos' = 1
+  /\ at' = 1
+  /\ pending' = Nobody                      \* in-flight work is lost
+  /\ pendingKeys' = (IF DropPendingOnRefusal THEN {} ELSE pendingKeys)  \* the marks it leaves
+                    \ (IF ReleaseAtEnd THEN held ELSE {})            \* less what a peer deferred
+  \* A block a peer deferred that is still tagged once the import ended is
+  \* the import's for good: the bug's mark.
+  /\ stuck' = (stuck \/ held \cap pendingKeys' # {})
   /\ UNCHANGED <<stored, applied, finalized, dest, granted, count, rewalked,
-                 changed, invocations>>
+                 changed, invocations, forwarded, offered, inflight, taken,
+                 refused>>
+
+\* The node's governance sweep, which runs beside the import whenever it
+\* likes, takes a block from the blockstore's unmerged set, merges it as a
+\* peer's and forwards it to the node's peers. With PendingGuard it passes
+\* over a block with a pending mark: a block the import stored is the
+\* import's alone, and forwarding one is the leak.
+Sweep ==
+  /\ \E b \in stored \ finalized :           \* a stored block waits unmerged
+       /\ ~(PendingGuard /\ b \in pendingKeys) \* and is not the import's
+       \* The sweep merges and forwards it: the leak, unless a peer sent the
+       \* node that block too.
+       /\ forwarded' = (forwarded \/ (b \in Blocks /\ b \notin PeerFetched \cup offered \cup deferred))
+  /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
+                 finalized, pendingKeys, dest, granted, count, rewalked,
+                 changed, crashes, offered, inflight, taken, refused>>
+
+\* A peer that holds the source's history offers the node block b, once:
+\* the node passes over a block it marks merged, as peer-to-peer sync does;
+\* any other it stores, merges - applying its delta unless its APPLIED key
+\* is claimed - and marks merged. It may come at any time, after a refusal
+\* or a crash included. The pending mark is the block's to-merge mark, so
+\* marking it merged removes it; with PendingInMark FALSE (the bug) it is a
+\* key of its own that only the import clears, and it outlives the merge.
+\* A peer's merge that leaves the block unmerged (a deferred verdict)
+\* clears it too in the code, so the governance sweep takes the block up;
+\* the model's peer always merges.
+PeerOffer(b) ==
+  /\ PeerOffers                             \* this config has a peer offering
+  /\ b \notin offered                       \* each block is offered once
+  /\ offered' = offered \cup {b}
+  /\ IF b \in finalized
+       THEN \* Marked merged: the node takes nothing.
+            UNCHANGED <<stored, applied, finalized, count, pendingKeys>>
+       ELSE \* Unmerged or missing: stored, applied once, marked merged.
+            /\ stored' = stored \cup {b}
+            /\ finalized' = finalized \cup {b}
+            /\ pendingKeys' = IF PendingInMark THEN pendingKeys \ {b}
+                                               ELSE pendingKeys
+            /\ IF Applies(b)
+                 THEN /\ count[b] < MaxApplies  \* the clip
+                      /\ count' = [count EXCEPT ![b] = @ + 1]
+                      /\ applied' = applied \cup {b}
+                 ELSE UNCHANGED <<applied, count>>
+  /\ UNCHANGED <<pos, at, pending, rerun, invocations, dest, granted,
+                 rewalked, changed, forwarded, crashes, inflight,
+                 taken, refused>>
 
 \* The user grants r2 on the restored node again, after the first import
 \* finished and before the reimport: the source had revoked it, so the import
@@ -566,7 +899,8 @@ UserRegrant ==
   /\ dest' = dest \cup {Regranted}          \* the user's grant is a set insert
   /\ granted' = granted \cup {Regranted}    \* remembered as the node's, not the archive's
   /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
-                 finalized, count, rewalked, changed, crashes>>
+                 finalized, count, rewalked, changed, crashes, pendingKeys,
+                 forwarded, offered, inflight, taken, refused>>
 
 \* The import is run again after it completed. The node recorded its backup's
 \* trailer CID, so with RecordedCheck nothing starts and nothing changes: no
@@ -580,29 +914,257 @@ Reimport ==
   /\ invocations' = 2
   /\ IF RecordedCheck
        THEN \* The recorded trailer CID makes this a no-op: nothing starts.
-            UNCHANGED <<pos, at, pending, rerun>>
+            UNCHANGED <<pos, at, pending, rerun, running>>
        ELSE \* The bug: a re-run from frame one on the durable state.
             /\ pos' = 1
             /\ at' = 1
             /\ pending' = Nobody
             /\ rerun' = TRUE
+            /\ running' = TRUE
   /\ UNCHANGED <<stored, applied, finalized, dest, granted, count, rewalked,
-                 changed, crashes>>
+                 changed, crashes, pendingKeys, forwarded, offered, inflight,
+                 taken, refused>>
 
-\* Nothing is left to do: the run finished.
+\* Nothing is left to do: the run finished. Its success ends the import's
+\* turn like a refusal does (ImportTurn::end runs after both outcomes).
+\* With ReleaseAtEnd the blocks a peer deferred while it ran lose their tags,
+\* including a peer-pending block outside this backup that no head here
+\* finalizes; without it (the bug) it stays the import's and is stuck once
+\* no import runs, exactly as on the refusal path.
 Done ==
+  /\ running
   /\ pos = Len(Frames) + 1
-  /\ UNCHANGED vars
+  /\ running' = FALSE
+  /\ held' = {}
+  /\ pendingKeys' = pendingKeys \ (IF ReleaseAtEnd THEN held ELSE {})
+  /\ stuck' = (stuck \/ held \cap pendingKeys' # {})
+  /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
+                 finalized, dest, granted, count, rewalked, changed,
+                 forwarded, offered, crashes, lost, needed, deferred, gcRead,
+                 gcTagged, gcStale, taken, checking, recheck, inflight,
+                 refused>>
+
+\* An import runs while it holds its turn: from its start until a crash, a
+\* refusal or a successful finish stops it, and again once it is run again.
+Importing == running /\ pos <= Len(Frames)
+
+\* A step of the running import, which leaves its turn, what it needs and
+\* the orphan sweep as they are.
+Run(A) == running /\ A /\ UNCHANGED <<running, lost, needed, deferred, gcRead, gcTagged, gcStale,
+                 held, taken, checking, recheck, inflight, stuck, refused>>
+
+\* The import stores its frame, and from then on needs its blocks.
+RunStore == running /\ Store /\ UNCHANGED <<running, lost, deferred, gcRead, gcTagged, gcStale, held,
+                 taken, checking, recheck, inflight, stuck, refused>>
+
+\* A crash or a refusal: the run stops, and with it its turn; it needs
+\* nothing until it runs again, and the node holds no list of what a peer
+\* deferred (a refusal released it, a crash forgot it).
+Stop(A) == running /\ A /\ running' = FALSE /\ needed' = {} /\ held' = {}
+           /\ recheck' = FALSE
+           /\ UNCHANGED <<lost, deferred, gcRead, gcTagged, gcStale, taken,
+                           inflight, refused, checking>>
+
+\* A step of someone else's - the user, a peer, the governance sweep, a run
+\* of the import again - which leaves the turn and the orphan sweep as they are.
+Aside(A) == A /\ UNCHANGED <<running, lost, needed, deferred, gcRead, gcTagged, gcStale,
+                 held, taken, checking, recheck, inflight, stuck,
+                 refused>>
+
+\* The import stopped is run again from frame one, on what it left. It takes
+\* its turn, writing the key an open orphan sweep decision read.
+Resume ==
+  /\ ~running
+  /\ pos <= Len(Frames)                  \* a finished run is not resumed; a reimport is
+  /\ running' = TRUE
+  /\ gcStale' = TRUE
+  /\ checking' = Nobody                    \* a stopped peer's deferral is gone
+  /\ recheck' = FALSE
+  /\ held' = {}
+  /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
+                 finalized, pendingKeys, dest, granted, count, rewalked,
+                 changed, forwarded, offered, crashes, lost, needed, deferred,
+                 gcRead, gcTagged, stuck, refused, taken, inflight>>
+
+\* A peer sends block b, which the node holds unmerged, and its merge is
+\* deferred: b stays unmerged, and the peer's merge hands it over from the
+\* import, its tag dropped, so the governance sweep takes it up. With
+\* ReleaseGuard it leaves the tag while an import runs, which may need b;
+\* without it (the bug) a running import's block loses its tag, and the
+\* orphan sweep may delete it. A block it leaves tagged the node remembers,
+\* in two steps (PeerCheck, then PeerRemember): the check reads whether an
+\* import runs before the write, and the last import's end may run and take
+\* an empty list in between, so the release goes on to its loop
+\* (ReleaseTake) and releases what it remembered. The list's bound and its
+\* eviction, which leaves a dropped block to a peer's resend, are not
+\* modelled, nor is the list's holding more than one block in flight: a
+\* release takes one at a time.
+\*
+\* The check leaves the block's tag while an import runs (ReleaseGuard) and
+\* remembers it; with none running it drops the tag.
+PeerCheck(b) ==
+  /\ b \in pendingKeys                      \* the release only reads pending blocks
+  /\ b \notin deferred                      \* each block is deferred once
+  /\ checking = Nobody
+  /\ deferred' = deferred \cup {b}
+  /\ IF ReleaseGuard /\ running
+       THEN /\ pendingKeys' = pendingKeys      \* the import keeps its tag
+            /\ checking' = b
+       ELSE /\ pendingKeys' = pendingKeys \ {b} \* b is the peer's now
+            /\ checking' = Nobody               \* nothing is left to remember
+  /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
+                 finalized, dest, granted, count, rewalked, changed,
+                 forwarded, offered, crashes, running, lost, needed, gcRead,
+                 gcTagged, gcStale, held, taken, recheck, inflight, refused,
+                 stuck>>
+
+\* The peer's deferral is remembered: the block is held for the last import
+\* to end, and the release goes on to its loop (recheck). Without that
+\* (PeerRecheck FALSE, the bug) it returns: the last import's end may have
+\* taken an empty list in the gap since the check, and the block is held,
+\* tagged, with no end to come.
+PeerRemember ==
+  /\ checking # Nobody
+  /\ held' = held \cup (IF checking \in pendingKeys THEN {checking} ELSE {})
+  /\ checking' = Nobody
+  /\ recheck' = PeerRecheck
+  /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
+                 finalized, pendingKeys, dest, granted, count, rewalked,
+                 changed, forwarded, offered, crashes, running, lost, needed,
+                 deferred, gcRead, gcTagged, gcStale, taken, inflight,
+                 refused, stuck>>
+
+\* A pass of the release's loop takes the list to write it. With an import
+\* running the loop returns instead, and the list stays for its end; with
+\* the list empty it returns too.
+ReleaseTake ==
+  /\ ~inflight
+  /\ ~refused
+  /\ recheck
+  /\ IF running \/ held = {}
+       THEN /\ recheck' = FALSE             \* back for an end, or done
+            /\ taken' = taken
+            /\ held' = held
+            /\ inflight' = FALSE
+       ELSE \E b \in held :                 \* the loop took one of them
+            /\ taken' = b
+            /\ held' = held \ {b}
+            /\ recheck' = FALSE
+            /\ inflight' = TRUE
+  /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
+                 finalized, pendingKeys, dest, granted, count, rewalked,
+                 changed, forwarded, offered, crashes, running, lost, needed,
+                 deferred, gcRead, gcTagged, gcStale, checking, refused,
+                 stuck>>
+
+\* The write found no import running and commits: the tags go, the blocks
+\* are the peer's, and the governance sweep takes them up. The loop goes on
+\* to its next pass.
+WriteStep ==
+  /\ inflight
+  /\ ~running
+  /\ inflight' = FALSE
+  /\ pendingKeys' = pendingKeys \ {taken}
+  /\ taken' = Nobody
+  /\ recheck' = TRUE
+  /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
+                 finalized, dest, granted, count, rewalked, changed,
+                 forwarded, offered, crashes, running, lost, needed, deferred,
+                 gcRead, gcTagged, gcStale, held, checking, refused, stuck>>
+
+\* An import began under the write: it writes nothing, and the list it took
+\* is to go back - in a later step, so the import can end before it does.
+\* Without PeerRecheckAwait (the fix of release_left's return) the release
+\* returns instead of re-checking after the put-back.
+RefuseStep ==
+  /\ inflight
+  /\ running
+  /\ inflight' = FALSE
+  /\ refused' = TRUE
+    /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
+                 finalized, pendingKeys, dest, granted, count, rewalked,
+                 changed, forwarded, offered, crashes, running, lost, needed,
+                 deferred, gcRead, gcTagged, gcStale, held, taken, checking,
+                 recheck, stuck>>
+
+\* The refused list goes back. With PeerRecheckAwait the release re-checks
+\* it and takes it again once no import runs; without it nothing does, and
+\* if the import that refused the write has ended no end is left to release
+\* the block - the bug of release_left's return.
+PutBackStep ==
+  /\ refused
+  /\ refused' = FALSE
+  /\ held' = held \cup {taken}
+  /\ taken' = Nobody
+  /\ recheck' = PeerRecheckAwait
+    /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
+                 finalized, pendingKeys, dest, granted, count, rewalked,
+                 changed, forwarded, offered, crashes, running, lost, needed,
+                 deferred, gcRead, gcTagged, gcStale, checking, inflight,
+                 stuck>>
+
+\* The orphan sweep opens a decision on block b: stored, never merged, owned
+\* by no document (a block whose delta is applied is owned), past its TTL.
+\* It reads the import's turn, then whether an import runs: with
+\* GcPendingGuard it leaves a pending block while one does. It decides to
+\* delete b, and remembers whether b was pending.
+GcDecide(b) ==
+  /\ GcRuns                                 \* this config runs the orphan sweep
+  /\ gcRead = Nobody
+  /\ b \in stored \ finalized                 \* waits unmerged
+  /\ b \notin applied                         \* and no document owns it
+  /\ ~(GcPendingGuard /\ Importing /\ b \in pendingKeys)
+  /\ gcRead' = b
+  /\ gcTagged' = (b \in pendingKeys)
+  /\ gcStale' = FALSE
+  /\ UNCHANGED <<pos, at, pending, rerun, invocations, stored, applied,
+                 finalized, pendingKeys, dest, granted, count, rewalked,
+                 changed, forwarded, offered, crashes, running, lost, needed,
+                 deferred, held, checking, recheck, stuck, inflight,
+                 taken, refused>>
+
+\* The decision commits. It conflicts, and is dropped to run again, when
+\* what it read changed: the block merged, owned, gone or its mark
+\* rewritten (tagged or untagged), or - with TurnGuard - an import took its
+\* turn since. Otherwise the block goes, with its pending mark. Without
+\* TurnGuard (the bug) a decision that read no import running deletes a
+\* block the import, started since, found tagged and so left as it was, and
+\* needs: that import loses history, and a large one, running longer than
+\* the sweep's TTL, would never finish.
+GcCommit ==
+  /\ gcRead # Nobody
+  /\ gcRead' = Nobody
+  /\ IF \/ gcRead \notin stored \ finalized
+        \/ gcRead \in applied
+        \/ gcTagged # (gcRead \in pendingKeys)
+        \/ TurnGuard /\ gcStale
+       THEN UNCHANGED <<stored, pendingKeys, lost>>
+       ELSE /\ stored' = stored \ {gcRead}           \* the block goes
+            /\ pendingKeys' = pendingKeys \ {gcRead} \* with its pending mark
+            /\ lost' = (lost \/ (Importing /\ gcRead \in needed))
+  /\ UNCHANGED <<pos, at, pending, rerun, invocations, applied, finalized,
+                 dest, granted, count, rewalked, changed, forwarded, offered,
+                 crashes, running, needed, deferred, gcTagged, gcStale, held,
+                 checking, recheck, stuck, inflight, taken, refused>>
 
 \* One step at a time: store, visit a block, finalize it or lose its mark,
 \* retry a missing mark, install or remove a relationship, skip a durable
-\* frame, advance, crash, grant a relationship again, or run the import again.
-Spec == Init /\ [][Store \/ ApplyAt \/ FinalizeAt \/ FinalizeLost
-                 \/ (\E b \in Blocks : RetryMarks(b))
-                 \/ (\E r \in Records : InstallRecord(r))
-                 \/ (\E r \in Relationships : RemoveRevoked(r))
-                 \/ SkipFrame \/ Advance \/ Crash \/ UserRegrant
-                 \/ Reimport \/ Done]_vars
+\* frame, advance, crash, be refused, run again, grant a relationship again,
+\* run the import again, let the governance sweep forward a block waiting
+\* unmerged, take a peer's offer of a block or defer it, or let the orphan
+\* sweep decide on a block and commit.
+Spec == Init /\ [][RunStore \/ Run(ApplyAt) \/ Run(FinalizeAt) \/ Run(FinalizeLost)
+                 \/ (\E b \in Blocks : Run(RetryMarks(b)))
+                 \/ (\E r \in Records : Run(InstallRecord(r)))
+                 \/ (\E r \in Relationships : Run(RemoveRevoked(r)))
+                 \/ Run(SkipFrame) \/ Run(Advance) \/ Stop(Crash) \/ Stop(Refuse)
+                 \/ Resume \/ Aside(UserRegrant) \/ Aside(Sweep)
+                 \/ (\E b \in Blocks : Aside(PeerOffer(b)))
+                 \/ (\E b \in Domain : PeerCheck(b))
+                 \/ PeerRemember
+                 \/ ReleaseTake \/ WriteStep \/ RefuseStep \/ PutBackStep
+                 \/ (\E b \in Blocks : GcDecide(b)) \/ GcCommit
+                 \/ Aside(Reimport) \/ Done]_vars
 
 \* Liveness adds what is promised: the restore's own steps - storing a frame,
 \* visiting and finalizing its blocks, retrying a mark whose write failed,
@@ -611,19 +1173,21 @@ Spec == Init /\ [][Store \/ ApplyAt \/ FinalizeAt \/ FinalizeLost
 \* not promised away; what is promised is that the successful retry is taken
 \* whenever a mark is missing, which is the assumption that mark writes
 \* eventually succeed. The reimport is promised too: a completed import is run
-\* again. The user's re-grant is not promised - it may happen or not - and
-\* crashes are promised nothing beyond their bound.
+\* again, and so is an import a crash or a refusal stopped. The user's
+\* re-grant, a peer's offer and the sweeps are not promised - they may happen
+\* or not - and crashes are promised nothing beyond their bound.
 SpecLive ==
   /\ Spec
-  /\ WF_vars(Store)                         \* a frame's blocks are stored
-  /\ WF_vars(ApplyAt)                       \* each block is visited
-  /\ WF_vars(FinalizeAt)                    \* and finalized
-  /\ WF_vars(SkipFrame)                     \* a done frame is skipped
-  /\ WF_vars(Advance)                       \* and the run moves on
-  /\ \A b \in Blocks : WF_vars(RetryMarks(b))     \* a missing mark is set, per block
-  /\ \A r \in Records : WF_vars(InstallRecord(r)) \* a missing tuple is installed
-  /\ \A r \in Relationships : WF_vars(RemoveRevoked(r)) \* a revoked tuple is removed
-  /\ WF_vars(Reimport)                      \* a completed import is run again
+  /\ WF_vars(RunStore)                      \* a frame's blocks are stored
+  /\ WF_vars(Run(ApplyAt))                  \* each block is visited
+  /\ WF_vars(Run(FinalizeAt))               \* and finalized
+  /\ WF_vars(Run(SkipFrame))                \* a done frame is skipped
+  /\ WF_vars(Run(Advance))                  \* and the run moves on
+  /\ \A b \in Blocks : WF_vars(Run(RetryMarks(b)))     \* a missing mark is set, per block
+  /\ \A r \in Records : WF_vars(Run(InstallRecord(r))) \* a missing tuple is installed
+  /\ \A r \in Relationships : WF_vars(Run(RemoveRevoked(r))) \* a revoked tuple is removed
+  /\ WF_vars(Resume)                        \* a stopped import is run again
+  /\ WF_vars(Aside(Reimport))               \* a completed import is run again
 
 \* No counter delta was applied twice at any time, and every block marked
 \* applied or finalized had its delta applied exactly once; a finished run
@@ -660,6 +1224,41 @@ INV_NoRewalk == ~rewalked
 \* relationship installed or removed while it runs - r2 re-granted locally in
 \* between included, which stays because the backup is recorded.
 INV_ReimportNoOp == ~changed
+
+\* No block the import stored ever reached the node's peers: the sweep never
+\* found one of them it could take from the blockstore's unmerged set.
+INV_StaysLocal == ~forwarded
+
+\* Every block a peer offered is applied: whatever a refused or crashed run
+\* left, the node never passes over the source's history as merged when its
+\* delta was never applied.
+INV_PeerHeals == offered \subseteq applied
+
+\* The orphan sweep never deleted a block a running import needs - one it
+\* stored or tagged and has not merged: an import that lost one stops,
+\* refused for want of the head's history.
+INV_ImportKeepsBlocks == ~lost
+
+\* No block marked merged keeps a pending mark: whoever merges it, the
+\* import or a peer, the mark goes, so none is left behind for good and
+\* none keeps the governance sweep off a block that is unmerged again.
+INV_NoStalePending == pendingKeys \cap finalized = {}
+
+\* No import ended leaving a block a peer deferred while it ran tagged as
+\* its own: once no import runs the block is the peer's, and the governance
+\* sweep takes it up. A peer's release that remembered a block after the
+\* last end took an empty list is the same bug: with no import running, and
+\* no re-check of the release left to run, a block the list holds must not
+\* be import-tagged.
+INV_DeferredIsPeers ==
+  ~stuck
+  \* With no import running and no release step left to make - no re-check,
+  \* no refusal to put back, no write in flight - no block the list holds may
+  \* be import-tagged. That is the stranding of both bugs: a remember after
+  \* the last end took an empty list, and a refused write whose put-back
+  \* returns without re-checking.
+  /\ ~(held \cap pendingKeys # {} /\ ~running /\ ~recheck /\ ~refused
+       /\ ~inflight)
 
 \* The run finishes: every frame is walked or skipped to the end, every block
 \* is applied once and finalized, every relationship is reconciled, and no

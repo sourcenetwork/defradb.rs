@@ -567,3 +567,40 @@ async fn oversized_notice_follows_the_acp_read_gate() {
         }
     }
 }
+
+/// An exact (non-recursive) request that names one wanted block present is not
+/// sent that block; its sibling is still served.
+#[nuclei::test]
+async fn exact_request_leaves_out_a_present_block() {
+    let peer = random_peer_id();
+    let transport = NoopTransport::new();
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+    let a_data = b"present block";
+    let b_data = b"sibling block";
+    let a = Cid::new_v1(0x71, Code::Sha2_256.digest(a_data));
+    let b = Cid::new_v1(0x71, Code::Sha2_256.digest(b_data));
+    blockstore.put(&a, a_data).await.unwrap();
+    blockstore.put(&b, b_data).await.unwrap();
+    let (coordinator, _events) = SyncCoordinator::new(
+        transport.clone(),
+        blockstore,
+        crate::network::test_network(),
+        SyncConfig::default(),
+    )
+    .await
+    .unwrap();
+
+    coordinator
+        .handle_transport_event(TransportEvent::CarFetchRequest {
+            peer_id: peer,
+            request: CarFetchRequest::selective_blocks(a, vec![a, b]).with_present(vec![a]),
+            token: Some(crate::transport::DynResponseToken::new(0_usize)),
+        })
+        .await
+        .unwrap();
+
+    let responses = transport.car_responses();
+    let (_, blocks) = decode_car(&responses[0]).unwrap();
+    assert_eq!(blocks, vec![(b, b_data.to_vec())]);
+}

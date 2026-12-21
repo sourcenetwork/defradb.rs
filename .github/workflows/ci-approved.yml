@@ -4,18 +4,39 @@ name: CI approved
 # CI run's ci-approval environment covers them all: until it is given, this
 # reports not approved and leaves a notice, and CI's `Start waiting workflows`
 # job re-runs the run that left it.
+# A single pull request's CI run has no approval to wait for (ci.yml's
+# `approval` runs only for a ci: label or a batch), so a caller that would
+# start runner-billed jobs for one passes `gate` and waits on the ci-approval
+# environment itself. A fork's run always waits on it itself: its token is
+# read-only, so CI's `Start waiting workflows` cannot re-run it after the
+# approval.
 on:
   workflow_call:
+    inputs:
+      gate:
+        type: boolean
+        default: false
     outputs:
       approved:
-        value: ${{ jobs.check.outputs.approved }}
+        value: ${{ jobs.check.outputs.approved || jobs.gate.outputs.approved }}
 
 permissions:
   actions: read
 
 jobs:
+  gate:
+    name: Approve run
+    if: inputs.gate || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    environment: ci-approval
+    outputs:
+      approved: 'true'
+    steps:
+      - run: echo "A maintainer approved this run."
+
   check:
     name: Check
+    if: ${{ !inputs.gate && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     outputs:
       approved: ${{ steps.decide.outputs.approved }}
@@ -23,16 +44,14 @@ jobs:
       - id: decide
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const pr = context.payload.pull_request;
-            // GitHub's own fork approval starts every workflow of a fork's push at once.
-            let approved = pr.head.repo.full_name !== pr.base.repo.full_name;
-            if (!approved) {
-              const runs = (await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: 'ci.yml', head_sha: pr.head.sha, event: 'pull_request', per_page: 20 })).data.workflow_runs;
-              for (const run of runs) {
-                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 });
-                if (jobs.some((j) => j.name === 'Approve run' && j.conclusion === 'success')) approved = true;
-              }
+            let approved = false;
+            const runs = (await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id: 'ci.yml', head_sha: pr.head.sha, event: 'pull_request', per_page: 20 })).data.workflow_runs;
+            for (const run of runs) {
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 });
+              if (jobs.some((j) => j.name === 'Approve run' && j.conclusion === 'success')) approved = true;
             }
             if (!approved) core.notice('Approving the CI run re-runs this one.', { title: 'Waiting for CI approval' });
             core.setOutput('approved', approved ? 'true' : 'false');

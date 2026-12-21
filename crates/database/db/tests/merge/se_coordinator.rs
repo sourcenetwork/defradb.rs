@@ -67,6 +67,24 @@ fn test_to_field_queries() {
 }
 
 #[test]
+fn unsigned_equality_query_matches_float_artifact() {
+    let coordinator = SECoordinator::with_key(vec![3u8; 32]);
+    let indexes = [EncryptedIndexDescription::new("score")];
+    for wide in [1_u64 << 63, u64::MAX] {
+        let mut values = rapidhash::RapidHashMap::new();
+        values.insert("score".to_string(), NormalValue::Float64(wide as f64));
+        let artifacts = coordinator
+            .generate_artifacts("users_v1", "bae123", &indexes, &[], &values)
+            .unwrap();
+
+        let value = document::encoding::json_to_normal_value(wide.into()).unwrap();
+        let query = FieldValueQuery::equality("score", value);
+        let tags = coordinator.to_field_queries("users_v1", &[query]).unwrap();
+        assert_eq!(tags[0].search_tag, artifacts[0].search_tag, "{wide}");
+    }
+}
+
+#[test]
 fn test_field_value_query_equality() {
     let q = FieldValueQuery::equality("status", NormalValue::String("active".to_string()));
 

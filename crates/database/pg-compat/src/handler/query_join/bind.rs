@@ -1,272 +1,495 @@
+use std::sync::Arc;
+
 use pgwire::api::results::{FieldFormat, FieldInfo};
 use pgwire::api::Type;
-use pgwire::error::{PgWireError, PgWireResult};
+use pgwire::error::PgWireResult;
+use schema::{CollectionVersion, FieldKind, ScalarKind};
+use serde_json::Value;
 
-use crate::bridge::join::{JoinField, JoinOutput, JoinSelection};
-use crate::bridge::{AggFunc, JoinClause};
+use super::{pg_error, predicate, JoinItem, JoinPlan};
+use crate::bridge::join::{JoinColumn, JoinTable};
+use crate::bridge::AggFunc;
+use crate::encode::pg_type_name;
+use crate::error::PgCompatError;
+use crate::handler::translation_error;
 use crate::types::field_kind_to_pg_type;
 
-use super::{join_fields, pg_error, JoinColumn, JoinSource};
-
-pub(super) struct BoundJoin<'query> {
-    pub left_source: usize,
-    pub left_col: &'query str,
-    pub right_col: &'query str,
-    pub right_is_text: bool,
-    pub clause: &'query JoinClause,
+pub(super) enum Projection<'plan> {
+    Grouped(GroupedJoin<'plan>),
+    Rows(Vec<FieldInfo>),
 }
 
-pub(super) struct JoinPlan<'query> {
-    pub joins: Vec<BoundJoin<'query>>,
-    pub columns: Vec<JoinColumn<'query>>,
-    pub fields: Vec<FieldInfo>,
-    /// A grouped output emits either a key slot or the aggregate count.
-    pub group_slots: Vec<Option<usize>>,
-}
-
-impl<'query> JoinPlan<'query> {
-    pub fn bind(
-        sources: &'query [JoinSource<'_>],
-        selection: &'query JoinSelection,
-    ) -> PgWireResult<Self> {
-        let joins = bind_joins(sources, &selection.joins)?;
-        let mut columns = projection(sources, &selection.output)?;
-        let mut fields = join_fields(&columns);
-        let mut group_slots = Vec::new();
-        if !selection.group_columns.is_empty() {
-            let keys = selection
-                .group_columns
-                .iter()
-                .map(|key| group_key(sources, &columns, key))
-                .collect::<PgWireResult<Vec<_>>>()?;
-            group_slots.reserve(columns.len() + selection.group_aggregates.len());
-            for column in &columns {
-                let slot = keys.iter().position(|key| key.source == column.source && key.field == column.field).ok_or_else(|| pg_error("42803", format!("column \"{}\" must appear in the GROUP BY clause or be used in an aggregate function", column.field)))?;
-                group_slots.push(Some(slot));
-            }
-            for (prior, (item, aggregate)) in selection.group_aggregates.iter().enumerate() {
-                // One wildcard before an aggregate can stand for many slots.
-                let position = prior + columns.partition_point(|column| column.item < item - prior);
-                let pg_type = if aggregate.func == AggFunc::Avg {
-                    Type::FLOAT8
-                } else {
-                    Type::INT8
-                };
-                fields.insert(
-                    position,
-                    FieldInfo::new(
-                        aggregate.alias.clone(),
-                        None,
-                        None,
-                        pg_type,
-                        FieldFormat::Text,
-                    ),
-                );
-                group_slots.insert(position, None);
-            }
-            columns = keys;
+impl Projection<'_> {
+    pub fn into_fields(self) -> Vec<FieldInfo> {
+        match self {
+            Self::Grouped(group) => group.fields,
+            Self::Rows(fields) => fields,
         }
-        Ok(Self {
-            joins,
-            columns,
-            fields,
-            group_slots,
-        })
     }
 }
 
-fn ambiguous(name: &str) -> PgWireError {
-    pg_error("42702", format!("column reference \"{name}\" is ambiguous"))
+pub(super) struct BoundJoin<'plan> {
+    pub plan: &'plan JoinPlan,
+    pub on: Vec<OnTypes>,
+    pub projection: Projection<'plan>,
+    pub filters: Vec<Vec<String>>,
 }
 
-fn qualified_source(sources: &[JoinSource<'_>], table: &str, field: &str) -> PgWireResult<usize> {
-    let by_alias = sources.iter().any(|source| source.alias == table);
-    let mut matches = sources.iter().enumerate().filter(|(_, source)| {
-        if by_alias {
-            source.alias == table
-        } else {
-            source.collection.name == table
-        }
-    });
-    let (source, _) = matches
-        .next()
-        .ok_or_else(|| pg_error("42P01", format!("relation \"{table}\" does not exist")))?;
-    if matches.next().is_some() {
-        return Err(ambiguous(&format!("{table}.{field}")));
-    }
-    Ok(source)
+pub(super) struct OnTypes {
+    pub left: Type,
+    pub right: Type,
 }
 
-fn field_type(source: &JoinSource<'_>, field: &str) -> PgWireResult<Type> {
-    let collection = &source.collection;
-    collection
-        .field_by_name(field)
-        .map(|description| field_kind_to_pg_type(&description.kind))
-        .ok_or_else(|| {
-            pg_error(
-                "XX000",
-                format!(
-                    "Cannot query field \"{field}\" on type \"{}\".",
-                    collection.name
-                ),
-            )
-        })
-}
-
-fn unqualified_source(sources: &[JoinSource<'_>], field: &str) -> PgWireResult<Option<usize>> {
-    let mut matches = sources
-        .iter()
-        .enumerate()
-        .filter(|(_, source)| source.collection.field_by_name(field).is_some());
-    let source = matches.next().map(|(index, _)| index);
-    if matches.next().is_some() {
-        return Err(ambiguous(field));
-    }
-    Ok(source)
-}
-
-fn bind_joins<'query>(
-    sources: &[JoinSource<'_>],
-    joins: &'query [JoinClause],
-) -> PgWireResult<Vec<BoundJoin<'query>>> {
-    let mut bound = Vec::with_capacity(joins.len());
-    for (index, clause) in joins.iter().enumerate() {
-        let right_source = index + 1;
-        let visible = &sources[..=right_source];
-        let resolve = |key: &JoinField| {
-            key.table
-                .as_deref()
-                .map(|table| {
-                    if table == clause.alias {
-                        Ok(right_source)
-                    } else {
-                        qualified_source(visible, table, &key.field)
-                    }
-                })
-                .transpose()
+impl OnTypes {
+    fn check(left: &Column<'_>, right: &Column<'_>) -> PgWireResult<()> {
+        let numeric_or_json = |column: &Column<'_>| {
+            column.kind.is_some()
+                && matches!(
+                    column.ty,
+                    Type::INT8 | Type::FLOAT4 | Type::FLOAT8 | Type::JSONB
+                )
         };
-        let left = resolve(&clause.left)?;
-        let right = resolve(&clause.right)?;
-        let (prior, left_col, right_col) = match (left, right) {
-            (Some(a), Some(b)) if (a == right_source) == (b == right_source) => {
+        if left.ty != right.ty && !(numeric_or_json(left) && numeric_or_json(right)) {
+            return Err(pg_error(
+                "42883",
+                format!(
+                    "operator does not exist: {} = {}",
+                    pg_type_name(&left.ty),
+                    pg_type_name(&right.ty)
+                ),
+            ));
+        }
+        // Array and relation fields use the JSONB wire type too, but they
+        // are not scalar JSON keys.
+        if left.kind.is_none() || right.kind.is_none() {
+            return Err(pg_error(
+                "0A000",
+                "JOIN ON does not support jsonb equality".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+// Expand before grouping so every occurrence has the same ordered slots in
+// Describe and Execute, even if its fetch returns no documents.
+fn expand_wildcards(plan: &mut JoinPlan, schemas: &[Arc<CollectionVersion>]) -> PgWireResult<()> {
+    // RowDescription and DataRow both carry a signed 16-bit field count.
+    let check_width = |width: usize| {
+        if width > i16::MAX as usize {
+            Err(pg_error("54011", "too many columns in JOIN result".into()))
+        } else {
+            Ok(())
+        }
+    };
+    check_width(plan.projection.len())?;
+    if !plan
+        .projection
+        .iter()
+        .any(|item| matches!(item, JoinItem::Wildcard(_)))
+    {
+        return Ok(());
+    }
+    for item in std::mem::take(&mut plan.projection) {
+        let JoinItem::Wildcard(slot) = item else {
+            check_width(plan.projection.len() + 1)?;
+            plan.projection.push(item);
+            continue;
+        };
+        for (table, schema) in schemas.iter().enumerate() {
+            if slot.is_some_and(|selected| selected != table) {
+                continue;
+            }
+            for field in schema.fields.iter().filter(|field| field.kind.is_scalar()) {
+                check_width(plan.projection.len() + 1)?;
+                plan.projection.push(JoinItem::Column {
+                    source: JoinColumn {
+                        table: Some(JoinTable::Qualifier(table)),
+                        field: field.name.clone(),
+                    },
+                    alias: field.name.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+impl<'plan> BoundJoin<'plan> {
+    pub fn bind(
+        plan: &'plan mut JoinPlan,
+        schemas: &[Arc<CollectionVersion>],
+    ) -> PgWireResult<Self> {
+        // Both Describe and Execute validate WHERE before any ON key, even
+        // for an empty page and even when a later fetch can be skipped.
+        let filters = predicate::filters(plan, schemas)?;
+        let mut on = Vec::with_capacity(plan.joins.len());
+        for idx in 0..plan.joins.len() {
+            let clause = &plan.joins[idx];
+            // Each ON sees only the relations introduced up to that point.
+            let joined = idx + 1;
+            let visible = &schemas[..=joined];
+            let left = Column::resolve(
+                visible,
+                plan,
+                clause.left.table.as_ref(),
+                &clause.left.field,
+            )?;
+            let right = Column::resolve(
+                visible,
+                plan,
+                clause.right.table.as_ref(),
+                &clause.right.field,
+            )?;
+            if (left.table == joined) == (right.table == joined) {
                 return Err(pg_error(
                     "42601",
-                    "JOIN condition must reference both sides".into(),
+                    "unsupported SQL: JOIN ON requires equality between keys of the new and a prior input"
+                        .into(),
                 ));
             }
-            (Some(a), _) if a == right_source => (right, &clause.right.field, &clause.left.field),
-            (None, Some(b)) if b != right_source => {
-                (right, &clause.right.field, &clause.left.field)
+            // Report incompatible operators in SQL order before normalizing
+            // the fetch direction.
+            OnTypes::check(&left, &right)?;
+            let (left_slot, right_slot) = (left.table, right.table);
+            let mut types = OnTypes {
+                left: left.ty,
+                right: right.ty,
+            };
+            let clause = &mut plan.joins[idx];
+            clause
+                .left
+                .table
+                .get_or_insert(JoinTable::Qualifier(left_slot));
+            clause
+                .right
+                .table
+                .get_or_insert(JoinTable::Qualifier(right_slot));
+            if clause.left.slot() == joined {
+                std::mem::swap(&mut clause.left, &mut clause.right);
+                std::mem::swap(&mut types.left, &mut types.right);
             }
-            _ => (left, &clause.left.field, &clause.right.field),
+            on.push(types);
+        }
+
+        expand_wildcards(plan, schemas)?;
+        let projection = if plan.grouped() {
+            Projection::Grouped(GroupedJoin::bind(plan, schemas)?)
+        } else {
+            let mut fields = Vec::with_capacity(plan.projection.len());
+            for item in &mut plan.projection {
+                let JoinItem::Column { source, alias } = item else {
+                    unreachable!("aggregate projections are grouped")
+                };
+                let table = source.table.as_ref();
+                let column = Column::find(schemas, table, &source.field)?.ok_or_else(|| {
+                    missing_column(&plan.tables, &plan.qualifiers, table, &source.field)
+                })?;
+                let Column { table, ty, .. } = column;
+                source.table.get_or_insert(JoinTable::Qualifier(table));
+                fields.push(FieldInfo::new(
+                    alias.clone(),
+                    None,
+                    None,
+                    ty,
+                    FieldFormat::Text,
+                ));
+            }
+            Projection::Rows(fields)
         };
-        let left_source = match prior {
-            Some(source) => source,
-            None => unqualified_source(&sources[..right_source], left_col)?.unwrap_or(0),
-        };
-        field_type(&sources[left_source], left_col)?;
-        let right_is_text = field_type(&sources[right_source], right_col)? == Type::TEXT;
-        bound.push(BoundJoin {
-            left_source,
-            left_col,
-            right_col,
-            right_is_text,
-            clause,
-        });
+        Ok(Self {
+            plan,
+            on,
+            projection,
+            filters,
+        })
     }
-    Ok(bound)
 }
 
-/// Resolve every SELECT item, including those that a zero-row page never reads.
-pub(super) fn projection<'query>(
-    sources: &'query [JoinSource<'_>],
-    output: &'query [JoinOutput],
-) -> PgWireResult<Vec<JoinColumn<'query>>> {
-    let mut columns = Vec::with_capacity(output.len());
-    for (item, output) in output.iter().enumerate() {
-        let (source, field, alias) = match output {
-            JoinOutput::Wildcard => {
-                for source in 0..sources.len() {
-                    expand_wildcard(&mut columns, sources, item, source);
-                }
-                continue;
-            }
-            JoinOutput::QualifiedWildcard(table) => {
-                let source = qualified_source(sources, table, "*")?;
-                expand_wildcard(&mut columns, sources, item, source);
-                continue;
-            }
-            JoinOutput::Field {
+fn missing_column(
+    tables: &[String],
+    qualifiers: &[String],
+    table: Option<&JoinTable>,
+    field: &str,
+) -> pgwire::error::PgWireError {
+    let name = match table {
+        Some(JoinTable::Qualifier(slot)) => &qualifiers[*slot],
+        Some(JoinTable::BaseName(slot)) => &tables[*slot],
+        Some(JoinTable::Public(slot) | JoinTable::PublicAlias(slot)) => {
+            let name = if matches!(table, Some(JoinTable::PublicAlias(_))) {
+                &qualifiers[*slot]
+            } else {
+                &tables[*slot]
+            };
+            return pg_error(
+                "42703",
+                format!("column \"public.{name}.{field}\" does not exist"),
+            );
+        }
+        Some(JoinTable::Missing(_) | JoinTable::Ambiguous(_)) => unreachable!("invalid qualifier"),
+        None => return pg_error("42703", format!("column \"{field}\" does not exist")),
+    };
+    pg_error("42703", format!("column \"{name}.{field}\" does not exist"))
+}
+
+#[derive(PartialEq)]
+pub(super) struct Column<'plan> {
+    pub table: usize,
+    pub kind: Option<ScalarKind>,
+    pub field: &'plan str,
+    pub ty: Type,
+}
+
+impl<'plan> Column<'plan> {
+    pub fn resolve(
+        schemas: &[Arc<CollectionVersion>],
+        plan: &JoinPlan,
+        table: Option<&JoinTable>,
+        field: &'plan str,
+    ) -> PgWireResult<Self> {
+        Self::find(schemas, table, field)?
+            .ok_or_else(|| missing_column(&plan.tables, &plan.qualifiers, table, field))
+    }
+
+    fn find(
+        schemas: &[Arc<CollectionVersion>],
+        table: Option<&JoinTable>,
+        field: &'plan str,
+    ) -> PgWireResult<Option<Self>> {
+        let lookup = |table: usize| {
+            let (ty, kind) = if field == "_docID" {
+                (Type::TEXT, Some(ScalarKind::DocID))
+            } else {
+                let kind = &schemas[table].field_by_name(field)?.kind;
+                let scalar = match kind {
+                    FieldKind::Scalar(kind) => Some(*kind),
+                    _ => None,
+                };
+                (field_kind_to_pg_type(kind), scalar)
+            };
+            Some(Self {
                 table,
                 field,
-                alias,
-            } => {
-                let source = match table {
-                    Some(table) => qualified_source(sources, table, field)?,
-                    None => unqualified_source(sources, field)?.unwrap_or(0),
-                };
-                (source, field.as_str(), alias.as_str())
-            }
+                ty,
+                kind,
+            })
         };
-        columns.push(JoinColumn {
-            item,
-            source,
-            field,
-            alias,
-            pg_type: field_type(&sources[source], field)?,
-        });
-    }
-    Ok(columns)
-}
-
-fn expand_wildcard<'query>(
-    columns: &mut Vec<JoinColumn<'query>>,
-    sources: &'query [JoinSource<'_>],
-    item: usize,
-    source: usize,
-) {
-    columns.extend(
-        sources[source]
-            .collection
-            .fields
-            .iter()
-            .filter(|f| f.kind.is_scalar())
-            .map(|f| JoinColumn {
-                item,
-                source,
-                field: &f.name,
-                alias: &f.name,
-                pg_type: field_kind_to_pg_type(&f.kind),
-            }),
-    );
-}
-
-fn group_key<'query>(
-    sources: &[JoinSource<'_>],
-    columns: &[JoinColumn<'query>],
-    key: &'query JoinField,
-) -> PgWireResult<JoinColumn<'query>> {
-    let field = &key.field;
-    let source = if let Some(table) = &key.table {
-        qualified_source(sources, table, field)?
-    } else if let Some(source) = unqualified_source(sources, field)? {
-        source
-    } else {
-        // GROUP BY may use an output alias only when no input field owns the name.
-        let mut aliases = columns.iter().filter(|column| column.alias == field);
-        if let Some(column) = aliases.next() {
-            if aliases.any(|other| other.source != column.source || other.field != column.field) {
-                return Err(ambiguous(field));
+        match table {
+            Some(JoinTable::Missing(name)) => {
+                return Err(translation_error(PgCompatError::MissingFromEntry(
+                    name.clone(),
+                )))
             }
-            return Ok(column.clone());
+            Some(JoinTable::Ambiguous(name)) => {
+                return Err(translation_error(PgCompatError::AmbiguousColumn(
+                    name.clone(),
+                )))
+            }
+            Some(table) => return Ok(lookup(table.slot())),
+            None => {}
         }
-        0
-    };
-    Ok(JoinColumn {
-        item: 0,
-        source,
-        field,
-        alias: field,
-        pg_type: field_type(&sources[source], field)?,
-    })
+        let mut matches = (0..schemas.len()).filter_map(lookup);
+        let source = matches.next();
+        if matches.next().is_some() {
+            return Err(pg_error(
+                "42702",
+                format!("column reference \"{field}\" is ambiguous"),
+            ));
+        }
+        Ok(source)
+    }
+
+    fn group_key(
+        schemas: &[Arc<CollectionVersion>],
+        key: &'plan JoinColumn,
+        folded: Option<&str>,
+        plan: &'plan JoinPlan,
+    ) -> PgWireResult<Self> {
+        // SQL GROUP BY prefers input names. Only a missing, unqualified
+        // name may refer to an output alias; ambiguity is not a miss.
+        if let Some(column) = Self::find(schemas, key.table.as_ref(), &key.field)? {
+            return Ok(column);
+        }
+        let missing = || {
+            missing_column(
+                &plan.tables,
+                &plan.qualifiers,
+                key.table.as_ref(),
+                &key.field,
+            )
+        };
+        if key.table.is_some() {
+            return Err(missing());
+        }
+        let lookup = folded.unwrap_or(&key.field);
+        let mut target = None;
+        for item in &plan.projection {
+            let column = match item {
+                JoinItem::Column { source, alias } if alias == lookup => Ok(Self::resolve(
+                    schemas,
+                    plan,
+                    source.table.as_ref(),
+                    &source.field,
+                )?),
+                JoinItem::Aggregate {
+                    table,
+                    expr,
+                    explicit_alias,
+                } => {
+                    // The wire label (e.g. sum_amount) is not a SQL alias.
+                    let name = if *explicit_alias {
+                        expr.alias.as_str()
+                    } else {
+                        match expr.func {
+                            AggFunc::Count => "count",
+                            AggFunc::Sum => "sum",
+                            AggFunc::Avg => "avg",
+                            AggFunc::Min => "min",
+                            AggFunc::Max => "max",
+                        }
+                    };
+                    if name != lookup {
+                        continue;
+                    }
+                    let input = expr
+                        .field
+                        .as_deref()
+                        .map(|field| Self::resolve(schemas, plan, table.as_ref(), field))
+                        .transpose()?;
+                    Err((&expr.func, input, expr.distinct))
+                }
+                _ => continue,
+            };
+            if target.as_ref().is_some_and(|other| other != &column) {
+                return Err(pg_error(
+                    "42702",
+                    format!("GROUP BY \"{}\" is ambiguous", key.field),
+                ));
+            }
+            target = Some(column);
+        }
+        target.ok_or_else(missing)?.map_err(|_| {
+            pg_error(
+                "42803",
+                "aggregate functions are not allowed in GROUP BY".into(),
+            )
+        })
+    }
+
+    pub fn read<'row>(&self, row: &[&'row Value]) -> &'row Value {
+        row[self.table].get(self.field).unwrap_or(&Value::Null)
+    }
+}
+
+pub(super) struct Aggregate<'plan> {
+    pub func: &'plan AggFunc,
+    pub input: Option<Column<'plan>>,
+    pub distinct: bool,
+}
+
+pub(super) enum Output {
+    Key(usize),
+    Aggregate(usize),
+}
+
+pub(super) struct GroupedJoin<'plan> {
+    pub keys: Vec<Column<'plan>>,
+    pub aggregates: Vec<Aggregate<'plan>>,
+    pub output: Vec<Output>,
+    pub fields: Vec<FieldInfo>,
+}
+
+impl<'plan> GroupedJoin<'plan> {
+    pub fn bind(plan: &'plan JoinPlan, schemas: &[Arc<CollectionVersion>]) -> PgWireResult<Self> {
+        let keys = plan
+            .group_columns
+            .iter()
+            .map(|(key, folded)| Column::group_key(schemas, key, folded.as_deref(), plan))
+            .collect::<PgWireResult<Vec<_>>>()?;
+        let mut aggregates = Vec::new();
+        let mut fields = Vec::with_capacity(plan.projection.len());
+        let mut output = Vec::with_capacity(plan.projection.len());
+        for item in &plan.projection {
+            let (alias, ty) = match item {
+                JoinItem::Wildcard(_) => unreachable!("wildcards expanded before binding"),
+                JoinItem::Column { source, alias } => {
+                    let column =
+                        Column::resolve(schemas, plan, source.table.as_ref(), &source.field)?;
+                    let idx = keys.iter().position(|key| key == &column).ok_or_else(|| {
+                        pg_error("42803", format!("column \"{}\" must appear in the GROUP BY clause or be used in an aggregate function", source.field))
+                    })?;
+                    output.push(Output::Key(idx));
+                    (alias, column.ty)
+                }
+                JoinItem::Aggregate { table, expr, .. } => {
+                    let input = expr
+                        .field
+                        .as_deref()
+                        .map(|field| Column::resolve(schemas, plan, table.as_ref(), field))
+                        .transpose()?;
+                    let ty = input.as_ref().map_or(Type::INT8, |col| col.ty.clone());
+                    let result = match expr.func {
+                        AggFunc::Count => Type::INT8,
+                        AggFunc::Sum | AggFunc::Avg
+                            if !matches!(ty, Type::INT8 | Type::FLOAT4 | Type::FLOAT8) =>
+                        {
+                            return Err(pg_error(
+                                "42883",
+                                format!("{} requires a numeric column", expr.alias),
+                            ));
+                        }
+                        AggFunc::Sum if ty == Type::INT8 => Type::INT8,
+                        AggFunc::Sum | AggFunc::Avg => Type::FLOAT8,
+                        AggFunc::Min | AggFunc::Max
+                            if matches!(
+                                ty,
+                                Type::INT8
+                                    | Type::FLOAT4
+                                    | Type::FLOAT8
+                                    | Type::TEXT
+                                    | Type::TIMESTAMPTZ
+                            ) =>
+                        {
+                            ty
+                        }
+                        AggFunc::Min | AggFunc::Max => {
+                            return Err(pg_error(
+                                "42883",
+                                format!("{} requires an orderable column", expr.alias),
+                            ))
+                        }
+                    };
+                    output.push(Output::Aggregate(aggregates.len()));
+                    aggregates.push(Aggregate {
+                        func: &expr.func,
+                        input,
+                        distinct: expr.distinct
+                            && !matches!(expr.func, AggFunc::Min | AggFunc::Max),
+                    });
+                    (&expr.alias, result)
+                }
+            };
+            fields.push(FieldInfo::new(
+                alias.clone(),
+                None,
+                None,
+                ty,
+                FieldFormat::Text,
+            ));
+        }
+        Ok(Self {
+            keys,
+            aggregates,
+            output,
+            fields,
+        })
+    }
+
+    pub fn inputs(&self, table: usize) -> impl Iterator<Item = &'plan str> + '_ {
+        self.keys
+            .iter()
+            .chain(self.aggregates.iter().filter_map(|agg| agg.input.as_ref()))
+            .filter(move |col| col.table == table)
+            .map(|col| col.field)
+    }
 }

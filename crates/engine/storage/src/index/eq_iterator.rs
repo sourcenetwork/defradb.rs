@@ -8,7 +8,7 @@ use document::NormalValue;
 use schema::IndexDescription;
 
 use super::iterator::{IndexEntry, IndexIterator};
-use crate::corekv::{IterOptions, Iterator, MaybeSend, Reader, Result};
+use crate::corekv::{IterOptions, Iterator, Reader, Result};
 use crate::keys::datastore::IndexedField;
 use crate::keys::doc_id_index::decode_doc_short_id;
 use crate::keys::{IndexDataStoreKey, SEPARATOR};
@@ -40,15 +40,12 @@ impl ExactMatchIterator {
     /// Create a new exact match iterator for a simple (non-unique) index.
     ///
     /// Scans all index entries with the given field values.
-    pub async fn new_simple<R>(
-        txn: &R,
+    pub async fn new_simple(
+        txn: &dyn Reader,
         collection_short_id: u32,
         desc: &IndexDescription,
         values: &[NormalValue],
-    ) -> Result<Self>
-    where
-        R: Reader + MaybeSend + ?Sized,
-    {
+    ) -> Result<Self> {
         let fields = build_indexed_fields(values, desc);
         let key_prefix =
             IndexDataStoreKey::new(collection_short_id, desc.id, fields).try_bytes()?;
@@ -70,15 +67,12 @@ impl ExactMatchIterator {
     ///
     /// For non-NULL values: performs direct key lookup (single result).
     /// For NULL values: performs prefix scan (multiple results allowed).
-    pub async fn new_unique<R>(
-        txn: &R,
+    pub async fn new_unique(
+        txn: &dyn Reader,
         collection_short_id: u32,
         desc: &IndexDescription,
         values: &[NormalValue],
-    ) -> Result<Self>
-    where
-        R: Reader + MaybeSend + ?Sized,
-    {
+    ) -> Result<Self> {
         let fields = build_indexed_fields(values, desc);
         let key_prefix =
             IndexDataStoreKey::new(collection_short_id, desc.id, fields).try_bytes()?;

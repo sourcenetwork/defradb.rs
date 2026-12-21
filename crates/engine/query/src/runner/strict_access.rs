@@ -8,19 +8,14 @@
 //! input. Other requests keep each path's own error
 //! (`proofs/tla/StrictAccessRead.tla`).
 
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 use crate::error::QueryError;
-use crate::txn::TransactionRegistry;
 
 pub(super) trait AccessFailureFallback: FnOnce(QueryError) -> QueryError {}
 
 impl<F> AccessFailureFallback for F where F: FnOnce(QueryError) -> QueryError {}
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// `error`, the failure of an access check, as this request reports it:
     /// a missing prepared input, or a failure already reported so, stays as
     /// it is; a strict request's is

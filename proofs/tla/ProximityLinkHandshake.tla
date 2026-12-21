@@ -85,6 +85,11 @@ CONSTANTS K, TranscriptGuard, OrderGuard, HintGuard
 
 Nodes == {1, 2, 3}
 \* The honest nodes, each with a key only it can sign with.
+\* Each number stands for a complete NodeId (algorithm and bytes). Hybrid
+\* transcripts encode both algorithm tags as well as both node byte arrays;
+\* the all-Ed25519 transcript retains its original encoding and context.
+\* Handshake::check binds a carried hybrid key to that complete NodeId and
+\* verifies both halves, modeled separately in PincHybridIdentity.tla.
 
 NoNode == 0
 \* The node a link names before its hello arrives.
