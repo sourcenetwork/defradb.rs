@@ -540,13 +540,10 @@ fn a_fetched_copy_keeps_the_author_the_node_recorded() {
             ..Default::default()
         });
         let db = DB::from_arc(store).unwrap();
-        db.set_dac_policies(Arc::new(DacPolicies::remote(remote, zanzibar.clone())));
-        let context = acting(OWNER_DID);
-        let added = db
-            .add_dac_policy_with_nonce_as(&context, POLICY, PolicyNonce([4; 32]))
-            .await
-            .unwrap();
-        assert_eq!(added, "remote-policy");
+        db.set_dac_policies(Arc::new(DacPolicies::remote(
+            remote.clone(),
+            zanzibar.clone(),
+        )));
 
         let policies = db.dac_policies().unwrap();
         let got = policies

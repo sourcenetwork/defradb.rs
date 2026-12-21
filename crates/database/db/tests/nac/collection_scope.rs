@@ -2968,3 +2968,165 @@ fn bm25_over_a_dotted_relation_path_is_refused_without_the_reached_collection() 
     })
     .unwrap();
 }
+
+/// A policy whose `note` resource documents can use.
+const POLICY_YAML: &str = r#"
+name: policy_author
+resources:
+  - name: note
+    relations:
+      - name: reader
+    permissions:
+      - name: read
+        expr: reader
+      - name: update
+      - name: delete
+"#;
+
+fn assert_txn_conflict(result: query::Result<()>) {
+    let error = result.expect_err("the transaction must lose to the revoke");
+    assert!(
+        error.to_string().contains("transaction conflict"),
+        "expected a transaction conflict, got: {error}"
+    );
+}
+
+/// A non-author ALICE may stage an add holding `add-dac-policy`; revoking that
+/// grant before the transaction commits conflicts the commit, so no
+/// collection binds the policy.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn an_explicit_collection_add_rechecks_the_policy_attachment_grant_in_its_transaction() {
+    workers::block_on(async {
+        let h = harness().await;
+        let policy_id =
+            h.db.add_dac_policy_as(&acting(OWNER), POLICY_YAML)
+                .await
+                .unwrap();
+        h.grant_node(ALICE, NodePermission::CollectionCreate).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+
+        let tx = h.begin_txn(ALICE, false).await;
+        let sdl = format!(
+            r#"type Granted @policy(id: "{policy_id}", resource: "note") {{ title: String }}"#
+        );
+        h.registry
+            .add_collection(&acting(ALICE), tx.as_str(), &sdl, schema::IfExists::Refuse)
+            .await
+            .unwrap();
+        h.revoke_node(ALICE, NodePermission::DacPolicyAdd).await;
+        assert_txn_conflict(h.registry.commit_as(&acting(ALICE), &tx).await);
+        assert!(
+            h.db.get_collection("Granted").unwrap().is_none(),
+            "the commit conflicted with the revoked grant"
+        );
+    })
+    .unwrap();
+}
+
+/// The same rule for a patch that binds a policy to an existing collection.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn an_explicit_patch_rechecks_the_policy_attachment_grant_in_its_transaction() {
+    workers::block_on(async {
+        let h = harness().await;
+        let policy_id = h
+            .db
+            .add_dac_policy_as(&acting(OWNER), POLICY_YAML)
+            .await
+            .unwrap();
+        h.db.add_collection(
+            &acting(OWNER),
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        h.grant_node(ALICE, NodePermission::CollectionPatch).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+
+        let tx = h.begin_txn(ALICE, false).await;
+        let patch = format!(
+            r#"[{{"op":"add","path":"/Users/Policy","value":{{"ID":"{policy_id}","ResourceName":"note"}}}}]"#
+        );
+        h.registry
+            .patch_collection_in_txn_as(&acting(ALICE), tx.as_str(), &patch, None)
+            .await
+            .unwrap();
+        h.revoke_node(ALICE, NodePermission::DacPolicyAdd).await;
+        assert_txn_conflict(h.registry.commit_as(&acting(ALICE), &tx).await);
+        assert!(
+            h.db.get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema()
+                .policy
+                .is_none(),
+            "the conflicted patch bound no policy"
+        );
+    })
+    .unwrap();
+}
+
+/// The same rule for a view with `@policy` committed in an explicit
+/// transaction.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn an_explicit_view_rechecks_the_policy_attachment_grant_in_its_transaction() {
+    workers::block_on(async {
+        let h = harness().await;
+        let policy_id = h
+            .db
+            .add_dac_policy_as(&acting(OWNER), POLICY_YAML)
+            .await
+            .unwrap();
+        h.db.add_collection(&acting(OWNER), "type Users { name: String }")
+            .await
+            .unwrap();
+        h.grant_node(ALICE, NodePermission::ViewAdd).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+
+        let tx = h.begin_txn(ALICE, false).await;
+        let context = acting(ALICE).with_txn(Some(tx.as_str().parse().unwrap()));
+        let sdl = format!(
+            r#"type UserView @policy(id: "{policy_id}", resource: "note") @materialized(if: false) {{ name: String }}"#
+        );
+        h.registry
+            .add_view(&context, "Users { name }", &sdl, None, Default::default())
+            .await
+            .unwrap();
+        h.revoke_node(ALICE, NodePermission::DacPolicyAdd).await;
+        assert_txn_conflict(h.registry.commit_as(&acting(ALICE), &tx).await);
+        assert!(
+            h.db.get_collection("UserView").unwrap().is_none(),
+            "the conflicted view was not created"
+        );
+    })
+    .unwrap();
+}
+
+/// A policy's recorded author attaches it after its `add-dac-policy` grant is
+/// revoked: the author path needs no grant in the committing transaction.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn the_recorded_policy_author_attaches_after_its_grant_is_revoked() {
+    workers::block_on(async {
+        let h = harness().await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        h.grant_node(ALICE, NodePermission::CollectionCreate).await;
+        let policy_id =
+            h.db.add_dac_policy_as(&acting(ALICE), POLICY_YAML)
+                .await
+                .unwrap();
+        h.revoke_node(ALICE, NodePermission::DacPolicyAdd).await;
+
+        let sdl = format!(
+            r#"type Authored @policy(id: "{policy_id}", resource: "note") {{ title: String }}"#
+        );
+        h.db.add_collection(&acting(ALICE), &sdl).await.unwrap();
+        assert!(
+            h.db.get_collection("Authored").unwrap().is_some(),
+            "the recorded author attaches without the revoked grant"
+        );
+    })
+    .unwrap();
+}

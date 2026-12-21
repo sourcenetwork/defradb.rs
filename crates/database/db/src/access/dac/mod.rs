@@ -271,8 +271,47 @@ impl DB {
         context: &RequestContext,
         policy_id: &str,
     ) -> crate::Result<()> {
-        let Some(policies) = self.dac_policies() else {
+        if !self
+            .policy_attachment_needs_grant(context, policy_id)
+            .await?
+        {
             return Ok(());
+        }
+        self.check_node_access_as(context, NodePermission::DacPolicyAdd)
+            .await
+            .map_err(|error| policy_attachment_refusal(error, policy_id))
+    }
+
+    /// [`Self::validate_policy_attachment`] read in the transaction `view`
+    /// belongs to: the grant fallback is the transaction's own read, so a
+    /// revocation that commits first aborts the attempt.
+    pub(crate) async fn validate_policy_attachment_in_txn(
+        &self,
+        context: &RequestContext,
+        view: datastore::NamespaceView,
+        policy_id: &str,
+    ) -> crate::Result<()> {
+        if !self
+            .policy_attachment_needs_grant(context, policy_id)
+            .await?
+        {
+            return Ok(());
+        }
+        self.check_node_access_in_txn(context, view, NodePermission::DacPolicyAdd)
+            .await
+            .map_err(|error| policy_attachment_refusal(error, policy_id))
+    }
+
+    /// Whether attaching `policy_id` needs the node grant: no policy lookup,
+    /// a missing policy (named by the resource-interface check beside this
+    /// one), or an acting caller who recorded it all answer `false`.
+    async fn policy_attachment_needs_grant(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> crate::Result<bool> {
+        let Some(policies) = self.dac_policies() else {
+            return Ok(false);
         };
         let Some(policy) = policies.get(policy_id).await? else {
             return Ok(false);
