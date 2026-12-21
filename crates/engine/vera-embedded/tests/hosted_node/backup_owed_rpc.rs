@@ -19,7 +19,7 @@ use vera::vera_rs::{NativeWorker, VeraRsProvider};
 use vera::{AcpTuning, VeraProvider};
 use vera_node::{Device, DeviceKey, EmbeddedNode, SoloGenesis, SoloPacing, Switching};
 
-use super::backup_owed::{certify, eventually, free_address, height, takeover_from, PATIENCE};
+use super::backup_owed::{certify, eventually, height, takeover_from, PATIENCE};
 use super::{now, ACCOUNT_KEY, DEPLOYMENT, POLICY};
 
 /// The provider a DefraDB node builds from the laptop node's URL, with the
@@ -61,7 +61,11 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
         DeviceKey::generate().unwrap(),
         DeviceKey::generate().unwrap(),
     ];
-    let [laptop_addr, phone_addr, rpc_addr] = [free_address(), free_address(), free_address()];
+    let [laptop_addr, phone_addr, rpc_addr] = [
+        edge::testing::reserved_loopback(),
+        edge::testing::reserved_loopback(),
+        edge::testing::reserved_loopback(),
+    ];
     let identity = SoloGenesis {
         sealed_bulletin: false,
         chain_id: DEPLOYMENT,

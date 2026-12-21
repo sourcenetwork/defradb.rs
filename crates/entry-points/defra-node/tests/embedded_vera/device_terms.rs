@@ -131,7 +131,7 @@ async fn lists(node: &Node, key: &DeviceKey) -> bool {
         .any(|device| device == listed)
 }
 
-/// The laptop, the deployment's active device, on a port the system picks.
+/// The laptop, the deployment's active device, on a reserved loopback port.
 async fn active(directory: &Path, deployment: &[u8], key: &DeviceKey, other: Device) -> Node {
     device(
         directory,
@@ -144,8 +144,8 @@ async fn active(directory: &Path, deployment: &[u8], key: &DeviceKey, other: Dev
     .await
 }
 
-/// The phone, a backup of the device at `other`, on a port the system
-/// picks.
+/// The phone, a backup of the device at `other`, on a reserved loopback
+/// port.
 async fn backup(directory: &Path, deployment: &[u8], key: &DeviceKey, other: Device) -> Node {
     device(
         directory,
@@ -404,12 +404,12 @@ fn a_backup_dials_the_address_its_active_device_moved_to_after_its_own_restart()
             Some(first)
         );
 
-        // The laptop starts again on a port the system picks: the port it had
-        // is free and another test may hold it by now. It finds the phone at
-        // the address its host has for it, and the phone records where it
-        // moved. `active_moved` resolves only for an address other than the
-        // one the phone dials, so the wait itself proves the laptop moved,
-        // and a port the system handed back would fail it at the deadline.
+        // The laptop starts again on a fresh reserved loopback port. It finds
+        // the phone at the address its host has for it, and the phone records
+        // where it moved. `active_moved` resolves only for an address other
+        // than the one the phone dials, so the wait itself proves the laptop
+        // moved, and an address that stayed the same would fail it at the
+        // deadline.
         laptop.shutdown().await.expect("laptop shutdown");
         drop(laptop);
         let laptop = active(

@@ -65,6 +65,7 @@ fn default_start_args() -> StartArgs {
         p2p_max_pending_dags: None,
         p2p_max_concurrent_dag_fetches: None,
         p2p_max_active_car_serves: None,
+        p2p_max_active_completions: None,
         p2p_pending_dag_ttl_secs: None,
         p2p_rebroadcast_on_merge: None,
         p2p_push_queue_capacity: None,
@@ -249,6 +250,7 @@ fn test_apply_to_config_all_flags() {
         p2p_max_pending_dags: Some(7),
         p2p_max_concurrent_dag_fetches: Some(2),
         p2p_max_active_car_serves: Some(3),
+        p2p_max_active_completions: Some(8),
         p2p_pending_dag_ttl_secs: Some(20),
         p2p_rebroadcast_on_merge: Some(true),
         p2p_push_queue_capacity: Some(48),
@@ -284,6 +286,7 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.net.p2p_max_pending_dags, 7);
     assert_eq!(config.net.p2p_max_concurrent_dag_fetches, 2);
     assert_eq!(config.net.p2p_max_active_car_serves, 3);
+    assert_eq!(config.net.p2p_max_active_completions, 8);
     assert_eq!(config.net.p2p_pending_dag_ttl_secs, 20);
     assert!(config.net.p2p_rebroadcast_on_merge);
     assert_eq!(config.net.p2p_push_queue_capacity, 48);
@@ -470,6 +473,7 @@ const P2P_START_FLAGS: &[&str] = &[
     "p2p-max-pending-dags",
     "p2p-max-concurrent-dag-fetches",
     "p2p-max-active-car-serves",
+    "p2p-max-active-completions",
     "p2p-pending-dag-ttl-secs",
     "p2p-rebroadcast-on-merge",
     "p2p-push-queue-capacity",
@@ -614,6 +618,29 @@ fn every_start_flag_has_a_check_or_explicit_runtime_exemption() {
 }
 
 type LocalCallback = fn();
+
+/// The setting is read from `config.yaml` and from the flag, which wins.
+#[test]
+fn the_completion_capacity_is_read_from_the_file_and_the_flag() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.yaml"),
+        "net:\n  p2p_max_active_completions: 7\n",
+    )
+    .unwrap();
+    let rootdir = root.path().to_str().unwrap();
+    let flag = ["--p2p-max-active-completions", "5"];
+    for (flags, expected) in [(&flag[..0], 7), (&flag[..], 5)] {
+        let args = ["defradb", "--rootdir", rootdir, "start"];
+        let cli = Cli::try_parse_from(args.iter().chain(flags)).unwrap();
+        let mut config = Config::load(&cli).unwrap();
+        let Command::Start(start) = &cli.command else {
+            panic!("expected start command");
+        };
+        start.apply_to_config(&mut config).unwrap();
+        assert_eq!(config.net.p2p_max_active_completions, expected);
+    }
+}
 
 /// `defradb start --pinc-max-connections <n>` with `n` outside 1 to 65536
 /// exits before the node starts, with the config check's words, and writes

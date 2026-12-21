@@ -237,7 +237,7 @@ fn rootdir_selects_config_file() {
     stored.datastore.path = "selected-data".into();
     fs::write(
         rootdir.path().join("config.yaml"),
-        serde_yaml::to_string(&stored).unwrap(),
+        serde_saphyr::to_string(&stored).unwrap(),
     )
     .unwrap();
     let cli = Cli::try_parse_from([
@@ -424,8 +424,8 @@ fn test_keyring_path_relative() {
 #[test]
 fn test_config_serialization_roundtrip() {
     let original = Config::default();
-    let yaml = serde_yaml::to_string(&original).unwrap();
-    let deserialized: Config = serde_yaml::from_str(&yaml).unwrap();
+    let yaml = serde_saphyr::to_string(&original).unwrap();
+    let deserialized: Config = serde_saphyr::from_str(&yaml).unwrap();
 
     assert_eq!(original.log.level, deserialized.log.level);
     assert_eq!(original.datastore.store, deserialized.datastore.store);
