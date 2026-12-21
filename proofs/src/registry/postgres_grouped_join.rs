@@ -35,9 +35,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Postgres grouped join",
         name: "fold_exact / finish_exact: COUNT(*) counts rows, COUNT(field) counts values and SUM, AVG, MIN and MAX use non-null values or return NULL when there are none",
         axis: Lean,
-        anchor: "crates/database/pg-compat/src/handler/query_join/bind.rs BoundJoin::bind; crates/database/pg-compat/src/handler/query_join/grouped.rs AggregateState::add, AggregateState::finish, Budget::debit; crates/database/pg-compat/src/handler/query_join/predicate.rs key_predicate; crates/database/pg-compat/src/handler/query_join.rs WalkOn::build, encode_join_rows",
-        model_ref: "PgGroupedJoin.comparable_swap / fold_exact / finish_exact / mean_update / debit_exact / spend_exact",
+        anchor: "crates/database/pg-compat/src/handler/query_join/bind.rs BoundJoin::bind; crates/database/pg-compat/src/handler/query_join/grouped.rs Key::on, AggregateState::add, AggregateState::finish, Budget::debit; crates/database/pg-compat/src/handler/query_join/predicate.rs key_predicate; crates/database/pg-compat/src/handler/query_join.rs WalkOn::build, JoinRowEncoder::value, encode_join_rows",
+        model_ref: "PgGroupedJoin.comparable_swap / json_integer_match / json_string_ne_number / fold_exact / finish_exact / mean_update / debit_exact / spend_exact",
         tiers: &[Contract],
-        bound_by: "crates/database/pg-compat/src/handler/query_join/tests.rs grouped_join_encodes_values_and_nulls, grouped_join_preserves_integer_precision_and_distinct_values, grouped_join_float_keys_and_mean, grouped_join_yields_and_bounds_distinct_state",
+        bound_by: "crates/database/pg-compat/src/handler/query_join/tests.rs grouped_join_encodes_values_and_nulls, grouped_join_preserves_integer_precision_and_distinct_values, grouped_join_float_keys_and_mean, grouped_join_yields_and_bounds_distinct_state; tools/integration-test/tests/testo/pg_compat/grouped_join/numbers.rs joined_aggregates_preserve_real_and_nested_json_numbers, joins_match_json_numbers_but_not_numeric_strings",
     },
 ];

@@ -49,6 +49,26 @@ theorem comparable_swap (a b : Kind) : comparable a b ↔ comparable b a := by
   constructor <;> intro h <;> rcases h with h | ⟨x,y⟩ | ⟨x,y⟩ -- Check each direction and legal shape.
   all_goals first | exact Or.inl h.symm | exact Or.inr (Or.inl ⟨y,x⟩) | exact Or.inr (Or.inr ⟨y,x⟩) -- Reverse the evidence.
 
+-- Key::on in grouped.rs shares a float key only when converting back recovers the JSON integer.
+-- Even if two integers round to the same float, only the exact integer can match it.
+theorem json_integer_match (n : Int) (rounded target : Nat) (recover : Nat → Int) -- Tickets name integral floats.
+    (exact : recover target = n → rounded = target) : -- An exactly represented integer rounds to itself.
+    (if recover rounded = n then some rounded else none) = some target ↔ recover target = n := by
+  constructor -- Check both false matches and lost matches.
+  · intro hit -- The keys matched.
+    split at hit -- Was the conversion exact?
+    · cases hit -- Matching tickets name the same float.
+      assumption -- The guard recovered the original integer.
+    · contradiction -- A withheld key cannot match.
+  · intro h -- The target represents this integer exactly.
+    simp [exact h, h] -- Rounding and recovering both succeed.
+
+-- JoinRowEncoder::value in query_join.rs sends JSON strings with quotes around the escaped bytes.
+-- A quoted string cannot be mistaken for a numeric token, even when their contents coincide.
+theorem json_string_ne_number (escaped digits : List Char) (first : Char) (numeric : first ≠ '"') :
+    ('"' :: escaped ++ ['"']) ≠ (first :: digits) := by -- A number starts with a digit or minus sign.
+  simp [Ne.symm numeric] -- The first characters alone distinguish the two tokens.
+
 structure State where -- The running totals after reading part of the stack.
   rows : Nat -- Count every receipt, even if its price is missing.
   priced : Nat -- Count only receipts with a price.
