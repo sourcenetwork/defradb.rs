@@ -29,6 +29,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Postgres signed literals",
+        name: "INV_Predicate",
+        axis: Tla,
+        anchor: "crates/database/pg-compat/src/bridge/expr.rs WhereFilter::literal, translate_where",
+        model_ref: "MC_PgSignedLiteral_{Green,Red_SkipRange}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/pg_compat/catalog/plus.rs prepared_plus_follows_the_column; crates/database/pg-compat/src/bridge/tests.rs quoted_operands_follow_the_column_before_signs_apply",
+    },
+    Property {
+        family: "Postgres signed literals",
         name: "INV_Type / INV_Value",
         axis: Tla,
         anchor: "crates/database/pg-compat/src/bridge/expr.rs typed_graphql_value",
@@ -38,7 +47,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Postgres signed literals",
-        name: "plus_preserves / minus_negates / cast_preserves / reject_non_number / text_plus / quoted_number_plus / signed_quoted_text / quoted_integer_checked / invalid_quoted_number / quoted_float_negates / predicate_preserves / predicate_rejects",
+        name: "plus_preserves / minus_negates / cast_preserves / reject_non_number / text_plus / quoted_number_plus / signed_quoted_text / quoted_integer_checked / invalid_quoted_number / quoted_float_negates / bare_integer_checked / predicate_preserves / predicate_rejects",
         axis: Lean,
         anchor: "crates/database/pg-compat/src/bridge/expr.rs typed_graphql_value, translate_binary_op, translate_where",
         model_ref: "PgSignedLiteral (lake build)",

@@ -140,7 +140,7 @@ fn with_at_rest_keys(
 }
 
 impl NodeBuilder {
-    #[cfg(all(test, feature = "p2p"))]
+    #[cfg(all(test, feature = "pinc-hub"))]
     pub(crate) fn with_test_kms_transport_wrapper(
         mut self,
         wrap: crate::assemble::TestKmsTransportWrapper,
@@ -383,6 +383,17 @@ impl NodeBuilder {
         self
     }
 
+    /// Configure remote Vera ACP with an operator-pinned ML-DSA transition.
+    #[cfg(feature = "vera")]
+    pub fn with_vera_transition(
+        mut self,
+        config: crate::VeraConfig,
+        finality: crate::Mldsa65FinalityConfig,
+    ) -> Self {
+        self.config.document_acp = DocumentAcpConfig::VeraTransition(config, finality);
+        self
+    }
+
     /// Use a document ACP provider the host built, for example one over a
     /// Vera node it runs itself. The node wires it as it wires
     /// [`with_vera`](Self::with_vera): verified access decisions without
@@ -532,6 +543,21 @@ impl NodeBuilder {
         gate: Arc<dyn db::index::build_gate::IndexBuildGate>,
     ) -> Self {
         self.config.index_build_gate = Some(crate::IndexBuildGateHandle(gate));
+        self
+    }
+
+    /// Hold every backup export's check at `gate` before each document, and
+    /// tell it when each export's task ends, so a test can watch an export
+    /// whose caller went away stop.
+    pub fn with_backup_export_gate(mut self, gate: Arc<dyn db::backup::ExportGate>) -> Self {
+        self.config.backup_export_gate = Some(crate::BackupExportGateHandle(gate));
+        self
+    }
+
+    /// Back the store up into `dir` when asked (`defra.backup.store`). A
+    /// node with a store on disk built without one refuses store backups.
+    pub fn with_backup_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.config.backup_dir = Some(dir.into());
         self
     }
 
@@ -921,6 +947,7 @@ impl NodeBuilder {
                 address: http_cfg.address,
                 request_timeout: crate::timeout_secs(http_cfg.request_timeout),
                 commit_timeout_ms: crate::timeout_millis(http_cfg.commit_timeout),
+                max_backup_size: http_cfg.max_backup_size,
                 query_limits,
                 no_signing: identity_only,
                 ..Default::default()
@@ -936,7 +963,6 @@ impl NodeBuilder {
             .with_pool(node.pool.clone())
             .with_client_arc(Arc::new(db::DbClient::new(
                 Arc::clone(&node.txn_registry),
-                node.runner.clone(),
                 Arc::clone(&node.document_acp),
                 query_limits,
             )));
@@ -958,7 +984,9 @@ impl NodeBuilder {
                 // without the management routes answers 503.
                 let server = server.with_purge_arc(node.purge.clone());
                 match http_cfg.collection_management {
-                    true => server.with_collection_mgmt_arc(collections),
+                    true => server
+                        .with_collection_mgmt_arc(collections)
+                        .with_purge_arc(node.purge.clone()),
                     false => server,
                 }
             };

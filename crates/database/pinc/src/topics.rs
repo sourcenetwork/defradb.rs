@@ -49,8 +49,7 @@ use p2p::transport::{MessageId, PeerId, TransportEvent};
 
 use super::addr::node_to_peer_id;
 use super::command::Reply;
-use super::endpoint::Node;
-use super::hub::MAX_TOPIC_MESSAGE;
+use super::endpoint::{Node, MAX_TOPIC_MESSAGE};
 use super::wire::pinc_error;
 
 /// How long a waiting publish holds for a member of its topic.
@@ -66,7 +65,7 @@ const JOIN_WAIT: Duration = Duration::from_secs(12);
 pub(super) const FANOUT_TTL: Duration = Duration::from_secs(60);
 
 /// The most topics held for publishes at once, so that publish holds take a
-/// small share of the endpoint's topic room (`hub::limits`, 4096 topics) and
+/// small share of the endpoint's topic room (`endpoint::limits`, 4096 topics) and
 /// the rest is left to the engine's subscriptions.
 const MAX_FANOUT: usize = 64;
 

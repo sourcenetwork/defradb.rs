@@ -18,6 +18,7 @@ impl<Cause> CapturedCause<Cause>
 where
     Cause: std::error::Error + 'static,
 {
+    #[cfg(any(test, feature = "pinc"))]
     pub(crate) fn new(source: Cause) -> Self {
         let message = source.to_string();
         Self {
@@ -60,14 +61,22 @@ impl<Cause> Eq for CapturedCause<Cause> where Cause: std::error::Error + 'static
 mod tests {
     use super::CapturedCause;
 
+    #[derive(Debug, thiserror::Error)]
+    enum SampleCause {
+        #[error("response timeout")]
+        ResponseTimeout,
+        #[error("connection closed")]
+        ConnectionClosed,
+    }
+
     #[test]
     fn cloning_retains_the_original_typed_cause() {
-        let failure = CapturedCause::new(p2p::Error::ResponseTimeout);
+        let failure = CapturedCause::new(SampleCause::ResponseTimeout);
         let cloned = failure.clone();
         assert!(std::ptr::eq(failure.cause(), cloned.cause()));
-        assert!(matches!(cloned.cause(), p2p::Error::ResponseTimeout));
+        assert!(matches!(cloned.cause(), SampleCause::ResponseTimeout));
         assert_eq!(failure, cloned);
         assert_eq!(failure.to_string(), "response timeout");
-        assert_ne!(failure, CapturedCause::new(p2p::Error::ConnectionClosed));
+        assert_ne!(failure, CapturedCause::new(SampleCause::ConnectionClosed));
     }
 }

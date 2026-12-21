@@ -15,7 +15,10 @@
 //! - `builder_field_kinds`: Field kind resolution
 //! - `field_type_refusal`: Field type declarations that are refused
 //! - `chunk`: Generated `@chunk` collections and list fields
+//! - `pieces`: `@pieces` settings on `Blob` fields
 //! - `helpers`: Shared parsing utilities
+//! - `prescan`: Pre-parse scanning for missing field types and empty types
+//! - `word_char`: Unicode `\w` character predicate for pre-scanning
 
 mod builder;
 mod builder_cycles;
@@ -26,8 +29,11 @@ mod field_type_refusal;
 mod fields;
 mod helpers;
 mod parser;
+mod pieces;
+mod prescan;
 mod validation;
 mod warnings;
+mod word_char;
 
 pub use directives::ParsedDirectives;
 pub use field_type_refusal::{

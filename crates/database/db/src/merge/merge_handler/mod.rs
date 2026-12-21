@@ -5,6 +5,12 @@
 
 mod authorization;
 mod batch;
+
+/// The skip of a field block merged on its own whose owning document it
+/// cannot tell: the block is applied when its composite merges, which names
+/// it. A restore merges that composite after it, in file order.
+pub(crate) const FIELD_BLOCK_MERGED_VIA_COMPOSITE: &str =
+    "field block has no unambiguous owner; merged via its composite";
 mod block_reads;
 mod chunk_identity;
 mod chunk_signer;
@@ -16,6 +22,7 @@ pub mod composite_persist;
 mod create_gate;
 mod definition;
 mod definition_chunks;
+mod definition_pieces;
 mod dispatch;
 mod doc_identity;
 mod encryption;
@@ -65,7 +72,7 @@ use defra_core::block::{
     Block, CollectionDefinitionDeltaPayload, CrdtDelta, FieldDefinitionDeltaPayload,
     IMMUTABLE_LINK_NAME,
 };
-use defra_core::merge::{BlockMetadata, MergeErrorDisposition, MergeHandler, MergeOutcome};
+use defra_core::merge::{BlockMetadata, MergeErrorDisposition, MergeOutcome};
 use document::{DocID, Document, NormalValue};
 use events::{MergeCompleteData, Message, Update};
 use schema::{
@@ -190,6 +197,12 @@ pub struct DbMergeHandler {
     /// same post-merge path as a first-attempt merge.
     redriven_sink:
         Arc<regolith::sync::OnceCell<Arc<dyn crate::merge::governance::RedrivenMergeSink>>>,
+    /// The caller a backup import merges for, when it merges for one: every
+    /// merge checks inside its transaction that the caller may still import
+    /// (`defra.backup.car.import`), so a revoked `backup-import` stops the
+    /// import before it commits a document, not one batch later.
+    #[cfg(not(target_arch = "wasm32"))]
+    import_caller: Option<Arc<defra_core::RequestContext>>,
 }
 
 impl Clone for DbMergeHandler {
@@ -218,6 +231,8 @@ impl Clone for DbMergeHandler {
             recorded_wakes: Arc::clone(&self.recorded_wakes),
             rejected_governed: Arc::clone(&self.rejected_governed),
             redriven_sink: Arc::clone(&self.redriven_sink),
+            #[cfg(not(target_arch = "wasm32"))]
+            import_caller: self.import_caller.clone(),
         }
     }
 }
@@ -449,7 +464,19 @@ impl DbMergeHandler {
             recorded_wakes: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             rejected_governed: Arc::new(cid_set()),
             redriven_sink: Arc::new(regolith::sync::OnceCell::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            import_caller: None,
         }
+    }
+
+    /// Merge for the caller a backup import runs as: every merge checks in
+    /// its own transaction that `caller` may still import, so a revoked
+    /// `backup-import` stops the import before it commits a document.
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "car-backup")))]
+    pub(crate) fn with_import_caller(&self, caller: Arc<defra_core::RequestContext>) -> Self {
+        let mut handler = self.clone();
+        handler.import_caller = Some(caller);
+        handler
     }
 
     /// Lower the deferred index's capacity, so a test can reach the

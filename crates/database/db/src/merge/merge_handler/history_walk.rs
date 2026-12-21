@@ -112,6 +112,7 @@ impl DbMergeHandler {
                     context,
                     generation,
                     reason,
+                    refusal: None,
                 })));
             }
             let more = cleanup(store, root, budget, &mut progress).await?;
@@ -250,7 +251,15 @@ impl DbMergeHandler {
                             "cyclic composite history".into(),
                         ))
                     }
-                    None => {}
+                    None => {
+                        // A restore has no peer to fetch a parent from: one
+                        // it does not hold is history the backup left out.
+                        if metadata.is_restore
+                            && !self.blockstore.has(parent).await.map_err(storage_error)?
+                        {
+                            return Err(MergeError::RestoreMissingParent(Box::new((cid, *parent))));
+                        }
+                    }
                 }
                 frame.next += 1;
                 rewrite_bookkeeping(

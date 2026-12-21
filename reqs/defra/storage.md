@@ -330,6 +330,14 @@ With one block fetched an hour before the cutoff, one fetched an hour after it, 
 
 A block nominated by the sweep whose merge commits before the sweep deletes it is kept, and is not counted as reclaimed.
 
+# `defra.orphan_gc.import`: A running import keeps what it stored
+
+- **Parents:** ["defra.orphan_gc"]
+- **Scenarios:** ["backup::car_import::a_refused_imports_blocks_are_reclaimed_by_the_orphan_sweep", "db::block::orphan_gc::a_mark_written_before_imports_tagged_theirs_reads_as_a_fetch", "db::database::backup_import::the_orphan_sweep_leaves_what_a_running_import_stored", "db::database::backup_import::the_orphan_sweep_leaves_a_block_a_peer_fetched_that_a_running_import_needs", "db::database::backup_import::the_orphan_sweep_reclaims_what_a_refused_import_left", "db::block::orphan_gc::tests::a_decision_an_import_began_under_does_not_commit"]
+- **Scope:** "the refused import's leftovers are covered by testo on a persistent node with the sweep on; the sweep running beside a halted upload and a peer's deferred merge are db-crate integration tests, which drive the import turn and peer merge in process where testo cannot hold an upload mid-flight."
+
+A block backup import stores a document's blocks unmerged until the head that applies them merges, and a large file takes longer than the sweep's TTL. While an import runs on the node, the sweep leaves every block an import stored and has not merged, however old its mark, so the import finishes with every document whole; a block of the backup the node held unmerged before, a peer's fetch, is the import's once the import stores its batch, and a peer's merge that leaves a block unmerged does not take it from a running import. A sweep that began before an import and decides after the import began decides again. Once no import runs, a block a refused, failed or interrupted import stored and never merged is reclaimed like any other orphan block, and the import's own mark on it goes with it; a node that restarts counts no import running. An import's mark is the to-merge mark with the import's tag after its time; a mark a node wrote before imports tagged theirs (eight bytes of time) reads as a fetch's with its time, and the single `0xff` byte older builds wrote still holds none.
+
 # `defra.orphan_gc.resume`: The sweep resumes, and stops when cancelled
 
 - **Parents:** ["defra.orphan_gc"]
@@ -677,6 +685,13 @@ A document whose rooted DAG carries more than the 60 MiB single-reply budget rep
 - **Scenarios:** ["net::car_serve_admission::concurrent_spokes_catch_up_through_a_single_serve_lane"]
 
 A node serves at most `max_active_car_serves` CAR requests at once. A request that finds the lane full waits up to 500 ms in a room the size of the lane; one requester may fill at most one quarter of that room, with a minimum of one place. A freed slot goes to the waiting request whose requester has the fewest active serves, oldest first among equals. A request past its wait, or with no room, is answered busy, or has its stream closed if no rejection worker is free, and the requester retries another provider. Active serves are not capped per requester: the requester's `max_concurrent_dag_fetches` (four by default) bounds how many it starts, and only a released slot is granted fairly. With a one-serve hub and several spokes catching up together, every spoke converges and the hub reports a CAR-serve capacity of one.
+
+# `defra.p2p.completion_lane`: A node handles a configured number of completion events at once
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::completion_lane::the_configured_completion_capacity_reaches_the_node", "net::completion_lane::a_completion_capacity_out_of_range_is_brought_into_it", "a_document_sync_asks_as_many_peers_at_once_as_configured", "a_branchable_sync_asks_as_many_peers_at_once_as_configured", "max_active_completions_reaches_the_started_peer", "p2p_tests::sync_tuning_max_active_completions_reaches_node_dispatch_status"]
+
+A node handles at most `max_active_completions` completion events (fetch completions, replies, peers connecting and leaving) at once, 16 by default, and a document or branchable collection sync asks at most as many peers at once: with a limit of one, the second peer is asked only once the first has replied. Replies to management requests are handled in the same slots, so under a low limit a busy node can report one as timed out after 30 seconds although the peer applied it. The limit is `--p2p-max-active-completions` (`DEFRA_P2P_MAX_ACTIVE_COMPLETIONS`), `net.p2p_max_active_completions` in `config.yaml`, which the flag wins over, the FFI's `max_active_completions`, where 0 keeps the default, and `SyncTuning::max_active_completions` for a `defra-node` embedder. The node's sync status reports the limit it runs with as `request_dispatch.completion_capacity`. No value is refused: outside the FFI a value of 0 runs as 1, and a value above 288230376151711743 (2^58 - 1; 2^26 - 1 on a 32-bit node) runs as that limit.
 
 # `defra.p2p.large_update`: An update too large for gossip still replicates
 

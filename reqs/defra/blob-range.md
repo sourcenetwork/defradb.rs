@@ -1,0 +1,97 @@
+# `defra.blob.range`: Reading a byte range of a Blob value
+
+- **Parents:** ["defra.blob"]
+- **Status:** "proposed"
+
+A read names the document, the field and a byte range, and gets back exactly those bytes. A range read is `GET /api/v0/collections/<C>/document/<docID>/blob/<field>` with a `Range` header on the request, and the same bytes are what `bytes(offset:, length:)` answers in GraphQL (`defra.blob.read.slice`). For a cut value the piece list turns the range into the pieces under it, so a player that seeks into a big value reads the pieces at its position rather than the whole value; for an inline value the range is a slice of the bytes its field's block carries (`defra.blob.inline`). The read runs outside a transaction and fetches pieces it does not hold as it goes.
+
+# `defra.blob.range.http`: A `Range` request answers 206 with those bytes
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+`GET /api/v0/collections/Recording/document/<docID>/blob/audio` with `Range: bytes=0-1023` over a `Recording` whose `audio` is 307200 bytes answers 206, `Content-Type: application/octet-stream`, `Content-Length: 1024` and `Content-Range: bytes 0-1023/307200`, with exactly the value's first 1024 bytes. A request for the whole value without a `Range` header answers 200 with `Accept-Ranges: bytes` and `Content-Length: 307200`, and no `Content-Range`, since that header is defined for a 206 and a 416 only. A request for a suffix, `Range: bytes=-1024`, answers the value's last 1024 bytes with `Content-Range: bytes 306176-307199/307200`, and `Range: bytes=307200-` is refused (`defra.blob.range.past_end`). The empty value of `defra.blob.empty` answers every `Range` request, `bytes=0-0` included, 200 with `Content-Length: 0` and an empty body, since it has no byte a range could name, and no 416. The request may also name the version it wants in a `version` query parameter holding a commit CID (`defra.piece.access.request`), and without it the version is the document's current one.
+
+# `defra.blob.range.mid_stream`: A failure after the response began ends the stream
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+A read answers 503 before it sends any byte when a piece it needs has no reachable holder (`defra.blob.partial.offline`), and a response already begun cannot become that 503. So a read sends its 206 only once every piece under the range is either local or being fetched from a holder that answered, and should a later piece still turn out unreachable, the stream ends short of its `Content-Length` and the caller sees a broken response rather than a whole one: over a value whose first piece is local and whose second piece is held only by a peer that drops the connection, a `Range: bytes=0-8191` request over two 4096-byte pieces answers 206 with `Content-Length: 8192`, sends the first piece's 4096 bytes, and its body ends there; the client reads that as a failed transfer of 8192 bytes, never as the 8192 bytes they asked for, and the same request once the second piece is local answers 206 with every byte.
+
+# `defra.blob.range.pieces`: A range read reads only the pieces under it
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+A range read walks the piece list to the range's offset and reads only the pieces that hold the range, with two exceptions: the read-ahead of `defra.blob.partial.read_ahead`, which an open reader fetches ahead of the position it is returning and does not read for the answer (an HTTP request does none), and the piece that holds the nonce of an encrypted field, which a read of such a field fetches for the range's first byte so it can decrypt it (`defra.piece.access.encrypted`). A `Range: bytes=1048576-1049599` request over a 64 MiB value cut at `@pieces(min: 128, avg: 128, max: 128)`, whose list is 512 pieces of 131072 bytes, reads the one piece that holds those bytes — the ninth, covering 1048576 to 1179647 — and a node that holds only that piece answers it. An inline value reads no piece at all.
+
+# `defra.blob.range.stored`: A stored-bytes request is measured in stored bytes
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+A request that asks a peer for a value's stored bytes, marked by `bytes=stored` (`defra.piece.access.request`, `defra.piece.fetch.verify`), is measured against the stored length throughout. `bytes=stored` with no `version` reads the document's current version, as a plain read does: its range bounds, its 416 check and its `Content-Range` total all use the number of stored bytes, which for an unencrypted field is the value's `size` and for an encrypted field its `size` plus the 12 nonce bytes and the 16 tag bytes (`defra.piece.access.encrypted`). A plain read keeps the plain length and the 416 rule of `defra.blob.range.past_end` unchanged. Over a 131072-byte encrypted value, whose stored length is 131100: `bytes=stored` with `Range: bytes=131072-131099` answers 206 with those 28 stored bytes and `Content-Range: bytes 131072-131099/131100`, so a node missing the last piece fetches it and can check the whole value's tag; `bytes=stored` with `Range: bytes=0-131099` answers 206 with the whole stored value and `Content-Range: bytes 0-131099/131100`; and `bytes=stored` with `Range: bytes=131100-` answers 416 with `Content-Range: bytes */131100` and the body `{"error": "range not satisfiable: requested 131100-, size 131100"}`. The same three requests without `bytes=stored` are measured against 131072, so `Range: bytes=131072-131099` is the 416 of `defra.blob.range.past_end` and never a 206.
+
+# `defra.blob.range.memory`: A range read holds one piece in memory
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+A range read loads one piece at a time, so its memory follows the piece and not the size of the value: a request for the whole 4 GiB value grows the node's memory by about one piece while it streams the answer. A `GET /api/v0/collections/Recording/document/<docID>/blob/audio` with no `Range` header over a 4 GiB value answers 200 with `Content-Length: 4294967296`, and the node's memory grows by less than 16 MiB while it answers.
+
+# `defra.blob.range.stitch`: A range across pieces comes back in order
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+A range that crosses piece boundaries returns its pieces stitched in list order, with no piece repeated and no byte skipped: a `Range: bytes=131000-131200` request over a value whose pieces end at 131072 answers those 201 bytes, taken from the end of the first piece and the start of the second.
+
+# `defra.blob.range.repeat`: A repeated range read is served from the pieces already held
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+A second request for a range whose pieces are already local returns its bytes without fetching a piece again: after a `Range: bytes=0-1023` request to a node holding the value's list but no piece, a second request for the same range answers the same bytes and asks no peer for a piece.
+
+# `defra.blob.range.reader`: The embedded API and the FFI read a Blob with seek
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+The embedded Rust API and the C API give a reader with seek and read, so an app streams a value start to end without holding it whole. Seeking to offset 1048576 and reading 1024 bytes gives the same bytes `GET /api/v0/collections/Recording/document/<docID>/blob/audio` with `Range: bytes=1048576-1049599` answers 206 with, and the same bytes `bytes(offset: 1048576, length: 1024)` answers in GraphQL. The reader loads the pieces under the range it answers and no others: over a 4 GiB value, opening the reader, seeking to `4294967296 - 1048576` and reading 4096 bytes grows the node's memory by about one piece and not by the value, it reads the pieces that hold those bytes rather than the value's first piece, and a seek backwards to offset 0 afterwards answers the value's first bytes without the value ever being held whole (`defra.blob.range.pieces`). The reader's own `size` and its seek past the end answer as a range read does: `size` is the value's `size`, and a read at `size` or beyond returns no bytes, as a reader at its end does.
+
+# `defra.blob.range.whole`: A player streams a value start to end
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+A player that walks a value with range reads from its first byte to its last gets the value's bytes in order, and the node never holds the whole value to answer. A walk of a 4 GiB value in 1 MiB requests returns the bytes the upload sent, joined, and the node's memory stays about one piece: 4096 requests of `Range: bytes=<start>-<start+1048575>` each answer 206 with `Content-Range: bytes <start>-<start+1048575>/4294967296`, their bodies joined are the value byte for byte, and the node's memory stays under 16 MiB for the whole walk. Every request of a walk names the same version in its `version` query parameter (`defra.piece.access.request`), so a write that changes the field between two of them changes no byte of the walk: with the field updated from `<A>` to `<B>` between the first request and the second, the walk's remaining requests name the commit that named `<A>` and their bodies join with the first to give `<A>` byte for byte. A walk whose requests name no version is not bound this way and may read a newer value part way, so a client that walks a value across writes names the version it began on.
+
+# `defra.blob.range.past_end`: A range past the end answers 416
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+`Range: bytes=307200-` over a value of 307200 bytes, or any range that starts at or after its end, answers 416 with `Content-Range: bytes */307200` and the body `{"error": "range not satisfiable: requested 307200-, size 307200"}`, except over the empty value, which answers 200 as `defra.blob.range.http` says. A range whose start is inside the value and whose end is past it is served to the end, as HTTP requires, and is not refused.
+
+# `defra.blob.range.bad`: An unparsable `Range` header answers 400
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+`Range: bytes=abc-def` and a `bytes` range with no valid first or last position answer 400 with the body `{"error": "invalid range header: <header>"}` and no bytes. A `Range` header in a unit the node does not serve is ignored, as HTTP requires, so `Range: items=0-10` answers the whole value 200 exactly as a request with no `Range` header does, and a header with no unit at all is refused 400 as above. The node answers the whole value only when it is sent no `Range` header, or one in another unit, and never ignores a `bytes` range it cannot read.
+
+# `defra.blob.range.unknown`: An unknown document or field answers 404
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+A request for a docID no document has answers 404 with the body `{"error": "document not found or not authorized: <docID>"}`, and so does a request for a document the caller may not read. A request naming a field the collection does not have answers 404 with the body `{"error": "field not found: Recording.bogus"}`, and a request naming a collection that does not exist answers 404 with the body `{"error": "Collection 'Bogus' not found"}`.
+
+# `defra.blob.range.not_blob`: A field that is not a `Blob` answers 400
+
+- **Parents:** ["defra.blob.range"]
+- **Scenarios:** []
+
+A `GET /api/v0/collections/Recording/document/<docID>/blob/title` over a `title: String` field answers 400 with the body `{"error": "field is not a Blob. Field: Recording.title"}`, and the same request over a `Blob` field that holds no value answers 404 with the body `{"error": "field has no value. Field: Recording.audio"}`.

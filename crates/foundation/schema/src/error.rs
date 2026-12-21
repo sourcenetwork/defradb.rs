@@ -100,6 +100,9 @@ pub enum SchemaError {
 
     #[error("field name {0} is reserved")]
     ReservedFieldName(String),
+
+    #[error(transparent)]
+    PieceSettings(Box<crate::PieceSettingsError>),
 }
 
 impl From<serde_json::Error> for SchemaError {
@@ -111,6 +114,12 @@ impl From<serde_json::Error> for SchemaError {
 impl From<String> for SchemaError {
     fn from(message: String) -> Self {
         Self::DefinitionValidation(message)
+    }
+}
+
+impl From<crate::PieceSettingsError> for SchemaError {
+    fn from(cause: crate::PieceSettingsError) -> Self {
+        Self::PieceSettings(Box::new(cause))
     }
 }
 

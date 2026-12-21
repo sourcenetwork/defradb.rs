@@ -8,7 +8,7 @@ use defra_core::{RequestContext, TxnId};
 
 use super::NodeCore;
 use crate::acp_ops::transactional::Relationship;
-use crate::{RelationshipChange, Result};
+use crate::{run_on_pool, RelationshipChange, Result};
 
 impl NodeCore<'_> {
     /// Add a document relationship as the caller `context` names, in its
@@ -31,19 +31,17 @@ impl NodeCore<'_> {
             relation.to_owned(),
             target.to_owned(),
         );
-        self.node
-            .on_acp(move || async move {
-                ops.add_dac_actor_relationship(
-                    &context,
-                    &identity,
-                    &collection,
-                    &doc_id,
-                    &relation,
-                    &target,
-                )
-                .await
-            })
+        run_on_pool!(self.node.acp_pool(), async move {
+            ops.add_dac_actor_relationship(
+                &context,
+                &identity,
+                &collection,
+                &doc_id,
+                &relation,
+                &target,
+            )
             .await
+        })
     }
 
     /// [`Self::add_dac_actor_relationship`] or
@@ -68,22 +66,20 @@ impl NodeCore<'_> {
             relation.to_owned(),
             target.to_owned(),
         );
-        self.node
-            .on_acp(move || async move {
-                ops.change_dac_actor_relationship(
-                    &context,
-                    &identity,
-                    crate::acp_ops::transactional::Relationship {
-                        collection: &collection,
-                        doc_id: &doc_id,
-                        relation: &relation,
-                        target: &target,
-                    },
-                    delete,
-                )
-                .await
-            })
+        run_on_pool!(self.node.acp_pool(), async move {
+            ops.change_dac_actor_relationship(
+                &context,
+                &identity,
+                crate::acp_ops::transactional::Relationship {
+                    collection: &collection,
+                    doc_id: &doc_id,
+                    relation: &relation,
+                    target: &target,
+                },
+                delete,
+            )
             .await
+        })
     }
 
     /// Every relationship on a document, for the authenticated caller when it
@@ -102,12 +98,10 @@ impl NodeCore<'_> {
         let context = context.clone();
         let ops = std::sync::Arc::clone(&self.node.acp_ops);
         let (collection, doc_id) = (collection.to_owned(), doc_id.to_owned());
-        self.node
-            .on_acp(move || async move {
-                ops.list_dac_relationships(&context, &identity, &collection, &doc_id)
-                    .await
-            })
-            .await
+        run_on_pool!(self.node.acp_pool(), async move {
+            ops.list_dac_relationships(&context, &identity, &collection, &doc_id)
+                .await
+        })
     }
 
     pub(crate) async fn observe_dac_actor_relationship(
@@ -130,21 +124,19 @@ impl NodeCore<'_> {
             relation.to_owned(),
             target.to_owned(),
         );
-        self.node
-            .on_acp(move || async move {
-                ops.observe_dac_actor_relationship(
-                    &context,
-                    &identity,
-                    crate::acp_ops::transactional::Relationship {
-                        collection: &collection,
-                        doc_id: &doc_id,
-                        relation: &relation,
-                        target: &target,
-                    },
-                )
-                .await
-            })
+        run_on_pool!(self.node.acp_pool(), async move {
+            ops.observe_dac_actor_relationship(
+                &context,
+                &identity,
+                crate::acp_ops::transactional::Relationship {
+                    collection: &collection,
+                    doc_id: &doc_id,
+                    relation: &relation,
+                    target: &target,
+                },
+            )
             .await
+        })
     }
 
     /// Delete a document relationship as the caller `context` names, in its
@@ -167,19 +159,17 @@ impl NodeCore<'_> {
             relation.to_owned(),
             target.to_owned(),
         );
-        self.node
-            .on_acp(move || async move {
-                ops.delete_dac_actor_relationship(
-                    &context,
-                    &identity,
-                    &collection,
-                    &doc_id,
-                    &relation,
-                    &target,
-                )
-                .await
-            })
+        run_on_pool!(self.node.acp_pool(), async move {
+            ops.delete_dac_actor_relationship(
+                &context,
+                &identity,
+                &collection,
+                &doc_id,
+                &relation,
+                &target,
+            )
             .await
+        })
     }
 
     /// Change a relationship in the node-owned transaction `id` for an actor
@@ -207,22 +197,20 @@ impl NodeCore<'_> {
             relation.to_owned(),
             target.to_owned(),
         );
-        self.node
-            .on_acp(move || async move {
-                ops.change_dac_relationship_for_in_txn(
-                    &transaction_context,
-                    &actor,
-                    Relationship {
-                        collection: &collection,
-                        doc_id: &doc_id,
-                        relation: &relation,
-                        target: &target,
-                    },
-                    delete,
-                )
-                .await
-            })
+        run_on_pool!(self.node.acp_pool(), async move {
+            ops.change_dac_relationship_for_in_txn(
+                &transaction_context,
+                &actor,
+                Relationship {
+                    collection: &collection,
+                    doc_id: &doc_id,
+                    relation: &relation,
+                    target: &target,
+                },
+                delete,
+            )
             .await
+        })
     }
 
     /// [`Self::change_dac_actor_relationship_for`] adding the relationship;
@@ -276,12 +264,10 @@ impl NodeCore<'_> {
         let actor = actor.clone();
         let ops = Arc::clone(&self.node.acp_ops);
         let edge = edge.clone();
-        self.node
-            .on_acp(move || async move {
-                ops.change_nac_source_for_in_txn(&transaction_context, &actor, &edge)
-                    .await
-            })
-            .await
+        run_on_pool!(self.node.acp_pool(), async move {
+            ops.change_nac_source_for_in_txn(&transaction_context, &actor, &edge)
+                .await
+        })
     }
 }
 

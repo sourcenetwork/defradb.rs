@@ -93,10 +93,10 @@ fn assert_gql_refused(response: &query::QueryResponse, expected_perm: &str) {
 
 struct ScopedHarness {
     db: Arc<DB>,
-    nac: Arc<NacManager<PersistentZanzibarStore>>,
+    nac: Arc<NacManager>,
     registry: Arc<DbTransactionRegistry>,
-    runner: Arc<QueryRunner<db::LensedAutoCommitFetcher, DbTransactionRegistry>>,
-    rest: RestOperationsImpl<db::LensedAutoCommitFetcher, DbTransactionRegistry>,
+    runner: Arc<QueryRunner>,
+    rest: RestOperationsImpl,
 }
 
 async fn harness() -> ScopedHarness {
