@@ -10,10 +10,21 @@ pub use lens_sdk;
 pub use lens_sdk::StreamOption;
 pub use serde_json::Value;
 
+/// Why a passthrough lens failed.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The input document could not be read.
+    #[error("{0}")]
+    Input(#[from] lens_sdk::error::Error),
+}
+
+/// What a passthrough lens returns.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
 /// Yields the next input document unchanged.
 pub fn passthrough(
     iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<Value>>>,
-) -> lens_sdk::Result<StreamOption<Value>> {
+) -> Result<StreamOption<Value>> {
     match iter.next() {
         Some(item) => Ok(match item? {
             Some(doc) => StreamOption::Some(doc),

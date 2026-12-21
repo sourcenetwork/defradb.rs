@@ -336,6 +336,7 @@ version = "0.1.0"
 dependencies = [
  "lens_sdk",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]
