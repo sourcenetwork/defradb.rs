@@ -177,17 +177,27 @@ where
         )?;
         let (cid, bytes) = revision.block()?;
         let policy_id = policy_id.to_owned();
+        let requests = self.owed.requests.clone();
         self.transact_db(move |txn| {
-            let (policy_id, bytes) = (policy_id.clone(), bytes.clone());
+            let (policy_id, bytes, requests) = (policy_id.clone(), bytes.clone(), requests.clone());
             Box::pin(async move {
-                put_revision(
-                    &txn.systemstore()?,
-                    &txn.blockstore()?,
+                let systemstore = txn.systemstore()?;
+                let stores = crate::access::relationships::Stores::of(&systemstore);
+                let before = crate::access::relationships::records_of(&stores, &policy_id)
+                    .await
+                    .map_err(|e| crate::Error::Other(e.to_string()))?;
+                put_revision(&systemstore, &txn.blockstore()?, &policy_id, &cid, &bytes).await?;
+                // A revision that wins a fork against one already followed
+                // undoes the bumps to the losing side, here as on a peer.
+                crate::access::relationships::records_stored(
+                    &stores,
                     &policy_id,
-                    &cid,
-                    &bytes,
+                    before.as_ref(),
+                    Some(&requests),
                 )
                 .await
+                .map_err(|e| crate::Error::Other(e.to_string()))?;
+                Ok(())
             })
         })
         .await?;

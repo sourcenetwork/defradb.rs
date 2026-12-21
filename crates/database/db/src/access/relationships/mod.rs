@@ -27,6 +27,7 @@ mod keys;
 mod materialize;
 mod prepare;
 mod record;
+mod records;
 mod store;
 
 pub use api::ReceivedOperations;
@@ -50,4 +51,5 @@ pub(crate) use judge::{current, judge_again};
 pub(crate) use materialize::engine_policy;
 pub(crate) use prepare::{prepare, Prepared};
 pub(crate) use record::record;
+pub(crate) use records::{records_of, records_stored};
 pub(crate) use store::{writing_heads, Stores};

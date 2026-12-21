@@ -14,8 +14,8 @@ use crate::access::dac::revision::{
     held_chain, holds_policy, policy_id, put_revision, PolicyRevision,
 };
 use crate::access::relationships::{
-    bind_first_block, created_of, judge_again, keep_first_block, read_first_block, record,
-    ActionBody, Created, OperationBlocks, Stores,
+    bind_first_block, created_of, keep_first_block, read_first_block, record, records_of,
+    records_stored, ActionBody, Created, OperationBlocks, Stores,
 };
 use crate::collection::identity::{held_versions, put_version, CollectionVersionRecord};
 use crate::database::DB;
@@ -46,6 +46,9 @@ where
                     policy_arrived: !holds_policy(&systemstore, policy).await?,
                     ..ReceivedBundle::default()
                 };
+                let before = records_of(&Stores::of(&systemstore), policy)
+                    .await
+                    .map_err(|e| Error::Other(e.to_string()))?;
                 take_revisions(&db, txn, &bundle, &mut received).await?;
                 received.policy_arrived &= holds_policy(&systemstore, policy).await?;
                 take_versions(&db, &systemstore, &blockstore, &bundle, &mut received).await?;
@@ -54,16 +57,9 @@ where
                 }
                 let stores = Stores::of(&systemstore);
                 if !received.revisions_stored.is_empty() || !received.versions_stored.is_empty() {
-                    judge_again(&stores, policy)
+                    records_stored(&stores, policy, before.as_ref(), Some(&requests))
                         .await
                         .map_err(|e| Error::Other(e.to_string()))?;
-                    crate::access::documents::owed::owe_judgements(
-                        &systemstore,
-                        policy,
-                        Some(&requests),
-                    )
-                    .await
-                    .map_err(|e| Error::Other(e.to_string()))?;
                 }
                 take_first_blocks(&db, &stores, &bundle, &mut received).await?;
                 let operations: Vec<OperationBlocks> =
@@ -442,14 +438,11 @@ where
     let Some(chain) = chain else {
         return Revision::Waits;
     };
+    // A version on a revision that lost a fork is stored all the same: a
+    // node that took it in before it learnt of the fork holds it too, and
+    // the lookup leaves it out of force on both.
     if !chain.revisions.contains_key(&body.revision) {
         return Revision::Waits;
-    }
-    if chain.chain.void().contains(&body.revision) {
-        return refused(format!(
-            "it is on revision {} of policy {}, which lost a fork",
-            body.revision, body.policy
-        ));
     }
     match body.follows {
         None => {

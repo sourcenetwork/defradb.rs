@@ -29,10 +29,12 @@ impl Domain for AcpDomain {
 pub struct PolicyLookup {
     pub policy: PolicyChain,
     /// Version record CID to the position of its revision on the chain in
-    /// force. A version in force whose revision is void is absent.
+    /// force, for each version in force. A version on a void revision is
+    /// never in force.
     pub versions: BTreeMap<Cid, usize>,
     pub collections: BTreeMap<String, Collection<AcpDomain>>,
-    /// Each collection's versions, settled by the fork rule.
+    /// Each collection's accepted versions, settled by the fork rule: those
+    /// on a revision in force and following only such versions.
     pub version_chains: BTreeMap<String, Chain<Cid>>,
     /// Every version record of the policy's collections, by CID.
     pub records: BTreeMap<Cid, super::CollectionVersionRecord>,
@@ -95,9 +97,19 @@ pub(crate) async fn lookup_in(
     };
     for collection_id in policy_collections(systemstore, policy_id).await? {
         let records = held_versions(systemstore, blockstore, &collection_id).await?;
+        // A version on a revision that lost a fork is kept, as the evidence
+        // of the fork, but is not accepted: it takes no part in the fork
+        // rule of the collection's versions, and what follows it is detached.
+        let accepted = |record: &super::CollectionVersionRecord| {
+            lookup
+                .policy
+                .chain
+                .position(&record.body.revision)
+                .is_some()
+        };
         let Some((first_cid, first)) = records
             .iter()
-            .filter(|(_, record)| record.body.follows.is_none())
+            .filter(|(_, record)| record.body.follows.is_none() && accepted(record))
             .min_by_key(|(cid, _)| **cid)
         else {
             continue;
@@ -106,6 +118,7 @@ pub(crate) async fn lookup_in(
             first_cid,
             records
                 .iter()
+                .filter(|(_, record)| accepted(record))
                 .map(|(cid, record)| (*cid, record.body.follows)),
         );
         let Some(start) = lookup.policy.chain.position(&first.body.revision) else {
