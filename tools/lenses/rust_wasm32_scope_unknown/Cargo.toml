@@ -1,0 +1,14 @@
+[package]
+name = "rust-wasm32-scope-unknown"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json.workspace = true
+lens_sdk.workspace = true
+
+[lints]
+workspace = true
