@@ -6,7 +6,7 @@
 use crate::error::{Error, Result};
 use crate::index::backfill::BACKFILL_BATCH_DOCS;
 pub use crate::search::EmbeddingClientConfig;
-use crate::txn::DbTxn;
+use crate::txn::{DbTxn, ViewAcpCleanupClaim};
 use crate::NacManagerApi;
 use cid::Cid;
 use datastore::BasicTxn;
@@ -51,6 +51,12 @@ pub struct DbOptions {
     /// - Authenticating with the ACP (Access Control Policy) system
     /// - Identifying this node in P2P interactions
     pub node_identity: Option<Arc<RawIdentity>>,
+    /// The DID of a node identity whose key this process does not hold: a
+    /// node whose identity is a registered remote signer
+    /// (`defra.backup.car.seal`). The signing store holds its signer, and a
+    /// backup's trailer is sealed through it; without one the node has no
+    /// key here to seal with.
+    pub node_identity_did: Option<String>,
     /// Fallback OpenAI-compatible embedding base URL.
     pub embedding_url: String,
     /// Fallback embedding model name.
@@ -121,6 +127,7 @@ impl std::fmt::Debug for DbOptions {
                         .unwrap_or_else(|_| "<invalid>".to_string())
                 }),
             )
+            .field("node_identity_did", &self.node_identity_did)
             .field("embedding_url", &self.embedding_url)
             .field("embedding_model", &self.embedding_model)
             .field(
@@ -160,6 +167,14 @@ impl DbOptions {
     /// Sets the node identity from an Arc for this database.
     pub fn with_node_identity_arc(mut self, identity: Arc<RawIdentity>) -> Self {
         self.node_identity = Some(identity);
+        self
+    }
+
+    /// Sets the DID of a node identity whose key this process does not hold:
+    /// a node whose identity is a registered remote signer
+    /// (`defra.backup.car.seal`).
+    pub fn with_node_identity_did(mut self, did: impl Into<String>) -> Self {
+        self.node_identity_did = Some(did.into());
         self
     }
 
@@ -411,6 +426,7 @@ pub struct DB {
     remote_inputs: crate::remote_inputs::RemoteInputs,
     /// Where the database's P2P work (pushes, replays, retries) runs its
     /// network waits: the node's network runtime. Set once at startup.
+    #[cfg(feature = "p2p")]
     network: regolith::sync::OnceCell<p2p::network::Network>,
     /// Owning handle to the KMS durable blockstore. The KMS adapter
     /// (`DbEncBlockStore`) references this weakly to avoid the
@@ -463,6 +479,10 @@ pub struct DB {
     /// behind. The registry provides cancellation-safe mutual exclusion for
     /// operations running in this database instance.
     pub active_actions: Arc<crate::database::action::ActionRegistry>,
+    /// The live AddView ACP cleanups, by the collection object they own.
+    pub(crate) view_acp_cleanup_events: HopscotchMap<String, Arc<ViewAcpCleanupClaim>, RandomState>,
+    /// Names one live ACP cleanup so stale durable claims cannot be mistaken
+    /// for it.
     replication_runtime: Arc<replication::ReplicationRuntime>,
 }
 
@@ -628,6 +648,7 @@ impl DB {
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
+            #[cfg(feature = "p2p")]
             network: regolith::sync::OnceCell::new(),
             kms_blockstore: regolith::sync::OnceCell::new(),
             nac_manager: regolith::sync::OnceCell::new(),
@@ -639,6 +660,7 @@ impl DB {
             txn_broadcaster: regolith::sync::OnceCell::new(),
             peer_id: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
+            view_acp_cleanup_events: HopscotchMap::with_hasher(RandomState::default()),
             replication_runtime: Arc::default(),
         })
     }
@@ -698,9 +720,10 @@ impl DB {
     async fn finish_open(&self) -> Result<()> {
         self.check_stored_crdts().await?;
         self.load_collections().await?;
-        // Before any migration can rewrite an incompatible store, decide
-        // whether this build can read its index keys at all.
+        // Before any migration or recovery can rewrite an incompatible store,
+        // decide whether this build can read its index keys at all.
         self.check_index_format().await?;
+        self.recover_view_acp_cleanup_claims().await?;
         self.initialize_collection_roots().await?;
         self.initialize_migrations().await?;
         self.migrate_document_parts().await?;
@@ -874,17 +897,21 @@ impl DB {
     /// on-demand network runtime, and P2P work is refused
     /// ([`Error::NetworkNotSet`]).
     pub fn set_network(&self, edge: edge::Edge) {
-        let p2p = self
+        #[cfg(feature = "p2p")]
+        let already_set = self
             .network
             .set(p2p::network::Network::on(edge.clone()))
-            .is_ok();
-        if !self.remote_inputs.set_edge(edge) || !p2p {
+            .is_err();
+        #[cfg(not(feature = "p2p"))]
+        let already_set = false;
+        if !self.remote_inputs.set_edge(edge) || already_set {
             tracing::warn!("the database's network runtime was already set; keeping the first");
         }
     }
 
     /// Where the database's P2P work runs its network waits: the runtime
     /// [`set_network`](Self::set_network) set.
+    #[cfg(feature = "p2p")]
     pub fn network(&self) -> Result<p2p::network::Network> {
         self.network.get().cloned().ok_or(Error::NetworkNotSet)
     }
@@ -1256,23 +1283,16 @@ impl DB {
         F: WithTxnCallback<T>,
     {
         let txn = self.new_txn(readonly).await?;
-        let result = f(&txn);
-        match result {
+        match f(&txn) {
             Ok(value) => {
                 txn.commit().await?;
                 Ok(value)
             }
-            Err(e) => {
-                // Discard and log if it fails - return original error
-                if let Err(discard_err) = txn.discard() {
-                    tracing::warn!(
-                        error = %discard_err,
-                        original_error = %e,
-                        "Transaction discard failed after operation error"
-                    );
-                }
-                Err(e)
-            }
+            Err(error) => Err(discard_txn_on_error(
+                txn,
+                error,
+                "Transaction discard failed after operation error",
+            )),
         }
     }
 
@@ -1292,17 +1312,11 @@ impl DB {
                 txn.commit().await?;
                 Ok(value)
             }
-            Err(e) => {
-                // Discard and log if it fails - return original error
-                if let Err(discard_err) = txn.discard() {
-                    tracing::warn!(
-                        error = %discard_err,
-                        original_error = %e,
-                        "Transaction discard failed after async operation error"
-                    );
-                }
-                Err(e)
-            }
+            Err(error) => Err(discard_txn_on_error(
+                txn,
+                error,
+                "Transaction discard failed after async operation error",
+            )),
         }
     }
 
@@ -1417,6 +1431,13 @@ impl DB {
             .and_then(|id| id.did().ok())
     }
 
+    /// The DID a node identity's key is registered under, when this process
+    /// holds no key for it: the node whose backup trailer a remote signer
+    /// seals (`defra.backup.car.seal`).
+    pub fn node_identity_did(&self) -> Option<&str> {
+        self.options.node_identity_did.as_deref()
+    }
+
     /// The lens transform store this database runs its migrations on.
     /// The database's lens store: its epoch ticks run on `pool`'s deadline
     /// queue, or on a thread of their own without one.
@@ -1465,6 +1486,17 @@ where
     Fut: Future<Output = T>,
     CallbackImplementation: FnOnce(crate::txn::LentTxn) -> Fut + ?Sized,
 {
+}
+
+fn discard_txn_on_error(txn: DbTxn, error: Error, message: &'static str) -> Error {
+    if let Err(discard_err) = txn.discard() {
+        tracing::warn!(
+            error = %discard_err,
+            original_error = %error,
+            "{message}"
+        );
+    }
+    error
 }
 
 pub trait WithTxnCallback<T>: FnOnce(&DbTxn) -> Result<T> {}

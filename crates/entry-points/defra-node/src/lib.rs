@@ -101,6 +101,20 @@ mod transaction;
 mod vera_config;
 pub mod version;
 
+/// Run an async block returning [`crate::Result`] on `pool`, mapping worker
+/// transport failures through [`crate::Error::worker_pool_call`].
+macro_rules! run_on_pool {
+    ($pool:expr, $body:expr) => {{
+        let result: crate::Result<_> =
+            match workers::run_on($pool, workers::Target::LeastLoaded, move || $body).await {
+                Ok(res) => res,
+                Err(err) => Err(crate::Error::worker_pool_call(err)),
+            };
+        result
+    }};
+}
+pub(crate) use run_on_pool;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -163,7 +177,7 @@ pub use defra_pinc;
 /// Runs a pinc hub, which pinc topics travel through, and with
 /// [`PincHubConfig::relay`] the sessions of members that cannot reach each
 /// other directly.
-#[cfg(feature = "p2p")]
+#[cfg(feature = "pinc-hub")]
 pub use defra_pinc::{spawn_hub as spawn_pinc_hub, HubConfig as PincHubConfig};
 pub use dense_search::{DenseHybridSearchHit, DenseHybridSearchRequest, DenseHybridSearchResponse};
 pub use embedded_signer::{EmbeddedSigner, EmbeddedSignerError};
@@ -435,29 +449,15 @@ impl Node {
         self.request_path().admitted(work).await
     }
 
-    /// Runs the data-path call `make` builds on the database's worker pool
-    /// (in place on a worker, or without a pool). The request context the
-    /// call acts in travels inside it.
-    async fn on_pool<F, Fut, T>(&self, make: F) -> Result<T>
-    where
-        F: OnPoolCallback<Fut, T> + Send + 'static,
-        Fut: std::future::Future<Output = Result<T>> + 'static,
-        T: Send + 'static,
-    {
-        workers::run_on(self.pool.as_ref(), workers::Target::LeastLoaded, make)
-            .await
-            .map_err(Error::worker_pool_call)?
+    /// The database's worker pool, when one is running.
+    pub(crate) fn pool(&self) -> Option<&workers::Pool> {
+        self.pool.as_ref()
     }
 
-    /// Runs a document ACP call: on the pool when the ACP is the node's own
-    /// store, where it is made when the ACP is a remote provider.
-    async fn on_acp<F, Fut, T>(&self, make: F) -> Result<T>
-    where
-        F: OnPoolCallback<Fut, T> + Send + 'static,
-        Fut: std::future::Future<Output = Result<T>> + 'static,
-        T: Send + 'static,
-    {
-        self.ops().on_acp(make).await
+    /// The worker pool for document ACP calls: the database's pool when the
+    /// ACP is the node's own store, `None` when the ACP is a remote provider.
+    pub(crate) fn acp_pool(&self) -> Option<&workers::Pool> {
+        (!self.remote_acp).then_some(self.pool.as_ref()).flatten()
     }
 
     /// The context the node's own operations run in, and the owner of the
@@ -503,11 +503,10 @@ impl Node {
     ) -> Result<schema::IndexDescription> {
         let (ops, context) = (self.schema_ops.clone(), self.node_context());
         let (collection, name) = (collection.to_owned(), name.to_owned());
-        self.on_pool(move || async move {
+        run_on_pool!(self.pool(), async move {
             ops.ensure_ordinary_index(&context, &collection, &name, fields)
                 .await
         })
-        .await
     }
 
     /// List the names of every active collection known to the node.
@@ -535,15 +534,17 @@ impl Node {
         version_id: &str,
     ) -> Result<Option<CollectionVersion>> {
         let (ops, version) = (self.schema_ops.clone(), version_id.to_owned());
-        self.on_pool(move || async move { ops.get_collection_by_version_id(&version).await })
-            .await
+        run_on_pool!(self.pool(), async move {
+            ops.get_collection_by_version_id(&version).await
+        })
     }
 
     /// Return every collection version known to the node, active and inactive.
     pub async fn get_all_collection_versions(&self) -> Result<Vec<CollectionVersion>> {
         let ops = self.schema_ops.clone();
-        self.on_pool(move || async move { ops.get_all_collection_versions().await })
-            .await
+        run_on_pool!(self.pool(), async move {
+            ops.get_all_collection_versions().await
+        })
     }
 
     /// Subscribe to DefraDB events.
@@ -773,9 +774,8 @@ impl Node {
     /// its external document ACP provider, split between retryable and parked
     /// entries. Returns zeros under local ACP.
     pub async fn owed_acp_count(&self) -> Result<acp::OwedCount> {
-        let acp = self.ops().document_acp;
-        self.on_acp(move || async move { Ok(acp.owed_count().await?) })
-            .await
+        let acp = Arc::clone(&self.document_acp);
+        run_on_pool!(self.acp_pool(), async move { Ok(acp.owed_count().await?) })
     }
 
     /// The limits queries on this node run under.
@@ -1140,21 +1140,6 @@ fn timeout_millis(timeout: Duration) -> u64 {
     timeout.as_millis().try_into().unwrap_or(u64::MAX)
 }
 
-trait OnPoolCallback<Fut, T>: FnOnce() -> Fut
-where
-    Fut: std::future::Future<Output = Result<T>> + 'static,
-    T: Send + 'static,
-{
-}
-
-impl<CallbackImplementation, Fut, T> OnPoolCallback<Fut, T> for CallbackImplementation
-where
-    Fut: std::future::Future<Output = Result<T>> + 'static,
-    T: Send + 'static,
-    CallbackImplementation: FnOnce() -> Fut + ?Sized,
-{
-}
-
 #[cfg(test)]
 mod dac_api_tests;
 
@@ -1426,7 +1411,7 @@ mod p2p_bench;
 #[cfg(all(test, feature = "p2p"))]
 mod p2p_tests;
 
-#[cfg(all(test, feature = "p2p"))]
+#[cfg(all(test, feature = "pinc-hub"))]
 mod p2p_line_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -116,7 +116,7 @@ impl Client for DbClient {
         self.registry.gc_downsample_views_as(context, names).await
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     async fn export_backup(
         &self,
         context: &RequestContext,
@@ -126,6 +126,17 @@ impl Client for DbClient {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    async fn may_export_backup(&self, context: &RequestContext) -> crate::Result<()> {
+        crate::backup::may(
+            context,
+            self.registry.db(),
+            acp::nac::NodePermission::BackupExport,
+            crate::DevelopmentOperation::BackupExport,
+        )
+        .await
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     async fn import_backup(
         &self,
         context: &RequestContext,

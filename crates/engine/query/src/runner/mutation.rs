@@ -14,10 +14,9 @@ use crate::mutator::DocMutator;
 use crate::plan::{AddNode, DeleteNode, UpdateNode, UpsertNode};
 use crate::planner::PlanNode;
 use crate::query_parse::{parse_mutations_with_limits, ParsedOperation};
-use crate::txn::TransactionRegistry;
 
 use super::plan_drive;
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 
 pub(super) struct AuthorizedMutation {
     pub collection: Arc<schema::CollectionVersion>,
@@ -46,11 +45,7 @@ fn preserve_acp_input_error(action: &str, doc_id: &str, error: QueryError) -> Qu
     }
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry + 'static,
-{
+impl QueryRunner {
     pub(crate) async fn check_doc_access_for_read(
         &self,
         identity: &Identity,
@@ -315,11 +310,13 @@ where
                     ),
                     None => None,
                 };
+                #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
                 let runner = Arc::new(self.scoped_runner(self.acp.clone()));
                 let mutations = Arc::new(mutations);
                 let caller_identity = caller_identity.clone();
                 let prepared = prepared.cloned();
                 let acp = self.acp.clone();
+                #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
                 let operation: crate::mutator::MutationBatchOperation =
                     Arc::new(move |batch_mutator, batch_fetcher| {
                         let runner = runner.clone();
@@ -1572,7 +1569,7 @@ mod tests {
     fn truncate_validation_runner(
         validator: Arc<CapturingTruncateValidator>,
         truncator: Arc<CapturingTruncator>,
-    ) -> QueryRunner<MockFetcher> {
+    ) -> QueryRunner {
         QueryRunner::new(
             MockFetcher::new(),
             vec![CollectionVersion::new(

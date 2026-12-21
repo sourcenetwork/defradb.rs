@@ -27,6 +27,8 @@ use crate::test_case::State;
 /// - `version_policy`: each version record without a policy given this one;
 /// - `version_collection`: each version record's collection replaced by the
 ///   collection ID captured under this name;
+/// - `version_relations_dropped`: each version record's relation metadata and
+///   field order cleared, as a file written before those keys existed;
 /// - `relationship_object`: each relationship record's document replaced by
 ///   the capture of that name;
 /// - `relationship_relation`: each relationship record's relation replaced
@@ -59,6 +61,9 @@ use crate::test_case::State;
 ///   ended before the trailer, the section before it left out with it, so
 ///   an import reads every frame but the last and stops for want of a
 ///   trailer;
+/// - `tamper_seal`: the trailer's seal kept with one bit of its signature
+///   flipped, so the seal no longer covers the file's claims and nothing
+///   else in the file changes (`defra.backup.car.seal.verify`);
 /// - `cut_after_document_blocks`: each section a frame of its own, and the
 ///   file ended after the first document record and this many blocks after
 ///   it, before any later record: an import reads those blocks and a full
@@ -100,6 +105,8 @@ pub struct DamageBackup {
     pub version_policy: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_collection: Option<String>,
+    #[serde(default)]
+    pub version_relations_dropped: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relationship_object: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +131,8 @@ pub struct DamageBackup {
     pub missing_later_genesis: bool,
     #[serde(default)]
     pub cut_before_trailer: bool,
+    #[serde(default)]
+    pub tamper_seal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_after_document_blocks: Option<usize>,
     #[serde(default)]
@@ -140,6 +149,7 @@ impl DamageBackup {
             || self.end_padding > 0
             || self.version_policy.is_some()
             || self.version_collection.is_some()
+            || self.version_relations_dropped
             || self.relationship_object.is_some()
             || self.relationship_relation.is_some()
             || self.policy_late
@@ -151,6 +161,7 @@ impl DamageBackup {
             || self.missing_head_on_last
             || self.missing_later_genesis
             || self.cut_before_trailer
+            || self.tamper_seal
             || self.cut_after_document_blocks.is_some()
             || self.two_records_one_head
     }
@@ -527,6 +538,10 @@ fn rewrite(
                                 resource: resource.clone(),
                             });
                         }
+                        if damage.version_relations_dropped {
+                            version.relations.clear();
+                            version.field_order.clear();
+                        }
                     }
                     Record::State(StateRecord::Relationship(relationship)) => {
                         if let Some(object) = object {
@@ -560,6 +575,19 @@ fn rewrite(
                 }
             }
             Event::Trailer { .. } if cut => break,
+            Event::Trailer { record, .. } if damage.tamper_seal => {
+                // The trailer written again with its seal's signature one bit
+                // off: the claims are the sections' own, so only the seal
+                // fails (`defra.backup.car.seal.verify`).
+                let mut seal = record.seal.clone().ok_or_else(|| {
+                    car::Error::Seal("a file with no seal has none to tamper".to_owned())
+                })?;
+                let last = seal.value.last_mut().ok_or_else(|| {
+                    car::Error::Seal("a seal holds no signature to tamper".to_owned())
+                })?;
+                *last ^= 0x01;
+                chunks.extend(writer.finish_with(Some(&seal))?.chunks);
+            }
             Event::Trailer { .. } => {
                 if let Some((cid, bytes)) = repeated_block.take() {
                     chunks.extend(writer.block(&cid, &bytes)?);

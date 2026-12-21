@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use super::NodeCore;
 use crate::ops::transaction_error;
-use crate::{Error, Result};
+use crate::{run_on_pool, Error, Result};
 
 /// An index and the state of the action that builds it, as Go's
 /// `Collection.GetIndexes` returns them.
@@ -93,22 +93,20 @@ impl NodeCore<'_> {
         let database = Arc::clone(self.node.database());
         let context = caller;
         let (collection, name) = (collection.to_owned(), name.map(str::to_owned));
-        self.node
-            .on_pool(move || async move {
-                Ok(database
-                    .create_index_as(
-                        &context,
-                        &collection,
-                        name.as_deref(),
-                        fields,
-                        unique,
-                        vector,
-                        fulltext,
-                        wait_for_build,
-                    )
-                    .await?)
-            })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            Ok(database
+                .create_index_as(
+                    &context,
+                    &collection,
+                    name.as_deref(),
+                    fields,
+                    unique,
+                    vector,
+                    fulltext,
+                    wait_for_build,
+                )
+                .await?)
+        })
     }
 
     /// The indexes of collection `collection` with their build state, less
@@ -133,21 +131,19 @@ impl NodeCore<'_> {
         let database = Arc::clone(self.node.database());
         let context = caller;
         let name = collection.to_owned();
-        self.node
-            .on_pool(move || async move {
-                let collections = database
-                    .list_indexes_as(&context, Some(&name))
-                    .await
-                    .map_err(|error| match error {
-                        db::Error::CollectionNotFound(name) => Error::CollectionMissing(name),
-                        other => other.into(),
-                    })?;
-                Ok(collections
-                    .into_iter()
-                    .flat_map(|collection| listings(collection.collection_name, collection.indexes))
-                    .collect())
-            })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            let collections = database
+                .list_indexes_as(&context, Some(&name))
+                .await
+                .map_err(|error| match error {
+                    db::Error::CollectionNotFound(name) => Error::CollectionMissing(name),
+                    other => other.into(),
+                })?;
+            Ok(collections
+                .into_iter()
+                .flat_map(|collection| listings(collection.collection_name, collection.indexes))
+                .collect())
+        })
     }
 
     /// The actions running or ended with an error. Go's `ListActions`.
@@ -157,9 +153,9 @@ impl NodeCore<'_> {
     ) -> Result<Vec<ActionExecution>> {
         let database = Arc::clone(self.node.database());
         let context = self.node.admitted_caller(context)?;
-        self.node
-            .on_pool(move || async move { Ok(database.list_actions_as(&context).await?) })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            Ok(database.list_actions_as(&context).await?)
+        })
     }
 
     /// Delete index `name` of collection `collection`. Go's
@@ -182,11 +178,9 @@ impl NodeCore<'_> {
         let database = Arc::clone(self.node.database());
         let context = caller;
         let (collection, name) = (collection.to_owned(), name.to_owned());
-        self.node
-            .on_pool(move || async move {
-                Ok(database.drop_index_as(&context, &collection, &name).await?)
-            })
-            .await
+        run_on_pool!(self.node.pool(), async move {
+            Ok(database.drop_index_as(&context, &collection, &name).await?)
+        })
     }
 }
 

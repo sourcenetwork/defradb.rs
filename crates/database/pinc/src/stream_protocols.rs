@@ -4,10 +4,13 @@
 //! Registration checks are proved in `proofs/lean/StreamProtocols`; the
 //! lifecycle of a served stream is modeled in `proofs/tla/EmbedderStream.tla`.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rapidhash::RapidHashMap;
+use regolith::sync::Atom;
 use web_time::Instant;
 
 use p2p::transport::PeerId;
@@ -24,6 +27,15 @@ pub const RESERVED_TAG_PREFIX: &[u8] = b"/defra-pinc/";
 /// The longest [`StreamProtocol::deadline`] accepted. A stream served for
 /// longer than a day has, for every purpose, no deadline.
 pub const MAX_STREAM_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The default for [`StreamProtocol::max_streams_per_peer`].
+pub const DEFAULT_MAX_STREAMS_PER_PEER: usize = 16;
+
+/// The most peer-opened streams one connection may have open at once,
+/// Defra's own included. The endpoint applies this as its pinc session stream
+/// limit. It is per connection, not per peer: an endpoint can hold several
+/// connections to one peer, each with this limit.
+pub const MAX_STREAMS_PER_CONNECTION: u16 = 100;
 
 /// A protocol an embedder serves on the node's pinc connections.
 ///
@@ -46,6 +58,12 @@ pub const MAX_STREAM_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 /// stream with [`STOP_HANDLED`]: an opener's finish that meets it holds,
 /// while one that meets [`RESET_CANCELLED`] fails, so data a handler cut at
 /// its deadline never took does not read as delivered.
+///
+/// A peer may hold at most [`max_streams_per_peer`](Self::max_streams_per_peer)
+/// streams of one protocol open at once; a stream past that is reset with
+/// [`RESET_BUSY`] before its handler runs. The node does not budget reply
+/// bytes: a protocol bounds its largest reply and, with that stream limit,
+/// the reply memory one peer can keep until the deadline.
 ///
 /// [`RESET_UNKNOWN_SERVICE`]: crate::RESET_UNKNOWN_SERVICE
 /// [`RESET_BUSY`]: crate::RESET_BUSY
@@ -73,9 +91,36 @@ pub struct StreamProtocol {
     /// [`RESET_CANCELLED`], and pending reads and writes fail with
     /// [`crate::Error::StreamDeadline`].
     pub deadline: Duration,
+    /// The most streams one peer may hold open for this protocol at once: at
+    /// least one. A stream past the limit is reset with
+    /// [`RESET_BUSY`](crate::RESET_BUSY) before its handler runs. Defaults to
+    /// [`DEFAULT_MAX_STREAMS_PER_PEER`].
+    pub max_streams_per_peer: usize,
 }
 
 impl StreamProtocol {
+    /// A protocol with the default per-peer stream limit.
+    pub const fn new(
+        tag: &'static [u8],
+        priority: Priority,
+        max_message: usize,
+        deadline: Duration,
+    ) -> Self {
+        Self {
+            tag,
+            priority,
+            max_message,
+            deadline,
+            max_streams_per_peer: DEFAULT_MAX_STREAMS_PER_PEER,
+        }
+    }
+
+    /// Sets [`max_streams_per_peer`](Self::max_streams_per_peer).
+    pub const fn with_max_streams_per_peer(mut self, max_streams_per_peer: usize) -> Self {
+        self.max_streams_per_peer = max_streams_per_peer;
+        self
+    }
+
     /// Refuses a protocol no node could serve as declared.
     pub fn validate(&self) -> Result<()> {
         let tag = String::from_utf8_lossy(self.tag);
@@ -104,6 +149,9 @@ impl StreamProtocol {
                 self.priority.name()
             ));
         }
+        if self.max_streams_per_peer == 0 {
+            return refuse("allows no concurrent streams per peer; the limit is at least 1".into());
+        }
         if self.deadline.is_zero() || self.deadline > MAX_STREAM_DEADLINE {
             return refuse(format!(
                 "has a deadline of {:?}; a deadline is more than zero and at most {:?}",
@@ -126,16 +174,23 @@ impl StreamProtocol {
 /// request's room in the peer's inbound budget until it is released or the
 /// handler returns, so the budget counts these bytes for exactly as long as
 /// the handler keeps them: [`release`](Self::release) it before a long wait.
+/// Its protocol's per-peer stream slot stays held until the handler returns.
 pub struct ProtocolRequest {
     bytes: Vec<u8>,
     _room: Option<InboundLease>,
+    _stream: Option<ProtocolStreamLease>,
 }
 
 impl ProtocolRequest {
-    pub(super) fn new(bytes: Vec<u8>, room: InboundLease) -> Self {
+    pub(super) fn new(
+        bytes: Vec<u8>,
+        room: InboundLease,
+        stream: Option<ProtocolStreamLease>,
+    ) -> Self {
         Self {
             bytes,
             _room: Some(room),
+            _stream: stream,
         }
     }
 
@@ -184,7 +239,16 @@ pub struct InboundStream {
 /// the node resets both halves of the stream at once and stops that task at
 /// its next `.await`; the room is freed when the task ends. A handler stuck in
 /// synchronous code keeps its room until it yields, never its stream. A peer
-/// has at most 64 streams open per connection, Defra's own included.
+/// may have at most [`MAX_STREAMS_PER_CONNECTION`] streams open per connection,
+/// Defra's own included.
+///
+/// The node bounds the request side in bytes and the reply side by the
+/// protocol's [`max_streams_per_peer`](StreamProtocol::max_streams_per_peer):
+/// at most that many streams per peer run a handler at once, and a stream past
+/// the limit is reset with [`RESET_BUSY`](crate::RESET_BUSY) before its
+/// handler runs. It does not budget reply bytes, so the protocol bounds its
+/// largest reply; until the deadline, a peer can keep that limit times the
+/// largest reply in the reply pumps.
 ///
 /// Handler futures must be `Send` because they run off the endpoint thread.
 /// The edge pool isolates a slow handler from pinc's socket, connections,
@@ -207,6 +271,83 @@ pub(super) struct Registered {
     pub(super) protocol: StreamProtocol,
     pub(super) service: Service,
     pub(super) handler: Arc<dyn StreamHandler>,
+    streams: ProtocolStreams,
+}
+
+impl Registered {
+    pub(super) fn acquire_stream(&self, peer: &PeerId) -> Option<ProtocolStreamLease> {
+        self.streams
+            .acquire(peer, self.protocol.max_streams_per_peer)
+    }
+}
+
+#[derive(Default)]
+struct ProtocolStreams {
+    peers: Atom<RapidHashMap<PeerId, Weak<StreamCount>>>,
+}
+
+struct StreamCount {
+    active: AtomicUsize,
+}
+
+impl StreamCount {
+    fn new() -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+        }
+    }
+}
+
+/// A stream slot held for one peer and protocol until its handler returns.
+pub(super) struct ProtocolStreamLease {
+    count: Arc<StreamCount>,
+}
+
+impl Drop for ProtocolStreamLease {
+    fn drop(&mut self) {
+        self.count.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl ProtocolStreams {
+    fn acquire(&self, peer: &PeerId, limit: usize) -> Option<ProtocolStreamLease> {
+        let count = self.count(peer);
+        loop {
+            let active = count.active.load(Ordering::Acquire);
+            if active >= limit {
+                return None;
+            }
+            if count
+                .active
+                .compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Some(ProtocolStreamLease { count });
+            }
+        }
+    }
+
+    fn count(&self, peer: &PeerId) -> Arc<StreamCount> {
+        let mut fresh = None;
+        loop {
+            let current = self.peers.load();
+            if let Some(count) = current.get(peer).and_then(Weak::upgrade) {
+                return count;
+            }
+            let count = fresh
+                .get_or_insert_with(|| Arc::new(StreamCount::new()))
+                .clone();
+            let mut next: RapidHashMap<_, _> = current
+                .iter()
+                .filter(|(_, count)| count.strong_count() > 0)
+                .map(|(peer, count)| (peer.clone(), count.clone()))
+                .collect();
+            next.insert(peer.clone(), Arc::downgrade(&count));
+            if self.peers.compare_and_swap(&current, next).is_ok() {
+                return count;
+            }
+        }
+    }
 }
 
 /// The protocols an endpoint serves besides Defra's own: fixed when the
@@ -231,6 +372,7 @@ impl StreamProtocols {
                 service: protocol.service(),
                 protocol,
                 handler,
+                streams: ProtocolStreams::default(),
             });
         }
         Ok(Self(registered.into()))
@@ -260,12 +402,7 @@ mod tests {
     }
 
     fn protocol(tag: &'static [u8]) -> StreamProtocol {
-        StreamProtocol {
-            tag,
-            priority: Priority::Sync,
-            max_message: 1024,
-            deadline: Duration::from_secs(1),
-        }
+        StreamProtocol::new(tag, Priority::Sync, 1024, Duration::from_secs(1))
     }
 
     fn register(protocols: &[StreamProtocol]) -> Result<StreamProtocols> {
@@ -332,6 +469,16 @@ mod tests {
             ..zero
         };
         assert!(over.validate().is_err());
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.stream_protocols.stream_limit")]
+    fn a_zero_stream_limit_is_refused() {
+        let zero = StreamProtocol::new(b"/test/1", Priority::Sync, 1024, Duration::from_secs(1))
+            .with_max_streams_per_peer(0);
+        assert!(zero.validate().is_err());
+        let one = zero.with_max_streams_per_peer(1);
+        assert!(one.validate().is_ok());
     }
 
     #[test]

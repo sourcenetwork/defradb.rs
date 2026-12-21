@@ -40,7 +40,8 @@
 \*      its window ends, so what the job holds is gone when the last thread
 \*      says "stopped".
 \*
-\* crates/foundation/workers/src/pool/blocking.rs: Blocking::spawn is the
+\* crates/foundation/workers/src/pool/blocking.rs: Blocking::spawn
+\* (through Blocking::admit_slot and Blocking::push_admitted) is the
 \* caller, Admitted is its window, Blocking::admit_ended ends the window and
 \* wakes, Blocking::serve and Blocking::count_out are a thread,
 \* Blocking::close closes, Blocking::stopped is the word "stopped" of all.

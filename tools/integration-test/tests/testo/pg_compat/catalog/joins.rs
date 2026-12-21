@@ -26,7 +26,11 @@ impl Action for JoinKeys {
 impl Session for JoinKeys {
     type Output = ();
 
-    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
         for query in [
             "CREATE TABLE Parents (id INTEGER, code TEXT, label TEXT, stamp TIMESTAMP WITH TIME ZONE)",
             "CREATE TABLE Children (pid INTEGER, code TEXT, label TEXT, note TEXT, flag TEXT, stamp TIMESTAMP WITH TIME ZONE)",
@@ -43,13 +47,17 @@ impl Session for JoinKeys {
             "a.stamp = b.stamp",
         ] {
             let query = format!("SELECT b.label FROM Parents a JOIN Children b ON {on}");
-            assert_eq!(sql(&mut client, &query).await?, ["child"], "{query}");
+            assert_eq!(
+                sql(&mut client, &query).await?.column(),
+                ["child"],
+                "{query}"
+            );
         }
         let public = "SELECT b.label FROM public.Parents a JOIN public.Children b ON a.id = b.pid";
-        assert_eq!(sql(&mut client, public).await?, ["child"]);
+        assert_eq!(sql(&mut client, public).await?.column(), ["child"]);
         let qualified = "SELECT public.b.label FROM Parents a JOIN Children b \
                          ON public.a.id = public.b.pid WHERE public.b.flag = 'yes'";
-        assert_eq!(sql(&mut client, qualified).await?, ["child"]);
+        assert_eq!(sql(&mut client, qualified).await?.column(), ["child"]);
 
         let left = "SELECT b.label FROM Parents a LEFT JOIN Children b ON b.pid = a.id";
         for predicate in [
@@ -57,7 +65,11 @@ impl Session for JoinKeys {
             "b.flag = 'yes' AND b.note IS NULL",
         ] {
             let query = format!("{left} WHERE {predicate}");
-            assert_eq!(sql(&mut client, &query).await?, ["child"], "{query}");
+            assert_eq!(
+                sql(&mut client, &query).await?.column(),
+                ["child"],
+                "{query}"
+            );
         }
 
         sql(
@@ -67,7 +79,11 @@ impl Session for JoinKeys {
         .await?;
         for predicate in ["b.note IS NOT NULL", "NOT (b.note IS NULL)"] {
             let query = format!("{left} WHERE {predicate}");
-            assert_eq!(sql(&mut client, &query).await?, ["annotated"], "{query}");
+            assert_eq!(
+                sql(&mut client, &query).await?.column(),
+                ["annotated"],
+                "{query}"
+            );
         }
 
         sql(
@@ -105,7 +121,7 @@ impl Session for JoinKeys {
 
         let filtered = "SELECT b.label FROM Parents a JOIN Parents b ON a.id = b.id \
                         WHERE a.label = 'parent' AND b.code = 'sibling'";
-        assert_eq!(sql(&mut client, filtered).await?, ["second"]);
+        assert_eq!(sql(&mut client, filtered).await?.column(), ["second"]);
         let both =
             "SELECT a.label FROM Parents a JOIN Children b ON a.id = b.pid WHERE b.flag = 'yes'";
         for (query, expected) in [
@@ -118,7 +134,11 @@ impl Session for JoinKeys {
                 1,
             ),
         ] {
-            assert_eq!(sql(&mut client, &query).await?.len(), expected, "{query}");
+            assert_eq!(
+                sql(&mut client, &query).await?.rows.len(),
+                expected,
+                "{query}"
+            );
         }
 
         const KEYS: &str =
@@ -151,8 +171,8 @@ impl Session for JoinKeys {
             ),
             (
                 "SELECT a.label FROM Parents a JOIN Children a ON a.id = a.pid",
-                "42601",
-                "unsupported SQL: JOIN inputs require distinct names",
+                "42712",
+                r#"table name "a" specified more than once"#,
             ),
             (
                 "SELECT a.label FROM Parents a JOIN Children b ON b.pid = b.pid",
@@ -188,12 +208,12 @@ impl Session for JoinKeys {
             let Err(WireError::Server(body)) = sql(&mut client, &query).await else {
                 panic!("expected unknown column: {query}");
             };
-            let message = body
-                .split(|&byte| byte == 0)
-                .find_map(|field| field.strip_prefix(b"M"))
-                .expect("Postgres error message");
-            let message = String::from_utf8_lossy(message);
-            assert!(message.contains("nosuch"), "{query}: {message}");
+            assert_server_error(
+                &body,
+                "42703",
+                r#"column "b.nosuch" does not exist"#,
+                &query,
+            );
         }
 
         sql(&mut client, "CREATE TABLE EmptyParents (id INTEGER)").await?;
@@ -201,8 +221,7 @@ impl Session for JoinKeys {
         let Err(WireError::Server(body)) = sql(&mut client, bad).await else {
             panic!("empty input must not hide a bad join key");
         };
-        assert!(body.split(|&b| b == 0).any(|field| field == b"CXX000"));
-        assert!(String::from_utf8_lossy(&body).contains("nosuch"));
+        assert_server_error(&body, "42703", r#"column "b.nosuch" does not exist"#, bad);
         Ok(())
     }
 }
@@ -281,7 +300,11 @@ impl Session for JoinBinding {
          type Flags { bucket: String label: String note: String tags: [String] active: Boolean }",
     );
 
-    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
         for query in [
             "INSERT INTO Labels (bucket, label) VALUES ('x', 'left')",
             "INSERT INTO Flags (bucket, label, note, active) VALUES ('x', 'right', 'n', true)",
@@ -307,10 +330,11 @@ impl Session for JoinBinding {
         }
 
         const SUBQUERY: &str = "unsupported SQL: subquery in JOIN predicate";
-        const OUTER: &str = r#"Cannot query field "nosuch" on type "Flags"."#;
+        const OUTER: &str = r#"column "b.nosuch" does not exist"#;
         const VALUE: &str = "unsupported SQL: unsupported value expression: b.bucket";
         const WINDOW: &str = "unsupported SQL: unsupported LIMIT/OFFSET expression: -1";
-        const ABSENT: &str = r#"relation "absent.b" does not exist"#;
+        const ABSENT: &str = r#"missing FROM-clause entry for table "absent.b""#;
+        const ABSENT_WILDCARD: &str = r#"relation "absent.b" does not exist"#;
         const AMBIGUOUS: &str = r#"column reference "tags" is ambiguous"#;
         for (query, code, message) in [
             (
@@ -321,7 +345,7 @@ impl Session for JoinBinding {
             (
                 "SELECT b.label FROM Labels a JOIN Flags b ON absent.a.bucket = b.bucket",
                 "42P01",
-                r#"relation "absent.a" does not exist"#,
+                r#"missing FROM-clause entry for table "absent.a""#,
             ),
             (
                 "SELECT absent.b.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket",
@@ -331,7 +355,7 @@ impl Session for JoinBinding {
             (
                 "SELECT absent.b.* FROM Labels a JOIN Flags b ON a.bucket = b.bucket",
                 "42P01",
-                ABSENT,
+                ABSENT_WILDCARD,
             ),
             (
                 "SELECT b.label FROM Labels a JOIN Flags b ON a.bucket = absent.b.bucket",
@@ -345,8 +369,8 @@ impl Session for JoinBinding {
             ),
             (
                 "SELECT a.label FROM Labels a JOIN Flags Labels ON a.bucket = Labels.bucket WHERE Labels.ordinal = 1",
-                "XX000",
-                r#"Cannot query field "ordinal" on type "Flags"."#,
+                "42703",
+                r#"column "labels.ordinal" does not exist"#,
             ),
             (
                 "SELECT a.label FROM Labels a JOIN Flags b ON a.tags = b.tags",
@@ -410,12 +434,12 @@ impl Session for JoinBinding {
             ),
             (
                 "SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.nosuch = ARRAY(SELECT title FROM Books)",
-                "XX000",
+                "42703",
                 OUTER,
             ),
             (
                 "SELECT a.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.nosuch IN (SELECT title FROM Books)",
-                "XX000",
+                "42703",
                 OUTER,
             ),
             (
@@ -450,13 +474,19 @@ impl Session for JoinBinding {
         let dotted = r#"FROM Flags AS "absent.b" JOIN Flags b ON "absent.b".bucket = b.bucket"#;
         for query in [
             format!("SELECT absent.b.label {dotted}"),
-            format!("SELECT absent.b.* {dotted}"),
             format!("SELECT b.label {dotted} WHERE absent.b.note = 'n'"),
             r#"SELECT b.label FROM Flags AS "absent.b" JOIN Flags b ON absent.b.bucket = b.bucket"#
                 .into(),
         ] {
             refused(&mut client, &query, "42P01", ABSENT).await?;
         }
+        refused(
+            &mut client,
+            &format!("SELECT absent.b.* {dotted}"),
+            "42P01",
+            ABSENT_WILDCARD,
+        )
+        .await?;
         for suffix in ["", " LIMIT 0"] {
             let query = format!(
                 "SELECT b.label FROM Labels a JOIN Flags b ON a.bucket = b.bucket WHERE b.active LIKE 't%'{suffix}"
@@ -488,6 +518,7 @@ impl Session for JoinBinding {
             format!("(/* c */ {joined})"),
             format!("(-- c\n {joined})"),
             format!("WITH x AS (SELECT 1 AS one) {joined}"),
+            format!("WITH x AS (WITH y AS (VALUES (1)) (SELECT * FROM y) UNION SELECT 2) {joined}"),
         ] {
             describe(&mut client, &query)
                 .await?
@@ -497,6 +528,30 @@ impl Session for JoinBinding {
                 .assert_columns(&["label"]);
             assert_eq!(execute(&mut client).await?.rows.len(), 1);
         }
+        for body in [
+            "(UPDATE Labels SET label = 'new' RETURNING label)",
+            "(INSERT INTO Labels (label) VALUES ('new') RETURNING label) UNION SELECT 'old'",
+            "SELECT 'old' UNION (UPDATE Labels SET label = 'new' RETURNING label)",
+            "WITH y AS (UPDATE Labels SET label = 'new' RETURNING label) SELECT 1",
+            "SELECT EXISTS (WITH y AS (INSERT INTO Labels (label) VALUES ('new')) SELECT 1)",
+            "SELECT 1 UNION SELECT 2 INTO saved",
+            "TABLE public.Labels UNION SELECT 1",
+        ] {
+            refused(
+                &mut client,
+                &format!("WITH x AS ({body}) {joined}"),
+                "42601",
+                "unsupported SQL: WITH with JOIN",
+            )
+            .await?;
+        }
+        // A leaked INSERT with a NULL bucket would not appear in the JOIN.
+        for (query, label) in [
+            ("SELECT label FROM Labels", "left"),
+            ("SELECT label FROM Flags", "right"),
+        ] {
+            assert_eq!(sql(&mut client, query).await?.column(), [label], "{query}");
+        }
         for window in ["LIMIT", "OFFSET"] {
             let query = format!("( {joined} ) {window} $1");
             describe(&mut client, &query)
@@ -505,20 +560,20 @@ impl Session for JoinBinding {
             describe_portal(&mut client, "", Some("1"))
                 .await?
                 .assert_columns(&["label"]);
-            for (value, literal) in [(Some("-1"), "-1"), (None, "NULL")] {
-                let description = describe_portal(&mut client, "", value).await;
-                bind_portal(&mut client, "", value).await?;
-                for reply in [description, execute_portal(&mut client).await] {
-                    let Err(WireError::Server(body)) = reply else {
-                        panic!("accepted {query} with {literal}");
-                    };
-                    assert_server_error(
-                        &body,
-                        "42601",
-                        &format!("unsupported SQL: unsupported LIMIT/OFFSET expression: {literal}"),
-                        &query,
-                    );
-                }
+            describe_portal(&mut client, "", None)
+                .await?
+                .assert_columns(&["label"]);
+            bind_portal(&mut client, "", None).await?;
+            let reply = execute_portal(&mut client).await?;
+            assert_eq!(reply.rows, [b"\0\x01\0\0\0\x04left".as_slice()], "{query}");
+
+            let description = describe_portal(&mut client, "", Some("-1")).await;
+            bind_portal(&mut client, "", Some("-1")).await?;
+            for reply in [description, execute_portal(&mut client).await] {
+                let Err(WireError::Server(body)) = reply else {
+                    panic!("accepted {query} with -1");
+                };
+                assert_server_error(&body, "42601", WINDOW, &query);
             }
         }
         super::assert_invalid_parameter(&mut client, &format!("({joined}) LIMIT $0")).await?;
@@ -601,6 +656,7 @@ impl Session for JoinBinding {
         assert!(
             sql(&mut client, &format!("{joined} GROUP BY a.label OFFSET 1"))
                 .await?
+                .rows
                 .is_empty()
         );
         refused(
@@ -616,6 +672,7 @@ impl Session for JoinBinding {
 
 #[test]
 #[mantra_macros::req_test("defra.pg_compat.joins")]
+#[mantra_macros::req_test("defra.query.pg_grouped_join")]
 fn join_binding_agrees_on_describe_and_execute() {
     testo::action::execute::<State, JoinBinding, JoinBinding>(
         State::default(),

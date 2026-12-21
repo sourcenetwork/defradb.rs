@@ -25,6 +25,7 @@ pub(super) enum Unordered {
 pub(super) async fn walk(
     blocks: &Blocks,
     heads: &[Cid],
+    carried: Option<&RapidHashSet<Cid>>,
     facts: &mut Facts,
 ) -> crate::Result<Unordered> {
     let mut children: RapidHashMap<Cid, Vec<Cid>> = RapidHashMap::default();
@@ -33,6 +34,12 @@ pub(super) async fn walk(
     let mut read = 0usize;
     while let Some((cid, signature)) = pending.pop() {
         if children.contains_key(&cid) {
+            continue;
+        }
+        // A block the parent holds is old: not carried, and its links, which
+        // the parent holds too, are not read.
+        if carried.is_some_and(|carried| !carried.contains(&cid)) {
+            children.insert(cid, Vec::new());
             continue;
         }
         read += 1;
@@ -51,8 +58,10 @@ pub(super) async fn walk(
         let mut named = block.all_links();
         pending.extend(named.iter().rev().map(|link| (*link, false)));
         if let Some(signature) = block.signature {
-            pending.push((signature, true));
-            named.push(signature);
+            if carried.is_none_or(|carried| carried.contains(&signature)) {
+                pending.push((signature, true));
+                named.push(signature);
+            }
         }
         children.insert(cid, named);
     }

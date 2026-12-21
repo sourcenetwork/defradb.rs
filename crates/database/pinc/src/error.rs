@@ -80,6 +80,9 @@ pub enum Error {
         #[source]
         source: Option<pinc::Error>,
     },
+    /// The stream ended before a requested number of bytes arrived.
+    #[error("unexpected end of stream after {received} of {expected} bytes")]
+    UnexpectedEof { expected: usize, received: usize },
     #[error("transport error: {0}")]
     Stream(#[source] pinc::Error),
     #[error("failed to generate a peer key: {0}")]
