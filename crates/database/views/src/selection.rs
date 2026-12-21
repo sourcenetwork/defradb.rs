@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 /// source `query` (a Select JSON). It is query text, so every name it is made
 /// of is checked first: a stored definition that holds a name that is not a
 /// GraphQL name is refused, never run.
-pub(crate) fn cache_selection(view: &CollectionVersion, query: &Value) -> Result<String> {
+pub fn cache_selection(view: &CollectionVersion, query: &Value) -> Result<String> {
     let own_names = std::iter::once(&view.name).chain(view.fields.iter().map(|field| &field.name));
     if let Some(refusal) = own_names
         .filter(|name| !schema::is_name(name))
@@ -23,7 +23,7 @@ pub(crate) fn cache_selection(view: &CollectionVersion, query: &Value) -> Result
         .next()
         .or_else(|| schema::query_select_refusal(query))
     {
-        return Err(Error::Other(refusal));
+        return Err(Error::InvalidName(refusal));
     }
     let inner = relation_selections(query)?;
     let fields: Vec<String> = view
@@ -49,7 +49,7 @@ fn relation_selections(query: &Value) -> Result<RapidHashMap<&str, String>> {
     let source_fields = query
         .get("Fields")
         .and_then(Value::as_array)
-        .ok_or_else(|| Error::Other("view QuerySource.Query missing 'Fields' array".to_string()))?;
+        .ok_or(Error::MissingSourceFields)?;
     let mut selections = RapidHashMap::new();
     for field in source_fields {
         let Some(inner) = field.get("Fields").and_then(Value::as_array) else {

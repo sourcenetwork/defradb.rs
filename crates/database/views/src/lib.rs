@@ -1,0 +1,18 @@
+//! Views: which views a refresh rebuilds, the query that fills a stored view,
+//! and the stored output itself, written and read a page at a time.
+//!
+//! `db` and `p2p` call into this crate; it holds no runtime and no network
+//! code. The planner in `query` reads a stored view through
+//! [`query::fetcher::ViewCacheStream`], which [`CacheStream`] implements.
+
+mod build;
+mod cache;
+mod error;
+mod selection;
+mod targets;
+
+pub use build::run_view_query;
+pub use cache::{read_cache_items, replace_cache_rows, CacheStream};
+pub use error::{Error, Result};
+pub use selection::cache_selection;
+pub use targets::{is_refreshable_view, refresh_targets};

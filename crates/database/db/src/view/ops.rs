@@ -13,13 +13,13 @@ use std::sync::Arc;
 use storage::corekv::Key;
 use storage::corekv::OnCommit;
 
-use super::cache_replace::replace_cache_rows;
+pub use views::is_refreshable_view;
 
-/// Whether this collection version is a view whose cache can be rebuilt.
-///
-/// Embedded-only views are excluded, unlike Go: they cannot be queried.
-pub fn is_refreshable_view(collection: &CollectionVersion) -> bool {
-    collection.query.is_some() && collection.is_materialized && !collection.is_embedded_only
+fn refresh_targets<'c>(
+    collections: &'c [CollectionVersion],
+    options: &CollectionSelector,
+) -> Result<Vec<&'c CollectionVersion>> {
+    Ok(views::refresh_targets(collections, options)?)
 }
 
 /// A patch derived from an inactive sibling can leave the displaced
@@ -69,55 +69,6 @@ pub(crate) async fn owns_refresh(
         && registered_view(systemstore, &view).await?
         && crate::database::action::refresh_generation(systemstore, &view.collection_id).await?
             == generation)
-}
-
-/// The views of `collections` a refresh with `options` rebuilds, or why it
-/// refuses. `collections` holds every version when `options` needs all of
-/// them, the active ones otherwise.
-pub(crate) fn refresh_targets<'c>(
-    collections: &'c [CollectionVersion],
-    options: &CollectionSelector,
-) -> Result<Vec<&'c CollectionVersion>> {
-    // A direct version lookup that matches nothing is a caller mistake, not
-    // an empty refresh. Go propagates that not-found error
-    // (`internal/db/collection.go:211`).
-    if let (true, Some(version_id)) = (options.resolves_by_version_lookup(), &options.version_id) {
-        if !collections.iter().any(|col| &col.version_id == version_id) {
-            return Err(Error::Other(format!(
-                "no active collection version {version_id}"
-            )));
-        }
-    }
-    if let Some(collection_id) = &options.collection_id {
-        if !collections
-            .iter()
-            .any(|col| &col.collection_id == collection_id)
-        {
-            return Err(Error::Other(format!(
-                "no active collection {collection_id}"
-            )));
-        }
-    }
-
-    let views: Vec<_> = collections
-        .iter()
-        .filter(|col| is_refreshable_view(col))
-        .filter(|col| options.selects(col))
-        .collect();
-
-    // Go treats get_inactive as an inclusion selector. An active-only
-    // result must therefore remain a valid no-op/success. Rust still
-    // refuses an actually selected inactive view because build_view_cache
-    // resolves its query against active schemas and would rebuild the
-    // shared cache from the wrong definition.
-    if let Some(view) = views.iter().find(|view| !view.is_active) {
-        return Err(Error::Other(format!(
-            "refreshing inactive collection version {} is not supported: the view cache is \
-             rebuilt from the active schema, so it would not hold the requested version",
-            view.version_id
-        )));
-    }
-    Ok(views)
 }
 
 async fn registered_version_ids(txn: &LentTxn) -> Result<RapidHashSet<String>> {
@@ -410,7 +361,6 @@ impl crate::database::DB {
     ///
     /// This executes the view's underlying query and replaces the cached rows
     /// with its results in `txn`, so a failing query leaves the previous rows.
-    /// We temporarily set is_materialized=false to execute the live query.
     async fn build_view_cache(
         &self,
         txn: &crate::txn::LentTxn,
@@ -419,61 +369,13 @@ impl crate::database::DB {
         registered: &RapidHashSet<String>,
         lenses: Arc<dyn lens::TransformStore>,
     ) -> Result<()> {
-        let query_source = match &collection.query {
-            Some(qs) => qs,
-            None => return Ok(()),
-        };
-
-        // A patch derived from an inactive sibling can leave the displaced
-        // definition marked active. Only versions bound to a registered name
-        // are active for queries; the registered sibling decides the schema.
-        let modified_collections: Vec<CollectionVersion> = collections
-            .iter()
-            .filter(|col| col.is_active && registered.contains(&col.version_id))
-            .cloned()
-            .map(|mut col| {
-                if col.name == collection.name {
-                    col.is_materialized = false;
-                }
-                col
-            })
-            .collect();
-
-        // Build the view query string
-        let query_str = format!(
-            "query {{ {} {{ {} }} }}",
-            collection.name,
-            super::selection::cache_selection(collection, &query_source.query)?
-        );
-
-        // Execute the view query
+        if collection.query.is_none() {
+            return Ok(());
+        }
         let fetcher = crate::read::doc::DbDocFetcher::lent(txn);
-
-        // Build query runner with modified collection (is_materialized=false)
-        let query_runner =
-            query::QueryRunner::new(fetcher, modified_collections).with_lens_store(lenses);
-
-        let results = query_runner
-            .execute_query(&query_str)
-            .await
-            .map_err(|e| Error::Other(format!("failed to execute view query: {}", e)))?;
-
-        let rows: Vec<Vec<u8>> = results
-            .get(&collection.name)
-            .and_then(|value| value.as_array())
-            .ok_or_else(|| {
-                Error::Other(format!(
-                    "invalid view query result: expected rows for {}",
-                    collection.name
-                ))
-            })?
-            .iter()
-            .map(serde_json::to_vec)
-            .collect::<serde_json::Result<_>>()
-            .map_err(|error| Error::Other(format!("failed to serialize view item: {error}")))?;
-        drop(results);
-
-        replace_cache_rows(&txn.datastore()?, collection.root_id, &rows)
+        let rows =
+            views::run_view_query(fetcher, collection, collections, registered, lenses).await?;
+        views::replace_cache_rows(&txn.datastore()?, collection.root_id, &rows)
             .await
             .map_err(Error::Datastore)
     }
