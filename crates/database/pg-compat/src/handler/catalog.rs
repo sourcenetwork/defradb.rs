@@ -56,7 +56,7 @@ impl DefraQueryHandler {
             };
             let (kind, label) = if version.query.is_none() && version.downsample_source.is_none() {
                 ("r", "table")
-            } else if version.is_materialized {
+            } else if version.view_storage.is_stored() {
                 ("m", "materialized_view")
             } else {
                 ("v", "view")

@@ -19,7 +19,10 @@ impl DbViewCacheStream {
         let datastore = txn
             .datastore()
             .map_err(|error| QueryError::execution(format!("failed to get datastore: {error}")))?;
-        let stream = CacheStream::open(&datastore, collection_id).await?;
+        let headstore = txn
+            .headstore()
+            .map_err(|error| QueryError::execution(format!("failed to get headstore: {error}")))?;
+        let stream = CacheStream::open(&headstore, &datastore, collection_id).await?;
         Ok(Self {
             stream,
             held_txn: Some(txn),
@@ -31,7 +34,10 @@ impl DbViewCacheStream {
         let datastore = txn
             .datastore()
             .map_err(|error| QueryError::execution(format!("failed to get datastore: {error}")))?;
-        let stream = match CacheStream::open(&datastore, collection_id).await {
+        let headstore = txn
+            .headstore()
+            .map_err(|error| QueryError::execution(format!("failed to get headstore: {error}")))?;
+        let stream = match CacheStream::open(&headstore, &datastore, collection_id).await {
             Ok(stream) => stream,
             Err(error) => {
                 let _ = txn.discard();

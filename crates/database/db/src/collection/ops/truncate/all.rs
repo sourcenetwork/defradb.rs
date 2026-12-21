@@ -273,6 +273,12 @@ impl crate::database::DB {
         let db = Arc::clone(self);
         let auth = auth.map(|(ctx, cid)| (ctx.clone(), cid.to_owned()));
         let collection = collection.clone();
+        // A truncated view serves a new, empty generation, its ID taken
+        // before the transaction so a re-run reuses it.
+        let view_generation = match collection.schema().query {
+            Some(_) => Some(self.allocate_view_generation().await?),
+            None => None,
+        };
         self.transact_db(move |txn| {
             let db = Arc::clone(&db);
             let auth = auth.clone();
@@ -287,45 +293,17 @@ impl crate::database::DB {
                     )
                     .await?;
                 }
-                Self::truncate_metadata_in(txn, &collection).await
+                Self::truncate_metadata_in(txn, &collection, view_generation).await
             })
         })
         .await
     }
 
-    /// Notes, for the collection's sync queries, the documents created after
-    /// the truncate collected its short IDs: the prefix delete below removes
-    /// their values too, and no other write of theirs says so.
-    async fn note_created_during_truncate(txn: &DbTxn, collection: &Collection) -> Result<()> {
-        use storage::keys::doc_id_index::decode_doc_short_id;
-
-        let datastore = txn.datastore()?;
-        let headstore = txn.headstore()?;
-        let prefix = collection.collection_key_prefix();
-        let mut iter = datastore
-            .iterator(IterOptions::new().with_prefix(prefix.clone()))
-            .await
-            .map_err(Error::from)?;
-        let mut last = None;
-        let mut created = Vec::new();
-        while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-            if let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix.len()..]) {
-                if last != Some(doc_short_id) {
-                    created.push(doc_short_id);
-                    last = Some(doc_short_id);
-                }
-            }
-        }
-        iter.close().await.map_err(Error::Storage)?;
-        let note = crate::sync_query::NoteTo {
-            collection_root_id: collection.resolved_root_id(),
-            requests: txn.owed_requests(),
-        };
-        crate::sync_query::note_many(&headstore, note, &created).await?;
-        Ok(())
-    }
-
-    async fn truncate_metadata_in(txn: &DbTxn, collection: &Collection) -> Result<()> {
+    async fn truncate_metadata_in(
+        txn: &DbTxn,
+        collection: &Collection,
+        view_generation: Option<u64>,
+    ) -> Result<()> {
         use storage::index::FullTextIndex;
         use storage::keys::datastore::ViewCacheKey;
         use storage::keys::{
@@ -423,6 +401,19 @@ impl crate::database::DB {
         delete_prefix(&datastore, DatastoreSE::collection_prefix(collection_id)).await?;
         // A materialized view's rows live in its cache, not as documents.
         delete_prefix(&datastore, ViewCacheKey::collection_prefix(short_id)).await?;
+        if let Some(generation) = view_generation {
+            let view = collection.schema();
+            views::generation::truncate(
+                &headstore,
+                short_id,
+                views::generation::Generation {
+                    id: generation,
+                    version_id: view.version_id.clone(),
+                },
+                !view.view_storage.is_stored(),
+            )
+            .await?;
+        }
 
         // Collect block CIDs from the collection's heads, then delete them
         // with the guards that record their publication.

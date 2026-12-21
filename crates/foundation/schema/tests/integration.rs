@@ -20,3 +20,5 @@ mod relation_id_fields_tests;
 mod validation_tests;
 #[path = "integration/vector_index_defaults_tests.rs"]
 mod vector_index_defaults_tests;
+#[path = "integration/view_settings_tests.rs"]
+mod view_settings_tests;

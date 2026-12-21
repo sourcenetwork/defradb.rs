@@ -368,7 +368,10 @@ impl LensedDocFetcher {
         let datastore = txn.datastore().map_err(|e| {
             query::error::QueryError::execution(format!("failed to get datastore: {}", e))
         })?;
+        let headstore = txn.headstore().map_err(|e| {
+            query::error::QueryError::execution(format!("failed to get headstore: {}", e))
+        })?;
 
-        views::read_cache_items(&datastore, collection_id).await
+        views::read_cache_items(&headstore, &datastore, collection_id).await
     }
 }

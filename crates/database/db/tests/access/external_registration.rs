@@ -1036,7 +1036,7 @@ fn branchable_materialized_view_refresh(refuse_write: bool) {
             .add_view(
                 &context,
                 "Users { name }",
-                r#"type UserView @materialized(if: true) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#,
+                r#"type UserView @storage(mode: Materialized) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#,
                 None,
                 Default::default(),
             )
@@ -1122,7 +1122,7 @@ fn a_view_attempt_that_conflicts_at_commit_announces_completion_once() {
             .add_view(
                 &defra_core::RequestContext::default(),
                 "Users { name }",
-                "type UserView @materialized(if: true) { name: String }",
+                "type UserView @storage(mode: Materialized) { name: String }",
                 None,
                 Default::default(),
             )

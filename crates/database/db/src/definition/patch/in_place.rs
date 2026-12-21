@@ -93,6 +93,18 @@ impl crate::database::DB {
             {
                 crate::database::action::retire_view_refresh(&systemstore, old_schema).await?;
             }
+            // The active version patched to `OnDemand` runs live at once: a
+            // running build is abandoned and the truncated mark cleared
+            // (`defra.view.settings.storage.change`). An inactive version's
+            // value only waits for its activation.
+            if new_schema.is_active
+                && new_schema.query.is_some()
+                && old_schema.view_storage.is_stored()
+                && !new_schema.view_storage.is_stored()
+            {
+                views::generation::abandon_build(&txn.headstore()?, new_schema.root_id, true)
+                    .await?;
+            }
         }
         let has_transform = |schema: &CollectionVersion| {
             schema

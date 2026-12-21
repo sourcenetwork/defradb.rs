@@ -6,6 +6,9 @@ pub enum Error {
     /// The store failed.
     #[error(transparent)]
     Datastore(#[from] datastore::Error),
+    /// The storage engine failed.
+    #[error(transparent)]
+    Storage(#[from] storage::Error),
     /// The view's query failed.
     #[error("failed to execute view query: {0}")]
     Query(#[source] query::QueryError),
@@ -24,12 +27,44 @@ pub enum Error {
     /// A refresh named a collection that matches nothing.
     #[error("no active collection {0}")]
     NoActiveCollection(String),
+    /// A view's generation record holds bytes it cannot read.
+    #[error("corrupt view generation record: {0}")]
+    CorruptGenerationRecord(String),
+    /// A build stopped because something replaced it (`defra.view.refresh`).
+    #[error("the build of view {view} was abandoned: {reason}")]
+    Abandoned {
+        /// The view's name.
+        view: String,
+        /// What replaced the build.
+        reason: AbandonReason,
+    },
     /// A refresh selected an inactive version of a view.
     #[error(
         "refreshing inactive collection version {0} is not supported: the view cache is \
          rebuilt from the active schema, so it would not hold the requested version"
     )]
     InactiveRefresh(String),
+}
+
+/// Why a build was abandoned before it completed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AbandonReason {
+    /// Another definition of the view, named by its version ID, was activated.
+    Activated(String),
+    /// The view was truncated.
+    Truncated,
+    /// The view's storage was changed to `OnDemand`.
+    OnDemand,
+}
+
+impl std::fmt::Display for AbandonReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Activated(version_id) => write!(f, "definition {version_id} was activated"),
+            Self::Truncated => write!(f, "the view was truncated"),
+            Self::OnDemand => write!(f, "the view's storage was changed to OnDemand"),
+        }
+    }
 }
 
 /// The result of a view operation.

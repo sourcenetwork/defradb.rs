@@ -311,7 +311,7 @@ fn searchable_encryption_and_cached_views_resolve_collections() {
             txn.as_mut(),
             vec![
                 DatastoreSE::new("col-1", "name", vec![1, 2], "private-doc").bytes(),
-                ViewCacheKey::new(1, 0).bytes(),
+                ViewCacheKey::new(1, 0, 0).bytes(),
             ],
         )
         .await;
@@ -319,7 +319,7 @@ fn searchable_encryption_and_cached_views_resolve_collections() {
             txn.as_mut(),
             vec![
                 DatastoreSE::new("col-137", "name", vec![3, 4], "private-doc").bytes(),
-                ViewCacheKey::new(137, 300).bytes(),
+                ViewCacheKey::new(137, 0, 300).bytes(),
             ],
         )
         .await;
@@ -327,7 +327,7 @@ fn searchable_encryption_and_cached_views_resolve_collections() {
             txn.as_mut(),
             vec![
                 DatastoreSE::new("missing", "name", vec![], "doc").bytes(),
-                ViewCacheKey::new(999, 1).bytes(),
+                ViewCacheKey::new(999, 0, 1).bytes(),
             ],
         )
         .await;
