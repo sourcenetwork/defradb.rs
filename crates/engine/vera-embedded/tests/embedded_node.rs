@@ -36,7 +36,7 @@ resources:
 ";
 
 /// A single-validator node in `directory`, with its consensus listener on a
-/// loopback port the system picks and no RPC listener.
+/// reserved loopback port and no RPC listener.
 async fn start(directory: &Path) -> EmbeddedNode {
     let genesis = SoloGenesis {
         sealed_bulletin: false,
@@ -50,7 +50,7 @@ async fn start(directory: &Path) -> EmbeddedNode {
             .expect("clock")
             .as_secs(),
     };
-    let config = EmbeddedConfig::new(directory, genesis, "127.0.0.1:0".parse().expect("address"));
+    let config = EmbeddedConfig::new(directory, genesis, edge::testing::reserved_loopback());
     assert!(config.rpc_listen.is_none());
     EmbeddedNode::start(config).await.expect("embedded node")
 }

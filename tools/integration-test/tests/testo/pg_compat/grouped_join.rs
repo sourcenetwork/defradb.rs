@@ -190,6 +190,10 @@ fn names_and_pages(state: &mut State) {
         (r#"SELECT COUNT(*) AS "N" FROM Teams"#, Some("N")),
     ];
     let described = cases.map(|(query, _)| query);
+    // Described only: its $1 and $2 have no values to run it with.
+    let bound = "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team LIMIT $1::bigint) OFFSET CAST($2 AS integer)";
+    let mut descriptions = [bound; 9];
+    descriptions[..8].copy_from_slice(&described);
     let mut results = run(
         state,
         &TEAMS,
@@ -212,7 +216,7 @@ fn names_and_pages(state: &mut State) {
             r#"SELECT t.team AS "JoinLabel", COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.team GROUP BY "JoinLabel""#,
             "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT (0)",
         ].into_iter().chain(described),
-        described,
+        descriptions,
     );
     let mut next = || {
         let mut result = results.next().unwrap().unwrap();
@@ -254,6 +258,7 @@ fn names_and_pages(state: &mut State) {
             }
         }
     }
+    assert_eq!(next().fields, plain.fields, "{bound}");
     let edge = edge::testing::edge();
     state
         .block_on(edge.spawn(super::run_session(edge.clone(), BoundPages)))
@@ -579,7 +584,7 @@ fn refusals(state: &mut State) {
     ];
     // Both execution and Describe must bind these, even with an empty left side.
     let bound = [
-        ("SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team WHERE t.team = 'bad' AND s.points = 'bad' LIMIT 0",
+        ("SELECT t.team FROM Rankings t JOIN Scores s ON t.team = s.team WHERE t.points = 'text' AND s.points = 'bad' LIMIT 0",
          "42601", "unsupported SQL: invalid integer: bad"),
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT NULL::text",
          "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
@@ -710,7 +715,11 @@ fn refusals(state: &mut State) {
     ];
     let mut responses = run(
         state,
-        &SCHEMA,
+        &[
+            SCHEMA[0],
+            SCHEMA[1],
+            "CREATE TABLE Rankings (team TEXT, points TEXT)",
+        ],
         queries.iter().chain(&bound).map(|&(sql, _, _)| sql),
         bound.map(|(sql, _, _)| sql),
     );

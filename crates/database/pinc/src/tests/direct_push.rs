@@ -4,7 +4,7 @@
 use bytes::Bytes;
 
 use super::{connect, run, TestNode};
-use crate::hub::MAX_TOPIC_MESSAGE;
+use crate::endpoint::MAX_TOPIC_MESSAGE;
 use crate::PincResponseToken;
 use p2p::message::{PushLogBroadcast, PushLogReply, PushLogRequest};
 use p2p::topics::DefraTopic;

@@ -640,7 +640,9 @@ Each maximum is inclusive: `32767::smallint`, `2147483647::integer` and `9223372
 
 Missing columns in the projection, `GROUP BY` and `WHERE` include the qualifier, if supplied, in the `42703` message. `SUM` and `AVG` widen a `REAL` input from its single-precision value. `GROUP BY` and `COUNT(DISTINCT ...)` compare stored JSONB numbers by value, including within arrays and objects: `1` and `1.0` are equal, while the integers `9007199254740991`, `9007199254740992` and `9007199254740993` remain distinct.
 
-A JSON number can match a floating column of equal value. Two JSONB columns compare by JSON type and value: a string `"1"` does not equal the number `1`. Floating `AVG` divides the sum by the count when the sum is finite, so `1, 1, -2` averages to zero. A `WHERE` comparison against a null value is unknown, even under `NOT`; it cannot admit a row. An aggregate alias that names the same bound expression twice is not ambiguous, but grouping by it still fails with `42803`.
+In either join order a JSON number matches a floating column only at its exact value, using the stored single-precision value for `REAL`. A `double precision` value of `9007199254740992` matches the JSON integer `9007199254740992` but not `9007199254740993`. Two JSONB columns compare by JSON type and value: a string `"1"` does not equal the number `1`. A selected JSONB grouping column returns JSON: the string `"1.5"` keeps its quotes and the number `1.5` has none. A `text` column still returns its contents without JSON quoting.
+
+Floating `AVG` divides the sum by the count when the sum is finite, so `1, 1, -2` averages to zero. A `WHERE` comparison against a null value is unknown, even under `NOT`; it cannot admit a row. An aggregate alias that names the same bound expression twice is not ambiguous, but grouping by it still fails with `42803`.
 
 `ON` requires equality between columns, optionally parenthesized. Columns of the same type can be compared, as can any two numeric types and JSONB with a numeric type. Other pairs fail before reading any rows with `42883`, `operator does not exist: <left type> = <right type>`, in SQL operand order. For example, `bigint = text` and `text = timestamp with time zone` are not comparisons by spelling. A malformed `WITH … JOIN … ON` ending at `ON` fails in both `Describe` and execution with `42601`, `SQL parse error: sql parser error: Expected: an expression, found: EOF`.
 
@@ -654,9 +656,9 @@ An unused `WITH` definition made up of read-only `SELECT` and `VALUES` queries d
 
 Other unsupported forms fail with `42601`, `unsupported SQL: ` followed by `only simple table references in JOIN` (including a table call such as `Teams(1)`), `<clause> with JOIN` (`ORDER BY`, `HAVING`, `GROUP BY ALL`, `FETCH`, `SELECT INTO`, `QUALIFY`, `TABLESAMPLE`, `alias column list`) or `unsupported JOIN aggregate: <expression>` (including `COUNT(ALL *)`, `FILTER` or `OVER`).
 
-Each input's `WHERE` filter, including escaped values, must fit with its request and any rows already held. Filters for separate inputs need not fit simultaneously.
-
 A join result with more than 32,767 columns after wildcard expansion fails at binding with `54011`, `too many columns in JOIN result`. The working memory limit includes generated fetch requests, input rows, the current grouping key alongside retained groups, and encoded rows. Fetching a join input stops at the first row that would exceed the remaining budget, even when the output has a `LIMIT`.
+
+Each input's `WHERE` filter, including escaped values, must fit with its request, the rows collected for it and any rows already held. Filters for separate inputs need not fit simultaneously. This is a limit on charged bytes, not a guarantee about allocator usage.
 
 The generated request and the rows collected for it must fit together. Bounded join inputs stream a collection scan rather than materializing secondary-index results, even for an indexed filter. Document ID point reads remain available. Without `ORDER BY`, results need not follow index order.
 

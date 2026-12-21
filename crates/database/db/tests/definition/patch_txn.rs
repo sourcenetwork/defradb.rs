@@ -776,6 +776,68 @@ fn branching_from_an_inactive_renamed_version_keeps_the_registered_name() {
 }
 
 #[test]
+fn an_in_place_patch_caches_a_renamed_view_under_its_registered_name() {
+    workers::block_on(async {
+        let context = RequestContext::ambient();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(&context, "type Source { name: String }")
+            .await
+            .unwrap();
+        let registry = DbTransactionRegistry::new(db.clone());
+        registry
+            .add_view(
+                &context,
+                "Source { name }",
+                "type Rollup @materialized(if: false) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        db.patch_collection(
+            &context,
+            r#"[{"op":"replace","path":"/Rollup/IsPlaceholder","value":true}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+        db.patch_collection(
+            &context,
+            r#"[{"op":"replace","path":"/Rollup/Name","value":"Shifted"},{"op":"replace","path":"/Rollup/IsPlaceholder","value":false}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+        let view = db
+            .get_collection("Rollup")
+            .unwrap()
+            .expect("the registered name answers");
+        assert_eq!(view.name(), "Shifted");
+
+        let mut txn = db.new_txn(false).await.unwrap();
+        txn.make_explicit();
+        patch(
+            &db,
+            &mut txn,
+            json!([{ "op": "replace", "path": "/Rollup/IsMaterialized", "value": true }]),
+        )
+        .await;
+        assert_eq!(
+            txn.cached_collection("Rollup")
+                .map(|collection| collection.name().to_owned()),
+            Some("Shifted".to_owned()),
+            "the in-place patch caches the view under its registered name"
+        );
+        assert!(
+            txn.cached_collection("Shifted").is_none(),
+            "the definition's own name is no cache key"
+        );
+        txn.force_discard().unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
 fn transactional_collection_delete_refreshes_the_selected_schema_head() {
     workers::block_on(async {
         let context = RequestContext::ambient();

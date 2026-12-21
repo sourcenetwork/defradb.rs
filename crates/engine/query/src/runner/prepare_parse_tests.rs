@@ -88,7 +88,7 @@ fn users() -> CollectionVersion {
     )
 }
 
-fn runner() -> QueryRunner<MockFetcher> {
+fn runner() -> QueryRunner {
     QueryRunner::new(MockFetcher::new(), vec![users()]).with_mutator(Arc::new(Creates))
 }
 
