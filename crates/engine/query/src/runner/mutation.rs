@@ -14,10 +14,9 @@ use crate::mutator::DocMutator;
 use crate::plan::{AddNode, DeleteNode, UpdateNode, UpsertNode};
 use crate::planner::PlanNode;
 use crate::query_parse::{parse_mutations_with_limits, ParsedOperation};
-use crate::txn::TransactionRegistry;
 
 use super::plan_drive;
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 
 pub(super) struct AuthorizedMutation {
     pub collection: Arc<schema::CollectionVersion>,
@@ -46,11 +45,7 @@ fn preserve_acp_input_error(action: &str, doc_id: &str, error: QueryError) -> Qu
     }
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry + 'static,
-{
+impl QueryRunner {
     pub(crate) async fn check_doc_access_for_read(
         &self,
         identity: &Identity,
@@ -145,6 +140,29 @@ where
         let mutations = parse_mutations_with_limits(mutation_str, variables, self.query_limits)?;
         // What this request writes is created by its caller.
         let runner = self.for_caller(caller_identity.as_ref());
+        // This API is the executor's peer, not a path under it: it decides the
+        // walk's collections here and installs them on the runner its reads go
+        // through, so preparation, the batch's selection and expected-value
+        // reads and its return selection stay inside the decided set
+        // (`defra.acp.nac_collection_scope.isolation`).
+        let decision =
+            super::executor::check_nac_for_mutations(&runner, &caller_identity, &mutations).await;
+        if let Some(refusal) = decision.refusal {
+            let error = refusal.errors.into_iter().next();
+            return Err(match error {
+                Some(error) if error.is_invalid_request() => {
+                    QueryError::access_refused(error.message)
+                }
+                Some(error) => QueryError::execution(error.message),
+                None => QueryError::access_refused(
+                    "not authorized to perform operation. Permission: get-collection",
+                ),
+            });
+        }
+        let runner = match decision.backstop {
+            Some(decided) => runner.with_backstop(decided),
+            None => runner,
+        };
         let mut request = crate::executor::QueryRequest::new(mutation_str)
             .with_context(runner.context().into_owned());
         request.identity = caller_identity.clone();
@@ -194,6 +212,7 @@ where
         mutator: Arc<dyn DocMutator>,
         caller_identity: Option<Did>,
         fetcher_override: Option<Arc<dyn crate::fetcher::DocFetcher>>,
+        prepared: Option<&crate::prepared::PreparedMutations>,
     ) -> Result<JsonValue> {
         // What this request writes is created by its caller.
         let runner = self.for_caller(caller_identity.as_ref());
@@ -203,7 +222,7 @@ where
             mutator,
             caller_identity,
             fetcher_override,
-            None,
+            prepared,
         ))
         .await
     }
@@ -291,11 +310,13 @@ where
                     ),
                     None => None,
                 };
+                #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
                 let runner = Arc::new(self.scoped_runner(self.acp.clone()));
                 let mutations = Arc::new(mutations);
                 let caller_identity = caller_identity.clone();
                 let prepared = prepared.cloned();
                 let acp = self.acp.clone();
+                #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
                 let operation: crate::mutator::MutationBatchOperation =
                     Arc::new(move |batch_mutator, batch_fetcher| {
                         let runner = runner.clone();
@@ -309,6 +330,10 @@ where
                                 batch_mutator.pin_collection((*version).clone())?;
                             }
                             batch_mutator.set_document_acp(acp.clone());
+                            // This batch's reads, behind the walk's backstop:
+                            // the selection and expected-value reads and the
+                            // return selection stay inside the decided set.
+                            let batch_fetcher = runner.guard(batch_fetcher);
                             let attempt_acp = batch_fetcher.scoped_acp(acp.clone()).await?;
                             let mut batch_runner = runner
                                 .scoped_runner(attempt_acp)
@@ -317,6 +342,45 @@ where
                             batch_runner.acp_registration_projection =
                                 batch_mutator.acp_registration_projection();
                             batch_runner.retry_inputs = prepared.as_ref().map(|p| p.inputs.clone());
+                            // Revalidate every collection this mutation batch writes or reads
+                            // (including related collections returned in selection sets or filters)
+                            // inside the attempt transaction so concurrent revokes abort commit.
+                            if batch_fetcher.nac_enabled() {
+                                let attempt_checks = super::nac_scope::checks_for_mutations(
+                                    &mutations,
+                                    batch_runner.effective_provider().as_ref(),
+                                )
+                                .await?;
+                                // The attempt acts as the batch's effective
+                                // caller, which preparation decided as the
+                                // request's identity, then its context's.
+                                let attempt_actor = caller_identity.clone().or_else(|| {
+                                    batch_runner
+                                        .context()
+                                        .identity()
+                                        .and_then(|value| Did::new(value).ok())
+                                });
+                                if let Some(refusal) = batch_runner
+                                    .refused_by_node_access(
+                                        batch_fetcher.as_ref(),
+                                        &attempt_actor,
+                                        attempt_checks.checks(),
+                                        false,
+                                        false,
+                                    )
+                                    .await
+                                {
+                                    let message = refusal
+                                        .errors
+                                        .into_iter()
+                                        .next()
+                                        .map(|error| error.message)
+                                        .unwrap_or_else(|| {
+                                            "not authorized to perform operation".to_owned()
+                                        });
+                                    return Err(QueryError::permission_denied(message));
+                                }
+                            }
                             let mut created_ids = RapidHashMap::default();
                             let mut results = Map::new();
 
@@ -345,12 +409,17 @@ where
             }
         }
 
-        let direct_runner = self
-            .with_attempt_dac_bypass(
-                fetcher_override.as_deref().unwrap_or(self.fetcher.as_ref()),
-                prepared,
-            )
-            .await?;
+        // A lent turn already decided the bypass in its own transaction.
+        // Its atomic operations have a memo but no preselected documents.
+        let direct;
+        let direct_runner = if fetcher_override.is_some() {
+            self
+        } else {
+            direct = self
+                .with_attempt_dac_bypass(self.read_fetcher().as_ref(), prepared)
+                .await?;
+            &direct
+        };
         let mut results = Map::new();
 
         for mutation in mutations {
@@ -364,7 +433,7 @@ where
                     prepared.and_then(|p| p.mutations.get(&mutation.output_name())),
                     prepared.map(|p| p.inputs.clone()),
                     &mut created_ids,
-                    false,
+                    fetcher_override.is_some() && prepared.is_some(),
                 )
                 .await?;
             // Use alias if provided, otherwise full mutation name (e.g., "add_Users")
@@ -739,7 +808,7 @@ where
         strict_attempt: bool,
     ) -> Result<JsonValue> {
         let fetcher: Arc<dyn crate::fetcher::DocFetcher> =
-            fetcher_override.unwrap_or_else(|| self.fetcher.clone());
+            fetcher_override.unwrap_or_else(|| self.read_fetcher());
         let mut selected_mutation = mutation.clone();
         let mut authorization = None;
         if let Some(ids) = prepared.and_then(|prepared| prepared.doc_ids.as_ref()) {
@@ -1384,7 +1453,10 @@ where
                             mutation.collection_name, doc_id, relation_fields
                         );
 
-                        if let Ok(query_result) = self
+                        // The backstop's refusal is the whole request's, as
+                        // the walk's would be: it aborts the batch instead of
+                        // dropping the fields.
+                        let query_result = match self
                             .execute_query_internal(
                                 &query,
                                 fetcher.as_ref(),
@@ -1392,6 +1464,11 @@ where
                             )
                             .await
                         {
+                            Ok(query_result) => Some(query_result),
+                            Err(error @ QueryError::AccessRefused(_)) => return Err(error),
+                            Err(_) => None,
+                        };
+                        if let Some(query_result) = query_result {
                             if let Some(docs) = query_result
                                 .get(&mutation.collection_name)
                                 .and_then(|v| v.as_array())
@@ -1492,7 +1569,7 @@ mod tests {
     fn truncate_validation_runner(
         validator: Arc<CapturingTruncateValidator>,
         truncator: Arc<CapturingTruncator>,
-    ) -> QueryRunner<MockFetcher> {
+    ) -> QueryRunner {
         QueryRunner::new(
             MockFetcher::new(),
             vec![CollectionVersion::new(

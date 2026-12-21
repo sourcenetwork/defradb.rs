@@ -7,7 +7,7 @@ use super::{
 };
 use crate::backends::RegolithStore;
 use crate::corekv::Dropable as _;
-use crate::corekv::{engine_retry_options, Store};
+use crate::corekv::engine_retry_options;
 
 /// The cache's budget: far below the tree's size.
 const BUDGET: usize = 64 * 1024;
@@ -28,7 +28,7 @@ where
     items
 }
 
-fn nodes(store: &Arc<RegolithStore>) -> Cached<ProllyNodes<RegolithStore>> {
+fn nodes(store: &Arc<RegolithStore>) -> Cached<ProllyNodes> {
     let nodes = ProllyNodes::new(Arc::clone(store), engine_retry_options(5));
     Cached::new(nodes, BUDGET)
 }
@@ -48,10 +48,7 @@ pub(super) async fn node_keys(store: &RegolithStore) -> Vec<Vec<u8>> {
     keys
 }
 
-pub(super) async fn publish<S>(nodes: &mut ProllyNodes<S>, roots: &[Hash])
-where
-    S: Store + 'static,
-{
+pub(super) async fn publish(nodes: &mut ProllyNodes, roots: &[Hash]) {
     nodes.publish(roots).await.unwrap();
 }
 

@@ -55,6 +55,7 @@ impl TransactionOutbox {
     /// stages nothing.
     pub async fn stage_transfer(&self, request: StageTransfer<'_>) -> Result<Option<Staged>> {
         let (policy_id, resource, object) = (request.policy_id, request.resource, request.object);
+        super::owned_here(&*self.provider, policy_id, "a transfer")?;
         if request.new_owner.is_wildcard() {
             return Err(Error::UnsupportedSubject(request.new_owner.to_string()));
         }

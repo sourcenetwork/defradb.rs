@@ -93,6 +93,7 @@ mod dac {
     mod query {
         mod with_cid_shared_field;
     }
+    mod foreign_home_trust;
     mod owed_drain_retry;
     mod query_fast_path;
     mod register_and_delete;
@@ -102,6 +103,7 @@ mod dac {
     mod relation_objects;
     mod remote_dac_cli;
     mod similarity;
+    mod vera03;
     mod vera_revocation_visibility;
     mod relationship {
         mod doc_actor {
@@ -155,6 +157,7 @@ mod nac {
     mod add_p2p_document;
     mod add_p2p_replicator;
     mod add_view;
+    mod collection_backstop;
     mod collection_grants;
     mod collection_scope;
     mod connect_p2p_peer;

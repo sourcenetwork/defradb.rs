@@ -8,16 +8,11 @@ use crate::planner::index_selection::{
 };
 use crate::planner::Planner;
 use crate::query_parse::ExplainType;
-use crate::txn::TransactionRegistry;
 
 use super::super::plan;
-use super::super::{DocFetcher, QueryRunner};
+use super::super::QueryRunner;
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Generate an explanation of a single Select operation.
     pub(crate) async fn explain_select(
         &self,
@@ -169,10 +164,11 @@ where
 
         let mut planner = Planner::new(collections)
             .with_query_limits(self.query_limits)
-            .with_chunk_cut_cache(self.chunk_cuts.clone());
+            .with_chunk_cut_cache(self.chunk_cuts.clone())
+            .with_cutters(self.cutters.clone());
         if explain_type == ExplainType::Predict {
             planner = planner.with_index_estimates(
-                estimate_select(self.fetcher.as_ref(), root_collection, select).await?,
+                estimate_select(self.read_fetcher().as_ref(), root_collection, select).await?,
             );
         }
         if let Some(ref lens_store) = self.lens_store {

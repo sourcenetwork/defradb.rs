@@ -28,6 +28,7 @@ struct Owning {
     transferred: AtomicBool,
     writes: SegQueue<String>,
     unreachable: AtomicBool,
+    foreign: AtomicBool,
     /// A grant waits for a fresh credential.
     lapsed: AtomicBool,
     /// The provider refuses every transfer.
@@ -63,6 +64,10 @@ impl Owning {
 
 #[async_trait]
 impl DocumentACP for Owning {
+    fn is_foreign_policy(&self, policy_id: &str) -> bool {
+        policy_id == "policy" && self.foreign.load(Ordering::SeqCst)
+    }
+
     async fn register_doc_object(
         &self,
         _: &Did,
@@ -192,7 +197,7 @@ fn did(value: &str) -> Did {
     Did::new(value).unwrap()
 }
 
-fn gate() -> (Arc<Owning>, ExternalDocumentAcp<RegolithStore>) {
+fn gate() -> (Arc<Owning>, ExternalDocumentAcp) {
     let provider = Arc::new(Owning::default());
     let gate = ExternalDocumentAcp::new(
         provider.clone(),
@@ -203,7 +208,7 @@ fn gate() -> (Arc<Owning>, ExternalDocumentAcp<RegolithStore>) {
 }
 
 /// Stage in one transaction what `stage` asks of its outbox, and commit.
-async fn in_transaction<F, Fut, T>(gate: &ExternalDocumentAcp<RegolithStore>, stage: F) -> Result<T>
+async fn in_transaction<F, Fut, T>(gate: &ExternalDocumentAcp, stage: F) -> Result<T>
 where
     F: super::StageOutbox<Fut>,
     Fut: std::future::Future<Output = Result<T>>,
@@ -266,7 +271,7 @@ fn transfer<'a>(actor: &'a Did, new_owner: &'a Did) -> StageTransfer<'a> {
     }
 }
 
-async fn reads(gate: &ExternalDocumentAcp<RegolithStore>, who: &str) -> bool {
+async fn reads(gate: &ExternalDocumentAcp, who: &str) -> bool {
     gate.check_doc_access(
         &Identity::Authenticated(did(who)),
         DocumentPermission::Read,
@@ -428,6 +433,33 @@ fn only_the_owner_stages_a_transfer_and_only_to_one_other_actor() {
     .unwrap()
 }
 
+#[test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+fn a_transfer_under_a_foreign_policy_stages_nothing() {
+    workers::block_on(async {
+        let (provider, gate) = gate();
+        provider.foreign.store(true, Ordering::SeqCst);
+        let txn = gate.begin(false).await.unwrap();
+        let staged = StagedCount::new();
+        let refused = {
+            let view = txn.acpstore();
+            let outbox = gate.transaction_outbox(&view, staged.clone()).unwrap();
+            outbox
+                .stage_transfer(transfer(&did(OWNER), &did(NEW_OWNER)))
+                .await
+        };
+        assert!(
+            matches!(refused, Err(Error::ForeignPolicy { ref policy, .. }) if policy == "policy"),
+            "{refused:?}"
+        );
+        assert_eq!(staged.get(), 0);
+        txn.commit().await.unwrap();
+        assert!(gate.owed_changes_after(None).await.unwrap().is_empty());
+        assert!(provider.writes().is_empty());
+    })
+    .unwrap();
+}
+
 /// A transfer the provider refuses leaves the object its creator's on the
 /// provider, is kept as refused and told of, keeps denying its actor, and
 /// stops denying once its actor abandons it.
@@ -497,7 +529,7 @@ fn a_transfer_whose_answer_was_lost_is_settled_and_not_reported_refused() {
 /// Two transactions open at once on one object, `first` staged before
 /// `second`; both are committed, `second` first. What each commit came to.
 async fn concurrently<F1, Fut1, F2, Fut2>(
-    gate: &ExternalDocumentAcp<RegolithStore>,
+    gate: &ExternalDocumentAcp,
     first: F1,
     second: F2,
 ) -> (bool, bool)

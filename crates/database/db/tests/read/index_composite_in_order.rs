@@ -34,7 +34,7 @@ fn schema() -> CollectionVersion {
 }
 
 /// Returns (rank, doc_id) per seeded document, in insertion order.
-async fn populated() -> (Arc<DB<RegolithStore>>, Vec<(i64, String)>) {
+async fn populated() -> (Arc<DB>, Vec<(i64, String)>) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).expect("a database"));
     db.add_collection(&defra_core::RequestContext::ambient(), PRODUCTS_SDL)
         .await

@@ -9,7 +9,7 @@ use super::*;
 use crate::sync::coordinator::SyncCoordinator;
 use crate::sync::pending_store::{PendingDagStorage, PendingDagStore, PersistedPendingDag};
 
-type TestCoordinator = SyncCoordinator<DefraBlockstore<RegolithStore>, NoopTransport>;
+type TestCoordinator = SyncCoordinator;
 
 const DOWNSTREAM: &str = "downstream-peer";
 
@@ -81,8 +81,8 @@ enum Path {
 }
 
 struct Hub {
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
-    pending: Arc<PendingDagStore<RegolithStore>>,
+    blockstore: Arc<DefraBlockstore>,
+    pending: Arc<PendingDagStore>,
     applied: Arc<AtomicBool>,
     root: Cid,
 }

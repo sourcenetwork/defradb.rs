@@ -11,7 +11,8 @@
 \*         acts for in that request.
 \* A registry remembers an owner key for each transaction it began, and lets a
 \* request reach the transaction only when the request's key is the same
-\* (Owners::run and Table::admits in crates/database/db/src/txn/owner). What the key is
+\* (Owners::run / prepare_run_async_after / run_prepared and Table::admits in
+\* crates/database/db/src/txn/owner). What the key is
 \* depends on the registry's ownership mode (TxnOwnership in
 \* crates/database/db/src/txn/registry/mod.rs):
 \*   identity  the key is the identity the request acts as;

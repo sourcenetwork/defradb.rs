@@ -17,6 +17,11 @@ pub mod test_suite;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use regolith::start_pool;
+#[cfg(not(target_arch = "wasm32"))]
+pub use regolith::{
+    restore_store_backup, ListedStoreBackup, StoreBackup, StoreBackupError, StoreBackupTurn,
+    StoreBackups, STORE_RESTORE_MARKER,
+};
 pub use regolith::{
     with_worker_io, MemoryBudget, RegolithStore, RegolithStoreOptions, RegolithTxn, StoreProfile,
     StoreTuning, WorkerIo, MIN_STORE_MEMORY_BUDGET,

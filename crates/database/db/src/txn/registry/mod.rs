@@ -25,13 +25,13 @@ use futures::future::LocalBoxFuture;
 use query::error::TransactionError;
 use std::sync::Arc;
 use std::time::Duration;
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 
 use crate::collection::Collection;
 use crate::database::DB;
 use crate::error::{Error, Result};
 use crate::txn::fence::CommitFences;
-use crate::txn::owner::{Owners, TxnId, Unavailable};
+use crate::txn::owner::{Owners, PreparedRun, TxnId, Unavailable};
 
 mod blocks;
 mod cleanup;
@@ -99,27 +99,21 @@ pub enum TxnOwnership {
 /// workers of a [`workers::Pool`]: the one given at construction, else the
 /// database's, else the process's default pool. In a browser the page's
 /// one worker owns them all.
-pub struct DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+pub struct DbTransactionRegistry {
+    db: Arc<DB>,
     /// The workers' tables; an error when no pool could be had, which every
     /// request then reports.
-    owners: std::result::Result<Owners<OwnedTxn<S>, Caller>, workers::Error>,
+    owners: std::result::Result<Owners<OwnedTxn, Caller>, workers::Error>,
     broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ownership: TxnOwnership,
 }
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// A registry whose transactions live on the database's pool.
     ///
     /// Use `with_broadcaster` when running with the P2P stack so that
     /// committed transactional writes are forwarded to peers.
-    pub fn new(db: Arc<DB<S>>) -> Self {
+    pub fn new(db: Arc<DB>) -> Self {
         let pool = pool_of(&db);
         Self::on(db, pool, None)
     }
@@ -129,7 +123,7 @@ where
     /// call `broadcaster.broadcast_update` in addition to publishing to the
     /// local event bus.
     pub fn with_broadcaster(
-        db: Arc<DB<S>>,
+        db: Arc<DB>,
         broadcaster: Arc<dyn crate::event::emission::TxnBroadcaster>,
     ) -> Self {
         let pool = pool_of(&db);
@@ -139,7 +133,7 @@ where
     /// A registry whose transactions live on the workers of `pool`, each
     /// owned by the worker that began it.
     pub fn with_pool(
-        db: Arc<DB<S>>,
+        db: Arc<DB>,
         pool: workers::Pool,
         broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ) -> Self {
@@ -147,7 +141,7 @@ where
     }
 
     fn on(
-        db: Arc<DB<S>>,
+        db: Arc<DB>,
         pool: std::result::Result<workers::Pool, workers::Error>,
         broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ) -> Self {
@@ -175,7 +169,7 @@ where
     }
 
     /// Get the database instance.
-    pub fn db(&self) -> &Arc<DB<S>> {
+    pub fn db(&self) -> &Arc<DB> {
         &self.db
     }
 
@@ -245,6 +239,72 @@ where
         .await
     }
 
+    /// Check `permissions` in order on the node object inside transaction
+    /// `txn_id`, in one evaluation.
+    pub async fn check_node_permissions_in_txn_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        permissions: &[acp::nac::NodePermission],
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let permissions = permissions.to_vec();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let view = owned.alone()?.acpstore()?;
+                db.check_node_permissions_in_txn(&request, view, &permissions)
+                    .await
+            })
+        })
+        .await
+    }
+
+    /// Check `permission` against `collection:<collection_id>` inside
+    /// transaction `txn_id`, in one evaluation.
+    pub async fn check_collection_access_in_txn_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let collection_id = collection_id.to_owned();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let view = owned.alone()?.acpstore()?;
+                db.check_collection_access_in_txn(&request, view, &collection_id, permission)
+                    .await
+            })
+        })
+        .await
+    }
+
+    /// Check `permissions` in order against `collection:<collection_id>`
+    /// inside transaction `txn_id`, in one evaluation.
+    pub async fn check_collection_permissions_in_txn_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        collection_id: &str,
+        permissions: &[acp::nac::NodePermission],
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let request = context.clone();
+        let collection_id = collection_id.to_owned();
+        let permissions = permissions.to_vec();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let view = owned.alone()?.acpstore()?;
+                db.check_collection_permissions_in_txn(&request, view, &collection_id, &permissions)
+                    .await
+            })
+        })
+        .await
+    }
+
     /// Stage a collection-level NAC relationship change inside an explicit
     /// transaction `txn_id`. A refusal or failure rolls back its statement
     /// savepoint without touching earlier staged work in `txn_id`, and any
@@ -286,7 +346,7 @@ where
         .await
     }
 
-    fn owners(&self) -> std::result::Result<&Owners<OwnedTxn<S>, Caller>, Unavailable> {
+    fn owners(&self) -> std::result::Result<&Owners<OwnedTxn, Caller>, Unavailable> {
         self.owners
             .as_ref()
             .map_err(|error| Unavailable::Pool(error.clone()))
@@ -295,45 +355,74 @@ where
     /// Runs `work` on transaction `txn_id`, on the worker that owns it, after
     /// every request for it that arrived earlier, for the request `context`
     /// serves.
-    async fn in_txn<T, W>(&self, context: &RequestContext, txn_id: &str, work: W) -> Result<T>
+    fn in_txn<'registry, T, W>(
+        &'registry self,
+        context: &RequestContext,
+        txn_id: &'registry str,
+        work: W,
+    ) -> impl std::future::Future<Output = Result<T>> + use<'registry, T, W>
     where
         T: MaybeSend + 'static,
-        W: InTxnCallback<S, T> + MaybeSend + 'static,
+        W: InTxnCallback<T> + MaybeSend + 'static,
     {
-        self.in_txn_for(context, context, txn_id, work).await
+        self.in_txn_for(context, context, txn_id, work)
     }
 
     /// [`Self::in_txn`] where `owner` admits the turn and `context` is the
     /// caller whose access the work checks.
-    async fn in_txn_for<T, W>(
-        &self,
+    fn in_txn_for<'registry, T, W>(
+        &'registry self,
         owner: &RequestContext,
         context: &RequestContext,
-        txn_id: &str,
+        txn_id: &'registry str,
         work: W,
+    ) -> impl std::future::Future<Output = Result<T>> + use<'registry, T, W>
+    where
+        T: MaybeSend + 'static,
+        W: InTxnCallback<T> + MaybeSend + 'static,
+    {
+        let prepared = self
+            .parse_in_txn_target(owner, txn_id)
+            .map(|(owners, id, caller)| {
+                let scope = context.clone();
+                owners.prepare_run_async_after(
+                    id,
+                    &caller,
+                    async move |owned: &mut OwnedTxn| scope.mirror(work(owned)).await,
+                    OwnedTxn::after_request,
+                )
+            });
+        self.await_in_txn(txn_id, prepared)
+    }
+
+    fn parse_in_txn_target(
+        &self,
+        owner: &RequestContext,
+        txn_id: &str,
+    ) -> Result<(&Owners<OwnedTxn, Caller>, TxnId, Caller)> {
+        let id =
+            TxnId::parse(txn_id).ok_or_else(|| Error::TransactionNotFound(txn_id.to_string()))?;
+        let owners = self
+            .owners()
+            .map_err(|error| Error::Other(error.to_string()))?;
+        Ok((owners, id, self.caller(owner)))
+    }
+
+    async fn await_in_txn<T>(
+        &self,
+        txn_id: &str,
+        prepared: Result<Option<PreparedRun<OwnedTxn, Caller, Result<T>>>>,
     ) -> Result<T>
     where
         T: MaybeSend + 'static,
-        W: InTxnCallback<S, T> + MaybeSend + 'static,
     {
-        let not_found = || Error::TransactionNotFound(txn_id.to_string());
-        let id = TxnId::parse(txn_id).ok_or_else(not_found)?;
-        let scope = context.clone();
-        let ran = self
+        let prepared = prepared?;
+        let owners = self
             .owners()
-            .map_err(|error| Error::Other(error.to_string()))?
-            .run(id, &self.caller(owner), move |owned| {
-                Box::pin(async move {
-                    let result = scope.mirror(work(owned)).await;
-                    owned.after_request();
-                    result
-                })
-            })
-            .await;
-        match ran {
+            .map_err(|error| Error::Other(error.to_string()))?;
+        match owners.run_prepared(prepared).await {
             Ok(result) => result,
-            Err(Unavailable::NotFound) => Err(not_found()),
-            Err(error) => Err(Error::Other(error.to_string())),
+            Err(error) => Err(map_in_txn_unavailable(txn_id, error)),
         }
     }
 }
@@ -342,10 +431,7 @@ where
 /// operation: kept when it succeeded, rolled back when it failed, so a
 /// failure part way leaves none of its writes, catalog changes or commit
 /// callbacks in the caller's transaction.
-fn finish_statement<S, T>(owned: &mut OwnedTxn<S>, outcome: Result<T>) -> Result<T>
-where
-    S: Store,
-{
+fn finish_statement<T>(owned: &mut OwnedTxn, outcome: Result<T>) -> Result<T> {
     owned.end_operation_statement(outcome.is_ok())?;
     outcome
 }
@@ -353,6 +439,14 @@ where
 /// Who began a transaction, and so may use it: the request's identity, or
 /// nobody for every request of an [`TxnOwnership::Embedder`] registry.
 type Caller = Option<String>;
+
+/// Maps an owner-layer error from an internal `in_txn` call into a `db::Error`.
+fn map_in_txn_unavailable(txn_id: &str, error: Unavailable) -> Error {
+    match error {
+        Unavailable::NotFound => Error::TransactionNotFound(txn_id.to_string()),
+        other => Error::Other(other.to_string()),
+    }
+}
 
 /// A registry error, as the query layer reports it.
 fn unavailable(error: Unavailable, handle: &query::txn::TransactionHandle) -> query::QueryError {
@@ -367,10 +461,7 @@ fn unavailable(error: Unavailable, handle: &query::txn::TransactionHandle) -> qu
 
 /// The pool a registry built without one runs on: the database's, else the
 /// process's default pool (a test, a one-shot tool).
-fn pool_of<S>(db: &DB<S>) -> std::result::Result<workers::Pool, workers::Error>
-where
-    S: Store,
-{
+fn pool_of(db: &DB) -> std::result::Result<workers::Pool, workers::Error> {
     db.resolve_pool()
 }
 
@@ -402,19 +493,17 @@ where
     Ok(Owners::here(Arc::clone(fences)))
 }
 
-trait InTxnCallback<S, T>:
-    for<'input> FnOnce(&'input mut OwnedTxn<S>) -> LocalBoxFuture<'input, Result<T>>
+trait InTxnCallback<T>:
+    for<'input> FnOnce(&'input mut OwnedTxn) -> LocalBoxFuture<'input, Result<T>>
 where
-    S: Store + 'static,
     T: MaybeSend + 'static,
 {
 }
 
-impl<CallbackImplementation, S, T> InTxnCallback<S, T> for CallbackImplementation
+impl<CallbackImplementation, T> InTxnCallback<T> for CallbackImplementation
 where
-    S: Store + 'static,
     T: MaybeSend + 'static,
     CallbackImplementation:
-        for<'input> FnOnce(&'input mut OwnedTxn<S>) -> LocalBoxFuture<'input, Result<T>> + ?Sized,
+        for<'input> FnOnce(&'input mut OwnedTxn) -> LocalBoxFuture<'input, Result<T>> + ?Sized,
 {
 }

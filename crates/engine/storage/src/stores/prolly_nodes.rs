@@ -23,6 +23,7 @@ use prolly::{Hash, Node};
 use rapidhash::{HashMapExt, RapidHashMap};
 
 use crate::corekv::{transact, IterOptions, RetryOptions, Store};
+use crate::dyn_store::DynStore;
 
 mod publish;
 mod reclaim;
@@ -64,19 +65,22 @@ struct Pending {
 /// Each underlying store has one publication owner for all its Prolly trees.
 /// Other handles may read nodes. The owner keeps the complete live root set
 /// and passes it to every publication. Reclaim uses that same set.
-pub struct ProllyNodes<S> {
-    store: Arc<S>,
+pub struct ProllyNodes {
+    store: DynStore,
     retry: RetryOptions,
     pending: Arc<RapidHashMap<Hash, Pending>>,
     pending_bytes: usize,
     generation: u64,
 }
 
-impl<S> ProllyNodes<S> {
+impl ProllyNodes {
     /// Nodes in `store`, written with their root under `retry`.
-    pub fn new(store: Arc<S>, retry: RetryOptions) -> Self {
+    pub fn new<S>(store: Arc<S>, retry: RetryOptions) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
-            store,
+            store: DynStore::from_arc(store),
             retry,
             pending: Arc::new(RapidHashMap::new()),
             pending_bytes: 0,
@@ -122,12 +126,7 @@ impl<S> ProllyNodes<S> {
             self.pending = Arc::new(RapidHashMap::new());
         }
     }
-}
 
-impl<S> ProllyNodes<S>
-where
-    S: Store + 'static,
-{
     /// Replaces the store's complete live root set and writes the nodes it
     /// needs in one commit of its own: [`Self::publication`],
     /// [`Publication::stage`] in a transaction, then [`Self::published`].
@@ -152,7 +151,7 @@ where
     pub async fn publish(&mut self, roots: &[Hash]) -> crate::Result<()> {
         let publication = self.publication(roots);
         transact::<_, ()>(
-            &*self.store,
+            &self.store,
             self.retry,
             None,
             Box::new(publication.clone()),
@@ -188,14 +187,11 @@ fn node_hash(key: &[u8]) -> Option<Hash> {
     Hash::from_slice(cid.hash().digest()).ok()
 }
 
-async fn node_keys<S>(
-    store: &S,
+async fn node_keys(
+    store: &dyn Store,
     start: Option<&[u8]>,
     limit: usize,
-) -> crate::Result<(Vec<Vec<u8>>, Option<Vec<u8>>)>
-where
-    S: Store,
-{
+) -> crate::Result<(Vec<Vec<u8>>, Option<Vec<u8>>)> {
     let mut options = IterOptions::new()
         .with_prefix(vec![PREFIX])
         .with_keys_only(true);
@@ -257,10 +253,7 @@ where
         .ok_or_else(|| node_error(prolly::Error::MissingNode(hash)))
 }
 
-impl<S> prolly::Store for ProllyNodes<S>
-where
-    S: Store + 'static,
-{
+impl prolly::Store for ProllyNodes {
     async fn get(&self, hash: &Hash) -> prolly::Result<Option<Arc<Node>>> {
         if let Some(pending) = self.pending.get(hash) {
             return Node::decode(&pending.bytes).map(|node| Some(Arc::new(node)));

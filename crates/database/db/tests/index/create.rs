@@ -46,9 +46,7 @@ pub(super) fn by_name() -> (Vec<IndexedFieldDescription>, IndexKind) {
     )
 }
 
-pub(super) async fn open_with_collection(
-    name: &str,
-) -> (Arc<RegolithStore>, Arc<DB<RegolithStore>>) {
+pub(super) async fn open_with_collection(name: &str) -> (Arc<RegolithStore>, Arc<DB>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), &users_sdl(name))
@@ -57,14 +55,11 @@ pub(super) async fn open_with_collection(
     (store, db)
 }
 
-pub(super) async fn create_user<S>(
-    mutator: &AutoCommitMutator<S>,
+pub(super) async fn create_user(
+    mutator: &AutoCommitMutator,
     collection: &str,
     name: &str,
-) -> DocID
-where
-    S: Store + 'static,
-{
+) -> DocID {
     let mut doc = Document::new(users_schema(collection));
     doc.set("name", NormalValue::String(name.to_owned()))
         .unwrap();
@@ -90,10 +85,7 @@ where
     }
 }
 
-pub(super) async fn index_entries<S>(db: &DB<S>, collection: &str, index_id: u32) -> usize
-where
-    S: Store + 'static,
-{
+pub(super) async fn index_entries(db: &DB, collection: &str, index_id: u32) -> usize {
     let short_id = db
         .require_collection(collection)
         .unwrap()
@@ -114,10 +106,7 @@ where
     count
 }
 
-pub(super) async fn entries_for<S>(db: &DB<S>, collection: &str, name: &str) -> usize
-where
-    S: Store + 'static,
-{
+pub(super) async fn entries_for(db: &DB, collection: &str, name: &str) -> usize {
     let collection = db.require_collection(collection).unwrap();
     let manager = IndexManager::from_collection(
         collection.schema().resolved_root_id(),
@@ -140,7 +129,7 @@ where
     count
 }
 
-async fn progress_recorded(db: &DB<RegolithStore>, collection_id: &str, index_id: u32) -> bool {
+async fn progress_recorded(db: &DB, collection_id: &str, index_id: u32) -> bool {
     let txn = db.new_txn(true).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
     systemstore
@@ -292,7 +281,7 @@ fn create_index_backfills_more_documents_than_a_batch_holds() {
 /// already holds, and never holds a batch.
 #[derive(Default)]
 struct BatchSizes {
-    db: regolith::sync::OnceCell<std::sync::Weak<DB<RegolithStore>>>,
+    db: regolith::sync::OnceCell<std::sync::Weak<DB>>,
     indexed_before: regolith::sync::SegQueue<usize>,
 }
 

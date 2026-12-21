@@ -8,7 +8,7 @@ use std::time::Duration;
 use defra_node::{
     EmbeddedVeraActor, EmbeddedVeraConfig, EmbeddedVeraDeployment, EmbeddedVeraPolicy,
     EmbeddedVeraTrust, Node, PeerKeySource, PincConfig, ReplicaGrant, ReplicaOwnership,
-    ReplicaRegistration, SigningKey, VeraActor, VeraConfig,
+    ReplicaRegistration, SigningKey, SyncTuning, VeraActor, VeraConfig,
 };
 use identity::Did;
 use vera::vera_rs::{DelegationSigner, Ed25519Signer};
@@ -61,31 +61,10 @@ impl ReplicaOwnership for Deployment {
 
 /// The host's opt-in: a `Notes` row's genesis grants `reader` to the node
 /// its immutable `addressee` names. Nothing else is projected.
-struct Addressed;
-
-#[async_trait::async_trait]
-impl db::DocumentMutationProjector for Addressed {
-    fn genesis_read_access(
-        &self,
-        collection: &str,
-        _policy: &str,
-        _resource: &str,
-    ) -> Option<db::GenesisReadAccess> {
-        (collection == "Notes").then_some(db::GenesisReadAccess::AddressedBy("addressee"))
-    }
-
-    async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
-        Ok(())
-    }
-
-    async fn project(
-        &self,
-        _context: &db::DocumentMutationContext<'_>,
-        _collection: &str,
-        _doc_id: &str,
-    ) -> db::Result<()> {
-        Ok(())
-    }
+fn addressed() -> Arc<dyn db::DocumentMutationProjector> {
+    defra_node::GenesisReaders::parse("Notes=addressee")
+        .expect("a genesis reader list")
+        .into_projector()
 }
 
 fn keyring(spec: &PeerSpec) -> Arc<dyn keyring::Keyring> {
@@ -104,7 +83,7 @@ fn signer(spec: &PeerSpec) -> Arc<dyn DelegationSigner> {
 fn builder(spec: &PeerSpec) -> defra_node::NodeBuilder {
     Node::builder()
         .data_path(spec.home.join("data"))
-        .with_document_projector(Arc::new(Addressed))
+        .with_document_projector(addressed())
         .with_signing_key(SigningKey::Ed25519(spec.owner.key.clone()))
         .with_pinc(PincConfig {
             bind: std::net::SocketAddr::new(
@@ -112,6 +91,12 @@ fn builder(spec: &PeerSpec) -> defra_node::NodeBuilder {
                 spec.port.unwrap_or(0),
             ),
             peer_key: PeerKeySource::Store,
+            sync: SyncTuning {
+                governance_sweep_interval: spec
+                    .governance_sweep
+                    .unwrap_or(db::merge::governance::SWEEP_INTERVAL),
+                ..Default::default()
+            },
             ..Default::default()
         })
 }
@@ -131,17 +116,19 @@ pub(crate) async fn own(
             }),
         ))
         .with_embedded_vera(EmbeddedVeraConfig {
+            transport: Default::default(),
             data_dir: spec.home.join("vera"),
             deployment: EmbeddedVeraDeployment {
+                sealed_bulletin: false,
                 chain_id,
                 threshold: 1,
                 operator_keys: vec![ACCOUNT_KEY.to_string()],
                 created: now(),
-                policies: vec![seed()],
+                policies: vec![seed_of(spec)],
                 devices: Vec::new(),
             },
             device: defra_node::EmbeddedVeraDevice::Alone,
-            listen: "127.0.0.1:0".parse().expect("address"),
+            listen: edge::testing::reserved_loopback(),
             dialable: None,
             start_deadline: Duration::from_secs(60),
             stop_deadline: Duration::from_secs(30),
@@ -162,10 +149,22 @@ const POLICY_CREATOR: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEG
 
 /// [`POLICY`] as every deployment is seeded with it.
 pub(crate) fn seed() -> EmbeddedVeraPolicy {
+    seeded_by(POLICY_CREATOR)
+}
+
+/// [`POLICY`] as `spec`'s deployment is seeded with it: by its own
+/// creator when it names one, so its ID is the deployment's own.
+pub(crate) fn seed_of(spec: &PeerSpec) -> EmbeddedVeraPolicy {
+    spec.seed_creator
+        .as_ref()
+        .map_or_else(seed, |creator| seeded_by(creator.as_str()))
+}
+
+fn seeded_by(creator: &str) -> EmbeddedVeraPolicy {
     EmbeddedVeraPolicy {
         definition: POLICY.to_string(),
         nonce: defra_node::PolicyNonce::default(),
-        creator: POLICY_CREATOR.to_string(),
+        creator: creator.to_string(),
     }
 }
 
@@ -174,8 +173,9 @@ pub(crate) async fn shared(spec: &PeerSpec, rpc: SocketAddr, trust: &EmbeddedVer
     builder(spec)
         .with_vera(VeraConfig {
             rpc_address: format!("http://{rpc}"),
-            consensus_key: trust.consensus_key.clone(),
+            consensus_key: String::new(),
             genesis_id: None,
+            home: Some(trust.home.clone()),
             deployment_id: trust.chain_id,
             actor: VeraActor::Signer(signer(spec)),
             worker_dir: spec.home.join("worker"),
@@ -201,13 +201,9 @@ pub(crate) async fn outside(spec: &PeerSpec) -> Node {
 /// A peer on a deployment of its own that serves its JSON-RPC methods, and
 /// the loopback address it serves them on.
 pub(crate) async fn own_serving(spec: &PeerSpec, chain_id: u64) -> (Node, SocketAddr) {
-    let node = own(
-        spec,
-        chain_id,
-        Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
-    )
-    .await
-    .expect("hosted node");
+    let node = own(spec, chain_id, Some(edge::testing::reserved_loopback()))
+        .await
+        .expect("hosted node");
     let rpc = node.embedded_vera_rpc_addr().expect("bound RPC listener");
     (node, rpc)
 }

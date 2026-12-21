@@ -8,19 +8,14 @@ use crate::actions::GenesisReadAccessSpec;
 
 pub struct OptIn {
     collection: String,
-    /// The addressed field, leaked once per node: the host API names it as
-    /// a `&'static str`, as a host's own constant would be.
-    addressed_by: Option<&'static str>,
+    addressed_by: Option<String>,
 }
 
 impl OptIn {
     pub fn new(spec: &GenesisReadAccessSpec) -> Self {
         Self {
             collection: spec.collection.clone(),
-            addressed_by: spec
-                .addressed_by
-                .clone()
-                .map(|field| &*Box::leak(field.into_boxed_str())),
+            addressed_by: spec.addressed_by.clone(),
         }
     }
 }
@@ -33,8 +28,8 @@ impl DocumentMutationProjector for OptIn {
         _policy: &str,
         _resource: &str,
     ) -> Option<GenesisReadAccess> {
-        (collection == self.collection).then_some(match self.addressed_by {
-            Some(field) => GenesisReadAccess::AddressedBy(field),
+        (collection == self.collection).then_some(match &self.addressed_by {
+            Some(field) => GenesisReadAccess::AddressedBy(field.clone()),
             None => GenesisReadAccess::Public,
         })
     }

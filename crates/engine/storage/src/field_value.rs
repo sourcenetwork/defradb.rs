@@ -251,4 +251,4 @@ pub fn encode_indexed_field(buf: Vec<u8>, field: &IndexedField) -> Result<Vec<u8
     encode_field_value(buf, &field.value, field.descending)
 }
 
-// Tests extracted to crates/engine/storage/tests/field_value_tests.rs
+// Tests extracted to crates/engine/storage/tests/integration/field_value_tests.rs

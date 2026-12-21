@@ -930,3 +930,35 @@ fn exact_runs_around_an_inexact_operand_land_in_commit_order() {
     assert_eq!(one_at_a_time.fields[&1].value, 0f64.to_be_bytes());
     assert_eq!(merged, one_at_a_time.encode().unwrap());
 }
+
+/// A stored part written before block bytes and state bytes agreed is folded
+/// as the value it holds: a legacy null (`f6`) loses an equal-priority tie to
+/// a string, exactly as the canonical null does.
+#[test]
+fn a_legacy_lww_part_yields_to_an_equal_priority_value() {
+    let legacy = StoredDocument {
+        fields: [(
+            1,
+            StoredField {
+                name: "field1".to_string(),
+                kind: ValueKind::Lww,
+                priority: 4,
+                value: vec![0xf6],
+            },
+        )]
+        .into(),
+    };
+    let incoming = document_parts(&field(1, 4, NormalValue::String("a".into()))).unwrap();
+    let bytes = DefraMergeOperator::default()
+        .full_merge(b"doc", Some(&legacy.encode().unwrap()), &[&incoming])
+        .unwrap();
+    let stored = StoredDocument::decode(&bytes).unwrap();
+    let materialized = stored
+        .materialize(test_collection(), &crdt::Crdts::default())
+        .unwrap();
+    assert_eq!(
+        materialized.get("field1"),
+        Some(&NormalValue::String("a".into())),
+        "the equal-priority string wins over a legacy null"
+    );
+}

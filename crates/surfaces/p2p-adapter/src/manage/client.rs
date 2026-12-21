@@ -3,7 +3,7 @@
 //! Mirrors the SE query requester (`db::merge::DbMergeSeQueryTransport`): build +
 //! sign the request (the signature also mints the UUID `message_id` used as the
 //! correlation key), register a correlator slot, send, then await the reply with
-//! a timeout. Generic over the concrete [`P2PTransport`].
+//! a timeout.
 
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use crate::MANAGE_UNAUTHORIZED;
 use p2p::message::{
     ManageMutateOp, ManageQueryOp, ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest,
 };
-use p2p::transport::PeerId;
+use p2p::transport::{DynTransport, PeerId};
 use p2p::{Error, ManageCorrelator, ManageQueryCorrelator, P2PTransport};
 
 /// How long to send a management request and receive its reply before giving up.
@@ -26,21 +26,15 @@ const UNAUTHORIZED_ERR: &str = MANAGE_UNAUTHORIZED;
 
 /// Sends management requests to peers and correlates the replies.
 #[derive(Clone)]
-pub struct ManageClient<T>
-where
-    T: P2PTransport,
-{
-    transport: T,
+pub struct ManageClient {
+    transport: DynTransport,
     correlator: ManageCorrelator,
     query_correlator: ManageQueryCorrelator,
 }
 
-impl<T> ManageClient<T>
-where
-    T: P2PTransport,
-{
+impl ManageClient {
     pub fn new(
-        transport: T,
+        transport: DynTransport,
         correlator: ManageCorrelator,
         query_correlator: ManageQueryCorrelator,
     ) -> Self {
@@ -53,7 +47,7 @@ where
 
     /// Borrow the underlying transport (used by the outbound requester to parse
     /// + dial the target peer before sending a management request).
-    pub fn transport(&self) -> &T {
+    pub fn transport(&self) -> &DynTransport {
         &self.transport
     }
 

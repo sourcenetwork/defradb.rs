@@ -12,9 +12,9 @@ use storage::{RegolithStore, RegolithStoreOptions};
 use super::{install_custom_vector_fixture, records, vector, SDL};
 
 struct Node {
-    database: Arc<db::DB<RegolithStore>>,
-    blocks: Arc<DefraBlockstore<RegolithStore>>,
-    handler: DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    database: Arc<db::DB>,
+    blocks: Arc<DefraBlockstore>,
+    handler: DbMergeHandler,
 }
 
 impl Node {

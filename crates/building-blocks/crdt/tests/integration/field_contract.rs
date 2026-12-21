@@ -1,0 +1,1260 @@
+use crdt::field::testing::check_field_crdt;
+use crdt::stored::StoredField;
+use crdt::{Crdts, FieldCrdt, FieldCrdtError};
+use defra_core::block::CrdtDelta;
+use defra_core::block_delta::{CounterDeltaPayload, LwwDeltaPayload, TextDeltaPayload};
+use document::{FieldOp, NormalValue};
+use proptest::prelude::*;
+use schema::{CType, FieldDescription, FieldKind};
+use serde_json::json;
+
+fn field(kind: FieldKind, ctype: CType) -> FieldDescription {
+    FieldDescription::new("1", "value", kind, ctype)
+}
+
+fn crdt(ctype: CType) -> &'static dyn FieldCrdt {
+    crdt::field::native(ctype).unwrap()
+}
+
+/// The wire bytes of `value`, exactly as a peer's block carries them: the
+/// shared serializer, never the state writer.
+fn wire(value: &NormalValue) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(value, &mut bytes).unwrap();
+    bytes
+}
+
+fn lww_state(field: &FieldDescription, value: &NormalValue, priority: u64) -> StoredField {
+    crdt(CType::LwwRegister)
+        .state(field, priority, value)
+        .unwrap()
+}
+
+#[test]
+fn lww_register_meets_the_contract() {
+    check_field_crdt(
+        crdt(CType::LwwRegister),
+        &field(FieldKind::string(), CType::LwwRegister),
+        &[NormalValue::String("a".into()), NormalValue::Null],
+        &[
+            NormalValue::String("b".into()),
+            NormalValue::String("a".into()),
+            NormalValue::Null,
+        ],
+    );
+}
+
+#[test]
+fn counters_meet_the_contract() {
+    for ctype in [CType::PCounter, CType::PnCounter] {
+        check_field_crdt(
+            crdt(ctype),
+            &field(FieldKind::int(), ctype),
+            &[NormalValue::Int(0), NormalValue::Int(41)],
+            &[NormalValue::Int(1), NormalValue::Int(i64::MAX)],
+        );
+        for (kind, stored, input) in [
+            (
+                FieldKind::float64(),
+                NormalValue::Float64(0.5),
+                NormalValue::Float64(2.25),
+            ),
+            (
+                FieldKind::float32(),
+                NormalValue::Float32(0.5),
+                NormalValue::Float32(2.25),
+            ),
+        ] {
+            check_field_crdt(crdt(ctype), &field(kind, ctype), &[stored], &[input]);
+        }
+    }
+    check_field_crdt(
+        crdt(CType::PnCounter),
+        &field(FieldKind::int(), CType::PnCounter),
+        &[NormalValue::Int(i64::MIN)],
+        &[NormalValue::Int(-1), NormalValue::Int(7)],
+    );
+}
+
+fn strings(values: &[&str]) -> Vec<NormalValue> {
+    values
+        .iter()
+        .map(|value| NormalValue::String((*value).into()))
+        .collect()
+}
+
+#[test]
+fn text_meets_the_contract() {
+    check_field_crdt(
+        crdt(CType::Text),
+        &field(FieldKind::string(), CType::Text),
+        &[NormalValue::String("hello".into()), NormalValue::Null],
+        &strings(&["hello world", "", "héllo", "help"]),
+    );
+}
+
+#[test]
+fn only_the_positive_counter_refuses_a_negative_value() {
+    let negative = |ctype, creating| crdt(ctype).op(NormalValue::Int(-1), creating);
+    assert!(negative(CType::PCounter, false).is_err());
+    assert!(negative(CType::PnCounter, false).is_ok());
+    assert!(negative(CType::PCounter, true).is_err());
+    assert!(negative(CType::PnCounter, true).is_ok());
+    let message = negative(CType::PCounter, true).unwrap_err().to_string();
+    assert!(message.contains("value cannot be negative"), "{message}");
+}
+
+/// Go's `validateAndIncrement` adds with Go's `+`, which wraps on overflow.
+#[test]
+fn an_integer_counter_wraps_on_overflow() {
+    let counter = crdt(CType::PnCounter);
+    let field = field(FieldKind::int(), CType::PnCounter);
+    let sum = counter
+        .apply(
+            &field,
+            Some(&NormalValue::Int(i64::MAX)),
+            &FieldOp::Increment(NormalValue::Int(1)),
+        )
+        .unwrap();
+    assert_eq!(sum, NormalValue::Int(i64::MIN));
+}
+
+/// Go adds `Float32` increments as `float32`: the sum is rounded to `f32`
+/// after every increment, never accumulated at `f64` precision.
+#[test]
+fn a_float32_counter_adds_at_f32_precision() {
+    let counter = crdt(CType::PnCounter);
+    let field = field(FieldKind::float32(), CType::PnCounter);
+    let tenth = counter
+        .decode(&field, &counter.encode(&NormalValue::Float32(0.1)).unwrap())
+        .unwrap();
+    let mut state = counter
+        .state(&field, 1, &NormalValue::Float64(0.0))
+        .unwrap();
+    for _ in 0..3 {
+        let increment = counter.state(&field, 1, &tenth).unwrap();
+        counter.merge(&mut state, increment).unwrap();
+    }
+    let expected = 0.1f32 + 0.1f32 + 0.1f32;
+    assert_eq!(
+        counter.materialize(state.part()),
+        Some(NormalValue::Float32(expected))
+    );
+}
+
+#[test]
+fn types_without_field_blocks_have_no_crdt() {
+    assert!(crdt::field::native(CType::None).is_none());
+    assert!(crdt::field::native(CType::Composite).is_none());
+    assert!(crdt::field::native(CType::Unknown(9)).is_none());
+}
+
+#[test]
+fn a_block_finds_the_crdt_that_wrote_it() {
+    let lww = CrdtDelta::Lww(LwwDeltaPayload {
+        field_name: "value".into(),
+        priority: 1,
+        collection_version_id: "v".into(),
+        data: Vec::new(),
+    });
+    let counter = CrdtDelta::Counter(CounterDeltaPayload {
+        field_name: "value".into(),
+        priority: 1,
+        nonce: 0,
+        collection_version_id: "v".into(),
+        data: Vec::new(),
+    });
+    let text = text();
+    let ctype = |delta, declared| delta_crdt(delta, declared).ok();
+    assert_eq!(ctype(&lww, CType::LwwRegister), Some(CType::LwwRegister));
+    assert_eq!(ctype(&lww, CType::None), Some(CType::LwwRegister));
+    assert_eq!(ctype(&text, CType::Text), Some(CType::Text));
+    assert_eq!(ctype(&text, CType::None), Some(CType::Text));
+    assert_eq!(ctype(&counter, CType::PnCounter), Some(CType::PnCounter));
+    assert_eq!(ctype(&counter, CType::PCounter), Some(CType::PCounter));
+    assert_eq!(ctype(&counter, CType::None), Some(CType::PCounter));
+}
+
+/// A block of another family than its field's declared type is refused both
+/// ways, naming the field, the declared type and the block's.
+#[test]
+fn a_block_of_another_family_is_refused() {
+    let lww = CrdtDelta::Lww(LwwDeltaPayload {
+        field_name: "value".into(),
+        priority: 1,
+        collection_version_id: "v".into(),
+        data: Vec::new(),
+    });
+    let counter = CrdtDelta::Counter(CounterDeltaPayload {
+        field_name: "value".into(),
+        priority: 1,
+        nonce: 0,
+        collection_version_id: "v".into(),
+        data: Vec::new(),
+    });
+    let text = text();
+    let refusal = |delta, declared| match delta_crdt(delta, declared) {
+        Err(error) => error.to_string(),
+        Ok(ctype) => panic!("{declared} accepted a {} block", ctype),
+    };
+    assert_eq!(
+        refusal(&counter, CType::LwwRegister),
+        "field 'value' is declared LwwRegister, but its block is of type counter"
+    );
+    assert_eq!(
+        refusal(&lww, CType::PnCounter),
+        "field 'value' is declared PnCounter, but its block is of type LWW"
+    );
+    assert_eq!(
+        refusal(&lww, CType::PCounter),
+        "field 'value' is declared PCounter, but its block is of type LWW"
+    );
+    for declared in [CType::LwwRegister, CType::PCounter, CType::PnCounter] {
+        assert_eq!(
+            refusal(&text, declared),
+            format!("field 'value' is declared {declared}, but its block is of type text")
+        );
+    }
+    assert_eq!(
+        refusal(&lww, CType::Text),
+        "field 'value' is declared Text, but its block is of type LWW"
+    );
+    assert_eq!(
+        refusal(&counter, CType::Text),
+        "field 'value' is declared Text, but its block is of type counter"
+    );
+}
+
+fn text() -> CrdtDelta {
+    CrdtDelta::Text(TextDeltaPayload {
+        field_name: "value".into(),
+        priority: 1,
+        collection_version_id: "v".into(),
+        data: Vec::new(),
+    })
+}
+
+fn lww_value() -> impl Strategy<Value = NormalValue> {
+    prop_oneof![
+        Just(NormalValue::Null),
+        "[a-c]{0,3}".prop_map(NormalValue::String),
+        (-3i64..3).prop_map(NormalValue::Int),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn lww_merge_laws_hold(
+        stored in proptest::collection::vec(lww_value(), 1..3),
+        inputs in proptest::collection::vec(lww_value(), 1..3),
+    ) {
+        check_field_crdt(
+            crdt(CType::LwwRegister),
+            &field(FieldKind::string(), CType::LwwRegister),
+            &stored,
+            &inputs,
+        );
+    }
+
+    #[test]
+    fn text_merge_laws_hold(
+        stored in proptest::collection::vec("[a-c]{0,3}", 1..3),
+        inputs in proptest::collection::vec("[a-cé]{0,4}", 1..4),
+    ) {
+        let strings = |values: Vec<String>| values.into_iter().map(NormalValue::String).collect::<Vec<_>>();
+        check_field_crdt(
+            crdt(CType::Text),
+            &field(FieldKind::string(), CType::Text),
+            &strings(stored),
+            &strings(inputs),
+        );
+    }
+
+    #[test]
+    fn integer_counter_merge_laws_hold(
+        stored in proptest::collection::vec(any::<i64>(), 1..3),
+        inputs in proptest::collection::vec(any::<i64>(), 1..3),
+    ) {
+        let ints = |values: Vec<i64>| values.into_iter().map(NormalValue::Int).collect::<Vec<_>>();
+        check_field_crdt(
+            crdt(CType::PnCounter),
+            &field(FieldKind::int(), CType::PnCounter),
+            &ints(stored),
+            &ints(inputs),
+        );
+    }
+}
+
+/// A local state and a peer block of the same write are the same bytes: the
+/// tie-break compares states, so a difference here is two replicas that never
+/// converge.
+#[test]
+fn lww_block_state_of_a_write_equals_its_local_state() {
+    let lww = crdt(CType::LwwRegister);
+    let cases: Vec<(FieldDescription, NormalValue)> = vec![
+        (
+            field(FieldKind::blob(), CType::LwwRegister),
+            NormalValue::Bytes(vec![9]),
+        ),
+        (
+            field(FieldKind::blob(), CType::LwwRegister),
+            NormalValue::Bytes(Vec::new()),
+        ),
+        (
+            field(FieldKind::datetime(), CType::LwwRegister),
+            NormalValue::Time(document::parse_rfc3339("2024-01-15T10:30:00.5Z").unwrap()),
+        ),
+        (
+            field(FieldKind::string(), CType::LwwRegister),
+            NormalValue::Null,
+        ),
+        (
+            field(FieldKind::string(), CType::LwwRegister),
+            NormalValue::String("text".into()),
+        ),
+        (
+            field(FieldKind::int_array(), CType::LwwRegister),
+            NormalValue::IntArray(vec![1, 2]),
+        ),
+        (
+            field(FieldKind::datetime_array(), CType::LwwRegister),
+            NormalValue::TimeArray(vec![
+                document::parse_rfc3339("2024-01-15T10:30:00.5Z").unwrap()
+            ]),
+        ),
+        (
+            field(FieldKind::nillable_datetime_array(), CType::LwwRegister),
+            NormalValue::NillableTimeElementArray(vec![
+                None,
+                document::parse_rfc3339("2024-01-15T10:30:00.5Z"),
+            ]),
+        ),
+        (
+            field(FieldKind::nillable_int_array(), CType::LwwRegister),
+            NormalValue::NillableIntElementArray(vec![None, Some(1)]),
+        ),
+    ];
+    for (field, value) in cases {
+        let local = lww_state(&field, &value, 4);
+        let replicated = lww
+            .block_state(&field, 4, &wire(&value))
+            .expect("a write's wire bytes are its block state");
+        assert_eq!(
+            local, replicated,
+            "{} differs between a local write and its block",
+            field.name
+        );
+        // Idempotent: resolved state bytes go back through `block_state`.
+        let again = lww.block_state(&field, 4, &replicated.value).unwrap();
+        assert_eq!(again.value, replicated.value);
+        assert_eq!(again.priority, 4);
+    }
+}
+
+/// An incumbent written before state was canonical still compares as the
+/// value it holds: a stored `f6` and the canonical empty bytes are one null,
+/// so an equal-priority string wins on both.
+#[test]
+fn lww_legacy_incumbent_ties_like_its_canonical_state() {
+    let lww = crdt(CType::LwwRegister);
+    let field = field(FieldKind::string(), CType::LwwRegister);
+    let incoming = lww
+        .block_state(&field, 1, &wire(&NormalValue::String("a".into())))
+        .unwrap();
+
+    let mut legacy = StoredField {
+        name: field.name.clone(),
+        kind: crdt::stored::ValueKind::Lww,
+        priority: 1,
+        value: vec![0xf6],
+    };
+    lww.merge(&mut legacy, incoming.clone()).unwrap();
+    let mut canonical = lww_state(&field, &NormalValue::Null, 1);
+    lww.merge(&mut canonical, incoming).unwrap();
+    assert_eq!(legacy.value, canonical.value);
+    assert_eq!(
+        lww.decode(&field, &legacy.value).unwrap(),
+        NormalValue::String("a".into()),
+        "the equal-priority string wins over the legacy null"
+    );
+}
+
+/// A schema-blind fold must not retype a canonical nullable Int array. A
+/// `[null, 1]` state is JSON-shaped to a blind decoder, and re-encoding it
+/// with a float would change the bytes the register decided on.
+#[test]
+fn lww_fold_preserves_nullable_int_state() {
+    let field = field(FieldKind::nillable_int_array(), CType::LwwRegister);
+    let value = NormalValue::NillableIntElementArray(vec![None, Some(1)]);
+    let state = lww_state(&field, &value, 4);
+    assert_eq!(state.value, [0x82, 0xf6, 0x01]);
+    assert_eq!(
+        state.part().materialize_for(
+            crdt(CType::LwwRegister),
+            crdt::stored::PartSchema::Field(&field)
+        ),
+        Some(value.clone())
+    );
+    let mut base = crdt::stored::StoredDocument::default();
+    let crdts = Crdts::default();
+    for part in [
+        state.clone(),
+        lww_state(&field, &NormalValue::IntArray(vec![3, 4]), 3),
+    ] {
+        base.fold(
+            crdt::stored::StoredDocument {
+                fields: [(1, part)].into(),
+            },
+            &crdts,
+        )
+        .unwrap();
+        assert_eq!(base.fields[&1], state);
+    }
+    let schema = schema::CollectionBuilder::new("Test", "bafytest")
+        .field(field)
+        .build();
+    let stored = base.materialize(schema, &crdts).unwrap();
+    assert_eq!(stored.get("value"), Some(&value));
+}
+
+#[test]
+fn lww_legacy_arrays_remain_readable_when_the_declared_kind_does_not_fit() {
+    for (kind, items) in [
+        (FieldKind::int_array(), json!([null, 1])),
+        (FieldKind::int_array(), json!([null])),
+        (FieldKind::nillable_int_array(), json!([null, "x"])),
+        (FieldKind::nillable_datetime_array(), json!([null, 1])),
+    ] {
+        let field = field(kind, CType::LwwRegister);
+        let value = NormalValue::JsonArray(items.as_array().unwrap().clone());
+        let bytes = wire(&value);
+        let stored = StoredField {
+            name: field.name.clone(),
+            kind: crdt::stored::ValueKind::Lww,
+            priority: 1,
+            value: bytes,
+        };
+        let lww = crdt(CType::LwwRegister);
+        assert!(lww.block_state(&field, 1, &stored.value).is_err());
+        assert_eq!(
+            stored
+                .part()
+                .materialize_for(lww, crdt::stored::PartSchema::Field(&field)),
+            Some(value.clone())
+        );
+        let schema = schema::CollectionBuilder::new("Test", "bafytest")
+            .field(field)
+            .build();
+        let doc = crdt::stored::StoredDocument {
+            fields: [(1, stored)].into(),
+        }
+        .materialize(schema, &Crdts::default())
+        .unwrap();
+        assert_eq!(doc.get("value"), Some(&value));
+    }
+}
+
+#[test]
+fn lww_scalar_floats_accept_integer_spelling() {
+    for (kind, value) in [
+        (FieldKind::float64(), NormalValue::Float64(1.0)),
+        (FieldKind::float32(), NormalValue::Float32(1.0)),
+    ] {
+        let field = field(kind, CType::LwwRegister);
+        let lww = crdt(CType::LwwRegister);
+        assert_eq!(
+            lww.block_state(&field, 1, &[1]).unwrap(),
+            lww_state(&field, &value, 1)
+        );
+    }
+}
+
+/// Folding two nullable arrays must not retype either operand as JSON.
+#[test]
+fn lww_array_ties_converge_in_both_fold_orders() {
+    let field = field(FieldKind::nillable_int_array(), CType::LwwRegister);
+    let block = |n| {
+        let value = NormalValue::NillableIntElementArray(vec![None, Some(n)]);
+        crdt::stored::StoredDocument {
+            fields: [(1, lww_state(&field, &value, 4))].into(),
+        }
+    };
+    let left = block(1);
+    let right = block(2);
+    let crdts = Crdts::default();
+    let fold = |base: crdt::stored::StoredDocument, later: crdt::stored::StoredDocument| {
+        let mut base = base;
+        base.fold(later, &crdts).unwrap();
+        base.fields[&1].value.clone()
+    };
+    assert_eq!(fold(left.clone(), right.clone()), [0x82, 0xf6, 2]);
+    assert_eq!(fold(right, left), [0x82, 0xf6, 2]);
+}
+
+/// A nested document on an LWW relation stores the target's fields, not the
+/// serde envelope (`id` plus a `values` map of `{crdt_type, value}`), so both
+/// a local write and a peer's block preserve ordinary JSON keys.
+#[test]
+fn lww_nested_relation_preserves_document_fields() {
+    use schema::CollectionBuilder;
+
+    let target = CollectionBuilder::new("Target", "bafytarget")
+        .field(FieldDescription::new(
+            "1",
+            "name",
+            FieldKind::string(),
+            CType::LwwRegister,
+        ))
+        .field(FieldDescription::new(
+            "2",
+            "values",
+            FieldKind::json(),
+            CType::LwwRegister,
+        ))
+        .build();
+    let mut nested = document::Document::new(target);
+    nested
+        .set("name", NormalValue::String("Ada".into()))
+        .unwrap();
+    let child = json!({"values": {"a": {"crdt_type": 1, "value": "x"}}});
+    nested
+        .set("values", NormalValue::Json(child.clone()))
+        .unwrap();
+    let value = NormalValue::Document(Box::new(nested));
+
+    let case = (
+        field(
+            FieldKind::Relation {
+                collection_id: "bafytarget".into(),
+                is_array: false,
+            },
+            CType::LwwRegister,
+        ),
+        value,
+    );
+    let lww = crdt(CType::LwwRegister);
+    let local = lww_state(&case.0, &case.1, 1);
+    let replicated = lww.block_state(&case.0, 1, &wire(&case.1)).unwrap();
+    assert_eq!(local, replicated);
+    let expected = Some(NormalValue::Json(json!({"name": "Ada", "values": child})));
+    assert_eq!(lww.materialize(local.part()), expected);
+    assert_eq!(lww.materialize(replicated.part()), expected);
+    // An ordinary map that cannot be a wire envelope also reads as itself.
+    let again = lww.block_state(&case.0, 1, &local.value).unwrap();
+    assert_eq!(
+        again.value, local.value,
+        "resolved state reads back unchanged"
+    );
+    for object in [
+        json!({"id": "abc", "values": {}}),
+        json!({"values": {"x": {"value": "ordinary"}}}),
+        json!({"values": {"x": {"value": "ordinary", "crdt_type": "label"}}}),
+    ] {
+        let ordinary = NormalValue::Json(object);
+        let map = lww.block_state(&case.0, 1, &wire(&ordinary)).unwrap();
+        assert_eq!(lww.materialize(map.part()), Some(ordinary));
+    }
+}
+
+#[test]
+fn lww_nan_widths_and_payloads_have_one_vote() {
+    let field = field(FieldKind::float64(), CType::LwwRegister);
+    let lww = crdt(CType::LwwRegister);
+    let canonical = [0xf9, 0x7e, 0];
+    for bytes in [
+        &[0xf9, 0x7e, 1][..],
+        &[0xfa, 0x7f, 0xc0, 0, 1],
+        &[0xfb, 0xff, 0xf8, 0, 0, 0, 0, 0, 1],
+    ] {
+        assert_eq!(lww.block_state(&field, 1, bytes).unwrap().value, canonical);
+    }
+    let value = NormalValue::Float64(f64::from_bits(0x7ff8000000000001));
+    assert_eq!(lww.state(&field, 1, &value).unwrap().value, canonical);
+    let legacy = crdt::field::LwwField::stored("value".into(), 1, &value).unwrap();
+    assert_eq!(legacy.value, canonical);
+}
+
+#[test]
+fn lww_float_array_nan_payloads_have_one_vote() {
+    use schema::ScalarArrayKind;
+    let lww = crdt(CType::LwwRegister);
+    let canonical = [0x81, 0xf9, 0x7e, 0];
+    for (kind, local) in [
+        (
+            ScalarArrayKind::Float32Array,
+            NormalValue::Float32Array(vec![f32::from_bits(0x7fc00001)]),
+        ),
+        (
+            ScalarArrayKind::Float64Array,
+            NormalValue::Float64Array(vec![f64::from_bits(0x7ff8000000000001)]),
+        ),
+    ] {
+        let field = field(FieldKind::ScalarArray(kind), CType::LwwRegister);
+        assert_eq!(lww.state(&field, 1, &local).unwrap().value, canonical);
+        for bytes in [
+            &[0x81, 0xf9, 0x7e, 1][..],
+            &[0x81, 0xfa, 0x7f, 0xc0, 0, 1],
+            &[0x81, 0xfb, 0x7f, 0xf8, 0, 0, 0, 0, 0, 1],
+        ] {
+            assert_eq!(lww.block_state(&field, 1, bytes).unwrap().value, canonical);
+        }
+    }
+}
+
+#[test]
+fn lww_nullable_float_arrays_only_vote_when_readable() {
+    use schema::ScalarArrayKind::{NillableFloat32Array, NillableFloat64Array};
+    let lww = crdt(CType::LwwRegister);
+    for kind in [NillableFloat32Array, NillableFloat64Array] {
+        let field = field(FieldKind::ScalarArray(kind), CType::LwwRegister);
+        assert!(lww
+            .block_state(&field, 1, &[0x82, 0xf6, 0xf9, 0x7e, 0])
+            .is_err());
+        let readable = lww
+            .block_state(&field, 1, &[0x82, 0xf9, 0x7e, 0, 0xf6])
+            .unwrap();
+        assert!(matches!(lww.materialize(readable.part()),
+            Some(NormalValue::NillableFloat64ElementArray(v))
+                if matches!(v.as_slice(), [Some(n), None] if n.is_nan())));
+    }
+}
+
+#[test]
+fn lww_relation_keeps_the_wire_shape_of_missing_null_and_blob_children() {
+    let target = schema::CollectionBuilder::new("Target", "bafytarget")
+        .field(FieldDescription::new(
+            "1",
+            "b",
+            FieldKind::blob(),
+            CType::LwwRegister,
+        ))
+        .field(FieldDescription::new(
+            "2",
+            "n",
+            FieldKind::string(),
+            CType::LwwRegister,
+        ))
+        .field(FieldDescription::new(
+            "3",
+            "absent",
+            FieldKind::string(),
+            CType::LwwRegister,
+        ))
+        .build();
+    let mut child = document::Document::new(target);
+    child.set("b", NormalValue::Bytes(vec![1, 2])).unwrap();
+    child.set("n", NormalValue::Null).unwrap();
+    let value = NormalValue::Document(Box::new(child));
+    let relation = field(
+        FieldKind::Relation {
+            collection_id: "bafytarget".into(),
+            is_array: false,
+        },
+        CType::LwwRegister,
+    );
+    let lww = crdt(CType::LwwRegister);
+    let local = lww.state(&relation, 1, &value).unwrap();
+    assert_eq!(local, lww.block_state(&relation, 1, &wire(&value)).unwrap());
+    assert_eq!(
+        local.value,
+        b"\xa2\x61b\x82\xf9\x3c\x00\xf9\x40\x00\x61n\xf6"
+    );
+    assert_eq!(
+        lww.materialize(local.part()),
+        Some(NormalValue::Json(json!({"b":[1,2],"n":null})))
+    );
+}
+
+#[test]
+fn lww_nullable_relation_children_use_the_wire_projection() {
+    let schema = schema::CollectionBuilder::new("Target", "bafytarget")
+        .field(FieldDescription::new(
+            "1",
+            "n",
+            FieldKind::int(),
+            CType::LwwRegister,
+        ))
+        .field(FieldDescription::new(
+            "2",
+            "b",
+            FieldKind::blob(),
+            CType::LwwRegister,
+        ))
+        .build();
+    let mut child = document::Document::new(schema);
+    child.set("n", NormalValue::Int(1)).unwrap();
+    child.set("b", NormalValue::Bytes(vec![1, 2])).unwrap();
+    let value = NormalValue::NillableDocumentElementArray(vec![Some(child), None]);
+    let relation = field(
+        FieldKind::Relation {
+            collection_id: "bafytarget".into(),
+            is_array: true,
+        },
+        CType::LwwRegister,
+    );
+    let lww = crdt(CType::LwwRegister);
+    assert_eq!(
+        lww.state(&relation, 1, &value).unwrap(),
+        lww.block_state(&relation, 1, &wire(&value)).unwrap()
+    );
+    check_field_crdt(lww, &relation, &[], &[value]);
+}
+
+fn check_relation_projection(value: NormalValue, expected: NormalValue) {
+    let relation = field(
+        FieldKind::Relation {
+            collection_id: "bafytarget".into(),
+            is_array: matches!(&expected, NormalValue::JsonArray(_)),
+        },
+        CType::LwwRegister,
+    );
+    let lww = crdt(CType::LwwRegister);
+    let local = lww.state(&relation, 1, &value).unwrap();
+    let block = lww.block_state(&relation, 1, &wire(&value)).unwrap();
+    assert_eq!(block, local);
+    assert_eq!(lww.decode(&relation, &local.value).unwrap(), expected);
+    assert_eq!(lww.state(&relation, 1, &expected).unwrap(), local);
+    assert_eq!(lww.materialize(block.part()), Some(expected));
+}
+
+#[test]
+fn lww_relation_keeps_exact_child_integers() {
+    let target = schema::CollectionBuilder::new("Target", "bafytarget")
+        .field(FieldDescription::new(
+            "1",
+            "n",
+            FieldKind::int(),
+            CType::LwwRegister,
+        ))
+        .field(FieldDescription::new(
+            "2",
+            "nested",
+            FieldKind::json(),
+            CType::LwwRegister,
+        ))
+        .build();
+    let mut child = document::Document::new(target);
+    let big = 9_007_199_254_740_993_i64;
+    let nested = json!([null, {"n": -big, "limit": i64::MAX}]);
+    child.set("n", NormalValue::Int(big)).unwrap();
+    child
+        .set("nested", NormalValue::Json(nested.clone()))
+        .unwrap();
+    let expected = json!({"n": big, "nested": nested});
+    check_relation_projection(
+        NormalValue::Document(Box::new(child.clone())),
+        NormalValue::Json(expected.clone()),
+    );
+    check_relation_projection(
+        NormalValue::NillableDocumentElementArray(vec![None, Some(child)]),
+        NormalValue::JsonArray(vec![json!(null), expected]),
+    );
+}
+
+#[test]
+fn lww_relation_distinguishes_empty_wire_children_from_stored_values_fields() {
+    let target = schema::CollectionBuilder::new("Target", "bafytarget")
+        .field(FieldDescription::new(
+            "1",
+            "values",
+            FieldKind::json(),
+            CType::LwwRegister,
+        ))
+        .build();
+    let empty = document::Document::new(target);
+    let mut with_id = empty.clone();
+    with_id.set_id(document::DocID::new_v0_from_seed("target"));
+    let mut ordinary = empty.clone();
+    ordinary
+        .set("values", NormalValue::Json(json!({})))
+        .unwrap();
+    let stored = json!({"values": {}});
+    let wire_empty = NormalValue::Document(Box::new(empty.clone()));
+    // The exact same bytes denote an empty document on the wire and a
+    // nonempty map in storage. Only the first route strips an envelope.
+    assert_eq!(wire(&wire_empty), wire(&NormalValue::Json(stored.clone())));
+    check_relation_projection(wire_empty, NormalValue::Json(json!({})));
+    check_relation_projection(
+        NormalValue::Document(Box::new(ordinary.clone())),
+        NormalValue::Json(stored.clone()),
+    );
+    check_relation_projection(
+        NormalValue::DocumentArray(vec![empty, with_id, ordinary]),
+        NormalValue::JsonArray(vec![json!({}), json!({}), stored]),
+    );
+}
+
+#[test]
+fn lww_relation_unwraps_only_document_tagged_children() {
+    let leaf = schema::CollectionBuilder::new("Child", "bafychild")
+        .field(FieldDescription::new(
+            "1",
+            "name",
+            FieldKind::string(),
+            CType::LwwRegister,
+        ))
+        .field(FieldDescription::new(
+            "2",
+            "missing",
+            FieldKind::string(),
+            CType::LwwRegister,
+        ))
+        .field(FieldDescription::new(
+            "3",
+            "nothing",
+            FieldKind::string(),
+            CType::LwwRegister,
+        ))
+        .build();
+    let mut child = document::Document::new(leaf);
+    child.set("name", "Ada").unwrap();
+    child.set("nothing", NormalValue::Null).unwrap();
+    let envelope = serde_json::to_value(&child).unwrap();
+    for kind in [CType::Object, CType::Composite] {
+        let parent = schema::CollectionBuilder::new("Parent", "bafyparent")
+            .field(
+                FieldDescription::new("1", "typed", FieldKind::relation("bafychild", false), kind)
+                    .as_primary(),
+            )
+            .field(FieldDescription::new(
+                "2",
+                "json",
+                FieldKind::json(),
+                CType::LwwRegister,
+            ))
+            .build();
+        let mut doc = document::Document::new(parent);
+        doc.set("typed", NormalValue::Document(Box::new(child.clone())))
+            .unwrap();
+        doc.set("json", NormalValue::Json(envelope.clone()))
+            .unwrap();
+        check_relation_projection(
+            NormalValue::Document(Box::new(doc)),
+            NormalValue::Json(json!({"typed": {"name": "Ada", "nothing": null}, "json": envelope})),
+        );
+    }
+}
+
+#[test]
+fn lww_stored_relation_does_not_unwrap_a_second_document_envelope() {
+    let schema = schema::CollectionBuilder::new("Target", "bafytarget")
+        .field(FieldDescription::new(
+            "1",
+            "values",
+            FieldKind::json(),
+            CType::LwwRegister,
+        ))
+        .build();
+    let mut nested = document::Document::new(schema);
+    let child = json!({"a":{"crdt_type":{"custom":"label"},"value":"x"}});
+    nested
+        .set("values", NormalValue::Json(child.clone()))
+        .unwrap();
+    let field = field(
+        FieldKind::Relation {
+            collection_id: "bafytarget".into(),
+            is_array: false,
+        },
+        CType::LwwRegister,
+    );
+    let lww = crdt(CType::LwwRegister);
+    for with_id in [false, true] {
+        if with_id {
+            nested.set_id(document::DocID::new_v0_from_seed("target"));
+        }
+        let value = NormalValue::Document(Box::new(nested.clone()));
+        let local = lww_state(&field, &value, 1);
+        assert_eq!(local, lww.block_state(&field, 1, &wire(&value)).unwrap());
+        let decoded = lww.decode(&field, &local.value).unwrap();
+        assert_eq!(decoded, NormalValue::Json(json!({"values":child})));
+        let rewritten = lww.state(&field, 1, &decoded).unwrap();
+        assert_eq!(rewritten, local);
+        assert_eq!(lww.materialize(rewritten.part()), Some(decoded));
+    }
+}
+
+/// A JSON array with an element the projection cannot represent is refused as
+/// a whole, not shortened.
+#[test]
+fn lww_json_array_rejects_unrepresentable_element() {
+    let field = field(FieldKind::json(), CType::LwwRegister);
+    for invalid in [
+        ciborium::Value::Tag(4, Box::new(ciborium::Value::Bytes(vec![0, 1]))),
+        ciborium::Value::Float(f64::NAN),
+        ciborium::Value::Integer((i128::from(i64::MIN) - 1).try_into().unwrap()),
+    ] {
+        let item = ciborium::Value::Array(vec![ciborium::Value::Integer(1.into()), invalid]);
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&item, &mut bytes).unwrap();
+        assert!(matches!(
+            crdt(CType::LwwRegister).block_state(&field, 1, &bytes),
+            Err(FieldCrdtError::Decode { .. })
+        ));
+    }
+}
+
+#[test]
+fn lww_json_keeps_exact_signed_integer_votes() {
+    let lww = crdt(CType::LwwRegister);
+    let json = field(FieldKind::json(), CType::LwwRegister);
+    for n in [9_007_199_254_740_993, -9_007_199_254_740_993, i64::MAX] {
+        let source = NormalValue::Int(n);
+        let local = lww.state(&json, 1, &source).unwrap();
+        let replicated = lww.block_state(&json, 1, &wire(&source)).unwrap();
+        assert_eq!(local, replicated);
+        assert_eq!(lww.materialize(replicated.part()), Some(source));
+    }
+}
+
+#[test]
+fn lww_json_preserves_integer_arrays_and_nested_votes() {
+    let lww = crdt(CType::LwwRegister);
+    let field = field(FieldKind::json(), CType::LwwRegister);
+    let big = 9_007_199_254_740_993_i64;
+    for source in [
+        NormalValue::IntArray(vec![1, 2]),
+        NormalValue::IntArray(vec![big]),
+        NormalValue::IntArray(vec![i64::MIN]),
+        NormalValue::Json(json!({"nested": [big, {"n": -big}]})),
+        NormalValue::JsonArray(vec![json!({"n": big})]),
+    ] {
+        let local = lww.state(&field, 1, &source).unwrap();
+        let replicated = lww.block_state(&field, 1, &wire(&source)).unwrap();
+        assert_eq!(local, replicated);
+        assert_eq!(lww.materialize(local.part()), Some(source));
+        assert_eq!(lww.block_state(&field, 1, &local.value).unwrap(), local);
+    }
+}
+
+#[test]
+fn lww_json_numbers_keep_their_vote_after_materialization() {
+    let lww = crdt(CType::LwwRegister);
+    let field = field(FieldKind::json(), CType::LwwRegister);
+    let end = (1_u64 << 63) as f64;
+    for (input, expected) in [
+        (json!(1.0), json!(1)),
+        (json!(0.0), json!(0)),
+        (json!(-0.0), json!(-0.0)),
+        (json!(-1.25), json!(-1.25)),
+        (json!(-end), json!(i64::MIN)),
+        (json!((-end).next_down()), json!((-end).next_down())),
+        (json!(end.next_down()), json!(i64::MAX - 1023)),
+        (json!(end), json!(1_u64 << 63)),
+        (json!(end.next_up()), json!((1_u64 << 63) + 2048)),
+        (json!((1_u64 << 63) + 1), json!((1_u64 << 63) + 1)),
+        (json!(u64::MAX), json!(u64::MAX)),
+        (json!(end * 2.0), json!(end * 2.0)),
+        (json!(i64::MAX), json!(i64::MAX)),
+    ] {
+        let source = NormalValue::Json(json!({"x": input, "nested": [input]}));
+        let state = lww_state(&field, &source, 1);
+        assert_eq!(lww.block_state(&field, 1, &wire(&source)).unwrap(), state);
+        let read = lww.materialize(state.part()).unwrap();
+        assert_eq!(
+            read,
+            NormalValue::Json(json!({"x": expected, "nested": [expected]}))
+        );
+        assert_eq!(lww_state(&field, &read, 1), state, "{source:?}");
+    }
+}
+
+/// A losslessly representable scalar keeps its historical JSON encoding.
+#[test]
+fn lww_json_preserves_canonical_number_encoding() {
+    let lww = crdt(CType::LwwRegister);
+    let json = field(FieldKind::json(), CType::LwwRegister);
+    for value in [json!(1), json!(1_u64 << 63)] {
+        let source = NormalValue::Json(value);
+        assert_eq!(lww.decode(&json, &wire(&source)).unwrap(), source);
+        let local = lww_state(&json, &source, 1);
+        let replicated = lww.block_state(&json, 1, &wire(&source)).unwrap();
+        assert_eq!(local.value, replicated.value);
+        // The stored bytes read back as the same JSON the encoder writes.
+        let expected = document::encoding::normal_value_to_cbor(&source).unwrap();
+        let mut expected_bytes = Vec::new();
+        ciborium::into_writer(&expected, &mut expected_bytes).unwrap();
+        assert_eq!(local.value, expected_bytes);
+        assert_eq!(lww.block_state(&json, 1, &local.value).unwrap(), local);
+    }
+}
+
+#[test]
+fn lww_json_unsigned_scalar_does_not_round_to_a_float() {
+    let lww = crdt(CType::LwwRegister);
+    let field = field(FieldKind::json(), CType::LwwRegister);
+    for number in [(1_u64 << 63) + 1, u64::MAX] {
+        let source = NormalValue::Json(json!(number));
+        let state = lww_state(&field, &source, 1);
+        assert_eq!(state, lww.block_state(&field, 1, &wire(&source)).unwrap());
+        assert_eq!(lww.decode(&field, &state.value).unwrap(), source);
+        assert_ne!(
+            state,
+            lww_state(&field, &NormalValue::Json(json!(number as f64)), 1)
+        );
+    }
+}
+
+/// A DateTime array element written before the parser refused leap seconds
+/// still reads, as the last second of its minute.
+#[test]
+fn lww_reads_a_legacy_leap_second_array_element() {
+    let lww = crdt(CType::LwwRegister);
+    let field = field(FieldKind::datetime_array(), CType::LwwRegister);
+    for spelling in [
+        "2016-12-31T23:59:60Z",
+        "2016-12-31T23:59:60.5Z",
+        "2016-12-31T23:59:60+01:00",
+    ] {
+        let text = ciborium::Value::Text(spelling.into());
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&ciborium::Value::Array(vec![text]), &mut bytes).unwrap();
+        let value = lww.block_state(&field, 1, &bytes).unwrap();
+        let expected = lww_state(
+            &field,
+            &NormalValue::TimeArray(vec![document::parse_rfc3339(
+                &spelling.replace(":60", ":59"),
+            )
+            .unwrap()]),
+            1,
+        );
+        assert_eq!(value.value, expected.value, "{spelling}");
+    }
+}
+
+/// Legacy wire bytes: a Blob was an array of byte integers and a null was
+/// written as the value a local write omits.
+#[test]
+fn lww_reads_legacy_wire_states() {
+    let lww = crdt(CType::LwwRegister);
+    let blob = field(FieldKind::blob(), CType::LwwRegister);
+    // 81 09 is `[9]`; 41 09 is the byte string {09}.
+    assert_eq!(
+        lww.block_state(&blob, 1, &[0x81, 0x09]).unwrap().value,
+        lww.block_state(&blob, 1, &[0x41, 0x09]).unwrap().value
+    );
+    let string = field(FieldKind::string(), CType::LwwRegister);
+    assert_eq!(
+        lww.block_state(&string, 1, &[0xf6]).unwrap().value,
+        lww_state(&string, &NormalValue::Null, 1).value
+    );
+    // A padded timestamp and its trimmed form are one value.
+    let time = field(FieldKind::datetime(), CType::LwwRegister);
+    let padded = ciborium::Value::Text("2024-01-15T10:30:00.500Z".into());
+    let trimmed = ciborium::Value::Text("2024-01-15T10:30:00.5Z".into());
+    let encode = |value: ciborium::Value| {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&value, &mut bytes).unwrap();
+        bytes
+    };
+    assert_eq!(
+        lww.block_state(&time, 1, &encode(padded)).unwrap().value,
+        lww.block_state(&time, 1, &encode(trimmed)).unwrap().value
+    );
+}
+
+/// Equal-priority writes converge on the canonical state, whichever block a
+/// replica receives.
+#[test]
+fn lww_equal_priority_writes_converge_on_the_canonical_state() {
+    let lww = crdt(CType::LwwRegister);
+    let time = field(FieldKind::datetime(), CType::LwwRegister);
+    let early = NormalValue::Time(document::parse_rfc3339("2024-01-15T10:30:00.5Z").unwrap());
+    let late = NormalValue::Time(document::parse_rfc3339("2024-01-15T10:30:00.75Z").unwrap());
+
+    let mut from_early = lww_state(&time, &early, 5);
+    let late_state = lww.block_state(&time, 5, &wire(&late)).unwrap();
+    lww.merge(&mut from_early, late_state).unwrap();
+
+    let mut from_late = lww_state(&time, &late, 5);
+    let early_state = lww.block_state(&time, 5, &wire(&early)).unwrap();
+    lww.merge(&mut from_late, early_state).unwrap();
+
+    assert_eq!(from_early.value, from_late.value);
+    // The stored bytes are one value, and reading them as the field declares
+    // gives the later write on both replicas.
+    let held = NormalValue::Time(document::parse_rfc3339("2024-01-15T10:30:00.75Z").unwrap());
+    assert_eq!(
+        lww.decode(&time, &from_early.value).unwrap(),
+        held,
+        "both replicas hold the later write"
+    );
+    assert_eq!(lww.decode(&time, &from_late.value).unwrap(), held);
+}
+
+#[test]
+fn lww_block_state_refuses_bytes_that_are_not_one_cbor_value() {
+    let lww = crdt(CType::LwwRegister);
+    let field = field(FieldKind::string(), CType::LwwRegister);
+    assert!(lww.block_state(&field, 1, &[0xff]).is_err());
+    assert!(lww.block_state(&field, 1, &[0x61, b'a', 0x00]).is_err());
+    assert!(lww.block_state(&field, 1, &[0x61, b'a']).is_ok());
+    assert!(lww.block_state(&field, 1, &[]).is_ok());
+}
+
+/// Two `Document::edit` calls with `FieldOp::Edit` on one Text field stack
+/// their edits in order: the second counts its positions in the text the first left.
+#[test]
+fn text_edits_in_one_write_stack_in_order() {
+    let text = field(FieldKind::string(), CType::Text);
+    let collection = schema::CollectionBuilder::new("Test", "bafytest")
+        .field(text.clone())
+        .build();
+    let insert = |pos, text: &str| defra_core::TextOp::Insert {
+        pos,
+        text: text.into(),
+    };
+    let mut doc = document::Document::new(collection);
+    doc.edit("value", FieldOp::Edit(vec![insert(5, " world")]))
+        .unwrap();
+    doc.edit("value", FieldOp::Edit(vec![insert(11, "!")]))
+        .unwrap();
+    let pending = doc.pending_op("value").unwrap();
+    assert_eq!(
+        pending,
+        &FieldOp::Edit(vec![insert(5, " world"), insert(11, "!")])
+    );
+    assert_eq!(
+        crdt(CType::Text)
+            .apply(&text, Some(&NormalValue::String("hello".into())), pending)
+            .unwrap(),
+        NormalValue::String("hello world!".into())
+    );
+    doc.edit("value", FieldOp::Set(NormalValue::String("reset".into())))
+        .unwrap();
+    assert_eq!(doc.pending_op("value"), None, "a set drops the edits");
+}
+
+#[test]
+fn only_edits_stack() {
+    let one = NormalValue::Int(1);
+    assert_eq!(
+        FieldOp::Increment(one.clone()).then(FieldOp::Increment(NormalValue::Int(2))),
+        FieldOp::Increment(NormalValue::Int(2))
+    );
+    assert_eq!(
+        FieldOp::Edit(Vec::new()).then(FieldOp::Increment(one.clone())),
+        FieldOp::Increment(one)
+    );
+}
+
+/// A client names a set on a register or a text, an increment on a counter
+/// and edits on a text; anything else is refused by the field's type.
+#[test]
+fn a_named_op_is_taken_only_by_a_type_that_takes_it() {
+    let set = || FieldOp::Set(NormalValue::Int(1));
+    let increment = |by| FieldOp::Increment(NormalValue::Int(by));
+    let edit = || FieldOp::Edit(Vec::new());
+    let named = |ctype, op| {
+        crdt::field::native(ctype)
+            .expect("a field type")
+            .named_op(op)
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(named(CType::LwwRegister, set()), Ok(set()));
+    assert_eq!(named(CType::Text, set()), Ok(set()));
+    assert_eq!(named(CType::Text, edit()), Ok(edit()));
+    assert_eq!(named(CType::PnCounter, increment(-2)), Ok(increment(-2)));
+    assert_eq!(named(CType::PCounter, increment(2)), Ok(increment(2)));
+    assert_eq!(
+        named(CType::PCounter, increment(-2)),
+        Err("value cannot be negative".into())
+    );
+    for counter in [CType::PCounter, CType::PnCounter] {
+        assert!(named(counter, set())
+            .unwrap_err()
+            .contains("use `increment`"));
+        assert!(named(counter, edit()).is_err());
+    }
+    for (ctype, op) in [
+        (CType::LwwRegister, increment(1)),
+        (CType::LwwRegister, edit()),
+        (CType::Text, increment(1)),
+    ] {
+        assert!(named(ctype, op).is_err());
+    }
+}
+
+/// A Text write of null is the block data CBOR null, and a replay reads null
+/// exactly while every head of the history writes null.
+#[test]
+fn a_text_history_whose_heads_write_null_replays_to_null() {
+    let text = field(FieldKind::string(), CType::Text);
+    let crdt = crdt(CType::Text);
+    let causal = crdt.causal().unwrap();
+    let nil = crdt
+        .block_data(&NormalValue::Null, Some(&FieldOp::Set(NormalValue::Null)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(nil, [0xf6]);
+    let block = |id: u8, parents: &[u8], data: &[u8]| crdt::CausalBlock {
+        id: vec![id],
+        parents: parents.iter().map(|parent| vec![*parent]).collect(),
+        op: causal.block_op(&text, data).unwrap(),
+    };
+    let typed = crdt
+        .block_data(&NormalValue::String("ab".into()), None)
+        .unwrap()
+        .unwrap();
+    let first = block(1, &[], &typed);
+    let replay = |history: &[crdt::CausalBlock]| causal.replay(&text, history).unwrap();
+
+    assert_eq!(
+        replay(&[first.clone(), block(2, &[1], &nil)]),
+        NormalValue::Null
+    );
+    assert_eq!(
+        replay(&[first.clone(), block(2, &[1], &nil), block(3, &[1], &nil)]),
+        NormalValue::Null
+    );
+    assert_eq!(
+        replay(&[first.clone(), block(2, &[1], &nil), block(3, &[1], &typed)]),
+        NormalValue::String("ab".into())
+    );
+    assert_eq!(
+        replay(&[first, block(2, &[1], &nil), block(3, &[2], &typed)]),
+        NormalValue::String("ab".into())
+    );
+}
+
+#[test]
+fn text_version_counts_characters_in_its_own_version() {
+    let field = field(FieldKind::string(), CType::Text);
+    let crdt = crdt(CType::Text);
+    let causal = crdt.causal().unwrap();
+    let version = NormalValue::String("é🦀".into());
+    let data = crdt.encode(&version).unwrap();
+
+    causal.check_version(&field, &data, &version).unwrap();
+    let other_version = NormalValue::String("é🦀!".into());
+    let error = causal
+        .check_version(&field, &data, &other_version)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a block of field value contradicts its own version: it records 2 characters for its version, which has 3"
+    );
+}
+
+#[test]
+fn an_out_of_range_own_version_count_has_a_specific_error() {
+    let field = field(FieldKind::string(), CType::Text);
+    let crdt = crdt(CType::Text);
+    let len = i64::MAX as u64 + 1;
+    let data = defra_core::TextEdits { ops: vec![], len }.encode().unwrap();
+    let error = crdt
+        .causal()
+        .unwrap()
+        .check_version(&field, &data, &NormalValue::String("ab".into()))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("a block of field value contradicts its own version: {len} characters cannot fit in a text value")
+    );
+}
+
+/// The type a native node reads a field block as.
+fn delta_crdt(delta: &CrdtDelta, declared: CType) -> Result<CType, FieldCrdtError> {
+    Crdts::default()
+        .delta(delta, declared)
+        .map(|crdt| crdt.ctype())
+}

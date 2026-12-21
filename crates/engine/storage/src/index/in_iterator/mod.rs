@@ -10,7 +10,7 @@ use schema::IndexDescription;
 
 use super::eq_iterator::ExactMatchIterator;
 use super::iterator::{IndexEntry, IndexIterator};
-use crate::corekv::{MaybeSend, Reader, Result};
+use crate::corekv::{Reader, Result};
 
 #[cfg(test)]
 mod tests;
@@ -39,15 +39,12 @@ pub struct InIterator {
 
 impl InIterator {
     /// Create a new IN iterator for a simple (non-unique) index.
-    pub async fn new_simple<R>(
-        txn: &R,
+    pub async fn new_simple(
+        txn: &dyn Reader,
         collection_short_id: u32,
         desc: &IndexDescription,
         values: &[NormalValue],
-    ) -> Result<Self>
-    where
-        R: Reader + MaybeSend + ?Sized,
-    {
+    ) -> Result<Self> {
         let mut iter = Self {
             values: values.to_vec(),
             desc: desc.clone(),
@@ -64,15 +61,12 @@ impl InIterator {
     }
 
     /// Create a new IN iterator for a unique index.
-    pub async fn new_unique<R>(
-        txn: &R,
+    pub async fn new_unique(
+        txn: &dyn Reader,
         collection_short_id: u32,
         desc: &IndexDescription,
         values: &[NormalValue],
-    ) -> Result<Self>
-    where
-        R: Reader + MaybeSend + ?Sized,
-    {
+    ) -> Result<Self> {
         let mut iter = Self {
             values: values.to_vec(),
             desc: desc.clone(),
@@ -89,10 +83,7 @@ impl InIterator {
     }
 
     /// Pre-fetch all results into the cache.
-    async fn prefetch_all<R>(&mut self, txn: &R, collection_short_id: u32) -> Result<()>
-    where
-        R: Reader + MaybeSend + ?Sized,
-    {
+    async fn prefetch_all(&mut self, txn: &dyn Reader, collection_short_id: u32) -> Result<()> {
         for value in &self.values {
             let mut iter = if self.is_unique {
                 ExactMatchIterator::new_unique(

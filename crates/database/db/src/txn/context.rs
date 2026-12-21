@@ -14,7 +14,6 @@ use query::fetcher::CollectionProvider;
 use query::mutator::DocMutator;
 use query::runner::DocFetcher;
 use query::txn::{AcpRegistrationProjection, TransactionContext};
-use storage::corekv::Store;
 
 use crate::collection::provider::TxnCollectionProvider;
 use crate::database::DB;
@@ -24,27 +23,21 @@ use crate::txn::{DbTxn, LentTxn};
 use crate::write::doc::DbDocMutator;
 
 /// One request's view of its transaction.
-pub struct DbTransactionContext<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+pub struct DbTransactionContext {
+    db: Arc<DB>,
     id: String,
     readonly: bool,
-    txn: Weak<DbTxn<S>>,
-    fetcher: Arc<LensedDocFetcher<S>>,
+    txn: Weak<DbTxn>,
+    fetcher: Arc<LensedDocFetcher>,
     broadcaster: Option<Arc<dyn TxnBroadcaster>>,
 }
 
-impl<S> DbTransactionContext<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionContext {
     pub(crate) fn new(
-        db: Arc<DB<S>>,
+        db: Arc<DB>,
         id: String,
         readonly: bool,
-        txn: &LentTxn<S>,
+        txn: &LentTxn,
         lens_store: Arc<dyn lens::TransformStore>,
         caches: FetcherCaches,
         broadcaster: Option<Arc<dyn TxnBroadcaster>>,
@@ -61,10 +54,7 @@ where
     }
 }
 
-impl<S> TransactionContext for DbTransactionContext<S>
-where
-    S: Store + 'static,
-{
+impl TransactionContext for DbTransactionContext {
     fn id(&self) -> &str {
         &self.id
     }
@@ -117,10 +107,7 @@ where
     }
 }
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Run a write with a fresh transaction context on every engine attempt.
     /// The context's ID is empty for autocommit. A closure error aborts the
     /// operation and is returned as the caller's error type.
@@ -129,7 +116,7 @@ where
         mut run: F,
     ) -> std::result::Result<T, E>
     where
-        F: TransactWithContextCallback<S, T, E> + MaybeSend + 'static,
+        F: TransactWithContextCallback<T, E> + MaybeSend + 'static,
         T: Send + 'static,
         E: From<crate::Error> + Send + 'static,
     {
@@ -151,18 +138,13 @@ where
 }
 
 /// The write [`DB::transact_with_context`] runs on every engine attempt.
-pub trait TransactWithContextCallback<S, T, E>:
-    FnMut(DbTransactionContext<S>) -> MaybeBoxFuture<'static, std::result::Result<T, E>>
-where
-    S: Store + 'static,
+pub trait TransactWithContextCallback<T, E>:
+    FnMut(DbTransactionContext) -> MaybeBoxFuture<'static, std::result::Result<T, E>>
 {
 }
 
-impl<CallbackImplementation, S, T, E> TransactWithContextCallback<S, T, E>
-    for CallbackImplementation
-where
-    S: Store + 'static,
-    CallbackImplementation: FnMut(DbTransactionContext<S>) -> MaybeBoxFuture<'static, std::result::Result<T, E>>
-        + ?Sized,
+impl<CallbackImplementation, T, E> TransactWithContextCallback<T, E> for CallbackImplementation where
+    CallbackImplementation:
+        FnMut(DbTransactionContext) -> MaybeBoxFuture<'static, std::result::Result<T, E>> + ?Sized
 {
 }

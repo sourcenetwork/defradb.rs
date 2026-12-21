@@ -30,7 +30,7 @@ Rust anchors: `RobustPrune::keep`
 `pool.chunks(BLOCK)`; `squared_euclidean_block`
 (`crates/foundation/defra-core/src/vector/kernel/mod.rs`) computes the distances behind
 the before-the-block answers, bit-equal per pair to `squared_euclidean`
-(`crates/foundation/defra-core/tests/vector_kernel.rs` `a_block_is_bit_equal_to_each_pair`).
+(`crates/foundation/defra-core/tests/integration/vector_kernel.rs` `a_block_is_bit_equal_to_each_pair`).
 The Rust loop over earlier edges stops measuring a candidate once an edge
 covers it (`distances` sizes the block call to the candidates still
 open), and stops altogether once every candidate of the block is covered; an
