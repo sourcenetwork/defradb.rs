@@ -26,9 +26,10 @@ What must never happen:
 The model keeps only depth: how many nested levels a selection asks for,
 how many the data holds, and how deep the answer's content goes. Left out,
 because each level treats them alike: the fields, aliases and filter of a
-level, its order and its `__typename`, and whether a level's value is a list (`links`, `heads`, each item
-rendered) or one object (`signature`, rendered as it is); `render_nested`
-recurses the same way for both.
+level, its order and its `__typename`, whether a level's value is a list (`links`, `heads`, each item
+rendered) or one object (`signature`, rendered as it is) — `render_nested`
+recurses the same way for both — and the fallback for a missing nested field
+(an empty list for a list field, `null` for the nullable `signature` object).
 
 What the model does not promise: how deep the commit rows go. They hold
 two levels below a commit, so a third nested level comes back empty in

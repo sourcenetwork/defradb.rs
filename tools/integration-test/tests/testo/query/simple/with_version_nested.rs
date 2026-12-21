@@ -121,6 +121,43 @@ fn version_filters_and_aliases_a_nested_selection_at_its_own_level() {
 
 #[test]
 #[mantra_macros::req_test("defra.query.simple.version.nested_selections")]
+fn version_renders_a_missing_nested_signature_as_null() {
+    created_then_updated(
+        integration_test::scenario_id!(),
+        r#"{
+            height
+            heads {
+                height
+                signature { identity }
+            }
+            links {
+                fieldName
+                signature { identity }
+            }
+        }"#,
+        json!([
+            {
+                "height": 2,
+                "heads": [{
+                    "height": 1,
+                    "signature": null,
+                }],
+                "links": [{ "fieldName": "age", "signature": null }],
+            },
+            {
+                "height": 1,
+                "heads": [],
+                "links": m::unordered(json!([
+                    { "fieldName": "age", "signature": null },
+                    { "fieldName": "name", "signature": null },
+                ])),
+            },
+        ]),
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.version.nested_selections")]
 fn version_renders_the_commit_signature() {
     TestCase {
         id: integration_test::scenario_id!(),
@@ -204,10 +241,13 @@ fn version_orders_a_nested_selection_and_names_its_type() {
                 "height": 2,
                 "heads": [{
                     "__typename": "Commit",
-                    "asc": [
-                        { "cid": m::all(json!([m::same("first"), m::unique("link")])) },
-                        { "cid": m::all(json!([m::same("second"), m::unique("link")])) },
-                    ],
+                    "asc": m::all(json!([
+                        [
+                            { "cid": m::all(json!([m::same("first"), m::unique("link")])) },
+                            { "cid": m::all(json!([m::same("second"), m::unique("link")])) },
+                        ],
+                        m::sorted_strings("cid"),
+                    ])),
                     "desc": [
                         { "cid": m::same("second") },
                         { "cid": m::same("first") },

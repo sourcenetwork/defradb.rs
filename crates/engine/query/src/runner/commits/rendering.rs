@@ -136,7 +136,7 @@ impl QueryRunner {
                     let rendered = match commit.get(field_name) {
                         Some(value) => crate::json_convert::normal_value_to_json(value)
                             .map_or(JsonValue::Null, |json| self.render_nested(&json, nested)),
-                        None => JsonValue::Array(vec![]),
+                        None => missing_nested(field_name),
                     };
                     obj.insert(output_name.to_string(), rendered);
                 }
@@ -203,7 +203,7 @@ impl QueryRunner {
                 }
                 Requestable::Select(inner) => {
                     let value = item.get(&inner.field.name).map_or_else(
-                        || JsonValue::Array(vec![]),
+                        || missing_nested(&inner.field.name),
                         |value| self.render_nested(value, inner),
                     );
                     obj.insert(inner.field.output_name().to_string(), value);
@@ -220,11 +220,39 @@ impl QueryRunner {
 /// The GraphQL type of a `_version` entry and of its `links` and `heads`.
 const COMMIT_TYPE: &str = "Commit";
 
+/// The GraphQL type of a commit's nullable `signature` object.
+const SIGNATURE_TYPE: &str = "Signature";
+
+/// The GraphQL shape of a commit's nested field: `links` and `heads` are
+/// lists of `Commit`, and `signature` is a nullable `Signature` object.
+enum NestedKind {
+    List,
+    Object,
+}
+
+/// The shape the Commit schema gives to its nested field `field`.
+fn nested_kind(field: &str) -> NestedKind {
+    match field {
+        "links" | "heads" | "GROUP" => NestedKind::List,
+        "signature" => NestedKind::Object,
+        _ => NestedKind::List,
+    }
+}
+
+/// The value a commit renders for a nested field it holds no data for: an
+/// empty list for a list field, and `null` for a nullable object field.
+pub(super) fn missing_nested(field: &str) -> JsonValue {
+    match nested_kind(field) {
+        NestedKind::List => JsonValue::Array(Vec::new()),
+        NestedKind::Object => JsonValue::Null,
+    }
+}
+
 /// The GraphQL type of a commit's nested selection named `field`.
 fn nested_type_name(field: &str) -> &'static str {
-    match field {
-        "signature" => "Signature",
-        _ => COMMIT_TYPE,
+    match nested_kind(field) {
+        NestedKind::List => COMMIT_TYPE,
+        NestedKind::Object => SIGNATURE_TYPE,
     }
 }
 
