@@ -4,7 +4,7 @@ Resolves #
 
 ## TLDR
 
-(*replace*) One or two sentences on what changes and why, for a reader skimming the list.
+(*replace*) One or two sentences of prose on what changes and why, with no list of PRs or files, for a reader skimming the PR list.
 
 ## Description
 
