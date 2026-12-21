@@ -76,6 +76,7 @@ fn options() -> db::backup::ExportOptions {
     db::backup::ExportOptions {
         collections: vec![COLLECTION.to_string()],
         include_keys: false,
+        ..Default::default()
     }
 }
 

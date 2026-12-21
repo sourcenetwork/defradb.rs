@@ -141,7 +141,7 @@ fn with_at_rest_keys(
 }
 
 impl NodeBuilder {
-    #[cfg(all(test, feature = "p2p"))]
+    #[cfg(all(test, feature = "pinc-hub"))]
     pub(crate) fn with_test_kms_transport_wrapper(
         mut self,
         wrap: crate::assemble::TestKmsTransportWrapper,

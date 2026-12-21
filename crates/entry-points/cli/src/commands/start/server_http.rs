@@ -218,12 +218,15 @@ impl Node {
         let pg_schema_manager: Arc<dyn pg_compat::SchemaManager> =
             Arc::new(crate::pg_schema::PgSchema(client));
 
-        Ok(Some(pg_compat::PgServer::new(
-            pg_addr,
-            query_setup.runner.clone(),
-            query_setup.collection_provider.clone(),
-            Some(pg_schema_manager),
-            edge.clone(),
-        )))
+        Ok(Some(
+            pg_compat::PgServer::new(
+                pg_addr,
+                query_setup.runner.clone(),
+                query_setup.collection_provider.clone(),
+                Some(pg_schema_manager),
+                edge.clone(),
+            )
+            .with_join_memory_bytes(config.api.pg_join_memory_bytes),
+        ))
     }
 }

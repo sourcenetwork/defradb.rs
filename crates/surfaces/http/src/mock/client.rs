@@ -204,6 +204,11 @@ impl db::Client for MockClient {
         Ok(db::chunk::embed::EmbeddingStatus::default())
     }
 
+    async fn may_export_backup(&self, context: &RequestContext) -> Result<()> {
+        self.record("may_export_backup", context, &[]);
+        Ok(())
+    }
+
     async fn export_backup(
         &self,
         context: &RequestContext,

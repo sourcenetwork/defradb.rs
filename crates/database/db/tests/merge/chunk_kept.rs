@@ -189,9 +189,7 @@ fn a_create_owes_the_chunks_that_arrived_before_it() {
     .unwrap()
 }
 
-fn runner(
-    node: &Node,
-) -> query::QueryRunner<db::LensedAutoCommitFetcher, db::DbTransactionRegistry> {
+fn runner(node: &Node) -> query::QueryRunner {
     query::QueryRunner::with_arc_registry_and_provider(
         db::LensedAutoCommitFetcher::new(Arc::clone(&node.db)),
         db::DbCollectionProvider::new_arc(Arc::clone(&node.db)),

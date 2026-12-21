@@ -6,7 +6,9 @@
 \* Rust: crates/database/pg-compat/src/handler/query_join.rs, JoinWalker::descend,
 \* backtrack, advance and window. Matching is a fixed predicate of the chosen
 \* prefix; SQL translation, fetching, name lookup, projection and grouping are
-\* outside this model. The cursor walks raw fetched indices, not just matches.
+\* outside this model. The first cursor denotes a lookup in WalkOn::build's
+\* index. Every later cursor follows a link to the next matching fetch index.
+\* SqlJoinWalk.index_order shows these chains equal fetch-order filtering.
 EXTENDS Integers, Sequences \* Use numbers for row positions and lists for paths.
 \* A RED config changes exactly one traversal guard or update.
 CONSTANT Bug
@@ -80,7 +82,7 @@ Stop == /\ Finished \* Stop only when the input or window is exhausted.
         /\ phase' = "done" \* Disable further moves.
         /\ UNCHANGED <<primary, path, next, visited, kept>> \* Leave all positions and results intact.
 
-\* Search the current raw suffix; a LEFT miss is legal only on its first look.
+\* Choose the head of the remaining chain; only an empty first lookup can supply a null.
 Descend ==
     LET level == Len(path) + 1 \* Try the first clause without a chosen row.
         prefix == <<primary>> \o path \* Include the primary when testing matches.
@@ -110,8 +112,10 @@ Visit == /\ phase = "search" \* Count a path on arrival, not on the way back.
 Back ==
     LET level == Len(path) \* Undo the deepest choice first.
         row == path[level] \* Remember which row we are leaving.
-        \* Leave a null cursor alone; normally move past a real row rather than repeat it.
-        resume == IF row = Null THEN next[level] ELSE IF Bug = "repeat-row" THEN row ELSE row + 1
+        prefix == <<primary>> \o SubSeq(path, 1, level - 1) \* Recover the key's input prefix.
+        later == Matching(fixture, prefix, row + 1) \* Abstract the matching row's successor link.
+        resume == IF row = Null THEN next[level] ELSE IF Bug = "repeat-row" THEN row \* Never repeat a real match.
+                  ELSE IF later # <<>> THEN Head(later) ELSE Len(Rows(fixture, level)) \* End of chain or next row.
     IN /\ phase = "back" \* Only unwind after a visit or failed search.
        /\ level > 0 \* There must be a choice to remove.
        /\ path' = SubSeq(path, 1, level - 1) \* Keep just the earlier choices.
@@ -120,7 +124,7 @@ Back ==
                    \* Reset deeper clauses for a new prefix but keep outer positions.
                    ELSE IF i > level /\ Bug # "dirty-child" THEN 0 ELSE next[i]]
        /\ phase' = IF (row = Null /\ Bug = "retry-null") \/ \* Only the faulty walker retries a null.
-                          (row # Null /\ resume < Len(Rows(fixture, level))) \* Are real rows left to try?
+                          (row # Null /\ (resume < Len(Rows(fixture, level)) \/ Bug = "null-on-retry")) \* A real successor is required.
                    THEN "search" ELSE "back" \* Try a sibling or unwind another level.
        /\ UNCHANGED <<primary, visited, kept>> \* Stay on this primary without counting a visit.
 \* Backed out of all clauses; start fresh at the next primary row.

@@ -9,15 +9,10 @@ use crate::executor::QueryRequest;
 use crate::mapper::MutationType;
 use crate::prepared::{PreparedMutation, PreparedMutations};
 use crate::query_parse::{validate_operation, ParsedOperation};
-use crate::txn::TransactionRegistry;
 
 use super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     pub(super) async fn prepare_mutations(
         &self,
         request: &QueryRequest,

@@ -150,6 +150,8 @@ client_actions! {
         AddReplicator,
         AddView,
         ChangeNACSourcePermission,
+        CompactBackup,
+        CompareBackups,
         ConfigureMigration,
         ConnectPeers,
         DeleteCollection,

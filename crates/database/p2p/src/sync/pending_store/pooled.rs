@@ -13,7 +13,6 @@ use {
     crate::error::{Error, Result},
     async_trait::async_trait,
     cid::Cid,
-    std::future::Future,
 };
 
 /// `inner` as the sync manager holds it: on `pool` when the database has
@@ -44,21 +43,20 @@ struct PooledPendingStore {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl PooledPendingStore {
-    /// Runs `call` on `inner` on the least-loaded worker.
-    async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
-    where
-        F: OnPoolCallback<T, Fut> + Send + 'static,
-        Fut: Future<Output = Result<T>> + 'static,
-        T: Send + 'static,
-    {
-        let inner = Arc::clone(&self.inner);
-        workers::run_on(Some(&self.pool), workers::Target::LeastLoaded, move || {
-            call(inner)
+fn pool_error(error: workers::Error) -> Error {
+    Error::Storage(error.report("pending DAG transition").to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+macro_rules! run_on_pool {
+    ($self:expr, |$inner:ident| $body:expr) => {{
+        let $inner = Arc::clone(&$self.inner);
+        workers::run_on(Some(&$self.pool), workers::Target::LeastLoaded, move || {
+            $body
         })
         .await
-        .map_err(|error| Error::Storage(error.report("pending DAG transition").to_string()))?
-    }
+        .map_err(pool_error)?
+    }};
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -73,7 +71,7 @@ impl PendingDagStorage for PooledPendingStore {
         let parents = registration.parents.to_vec();
         let peer_capacity = registration.peer_capacity;
         let (record, view) = (registration.record.clone(), Arc::clone(view));
-        self.on_pool(move |inner| async move {
+        run_on_pool!(self, |inner| async move {
             let registration = Registration {
                 root,
                 parents: &parents,
@@ -83,13 +81,14 @@ impl PendingDagStorage for PooledPendingStore {
             };
             inner.register(registration, &view).await
         })
-        .await
     }
 
     async fn remove(&self, root_cid: &Cid, view: &Arc<PersistedView>) -> Result<bool> {
         let (root, view) = (*root_cid, Arc::clone(view));
-        self.on_pool(move |inner| async move { inner.remove(&root, &view).await })
-            .await
+        run_on_pool!(
+            self,
+            |inner| async move { inner.remove(&root, &view).await }
+        )
     }
 
     async fn quarantine(
@@ -99,8 +98,9 @@ impl PendingDagStorage for PooledPendingStore {
         view: &Arc<PersistedView>,
     ) -> Result<bool> {
         let (root, entry, view) = (*root_cid, entry.clone(), Arc::clone(view));
-        self.on_pool(move |inner| async move { inner.quarantine(&root, &entry, &view).await })
-            .await
+        run_on_pool!(self, |inner| async move {
+            inner.quarantine(&root, &entry, &view).await
+        })
     }
 
     async fn expire_quarantined(
@@ -109,39 +109,36 @@ impl PendingDagStorage for PooledPendingStore {
         view: &Arc<PersistedView>,
     ) -> Result<usize> {
         let view = Arc::clone(view);
-        self.on_pool(
-            move |inner| async move { inner.expire_quarantined(now_unix_secs, &view).await },
-        )
-        .await
+        run_on_pool!(self, |inner| async move {
+            inner.expire_quarantined(now_unix_secs, &view).await
+        })
     }
 
     async fn sweep(&self, view: &Arc<PersistedView>) -> Result<Vec<(Cid, PersistedPendingDag)>> {
         let view = Arc::clone(view);
-        self.on_pool(move |inner| async move { inner.sweep(&view).await })
-            .await
+        run_on_pool!(self, |inner| async move { inner.sweep(&view).await })
     }
 
     async fn put(&self, root_cid: &Cid, record: &PersistedPendingDag) -> Result<()> {
         let (root, record) = (*root_cid, record.clone());
-        self.on_pool(move |inner| async move { inner.put(&root, &record).await })
-            .await
+        run_on_pool!(self, |inner| async move { inner.put(&root, &record).await })
     }
 
     async fn load_all(&self) -> Result<Vec<(Cid, PersistedPendingDag)>> {
-        self.on_pool(|inner| async move { inner.load_all().await })
-            .await
+        run_on_pool!(self, |inner| async move { inner.load_all().await })
     }
 
     async fn is_quarantined(&self, root_cid: &Cid) -> Result<bool> {
         let root = *root_cid;
-        self.on_pool(move |inner| async move { inner.is_quarantined(&root).await })
-            .await
+        run_on_pool!(
+            self,
+            |inner| async move { inner.is_quarantined(&root).await }
+        )
     }
 
     async fn restorable(&self, root_cid: &Cid) -> Result<Option<PersistedPendingDag>> {
         let root = *root_cid;
-        self.on_pool(move |inner| async move { inner.restorable(&root).await })
-            .await
+        run_on_pool!(self, |inner| async move { inner.restorable(&root).await })
     }
 
     async fn upgrade_head_priority(
@@ -151,28 +148,26 @@ impl PendingDagStorage for PooledPendingStore {
         view: &Arc<PersistedView>,
     ) -> Result<bool> {
         let (root, view) = (*root_cid, Arc::clone(view));
-        self.on_pool(move |inner| async move {
+        run_on_pool!(self, |inner| async move {
             inner
                 .upgrade_head_priority(&root, head_priority, &view)
                 .await
         })
-        .await
     }
 
     async fn quarantined_count(&self) -> Result<usize> {
-        self.on_pool(|inner| async move { inner.quarantined_count().await })
-            .await
+        run_on_pool!(self, |inner| async move { inner.quarantined_count().await })
     }
 
     async fn load_quarantined(&self) -> Result<Vec<(Cid, PersistedQuarantinedDag)>> {
-        self.on_pool(|inner| async move { inner.load_quarantined().await })
-            .await
+        run_on_pool!(self, |inner| async move { inner.load_quarantined().await })
     }
 
     async fn remove_quarantined(&self, root_cid: &Cid, view: &Arc<PersistedView>) -> Result<()> {
         let (root, view) = (*root_cid, Arc::clone(view));
-        self.on_pool(move |inner| async move { inner.remove_quarantined(&root, &view).await })
-            .await
+        run_on_pool!(self, |inner| async move {
+            inner.remove_quarantined(&root, &view).await
+        })
     }
 }
 
@@ -277,21 +272,4 @@ mod tests {
         );
         pool.shutdown_blocking().unwrap();
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-trait OnPoolCallback<T, Fut>: FnOnce(Arc<dyn PendingDagStorage>) -> Fut
-where
-    Fut: Future<Output = Result<T>> + 'static,
-    T: Send + 'static,
-{
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
-where
-    Fut: Future<Output = Result<T>> + 'static,
-    T: Send + 'static,
-    CallbackImplementation: FnOnce(Arc<dyn PendingDagStorage>) -> Fut + ?Sized,
-{
 }

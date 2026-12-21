@@ -9,16 +9,22 @@ use std::sync::Arc;
 use crate::database::DB;
 use blockstore::Blockstore;
 use cid::Cid;
-use p2p::sync::{DocumentHeadProvider, PushFailureReceiver, SyncCoordinator};
+#[cfg(feature = "p2p")]
+use p2p::sync::{PushFailureReceiver, SyncCoordinator};
 
+#[cfg(feature = "p2p")]
 use crate::event::emission::TxnBroadcaster;
 use crate::merge::acp_merge_handler::AcpMergeHandler;
+#[cfg(feature = "p2p")]
 use crate::merge::broadcast_mutator::BroadcastMutator;
 use crate::merge::head_provider::DbHeadProvider;
 use crate::merge::merge_handler::DbMergeHandler;
+#[cfg(feature = "p2p")]
 use crate::merge::redriven_sink::SyncRedrivenSink;
+#[cfg(feature = "p2p")]
 use crate::merge::txn_broadcaster::SyncTxnBroadcaster;
 
+#[cfg(feature = "p2p")]
 pub struct ReplicationStack {
     pub merge_handler_inner: Arc<DbMergeHandler>,
     pub merge_handler: Arc<AcpMergeHandler>,
@@ -29,7 +35,7 @@ pub struct ReplicationStack {
     pub txn_broadcaster: Arc<dyn TxnBroadcaster>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "p2p"))]
 impl ReplicationStack {
     /// The merge handler the replication loop calls: each merge runs on the
     /// database's worker pool, on its document's worker.
@@ -69,10 +75,12 @@ pub fn create_acp_merge_handler(inner: Arc<DbMergeHandler>) -> AcpMergeHandler {
     AcpMergeHandler::new(inner)
 }
 
+#[cfg(feature = "p2p")]
 pub fn create_broadcast_mutator(db: Arc<DB>, sync: Arc<SyncCoordinator>) -> BroadcastMutator {
     BroadcastMutator::new(db, sync)
 }
 
+#[cfg(feature = "p2p")]
 pub fn create_replication_stack<B>(
     db: Arc<DB>,
     blockstore: Arc<B>,
@@ -89,6 +97,7 @@ where
     )
 }
 
+#[cfg(feature = "p2p")]
 pub fn create_replication_stack_with_max_merge_depth<B>(
     db: Arc<DB>,
     blockstore: Arc<B>,
@@ -119,6 +128,7 @@ where
     }
 }
 
+#[cfg(feature = "p2p")]
 pub fn attach_failure_channel(
     coordinator: &mut SyncCoordinator,
     capacity: usize,
@@ -126,6 +136,7 @@ pub fn attach_failure_channel(
     coordinator.attach_failure_channel(capacity)
 }
 
+#[cfg(feature = "p2p")]
 pub async fn load_persisted_collections(
     coordinator: &Arc<SyncCoordinator>,
 ) -> crate::Result<usize> {
@@ -140,9 +151,10 @@ pub async fn load_document_head_blocks(
     doc_id: &str,
 ) -> crate::Result<Vec<(Cid, Bytes)>> {
     let provider = create_head_provider(db.clone());
-    let heads = <DbHeadProvider as DocumentHeadProvider>::get_document_heads(&provider, doc_id)
+    let heads = provider
+        .document_heads(doc_id)
         .await
-        .map_err(|error| format!("failed to load document heads: {error}"))?;
+        .map_err(|error| format!("failed to load document heads: head provider error: {error}"))?;
 
     let txn = db
         .new_txn(true)

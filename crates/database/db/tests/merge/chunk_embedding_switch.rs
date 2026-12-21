@@ -1797,14 +1797,17 @@ fn late_replacement_rejects_reserved_fields_and_commits_the_valid_chunk_with_its
         // TxnBroadcaster wired (simulating a crash right after commit before any
         // post-commit broadcast action runs).
         let replicator_peer = "12D3KooWLateReplacementReplicator".to_string();
-        let rep_info = p2p::ReplicatorInfo::from_raw(
-            replicator_peer.clone(),
-            vec![v0.collection_id.clone()],
-            Vec::new(),
-        );
+        let rep_bytes = serde_json::to_vec(&serde_json::json!({
+            "ID": replicator_peer,
+            "Addresses": [],
+            "CollectionIDs": [v0.collection_id],
+            "Status": 0,
+            "LastStatusChange": "0001-01-01T00:00:00Z",
+        }))
+        .unwrap();
         peer.db
             .peerstore()
-            .create_replicator(&replicator_peer, &rep_info.to_bytes().unwrap())
+            .create_replicator(&replicator_peer, &rep_bytes)
             .await
             .unwrap();
 

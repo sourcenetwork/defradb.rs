@@ -241,6 +241,7 @@ impl ChunkCollection {
     }
 
     /// The short IDs of `parent`'s chunks with `hash`; an encrypted one can have a copy per node.
+    #[cfg(feature = "p2p")]
     pub(crate) async fn chunks_with(&self, parent: &str, hash: &str) -> Result<Vec<u64>> {
         let entries = self.scan_of_hash(parent, hash).await?;
         short_ids(entries).await
@@ -252,6 +253,7 @@ impl ChunkCollection {
             .ok_or_else(|| QueryError::execution("chunk source index is not loaded"))
     }
 
+    #[cfg(feature = "p2p")]
     async fn scan_of_hash(&self, parent: &str, hash: &str) -> Result<RangeIterator> {
         self.scan(&[
             NormalValue::String(parent.to_string()),
@@ -260,6 +262,7 @@ impl ChunkCollection {
         .await
     }
 
+    #[cfg(feature = "p2p")]
     async fn scan(&self, prefix: &[NormalValue]) -> Result<RangeIterator> {
         self.index()?
             .scan_prefix(&self.datastore, prefix, false)

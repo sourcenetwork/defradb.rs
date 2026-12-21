@@ -29,7 +29,11 @@ struct Outcome {
 impl Session for AbortTransaction {
     type Output = ();
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         let outcome = query(&mut client, "CREATE TABLE Items (name TEXT)").await?;
         assert_eq!(outcome.status, b'I');
         assert!(outcome.error.is_none());
@@ -38,11 +42,19 @@ impl Session for AbortTransaction {
         assert_eq!(live_begin.status, b'T');
         assert_eq!(live_begin.tag.as_deref(), Some("BEGIN"));
 
-        let live_abort = query(&mut client, "ABORT").await?;
+        let inserted = query(&mut client, "INSERT INTO Items (name) VALUES ('discarded')").await?;
+        assert_eq!(inserted.status, b'T');
+        assert!(inserted.error.is_none());
+
+        let live_abort = query(&mut client, "ABORT WORK AND NO CHAIN").await?;
         assert_eq!(live_abort.status, b'I');
         assert_eq!(live_abort.tag.as_deref(), Some("ROLLBACK"));
         assert!(live_abort.error.is_none());
 
+        assert!(query(&mut client, "SELECT name FROM Items")
+            .await?
+            .rows
+            .is_empty());
         assert_eq!(
             query(&mut client, "SELECT 1").await?.rows,
             vec!["1".to_string()]
@@ -59,6 +71,11 @@ impl Session for AbortTransaction {
         assert_eq!(failed_abort.status, b'I');
         assert_eq!(failed_abort.tag.as_deref(), Some("ROLLBACK"));
         assert!(failed_abort.error.is_none());
+
+        let next_begin = query(&mut client, "BEGIN").await?;
+        assert_eq!(next_begin.status, b'T');
+        let cleanup = query(&mut client, "ABORT").await?;
+        assert_eq!(cleanup.status, b'I');
 
         assert_eq!(
             query(&mut client, "SELECT 1").await?.rows,
