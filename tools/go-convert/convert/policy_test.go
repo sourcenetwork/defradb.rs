@@ -215,7 +215,10 @@ func TestADefinitionIsReadAsTheRustNodeReadsIt(t *testing.T) {
 	}
 	copies := "name: p\ns: &s " + strings.Repeat("a", 40_000) + "\nl: [" +
 		strings.TrimSuffix(strings.Repeat("*s, ", 30), ", ") + "]\n"
-	for name, tc := range map[string]struct {
+	// bodies holds, for cases that translate, the text the policy's body must
+	// hold.
+	bodies := map[string]string{}
+	cases := map[string]struct {
 		definition string
 		refusal    string
 	}{
@@ -245,12 +248,71 @@ func TestADefinitionIsReadAsTheRustNodeReadsIt(t *testing.T) {
 		"a section as text":             {"name: p\nresources:\n- name: r\n  collection: anyone", "collection: invalid type"},
 		"aliases past values":           {bomb, "exceeds node limit"},
 		"aliases past its text":         {copies, "exceeds byte limit"},
-	} {
+	}
+	// A scalar explicitly tagged as text is text even when its value is empty
+	// or a YAML null word: the Rust node reads `!!str null` as "null".
+	for _, spelling := range []string{"", "~", "null", "Null", "NULL"} {
+		tagged := "!!str " + spelling
+		label := spelling
+		if spelling == "" {
+			tagged, label = `!!str ""`, `""`
+		}
+		quoted := fmt.Sprintf("%q", spelling)
+		name := "tagged string " + label + " as "
+		cases[name+"description"] = struct{ definition, refusal string }{
+			definition: "name: p\ndescription: " + tagged,
+		}
+		// An empty description is omitted from the Rust node's body.
+		if spelling != "" {
+			bodies[name+"description"] = `"description":` + quoted
+		}
+		cases[name+"name"] = struct{ definition, refusal string }{
+			definition: "name: " + tagged + "\nresources: []",
+		}
+		if spelling == "" {
+			// The Rust node refuses an empty name, as it does a blank one.
+			cases[name+"name"] = struct{ definition, refusal string }{
+				definition: "name: " + tagged + "\nresources: []",
+				refusal:    "name required",
+			}
+		} else {
+			bodies[name+"name"] = `"name":` + quoted
+		}
+		cases[name+"meta value"] = struct{ definition, refusal string }{
+			definition: "name: p\nmeta: {k: " + tagged + "}",
+		}
+		bodies[name+"meta value"] = `"attributes":{"k":` + quoted + `}`
+		// A resource cannot be named by "" or "~", so a type naming one is
+		// refused as unknown; a resource named by a null word is not.
+		if spelling == "" || spelling == "~" {
+			cases[name+"type"] = struct{ definition, refusal string }{
+				definition: "name: p\nresources:\n- name: \"null\"\n  relations:\n  - name: a\n" +
+					"    types: [" + tagged + "]",
+				refusal: "unknown subject type '" + spelling + "'",
+			}
+			continue
+		}
+		cases[name+"type"] = struct{ definition, refusal string }{
+			definition: "name: p\nresources:\n- name: \"" + spelling + "\"\n  relations:\n  - name: a\n" +
+				"    types: [" + tagged + "]",
+		}
+		bodies[name+"type"] = `"subject_restriction":{"EntitySet":{"resource":` + quoted + `,"relation":""}}`
+	}
+	for name, tc := range cases {
 		policy, err := translatePolicy("id", tc.definition)
 		switch {
 		case tc.refusal == "" && err != nil:
 			t.Errorf("%s: %v", name, err)
 		case tc.refusal == "":
+			if want := bodies[name]; want != "" {
+				body, err := policy.body()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(body, want) {
+					t.Errorf("%s: body holds no %s: %s", name, want, body)
+				}
+			}
 		case err == nil:
 			t.Errorf("%s: translated to %+v", name, policy)
 		case !strings.Contains(err.Error(), tc.refusal):

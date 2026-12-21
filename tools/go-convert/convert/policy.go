@@ -140,6 +140,12 @@ func normalize(node *yaml.Node) {
 		// The node it names is normalized where it stands.
 		return
 	}
+	kind := scalarOther
+	if node.Kind == yaml.ScalarNode {
+		// Read the scalar with its tag still set: an explicit `!!str` says
+		// what it is, even when its text is a null word or empty.
+		kind = scalarKind(node)
+	}
 	node.Style &^= yaml.TaggedStyle
 	switch node.Kind {
 	case yaml.SequenceNode:
@@ -147,7 +153,7 @@ func normalize(node *yaml.Node) {
 	case yaml.MappingNode:
 		node.Tag = "!!map"
 	case yaml.ScalarNode:
-		switch scalarKind(node) {
+		switch kind {
 		case scalarText:
 			node.Tag = "!!str"
 		case scalarNull:
