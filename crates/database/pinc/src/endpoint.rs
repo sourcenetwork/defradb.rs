@@ -761,7 +761,11 @@ where
                 if let Err(error) =
                     confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await
                 {
-                    connection.close(0).await;
+                    // A slow or garbled probe says nothing against a link
+                    // already carrying traffic; only a refusal ends it.
+                    if matches!(error, Error::Unauthorized(_)) {
+                        connection.close(0).await;
+                    }
                     return Err(error);
                 }
             }
