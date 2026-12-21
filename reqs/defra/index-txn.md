@@ -477,6 +477,13 @@ The listed index's `Execution.Pending` reports how many pending writes a deferre
 
 Dropping a vector index removes it from the collection's index list. When the drop's storage cleanup finishes, none of that index's stored build entries, deferred writes, or DiskANN pending-log entries remain. The pending log's append position is left unchanged, and other indexes keep their definitions and stored entries.
 
+# `defra.index.vector.diskann.duplicates`: A DiskANN index finds every copy of a repeated vector
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["index::vector_diskann_duplicates::a_search_finds_every_copy_of_a_repeated_vector", "index::vector_diskann_duplicates::every_copy_is_reachable_after_a_lossy_update_and_merge"]
+
+On `type Note { name: String vec: [Float32!] @index(vector: {dimensions: 16, diskann: {metric: COSINE, R: 24, lBuild: 64, lSearch: 64, m: 8}}) }` holding 300 distinct vectors, each stored in 5 notes (1,500 notes, past the 256 distinct vectors PQ encodes exactly and the 1,024 the index needs before it builds its graph), `Note(order: {_alias: {sim: DESC}}, limit: 5) { name sim: SIMILARITY(vec: {vector: V}) }` for a stored vector `V` returns exactly the 5 notes that hold it, each at similarity 1. A node's neighbours never drop an exact copy of another candidate as covered: copies are decided by copy-group slots instead, so the copies of a vector stay reachable from the index's entry point; among the base's copies at most half of the `R` edge slots (rounding up) are kept, rotating with the base's id around the copy group, and another vector's copies contribute one representative, so a group of more than `R` identical vectors neither fills an edge list nor strands a copy. Adding copies after the first build and merging them, including after an update of one copy when the PQ codebook is lossy, keeps every node reachable and searchable.
+
 # `defra.index.owed_reindex.resume`: A migration's reindex that stops part way resumes
 
 - **Parents:** ["go.index.backfill"]
@@ -496,3 +503,10 @@ An `update_<Collection>`, `delete_<Collection>` or `upsert_<Collection>` whose f
 The same matched-run conflict applies to `delete_Run` and to the update branch of `upsert_Run`: if the matched `r00` changes to `cancelled` before commit, the transaction fails with `transaction conflict. Please retry`, leaving that run and the other run unchanged by the transaction. Candidate liveness and stored version are checked independently of the compared fields. If a writable read migrates an older candidate and writes it back, validating the stored value for that write can also conflict, even when the filter ultimately rejects the candidate.
 
 When the index-backed filter has a match but document access control hides all its matches from the caller, the upsert uses its add branch without issuing the separate compared-field check used for a filter that matched no document. For example, the caller cannot read either of another owner's runs, `r00` running and `r01` queued. An indexed upsert for a running run adds its own `r01` and can commit beside the other owner's change of their `r01` to running. The original rows remain hidden from the caller. This scenario diverges from Go's conflict behavior; it does not claim that all hidden and absent cases have identical conflict outcomes.
+
+# `defra.index.vector.diskann.backlog-recall`: A DiskANN index returns its nearest documents behind a pending backlog
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["index::vector_diskann_backlog_recall::a_diskann_index_ranks_its_nearest_documents_beside_a_pending_backlog"]
+
+A DiskANN vector index with the default parameters answers a similarity query with the collection's true nearest documents while a pending backlog of writes larger than its trained graph has not yet been merged. Over 3000 four-dimension documents drawn in 10 clusters, loaded in 200-document creates so the index's training threshold fires part way through and 1976 documents wait to be merged, `Item(order: {_alias: {sim: DESC}}, limit: 10)` returns, for a probe at each cluster centre, the same ten documents an exact cosine scan over all 3000 returns.

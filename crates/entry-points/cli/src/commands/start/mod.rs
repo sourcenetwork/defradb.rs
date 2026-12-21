@@ -365,6 +365,11 @@ pub struct StartArgs {
     #[arg(long)]
     pub pg_address: Option<String>,
 
+    /// Working memory per Postgres JOIN in bytes (default: 64 MiB). Zero allows no working memory, not unlimited.
+    #[cfg(feature = "postgres")]
+    #[arg(long, env = "DEFRA_PG_JOIN_MEMORY_BYTES")]
+    pub pg_join_memory_bytes: Option<usize>,
+
     /// ACP request timeout in seconds for vera.rs calls (default: 5)
     #[arg(long, env = "DEFRA_ACP_REQUEST_TIMEOUT")]
     pub acp_request_timeout: Option<u64>,
@@ -813,6 +818,10 @@ impl StartArgs {
         #[cfg(feature = "postgres")]
         if let Some(ref addr) = self.pg_address {
             config.api.pg_address = addr.clone();
+        }
+        #[cfg(feature = "postgres")]
+        if let Some(bytes) = self.pg_join_memory_bytes {
+            config.api.pg_join_memory_bytes = bytes;
         }
         if let Some(timeout) = self.acp_request_timeout {
             config.acp.request_timeout = timeout;

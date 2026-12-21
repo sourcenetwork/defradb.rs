@@ -104,7 +104,8 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<query::QueryResponse> {
-        Self::execute_request_on(executor, QueryRequest::new(graphql), txn_id, caller).await
+        let request = Self::session_request(QueryRequest::new(graphql), caller);
+        Self::execute_request_on(executor, request, txn_id).await
     }
 
     async fn execute_request(
@@ -113,15 +114,11 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<query::QueryResponse> {
-        Self::execute_request_on(self.executor.as_ref(), request, txn_id, caller).await
+        let request = Self::session_request(request, caller);
+        Self::execute_request_on(self.executor.as_ref(), request, txn_id).await
     }
 
-    async fn execute_request_on(
-        executor: &dyn QueryExecutor,
-        mut request: QueryRequest,
-        txn_id: Option<&str>,
-        caller: Option<&Caller>,
-    ) -> PgWireResult<query::QueryResponse> {
+    fn session_request(mut request: QueryRequest, caller: Option<&Caller>) -> QueryRequest {
         if let Some(caller) = caller {
             // The statement acts as the session's caller, and only before its
             // login token's exp: the runner refuses it at dispatch after that.
@@ -129,6 +126,14 @@ impl DefraQueryHandler {
                 .with_identity(Some(caller.did.clone()))
                 .with_context(session_context(Some(caller)));
         }
+        request
+    }
+
+    async fn execute_request_on(
+        executor: &dyn QueryExecutor,
+        request: QueryRequest,
+        txn_id: Option<&str>,
+    ) -> PgWireResult<query::QueryResponse> {
         match txn_id {
             Some(id) => {
                 let handle: TransactionHandle = id

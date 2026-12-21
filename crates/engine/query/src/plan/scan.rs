@@ -1053,6 +1053,47 @@ mod stream_tests {
     }
 
     #[test]
+    #[mantra_macros::req_test("defra.query.pg_grouped_join")]
+    fn bounded_select_stops_at_first_row_that_exceeds_result_memory() {
+        use crate::{QueryExecutor, QueryRequest, QueryRunner};
+
+        workers::block_on(async {
+            let pulled = Arc::new(AtomicUsize::new(0));
+            let docs = ["first", &"x".repeat(4096), "last"]
+                .into_iter()
+                .map(|name| {
+                    (
+                        crate::test_utils::doc_from_json(&format!(r#"{{"name":"{name}"}}"#)),
+                        false,
+                    )
+                })
+                .collect();
+            let runner = QueryRunner::new(
+                CountingFetcher {
+                    docs,
+                    pulled: pulled.clone(),
+                },
+                vec![collection_fixture()],
+            )
+            .with_default_sagax()
+            .unwrap();
+            let query = "{ users { name } }";
+            let request = QueryRequest::new(query)
+                .with_context(defra_core::RequestContext::default().with_result_memory_bytes(2048));
+            let response = runner.execute(request).await;
+            assert_eq!(
+                response.errors[0].code(),
+                Some(crate::limits::RESULT_MEMORY_EXCEEDED)
+            );
+            assert_eq!(pulled.load(Ordering::SeqCst), 2);
+
+            let unbounded = runner.execute(QueryRequest::new(query)).await;
+            assert_eq!(unbounded.data.unwrap()["users"][2]["name"], "last");
+        })
+        .unwrap()
+    }
+
+    #[test]
     fn exact_document_lookup_does_not_pull_collection_and_preserves_residual_filter() {
         workers::block_on(async {
             let id = document::DocID::new_v0_from_seed("point-read");

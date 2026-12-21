@@ -173,9 +173,13 @@ where
             }
             None => None,
         };
+        // Candidates are decoded codes, so the base is compared decoded too:
+        // raw and decoded distances agree only while the codebook is exact.
+        let base = decode(pq, code);
         let neighbors = self.prune(
             pq,
-            vector,
+            id,
+            &base,
             visited
                 .into_iter()
                 .filter(|visit| visit.id != id)
@@ -219,6 +223,7 @@ where
     pub(super) fn prune(
         &self,
         pq: &ProductQuantizer,
+        base_id: NodeId,
         base: &[f32],
         edges: Vec<(NodeId, Vec<u8>)>,
     ) -> Vec<(NodeId, Vec<u8>)> {
@@ -235,7 +240,7 @@ where
             })
             .collect();
         RobustPrune::new(self.params.alpha())
-            .select_ranked(&candidates, self.params.r as usize)
+            .select_ranked(base_id, &candidates, self.params.r as usize)
             .into_iter()
             .filter_map(|kept| codes.remove(&kept.id).map(|code| (kept.id, code)))
             .collect()
@@ -390,8 +395,9 @@ where
         Ok(Some(added))
     }
 
-    /// Walks the graph and scans the pending codes, then re-ranks the best `L`
-    /// admitted candidates of both by their full vectors.
+    /// Walks the graph and scans the pending codes, then re-ranks with full
+    /// vectors the best `L` admitted candidates of both, or `2 * L` while
+    /// anything is pending.
     ///
     /// A pending node is ranked by its latest pending code. One both in the
     /// graph and pending (an update not merged yet) is ranked once, by the
@@ -440,14 +446,29 @@ where
         if let Some(activity) = activity {
             activity.finish(reads.refused);
         }
+        let walked = candidates.len();
         self.pending_candidates(&pq, &table, graph.generation, &mut candidates)
             .await?;
+        // The walk and the pending codes share one pool ranked by coarse code
+        // distance. While anything is pending, re-rank twice `LSearch` live
+        // admitted candidates rather than `LSearch`: a coarse ranking over a
+        // large pending set puts true neighbours past the first `LSearch` codes,
+        // so the deeper re-rank holds recall near the merged figure at the cost
+        // of up to `LSearch` extra successful re-ranks of live admitted
+        // candidates per query. Refused, duplicate and deleted candidates may
+        // be read and then skipped without filling a slot, so the bound is on
+        // successful re-ranks, not all vector reads. A merged index pays none.
+        let depth = if candidates.len() > walked {
+            l.saturating_mul(2)
+        } else {
+            l
+        };
         candidates.sort_by(by_distance);
 
         let mut seen = RapidHashSet::new();
-        let mut ranked = Vec::with_capacity(l);
+        let mut ranked = Vec::with_capacity(depth.min(candidates.len()));
         for candidate in candidates {
-            if ranked.len() >= l {
+            if ranked.len() >= depth {
                 break;
             }
             if !seen.insert(candidate.id) || !admit.admits(candidate.id) {

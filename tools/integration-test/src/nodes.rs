@@ -125,6 +125,9 @@ pub struct NodeSpec {
     /// not the default.
     pub max_txn_retries: Option<u32>,
     pub deferred_index_sweep: Option<Duration>,
+    /// How often the vector index rebuild and merge sweep runs, if not the
+    /// default; zero disables it.
+    pub vector_index_sweep: Option<Duration>,
     /// The orphan block sweep schedule, if on.
     pub orphan_sweep: Option<db::block::orphan_gc::OrphanSweepConfig>,
     /// The bytes the node's vector indexes may keep in memory between
@@ -776,6 +779,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     if let Some(every) = spec.deferred_index_sweep {
         builder = builder.with_deferred_index_sweep(every);
+    }
+    if let Some(every) = spec.vector_index_sweep {
+        builder = builder.with_vector_index_sweep(every);
     }
     if let Some(bytes) = spec.vector_memory_budget {
         builder = builder.with_vector_memory_budget(bytes);
