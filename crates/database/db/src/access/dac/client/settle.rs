@@ -4,8 +4,6 @@
 
 use std::sync::Arc;
 
-use storage::corekv::Store;
-
 use crate::database::DB;
 
 /// The longest a commit waits for the provider to take what its transaction
@@ -24,10 +22,7 @@ pub const OWED_SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_
 /// the time this runs and the event is only a best-effort notification, so
 /// surfacing an error here would tell the caller the grant failed when it
 /// did not.
-pub(super) async fn publish_document_update<S>(database: &DB<S>, collection_id: &str, doc_id: &str)
-where
-    S: Store + 'static,
-{
+pub(super) async fn publish_document_update(database: &DB, collection_id: &str, doc_id: &str) {
     let Some(bus) = database.event_bus() else {
         return;
     };

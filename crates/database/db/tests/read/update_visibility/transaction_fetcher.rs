@@ -1,19 +1,16 @@
 //! A page read by `DbDocFetcher`, which holds a transaction and no database,
 //! for a provider that stands outside that transaction.
 
-use std::sync::Arc;
-
 use acp::DocumentACP;
 use db::{DbDocFetcher, DbTxn};
 use query::fetcher::{DocFetcher, DocumentReader, DocumentUpdateOptions, DocumentUpdatePage};
-use storage::RegolithStore;
 
 use super::decisions::DeletesMidPage;
 use super::{owner, Node};
 
 /// The first page of `Users`, read through `txn` as `identity`.
 async fn page(
-    txn: DbTxn<RegolithStore>,
+    txn: DbTxn,
     acp: &dyn DocumentACP,
     identity: acp::Identity,
 ) -> query::error::Result<DocumentUpdatePage> {
@@ -94,7 +91,7 @@ fn a_transaction_no_database_began_says_why_it_cannot_confirm() {
     workers::block_on(async {
         let node = Node::outside().await;
         node.updated_document("kept").await;
-        let store: &Arc<RegolithStore> = node.db.store();
+        let store = node.db.store();
         let detached = DbTxn::new(datastore::BasicTxn::new(&**store, 1, true).await.unwrap());
         let refused = page(
             detached,

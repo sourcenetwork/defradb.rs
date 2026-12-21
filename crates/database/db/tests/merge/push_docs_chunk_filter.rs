@@ -33,8 +33,8 @@ const PARAGRAPHS: [&str; 3] = ["First paragraph.", "Second paragraph.", "Third p
 const FILTER_CHECKS_FOR_TWO_ARTICLES: usize = 5;
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    db: Arc<DB>,
+    blockstore: Arc<DefraBlockstore>,
     peer: PeerId,
     replicator: p2p::ReplicatorInfo,
     chunks_id: String,

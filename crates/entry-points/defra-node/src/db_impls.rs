@@ -12,17 +12,17 @@ use crate::{Error, Result};
 /// state; a field with state of its own breaks that and belongs behind an `Arc`.
 #[derive(Clone)]
 pub(crate) struct DbBlockOps {
-    database: Arc<db::DB<storage::RegolithStore>>,
+    database: Arc<db::DB>,
     document_acp: Arc<dyn acp::DocumentACP>,
-    transaction_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+    transaction_registry: Arc<db::DbTransactionRegistry>,
     caller_identity: acp::Identity,
 }
 
 impl DbBlockOps {
     pub(crate) fn new(
-        database: Arc<db::DB<storage::RegolithStore>>,
+        database: Arc<db::DB>,
         document_acp: Arc<dyn acp::DocumentACP>,
-        transaction_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+        transaction_registry: Arc<db::DbTransactionRegistry>,
         node_identity: Option<Did>,
     ) -> Self {
         let caller_identity = node_identity.into();
@@ -68,17 +68,17 @@ impl DbBlockOps {
 /// state; a field with state of its own breaks that and belongs behind an `Arc`.
 #[derive(Clone)]
 pub(crate) struct DbSchemaOps {
-    database: Arc<db::DB<storage::RegolithStore>>,
+    database: Arc<db::DB>,
     query_limits: query::QueryLimits,
     /// Runs the operations a request makes inside its transaction.
-    transaction_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+    transaction_registry: Arc<db::DbTransactionRegistry>,
 }
 
 impl DbSchemaOps {
     pub(crate) fn new(
-        database: Arc<db::DB<storage::RegolithStore>>,
+        database: Arc<db::DB>,
         query_limits: query::QueryLimits,
-        transaction_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+        transaction_registry: Arc<db::DbTransactionRegistry>,
     ) -> Self {
         Self {
             database,

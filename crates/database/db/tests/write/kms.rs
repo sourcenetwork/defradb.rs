@@ -69,7 +69,7 @@ impl kms::KmsService for CountingKms {
 }
 
 pub(super) struct Fixture {
-    pub(super) db: Arc<DB<RegolithStore>>,
+    pub(super) db: Arc<DB>,
     pub(super) kms: Arc<CountingKms>,
 }
 
@@ -584,7 +584,7 @@ fn retried_batch_update_mints_kms_keys_between_attempts() {
 }
 
 /// Whether every field block under the composite block `commit` is encrypted.
-async fn fields_encrypted(db: &DB<RegolithStore>, commit: &[u8]) -> bool {
+async fn fields_encrypted(db: &DB, commit: &[u8]) -> bool {
     let composite = defra_core::Block::from_dag_cbor(commit).unwrap();
     let txn = db.new_txn(true).await.unwrap();
     let blockstore = txn.blockstore().unwrap();
@@ -605,7 +605,7 @@ async fn fields_encrypted(db: &DB<RegolithStore>, commit: &[u8]) -> bool {
 }
 
 /// Whether the field block named `field` under the composite block `commit` is encrypted.
-async fn field_encrypted(db: &DB<RegolithStore>, commit: &[u8], field: &str) -> bool {
+async fn field_encrypted(db: &DB, commit: &[u8], field: &str) -> bool {
     let composite = defra_core::Block::from_dag_cbor(commit).unwrap();
     let link = composite
         .links

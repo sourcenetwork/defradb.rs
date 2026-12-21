@@ -9,7 +9,7 @@ use storage::RegolithStore;
 
 /// A request that only proves it reached the transaction.
 async fn touch(
-    registry: &DbTransactionRegistry<RegolithStore>,
+    registry: &DbTransactionRegistry,
     handle: &query::TransactionHandle,
 ) -> query::Result<()> {
     registry

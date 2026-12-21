@@ -63,7 +63,7 @@ impl Node {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn setup_p2p(
         store: Arc<storage::DynStore>,
-        database: Arc<db::DB<storage::DynStore>>,
+        database: Arc<db::DB>,
         event_bus: Arc<dyn events::Bus>,
         config: &Config,
         peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
@@ -89,7 +89,7 @@ impl Node {
         .await
     }
 
-    fn p2p_disabled(database: Arc<db::DB<storage::DynStore>>) -> P2PSetup {
+    fn p2p_disabled(database: Arc<db::DB>) -> P2PSetup {
         P2PSetup {
             p2p_tasks: None,
             mutator: Arc::new(db::AutoCommitMutator::new(database)),
@@ -125,6 +125,7 @@ impl Node {
             max_pending_dags: config.net.p2p_max_pending_dags,
             max_concurrent_dag_fetches: config.net.p2p_max_concurrent_dag_fetches,
             max_active_car_serves: config.net.p2p_max_active_car_serves,
+            max_active_completions: config.net.p2p_max_active_completions,
             pending_dag_ttl: std::time::Duration::from_secs(config.net.p2p_pending_dag_ttl_secs),
             push_queue_capacity: config.net.p2p_push_queue_capacity,
             push_queue_byte_capacity: config.net.p2p_push_queue_byte_capacity,
@@ -147,6 +148,14 @@ mod tests {
             defaults.max_concurrent_dag_fetches
         );
         assert_eq!(sync.max_active_car_serves, defaults.max_active_car_serves);
+        assert_eq!(sync.max_active_completions, defaults.max_active_completions);
         assert_eq!(sync.pending_dag_ttl, defaults.pending_dag_ttl);
+    }
+
+    #[test]
+    fn the_configured_completion_capacity_reaches_the_sync_config() {
+        let mut config = Config::default();
+        config.net.p2p_max_active_completions = 7;
+        assert_eq!(Node::sync_config(&config).max_active_completions, 7);
     }
 }

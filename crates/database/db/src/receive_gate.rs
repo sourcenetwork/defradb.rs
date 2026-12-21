@@ -10,29 +10,22 @@ use std::sync::Arc;
 use defra_core::block::CrdtDelta;
 use defra_core::Block;
 use p2p::sync::receive_gate::{ArrivalRefusal, GateBlocks, ReceiveGate};
-use storage::Store;
 
 use crate::merge::unsigned::refuses_unsigned;
 use crate::replication_filter::{add_field_values, FieldValues};
 
 /// Asks a database about pushed documents: its replication filter, and in
 /// Vera mode whether an unsigned document may enter its collection.
-pub struct DbReceiveGate<S>
-where
-    S: Store,
-{
-    db: Arc<crate::database::DB<S>>,
+pub struct DbReceiveGate {
+    db: Arc<crate::database::DB>,
     signed_only: bool,
 }
 
-impl<S> DbReceiveGate<S>
-where
-    S: Store,
-{
+impl DbReceiveGate {
     /// A gate for `db`. `signed_only` says the node is in Vera mode. `None`
     /// when it is not and `db` has no replication filter, so there is
     /// nothing to ask and the receive path stays as it was.
-    pub fn new(db: Arc<crate::database::DB<S>>, signed_only: bool) -> Option<Self> {
+    pub fn new(db: Arc<crate::database::DB>, signed_only: bool) -> Option<Self> {
         (signed_only || db.options().replication_filter.is_some())
             .then_some(Self { db, signed_only })
     }
@@ -40,10 +33,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S> ReceiveGate for DbReceiveGate<S>
-where
-    S: Store + 'static,
-{
+impl ReceiveGate for DbReceiveGate {
     async fn allows(
         &self,
         collection_id: &str,

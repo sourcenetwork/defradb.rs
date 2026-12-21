@@ -3,22 +3,19 @@
 
 use std::sync::Arc;
 
-use storage::corekv::Store;
-
 use super::{Kind, Page, Planned, Target, Worked};
 use crate::database::DB;
 
 /// Does one page of `target`'s work, or `None` when nothing is owed.
-pub(crate) async fn run_page<K, S>(
-    db: &DB<S>,
+pub(crate) async fn run_page<K>(
+    db: &DB,
     kind: &Arc<K>,
     label: &str,
     target: Target,
     page: &Page,
 ) -> Result<Option<Worked<K::Error>>, K::Error>
 where
-    K: Kind<S>,
-    S: Store + 'static,
+    K: Kind,
 {
     let plan = match kind.plan(db, label, target, page).await? {
         Planned::Nothing => return Ok(None),

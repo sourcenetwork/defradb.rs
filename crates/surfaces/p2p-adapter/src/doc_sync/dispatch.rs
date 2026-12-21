@@ -2,7 +2,7 @@ use crate::P2PResult;
 use async_trait::async_trait;
 use p2p::message::DocSyncRequest;
 
-use crate::{P2PError, P2PErrorExt as _};
+use crate::P2PError;
 
 /// What `sync_documents` needs from a transport in order to reach peers.
 ///
@@ -29,7 +29,6 @@ pub(crate) trait DocSyncDispatch: Send + Sync {
     ) -> P2PResult<()>;
 }
 
-#[cfg(feature = "pinc")]
 #[async_trait]
 impl DocSyncDispatch for defra_pinc::PincTransport {
     type Peer = p2p::transport::PeerId;

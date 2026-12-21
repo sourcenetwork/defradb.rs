@@ -25,11 +25,14 @@ async fn node_built_with_vera_enforces_verified_document_access() {
         let node = defra_node::Node::builder()
             .with_vera(defra_node::VeraConfig {
                 rpc_address: hub.node(0).rpc_url(),
+                home: None,
                 consensus_key,
                 genesis_id: None,
                 deployment_id: 9001,
                 actor: defra_node::VeraActor::Secp256k1Key(
-                    hex::decode(&owner.private_key_hex).expect("owner key"),
+                    hex::decode(&owner.private_key_hex)
+                        .expect("owner key")
+                        .into(),
                 ),
                 worker_dir: directory.path().join("worker"),
                 keyring,

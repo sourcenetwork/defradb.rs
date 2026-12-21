@@ -121,5 +121,5 @@ unmerged and unregistered on the hub. The fan-in integration test that also fenc
 in #3415; it is `Pending(3411)` until #3411 ports it to pinc. For siblings:
 `sibling_heads_from_one_sender_are_both_retained` and
 `a_head_retires_only_the_scope_head_it_links` (`pushlog.rs`),
-`sibling_heads_from_one_sender_are_both_durable` (`crates/database/p2p/tests/sync_manager_tests.rs`),
+`sibling_heads_from_one_sender_are_both_durable` (`crates/database/p2p/tests/integration/sync_manager_tests.rs`),
 and `a_sibling_neither_retires_nor_is_covered_whatever_its_version` (`head_scope.rs`).

@@ -1,8 +1,6 @@
 //! The background pass that rebuilds HNSW graphs when their waste says so,
 //! and merges DiskANN indexes' pending inserts and tombstones into their graphs.
 
-use storage::corekv::Store;
-
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
@@ -16,10 +14,7 @@ use schema::VectorAlgorithm;
 #[cfg(not(target_arch = "wasm32"))]
 const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Starts the vector index rebuild job on the database's pool: a sweep
     /// now, then one every `SWEEP_INTERVAL` on its worker's deadline queue,
     /// until it is aborted or its worker stops.

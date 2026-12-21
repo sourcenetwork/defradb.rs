@@ -120,10 +120,11 @@ pub fn decode_state(bytes: &[u8]) -> Result<TrainedState> {
 }
 
 /// Loads every centroid a build wrote, in order, from `state`.
-pub async fn load_centroids<S>(store: &S, nlist: u32, dimensions: u32) -> Result<Centroids>
-where
-    S: VectorNodeStore,
-{
+pub async fn load_centroids(
+    store: &dyn VectorNodeStore,
+    nlist: u32,
+    dimensions: u32,
+) -> Result<Centroids> {
     let mut values = Vec::with_capacity(nlist as usize * dimensions as usize);
     for index in 0..nlist {
         let bytes = store

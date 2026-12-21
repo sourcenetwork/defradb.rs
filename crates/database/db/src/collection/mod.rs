@@ -21,7 +21,7 @@ use schema::{
 use std::sync::Arc;
 use storage::corekv::{IterOptions, Key};
 use storage::keys::doc_id_index::encode_doc_short_id;
-use storage::keys::systemstore::{CollectionID, CollectionIDSequenceKey};
+use storage::keys::systemstore::CollectionID;
 
 pub mod acp;
 pub mod cache;
@@ -44,6 +44,8 @@ pub use encrypted_index::EncryptedIndexError;
 pub use map::{Cached, CollectionMap};
 pub(crate) mod provider;
 pub mod retriever;
+mod roots;
+pub(crate) use roots::CollectionRoots;
 pub mod snapshot;
 pub mod stream;
 mod truncator;
@@ -98,38 +100,6 @@ pub async fn require_persisted_collection_short_id(
         })
 }
 
-/// Load the persisted root ID for a collection, allocating one if it does not exist yet.
-pub async fn ensure_persisted_collection_short_id(
-    systemstore: &NamespaceView,
-    collection_id: &str,
-) -> Result<u32> {
-    if let Some(short_id) = load_persisted_collection_short_id(systemstore, collection_id).await? {
-        return Ok(short_id);
-    }
-
-    let seq_key = CollectionIDSequenceKey;
-    let key_bytes = seq_key.bytes();
-    let current: u32 = match systemstore.get(&key_bytes).await.map_err(Error::from)? {
-        Some(bytes) if bytes.len() == 4 => {
-            u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-        }
-        _ => 0,
-    };
-    let next = current + 1;
-    systemstore
-        .set(&key_bytes, &next.to_be_bytes())
-        .await
-        .map_err(Error::from)?;
-
-    let short_id_key = CollectionID::new(collection_id);
-    systemstore
-        .set(&short_id_key.bytes(), next.to_string().as_bytes())
-        .await
-        .map_err(Error::from)?;
-
-    Ok(next)
-}
-
 /// Populate a deserialized collection schema with its persisted root ID.
 pub async fn populate_collection_root_id(
     systemstore: &NamespaceView,
@@ -142,8 +112,15 @@ pub async fn populate_collection_root_id(
     Ok(())
 }
 
-/// Key prefix for document data in datastore.
-pub(super) const DOC_KEY_PREFIX: &[u8] = b"/d/";
+/// Shared by collection reads, truncation and definition removal.
+fn document_prefix(collection_id: &str) -> Vec<u8> {
+    let prefix = storage::keys::DOC_KEY_PREFIX;
+    let mut key = Vec::with_capacity(prefix.len() + collection_id.len() + 1);
+    key.extend_from_slice(prefix);
+    key.extend_from_slice(collection_id.as_bytes());
+    key.push(b'/');
+    key
+}
 
 /// Key prefix for per-document schema versions in datastore.
 pub(super) const VERSION_KEY_PREFIX: &[u8] = b"/v/";
@@ -601,26 +578,48 @@ impl Collection {
         queryable(&self.built_indexes, self.reindex_owed)
     }
 
+    /// BM25 has no scan fallback. Refuse incomplete indexes, but leave a
+    /// field without a full-text declaration to the usual missing-index path.
     pub(crate) fn fulltext_index_for_query(
         &self,
         field_name: &str,
-    ) -> query::error::Result<String> {
-        let name = crate::index::fulltext_index_name(field_name);
-        if self
-            .get_indexes()
+    ) -> query::error::Result<Option<storage::index::FullTextIndex>> {
+        let not_ready = || query::error::QueryError::FullTextIndexNotReady {
+            field: field_name.to_owned(),
+            collection: self.name().to_owned(),
+        };
+        // Match IndexManager::from_indexes: SDL postings win a name collision
+        // in a stored definition. The index creation API refuses duplicates.
+        let (description, fulltext) = if let Some(ft) = self
+            .def
+            .fulltext_indexes
             .iter()
-            .any(|index| index.name == name && index.fulltext().is_some())
-            && !self
+            .find(|ft| ft.field_name == field_name)
+        {
+            if self.reindex_owed {
+                return Err(not_ready());
+            }
+            (crate::index::fulltext_index_description(ft), ft)
+        } else if let Some((index, ft)) = self.get_indexes().iter().find_map(|index| {
+            let ft = index.fulltext()?;
+            (ft.field_name == field_name).then_some((index, ft))
+        }) {
+            if !self
                 .queryable_indexes()
                 .iter()
-                .any(|index| index.name == name)
-        {
-            return Err(query::error::QueryError::FullTextIndexNotReady {
-                field: field_name.to_owned(),
-                collection: self.name().to_owned(),
-            });
-        }
-        Ok(name)
+                .any(|built| built.id == index.id)
+            {
+                return Err(not_ready());
+            }
+            (index.clone(), ft)
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(storage::index::FullTextIndex::new(
+            self.resolved_root_id(),
+            description,
+            fulltext.clone(),
+        )))
     }
 
     pub(crate) fn schema_for_queries(&self) -> Arc<CollectionVersion> {
@@ -729,11 +728,7 @@ impl Collection {
 
     /// Generate the key prefix for iterating collection documents.
     pub(crate) fn collection_key_prefix(&self) -> Vec<u8> {
-        let mut key = Vec::new();
-        key.extend_from_slice(DOC_KEY_PREFIX);
-        key.extend_from_slice(self.def.collection_id.as_bytes());
-        key.push(b'/');
-        key
+        document_prefix(&self.def.collection_id)
     }
 
     /// Resolve a public DocID to this collection's doc short ID.
@@ -849,6 +844,60 @@ mod tests {
     use rapidhash::{HashMapExt, RapidHashMap};
     use schema::{CollectionVersion, IndexDescription};
     use std::sync::Arc;
+
+    #[test]
+    fn a_dynamic_fulltext_backfill_is_not_queryable_even_without_reindex_debt() {
+        let mut schema = CollectionVersion::new("notes", "version", "collection", vec![]);
+        let ft = schema::FullTextIndexDescription::new("body");
+        let mut index = crate::index::fulltext_index_description(&ft);
+        index.id = 1;
+        schema.indexes.push(index);
+        let mut actions = RapidHashMap::new();
+        actions.insert(1, ActionStatus::IN_PROGRESS);
+        let snapshot = Collection::with_index_actions(
+            schema,
+            &IndexStatuses::from_actions(actions),
+            crdt::Crdts::default(),
+        );
+
+        assert!(!snapshot.reindex_owed);
+        assert!(matches!(
+            snapshot.fulltext_index_for_query("body"),
+            Err(query::error::QueryError::FullTextIndexNotReady { field, collection })
+                if field == "body" && collection == "notes"
+        ));
+    }
+
+    #[test]
+    fn duplicate_fulltext_declarations_read_the_sdl_postings_that_writers_maintain() {
+        use storage::index::CollectionIndex;
+
+        let mut schema = CollectionVersion::new("notes", "version", "collection", vec![]);
+        let ft = schema::FullTextIndexDescription::new("body");
+        let mut index = crate::index::fulltext_index_description(&ft);
+        index.id = 1;
+        schema.indexes.push(index);
+        schema.fulltext_indexes.push(ft);
+        let mut actions = RapidHashMap::new();
+        actions.insert(1, ActionStatus::IN_PROGRESS);
+        let snapshot = Collection::with_index_actions(
+            schema,
+            &IndexStatuses::from_actions(actions),
+            crdt::Crdts::default(),
+        );
+        let manager = crate::index::IndexManager::from_indexes(
+            snapshot.resolved_root_id(),
+            snapshot.schema(),
+            snapshot.get_indexes(),
+            snapshot.crdts(),
+        )
+        .unwrap();
+        let writer = manager
+            .get_index(&crate::index::fulltext_index_name("body"))
+            .unwrap();
+        let reader = snapshot.fulltext_index_for_query("body").unwrap().unwrap();
+        assert_eq!(reader.description().id, writer.description().id);
+    }
 
     #[test]
     fn reused_schema_arc_gets_fresh_snapshot_index_statuses() {

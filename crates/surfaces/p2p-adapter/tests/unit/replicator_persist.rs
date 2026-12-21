@@ -3,7 +3,7 @@ use storage::{backends::RegolithStore, stores::Peerstore};
 
 const PEER: &str = "peer";
 
-fn store() -> Peerstore<RegolithStore> {
+fn store() -> Peerstore {
     Peerstore::new(std::sync::Arc::new(RegolithStore::in_memory().unwrap()))
 }
 

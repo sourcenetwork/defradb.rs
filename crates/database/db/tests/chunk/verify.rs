@@ -42,7 +42,7 @@ fn sign_writes() {
     }));
 }
 
-async fn author() -> (Arc<DB<RegolithStore>>, CreateResult, Arc<LocalDocumentACP>) {
+async fn author() -> (Arc<DB>, CreateResult, Arc<LocalDocumentACP>) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await
@@ -77,7 +77,7 @@ async fn author() -> (Arc<DB<RegolithStore>>, CreateResult, Arc<LocalDocumentACP
 }
 
 async fn verify(
-    db: &Arc<DB<RegolithStore>>,
+    db: &Arc<DB>,
     acp: &Arc<LocalDocumentACP>,
     cid: &Cid,
     caller: &Identity,
@@ -103,7 +103,7 @@ fn a_protected_parents_chunk_block_is_signed_by_its_writer() {
 
 /// A signed chunk of `parent`, stored on `db`. Honest nodes sign no chunk
 /// block, so this is what a peer that ignores that would send.
-async fn signed_chunk(db: &Arc<DB<RegolithStore>>, parent: &str) -> (Cid, String) {
+async fn signed_chunk(db: &Arc<DB>, parent: &str) -> (Cid, String) {
     let chunks = db.get_collection("Article__body_chunk").unwrap().unwrap();
     let mut chunk = Document::new(chunks.schema_arc());
     let text = "First paragraph.\n\n";

@@ -110,10 +110,14 @@
 \*   crates/database/db/src/block/cleanup.rs delete_owned_dag_for_owners and
 \*     referenced_blocks (the history cleanup that deletes blocks no document
 \*     owns any more while kept blocks still link them)
-\*   the CAR block backup export this issue specifies (#4113), written later:
-\*     one read snapshot for the whole export, a DocEntry record per document,
-\*     the walk over heads, links, signature and encryption, and the refusal
-\*     of every document whose walk met a missing block, naming it.
+\*   crates/database/db/src/backup/car_export/run.rs export (one read-only
+\*     snapshot for the whole export) and check_documents (the refusal of
+\*     every document whose walk met a missing block, naming them, before
+\*     any byte of the file), with
+\*     crates/database/db/src/backup/car_export/document.rs walk (the walk
+\*     over heads, links, signature and encryption) and
+\*     crates/database/db/src/backup/car_export/docs.rs heads (a document's
+\*     head set in one point read)
 
 EXTENDS Naturals, FiniteSets, Sequences
 
