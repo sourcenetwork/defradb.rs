@@ -429,7 +429,7 @@ impl P2PCollectionStorage for RecordingCollectionStore {
 async fn new_test_coordinator(
     store: Arc<RegolithStore>,
     transport: RecordingTransport,
-) -> SyncCoordinator<TestBlockstore, RecordingTransport> {
+) -> SyncCoordinator {
     let blockstore = Arc::new(DefraBlockstore::new(store.clone(), true));
     let collection_store = Arc::new(P2PCollectionStore::new(store));
     new_test_coordinator_with_store(blockstore, transport, collection_store).await
@@ -439,7 +439,7 @@ async fn new_test_coordinator_with_store(
     blockstore: Arc<TestBlockstore>,
     transport: RecordingTransport,
     collection_store: Arc<dyn P2PCollectionStorage>,
-) -> SyncCoordinator<TestBlockstore, RecordingTransport> {
+) -> SyncCoordinator {
     let (coordinator, _events) = SyncCoordinator::with_collection_store(
         transport,
         blockstore,
@@ -454,7 +454,7 @@ async fn new_test_coordinator_with_store(
 }
 
 /// Whether every collection's reconciler has ended.
-fn reconcilers_done(coordinator: &SyncCoordinator<TestBlockstore, RecordingTransport>) -> bool {
+fn reconcilers_done(coordinator: &SyncCoordinator) -> bool {
     coordinator
         .subscriptions
         .collections

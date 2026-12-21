@@ -5,6 +5,12 @@
 
 mod authorization;
 mod batch;
+
+/// The skip of a field block merged on its own whose owning document it
+/// cannot tell: the block is applied when its composite merges, which names
+/// it. A restore merges that composite after it, in file order.
+pub(crate) const FIELD_BLOCK_MERGED_VIA_COMPOSITE: &str =
+    "field block has no unambiguous owner; merged via its composite";
 mod block_reads;
 mod chunk_identity;
 mod chunk_signer;
@@ -58,13 +64,14 @@ use rapidhash::{RapidHashMap, RapidHashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+use blockstore::{Blockstore, DynBlockstore};
 use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::{
     Block, CollectionDefinitionDeltaPayload, CrdtDelta, FieldDefinitionDeltaPayload,
     IMMUTABLE_LINK_NAME,
 };
-use defra_core::merge::{BlockMetadata, MergeErrorDisposition, MergeHandler, MergeOutcome};
+use defra_core::merge::{BlockMetadata, MergeErrorDisposition, MergeOutcome};
 use document::{DocID, Document, NormalValue};
 use events::{MergeCompleteData, Message, Update};
 use schema::{
@@ -116,14 +123,11 @@ pub fn cid_set() -> CidSet {
 ///
 /// This handler decodes IPLD blocks, extracts CRDT deltas, and applies
 /// them to the database using the appropriate CRDT type.
-pub struct DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+pub struct DbMergeHandler {
     /// Reference to the database for creating transactions.
     pub(crate) db: Arc<DB>,
     /// Reference to the blockstore for loading linked blocks.
-    pub(crate) blockstore: Arc<B>,
+    pub(crate) blockstore: Arc<DynBlockstore>,
     /// Shared parent-chain depth policy for identity and merge traversals.
     max_merge_depth: usize,
     history_mode: bool,
@@ -192,12 +196,15 @@ where
     /// same post-merge path as a first-attempt merge.
     redriven_sink:
         Arc<regolith::sync::OnceCell<Arc<dyn crate::merge::governance::RedrivenMergeSink>>>,
+    /// The caller a backup import merges for, when it merges for one: every
+    /// merge checks inside its transaction that the caller may still import
+    /// (`defra.backup.car.import`), so a revoked `backup-import` stops the
+    /// import before it commits a document, not one batch later.
+    #[cfg(not(target_arch = "wasm32"))]
+    import_caller: Option<Arc<defra_core::RequestContext>>,
 }
 
-impl<B> Clone for DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl Clone for DbMergeHandler {
     fn clone(&self) -> Self {
         Self {
             db: Arc::clone(&self.db),
@@ -223,14 +230,13 @@ where
             recorded_wakes: Arc::clone(&self.recorded_wakes),
             rejected_governed: Arc::clone(&self.rejected_governed),
             redriven_sink: Arc::clone(&self.redriven_sink),
+            #[cfg(not(target_arch = "wasm32"))]
+            import_caller: self.import_caller.clone(),
         }
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// The bytes of `cid`, from the field blocks a collection walk already
     /// judged when it judged this one, so a second read cannot fail a link
     /// that passed.
@@ -404,15 +410,33 @@ where
     }
 
     /// Create a new database merge handler.
-    pub fn new(db: Arc<DB>, blockstore: Arc<B>) -> Self {
+    pub fn new<B>(db: Arc<DB>, blockstore: Arc<B>) -> Self
+    where
+        B: Blockstore + 'static,
+    {
         Self::new_with_max_merge_depth(db, blockstore, DEFAULT_MAX_MERGE_DEPTH)
     }
 
     /// Create a merge handler with an explicit parent-chain depth limit.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub fn new_with_max_merge_depth(
+    pub fn new_with_max_merge_depth<B>(
         db: Arc<DB>,
         blockstore: Arc<B>,
+        max_merge_depth: usize,
+    ) -> Self
+    where
+        B: Blockstore + 'static,
+    {
+        Self::new_with_max_merge_depth_erased(
+            db,
+            DynBlockstore::into_dyn_arc(blockstore),
+            max_merge_depth,
+        )
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn new_with_max_merge_depth_erased(
+        db: Arc<DB>,
+        blockstore: Arc<DynBlockstore>,
         max_merge_depth: usize,
     ) -> Self {
         Self {
@@ -439,7 +463,19 @@ where
             recorded_wakes: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             rejected_governed: Arc::new(cid_set()),
             redriven_sink: Arc::new(regolith::sync::OnceCell::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            import_caller: None,
         }
+    }
+
+    /// Merge for the caller a backup import runs as: every merge checks in
+    /// its own transaction that `caller` may still import, so a revoked
+    /// `backup-import` stops the import before it commits a document.
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "car-backup")))]
+    pub(crate) fn with_import_caller(&self, caller: Arc<defra_core::RequestContext>) -> Self {
+        let mut handler = self.clone();
+        handler.import_caller = Some(caller);
+        handler
     }
 
     /// Lower the deferred index's capacity, so a test can reach the
@@ -545,7 +581,7 @@ where
     }
 
     /// Get reference to blockstore.
-    pub fn blockstore(&self) -> &Arc<B> {
+    pub fn blockstore(&self) -> &Arc<DynBlockstore> {
         &self.blockstore
     }
 }

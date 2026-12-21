@@ -9,6 +9,7 @@ members = [
     "crates/building-blocks/chunk-split",
     "crates/building-blocks/car",
     "crates/foundation/prolly",
+    "crates/foundation/pieces",
     "crates/engine/query",
     "crates/building-blocks/document",
     "crates/database/pinc",
@@ -49,7 +50,7 @@ members = [
     "proofs",
     "benches",
 ]
-exclude = ["tools/lenses", "tools/code-shape"]
+exclude = ["tools/lenses", "tools/code-shape", "vendor/pinc"]
 
 [workspace.metadata.dylint]
 libraries = [{ path = "tools/code-shape" }]
@@ -82,6 +83,10 @@ await_holding_lock = "warn"
 await_holding_refcell_ref = "warn"
 
 [workspace.dependencies]
+# Keep the codec identical to Vera during the 0.3 preview. Switch both to
+# the compatible upstream release before promoting this branch to main.
+commonware-codec = { git = "https://github.com/sourcenetwork/commonware", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }
+
 defra-p2p-adapter = { path = "crates/surfaces/p2p-adapter", default-features = false }
 
 # Hashing for every map that needs no synchronization: the `fast` profile,
@@ -107,6 +112,9 @@ rustls = { version = "0.23", default-features = false }
 # tokio runtime is reached through `edge::compat`, the one caller of
 # async-compat.
 nuclei = "0.5.10"
+# Backup file encryption (`defra.backup.car.encrypt`): age's X25519 and scrypt
+# recipients, MIT OR Apache-2.0. Its `legacy` feature keeps the X25519 types.
+age = "0.13"
 async-compat = { version = "0.2.6", features = ["multi-thread"] }
 async-trait = "0.1.92"
 futures = "0.3"
@@ -127,6 +135,7 @@ n0-future = "0.3"
 
 # The P2P transport.
 pinc = "0.1.0"
+pinc-crypto = "0.1.0"
 # pinc's core, already under pinc: it names the paths that run through a relay.
 pinc-core = "0.1.0"
 postcard = { version = "1.0", features = ["alloc"] }
@@ -143,6 +152,8 @@ sha1 = "0.11"
 rand = "0.10"
 aes-gcm = "0.11"
 blst = "0.3"
+# Piece identity: content-defined pieces and the piece list's root hash.
+blake3 = "1.8"
 hex = "0.4"
 base64 = "0.23"
 
@@ -234,14 +245,20 @@ opt-level = 2
 debug = false
 
 [profile.release]
+# Keep the top-level profile at opt-level = 3 so final binaries (`cli`, `ffi`,
+# `benches`) run LLVM's LTO pass pipeline at O3 and preserve `strip = true`
+# (flipping the top-level profile to "s" runs LTO at Os across all crates and
+# regressed AES-GCM throughput by 59-68% even with per-crate opt-level = 3).
+# Non-hot dependencies and workspace crates override to "s" below.
 opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
 overflow-checks = true
 
-# `bench` inherits `release`, including its lto/codegen-units/strip/
-# overflow-checks. It carried an `opt-level = 3` that release already sets.
+# `bench` inherits `release`, including its opt-level, per-package overrides,
+# lto, codegen-units, strip, and overflow-checks, so benchmarks measure the
+# same codegen that ships.
 
 # Symbols for profiling bench targets: `just bench-profile`.
 [profile.profile]
@@ -256,6 +273,287 @@ lto = "thin"
 inherits = "release"
 lto = "thin"
 codegen-units = 16
+
+# Default external dependencies to size optimization ("s"), then pin hot
+# kernels back to 3 and cold codegen/CLI dependencies to "z".
+[profile.release.package."*"]
+opt-level = "s"
+
+# Cold/non-hot workspace library crates optimize for size ("s"). Hot data-path
+# workspace crates (`db`, `query`, `document`, `datastore`, `blockstore`,
+# `storage`, `crdt`, `prolly`, `chunk-split`, `cursor`, `defra-core`, `crypto`,
+# `schema`, `acp`, `zanzibar`, `defra-http`, `p2p`, `net`, `edge`, `workers`,
+# `inputs`, `events`) and entry points (`cli`, `ffi`, `defra-wasm`, `benches`)
+# inherit `[profile.release]` (`opt-level = 3`).
+[profile.release.package."car"]
+opt-level = "s"
+[profile.release.package."defra-node"]
+opt-level = "s"
+[profile.release.package."defra-p2p-adapter"]
+opt-level = "s"
+[profile.release.package."defra-pinc"]
+opt-level = "s"
+[profile.release.package."defra-version"]
+opt-level = "s"
+[profile.release.package."identity"]
+opt-level = "s"
+[profile.release.package."keyring@0.5.0"]
+opt-level = "s"
+[profile.release.package."kms"]
+opt-level = "s"
+[profile.release.package."lens"]
+opt-level = "s"
+[profile.release.package."orbis"]
+opt-level = "s"
+[profile.release.package."pg-compat"]
+opt-level = "s"
+[profile.release.package."replication-filter"]
+opt-level = "s"
+[profile.release.package."telemetry"]
+opt-level = "s"
+[profile.release.package."vera"]
+opt-level = "s"
+[profile.release.package."vera-delegation"]
+opt-level = "s"
+[profile.release.package."vera-embedded"]
+opt-level = "s"
+
+# Hot external storage, allocator, runtime, async/sync, transport, encoding,
+# collections, HTTP, GraphQL parser, execution, SIMD, compression, and
+# cryptography crates stay at opt-level = 3 (generic/inline helpers follow
+# their caller's opt-level, and hot workspace callers inherit opt-level = 3).
+[profile.release.package."regolith"]
+opt-level = 3
+[profile.release.package."mimalloc"]
+opt-level = 3
+[profile.release.package."libmimalloc-sys"]
+opt-level = 3
+[profile.release.package."rapidhash"]
+opt-level = 3
+[profile.release.package."kovan"]
+opt-level = 3
+[profile.release.package."kovan-map"]
+opt-level = 3
+[profile.release.package."kovan-queue"]
+opt-level = 3
+[profile.release.package."kovan-channel"]
+opt-level = 3
+[profile.release.package."nuclei"]
+opt-level = 3
+[profile.release.package."futures-core"]
+opt-level = 3
+[profile.release.package."futures-util"]
+opt-level = 3
+[profile.release.package."futures-channel"]
+opt-level = 3
+[profile.release.package."futures-task"]
+opt-level = 3
+[profile.release.package."futures-sink"]
+opt-level = 3
+[profile.release.package."futures-io"]
+opt-level = 3
+[profile.release.package."futures-lite"]
+opt-level = 3
+[profile.release.package."pin-project-lite"]
+opt-level = 3
+[profile.release.package."sync_wrapper"]
+opt-level = 3
+[profile.release.package."lock_api"]
+opt-level = 3
+[profile.release.package."parking_lot"]
+opt-level = 3
+[profile.release.package."parking_lot_core"]
+opt-level = 3
+[profile.release.package."async-channel"]
+opt-level = 3
+[profile.release.package."concurrent-queue"]
+opt-level = 3
+[profile.release.package."event-listener"]
+opt-level = 3
+[profile.release.package."event-listener-strategy"]
+opt-level = 3
+[profile.release.package."crossbeam-utils"]
+opt-level = 3
+[profile.release.package."crossbeam-epoch"]
+opt-level = 3
+[profile.release.package."crossbeam-deque"]
+opt-level = 3
+[profile.release.package."atomic-waker"]
+opt-level = 3
+[profile.release.package."slab"]
+opt-level = 3
+[profile.release.package."tracing"]
+opt-level = 3
+[profile.release.package."tracing-core"]
+opt-level = 3
+[profile.release.package."pinc-core"]
+opt-level = 3
+[profile.release.package."pinc-wire"]
+opt-level = 3
+[profile.release.package."pinc-transport"]
+opt-level = 3
+[profile.release.package."pinc-node"]
+opt-level = 3
+[profile.release.package."pinc-connect"]
+opt-level = 3
+[profile.release.package."serde"]
+opt-level = 3
+[profile.release.package."serde_core"]
+opt-level = 3
+[profile.release.package."serde_json"]
+opt-level = 3
+[profile.release.package."itoa"]
+opt-level = 3
+[profile.release.package."zmij"]
+opt-level = 3
+[profile.release.package."ryu"]
+opt-level = 3
+[profile.release.package."ciborium"]
+opt-level = 3
+[profile.release.package."ciborium-ll"]
+opt-level = 3
+[profile.release.package."ciborium-io"]
+opt-level = 3
+[profile.release.package."cbor4ii"]
+opt-level = 3
+[profile.release.package."postcard"]
+opt-level = 3
+[profile.release.package."cid"]
+opt-level = 3
+[profile.release.package."multihash"]
+opt-level = 3
+[profile.release.package."multihash-codetable"]
+opt-level = 3
+[profile.release.package."serde_ipld_dagcbor"]
+opt-level = 3
+[profile.release.package."ipld-core"]
+opt-level = 3
+[profile.release.package."unsigned-varint"]
+opt-level = 3
+[profile.release.package."graphql-parser"]
+opt-level = 3
+[profile.release.package."combine"]
+opt-level = 3
+[profile.release.package."bytes"]
+opt-level = 3
+[profile.release.package."hashbrown"]
+opt-level = 3
+[profile.release.package."memchr"]
+opt-level = 3
+[profile.release.package."smallvec"]
+opt-level = 3
+[profile.release.package."indexmap"]
+opt-level = 3
+[profile.release.package."rustls"]
+opt-level = 3
+[profile.release.package."hyper"]
+opt-level = 3
+[profile.release.package."axum"]
+opt-level = 3
+[profile.release.package."axum-core"]
+opt-level = 3
+[profile.release.package."matchit"]
+opt-level = 3
+[profile.release.package."http"]
+opt-level = 3
+[profile.release.package."http-body"]
+opt-level = 3
+[profile.release.package."http-body-util"]
+opt-level = 3
+[profile.release.package."httparse"]
+opt-level = 3
+[profile.release.package."tower"]
+opt-level = 3
+[profile.release.package."tower-http"]
+opt-level = 3
+[profile.release.package."tower-layer"]
+opt-level = 3
+[profile.release.package."tower-service"]
+opt-level = 3
+[profile.release.package."sagax"]
+opt-level = 3
+[profile.release.package."sagax-core"]
+opt-level = 3
+[profile.release.package."sagax-data"]
+opt-level = 3
+[profile.release.package."sagax-plan"]
+opt-level = 3
+[profile.release.package."sagax-vm"]
+opt-level = 3
+[profile.release.package."sagax-cache"]
+opt-level = 3
+[profile.release.package."sagax-simd"]
+opt-level = 3
+[profile.release.package."sagax-jit"]
+opt-level = 3
+[profile.release.package."bm25"]
+opt-level = 3
+[profile.release.package."blst"]
+opt-level = 3
+[profile.release.package."aws-lc-rs"]
+opt-level = 3
+[profile.release.package."aws-lc-sys"]
+opt-level = 3
+[profile.release.package."ed25519-dalek"]
+opt-level = 3
+[profile.release.package."curve25519-dalek"]
+opt-level = 3
+[profile.release.package."x25519-dalek"]
+opt-level = 3
+[profile.release.package."k256"]
+opt-level = 3
+[profile.release.package."p256"]
+opt-level = 3
+[profile.release.package."ml-dsa"]
+opt-level = 3
+[profile.release.package."ml-kem"]
+opt-level = 3
+[profile.release.package."module-lattice"]
+opt-level = 3
+[profile.release.package."keccak"]
+opt-level = 3
+[profile.release.package."sha2"]
+opt-level = 3
+[profile.release.package."sha1"]
+opt-level = 3
+[profile.release.package."sha3"]
+opt-level = 3
+[profile.release.package."shake"]
+opt-level = 3
+[profile.release.package."blake3"]
+opt-level = 3
+[profile.release.package."aes-gcm"]
+opt-level = 3
+[profile.release.package."aes-gcm-siv"]
+opt-level = 3
+[profile.release.package."aes"]
+opt-level = 3
+[profile.release.package."ghash"]
+opt-level = 3
+[profile.release.package."polyval"]
+opt-level = 3
+[profile.release.package."ctr"]
+opt-level = 3
+[profile.release.package."chacha20"]
+opt-level = 3
+[profile.release.package."chacha20poly1305"]
+opt-level = 3
+[profile.release.package."poly1305"]
+opt-level = 3
+[profile.release.package."pinc-crypto"]
+opt-level = 3
+[profile.release.package."zstd"]
+opt-level = 3
+[profile.release.package."zstd-safe"]
+opt-level = 3
+[profile.release.package."zstd-sys"]
+opt-level = 3
+[profile.release.package."lz4_flex"]
+opt-level = 3
+[profile.release.package."snap"]
+opt-level = 3
+[profile.release.package."xxhash-rust"]
+opt-level = 3
 
 [profile.release.package."cranelift-assembler-x64"]
 opt-level = "z"
@@ -314,16 +612,19 @@ opt-level = "z"
 [profile.release.package."tracing-subscriber"]
 opt-level = "z"
 
-# The Vera node crates come from git, and in git they depend on the published
-# Vera crates by path. This builds them on the crates.io releases instead, so
-# the lockfile holds one copy of each published crate the node crates use.
-[patch."https://github.com/sourcenetwork/vera.rs"]
-vera-crypto = "=0.2.1"
-vera-domain = "=0.2.1"
-vera-identity = "=0.2.1"
-vera-modules = "=0.2.1"
-vera-permission = "=0.2.1"
-
 [patch.crates-io]
+# The Vera post-quantum integration branch (vera.rs `iverc/pq`), one revision for every Vera crate.
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+
 # regolith v0.2.6 carries the typed WAL-latch refusal; use crates.io once published.
 regolith = { git = "https://github.com/sourcenetwork/regolith", tag = "v0.2.6" }
+# Temporary: pinc 0.1.0 lacks Identity::from_seed_alg (#3920) and
+# Builder::optional_relay_role / Option<Box<Part>> runtime role toggle (#4534).
+# Replace this path patch with an upstream revision once sourcenetwork/pinc publishes both.
+pinc = { path = "vendor/pinc" }

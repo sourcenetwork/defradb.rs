@@ -21,13 +21,16 @@ use crate::network::Network;
 /// One committed write's gossip, holding its room until it finishes. A named
 /// type, so the channel's `T: 'static` bound holds under the lane's `Send`
 /// check, which a bare boxed `dyn Future` does not prove.
-struct Work(MaybeBoxFuture<'static, ()>);
+struct Work {
+    future: MaybeBoxFuture<'static, ()>,
+    _room: OwnedSemaphorePermit,
+}
 
 impl Future for Work {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        self.0.as_mut().poll(cx)
+        self.future.as_mut().poll(cx)
     }
 }
 
@@ -81,12 +84,20 @@ impl BroadcastRoom {
         }
     }
 
-    /// Runs `work`, which already holds its room, on the lane: one
+    /// Runs `work` on the lane while holding `room` until it finishes: one
     /// coordinator task polling every admitted write's gossip at once. A
     /// lane not started yet starts here.
-    pub(crate) fn run(&self, shutdown: &SyncShutdownHandle, work: MaybeBoxFuture<'static, ()>) {
+    pub(crate) fn run(
+        &self,
+        shutdown: &SyncShutdownHandle,
+        work: MaybeBoxFuture<'static, ()>,
+        room: OwnedSemaphorePermit,
+    ) {
         self.start(shutdown);
-        let _ = self.work.try_send(Work(work));
+        let _ = self.work.try_send(Work {
+            future: work,
+            _room: room,
+        });
     }
 
     /// Bytes reserved right now.

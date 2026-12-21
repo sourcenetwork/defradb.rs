@@ -75,13 +75,12 @@ impl Node {
     /// (`NodeBuilder::with_purge_handler`); answered before anything is wiped.
     pub async fn purge_as(&self, context: &RequestContext) -> Result<()> {
         let (database, context) = (self.database.clone(), self.admitted_caller(context)?);
-        self.on_pool(move || async move {
+        crate::run_on_pool!(self.pool(), async move {
             database
                 .check_node_access_as(&context, NodePermission::DocumentUpdate)
                 .await
                 .map_err(Error::from)
-        })
-        .await?;
+        })?;
         self.purge.request()
     }
 

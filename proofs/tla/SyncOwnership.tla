@@ -29,6 +29,8 @@
 \*               "DuplicateTerminal" | "DischargeBeforeForward" |
 \*               "OwedInMemory"
 \*   MarkerHandoff = "Atomic" | "Drained" | "Undrained"
+\*   HintPolicy = "Direct" | "ParkUntilRoutable" | "DropOnConnect"
+\*   ReplayFailurePolicy = "Retain" | "DropOnTransient"
 \*
 \* A scope is either a document or a branchable collection.  A monotonically
 \* increasing version abstracts the current composite/collection head CID;
@@ -85,7 +87,7 @@
 \* senderUp is SyncCoordinator::spawn_background_task still accepting tasks
 \* (crates/database/p2p/src/sync/coordinator/mod.rs), false once the coordinator's
 \* shutdown began or its process died.
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS
   Docs,
@@ -114,6 +116,29 @@ MarkerHandoff == "Atomic"
 HandoffDrained == "Drained"
 HandoffUndrained == "Undrained"
 
+\* How a gossip head hint from an authenticated but not-yet-routable origin
+\* is handled (see ParkHint, ConnectOrigin and OriginConnect below).
+\* "Direct" is the rule before parking: OriginUnroutable records the durable
+\* want anyway while the origin has no route and the invariant fails. A
+\* configuration that parks instead overrides this with ParkUntilRoutable
+\* (green: park until the origin connects, then replay) or DropOnConnect
+\* (red: forget the parked hint when the origin connects). In both parking
+\* modes a hint that arrives after the origin connected takes the normal
+\* ProcessRegister path (`HintPolicy <- ParkUntilRoutable`). Replay of a parked
+\* hint that fails transiently must retain the hint for the bounded retry
+\* schedule (ReplayFailurePolicy = "Retain"); red DropOnTransient forgets it.
+HintPolicy == "Direct"
+ParkUntilRoutable == "ParkUntilRoutable"
+DropOnConnect == "DropOnConnect"
+
+\* What a replay attempt does when processing fails transiently after the
+\* origin connected (see TransientReplayFail below). "Retain" keeps the
+\* parked hint for the bounded retry schedule; DropOnTransient is the red
+\* alternative that forgets the hint once its first replay attempt fails.
+ReplayFailurePolicy == "Retain"
+RetainOnTransient == "Retain"
+DropOnTransient == "DropOnTransient"
+
 Scopes == Docs \cup Cols
 Roots == Scopes \X (1..MaxV)
 
@@ -140,6 +165,8 @@ ASSUME PendingMode \in {"ScopeCurrent", "EveryRoot"}
 ASSUME MergeMode \in {"SerializedBatch", "ParallelWriters", "DuplicateTerminal",
                        "DischargeBeforeForward", "OwedInMemory"}
 ASSUME MarkerHandoff \in {"Atomic", "Drained", "Undrained"}
+ASSUME HintPolicy \in {"Direct", "ParkUntilRoutable", "DropOnConnect"}
+ASSUME ReplayFailurePolicy \in {"Retain", "DropOnTransient"}
 
 VARIABLES
   localV,        \* [Scopes -> 0..MaxV], current sender head
@@ -165,15 +192,25 @@ VARIABLES
   fwdDirty,      \* SUBSET Scopes, the hub's durable scope markers for its own downstream replicator
   downV,         \* [Scopes -> 0..MaxV], the head the hub's downstream replicator holds
   handoff,       \* SUBSET Scopes, committed heads whose markers are not registered yet
-  senderUp       \* BOOLEAN, the sender's P2P still registers markers
+  senderUp,      \* BOOLEAN, the sender's P2P still registers markers
+  parkedHints,   \* SUBSET Roots, relayed hints waiting for their origin's route (volatile)
+  parkedOrder,   \* Seq(Roots), parked hints in FIFO arrival order (volatile)
+  originConnected, \* SUBSET Scopes, origins with a currently live transport route
+  originEverRoutable, \* SUBSET Scopes, origins that have had a route since startup
+  unroutableHints \* SUBSET Roots, hints that arrived while their origin had no route
 
 \* The three variables of the hub's downstream hop, for actions that leave it alone.
 fwdVars == <<fwdDue, fwdDirty, downV>>
 
+\* The parking state and the transcript of hints that arrived without a route,
+\* grouped so every action that does not touch parking leaves them alone.
+hintVars == <<parkedHints, parkedOrder, originConnected, originEverRoutable, unroutableHints>>
+
 vars == <<localV, dirty, payloadLedger, inflight, pending, originBound, qualifiedOffers, qualifiedProvider,
           serveAuth, serveScopes,
           flights, drained, ready, mergeFlights, terminalFlights, fetchExhausted,
-          lostCompletions, mergedV, crashed, fwdDue, fwdDirty, downV, handoff, senderUp>>
+          lostCompletions, mergedV, crashed, fwdDue, fwdDirty, downV, handoff, senderUp,
+          parkedHints, parkedOrder, originConnected, originEverRoutable, unroutableHints>>
 
 \* The sender's commit-to-marker handoff; every receiver action leaves it as is.
 senderVars == <<handoff, senderUp>>
@@ -208,6 +245,15 @@ TypeOK ==
   /\ downV \in [Scopes -> 0..MaxV]
   /\ handoff \subseteq Scopes
   /\ senderUp \in BOOLEAN
+  /\ parkedHints \subseteq Roots
+  /\ parkedOrder \in Seq(Roots)
+  /\ \A i, j \in 1..Len(parkedOrder) : i # j => parkedOrder[i] # parkedOrder[j]
+  /\ {parkedOrder[i] : i \in 1..Len(parkedOrder)} = parkedHints
+  /\ Cardinality(parkedHints) <= Cap
+  /\ originConnected \subseteq Scopes
+  /\ originEverRoutable \subseteq Scopes
+  /\ originConnected \subseteq originEverRoutable
+  /\ unroutableHints \subseteq Roots
 
 Init ==
   /\ localV = [s \in Scopes |-> 0]
@@ -237,6 +283,15 @@ Init ==
   /\ downV = [s \in Scopes |-> 0]
   /\ handoff = {}
   /\ senderUp = TRUE
+  \* Nobody parked anything yet.
+  /\ parkedHints = {}
+  /\ parkedOrder = <<>>
+  \* An unreachable-origin run starts disconnected; every other mode has a
+  \* live route from the start.
+  /\ originConnected = IF ProviderMode = "OriginUnroutable" THEN {} ELSE Scopes
+  /\ originEverRoutable = IF ProviderMode = "OriginUnroutable" THEN {} ELSE Scopes
+  \* No hint has arrived without a route yet.
+  /\ unroutableHints = {}
 
 RecordMarker(s) ==
   IF SenderMode = "DocOnlyMarkers" /\ s \in Cols
@@ -281,6 +336,7 @@ Update(s) ==
                           ELSE serveScopes
   /\ UNCHANGED <<pending, originBound, qualifiedOffers, qualifiedProvider, flights, drained, ready, mergeFlights, terminalFlights,
                  fetchExhausted, lostCompletions, mergedV, crashed, fwdVars, handoff, senderUp>>
+  /\ UNCHANGED hintVars
 
 \* The split handoff, in plain words. A transactional write commits its new
 \* head first (Commit). Its scope markers are registered afterwards by a
@@ -319,6 +375,7 @@ Commit(s) ==
                  mergeFlights, terminalFlights, fetchExhausted,
                  lostCompletions, mergedV, crashed, senderUp>>
   /\ UNCHANGED fwdVars
+  /\ UNCHANGED hintVars
 
 \* The handed-off registration runs: the scope marker becomes durable, the
 \* live hint for the current head goes out, and the writer's commit returns.
@@ -337,6 +394,7 @@ RegisterMarker(s) ==
                  ready, mergeFlights, terminalFlights, fetchExhausted,
                  lostCompletions, mergedV, crashed, senderUp>>
   /\ UNCHANGED fwdVars
+  /\ UNCHANGED hintVars
 
 \* P2P shuts down gracefully (ManagedP2PSystem::stop_transport, then
 \* SyncShutdownHandle::shutdown). Drained: the writes were drained first.
@@ -353,6 +411,7 @@ SenderStop ==
                  flights, drained, ready, mergeFlights, terminalFlights,
                  fetchExhausted, lostCompletions, mergedV, crashed>>
   /\ UNCHANGED fwdVars
+  /\ UNCHANGED hintVars
 
 \* The sender's process dies between a commit and its registration (a kill,
 \* an out-of-memory kill): the registration is lost, and no writer was told
@@ -368,6 +427,7 @@ SenderCrash ==
                  flights, drained, ready, mergeFlights, terminalFlights,
                  fetchExhausted, lostCompletions, mergedV, crashed>>
   /\ UNCHANGED fwdVars
+  /\ UNCHANGED hintVars
 
 \* Marker retry always rederives localV[s].  There is no stored version to
 \* choose.  PayloadLedger is modeled separately as the superseded policy.
@@ -383,6 +443,7 @@ ReHintMarker(s) ==
                  mergeFlights, terminalFlights, fetchExhausted, lostCompletions,
                  mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* The superseded policy retried the CID recorded in its durable delivery ledger.
 ReHintPayload(s, v) ==
@@ -396,6 +457,7 @@ ReHintPayload(s, v) ==
                  mergeFlights, terminalFlights, fetchExhausted, lostCompletions,
                  mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 DropHint(s, v) ==
   /\ <<s, v>> \in inflight
@@ -404,6 +466,7 @@ DropHint(s, v) ==
                  flights, drained, ready, mergeFlights, terminalFlights,
                  fetchExhausted, lostCompletions, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* A success acknowledgement is emitted only after one of these two actions.
 ProcessMerged(s, v) ==
@@ -418,6 +481,7 @@ ProcessMerged(s, v) ==
                  mergeFlights, terminalFlights, fetchExhausted, lostCompletions,
                  mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* The scope's current head (PendingDagRegistry current_by_source_scope and
 \* the durable scope key): its newest registered head.
@@ -431,6 +495,13 @@ Supersedes(s, v) == {r \in ScopeHead(s) : r[2] = v - 1}
 \* its own, whatever its version, and retires only the head it links.
 ProcessRegister(s, v) ==
   /\ <<s, v>> \in inflight
+  \* Direct registration is the policy when parking is off, or when an
+  \* unreachable-origin run's origin has already connected, so the normal
+  \* gossip path registers a routable origin's hint directly.
+  /\ (HintPolicy = "Direct"
+      \/ (ProviderMode = "OriginUnroutable"
+          /\ HintPolicy = "ParkUntilRoutable"
+          /\ s \in originConnected))
   /\ mergedV[s] < v
   /\ LET covered == <<s, v>> \in pending
          superseded == Supersedes(s, v)
@@ -451,6 +522,9 @@ ProcessRegister(s, v) ==
                   ELSE originBound
              ELSE (originBound \ retired) \cup
                   (IF ProviderMode \in {"OriginBound", "OriginThenAlternate", "OriginRebound"}
+                   THEN {<<s, v>>}
+                   ELSE IF ProviderMode = "OriginUnroutable"
+                           /\ HintPolicy = "ParkUntilRoutable"
                    THEN {<<s, v>>}
                    ELSE {})
         /\ qualifiedProvider' =
@@ -479,6 +553,135 @@ ProcessRegister(s, v) ==
         /\ payloadLedger' = cleared[2]
   /\ UNCHANGED <<localV, serveAuth, serveScopes, fetchExhausted, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
+
+\* A relayed hint whose authenticated origin has no transport route is parked
+\* in volatile receiver memory, not registered durably. Rust:
+\* parked_hints.rs ParkedHeadHints::park/repark, gossip.rs
+\* park_gossip_hint/authorize_gossip_hint. The action does not require the
+\* origin to still be disconnected: a hint authorized just before the origin
+\* connected may park after the connect handler's drain already ran, which
+\* models the post-park connection recheck that schedules replay.
+ParkHint(s, v) ==
+  \* Only an unreachable-origin run parks a hint.
+  /\ ProviderMode = "OriginUnroutable"
+  /\ HintPolicy \in {"ParkUntilRoutable", "DropOnConnect"}
+  \* The sender exposed this head as a hint the receiver still holds.
+  /\ <<s, v>> \in inflight
+  /\ mergedV[s] < v
+  \* Bounded FIFO table: a duplicate root already parked is ignored before
+  \* capacity is consulted, preserving the parked set and transcript exactly
+  \* as Rust's ParkedHeadHints::park_inner does. Otherwise, when the table
+  \* is full, the queue front (the oldest arrival, not the lowest version)
+  \* is evicted. An evicted hint leaves the arrival transcript too: bounded
+  \* eviction is the documented loss, not a silent forget.
+  /\ LET r == <<s, v>>
+         duplicate == r \in parkedHints
+         over == Cardinality(parkedHints) >= Cap
+         evicted == IF ~duplicate /\ over THEN {parkedOrder[1]} ELSE {}
+         kept == parkedHints \ evicted
+         trimmed == IF evicted = {} THEN parkedOrder ELSE Tail(parkedOrder)
+     IN /\ parkedHints' = kept \cup {r}
+        /\ parkedOrder' = IF duplicate THEN parkedOrder ELSE Append(trimmed, r)
+        /\ unroutableHints' = (unroutableHints \ evicted) \cup {r}
+  \* The hint leaves the sender's in-flight set while parked. DropOnConnect
+  \* is the buggy alternative: it has no durable record and drops the hint
+  \* when the origin connects, so the head is never fetched.
+  /\ inflight' = inflight \ {<<s, v>>}
+  \* Parking creates no durable want, provider binding, grant, fetch or merge.
+  /\ UNCHANGED <<localV, dirty, payloadLedger, pending, originBound, qualifiedOffers, qualifiedProvider, serveAuth, serveScopes, flights, drained, ready, mergeFlights, terminalFlights, fetchExhausted, lostCompletions, mergedV, crashed, originConnected, originEverRoutable, fwdVars>>
+  /\ UNCHANGED senderVars
+
+\* The origin's transport connection arrives. Rust:
+\* event_handler/mod.rs handle_peer_connected -> gossip.rs
+\* spawn_parked_hint_replay. It is independent of ParkHint so TLC explores
+\* both orderings: park then connect, and connect then park (the race the
+\* post-park connected recheck closes).
+ConnectOrigin(s) ==
+  \* Only an unreachable-origin run has a connection to gain.
+  /\ ProviderMode = "OriginUnroutable"
+  /\ HintPolicy \in {"ParkUntilRoutable", "DropOnConnect"}
+  /\ s \notin originConnected
+  \* The origin now has a current route and a durable reachability record.
+  /\ originConnected' = originConnected \cup {s}
+  /\ originEverRoutable' = originEverRoutable \cup {s}
+  \* Green keeps parked hints for replay. Red DropOnConnect forgets every
+  \* hint parked for this scope as the connect handler drains, without a
+  \* durable want, a sender acknowledgement or a grant change.
+  /\ parkedHints' = IF HintPolicy = "DropOnConnect"
+                THEN {r \in parkedHints : r[1] # s}
+                ELSE parkedHints
+  /\ parkedOrder' = IF HintPolicy = "DropOnConnect"
+                THEN SelectSeq(parkedOrder, LAMBDA r : r[1] # s)
+                ELSE parkedOrder
+  /\ UNCHANGED <<localV, dirty, payloadLedger, inflight, pending, originBound, qualifiedOffers, qualifiedProvider, serveAuth, serveScopes, flights, drained, ready, mergeFlights, terminalFlights, fetchExhausted, lostCompletions, mergedV, crashed, unroutableHints, fwdVars>>
+  /\ UNCHANGED senderVars
+
+\* Run a parked hint through the normal gossip path once its origin is
+\* reachable. Rust: gossip.rs replay_parked_head_hints -> handle_gossip_message
+\* -> manager process_pushlog, which registers the durable want and its origin
+\* binding. Green follows ProcessRegister: linked supersession retires the old
+\* scope head and serveAuth is unchanged. Red DropOnConnect has no durable
+\* registration: it forgets the parked hint on connect.
+OriginConnect(s, v) ==
+  /\ ProviderMode = "OriginUnroutable"
+  /\ HintPolicy = "ParkUntilRoutable"
+  /\ mergedV[s] < v
+  /\ s \in originConnected
+  /\ <<s, v>> \in parkedHints
+  /\ LET covered == <<s, v>> \in pending
+         superseded == Supersedes(s, v)
+         retired == IF PendingMode = "ScopeCurrent" THEN superseded ELSE {}
+         retained == IF PendingMode = "ScopeCurrent"
+                     THEN pending \ superseded
+                     ELSE pending
+     IN /\ (covered \/ <<s, v>> \in retained \/ Cardinality(retained) < Cap)
+        /\ pending' = IF covered THEN retained ELSE retained \cup {<<s, v>>}
+        /\ originBound' = IF covered THEN originBound ELSE (originBound \ retired) \cup {<<s, v>>}
+        /\ qualifiedOffers' = qualifiedOffers \ retired
+        /\ flights' = [r \in Roots |-> IF r \in retired THEN 0 ELSE flights[r]]
+        /\ drained' = drained \ retired
+        /\ ready' = ready \ retired
+        /\ mergeFlights' = [r \in Roots |-> IF r \in retired THEN 0 ELSE mergeFlights[r]]
+        /\ terminalFlights' = [r \in Roots |-> IF r \in retired THEN 0 ELSE terminalFlights[r]]
+        /\ lostCompletions' = lostCompletions \ retired
+  /\ parkedHints' = parkedHints \ {<<s, v>>}
+  /\ parkedOrder' = SelectSeq(parkedOrder, LAMBDA r : r # <<s, v>>)
+  /\ inflight' = inflight
+  \* No sender dirty marker is cleared and no CAR grant is withdrawn here:
+  \* collection-topic gossip has no acknowledgement, and ProcessRegister
+  \* likewise leaves serveAuth unchanged.
+  /\ UNCHANGED <<localV, dirty, payloadLedger, qualifiedProvider, serveAuth, serveScopes, fetchExhausted, mergedV, crashed, originConnected, originEverRoutable, unroutableHints, fwdVars>>
+  /\ UNCHANGED senderVars
+
+\* A replay attempt for a connected origin hits a transient processing
+\* failure before registering a durable want. Rust:
+\* gossip.rs replay_parked_head_hints retains a retryable failure with its
+\* original expiry and bounded backoff; a permanent failure is terminal.
+\* Retain leaves the hint parked for the next scheduled attempt. Red
+\* DropOnTransient forgets it, leaving a hint that arrived without a route
+\* with no owner.
+TransientReplayFail(s, v) ==
+  /\ ProviderMode = "OriginUnroutable"
+  /\ HintPolicy = "ParkUntilRoutable"
+  /\ s \in originConnected
+  /\ <<s, v>> \in parkedHints
+  /\ IF ReplayFailurePolicy = "DropOnTransient"
+     THEN /\ parkedHints' = parkedHints \ {<<s, v>>}
+          /\ parkedOrder' = SelectSeq(parkedOrder, LAMBDA r : r # <<s, v>>)
+     \* Retain re-parks the hint with its original expiry and byte charge; it
+     \* re-enters at the tail of the arrival order, as Rust's requeue_retained
+     \* appends to the parked table.
+     ELSE /\ parkedHints' = parkedHints
+          /\ parkedOrder' = Append(
+               SelectSeq(parkedOrder, LAMBDA r : r # <<s, v>>),
+               <<s, v>>)
+  /\ UNCHANGED <<localV, dirty, payloadLedger, inflight, pending, originBound,
+                 qualifiedOffers, qualifiedProvider, serveAuth, serveScopes,
+                 flights, drained, ready, mergeFlights, terminalFlights,
+                 fetchExhausted, lostCompletions, mergedV, crashed,
+                 originConnected, originEverRoutable, unroutableHints, fwdVars>>
+  /\ UNCHANGED senderVars
 
 \* Overflow is an actionable nack: receiver state is unchanged and sender
 \* durable ownership is not cleared.
@@ -493,6 +696,7 @@ ProcessNack(s, v) ==
                  ready, mergeFlights, terminalFlights, fetchExhausted,
                  lostCompletions, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* Replaying an already-registered root is an idempotent announcement. The
 \* green policy retains the origin chosen by the durable ownership transfer;
@@ -507,6 +711,7 @@ SameRootReannounce(s, v) ==
                  terminalFlights, fetchExhausted, lostCompletions, mergedV,
                  crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* In a configured A->B->C chain, B may offer A's same root to C only after B
 \* completed its own receiver instance, merged the complete DAG, and crossed
@@ -525,6 +730,7 @@ OfferQualifiedAlternate(s, v) ==
                  ready, mergeFlights, terminalFlights, fetchExhausted,
                  lostCompletions, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* Durable registration of the authenticated complete-DAG offer extends the
 \* recovery rotation without replacing the bound origin or resetting the
@@ -541,9 +747,12 @@ AddQualifiedAlternate(s, v) ==
                  terminalFlights, fetchExhausted, lostCompletions, mergedV,
                  crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 HasQualifiedProvider(r) ==
   \/ /\ ProviderMode \in {"OriginBound", "OriginRebound"}
+     /\ r \in originBound
+  \/ /\ ProviderMode = "OriginUnroutable" /\ HintPolicy = "ParkUntilRoutable"
      /\ r \in originBound
   \/ /\ ProviderMode = "OriginThenAlternate"
      /\ r \in qualifiedProvider
@@ -574,6 +783,7 @@ ClaimFetch(s, v) ==
                  serveScopes, ready, mergeFlights, terminalFlights, fetchExhausted,
                  lostCompletions, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* A provider may fail before the fetch task installs its completion waiter.
 \* Production latches that terminal result, releases the owner, and lets the
@@ -595,6 +805,7 @@ FailFetchBeforeWaiter(s, v) ==
                  serveScopes, ready, mergeFlights, terminalFlights, fetchExhausted,
                  mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* A useful CAR can overlap another response that already owns a shared CID's
 \* storage transition.  This is local coalescing, not evidence that the remote
@@ -616,6 +827,7 @@ ContendedIngest(s, v) ==
                  serveScopes, ready, mergeFlights, terminalFlights,
                  lostCompletions, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* A provider whose bounded CAR serving lane is full sheds the request and
 \* answers busy (sync/car.rs encode_car_busy, sent by
@@ -658,6 +870,7 @@ ProviderShed(s, v) ==
                  serveScopes, ready, mergeFlights, terminalFlights,
                  lostCompletions, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* The fleet exposed a second way to make a completed response unobservable:
 \* a bounded spawned-worker dispatcher stopped draining its transport channel
@@ -675,6 +888,7 @@ StarveTransportCompletion(s, v) ==
                  serveScopes, flights, drained, ready, mergeFlights,
                  terminalFlights, fetchExhausted, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* Completion isolation alone is insufficient when durable ownership
 \* registration and recovery serving consume the same bounded worker set.
@@ -692,6 +906,7 @@ StarveRecoveryServe(s, v) ==
                  serveScopes, flights, drained, ready, mergeFlights,
                  terminalFlights, fetchExhausted, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* A durable replicator grant is already sufficient serving authority. An
 \* eager implementation that nevertheless waits for an optional reverse DID
@@ -708,6 +923,7 @@ StarveRecoveryAuthorization(s, v) ==
                  serveScopes, flights, drained, ready, mergeFlights,
                  terminalFlights, fetchExhausted, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 CompleteFetch(s, v) ==
   /\ <<s, v>> \in pending
@@ -722,6 +938,7 @@ CompleteFetch(s, v) ==
                  serveScopes, mergeFlights, terminalFlights, fetchExhausted,
                  lostCompletions, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* All production entrypoints share one merge-writer owner. The model claims
 \* one root at a time; a runtime transaction that claims an ordered batch is a
@@ -737,6 +954,7 @@ ClaimMerge(s, v) ==
                  serveScopes, flights, drained, ready, terminalFlights,
                  fetchExhausted, lostCompletions, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 CompleteMerge(s, v) ==
   /\ <<s, v>> \in ready
@@ -757,6 +975,7 @@ CompleteMerge(s, v) ==
                  serveScopes, flights, drained, terminalFlights, fetchExhausted,
                  lostCompletions, crashed, fwdDirty, downV>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* Merge and terminal durable cleanup are separate runtime observations.  A
 \* single metadata writer makes repeated completion idempotent instead of
@@ -795,6 +1014,7 @@ ClaimTerminal(s, v) ==
                  serveScopes, flights, drained, ready, mergeFlights,
                  fetchExhausted, lostCompletions, mergedV, crashed, downV>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 CompleteTerminal(s, v) ==
   /\ terminalFlights[<<s, v>>] > 0
@@ -815,6 +1035,7 @@ CompleteTerminal(s, v) ==
   /\ UNCHANGED <<localV, dirty, payloadLedger, inflight, serveScopes,
                  fetchExhausted, mergedV, crashed, fwdVars>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 Crash ==
   /\ ~crashed
@@ -830,6 +1051,17 @@ Crash ==
   /\ qualifiedOffers' = {}
   /\ qualifiedProvider' = IF RegisterMode = "Durable" THEN qualifiedProvider ELSE {}
   /\ serveAuth' = {}
+  \* Parked hints and live transport connections live only in receiver
+  \* memory, so a restart forgets both; originEverRoutable records origins
+  \* that were reachable before the restart so durable wants stay valid as
+  \* the route re-establishes.
+  /\ parkedHints' = {}
+  /\ parkedOrder' = <<>>
+  /\ originConnected' = {}
+  \* Reachability history is monotone across a crash: a durable want for an
+  \* origin that was routable before the restart stays valid.
+  /\ originEverRoutable' = originEverRoutable
+  /\ unroutableHints' = {}
   \* A restart forgets every forward a handler still owed.
   /\ fwdDue' = {}
   \* The hub's downstream markers are durable, and the downstream replicator
@@ -860,6 +1092,7 @@ ForwardAfterDischarge(s, v) ==
                  mergeFlights, terminalFlights, fetchExhausted, lostCompletions,
                  mergedV, crashed, downV>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* Red DischargeBeforeForward only: the handler's forward fails after the
 \* discharge. The node is shutting down, the replicator list cannot be read,
@@ -880,6 +1113,7 @@ ForwardFail(s, v) ==
                  mergeFlights, terminalFlights, fetchExhausted, lostCompletions,
                  mergedV, crashed, fwdDirty, downV>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 \* The downstream hop, abstracted: the hub's scope marker re-announces the
 \* hub's current head and the downstream instance of this same protocol
@@ -898,6 +1132,7 @@ DeliverDownstream(s) ==
                  mergeFlights, terminalFlights, fetchExhausted, lostCompletions,
                  mergedV, crashed, fwdDue>>
   /\ UNCHANGED senderVars
+  /\ UNCHANGED hintVars
 
 Done == \A s \in Scopes : localV[s] = MaxV /\ mergedV[s] = MaxV
 Terminating == Done /\ UNCHANGED vars
@@ -908,7 +1143,7 @@ Next ==
   \/ SenderStop \/ SenderCrash
   \/ \E s \in Scopes, v \in 1..MaxV :
        ReHintPayload(s, v) \/ DropHint(s, v) \/ ProcessMerged(s, v)
-       \/ ProcessRegister(s, v) \/ ProcessNack(s, v) \/ SameRootReannounce(s, v)
+       \/ ProcessRegister(s, v) \/ ParkHint(s, v) \/ OriginConnect(s, v) \/ TransientReplayFail(s, v) \/ ProcessNack(s, v) \/ SameRootReannounce(s, v)
        \/ OfferQualifiedAlternate(s, v) \/ AddQualifiedAlternate(s, v)
        \/ ClaimFetch(s, v) \/ FailFetchBeforeWaiter(s, v)
        \/ ContendedIngest(s, v)
@@ -919,7 +1154,7 @@ Next ==
        \/ CompleteFetch(s, v) \/ ClaimMerge(s, v)
        \/ CompleteMerge(s, v) \/ ClaimTerminal(s, v) \/ CompleteTerminal(s, v)
        \/ ForwardAfterDischarge(s, v) \/ ForwardFail(s, v)
-  \/ \E s \in Scopes : DeliverDownstream(s)
+  \/ \E s \in Scopes : DeliverDownstream(s) \/ ConnectOrigin(s)
   \/ Crash
   \/ Terminating
 
@@ -939,6 +1174,9 @@ FairSpec ==
        /\ SF_vars(\E v \in 1..MaxV : ClaimTerminal(s, v))
        /\ SF_vars(\E v \in 1..MaxV : CompleteTerminal(s, v))
        /\ SF_vars(\E v \in 1..MaxV : ProcessMerged(s, v) \/ ProcessRegister(s, v))
+       /\ SF_vars(\E v \in 1..MaxV : ParkHint(s, v))
+       /\ SF_vars(ConnectOrigin(s))
+       /\ SF_vars(\E v \in 1..MaxV : OriginConnect(s, v))
   \* The hub's own forward and the downstream hop are fair at the scheduler
   \* level only: some enabled one eventually runs, never a promise per root.
   /\ WF_vars(\E s \in Scopes, v \in 1..MaxV : ForwardAfterDischarge(s, v))
@@ -1023,7 +1261,24 @@ INV_PendingServiceable ==
 \* endpoint is transport-routable.  The authenticated immediate hop is not
 \* sufficient: a gossip relay may hold only the announced root block.
 INV_PendingHasRoutableProvider ==
-  ProviderMode = "OriginBound" \/ pending = {}
+  \* Direct binding: every registered root is bound to its origin.
+  ProviderMode = "OriginBound"
+  \/ (ProviderMode = "OriginUnroutable"
+      /\ \A r \in pending : r \in originBound /\ r[1] \in originEverRoutable)
+  \/ pending = {}
+
+\* A hint that arrived while its origin had no transport route must stay
+\* observable: parked, still in flight, registered durably, superseded by a
+\* newer durable head, or merged. Red DropOnConnect drops it on connect and
+\* violates this. Bounded eviction and a crash remove it from the transcript,
+\* so losing memory across a crash is not counted as a lost obligation.
+INV_UnroutableHintOwned ==
+  \A r \in unroutableHints :
+    \/ mergedV[r[1]] >= r[2]
+    \/ r \in parkedHints
+    \/ r \in inflight
+    \/ r \in pending
+    \/ \E q \in pending : q[1] = r[1] /\ q[2] > r[2]
 
 \* An initially unreachable publisher may remain the immutable ownership
 \* origin while a later direct same-root announcer becomes the recovery

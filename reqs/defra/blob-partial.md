@@ -1,0 +1,62 @@
+# `defra.blob.partial`: Keeping part of a value and fetching the rest on read
+
+- **Parents:** ["defra.blob"]
+- **Status:** "proposed"
+
+A device that cannot hold a whole library keeps a value's `{hash, size}` and its piece list, and its pieces arrive as they are read. Any peer serves any piece it has verified, so a value plays while its remainder is still being fetched. A read is `GET /api/v0/collections/<C>/document/<docID>/blob/<field>` with a `Range` header on the request, or `bytes(offset:, length:)` in GraphQL (`defra.blob.read.slice`).
+
+# `defra.blob.partial.visible`: A version is visible once its hash and list are local
+
+- **Parents:** ["defra.blob.partial"]
+- **Scenarios:** []
+
+A value whose hash and piece list are local reads back in GraphQL before any of its pieces are local: `query { Recording { audio { hash size local } } }` answers `{"hash": "<hash>", "size": 307200, "local": false}`, and the query asks no peer for a piece.
+
+# `defra.blob.partial.read`: A read fetches the pieces it is missing
+
+- **Parents:** ["defra.blob.partial"]
+- **Scenarios:** []
+
+A range read of a value whose pieces are not local fetches the missing pieces and returns the range's bytes. A `Range: bytes=0-1023` request over a value whose list is local and whose pieces are not answers 206 with the value's first 1024 bytes, and the pieces it needed are local afterwards.
+
+# `defra.blob.partial.outside_txn`: A partial read runs outside a transaction
+
+- **Parents:** ["defra.blob.partial"]
+- **Scenarios:** []
+
+A read that fetches missing pieces begins no transaction at all: it pins the version's view for the length of the read and validates nothing at commit, so it holds no transaction slot while it waits on a peer and no write waits on it. While a `Range: bytes=0-1023` request waits a second for a slow peer, `mutation { update_Recording(docID: "bae-<id>", input: {title: "talk", audio: {hash: "<B>", size: 409600}}) { _docID } }` answers 200 with the document's ID, and the range read still answers 206 with the 1024 bytes of the version it began on, the one that named `<A>`, so the reader sees the version it began on and never a mix of two; the query after it answers `{"audio": {"hash": "<B>", "size": 409600}}`. No write is refused while the read waits, and a read that pins a version and then finds its pieces unreachable fails as `defra.blob.partial.offline` says without leaving a transaction behind.
+
+# `defra.blob.partial.read_ahead`: A read fetches four pieces ahead by default
+
+- **Parents:** ["defra.blob.partial"]
+- **Scenarios:** []
+
+A read fetches four pieces ahead of the one it is returning, unless the node sets another count, and those fetches count against the same ceiling of four in flight that belongs to that read, so read-ahead starts only once the requested range's fetches have all been issued (`defra.piece.fetch.slow`). Read-ahead is for one open reader only — an embedded or FFI stream, or `bytes(offset:, length:)` calls on one open read — and an HTTP range request does none, since its fetches end with the request (`defra.piece.fetch.cancel`): a player that reads the value's first piece has the next four pieces fetched, and a node started with a read-ahead of one fetches only the next piece. Over a 131072-byte value cut at `@pieces(min: 4, avg: 4, max: 4)`, which is 32 pieces of 4096 bytes, a read at offset 0 of 4096 bytes on one open reader leaves 5 pieces local once the read-ahead fetches have completed with the default read-ahead, and 2 with a read-ahead of one, and `query { Recording { audio { hash size local } } }` answers `local: false` in both cases. Over HTTP a `Range: bytes=0-4095` request starts no read-ahead and leaves exactly 1 piece local after the 206 completes.
+
+# `defra.blob.partial.seek`: Read-ahead re-aims after a seek
+
+- **Parents:** ["defra.blob.partial"]
+- **Scenarios:** []
+
+A read that seeks reads ahead from the new position and drops the read-ahead it no longer needs: a player that seeks to the last piece fetches the pieces from that position and stops fetching the ones it left behind. Over the 32-piece value of `defra.blob.partial.read_ahead`, on one open read — an embedded or FFI stream, or a read at offset 0 of 4096 bytes then a read at offset 126976 on that same reader — the first read starts its read-ahead into the pieces after it, the seek drops those read-ahead fetches, the read at offset 126976 answers with the last piece's 4096 bytes, and no piece between the two positions arrives after that read.
+
+# `defra.blob.partial.policy`: A partial copy is the node's policy
+
+- **Parents:** ["defra.blob.partial"]
+- **Scenarios:** []
+
+A node keeps all pieces of a value, or its list plus the pieces it has read, as its own policy, so a node told to keep whole values answers for any value it holds and one told to keep what it reads answers as its pieces arrive. A node that keeps whole values reports `local: true` for a value it holds, and one that keeps what it reads reports `local: false` until every piece has been read: `query { Recording { audio { hash size local } } }` answers `{"hash": "<hash>", "size": 307200, "local": true}` on the first and `"local": false` on the second before its pieces are read.
+
+# `defra.blob.partial.offline`: A miss with no reachable holder is a typed offline error
+
+- **Parents:** ["defra.blob.partial"]
+- **Scenarios:** []
+
+A read of a range whose pieces are not local, with no peer that holds them reachable, fails before any byte of the answer is sent, with an error containing `not available offline. Field: Recording.audio, Version: <commit CID>`, rather than hanging or returning a short read. The HTTP answer is 503 with `{"error": "not available offline. Field: Recording.audio, Version: <commit CID>"}`, and `local` stays `false`. Once the response has begun, a piece that turns out to be unavailable cannot be answered this way, and the stream ends as `defra.blob.range.mid_stream` says.
+
+# `defra.blob.partial.local`: GraphQL reports whether the value is complete here
+
+- **Parents:** ["defra.blob.partial"]
+- **Scenarios:** []
+
+A Blob field selected as `audio { hash size local }` reports `local: true` when every piece the value names is this document's on the node (`defra.piece.access.possession`) and `local: false` when some are not: after an upload to the node itself the query answers `{"hash": "<hash>", "size": 307200, "local": true}`, and on a node that synced only the document and its list it answers the same hash and size with `"local": false`. Bytes the node holds for another document do not make this document's value local, so a document whose value arrived without its pieces reports `local: false` even where the same bytes sit for another document, and a read of it fetches them (`defra.blob.partial.read`). A value short enough to be stored inline is always local where its block is: its bytes travel inside its field's block (`defra.blob.inline`), so a node that synced the document holds them and reports `local: true`, and there is nothing to fetch for it.

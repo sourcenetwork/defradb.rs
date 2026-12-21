@@ -8,6 +8,10 @@ mod native;
 mod wasm;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{wait_here, Instant, JoinHandle, Owner, Rt, Sleep};
+pub(crate) use native::{
+    wait_here, ErasedBlocking, ErasedFuture, ErasedValue, Instant, JoinHandle, Owner, Rt, Sleep,
+};
 #[cfg(target_arch = "wasm32")]
-pub(crate) use wasm::{Instant, JoinHandle, Owner, Rt, Sleep};
+pub(crate) use wasm::{
+    ErasedBlocking, ErasedFuture, ErasedValue, Instant, JoinHandle, Owner, Rt, Sleep,
+};

@@ -55,7 +55,7 @@ fn signer() -> Signer {
 }
 
 struct Fixture {
-    handler: DbMergeHandler<Blocks>,
+    handler: DbMergeHandler,
     blockstore: Arc<Blocks>,
     doc_id: String,
     genesis: Cid,

@@ -70,7 +70,7 @@ base64.workspace = true
 
 # Internal crates
 crypto = { path = "../../foundation/crypto" }
-db = { path = "../../database/db", default-features = false }
+db = { path = "../../database/db", default-features = false, features = ["car-backup"] }
 defra-core = { path = "../../foundation/defra-core" }
 defra-version = { path = "../../foundation/defra-version" }
 defra-p2p-adapter = { path = "../../surfaces/p2p-adapter", default-features = false }
@@ -83,20 +83,22 @@ identity = { path = "../../building-blocks/identity" }
 keyring = { path = "../../foundation/keyring", default-features = false }
 acp = { path = "../../engine/acp" }
 lens = { path = "../../foundation/lens", default-features = false }
-p2p = { path = "../../database/p2p" }
 defra-pinc = { path = "../../database/pinc", optional = true }
 blockstore = { path = "../../engine/blockstore" }
 vera = { path = "../../engine/vera", optional = true }
 url = { version = "2", optional = true }
-defra-node = { path = "../../entry-points/defra-node", default-features = false, features = ["managed-p2p"] }
+defra-node = { path = "../../entry-points/defra-node", default-features = false, features = ["managed-p2p", "car-backup"] }
 
 # IPLD
 cid.workspace = true
 
 [dev-dependencies]
+# BackupStream::cut_after: an export that fails after its first byte.
+db = { path = "../../database/db", default-features = false, features = ["testing"] }
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 futures-lite.workspace = true
 mantra-macros = "0.9"
+nuclei.workspace = true
 tempfile = "3.17"
 vera-embedded = { path = "../../engine/vera-embedded", features = ["node"] }
 

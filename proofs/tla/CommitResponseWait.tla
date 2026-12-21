@@ -14,9 +14,10 @@
 \*   its admitted layer: the bound drops only the wait on the handler's edge
 \*   task, so the handler, every commit step included, runs to its end;
 \*   crates/engine/query/src/runner/executor.rs QueryRunner::commit_txn_as;
-\*   crates/database/db/src/txn/owner/mod.rs Owners::finish_detached (the commit stays
-\*   owned and fenced after its waiter goes); regolith's CommitTicket, whose
-\*   drop never cancels a commit already claimed by commit_nowait.
+\*   crates/database/db/src/txn/owner/mod.rs Owners::finish_detached (via
+\*   enqueue_finish / await_finish: the commit stays owned and fenced after its
+\*   waiter goes); regolith's CommitTicket, whose drop never cancels a commit
+\*   already claimed by commit_nowait.
 
 EXTENDS Naturals
 \* Naturals gives the model's discrete clock.

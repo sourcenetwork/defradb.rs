@@ -35,6 +35,7 @@ fn test_p2p_config() -> PincConfig {
 
 /// An open hub on loopback, running until the task is dropped. Topics and
 /// the KMS key exchange reach peers only through one.
+#[cfg(feature = "pinc-hub")]
 async fn hub() -> (String, edge::Task<()>) {
     let seed = defra_pinc::generate_seed().expect("hub seed");
     let bind = std::net::SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
@@ -47,6 +48,7 @@ async fn hub() -> (String, edge::Task<()>) {
 }
 
 /// `test_p2p_config` on `hub`.
+#[cfg(feature = "pinc-hub")]
 fn hub_p2p_config(hub: &str) -> PincConfig {
     let mut config = test_p2p_config();
     config.hubs = vec![hub.to_owned()];
@@ -2080,6 +2082,7 @@ fn branchable_sync_pulls_collection_from_embedded_peer() {
 /// replica. The CLI and `embedded` runtimes wire the KMS
 /// (crates/entry-points/cli/src/commands/start/server.rs, crates/entry-points/defra-node/src/assemble.rs);
 /// this pins defra-node serving and fetching the same way.
+#[cfg(feature = "pinc-hub")]
 #[test]
 fn encrypted_create_replicates_plaintext_to_replicator() {
     edge::testing::edge().block_on(async {
@@ -2185,7 +2188,8 @@ fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
                     // pinc's admission refuses inside the handshake.
                     || reason.contains("the peer closed during the handshake"))
                 || matches!(&error, defra_p2p_adapter::P2PError::Unauthorized(reason)
-                    if reason == "peer refused the connection: not authorized"),
+                    if reason == "peer refused the connection: not authorized"
+                        || reason == "failed to connect: dial: peer refused the connection"),
             "refused dial failed before reaching the allowlist: {error}"
         );
     }
@@ -2195,6 +2199,13 @@ fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
 fn refused_dial_accepts_typed_allowlist_refusal() {
     assert_refused_dial(Err(defra_p2p_adapter::P2PError::Unauthorized(
         "peer refused the connection: not authorized".into(),
+    )));
+}
+
+#[test]
+fn refused_dial_accepts_a_remote_admission_denial() {
+    assert_refused_dial(Err(defra_p2p_adapter::P2PError::Unauthorized(
+        "failed to connect: dial: peer refused the connection".into(),
     )));
 }
 
@@ -2696,6 +2707,7 @@ async fn own_transport_peer_id(
 }
 
 /// The key CIDs a closed [`KeyDeliveryGate`] refused: the first one, and how many.
+#[cfg(feature = "pinc-hub")]
 struct DeniedKeys {
     first: regolith::sync::OnceCell<kms::EncryptionCid>,
     count: std::sync::atomic::AtomicUsize,
@@ -2703,12 +2715,14 @@ struct DeniedKeys {
 
 /// A receiver-side test gate: deny remote key requests until the test opens it,
 /// while recording the requested CIDs for an independent fetch.
+#[cfg(feature = "pinc-hub")]
 struct KeyDeliveryGate {
     inner: std::sync::Arc<dyn kms::KeyTransport>,
     closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     requested: std::sync::Arc<DeniedKeys>,
 }
 
+#[cfg(feature = "pinc-hub")]
 #[async_trait::async_trait]
 impl kms::KeyTransport for KeyDeliveryGate {
     fn name(&self) -> &'static str {
@@ -2746,6 +2760,7 @@ impl kms::KeyTransport for KeyDeliveryGate {
     }
 }
 
+#[cfg(feature = "pinc-hub")]
 #[test]
 #[mantra_macros::req_test("defra.encryption.peer.pending_key_arrival")]
 fn remote_key_arrival_wakes_a_parked_encrypted_merge() {

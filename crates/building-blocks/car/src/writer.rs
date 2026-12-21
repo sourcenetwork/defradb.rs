@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::frames::FrameWriter;
 use crate::record::{HeaderRecord, Record, RecordKind, StateRecord, TrailerRecord, FORMAT_MAJOR};
 use crate::section::{record_cid, verify_block, CarHeader};
+use crate::trailer::Seal;
 use crate::trailer::TrailerDigest;
 use crate::varint;
 use crate::{MAX_FRAME, MAX_SECTION};
@@ -48,6 +49,26 @@ pub struct Finish {
     pub trailer_record: TrailerRecord,
     /// The last frame and the seek table.
     pub chunks: Vec<Vec<u8>>,
+}
+
+/// The seal a writer puts on its trailer (`defra.backup.car.seal`).
+///
+/// A sealer signs the trailer's claims: its counts and its digest. It is
+/// handed the claims alone, so it never needs the file's bytes. Its refusal is
+/// the archive's [`Error::Seal`], which carries the sealer's own text.
+pub trait Sealer {
+    /// The seal over `trailer`'s claims, or `None` for a file this writer's
+    /// node leaves unsealed.
+    fn seal(&self, trailer: &TrailerRecord) -> Result<Option<Seal>>;
+}
+
+/// A sealer that makes no seal: the trailer of a node with no identity.
+pub struct NoSeal;
+
+impl Sealer for NoSeal {
+    fn seal(&self, _trailer: &TrailerRecord) -> Result<Option<Seal>> {
+        Ok(None)
+    }
 }
 
 /// Writes a backup archive: a header, then blocks and records, then a trailer.
@@ -201,9 +222,51 @@ impl ArchiveWriter {
     /// Writes the trailer and the seek table, and names the backup by the
     /// trailer's CID.
     pub fn finish(&mut self) -> Result<Finish> {
+        self.finish_sealed(&NoSeal)
+    }
+
+    /// Writes the trailer, sealed by `sealer` when it makes a seal, and the
+    /// seek table, and names the backup by the sealed trailer's CID
+    /// (`defra.backup.car.seal`).
+    ///
+    /// The sealer is handed the trailer's claims, never its bytes: the seal
+    /// signs those claims, so a seal is the same over a file however its
+    /// record is encoded.
+    pub fn finish_sealed(&mut self, sealer: &dyn Sealer) -> Result<Finish> {
+        let claims = self.claims()?;
+        self.finish_with(sealer.seal(&claims)?.as_ref())
+    }
+
+    /// The trailer the sections written so far earn: their counts and digest,
+    /// with no seal.
+    ///
+    /// A sealer signs these claims and then hands its seal to
+    /// [`finish_with`](Self::finish_with), which is how a sealer that must wait
+    /// for a remote signature seals a file without holding the trailer
+    /// half-written. Nothing is written here, so a refused seal leaves the
+    /// writer as it was.
+    pub fn claims(&self) -> Result<TrailerRecord> {
         self.check_open()?;
-        let trailer_record = self.digest.trailer();
+        Ok(self.digest.trailer())
+    }
+
+    /// Writes the trailer of the claims [`claims`](Self::claims) answers, with
+    /// `seal` in it when there is one, and the seek table, and names the backup
+    /// by the trailer's CID.
+    ///
+    /// The trailer's decode is weighed against the budget the reader applies
+    /// before anything is appended, so a seal a reader would refuse as too
+    /// large leaves the writer untouched and a smaller one can be written
+    /// instead.
+    pub fn finish_with(&mut self, seal: Option<&Seal>) -> Result<Finish> {
+        self.check_open()?;
+        let claims = self.digest.trailer();
+        let trailer_record = match seal {
+            Some(seal) => claims.sealed(seal.clone()),
+            None => claims,
+        };
         let bytes = trailer_record.encode()?;
+        crate::record::budget::check(&bytes)?;
         let trailer = record_cid(&bytes)?;
         self.append_section(&trailer, &bytes)?;
         // A failure here is the frame writer's for good, so a later `finish`
@@ -516,6 +579,7 @@ mod tests {
             record_cid(b"genesis").expect("cid"),
             record_cid(b"collection").expect("cid"),
             vec![head(); heads],
+            None,
         ))
     }
 
@@ -607,6 +671,45 @@ mod tests {
             Record::decode(&over.encode().expect("encodes"), crate::RecordKind::Doc),
             Err(Error::RecordTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn a_seal_too_large_to_decode_is_refused_before_the_trailer_is_written() {
+        // A sealer's signature is as long as its signer says, and the trailer
+        // that holds it is a record the reader weighs against the budget
+        // before it decodes one (`defra.backup.car.seal`). A seal the reader
+        // would refuse must leave the writer as it was: nothing appended, so a
+        // smaller seal can still finish the same archive.
+        struct Oversized;
+        impl Sealer for Oversized {
+            fn seal(&self, _trailer: &TrailerRecord) -> Result<Option<Seal>> {
+                Ok(Some(Seal {
+                    sig_type: "EdDSA".to_owned(),
+                    identity: b"signer".to_vec(),
+                    value: vec![0u8; crate::MAX_SECTION],
+                }))
+            }
+        }
+        let mut writer = ArchiveWriter::new(WriterOptions::default()).expect("writer");
+        writer.header(&small_header()).expect("header");
+        assert!(matches!(
+            writer.finish_sealed(&Oversized),
+            Err(Error::RecordTooLarge { .. })
+        ));
+        // The writer is untouched: a seal that fits finishes the same archive
+        // in one trailer, and nothing of the refused one is in it.
+        let finish = writer.finish().expect("the writer is still open");
+        assert!(finish.trailer_record.seal.is_none(), "no seal was written");
+        let file = finish.chunks.concat();
+        let events = read_back(&file).expect("and read");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, crate::Event::Trailer { .. }))
+                .count(),
+            1,
+            "one trailer, the one that fits"
+        );
     }
 
     #[test]
