@@ -9,7 +9,7 @@ use super::iterator::Bound;
 use super::range_iterator::RangeIterator;
 use super::validate_doc_short_id;
 use super::CollectionIndex;
-use crate::corekv::{IterOptions, MaybeSend, Reader, Result, Writer};
+use crate::corekv::{IterOptions, Reader, ReaderWriter, Result};
 use crate::keys::datastore::IndexedField;
 use crate::keys::IndexDataStoreKey;
 
@@ -104,20 +104,18 @@ impl SimpleIndex {
     ///
     /// Returns an iterator that yields all documents with the specified values.
     /// For simple index, multiple documents can have the same indexed values.
-    pub async fn get<R>(&self, txn: &R, values: &[NormalValue]) -> Result<ExactMatchIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    pub async fn get(
+        &self,
+        txn: &dyn Reader,
+        values: &[NormalValue],
+    ) -> Result<ExactMatchIterator> {
         ExactMatchIterator::new_simple(txn, self.collection_short_id, &self.desc, values).await
     }
 
     /// Scan all entries in the index.
     ///
     /// Returns an iterator over all index entries in order (or reverse order).
-    pub async fn scan<R>(&self, txn: &R, reverse: bool) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    pub async fn scan(&self, txn: &dyn Reader, reverse: bool) -> Result<RangeIterator> {
         RangeIterator::new_scan(txn, self.collection_short_id, &self.desc, false, reverse).await
     }
 
@@ -125,15 +123,12 @@ impl SimpleIndex {
     ///
     /// Returns entries where the first `prefix_values.len()` fields match exactly.
     /// Useful for composite indexes.
-    pub async fn scan_prefix<R>(
+    pub async fn scan_prefix(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
         reverse: bool,
-    ) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> Result<RangeIterator> {
         RangeIterator::new_prefix(
             txn,
             self.collection_short_id,
@@ -147,14 +142,11 @@ impl SimpleIndex {
 
     /// [`Self::scan_prefix`] for a decision on the entries it finds: a write
     /// inside the range that commits first aborts the reader.
-    pub async fn scan_prefix_validated<R>(
+    pub async fn scan_prefix_validated(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
-    ) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> Result<RangeIterator> {
         RangeIterator::new_prefix_with(
             txn,
             self.collection_short_id,
@@ -171,17 +163,14 @@ impl SimpleIndex {
     ///
     /// Optionally match first `prefix_values.len()` fields exactly,
     /// then apply bounds on the next field.
-    pub async fn scan_range<R>(
+    pub async fn scan_range(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
         lower: Bound,
         upper: Bound,
         reverse: bool,
-    ) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> Result<RangeIterator> {
         RangeIterator::new_range(
             txn,
             self.collection_short_id,
@@ -207,26 +196,25 @@ impl CollectionIndex for SimpleIndex {
         IndexDataStoreKey::index_prefix(self.collection_short_id, self.desc.id)
     }
 
-    async fn save<T>(&self, txn: &mut T, doc_short_id: u64, values: &[NormalValue]) -> Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    async fn save(
+        &self,
+        txn: &mut dyn ReaderWriter,
+        doc_short_id: u64,
+        values: &[NormalValue],
+    ) -> Result<()> {
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         self.validate_field_count(values, doc_short_id)?;
         let key = self.entry_key(values, doc_short_id)?;
         txn.set(&key, &[]).await
     }
 
-    async fn update<T>(
+    async fn update(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         doc_short_id: u64,
         old_values: &[NormalValue],
         new_values: &[NormalValue],
-    ) -> Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    ) -> Result<()> {
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         self.validate_field_count(old_values, doc_short_id)?;
         self.validate_field_count(new_values, doc_short_id)?;
@@ -240,20 +228,19 @@ impl CollectionIndex for SimpleIndex {
         txn.set(&new_key, &[]).await
     }
 
-    async fn delete<T>(&self, txn: &mut T, doc_short_id: u64, values: &[NormalValue]) -> Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    async fn delete(
+        &self,
+        txn: &mut dyn ReaderWriter,
+        doc_short_id: u64,
+        values: &[NormalValue],
+    ) -> Result<()> {
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         self.validate_field_count(values, doc_short_id)?;
         let key = self.entry_key(values, doc_short_id)?;
         txn.delete(&key).await
     }
 
-    async fn remove_all<T>(&self, txn: &mut T) -> Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    async fn remove_all(&self, txn: &mut dyn ReaderWriter) -> Result<()> {
         let prefix = IndexDataStoreKey::index_prefix(self.collection_short_id, self.desc.id);
         // Iterate over all keys with this prefix and delete them
         let opts = IterOptions::default().with_prefix(prefix.clone());

@@ -19,8 +19,12 @@ use pgwire::api::auth::StartupHandler;
 use pgwire::api::cancel::CancelHandler;
 use pgwire::api::copy::CopyHandler;
 use pgwire::api::query::{send_ready_for_query, ExtendedQueryHandler, SimpleQueryHandler};
-use pgwire::api::{ClientInfo, ErrorHandler, PgWireConnectionState, PgWireServerHandlers};
+use pgwire::api::store::PortalStore;
+use pgwire::api::{
+    ClientInfo, ClientPortalStore, ErrorHandler, PgWireConnectionState, PgWireServerHandlers,
+};
 use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
+use pgwire::messages::extendedquery::TARGET_TYPE_BYTE_PORTAL;
 use pgwire::messages::response::{GssEncResponse, ReadyForQuery, SslResponse, TransactionStatus};
 use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage, SslNegotiationMetaMessage};
 
@@ -141,6 +145,9 @@ where
             PgWireConnectionState::CopyInProgress(extended_query) => extended_query,
             _ => message.is_extended_query(),
         };
+        let may_end_block = connection.transaction_status() != TransactionStatus::Idle
+            || (matches!(message, PgWireFrontendMessage::Query(_))
+                && matches!(connection.state(), PgWireConnectionState::ReadyForQuery));
         let handled = dispatch(
             message,
             &mut connection,
@@ -151,6 +158,12 @@ where
             cancel.as_ref(),
         )
         .await;
+        // A Simple Query returning to Idle ends even an implicit pipeline,
+        // on success or error. An extended Execute alone does not.
+        if may_end_block && connection.transaction_status() == TransactionStatus::Idle {
+            connection.portal_store().clear_portals();
+            connection.suspended_rows.clear();
+        }
         if let Err(mut error) = handled {
             errors.on_error(&connection, &mut error);
             report(&mut connection, error, extended_query).await?;
@@ -240,6 +253,7 @@ where
         }
         PgWireConnectionState::AwaitingSync => {
             if let PgWireFrontendMessage::Sync(sync) = message {
+                connection.suspended_rows.clear();
                 extended.on_sync(connection, sync).await?;
                 connection.set_state(PgWireConnectionState::ReadyForQuery);
             }
@@ -269,16 +283,33 @@ where
         _ => match message {
             PgWireFrontendMessage::Query(query) => simple.on_query(connection, query).await?,
             PgWireFrontendMessage::Parse(parse) => extended.on_parse(connection, parse).await?,
-            PgWireFrontendMessage::Bind(bind) => extended.on_bind(connection, bind).await?,
+            PgWireFrontendMessage::Bind(bind) => {
+                if let Some(name) = &bind.portal_name {
+                    connection.suspended_rows.remove(name);
+                }
+                extended.on_bind(connection, bind).await?;
+            }
             PgWireFrontendMessage::Execute(execute) => {
-                extended.on_execute(connection, execute).await?
+                let name = connection.begin_execute(&execute)?;
+                let result = extended.on_execute(connection, execute).await;
+                connection.end_execute(name, result.is_ok());
+                result?;
             }
             PgWireFrontendMessage::Describe(describe) => {
                 extended.on_describe(connection, describe).await?
             }
             PgWireFrontendMessage::Flush(flush) => extended.on_flush(connection, flush).await?,
-            PgWireFrontendMessage::Sync(sync) => extended.on_sync(connection, sync).await?,
-            PgWireFrontendMessage::Close(close) => extended.on_close(connection, close).await?,
+            PgWireFrontendMessage::Sync(sync) => {
+                // pgwire drops all portals on Sync.
+                connection.suspended_rows.clear();
+                extended.on_sync(connection, sync).await?;
+            }
+            PgWireFrontendMessage::Close(close) => {
+                if let (TARGET_TYPE_BYTE_PORTAL, Some(name)) = (close.target_type, &close.name) {
+                    connection.suspended_rows.remove(name);
+                }
+                extended.on_close(connection, close).await?;
+            }
             _ => {}
         },
     }
@@ -293,12 +324,20 @@ async fn report<S>(
     error: PgWireError,
     wait_for_sync: bool,
 ) -> io::Result<()> {
-    let info: ErrorInfo = error.into();
+    let status = connection.transaction_status();
+    let (info, status) = match error {
+        // A failed child leaves the root staged in a caller-owned transaction.
+        // The caller can still inspect it and choose COMMIT or ROLLBACK.
+        PgWireError::ApiError(cause) if cause.is::<crate::handler::CascadeChildError>() => (
+            ErrorInfo::new("ERROR".into(), "XX000".into(), cause.to_string()),
+            status,
+        ),
+        other => (other.into(), status.to_error_state()),
+    };
     let fatal = info.is_fatal();
     connection
         .send(PgWireBackendMessage::ErrorResponse(info.into()))
         .await?;
-    let status = connection.transaction_status().to_error_state();
     connection.set_transaction_status(status);
     if wait_for_sync {
         connection.set_state(PgWireConnectionState::AwaitingSync);

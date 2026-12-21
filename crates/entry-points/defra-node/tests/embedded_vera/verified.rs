@@ -96,8 +96,10 @@ impl Deployed {
                 .enable_signing()
                 .with_http(defra_node::HttpConfig::with_listener(listener).unwrap())
                 .with_embedded_vera(EmbeddedVeraConfig {
+                    transport: Default::default(),
                     data_dir: vera.clone(),
                     deployment: EmbeddedVeraDeployment {
+                        sealed_bulletin: false,
                         chain_id,
                         threshold: 1,
                         operator_keys: vec![ACCOUNT_KEY.to_string()],
@@ -106,11 +108,11 @@ impl Deployed {
                         devices: Vec::new(),
                     },
                     device: defra_node::EmbeddedVeraDevice::Alone,
-                    listen: "127.0.0.1:0".parse().expect("address"),
+                    listen: edge::testing::reserved_loopback(),
                     dialable: None,
                     start_deadline: Duration::from_secs(60),
                     stop_deadline: Duration::from_secs(30),
-                    actor: EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),
+                    actor: EmbeddedVeraActor::Secp256k1Key(vec![42; 32].into()),
                     rpc_listen,
                     worker_dir: worker.clone(),
                     keyring: Arc::clone(&keyring),
@@ -118,7 +120,7 @@ impl Deployed {
                 });
             async move { builder.build().await.map(|node| (node, http)) }
         };
-        let (node, http) = start(serve_rpc.then(|| ([127, 0, 0, 1], 0).into()))
+        let (node, http) = start(serve_rpc.then(edge::testing::reserved_loopback))
             .await
             .expect("node");
         let rpc = node.embedded_vera_rpc_addr();

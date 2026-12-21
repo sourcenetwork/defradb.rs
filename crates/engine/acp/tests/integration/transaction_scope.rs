@@ -28,11 +28,7 @@ fn registrations_share_the_document_commit_and_have_one_winner() {
             let store = Arc::new(RegolithStore::open_with_options(dir.path(), opts).unwrap());
             let persistent = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
             persistent
-                .store_policy(
-                    &ZanzibarDocumentACP::<PersistentZanzibarStore>::create_default_policy(
-                        "p", "items",
-                    ),
-                )
+                .store_policy(&ZanzibarDocumentACP::create_default_policy("p", "items"))
                 .await
                 .unwrap();
             let acp = ZanzibarDocumentACP::new(persistent);
@@ -124,12 +120,10 @@ fn policy_identity_cannot_be_overwritten() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let persistent = PersistentZanzibarStore::from_store(store.clone());
-        let policy =
-            ZanzibarDocumentACP::<PersistentZanzibarStore>::create_default_policy("p", "items");
+        let policy = ZanzibarDocumentACP::create_default_policy("p", "items");
         persistent.store_policy(&policy).await.unwrap();
         persistent.store_policy(&policy).await.unwrap();
-        let different =
-            ZanzibarDocumentACP::<PersistentZanzibarStore>::create_default_policy("p", "other");
+        let different = ZanzibarDocumentACP::create_default_policy("p", "other");
         assert!(matches!(
             persistent.store_policy(&different).await,
             Err(zanzibar::error::Error::PolicyAlreadyExists(_))
@@ -155,11 +149,7 @@ fn bound_transactions_share_one_policy_snapshot() {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let persistent = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
         persistent
-            .store_policy(
-                &ZanzibarDocumentACP::<PersistentZanzibarStore>::create_default_policy(
-                    "p", "items",
-                ),
-            )
+            .store_policy(&ZanzibarDocumentACP::create_default_policy("p", "items"))
             .await
             .unwrap();
         let acp = ZanzibarDocumentACP::new(persistent);
@@ -234,7 +224,7 @@ fn exclusion_policy() -> zanzibar::types::Policy {
 async fn exclusion_fixture() -> (
     Arc<RegolithStore>,
     Arc<PersistentZanzibarStore>,
-    ZanzibarDocumentACP<PersistentZanzibarStore>,
+    ZanzibarDocumentACP,
 ) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let persistent = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
@@ -246,11 +236,7 @@ async fn exclusion_fixture() -> (
     (store, persistent, acp)
 }
 
-async fn may_update(
-    acp: &ZanzibarDocumentACP<PersistentZanzibarStore>,
-    txn: &BasicTxn,
-    who: &str,
-) -> bool {
+async fn may_update(acp: &ZanzibarDocumentACP, txn: &BasicTxn, who: &str) -> bool {
     acp.bind_transaction(txn.acpstore())
         .unwrap()
         .check_doc_access(
@@ -433,11 +419,7 @@ fn no_snapshot_ever_shows_a_created_document_without_its_owner() {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let persistent = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
         persistent
-            .store_policy(
-                &ZanzibarDocumentACP::<PersistentZanzibarStore>::create_default_policy(
-                    "p", "items",
-                ),
-            )
+            .store_policy(&ZanzibarDocumentACP::create_default_policy("p", "items"))
             .await
             .unwrap();
         let acp = Arc::new(ZanzibarDocumentACP::new(persistent));

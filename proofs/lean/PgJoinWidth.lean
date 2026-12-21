@@ -5,9 +5,9 @@ occurrence supplies its declared fields, not just the join key. A missing
 row leaves every one of its places empty. It must never move another row's
 values or change what the header promised.
 
-Rust: crates/database/pg-compat/src/handler/query_join/bind.rs projection;
-crates/database/pg-compat/src/handler/query_join.rs JoinWalker::project,
-JoinWalker::value and encode_join_rows. We start after
+Rust: crates/database/pg-compat/src/handler/query_join/bind.rs expand_wildcards and BoundJoin::bind;
+crates/database/pg-compat/src/handler/query_join.rs JoinWalker::window
+and encode_join_rows. We start after
 qualifier resolution, with the ordered occurrences matched by a star. We do
 not model SQL syntax, the schema provider, or the wire representation.
 -/

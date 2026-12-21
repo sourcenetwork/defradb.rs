@@ -70,7 +70,7 @@ fn storage_stats_rejects_memory() {
     config.datastore.store = cli::config::DatastoreType::Memory;
     std::fs::write(
         root.path().join("config.yaml"),
-        serde_yaml::to_string(&config).unwrap(),
+        serde_saphyr::to_string(&config).unwrap(),
     )
     .unwrap();
     let output = command(root.path()).output().unwrap();
@@ -93,7 +93,7 @@ async fn storage_stats_reads_engine_encryption_without_replacing_key() {
     keyring.set(ENCRYPTION_KEY, &[42; 32]).unwrap();
     std::fs::write(
         root.path().join("config.yaml"),
-        serde_yaml::to_string(&config).unwrap(),
+        serde_saphyr::to_string(&config).unwrap(),
     )
     .unwrap();
     let database = std::sync::Arc::new(
@@ -151,7 +151,7 @@ fn encrypted_storage_stats_does_not_generate_a_missing_key() {
     let keyring = FileKeyring::open(config.keyring_path(), secret.as_bytes()).unwrap();
     std::fs::write(
         root.path().join("config.yaml"),
-        serde_yaml::to_string(&config).unwrap(),
+        serde_saphyr::to_string(&config).unwrap(),
     )
     .unwrap();
     let output = command(root.path())
@@ -182,7 +182,7 @@ async fn storage_stats_reads_a_store_sealed_under_a_previous_key() {
     let secret = "storage-stats-rotation";
     std::fs::write(
         root.path().join("config.yaml"),
-        serde_yaml::to_string(&config).unwrap(),
+        serde_saphyr::to_string(&config).unwrap(),
     )
     .unwrap();
     let database = std::sync::Arc::new(

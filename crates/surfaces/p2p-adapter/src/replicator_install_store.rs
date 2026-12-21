@@ -6,7 +6,6 @@ use std::time::Duration;
 use events::Bus;
 use rapidhash::RapidHashMap;
 use serde::{Deserialize, Serialize};
-#[cfg(any(test, feature = "pinc"))]
 use sha2::{Digest, Sha256};
 use storage::corekv::{
     self, Key, OnCommit, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryOptions,
@@ -16,7 +15,7 @@ use storage::keys::peerstore::{ReplicatorIncarnationKey, ReplicatorKey};
 use storage::stores::peerstore::{decode_retry_marker_generation, encode_retry_marker_generation};
 
 use crate::replicator_installs::ReplicatorInstalls;
-use crate::{P2PError, P2PErrorExt as _, P2PResult};
+use crate::{P2PError, P2PResult};
 
 const PREFIX: &[u8] = b"/rep/install/v1/";
 const PENDING_PREFIX: &[u8] = b"/rep/install/pending/";
@@ -36,7 +35,6 @@ pub struct ReplicatorInstallRequest {
 }
 
 impl ReplicatorInstallRequest {
-    #[cfg(any(test, feature = "pinc"))]
     pub(crate) fn new(
         info: p2p::ReplicatorInfo,
         collections: Vec<String>,

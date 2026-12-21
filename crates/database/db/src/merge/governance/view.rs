@@ -110,11 +110,8 @@ type ChosenIndexes = HopscotchMap<(String, String), Option<Arc<SimpleIndex>>, Ra
 /// reads. A validator may issue reads concurrently, so the snapshot is a
 /// `OnceCell` and the memos are lock-free maps: two reads that race to fill
 /// the same entry compute the same value from the same snapshot.
-pub(crate) struct DbMergeView<'a, B>
-where
-    B: blockstore::Blockstore,
-{
-    handler: &'a DbMergeHandler<B>,
+pub(crate) struct DbMergeView<'a> {
+    handler: &'a DbMergeHandler,
     snapshot: OnceCell<DbTxn>,
     /// The index chosen for each (collection, field) looked up this verdict.
     pub(super) indexes: ChosenIndexes,
@@ -124,11 +121,8 @@ where
     deleted: HopscotchMap<String, Arc<Vec<Document>>, RandomState>,
 }
 
-impl<'a, B> DbMergeView<'a, B>
-where
-    B: blockstore::Blockstore,
-{
-    pub(crate) fn new(handler: &'a DbMergeHandler<B>) -> Self {
+impl<'a> DbMergeView<'a> {
+    pub(crate) fn new(handler: &'a DbMergeHandler) -> Self {
         Self {
             handler,
             snapshot: OnceCell::new(),
@@ -144,7 +138,7 @@ where
     }
 
     async fn load(&self, cid: &Cid) -> Result<Option<Block>, String> {
-        match self.handler.blockstore.get(cid).await {
+        match self.handler.cached_block_bytes(cid).await {
             Ok(Some(data)) => Block::from_dag_cbor(&data)
                 .map(Some)
                 .map_err(|error| error.to_string()),
@@ -206,10 +200,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B> MergeView for DbMergeView<'_, B>
-where
-    B: blockstore::Blockstore,
-{
+impl MergeView for DbMergeView<'_> {
     async fn block(&self, cid: &Cid) -> crate::Result<Option<Block>> {
         Ok(self.load(cid).await?)
     }
@@ -297,10 +288,7 @@ where
     }
 }
 
-impl<B> DbMergeView<'_, B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeView<'_> {
     /// The verdict's snapshot, opened on first use. A read that arrives while
     /// another opens it waits for that one rather than opening a second.
     pub(super) async fn snapshot(&self) -> Result<&DbTxn, String> {
@@ -427,8 +415,8 @@ where
     }
 }
 
-fn decode(data: &[u8]) -> FieldValue {
-    ciborium::from_reader::<NormalValue, _>(data)
+fn decode(mut data: &[u8]) -> FieldValue {
+    ciborium::from_reader::<NormalValue, _>(&mut data)
         .map(FieldValue::Value)
         .unwrap_or(FieldValue::Undecodable)
 }

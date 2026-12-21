@@ -70,17 +70,17 @@
 \*
 \*   | Model             | Rust                                                        |
 \*   |-------------------|-------------------------------------------------------------|
-\*   | Send              | owner/mod.rs Owners::finish: table.take, begun from         |
-\*   |                   | idle.is_empty(), Fence::new, mailbox.try_send(Finish)       |
+\*   | Send              | owner/mod.rs Owners::finish -> enqueue_finish: table.take,  |
+\*   |                   | begun from idle.is_empty(), Fence::new, try_send(Finish)    |
 \*   | DropEarly         | the finish future dropped before it ran: nothing handed over|
 \*   | Drop, CallerSwap, | owner/mod.rs FenceOnDrop::drop -> fence.rs Fence::abandon:  |
-\*   | Undo, UndoWake    | CommitFences::raise, Fence::leave (CAS sets ABANDONED   |
+\*   | Undo, UndoWake    | CommitFences::raise, Fence::leave (CAS sets ABANDONED       |
 \*   |                   | unless DONE), on DONE CommitFences::lower                   |
-\*   | Receive           | Owners::finish: answer.recv_async() returns, then disarm    |
+\*   | Receive           | Owners::finish -> await_finish: answer.recv_async(), disarm |
 \*   | OwnerStart        | owner/actor.rs own, the Message::Finish arm:                |
 \*   |                   | !begun && fence.abandoned()                                 |
 \*   | begunAtSend       | Message::Finish's begun: the idle slot was full at hand-off |
-\*   |                   | (Owners::run puts the transaction back before it answers)   |
+\*   |                   | (Owners::run -> finish_run puts the txn back first)         |
 \*   | leftFirst         | that check true: the Finish arm breaks, the txn is dropped  |
 \*   | OwnerLand/Fail    | last(txn).await: OwnedTxn::commit or rollback, Ok or Err    |
 \*   | OwnerReply        | reply.try_send inside the registry's `last`                 |
