@@ -4,6 +4,7 @@ mod common;
 
 mod acp;
 mod add_collection;
+mod blob_pieces;
 mod cache;
 mod create_gate;
 mod delete;

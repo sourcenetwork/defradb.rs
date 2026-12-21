@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Checks the Go OpenAPI snapshot the HTTP crate merges into its served document
-# is Go's document at GO_COMPAT_COMMIT: the file `handlers/openapi.rs` includes
-# is named after the pin, no other snapshot lies next to it, and its content is
-# Go's checked-in document at the pin, compared as JSON (the snapshot is
-# minified, Go's file is indented).
+# is Go's document at GO_COMPAT_COMMIT: the file `crates/surfaces/http/build.rs`
+# embeds is named after the pin, no other snapshot lies next to it, and its
+# content is Go's checked-in document at the pin, compared as JSON (the
+# snapshot is minified, Go's file is indented).
 #
 # Usage: check-openapi-snapshot.sh [GO_REPO]
 # With GO_REPO (or DEFRADB_GO_REPO), Go's document is read with `git show`, so
@@ -30,10 +30,11 @@ if [ -z "$pin" ]; then
     exit 1
 fi
 
-snapshot=$(sed -n 's/.*include_str!("\(openapi-go-[^"]*\.json\)").*/\1/p' "$handlers/openapi.rs")
+snapshot=$(sed -n 's/.*const OPENAPI_GO_SNAPSHOT: &str = "\(openapi-go-[^"]*\.json\)";/\1/p' \
+    "$root/crates/surfaces/http/build.rs")
 if [ "$snapshot" != "openapi-go-$pin.json" ]; then
-    echo "handlers/openapi.rs includes '${snapshot:-nothing}', but GO_COMPAT_COMMIT is $pin:" >&2
-    echo "fetch Go's $GO_DOCUMENT at $pin into handlers/openapi-go-$pin.json and include that" >&2
+    echo "crates/surfaces/http/build.rs embeds '${snapshot:-nothing}', but GO_COMPAT_COMMIT is $pin:" >&2
+    echo "fetch Go's $GO_DOCUMENT at $pin into handlers/openapi-go-$pin.json and update OPENAPI_GO_SNAPSHOT" >&2
     exit 1
 fi
 

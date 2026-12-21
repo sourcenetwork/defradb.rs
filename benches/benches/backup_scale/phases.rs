@@ -71,6 +71,7 @@ async fn export(plan: &Plan) -> Value {
         db::backup::ExportOptions {
             collections: plan.collections.clone(),
             include_keys: false,
+            ..Default::default()
         },
     )
     .await

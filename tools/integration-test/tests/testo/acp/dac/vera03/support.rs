@@ -46,7 +46,7 @@ pub(super) fn config(directory: &Path) -> HostConfig {
             record: None,
             switching: None,
         },
-        listen: "127.0.0.1:0".parse().unwrap(),
+        listen: edge::testing::reserved_loopback(),
         dialable: None,
         start_deadline: Duration::from_secs(90),
         stop_deadline: Duration::from_secs(30),

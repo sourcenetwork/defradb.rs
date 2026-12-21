@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use p2p::sync::SyncCoordinator;
-use p2p::P2PTransport;
+use p2p::{DynTransport, P2PTransport};
 use rapidhash::{HashSetExt, RapidHashSet};
 
 /// Restore persisted replicators into the coordinator and resubscribe persisted
@@ -12,17 +12,33 @@ use rapidhash::{HashSetExt, RapidHashSet};
 ///
 /// The document subscriptions go back through `P2PTransport::subscribe`, so
 /// the body names no transport.
-pub async fn restore_p2p_state<S, T>(
+pub async fn restore_p2p_state<S>(
     store: Arc<S>,
     pool: Option<&workers::Pool>,
-    transport: &T,
-    coordinator: &Arc<SyncCoordinator<T>>,
+    transport: &DynTransport,
+    coordinator: &Arc<SyncCoordinator>,
     pusher: Option<&Arc<dyn crate::TransportDocPusher>>,
 ) -> RapidHashSet<String>
 where
     S: storage::corekv::Store + Send + Sync + 'static,
-    T: P2PTransport,
 {
+    restore_p2p_state_erased(
+        storage::DynStore::into_dyn_arc(store),
+        pool,
+        transport,
+        coordinator,
+        pusher,
+    )
+    .await
+}
+
+async fn restore_p2p_state_erased(
+    store: Arc<storage::DynStore>,
+    pool: Option<&workers::Pool>,
+    transport: &DynTransport,
+    coordinator: &Arc<SyncCoordinator>,
+    pusher: Option<&Arc<dyn crate::TransportDocPusher>>,
+) -> RapidHashSet<String> {
     // The peerstore is read on the database's workers, like every other
     // storage call; only the coordinator and transport work runs here.
     let (replicators, documents) = match workers::run_on(

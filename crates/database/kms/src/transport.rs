@@ -1,7 +1,7 @@
 //! Transport abstraction for cross-peer DEK fetches.
 //!
-//! M1 ships `PubsubKeyTransport<T>` (in `crates/database/p2p/src/kms/`), one impl
-//! generic over the `P2PTransport` abstraction so it rides pinc topics. The KMS layer composes one or more transports and fans out
+//! M1 ships `PubsubKeyTransport` (in `crates/database/p2p/src/kms/`), one impl
+//! over `p2p::DynTransport` so it rides pinc topics. The KMS layer composes one or more transports and fans out
 //! fetch requests across them.
 
 use async_trait::async_trait;

@@ -46,8 +46,8 @@ fn every_read_counts_once_and_writes_do_not() {
         kv.get_aux(b's', b"a").await.unwrap();
         assert_eq!(reads.load(Ordering::Relaxed), 6, "one per point read");
 
-        kv.iterate_nodes(|_| Ok(())).await.unwrap();
-        kv.iterate_aux(b's', b"", |_, _| Ok(())).await.unwrap();
+        kv.iterate_nodes(&mut |_| Ok(())).await.unwrap();
+        kv.iterate_aux(b's', b"", &mut |_, _| Ok(())).await.unwrap();
         assert_eq!(
             reads.load(Ordering::Relaxed),
             6 + 3 + 2,
@@ -55,7 +55,7 @@ fn every_read_counts_once_and_writes_do_not() {
         );
 
         let written = kv
-            .write_aux_from_nodes(b'x', |node| {
+            .write_aux_from_nodes(b'x', &mut |node| {
                 Ok((node.id.0.to_be_bytes().to_vec(), Vec::new()))
             })
             .await
@@ -91,7 +91,7 @@ fn a_stopping_scan_counts_each_entry_it_yields() {
         }
 
         let mut seen = 0;
-        kv.iterate_aux_while(b's', b"", |_: &[u8], _: &[u8]| {
+        kv.iterate_aux_while(b's', b"", &mut |_: &[u8], _: &[u8]| {
             seen += 1;
             Ok(if seen == 2 {
                 ControlFlow::Break(())
@@ -103,7 +103,7 @@ fn a_stopping_scan_counts_each_entry_it_yields() {
         .unwrap();
         assert_eq!(reads.load(Ordering::Relaxed), 2);
 
-        kv.iterate_aux_while(b's', b"", |_: &[u8], _: &[u8]| {
+        kv.iterate_aux_while(b's', b"", &mut |_: &[u8], _: &[u8]| {
             Ok(ControlFlow::Continue(()))
         })
         .await
@@ -130,7 +130,7 @@ fn bounded_scan_counts_tombstones_before_scoring_live_nodes() {
 
         let mut visited = Vec::new();
         let exhausted = kv
-            .scan_nodes(2, |node| {
+            .scan_nodes(2, &mut |node| {
                 visited.push(node.id);
                 Ok(())
             })
@@ -142,7 +142,7 @@ fn bounded_scan_counts_tombstones_before_scoring_live_nodes() {
 
         visited.clear();
         let exhausted = kv
-            .scan_nodes(3, |node| {
+            .scan_nodes(3, &mut |node| {
                 visited.push(node.id);
                 Ok(())
             })

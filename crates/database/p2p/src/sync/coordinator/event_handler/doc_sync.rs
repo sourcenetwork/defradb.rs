@@ -14,16 +14,13 @@ use crate::sync::doc_sync_continuation::DocSyncExpectation;
 use crate::sync::doc_sync_ids::{
     check_doc_id_limit, page_with_followers, snapshot, with_followers, DocIdPage,
 };
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::{DynResponseToken, P2PTransport, PeerId};
 
-impl<T> SyncCoordinator<T>
-where
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     async fn send_doc_sync_reply(
         &self,
         peer_id: &PeerId,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
         mut reply: DocSyncReply,
     ) -> Result<()> {
         sign_with_transport(&self.runtime.transport, &mut reply)?;
@@ -129,7 +126,7 @@ where
         &self,
         peer_id: PeerId,
         request: crate::message::DocSyncRequest,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
     ) -> Result<()> {
         self.check_peer_is_replicator(&peer_id).await?;
 

@@ -463,6 +463,23 @@ impl DocFetcher for FetcherWrapper {
             })
     }
 
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> Result<Option<Box<dyn crate::fetcher::ViewCacheStream>>> {
+        self.get_fetcher()
+            .open_view_cache_stream(collection_id)
+            .await
+            .map_err(|error| {
+                planner_read_error(
+                    format!(
+                        "fetcher error during view cache retrieval for collection {collection_id}"
+                    ),
+                    error,
+                )
+            })
+    }
+
     async fn open_raw_collection_stream(
         &self,
         collection_name: &str,

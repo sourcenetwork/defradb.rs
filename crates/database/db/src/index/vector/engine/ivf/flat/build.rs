@@ -24,7 +24,7 @@ where
     pub async fn live_count(&self) -> Result<u64> {
         let mut count = 0u64;
         self.store()
-            .iterate_nodes(|_| {
+            .iterate_nodes(&mut |_| {
                 count += 1;
                 Ok(())
             })
@@ -44,7 +44,7 @@ where
         let mut count = 0u64;
         match self
             .store()
-            .iterate_nodes(|_| {
+            .iterate_nodes(&mut |_| {
                 count += 1;
                 if count < wanted {
                     Ok(())
@@ -97,7 +97,7 @@ where
         let mut reservoir =
             Reservoir::new(dimensions, self.params().sample_bytes as usize, self.seed());
         self.store()
-            .iterate_nodes(|node| {
+            .iterate_nodes(&mut |node| {
                 reservoir.offer(&node.vector);
                 Ok(())
             })
@@ -123,7 +123,7 @@ where
 
         let mut assignments: Vec<(u32, NodeId)> = Vec::new();
         self.store()
-            .iterate_nodes(|node| {
+            .iterate_nodes(&mut |node| {
                 let (list, _) = coarse.nearest(&node.vector);
                 assignments.push((list as u32, node.id));
                 Ok(())
@@ -167,7 +167,7 @@ where
     async fn first_width(&self) -> Result<usize> {
         let mut width = 0usize;
         self.store()
-            .iterate_nodes(|node| {
+            .iterate_nodes(&mut |node| {
                 if width == 0 {
                     width = node.vector.len();
                 }
