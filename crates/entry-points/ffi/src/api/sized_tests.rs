@@ -369,7 +369,10 @@ fn a_backup_import_runs_as_the_caller() {
     });
     let path = cstr(&file.to_string_lossy());
     let import_as = |identity| {
-        let opts = DefraBackupImportOptions { identity };
+        let opts = DefraBackupImportOptions {
+            identity,
+            ..zeroed()
+        };
         unsafe { defra_backup_import_sized(target, path.as_ptr(), &opts, size_of_val(&opts)) }
     };
     assert_eq!(

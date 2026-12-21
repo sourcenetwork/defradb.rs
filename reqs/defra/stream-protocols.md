@@ -7,9 +7,9 @@ An application embedding a node registers stream protocols on `NodeBuilder::with
 # `defra.stream_protocols.registration`: Only a protocol the node can serve is registered or opened
 
 - **Parents:** ["defra.stream_protocols"]
-- **Scenarios:** ["net::stream_protocols::a_node_refuses_a_protocol_it_cannot_serve", "net::stream_protocols::opening_a_protocol_the_opener_cannot_send_fails_before_the_network"]
+- **Scenarios:** ["net::stream_protocols::a_node_refuses_a_protocol_it_cannot_serve", "net::stream_protocols::opening_a_protocol_the_opener_cannot_send_fails_before_the_network", "tests::protocol_streams::the_named_connection_stream_limit_is_the_one_applied"]
 
-A node refuses to start on a protocol whose tag is empty or longer than 64 bytes (`a tag is 1 to 64 bytes`), starts with `/defra-pinc/` (`is in Defra's reserved /defra-pinc/ namespace`), or is given twice (`is registered twice`); whose request limit is above one peer's share of its priority's inbound budget (`one peer may hold at most <share> bytes`); or whose deadline is zero or longer than a day (`a deadline is more than zero and at most 86400s`). Each error starts `invalid configuration: stream protocol "<tag>"`, wrapped as `pinc peer failed to start: …`. A 64-byte tag, a limit of exactly the share and a deadline of exactly a day are accepted. A node with no P2P transport fails to build with `stream protocols require a P2P transport`. Opening a reserved tag fails before anything is sent, and so does a request larger than the protocol's limit, with its own error rather than a configuration one (`a request of <n> bytes is larger than stream protocol "<tag>" accepts (<max> bytes)`), and opening from a node without P2P fails with `P2P is not enabled for this node`.
+A node refuses to start on a protocol whose tag is empty or longer than 64 bytes (`a tag is 1 to 64 bytes`), starts with `/defra-pinc/` (`is in Defra's reserved /defra-pinc/ namespace`), or is given twice (`is registered twice`); whose request limit is above one peer's share of its priority's inbound budget (`one peer may hold at most <share> bytes`); or whose deadline is zero or longer than a day (`a deadline is more than zero and at most 86400s`). Each error starts `invalid configuration: stream protocol "<tag>"`, wrapped as `pinc peer failed to start: …`. A 64-byte tag, a limit of exactly the share and a deadline of exactly a day are accepted. Each connection applies `MAX_STREAMS_PER_CONNECTION` peer-opened streams, including Defra's own streams (100); an endpoint may hold several connections to one peer, each with its own limit. A node with no P2P transport fails to build with `stream protocols require a P2P transport`. Opening a reserved tag fails before anything is sent, and so does a request larger than the protocol's limit, with its own error rather than a configuration one (`a request of <n> bytes is larger than stream protocol "<tag>" accepts (<max> bytes)`), and opening from a node without P2P fails with `P2P is not enabled for this node`.
 
 # `defra.stream_protocols.round_trip`: A request and its reply cross between two nodes
 
@@ -17,6 +17,13 @@ A node refuses to start on a protocol whose tag is empty or longer than 64 bytes
 - **Scenarios:** ["net::stream_protocols::a_request_and_its_reply_round_trip_without_connecting_first", "net::stream_protocols::a_handler_answers_from_its_nodes_database"]
 
 A node that never connected to the serving node opens a registered protocol at the server's address. The server's handler gets the opener's authenticated peer ID and the request, and its reply reaches the opener. A handler that runs the request as a GraphQL query through its node's request path (`Node::execute`) answers with that query's data.
+
+# `defra.stream_protocols.read_exact`: A receive half reads an exact message length
+
+- **Parents:** ["defra.stream_protocols"]
+- **Scenarios:** ["protocol_stream::tests::read_exact_fills_across_chunks_and_reports_a_short_stream", "net::stream_protocols::read_exact_fills_across_chunks_and_rejects_a_short_stream"]
+
+`ProtocolRecvStream::read_exact` fills its buffer across chunk boundaries. A clean end before the buffer is full fails with `unexpected end of stream after <received> of <expected> bytes`, distinct from a stream reset and from success. The receive-half documentation names `read_exact` for length-prefixed messages.
 
 # `defra.stream_protocols.handler_thread`: A handler does not run on the pinc endpoint thread
 
@@ -101,6 +108,13 @@ After `deny_p2p_peer`, a stream the revoked peer holds open to a hung handler en
 - **Scenarios:** ["net::stream_protocols::closing_the_serving_node_cuts_its_open_streams"]
 
 When the serving node shuts down, a stream an opener holds open to a hung handler ends with an error on the opener's side.
+
+# `defra.stream_protocols.stream_limit`: A protocol bounds the streams one peer may open
+
+- **Parents:** ["defra.stream_protocols"]
+- **Scenarios:** ["net::stream_protocols::a_peer_cannot_open_more_streams_than_the_protocol_allows", "tests::protocol_streams::a_protocol_limit_resets_excess_streams_busy_before_the_handler", "tests::stream_protocols::a_zero_stream_limit_is_refused"]
+
+Each protocol declares `max_streams_per_peer`, which defaults to `DEFAULT_MAX_STREAMS_PER_PEER` and must be at least one; zero is refused at registration with `allows no concurrent streams per peer; the limit is at least 1`. A peer may hold at most that many streams of one protocol open at once. A stream past the limit is reset with `stream reset by the peer with code 4` before its handler runs, and its slot is freed once the handler returns. The node does not budget reply bytes; with this per-peer stream limit and the protocol's own reply bound, an application bounds the reply memory a peer can hold until the deadline.
 
 # `defra.stream_protocols.handler_context`: A handler gets its node and local peer ID without a cell
 

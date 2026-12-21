@@ -379,6 +379,18 @@ impl DocFetcher for LensedAutoCommitFetcher {
         self.get_view_cache_items_impl(collection_id).await
     }
 
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::ViewCacheStream>>> {
+        let txn = self.db.new_txn(true).await.map_err(|error| {
+            query::error::QueryError::execution(format!("failed to create txn: {error}"))
+        })?;
+        let stream =
+            crate::read::view_cache::DbViewCacheStream::open_owned(txn, collection_id).await?;
+        Ok(Some(Box::new(stream)))
+    }
+
     /// Read at node access control's own snapshot, for a write's preparation
     /// only: each attempt of the write decides the bypass again in its own
     /// transaction and checks every document it touches there.
