@@ -27,7 +27,7 @@ async fn aux(index: &DiskAnn<MemoryNodeStore>, kind: u8) -> Records {
     let mut records = Records::new();
     index
         .store()
-        .iterate_aux(kind, b"", |key, value| {
+        .iterate_aux(kind, b"", &mut |key, value| {
             records.insert(key.to_vec(), value.to_vec());
             Ok(())
         })

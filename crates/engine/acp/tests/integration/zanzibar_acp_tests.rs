@@ -25,9 +25,7 @@ fn test_did4() -> Did {
     Did::new("did:key:z6Mkm6dQZfJ4rK5QJc1t8u8yKpWq2F6f4gL3r1m9u2Yt7n8Q").unwrap()
 }
 
-async fn create_custom_policy_acp(
-    yaml: &str,
-) -> (ZanzibarDocumentACP<MemoryZanzibarStore>, String) {
+async fn create_custom_policy_acp(yaml: &str) -> (ZanzibarDocumentACP, String) {
     let parsed = parse_policy_yaml(yaml).unwrap();
     validate_policy_expressions(&parsed).unwrap();
 
@@ -1169,7 +1167,7 @@ resources:
         let policy_id = policy.id.clone();
         let store = Arc::new(MemoryZanzibarStore::new());
         store.store_policy(&policy).await.unwrap();
-        let acp = ZanzibarDocumentACP::new(Arc::clone(&store));
+        let acp = ZanzibarDocumentACP::new(store.clone());
         let owner = test_did();
         let candidate = test_did2();
         acp.register_doc_object(&owner, &policy_id, "rows", "row", &[])

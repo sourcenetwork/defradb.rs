@@ -34,9 +34,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Orphan block sweep",
-        name: "time_value / time_short / time_long / time_legacy",
+        name: "time_value / time_import_value / time_short / time_long / time_other_tag / time_legacy",
         axis: Lean,
-        anchor: "crates/engine/storage/src/stores/blockstore.rs marker_value, marker_time",
+        anchor: "crates/engine/storage/src/stores/blockstore.rs marker_value, import_marker_value, marker_time",
         model_ref: "OrphanMarker (lake build)",
         tiers: &[Boundary],
         bound_by: "",

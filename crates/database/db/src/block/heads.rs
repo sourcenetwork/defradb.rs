@@ -26,10 +26,7 @@ use storage::merge::head_set::{Set, Write};
 pub mod document;
 
 /// The head set stored under `key`: empty when the key is absent.
-pub(crate) async fn read_set<R>(reader: &R, key: &[u8]) -> Result<Set>
-where
-    R: Reader + ?Sized,
-{
+pub(crate) async fn read_set(reader: &dyn Reader, key: &[u8]) -> Result<Set> {
     match reader.get_parts(key, &[]).await? {
         None => Ok(Set::default()),
         Some(bytes) => {
@@ -63,10 +60,7 @@ pub struct CollectionHeads {
 }
 
 /// A collection's head set: one point read.
-pub async fn collection_set<R>(reader: &R, collection_short_id: u32) -> crate::Result<Set>
-where
-    R: Reader + ?Sized,
-{
+pub async fn collection_set(reader: &dyn Reader, collection_short_id: u32) -> crate::Result<Set> {
     read_set(
         reader,
         &HeadstoreColSetKey::new(collection_short_id).bytes(),
@@ -94,23 +88,17 @@ impl CollectionHeads {
 }
 
 /// The collection's live heads.
-pub async fn live_collection_heads<R>(
-    reader: &R,
+pub async fn live_collection_heads(
+    reader: &dyn Reader,
     collection_short_id: u32,
-) -> crate::Result<CollectionHeads>
-where
-    R: Reader + ?Sized,
-{
+) -> crate::Result<CollectionHeads> {
     Ok(CollectionHeads::of(
         &collection_set(reader, collection_short_id).await?,
     ))
 }
 
 /// The short IDs of the collections that have a head set, ascending.
-pub async fn collections_with_heads<R>(reader: &R) -> crate::Result<Vec<u32>>
-where
-    R: Reader + ?Sized,
-{
+pub async fn collections_with_heads(reader: &dyn Reader) -> crate::Result<Vec<u32>> {
     let mut iter = reader
         .iterator(
             IterOptions::new()

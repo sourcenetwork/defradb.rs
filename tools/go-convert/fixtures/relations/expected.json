@@ -1,0 +1,121 @@
+[
+  {
+    "CollectionID": "bafyreid3tq64ts7uqtc7olsm4ougff5amyw7mn7g32cm6f3mj4yxjjwiqa",
+    "Fields": [
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreihqzhiz3iwro4jozp6kphq4sosg6ccoqcbiaf7rg5dmvea7aux55a",
+        "IsPrimary": false,
+        "Kind": 1,
+        "Name": "_docID",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 0
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreiaerf26gzt7g2gkk7fivz5uz6sryera476eczpo7awqudm347p3l4",
+        "IsPrimary": true,
+        "Kind": 1,
+        "Name": "_ownerID",
+        "RelationName": "dog_user",
+        "Size": 0,
+        "Typ": 1
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreieonmu3insormd3siypxoyiinpgz2kzxdteieiaocjxzq5i7t3aum",
+        "IsPrimary": true,
+        "Kind": 1,
+        "Name": "_parentID",
+        "RelationName": "dog_dog",
+        "Size": 0,
+        "Typ": 1
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreiaezc5g33yzhyzcgbyiv476lovyztyoliotzksdfogoep5ktgpedq",
+        "IsPrimary": false,
+        "Kind": 11,
+        "Name": "name",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 1
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreifngriyu442pjduy2lkjbxv24rsrocd5fkrpgxelc2frvinp7rj6i",
+        "IsPrimary": true,
+        "Kind": {
+          "Array": false,
+          "CollectionID": "bafyreibhpgygzsmki22sql5ejzcojrrxbc5iuhpydhdzxul5w2znc7zrgu"
+        },
+        "Name": "owner",
+        "RelationName": "dog_user",
+        "Size": 0,
+        "Typ": 0
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "",
+        "IsPrimary": true,
+        "Kind": {
+          "Array": false,
+          "RelativeID": ""
+        },
+        "Name": "parent",
+        "RelationName": "dog_dog",
+        "Size": 0,
+        "Typ": 0
+      }
+    ],
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "Dog",
+    "VersionID": "bafyreid3tq64ts7uqtc7olsm4ougff5amyw7mn7g32cm6f3mj4yxjjwiqa"
+  },
+  {
+    "CollectionID": "bafyreibhpgygzsmki22sql5ejzcojrrxbc5iuhpydhdzxul5w2znc7zrgu",
+    "Fields": [
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreihqzhiz3iwro4jozp6kphq4sosg6ccoqcbiaf7rg5dmvea7aux55a",
+        "IsPrimary": false,
+        "Kind": 1,
+        "Name": "_docID",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 0
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "",
+        "IsPrimary": false,
+        "Kind": {
+          "Array": true,
+          "CollectionID": "bafyreid3tq64ts7uqtc7olsm4ougff5amyw7mn7g32cm6f3mj4yxjjwiqa"
+        },
+        "Name": "dogs",
+        "RelationName": "dog_user",
+        "Size": 0,
+        "Typ": 0
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreiaezc5g33yzhyzcgbyiv476lovyztyoliotzksdfogoep5ktgpedq",
+        "IsPrimary": false,
+        "Kind": 11,
+        "Name": "name",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 1
+      }
+    ],
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "User",
+    "VersionID": "bafyreibhpgygzsmki22sql5ejzcojrrxbc5iuhpydhdzxul5w2znc7zrgu"
+  }
+]

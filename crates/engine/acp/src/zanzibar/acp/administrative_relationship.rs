@@ -25,7 +25,7 @@ impl AdministrativeAuthorization {
             ));
         }
         let store = Arc::new(TransactionZanzibarStore::new(view));
-        let nac = NodeACP::new(Arc::clone(&store));
+        let nac = NodeACP::new(store.clone());
         nac.load().await?;
         let operation = if delete {
             NodePermission::DacRelationDelete
@@ -49,10 +49,7 @@ impl AdministrativeAuthorization {
     }
 }
 
-impl<S> ZanzibarDocumentACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl ZanzibarDocumentACP {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn change_administrative_relationship(
         &self,
@@ -69,7 +66,7 @@ where
             return Err(Error::UnsupportedAdministrativeRelationship);
         }
         let authorization = AdministrativeAuthorization::authorize(view, actor, delete).await?;
-        let scoped = self.scoped(Arc::clone(&authorization.store));
+        let scoped = self.scoped(authorization.store.clone());
         if relation == OWNER_RELATION {
             return Err(Error::InvalidRelation("owner relation is immutable".into()));
         }

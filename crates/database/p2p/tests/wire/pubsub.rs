@@ -103,14 +103,14 @@ fn branchable_sync_reply_empty_heads_emits_null_like_go() {
 #[test]
 fn decodes_go_doc_sync_request_two_ids() {
     let bytes = hex::decode(GO_DOC_SYNC_REQUEST_TWO_IDS_HEX).unwrap();
-    let decoded: DocSyncRequest = ciborium::from_reader(bytes.as_slice()).unwrap();
+    let decoded: DocSyncRequest = ciborium::from_reader(&mut bytes.as_slice()).unwrap();
     assert_eq!(decoded.doc_ids, vec!["docA", "docB"]);
 }
 
 #[test]
 fn decodes_go_doc_sync_reply_with_items() {
     let bytes = hex::decode(GO_DOC_SYNC_REPLY_HEX).unwrap();
-    let decoded: DocSyncReply = ciborium::from_reader(bytes.as_slice()).unwrap();
+    let decoded: DocSyncReply = ciborium::from_reader(&mut bytes.as_slice()).unwrap();
     assert_eq!(decoded.results.len(), 2);
     assert_eq!(decoded.results[0].doc_id, "bafy-1");
     assert_eq!(decoded.results[0].heads, vec![vec![0xde, 0xad, 0xbe, 0xef]]);
@@ -120,7 +120,7 @@ fn decodes_go_doc_sync_reply_with_items() {
 #[test]
 fn decodes_go_doc_sync_reply_null_as_empty_vec() {
     let bytes = hex::decode(GO_DOC_SYNC_REPLY_EMPTY_HEX).unwrap();
-    let decoded: DocSyncReply = ciborium::from_reader(bytes.as_slice()).unwrap();
+    let decoded: DocSyncReply = ciborium::from_reader(&mut bytes.as_slice()).unwrap();
     assert!(decoded.results.is_empty());
     assert_eq!(decoded.sender, "peer");
 }
@@ -128,7 +128,7 @@ fn decodes_go_doc_sync_reply_null_as_empty_vec() {
 #[test]
 fn decodes_go_branchable_sync_reply_null_heads_as_empty() {
     let bytes = hex::decode(GO_BRANCHABLE_SYNC_REPLY_EMPTY_HEADS_HEX).unwrap();
-    let decoded: BranchableSyncReply = ciborium::from_reader(bytes.as_slice()).unwrap();
+    let decoded: BranchableSyncReply = ciborium::from_reader(&mut bytes.as_slice()).unwrap();
     assert_eq!(decoded.collection_id, "bafy-collection");
     assert!(decoded.heads.is_empty());
     assert_eq!(decoded.sender, "peer");
@@ -147,7 +147,7 @@ fn doc_sync_request_rejects_oversized_doc_ids() {
         doc_ids: (0..=MAX_DOC_IDS).map(|i| format!("doc-{i}")).collect(),
     };
     let bytes = encode(&raw);
-    let err = ciborium::from_reader::<DocSyncRequest, _>(bytes.as_slice())
+    let err = ciborium::from_reader::<DocSyncRequest, _>(&mut bytes.as_slice())
         .expect_err("must reject oversized payload");
     assert!(err.to_string().contains("docIDs"), "{err}");
 }
@@ -164,7 +164,7 @@ fn doc_sync_request_accepts_boundary_doc_ids() {
     };
     let bytes = encode(&raw);
     let decoded: DocSyncRequest =
-        ciborium::from_reader(bytes.as_slice()).expect("exactly MAX_DOC_IDS must decode");
+        ciborium::from_reader(&mut bytes.as_slice()).expect("exactly MAX_DOC_IDS must decode");
     assert_eq!(decoded.doc_ids.len(), MAX_DOC_IDS);
 }
 
@@ -187,7 +187,7 @@ fn doc_sync_reply_rejects_oversized_results() {
         sender: "peer".into(),
     };
     let bytes = encode(&raw);
-    let err = ciborium::from_reader::<DocSyncReply, _>(bytes.as_slice())
+    let err = ciborium::from_reader::<DocSyncReply, _>(&mut bytes.as_slice())
         .expect_err("must reject oversized results");
     assert!(err.to_string().contains("results"), "{err}");
 }
@@ -207,7 +207,7 @@ fn doc_sync_item_rejects_oversized_heads() {
         heads: big.iter().map(|v| serde_bytes::Bytes::new(v)).collect(),
     };
     let bytes = encode(&raw);
-    let err = ciborium::from_reader::<DocSyncItem, _>(bytes.as_slice())
+    let err = ciborium::from_reader::<DocSyncItem, _>(&mut bytes.as_slice())
         .expect_err("must reject oversized heads");
     assert!(err.to_string().contains("heads-per-doc"), "{err}");
 }
@@ -230,7 +230,7 @@ fn branchable_sync_reply_rejects_oversized_heads() {
         sender: "peer".into(),
     };
     let bytes = encode(&raw);
-    let err = ciborium::from_reader::<BranchableSyncReply, _>(bytes.as_slice())
+    let err = ciborium::from_reader::<BranchableSyncReply, _>(&mut bytes.as_slice())
         .expect_err("must reject oversized heads");
     assert!(err.to_string().contains("branchable"), "{err}");
 }
@@ -247,7 +247,7 @@ fn round_trip_doc_sync_reply_with_items() {
         sender: "peerA".into(),
     };
     let bytes = encode(&original);
-    let decoded: DocSyncReply = ciborium::from_reader(bytes.as_slice()).expect("decode");
+    let decoded: DocSyncReply = ciborium::from_reader(&mut bytes.as_slice()).expect("decode");
     assert_eq!(decoded, original);
 }
 
@@ -259,7 +259,8 @@ fn round_trip_branchable_sync_reply_with_heads() {
         sender: "peer".into(),
     };
     let bytes = encode(&original);
-    let decoded: BranchableSyncReply = ciborium::from_reader(bytes.as_slice()).expect("decode");
+    let decoded: BranchableSyncReply =
+        ciborium::from_reader(&mut bytes.as_slice()).expect("decode");
     assert_eq!(decoded, original);
 }
 

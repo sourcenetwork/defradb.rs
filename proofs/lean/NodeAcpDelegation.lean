@@ -28,7 +28,7 @@ Rust code it models:
 - `crates/engine/acp/src/nac/node_acp/operations.rs`: `NodeACP::authorize_change`,
   the one gate for `add_admin`, `remove_admin`, `add_permission_grant` and
   `remove_permission_grant`.
-- `crates/engine/acp/src/nac/node_acp/source.rs`: `NodeACP::change_source_permission`,
+- `crates/engine/acp/src/nac/node_acp/source.rs`: `TransactionNodeACP::change_source_permission`,
   through the same gate.
 - `crates/engine/acp/src/nac/delegation.rs`: `DelegationFacts::admits`, the decision
   this file's `admits` states.

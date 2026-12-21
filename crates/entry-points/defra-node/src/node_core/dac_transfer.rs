@@ -7,7 +7,7 @@ use defra_core::{RequestContext, TxnId};
 
 use super::NodeCore;
 use crate::acp_ops::transfer::Transfer;
-use crate::Result;
+use crate::{run_on_pool, Result};
 
 impl NodeCore<'_> {
     /// Give document `doc_id` to `new_owner` in the node-owned transaction
@@ -31,19 +31,17 @@ impl NodeCore<'_> {
             doc_id.to_owned(),
             new_owner.to_owned(),
         );
-        self.node
-            .on_acp(move || async move {
-                ops.transfer_dac_owner_for_in_txn(
-                    &transaction_context,
-                    &actor,
-                    Transfer {
-                        collection: &collection,
-                        doc_id: &doc_id,
-                        new_owner: &new_owner,
-                    },
-                )
-                .await
-            })
+        run_on_pool!(self.node.acp_pool(), async move {
+            ops.transfer_dac_owner_for_in_txn(
+                &transaction_context,
+                &actor,
+                Transfer {
+                    collection: &collection,
+                    doc_id: &doc_id,
+                    new_owner: &new_owner,
+                },
+            )
             .await
+        })
     }
 }

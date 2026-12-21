@@ -57,7 +57,7 @@ resources:
 "#;
 
 async fn can_read(
-    acp: &ZanzibarDocumentACP<MemoryZanzibarStore>,
+    acp: &ZanzibarDocumentACP,
     policy_id: &str,
     who: Did,
     resource: &str,
@@ -74,7 +74,7 @@ async fn can_read(
     .unwrap()
 }
 
-async fn fs_acp() -> (ZanzibarDocumentACP<MemoryZanzibarStore>, String) {
+async fn fs_acp() -> (ZanzibarDocumentACP, String) {
     let parsed = parse_policy_yaml(FS_POLICY).unwrap();
     let policy = build_policy(&parsed, 1).unwrap();
     let policy_id = policy.id.clone();
