@@ -352,7 +352,7 @@ fn a_tombstone_re_inserted_after_the_plan_loses_its_edges_into_deleted_records()
         let mut edges = Vec::new();
         index
             .store()
-            .iterate_aux(codec::GRAPH, b"", |key, value| {
+            .iterate_aux(codec::GRAPH, b"", &mut |key: &[u8], value: &[u8]| {
                 let id = codec::graph_id(key)?;
                 records.insert(id);
                 for neighbor in codec::neighbor_ids(value, m, params.resident_codes)? {

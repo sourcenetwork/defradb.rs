@@ -449,3 +449,32 @@ fn a_change_that_leaves_an_over_bound_diskann_index_alone_passes() {
     .unwrap_err();
     assert!(error.to_string().contains("lower R or m"), "{error}");
 }
+
+/// An SDL that keeps a stored collection does not have its index judged again,
+/// whatever the stored index's settings; one it creates is.
+#[test]
+fn an_add_does_not_judge_the_diskann_index_it_keeps() {
+    let mut stored = diskann_collection(1_024, 768);
+    stored.is_active = true;
+    let kept = schema::KeptCollections::of(std::slice::from_ref(&stored));
+
+    schema::definition_validation::validate_new_collections_beside(
+        &[diskann_collection(1_024, 768)],
+        &kept,
+    )
+    .unwrap();
+
+    let error = schema::definition_validation::validate_new_collections_beside(
+        &[diskann_collection(1_024, 768)],
+        &schema::KeptCollections::default(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("lower R or m"), "{error}");
+
+    let error = schema::definition_validation::validate_new_collections_beside(
+        &[diskann_collection(1_023, 768)],
+        &kept,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("lower R or m"), "{error}");
+}

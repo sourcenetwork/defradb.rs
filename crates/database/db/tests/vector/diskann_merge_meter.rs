@@ -75,10 +75,11 @@ impl VectorNodeStore for Metered {
     async fn put_meta(&mut self, meta: db::index::vector::store::Meta) -> R<()> {
         self.inner.put_meta(meta).await
     }
-    async fn scan_nodes<F>(&self, limit: usize, visit: F) -> R<bool>
-    where
-        F: db::index::vector::store::IterateNodesCallback + Send,
-    {
+    async fn scan_nodes(
+        &self,
+        limit: usize,
+        visit: &mut dyn db::index::vector::store::IterateNodesCallback,
+    ) -> R<bool> {
         self.inner.scan_nodes(limit, visit).await
     }
     async fn clear(&mut self) -> R<()> {
@@ -92,10 +93,11 @@ impl VectorNodeStore for Metered {
         self.writes.insert(full, (17 + len + value.len()) as u64);
         self.inner.put_aux(kind, key, value).await
     }
-    async fn write_aux_from_nodes<F>(&mut self, kind: u8, encode: F) -> R<u64>
-    where
-        F: db::index::vector::store::WriteAuxFromNodesCallback + Send,
-    {
+    async fn write_aux_from_nodes(
+        &mut self,
+        kind: u8,
+        encode: &mut dyn db::index::vector::store::WriteAuxFromNodesCallback,
+    ) -> R<u64> {
         self.inner.write_aux_from_nodes(kind, encode).await
     }
     async fn delete_aux(&mut self, kind: u8, key: &[u8]) -> R<()> {
@@ -103,16 +105,20 @@ impl VectorNodeStore for Metered {
         self.writes.insert(full, (13 + len) as u64);
         self.inner.delete_aux(kind, key).await
     }
-    async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], visit: F) -> R<()>
-    where
-        F: db::index::vector::store::IterateAuxCallback + Send,
-    {
+    async fn iterate_aux(
+        &self,
+        kind: u8,
+        key_prefix: &[u8],
+        visit: &mut dyn db::index::vector::store::IterateAuxCallback,
+    ) -> R<()> {
         self.inner.iterate_aux(kind, key_prefix, visit).await
     }
-    async fn iterate_aux_while<F>(&self, kind: u8, key_prefix: &[u8], visit: F) -> R<()>
-    where
-        F: db::index::vector::store::IterateAuxWhileCallback + Send,
-    {
+    async fn iterate_aux_while(
+        &self,
+        kind: u8,
+        key_prefix: &[u8],
+        visit: &mut dyn db::index::vector::store::IterateAuxWhileCallback,
+    ) -> R<()> {
         self.inner.iterate_aux_while(kind, key_prefix, visit).await
     }
     async fn pending_log_head(&self) -> R<u64> {
@@ -124,10 +130,10 @@ impl VectorNodeStore for Metered {
     async fn pending_log_entry(&self, position: u64) -> R<Option<bytes::Bytes>> {
         self.inner.pending_log_entry(position).await
     }
-    async fn iterate_pending_log<F>(&self, visit: F) -> R<()>
-    where
-        F: db::index::vector::store::IteratePendingLogCallback + Send,
-    {
+    async fn iterate_pending_log(
+        &self,
+        visit: &mut dyn db::index::vector::store::IteratePendingLogCallback,
+    ) -> R<()> {
         self.inner.iterate_pending_log(visit).await
     }
     async fn truncate_pending_log(&mut self, from: u64, through: u64) -> R<()> {

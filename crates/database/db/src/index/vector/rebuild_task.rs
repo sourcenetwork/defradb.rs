@@ -32,6 +32,42 @@ pub fn report_merge_failure(collection: &str, index: &str, error: &crate::Error)
     }
 }
 
+/// How much one sweep does for one DiskANN index before it moves on, so one
+/// index's backlog does not hold up the others.
+///
+/// A merge plan takes at most [`MAX_PLAN_PENDING`] inserts, and a sweep stops
+/// once it has taken in eight plans' worth of them, or has run
+/// [`SweepWork::MAX_MERGES`] merges whatever each links. A merge that links
+/// no vector, one that only consolidates tombstones or ran out of budget doing
+/// it, counts as a whole plan, so a backlog of tombstones alone is worked in
+/// eight merges per sweep and the next sweep carries on.
+#[derive(Debug, Default)]
+struct SweepWork {
+    /// Pending vectors taken in, a merge that took none counting a whole plan.
+    pending: usize,
+    /// Merges run.
+    merges: usize,
+}
+
+impl SweepWork {
+    const MAX_PENDING: usize = 8 * MAX_PLAN_PENDING;
+    const MAX_MERGES: usize = 512;
+
+    /// Whether the sweep may run another merge on this index.
+    fn due(&self) -> bool {
+        self.pending < Self::MAX_PENDING && self.merges < Self::MAX_MERGES
+    }
+
+    /// Counts a merge that committed.
+    fn took(&mut self, merged: &MergeOutcome) {
+        self.merges += 1;
+        self.pending += match merged.consumed {
+            0 => MAX_PLAN_PENDING,
+            consumed => consumed,
+        };
+    }
+}
+
 impl DB {
     /// Starts the vector index rebuild job on the database's pool: a sweep
     /// now, then one every configured interval on its worker's deadline
@@ -182,25 +218,10 @@ impl DB {
     /// cannot commit leaves the backlog where it is. Both are counted in
     /// `defradb.vector.merge.errors`.
     async fn merge_diskann(&self, collection: &str, name: &str, index: &VectorIndex) {
-        // A merge plan takes at most `MAX_PLAN_PENDING` inserts; capping a
-        // sweep at eight plans' worth of them, and at `MAX_SWEEP_ROUNDS`
-        // merges whatever each links, keeps one index's backlog from holding
-        // up the sweep. A merge that links nothing, such as one that only
-        // patched tombstones' in-edges, counts as a whole plan.
-        const MAX_SWEEP_PENDING: usize = 8 * MAX_PLAN_PENDING;
-        const MAX_SWEEP_ROUNDS: usize = 512;
-        let mut work = 0;
-        for _ in 0..MAX_SWEEP_ROUNDS {
-            if work >= MAX_SWEEP_PENDING {
-                return;
-            }
+        let mut sweep = SweepWork::default();
+        while sweep.due() {
             match self.merge_diskann_once(index).await {
-                Ok(Some(merged)) => {
-                    work += match merged.consumed {
-                        0 => MAX_PLAN_PENDING,
-                        consumed => consumed,
-                    };
-                }
+                Ok(Some(merged)) => sweep.took(&merged),
                 Ok(None) => return,
                 Err(error) => {
                     report_merge_failure(collection, name, &error);
@@ -238,5 +259,46 @@ impl DB {
         };
         txn.commit().await?;
         Ok(Some(merged))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many merges a sweep runs when each one takes in `consumed` vectors.
+    fn merges_in_a_sweep(consumed: usize) -> usize {
+        let mut sweep = SweepWork::default();
+        let merged = MergeOutcome {
+            consumed,
+            ..MergeOutcome::default()
+        };
+        while sweep.due() {
+            sweep.took(&merged);
+        }
+        sweep.merges
+    }
+
+    /// A backlog of tombstones alone takes in no vector, and each merge of it
+    /// counts as a whole plan: the sweep ends after eight, and the next one
+    /// carries on, rather than one index holding the sweep for hundreds of
+    /// merges.
+    #[test]
+    #[mantra_macros::req_test("defra.index.vector.diskann_merge_bounded")]
+    fn a_sweep_of_merges_that_link_nothing_stops_after_eight() {
+        assert_eq!(merges_in_a_sweep(0), 8);
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.index.vector.diskann_merge_bounded")]
+    fn a_sweep_of_full_plans_stops_after_eight() {
+        assert_eq!(merges_in_a_sweep(MAX_PLAN_PENDING), 8);
+    }
+
+    /// Merges that each link a few vectors are bounded by their count.
+    #[test]
+    #[mantra_macros::req_test("defra.index.vector.diskann_merge_bounded")]
+    fn a_sweep_of_small_merges_stops_at_its_merge_limit() {
+        assert_eq!(merges_in_a_sweep(1), SweepWork::MAX_MERGES);
     }
 }
