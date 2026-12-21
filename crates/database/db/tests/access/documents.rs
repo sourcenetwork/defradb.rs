@@ -243,6 +243,91 @@ impl Peer {
             .unwrap()
     }
 
+    /// The state `explain_document` gives the block `cid` of `doc_id`:
+    /// `None` when the node holds no record of it.
+    pub(super) async fn state(&self, doc_id: &str, cid: &Cid) -> Option<String> {
+        self.node
+            .db
+            .explain_document(&self.node.policy, doc_id)
+            .await
+            .unwrap()
+            .blocks
+            .into_iter()
+            .find(|block| block.cid == cid.to_string())
+            .map(|block| block.state.to_owned())
+    }
+
+    /// What the node sends a peer as the heads of `doc_id`.
+    pub(super) async fn sent_heads(&self, doc_id: &str) -> Vec<Cid> {
+        db::merge::load_document_head_blocks(&self.node.db, doc_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(cid, _)| cid)
+            .collect()
+    }
+
+    /// The parents of the block `cid`, as the node stores it.
+    pub(super) async fn parents_of(&self, cid: &Cid) -> Vec<Cid> {
+        let bytes = self.blockstore.get(cid).await.unwrap().unwrap();
+        Block::from_dag_cbor(&bytes).unwrap().heads.unwrap_or_default()
+    }
+
+    /// The heads of the field `field` of `doc_id`.
+    pub(super) async fn field_heads(&self, doc_id: &str, field: &str) -> Vec<Cid> {
+        let txn = self.node.db.new_txn(true).await.unwrap();
+        let doc = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), doc_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let held =
+            db::block::builder::DocHeadsSnapshot::load(&txn.headstore().unwrap(), doc.doc_short_id)
+                .await
+                .unwrap();
+        txn.force_discard().unwrap();
+        held.field_heads(field)
+    }
+
+    /// The field block the composite `cid` links for `field`.
+    pub(super) async fn field_block(&self, cid: &Cid, field: &str) -> Cid {
+        let bytes = self.blockstore.get(cid).await.unwrap().unwrap();
+        Block::from_dag_cbor(&bytes)
+            .unwrap()
+            .links
+            .unwrap_or_default()
+            .into_iter()
+            .find(|link| link.name == field)
+            .unwrap()
+            .link
+    }
+
+    /// A delete of the document by the holder of key `byte`, on `heads`,
+    /// pinning `pin`.
+    pub(super) async fn delete_block(
+        &self,
+        byte: u8,
+        priority: u64,
+        heads: &[Cid],
+        pin: &[Cid],
+    ) -> (Cid, Vec<u8>) {
+        let mut composite = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: self.version.clone(),
+                priority,
+                status: 2,
+            }),
+            heads.to_vec(),
+            vec![],
+        );
+        composite.pin = Some(pin.iter().map(ToString::to_string).collect());
+        let (sig_cid, sig) = db::block::builder::compute_signature(&composite, &key(byte).0)
+            .unwrap()
+            .unwrap();
+        self.blockstore.put(&sig_cid, &sig).await.unwrap();
+        composite.signature = Some(sig_cid);
+        self.put(&composite).await
+    }
+
     pub(super) async fn name(&self, doc_id: &str) -> Option<String> {
         let collection = self.node.db.get_collection("Users").unwrap().unwrap();
         let txn = self.node.db.new_txn(true).await.unwrap();
@@ -304,12 +389,13 @@ fn a_received_block_is_judged_as_a_written_one_and_follows_the_log() {
             .await
             .unwrap();
 
-        // An outsider's block is refused; the admin's counts.
+        // An outsider's block is refused and kept apart; the admin's counts.
         let (stranger, stranger_bytes) = peer.block(3, "stranger", 2, &[first], Some(&[g])).await;
         assert!(matches!(
             peer.merge(&stranger, &stranger_bytes, &doc, 3).await,
-            MergeOutcome::Rejected { .. }
+            MergeOutcome::Skipped { terminal: true, .. }
         ));
+        assert_eq!(peer.state(&doc, &stranger).await.as_deref(), Some("refused"));
         let (by_admin, admin_bytes) = peer.block(2, "by admin", 2, &[first], Some(&[g])).await;
         let merged = peer.merge(&by_admin, &admin_bytes, &doc, 2).await;
         assert!(merged.is_merged(), "{merged:?}");
@@ -323,6 +409,61 @@ fn a_received_block_is_judged_as_a_written_one_and_follows_the_log() {
             .unwrap();
         assert_eq!(peer.name(&doc).await.as_deref(), Some("by admin"));
         node.db.drain_document_judgements().await.unwrap();
+        assert_eq!(peer.name(&doc).await.as_deref(), Some("created"));
+    })
+    .unwrap()
+}
+
+/// A block refused for its author's standing is kept apart: listed as
+/// refused, never counting, no head, and sent with the document. Taking it
+/// in again changes nothing. A refusal no record can change keeps nothing:
+/// an admin's delete of the owner's document is refused and not stored.
+#[test]
+#[mantra_macros::req_test("defra.acp.documents.refused_kept")]
+fn a_block_refused_for_standing_is_kept_apart_and_another_refusal_is_not() {
+    workers::block_on(async {
+        let peer = peer().await;
+        let node = &peer.node;
+        let (first, c, doc) = owned_document(&peer).await;
+        let (g, granted) = op(node, 1, ActionBody::Grant(admin(&doc, 2)), &[c]);
+        node.db
+            .receive_relationship_operations(&node.policy, vec![granted])
+            .await
+            .unwrap();
+        node.db.drain_document_judgements().await.unwrap();
+
+        let (stranger, bytes) = peer.block(3, "stranger", 2, &[first], Some(&[g])).await;
+        let kept = format!(
+            "block {stranger} of document {doc} is refused: its author may neither write nor finalize the document in what the block pins; it is kept apart and judged again when the policy's records change"
+        );
+        for _ in 0..2 {
+            match peer.merge(&stranger, &bytes, &doc, 3).await {
+                MergeOutcome::Skipped {
+                    reason,
+                    terminal: true,
+                } => assert_eq!(reason, kept),
+                other => panic!("expected the block kept apart, got {other:?}"),
+            }
+            node.db.drain_document_judgements().await.unwrap();
+            assert_eq!(peer.state(&doc, &stranger).await.as_deref(), Some("refused"));
+            assert_eq!(peer.name(&doc).await.as_deref(), Some("created"));
+            assert_eq!(peer.heads(&doc).await, vec![first], "no head");
+            assert_eq!(
+                peer.sent_heads(&doc).await,
+                vec![first, stranger],
+                "sent with the document"
+            );
+        }
+
+        let (delete, delete_bytes) = peer.delete_block(2, 2, &[first], &[g]).await;
+        match peer.merge(&delete, &delete_bytes, &doc, 2).await {
+            MergeOutcome::Rejected { reason } => assert_eq!(
+                reason,
+                format!("block {delete} of document {doc} is refused: only the document's owner deletes it")
+            ),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(peer.state(&doc, &delete).await, None, "not stored");
         assert_eq!(peer.name(&doc).await.as_deref(), Some("created"));
     })
     .unwrap()

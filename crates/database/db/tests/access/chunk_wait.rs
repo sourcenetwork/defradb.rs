@@ -482,3 +482,86 @@ fn a_writers_chunk_waits_until_the_grant_that_lets_its_signer_write_arrives() {
     })
     .unwrap()
 }
+
+/// Under a policy no chunk is deleted. A writer replaces the article's
+/// second paragraph: the writing node makes the new paragraph's chunk and
+/// deletes none, and a peer that takes everything in deletes none either.
+/// Once the owner revokes the writer, the body is both original paragraphs
+/// again on both nodes, and both their chunks are shown, the second with its
+/// first `_docID`.
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.protected_kept")]
+fn no_chunk_is_deleted_under_a_policy_so_a_revoked_replacement_gives_its_chunk_back() {
+    workers::block_on(async {
+        const REPLACED: &str = "A second paragraph the writer wrote instead.";
+        let writing = peer().await;
+        let author = &writing.node;
+        let created = written(author).await;
+        let doc = created.doc_id.clone();
+        let heads = author.db.policy_log_heads(&author.policy).await.unwrap();
+        let (granted, grant) = op(author, 1, ActionBody::Grant(admin(&doc, 2)), &heads);
+        author
+            .db
+            .receive_relationship_operations(&author.policy, vec![grant])
+            .await
+            .unwrap();
+        let mut replaced = article(author, &format!("{FIRST}\n\n{REPLACED}"));
+        replaced.set_id(doc.clone());
+        let updated = AutoCommitMutator::new(author.db.clone())
+            .update_as(
+                &signed_by(2),
+                "Article",
+                replaced,
+                ["body".to_owned()].into_iter().collect(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.derived.len(), 1, "one chunk made, none deleted");
+        let second = created
+            .derived
+            .iter()
+            .find(|chunk| {
+                chunk.document.as_ref().is_some_and(|doc| {
+                    doc.get("text") == Some(&NormalValue::String(SECOND.into()))
+                })
+            })
+            .unwrap()
+            .doc_id
+            .clone();
+        let both = sorted(&[&format!("{FIRST}\n\n"), SECOND]);
+        let replacing = sorted(&[&format!("{FIRST}\n\n"), REPLACED]);
+        assert_eq!(writing.chunk_texts().await, replacing);
+        assert!(writing.stores(&second).await, "kept, hidden");
+
+        let peer = peer().await;
+        peer.take_log(author).await;
+        for cid in [created.commit_cid.unwrap(), updated.commit_cid.unwrap()] {
+            assert!(peer.take_article(author, &cid, &doc).await.is_merged());
+        }
+        for chunk in created.derived.iter().chain(&updated.derived) {
+            let merged = peer.take_chunk(author, chunk).await;
+            assert!(merged.is_merged(), "{merged:?}");
+        }
+        assert_eq!(peer.chunk_texts().await, replacing);
+
+        let (_, revoke) = op(author, 1, ActionBody::Revoke(admin(&doc, 2)), &[granted]);
+        author
+            .db
+            .receive_relationship_operations(&author.policy, vec![revoke])
+            .await
+            .unwrap();
+        author.db.drain_document_judgements().await.unwrap();
+        peer.take_log(author).await;
+        for node in [&writing, &peer] {
+            assert_eq!(node.bodies().await, [format!("{FIRST}\n\n{SECOND}")]);
+            assert_eq!(node.chunk_texts().await, both);
+            let data = node
+                .run(&format!(
+                    r#"{{ {CHUNKS}(filter: {{text: {{_eq: "{SECOND}"}}}}) {{ _docID }} }}"#
+                ))
+                .await;
+            assert_eq!(data[CHUNKS][0]["_docID"], second.to_string());
+        }
+    })
+    .unwrap()
+}

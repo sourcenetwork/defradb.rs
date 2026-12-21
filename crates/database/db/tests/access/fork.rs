@@ -4,8 +4,9 @@
 //! editors, bumps `Users` to it and makes key 3 an editor, who then writes
 //! the document. Both revisions follow the genesis, so the one with the
 //! lower CID wins and the other side's bump, grant and write stop counting.
-//! A node that takes the records in, in any order, ends as one that took
-//! them in at once.
+//! The owner's other device then writes on the editor's write. A node that
+//! takes the records and blocks in, in any order, ends as one that took them
+//! in at once, holding the same blocks in the same states.
 
 use cid::Cid;
 use db::access::exchange::PolicyBundle;
@@ -70,14 +71,18 @@ enum Arrival {
     EditorsSide,
     /// The editor's write.
     EditorsWrite,
+    /// The owner's write on the editor's, made on the editors' side, which
+    /// arrives with the editor's write beneath it as a sync carries it.
+    OwnersWrite,
 }
 
-const ALL: [Arrival; 5] = [
+const ALL: [Arrival; 6] = [
     Arrival::ViewersRevision,
     Arrival::ViewersSide,
     Arrival::EditorsRevision,
     Arrival::EditorsSide,
     Arrival::EditorsWrite,
+    Arrival::OwnersWrite,
 ];
 
 /// The records of both sides, and which side wins.
@@ -221,13 +226,9 @@ async fn shown(peer: &Peer, fork: &Fork) -> Value {
         .explain_document(&fork.policy, &fork.doc)
         .await
         .unwrap();
-    // A block refused under the revisions in force is not stored when it
-    // arrives after the fork is known, and stays stored, refused, when it
-    // arrived before: the design leaves that difference open.
     let mut blocks: Vec<Value> = explained
         .blocks
         .iter()
-        .filter(|block| block.state != "refused")
         .map(|block| json!([block.cid, block.state, block.stamp]))
         .collect();
     blocks.sort_by_key(|one| one.to_string());
@@ -251,9 +252,28 @@ async fn shown(peer: &Peer, fork: &Fork) -> Value {
         ).unwrap(),
         "readers": readers,
         "blocks": blocks,
+        "heads": peer.heads(&fork.doc).await,
         "held back": held,
         "text": peer.name(&fork.doc).await,
     })
+}
+
+/// The editor's write, under the editors' grant, put where a sync puts it.
+async fn editors_write(peer: &Peer, fork: &Fork) -> (Cid, Vec<u8>) {
+    peer.block(
+        3,
+        "by the editor",
+        2,
+        &[fork.first],
+        Some(&[fork.editors_grant]),
+    )
+    .await
+}
+
+/// The owner's write on the editor's `write`, made on the editors' side.
+async fn owners_write(peer: &Peer, fork: &Fork, write: &Cid) -> (Cid, Vec<u8>) {
+    peer.block(1, "by the owner", 3, &[*write], Some(&[fork.editors_grant]))
+        .await
 }
 
 /// What a fresh node shows once `arrivals` came in that order, judging what
@@ -269,7 +289,7 @@ async fn after(fork: &Fork, arrivals: &[Arrival], eager: bool) -> Value {
             Arrival::ViewersSide => Some(&fork.viewers_side),
             Arrival::EditorsRevision => Some(&fork.editors_revision),
             Arrival::EditorsSide => Some(&fork.editors_side),
-            Arrival::EditorsWrite => None,
+            Arrival::EditorsWrite | Arrival::OwnersWrite => None,
         };
         match bundle {
             Some(bundle) => {
@@ -279,17 +299,15 @@ async fn after(fork: &Fork, arrivals: &[Arrival], eager: bool) -> Value {
                     .unwrap();
             }
             None => {
-                let (cid, bytes) = peer
-                    .block(
-                        3,
-                        "by the editor",
-                        2,
-                        &[fork.first],
-                        Some(&[fork.editors_grant]),
-                    )
-                    .await;
-                match peer.merge(&cid, &bytes, &fork.doc, 3).await {
-                    MergeOutcome::Skipped { .. } | MergeOutcome::Rejected { .. } => {}
+                let (write, bytes) = editors_write(&peer, fork).await;
+                let (cid, bytes, byte) = if *arrival == Arrival::OwnersWrite {
+                    let (cid, bytes) = owners_write(&peer, fork, &write).await;
+                    (cid, bytes, 1)
+                } else {
+                    (write, bytes, 3)
+                };
+                match peer.merge(&cid, &bytes, &fork.doc, byte).await {
+                    MergeOutcome::Skipped { .. } => {}
                     merged => assert!(merged.is_merged(), "{arrivals:?}: {merged:?}"),
                 }
             }
@@ -321,13 +339,29 @@ fn permutations(items: &[Arrival]) -> Vec<Vec<Arrival>> {
 /// The text the document reads, and who reads it, once everything is in:
 /// the side that won decides.
 fn expected_outcome(fork: &Fork, shown: &Value) {
-    let (text, readers) = if fork.editors_win {
-        (json!("by the editor"), json!([true, false, true, false]))
+    let (editors_write, readers) = if fork.editors_win {
+        ("valid", json!([true, false, true, false]))
     } else {
-        (json!("created"), json!([true, false, false, true]))
+        ("refused", json!([true, false, false, true]))
     };
-    assert_eq!(shown["text"], text, "{shown:#}");
+    assert_eq!(shown["text"], json!("by the owner"), "{shown:#}");
     assert_eq!(shown["readers"], readers, "{shown:#}");
+    let states: Vec<&Value> = shown["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|block| &block[1])
+        .collect();
+    assert_eq!(states.len(), 3, "every block is held: {shown:#}");
+    assert!(
+        states.contains(&&json!(editors_write)),
+        "the editor's write is {editors_write}: {shown:#}"
+    );
+    assert_eq!(
+        shown["heads"].as_array().unwrap().len(),
+        1,
+        "the owner's write is the one head: {shown:#}"
+    );
     let forked: Vec<&Value> = shown["revisions"]
         .as_array()
         .unwrap()
@@ -338,9 +372,11 @@ fn expected_outcome(fork: &Fork, shown: &Value) {
     assert_eq!(shown["held back"], json!([]), "{shown:#}");
 }
 
-/// Every order of the five arrivals, judging owed work after each or only
+/// Every order of the six arrivals, judging owed work after each or only
 /// at the end, with either side winning, shows what one node that took
-/// everything in at once shows.
+/// everything in at once shows: the same blocks, each in the same state,
+/// the editor's write included whether it arrived before the winning side
+/// or after it, and the same heads.
 #[test]
 #[mantra_macros::req_test("defra.acp.exchange.fork")]
 fn every_arrival_order_of_a_fork_gives_one_state() {
@@ -517,6 +553,135 @@ fn a_local_revision_that_wins_a_fork_undoes_the_bump_to_the_other_side() {
             node.db.documents_owed_judgement("Users").await.unwrap(),
             1,
             "the document is owed a judgement"
+        );
+    })
+    .unwrap()
+}
+
+/// A node that counted the editor's write learns that the viewers' side
+/// won: the write is kept, refused, set apart from the heads once the owed
+/// judgement runs, and still sent with the document. The owner then stamps
+/// the document there, and the stamp builds on the owner's first block, not
+/// on the refused write.
+#[test]
+#[mantra_macros::req_test("defra.acp.documents.refused_kept")]
+#[mantra_macros::req_test("defra.acp.exchange.fork")]
+fn a_write_refused_after_it_counted_is_set_apart_and_the_owner_stamps_on() {
+    workers::block_on(async {
+        let fork = fork(false).await;
+        let peer = peer().await;
+        owned_document(&peer).await;
+        let node = &peer.node;
+        peer.handler
+            .take_in_policy_bundle(fork.editors_side.clone())
+            .await
+            .unwrap();
+        let (write, bytes) = editors_write(&peer, &fork).await;
+        assert!(peer.merge(&write, &bytes, &fork.doc, 3).await.is_merged());
+        node.db.drain_document_judgements().await.unwrap();
+        assert_eq!(peer.heads(&fork.doc).await, vec![write]);
+        let written = peer.field_block(&write, "name").await;
+        assert!(peer
+            .field_heads(&fork.doc, "name")
+            .await
+            .contains(&written));
+
+        peer.handler
+            .take_in_policy_bundle(fork.viewers_revision.clone())
+            .await
+            .unwrap();
+        node.db.drain_document_judgements().await.unwrap();
+        assert_eq!(
+            peer.state(&fork.doc, &write).await.as_deref(),
+            Some("refused")
+        );
+        assert_eq!(peer.heads(&fork.doc).await, vec![fork.first]);
+        assert_eq!(
+            peer.field_heads(&fork.doc, "name").await,
+            vec![peer.field_block(&fork.first, "name").await],
+            "the field's head is the first block's again"
+        );
+        assert_eq!(peer.sent_heads(&fork.doc).await, vec![fork.first, write]);
+        assert_eq!(peer.name(&fork.doc).await.as_deref(), Some("created"));
+
+        let stamp = node
+            .db
+            .finalize_document(&signed_by(1), "Users", &fork.doc)
+            .await
+            .unwrap();
+        assert_eq!(peer.parents_of(&stamp).await, vec![fork.first]);
+        assert_eq!(peer.heads(&fork.doc).await, vec![stamp]);
+        assert_eq!(peer.state(&fork.doc, &stamp).await.as_deref(), Some("valid"));
+        assert_eq!(
+            peer.state(&fork.doc, &write).await.as_deref(),
+            Some("refused")
+        );
+    })
+    .unwrap()
+}
+
+/// A node that knew the winning side when the editor's write arrives keeps
+/// it, refused and apart, as the node that counted it first does; the owner
+/// stamps there on its first block.
+#[test]
+#[mantra_macros::req_test("defra.acp.documents.refused_kept")]
+#[mantra_macros::req_test("defra.acp.exchange.fork")]
+fn a_write_refused_on_arrival_is_kept_apart_and_the_owner_stamps_on() {
+    workers::block_on(async {
+        let fork = fork(false).await;
+        let peer = peer().await;
+        owned_document(&peer).await;
+        let node = &peer.node;
+        for bundle in [&fork.viewers_revision, &fork.editors_side] {
+            peer.handler
+                .take_in_policy_bundle(bundle.clone())
+                .await
+                .unwrap();
+        }
+        node.db.drain_document_judgements().await.unwrap();
+        let (write, bytes) = editors_write(&peer, &fork).await;
+        match peer.merge(&write, &bytes, &fork.doc, 3).await {
+            MergeOutcome::Skipped {
+                reason,
+                terminal: true,
+            } => assert!(reason.contains("it is kept apart"), "{reason}"),
+            other => panic!("expected the write kept apart, got {other:?}"),
+        }
+        node.db.drain_document_judgements().await.unwrap();
+        assert_eq!(
+            peer.state(&fork.doc, &write).await.as_deref(),
+            Some("refused")
+        );
+        assert_eq!(peer.heads(&fork.doc).await, vec![fork.first]);
+        assert_eq!(peer.sent_heads(&fork.doc).await, vec![fork.first, write]);
+        let stamp = node
+            .db
+            .finalize_document(&signed_by(1), "Users", &fork.doc)
+            .await
+            .unwrap();
+        assert_eq!(peer.parents_of(&stamp).await, vec![fork.first]);
+        assert_eq!(
+            after(
+                &fork,
+                &[
+                    Arrival::EditorsSide,
+                    Arrival::EditorsWrite,
+                    Arrival::ViewersRevision
+                ],
+                true
+            )
+            .await["blocks"],
+            after(
+                &fork,
+                &[
+                    Arrival::ViewersRevision,
+                    Arrival::EditorsSide,
+                    Arrival::EditorsWrite
+                ],
+                true
+            )
+            .await["blocks"],
+            "the same blocks, in the same states, either way"
         );
     })
     .unwrap()
