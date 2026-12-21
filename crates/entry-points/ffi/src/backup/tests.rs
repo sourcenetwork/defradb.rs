@@ -130,6 +130,15 @@ fn an_import_refuses_a_json_backup() {
         query(node, "{ User { name } }")["data"]["User"],
         serde_json::json!([])
     );
+    let (_foreign_directory, foreign) = file_with("not a DefraDB backup");
+    assert_eq!(
+        err(unsafe { defra_backup_import(node, foreign.as_ptr(), ptr::null(), ptr::null(), 0,) }),
+        "the file is not a DefraDB backup"
+    );
+    assert_eq!(
+        query(node, "{ User { name } }")["data"]["User"],
+        serde_json::json!([])
+    );
     close(node);
 }
 

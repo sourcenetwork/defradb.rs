@@ -81,4 +81,3 @@ pub(crate) fn set_source(doc: &mut Document, source: &Cid) -> Result<()> {
     )
     .map_err(|error| Error::Other(format!("chunk document: {error}")))
 }
-
