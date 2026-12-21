@@ -187,11 +187,11 @@ fn the_environment_uses_only_the_vera_name() {
             command.env("DEFRA_VERA_ADDRESS", value);
         }
         let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{stderr}"
         );
     }
 }
@@ -223,7 +223,7 @@ fn cli_rejects_a_trust_period_below_the_floor() {
     let configured = load(None, None);
     assert!(configured.status.success(), "{:?}", configured);
     let parsed: Config =
-        serde_yaml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        serde_saphyr::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
     assert_eq!(parsed.acp.vera_trust_period, 45);
 
     let invalid_flag = load(Some("0"), None);

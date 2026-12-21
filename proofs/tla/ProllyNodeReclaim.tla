@@ -15,12 +15,14 @@
 \* What can happen: a sweep starts by marking every node the live roots name,
 \* read from one snapshot, outside any transaction: nothing validates it, so a
 \* publication never re-runs it. The sweep keeps those marks for all its
-\* pages. For each page it scans stored node keys and marks, from a fresh
-\* snapshot, what newer roots add (`Marks::catch_up`). A page whose every key
-\* is marked is done with no transaction. Otherwise, in one short
-\* transaction, it reads the live roots, validated, marks the nodes of the
-\* roots it has not marked yet (stopping at marked nodes, whose children are
-\* marked too), deletes the page's unmarked keys, and keeps the new marks.
+\* pages until it refreshes them. For each page it scans stored node keys and
+\* marks, from a fresh snapshot, what newer roots add (`Marks::catch_up`). A
+\* page whose every key is marked is done with no transaction. Otherwise, in
+\* one short transaction, it reads the live roots, validated, marks the nodes
+\* of the roots it has not marked yet (stopping at marked nodes, whose
+\* children are marked too), deletes the page's unmarked keys, and keeps the
+\* new marks. A page that deletes nothing writes nothing, so a publication
+\* does not re-run it.
 \* Marks that outgrew their bound are replaced, before a page, by a fresh
 \* mark of the live roots (`Marks::is_full`).
 \* Meanwhile the writer edits the tree: the
@@ -400,12 +402,14 @@ RootsChanged == RootsInTxn /\ ValidateRoots /\ txnRoots # liveRoots
 Commit ==
   \* It is running.
   /\ phase = "running"
-  \* A root was published since the read: regolith refuses the commit.
-  /\ IF RootsChanged
+  \* A root was published since the read and the page stages deletes: regolith
+  \* refuses the commit. A page that deletes nothing writes nothing, so its
+  \* read is not validated and it commits at its snapshot.
+  /\ IF RootsChanged /\ Doomed # {}
        \* Nothing is deleted or marked, and the transaction will run again.
        THEN phase' = "scanned" /\ UNCHANGED <<stored, marks, badSkip>>
-       \* Otherwise the deletes land, the sweep keeps the new marks, and the
-       \* page is done.
+       \* Otherwise the deletes land (or nothing is deleted), the sweep keeps
+       \* the new marks, and the page is done.
        ELSE /\ phase' = "marked"
             /\ stored' = stored \ Doomed
             /\ marks' = marks \cup Remarked

@@ -11,7 +11,9 @@ use db::DB;
 use defra_core::block::generate_cid_from_bytes;
 use storage::corekv::{Key, Writer};
 use storage::keys::blockstore::ToMergeIndexKey;
-use storage::stores::blockstore::{marker_time, marker_value, BlockstoreTxn};
+use storage::stores::blockstore::{
+    import_marker_value, marker_imported, marker_time, marker_value, BlockstoreTxn,
+};
 use storage::RegolithStore;
 
 /// The cutoff the tests sweep at, in unix seconds.
@@ -19,7 +21,7 @@ const CUTOFF: u64 = 1_800_000_000;
 const HOUR: u64 = 3600;
 
 /// A node's database and its P2P blockstore over one store.
-fn node() -> (Arc<DB<RegolithStore>>, DefraBlockstore<RegolithStore>) {
+fn node() -> (Arc<DB>, DefraBlockstore) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     (db, DefraBlockstore::new(store, true))
@@ -30,7 +32,7 @@ fn cid(name: &str) -> Cid {
 }
 
 /// Store block `name` as a fetch would, with its mark set to `mark`.
-async fn fetched(blockstore: &DefraBlockstore<RegolithStore>, name: &str, mark: &[u8]) -> Cid {
+async fn fetched(blockstore: &DefraBlockstore, name: &str, mark: &[u8]) -> Cid {
     let block = cid(name);
     blockstore.put(&block, name.as_bytes()).await.unwrap();
     let mut txn = blockstore.new_store_txn(false).await.unwrap();
@@ -45,7 +47,7 @@ async fn fetched(blockstore: &DefraBlockstore<RegolithStore>, name: &str, mark: 
 }
 
 /// The fetch time `block`'s mark holds, or `None` when it has no mark.
-async fn mark_of(blockstore: &DefraBlockstore<RegolithStore>, block: &Cid) -> Option<Option<u64>> {
+async fn mark_of(blockstore: &DefraBlockstore, block: &Cid) -> Option<Option<u64>> {
     let txn = blockstore.new_store_txn(true).await.unwrap();
     let mark = storage::corekv::Reader::get(&*txn, &ToMergeIndexKey::new(*block).bytes())
         .await
@@ -53,7 +55,7 @@ async fn mark_of(blockstore: &DefraBlockstore<RegolithStore>, block: &Cid) -> Op
     mark.map(|value| marker_time(&value))
 }
 
-async fn sweep(db: &Arc<DB<RegolithStore>>, start: Option<Vec<u8>>, limit: usize) -> SweepReport {
+async fn sweep(db: &Arc<DB>, start: Option<Vec<u8>>, limit: usize) -> SweepReport {
     db.reclaim_orphan_blocks(CUTOFF, start, limit, &AtomicBool::new(false))
         .await
         .unwrap()
@@ -267,6 +269,41 @@ fn with_the_sweep_on_an_abandoned_fetch_goes_once_its_mark_ages() {
             blockstore.has(&merged).await.unwrap(),
             "the merged block stays"
         );
+    })
+    .unwrap()
+}
+
+/// A store written before imports tagged their marks reads as it did: a
+/// fetch's eight-byte mark holds its time and is no import's, and the sweep
+/// reclaims it once it ages as it reclaims an import's mark nobody runs.
+#[test]
+#[mantra_macros::req_test("defra.orphan_gc.import")]
+fn a_mark_written_before_imports_tagged_theirs_reads_as_a_fetch() {
+    let fetched_at = CUTOFF - HOUR;
+    assert_eq!(marker_value(fetched_at), fetched_at.to_be_bytes());
+    assert_eq!(marker_time(&marker_value(fetched_at)), Some(fetched_at));
+    assert!(!marker_imported(&marker_value(fetched_at)));
+    // A time whose last byte is the import's tag is still a fetch's.
+    assert!(!marker_imported(&marker_value(1)));
+    assert_eq!(
+        marker_time(&import_marker_value(fetched_at)),
+        Some(fetched_at)
+    );
+    assert!(marker_imported(&import_marker_value(fetched_at)));
+    assert_eq!(marker_time(&[0xff]), None);
+    assert!(!marker_imported(&[0xff]));
+
+    workers::block_on(async {
+        let (db, blockstore) = node();
+        let old = fetched(&blockstore, "old", &marker_value(fetched_at)).await;
+        let imported = fetched(&blockstore, "imported", &import_marker_value(fetched_at)).await;
+        assert_eq!(mark_of(&blockstore, &old).await, Some(Some(fetched_at)));
+
+        let report = sweep(&db, None, 100).await;
+        assert_eq!((report.scanned, report.reclaimed), (2, 2));
+        for gone in [old, imported] {
+            assert!(!blockstore.has(&gone).await.unwrap());
+        }
     })
     .unwrap()
 }

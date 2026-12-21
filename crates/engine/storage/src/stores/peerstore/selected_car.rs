@@ -44,10 +44,7 @@ impl RetryAttemptFn for Change {
     }
 }
 
-impl<S> Peerstore<S>
-where
-    S: Store + 'static,
-{
+impl Peerstore {
     /// Commit permission for exactly this peer and root before its head hint.
     /// Only a new explicit grant can restore permission after revocation.
     pub async fn grant_selected_car_root(&self, peer: &str, root: &[u8]) -> Result<()> {

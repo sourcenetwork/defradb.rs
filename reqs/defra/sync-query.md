@@ -100,7 +100,7 @@ A commit merged from a peer updates the document's entry with the new heads, inc
 # `defra.sync_query.tree.removal`: Delete, purge and truncate take the document out
 
 - **Parents:** ["defra.sync_query.tree"]
-- **Scenarios:** ["db::sync_query::tree::delete_purge_and_truncate_take_documents_out"]
+- **Scenarios:** ["db::sync_query::tree::delete_purge_and_truncate_take_documents_out", "db::sync_query::tree::a_document_created_during_a_truncate_leaves_the_tree"]
 
 Deleting a document takes it out of the tree. So do purging it and truncating its collection, which also drop the mapping from the document's short ID to its ID. A document created while its collection is being truncated, whose value the truncate deletes, leaves the tree too.
 
@@ -114,7 +114,7 @@ A query registered on a collection that already holds documents gets every match
 # `defra.sync_query.tree.migration`: A migration of the stored documents backfills again
 
 - **Parents:** ["defra.sync_query.tree"]
-- **Scenarios:** ["db::sync_query::tree::switching_the_active_version_backfills_again_and_keeps_the_filtered_fields"]
+- **Scenarios:** ["db::sync_query::tree::switching_the_active_version_backfills_again_and_keeps_the_filtered_fields", "db::sync_query::tree::patching_a_field_into_the_active_version_backfills_again", "db::sync_query::tree::activating_a_version_in_place_backfills_again", "db::sync_query::tree::adding_an_active_version_backfills_again", "db::sync_query::tree::setting_a_migration_backfills_again", "db::sync_query::tree::changing_a_transform_in_place_backfills_again"]
 
 A change that alters the documents' migrated values without writing them, namely setting the active version, activating a version or changing a transform by patch, setting a migration, or a patch that adds a version, restarts the backfill of every query on the collection in the same transaction. The query reports `backfilling` until the drain has read every document again, and its root is not complete until then.
 

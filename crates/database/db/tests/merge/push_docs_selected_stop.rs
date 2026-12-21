@@ -28,7 +28,7 @@ fn note_collection_id() -> String {
 }
 
 struct Fixture {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     selected: Vec<(String, String)>,
     peer: PeerId,
     schedule_before: Option<bytes::Bytes>,

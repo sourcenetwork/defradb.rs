@@ -25,6 +25,7 @@ use prolly::{Hash, Node};
 use rapidhash::{HashMapExt, RapidHashMap};
 
 use crate::corekv::{transact, IterOptions, Reader, RetryOptions, Store};
+use crate::dyn_store::DynStore;
 
 mod publish;
 mod reclaim;
@@ -81,19 +82,22 @@ struct Pending {
 /// Every tree in the store has one publisher, which passes the tree's
 /// complete live roots to each of its publications. Other handles may read
 /// nodes and publish other trees. Reclaim keeps what any tree's roots reach.
-pub struct ProllyNodes<S> {
-    store: Arc<S>,
+pub struct ProllyNodes {
+    store: DynStore,
     retry: RetryOptions,
     pending: Arc<RapidHashMap<Hash, Pending>>,
     pending_bytes: usize,
     generation: u64,
 }
 
-impl<S> ProllyNodes<S> {
+impl ProllyNodes {
     /// Nodes in `store`, written with their root under `retry`.
-    pub fn new(store: Arc<S>, retry: RetryOptions) -> Self {
+    pub fn new<S>(store: Arc<S>, retry: RetryOptions) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
-            store,
+            store: DynStore::from_arc(store),
             retry,
             pending: Arc::new(RapidHashMap::new()),
             pending_bytes: 0,
@@ -141,12 +145,7 @@ impl<S> ProllyNodes<S> {
             self.pending = Arc::new(RapidHashMap::new());
         }
     }
-}
 
-impl<S> ProllyNodes<S>
-where
-    S: Store + 'static,
-{
     /// Replaces the live roots of the tree `tree` names and writes the nodes
     /// they need in one commit of its own: [`Self::publication`],
     /// [`Publication::stage`] in a transaction, then [`Self::published`].
@@ -170,14 +169,9 @@ where
     /// cap the pending set or spill it under a provisional root (#4044).
     pub async fn publish(&mut self, tree: &[u8], roots: &[Hash]) -> crate::Result<()> {
         let publication = self.publication(tree, roots);
-        transact::<_, ()>(
-            &*self.store,
-            self.retry,
-            None,
-            Box::new(publication.clone()),
-        )
-        .await
-        .map_err(crate::corekv::RetryAttemptError::into_storage)?;
+        transact::<_, ()>(&self.store, self.retry, None, Box::new(publication.clone()))
+            .await
+            .map_err(crate::corekv::RetryAttemptError::into_storage)?;
         self.published(publication);
         Ok(())
     }
@@ -207,14 +201,11 @@ fn node_hash(key: &[u8]) -> Option<Hash> {
     Hash::from_slice(cid.hash().digest()).ok()
 }
 
-async fn node_keys<S>(
-    store: &S,
+async fn node_keys(
+    store: &dyn Store,
     start: Option<&[u8]>,
     limit: usize,
-) -> crate::Result<(Vec<Vec<u8>>, Option<Vec<u8>>)>
-where
-    S: Store,
-{
+) -> crate::Result<(Vec<Vec<u8>>, Option<Vec<u8>>)> {
     let mut options = IterOptions::new()
         .with_prefix(vec![PREFIX])
         .with_keys_only(true);
@@ -304,10 +295,7 @@ where
         .ok_or_else(|| node_error(prolly::Error::MissingNode(hash)))
 }
 
-impl<S> prolly::Store for ProllyNodes<S>
-where
-    S: Store + 'static,
-{
+impl prolly::Store for ProllyNodes {
     async fn get(&self, hash: &Hash) -> prolly::Result<Option<Arc<Node>>> {
         if let Some(pending) = self.pending.get(hash) {
             return Node::decode(&pending.bytes).map(|node| Some(Arc::new(node)));

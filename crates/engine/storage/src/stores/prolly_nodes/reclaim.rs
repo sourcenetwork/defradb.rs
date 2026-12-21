@@ -59,10 +59,7 @@ impl Marks {
 
     /// Marks what every tree's live roots in a fresh snapshot reach and the
     /// marks lack. Read outside any transaction, it never conflicts.
-    async fn catch_up<S>(&mut self, store: &S) -> crate::Result<()>
-    where
-        S: Store,
-    {
+    async fn catch_up(&mut self, store: &dyn Store) -> crate::Result<()> {
         let snapshot = store.new_txn(true).await.map_err(reclaim_error)?;
         let found = async {
             let roots = all_roots(&*snapshot, false).await?;
@@ -118,14 +115,11 @@ impl LiveRoots for StoredRoots {
     }
 }
 
-impl<S> ProllyNodes<S>
-where
-    S: Store + 'static,
-{
+impl ProllyNodes {
     /// Starts a sweep: marks every node the live roots reach, read from one
     /// snapshot outside any transaction, so no publication makes it read
     /// them again. Pass the marks to every page of the sweep.
-    pub async fn mark(store: &S) -> crate::Result<Marks> {
+    pub async fn mark(store: &dyn Store) -> crate::Result<Marks> {
         let mut marks = Marks::default();
         marks.catch_up(store).await?;
         marks.marked = marks.len();
@@ -140,7 +134,7 @@ where
     /// the rest of the sweep; once they outgrow their bound, the page
     /// replaces them with a fresh [`Self::mark`] first.
     pub async fn reclaim(
-        store: &S,
+        store: &dyn Store,
         marks: &mut Marks,
         start: Option<Vec<u8>>,
         limit: usize,
@@ -149,7 +143,7 @@ where
     }
 
     pub(super) async fn reclaim_with_roots<R>(
-        store: &S,
+        store: &dyn Store,
         roots: Arc<R>,
         marks: &mut Marks,
         start: Option<Vec<u8>>,

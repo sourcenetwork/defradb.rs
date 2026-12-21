@@ -8,8 +8,8 @@ use crate::collection::Collection;
 use datastore::NamespaceView;
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn write_branchable_collection_block<S>(
-    _db: &crate::database::DB<S>,
+pub(crate) async fn write_branchable_collection_block(
+    _db: &crate::database::DB,
     collection_name: &str,
     collection: &Collection,
     blockstore: &NamespaceView,
@@ -18,10 +18,7 @@ pub(crate) async fn write_branchable_collection_block<S>(
     _doc_short_id: u64,
     context: &RequestContext,
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
-) -> query::error::Result<Option<(Cid, Bytes)>>
-where
-    S: storage::corekv::Store + 'static,
-{
+) -> query::error::Result<Option<(Cid, Bytes)>> {
     if !collection.schema().is_branchable {
         return Ok(None);
     }
@@ -238,6 +235,16 @@ pub(crate) async fn register_created_doc(
     {
         let creator = identity::Did::new(creator)
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+        // Under a policy another deployment owns, the owner's home is the
+        // only one that registers: nothing is owed to this node's provider.
+        if provider.is_foreign_policy(&policy.id) {
+            return Err(query::error::QueryError::from_acp(
+                acp::Error::ForeignPolicy {
+                    policy: policy.id.clone(),
+                    operation: "creating a document".into(),
+                },
+            ));
+        }
         let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
         match provider.bind_transaction(acpstore.clone()) {
             Some(scoped) => {
@@ -537,7 +544,9 @@ async fn prepare_tagged_writes(
             .iter()
             .map(Cid::to_bytes)
             .collect();
-        let priority = heads.field_max_priority(&field.name) + 1;
+        let priority =
+            crate::block::builder::next_block_priority(heads.field_max_priority(&field.name))
+                .ok_or_else(|| execution(&"field priority overflow"))?;
         let nonce = crate::block::builder::fresh_nonce(
             Some(prepared_inputs),
             (
@@ -572,14 +581,11 @@ async fn prepare_tagged_writes(
     Ok(())
 }
 
-pub(crate) fn ensure_collection_is_active<S>(
-    db: &DB<S>,
+pub(crate) fn ensure_collection_is_active(
+    db: &DB,
     collection_name: &str,
     collection: &Collection,
-) -> query::error::Result<()>
-where
-    S: Store,
-{
+) -> query::error::Result<()> {
     let is_active = db
         .find_collection_by_id(collection.collection_id())
         .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
@@ -594,10 +600,7 @@ where
     }
 }
 
-impl<S> AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitMutator {
     /// The collection's read guard, then its definition: resolved after the
     /// guard, so a patch or an index committed under the write guard is the
     /// definition this write uses.
@@ -673,7 +676,8 @@ pub(crate) async fn archive_deleted_doc(
     let (Some(provider), Some(policy)) = (provider, collection.schema().policy.as_ref()) else {
         return Ok(());
     };
-    if !provider.stages_archive_on_delete() {
+    // A foreign policy's registration stays on its home deployment.
+    if !provider.stages_archive_on_delete() || provider.is_foreign_policy(&policy.id) {
         return Ok(());
     }
     let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);

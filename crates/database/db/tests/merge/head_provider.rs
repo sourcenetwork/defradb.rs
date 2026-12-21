@@ -183,7 +183,7 @@ fn falls_back_to_ownership_index_when_head_indexes_are_missing() {
     .unwrap()
 }
 
-async fn doc_short_id_for(db: &Arc<DB<RegolithStore>>, doc_id: &str) -> u64 {
+async fn doc_short_id_for(db: &Arc<DB>, doc_id: &str) -> u64 {
     let txn = db.new_txn(true).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
     db::docid::map::get_doc_ref(&systemstore, doc_id)
@@ -193,7 +193,7 @@ async fn doc_short_id_for(db: &Arc<DB<RegolithStore>>, doc_id: &str) -> u64 {
         .doc_short_id
 }
 
-fn make_transcript(db: &Arc<DB<RegolithStore>>, body: &str, idx: i64) -> Document {
+fn make_transcript(db: &Arc<DB>, body: &str, idx: i64) -> Document {
     let transcript = db
         .get_collection("Transcript")
         .unwrap()

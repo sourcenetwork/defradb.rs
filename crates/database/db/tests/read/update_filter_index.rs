@@ -14,11 +14,13 @@ use storage::RegolithStore;
 const DOCS: usize = 2000;
 const SDL: &str = "type Obj { objectId: String @index n: Int }";
 
-type Db = Arc<DB<CountingStore<RegolithStore>>>;
+type Store = CountingStore<RegolithStore>;
+type Db = (Arc<DB>, Arc<Store>);
 
 /// `Obj` holding `o00000` to `o01999`, each with `n: 0`.
 async fn seeded_db() -> Db {
-    let db = Arc::new(DB::new(CountingStore::new(RegolithStore::in_memory().unwrap())).unwrap());
+    let store = Arc::new(CountingStore::new(RegolithStore::in_memory().unwrap()));
+    let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await
         .unwrap();
@@ -36,18 +38,17 @@ async fn seeded_db() -> Db {
         .create_many("Obj", docs)
         .await
         .unwrap();
-    db
+    (db, store)
 }
 
 /// The objectIds `update_Obj(filter: <filter>)` returns, and the point
 /// lookups plus scanned keys it cost.
-async fn update_cost(db: &Db, filter: &str) -> (Vec<String>, usize) {
+async fn update_cost((db, store): &Db, filter: &str) -> (Vec<String>, usize) {
     let runner = query::QueryRunner::with_provider(
         LensedAutoCommitFetcher::new(db.clone()),
         db::DbCollectionProvider::new_arc(db.clone()),
     )
     .with_mutator(Arc::new(AutoCommitMutator::new(db.clone())));
-    let store = db.store();
     let before = store.point_gets() + store.keys_read();
     let response = runner
         .execute(QueryRequest::new(format!(

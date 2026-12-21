@@ -5,14 +5,13 @@ use std::sync::Arc;
 
 use datastore::BasicTxn;
 use defra_core::thread_bounds::MaybeBoxFuture;
-use rapidhash::{HashMapExt, RapidHashMap};
-use storage::corekv::Store;
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 
 use super::drain::{apply, plan, prepare, Plan, Work};
 use super::error::{Error, Result};
 use super::registry;
 use crate::database::DB;
-use crate::owed::{drain_all, Drive, Driven, Kind, Page, Planned, Target, Worked};
+use crate::owed::{drain_all, turn, Drive, Driven, Kind, Page, PageSize, Planned, Target, Worked};
 
 /// The name sync query targets carry.
 pub const KIND: &str = "sync_tree";
@@ -27,20 +26,14 @@ pub(crate) fn target(collection_root_id: u32, query: u32) -> Target {
 }
 
 /// The sync query kind, as the drain task drives it.
-pub(crate) fn kind<S>() -> Box<dyn Drive<S>>
-where
-    S: Store + 'static,
-{
+pub(crate) fn kind() -> Box<dyn Drive> {
     Box::new(Driven(Arc::new(SyncTrees)))
 }
 
 /// Keeps every sync query's tree current.
 pub(crate) struct SyncTrees;
 
-impl<S> Kind<S> for SyncTrees
-where
-    S: Store + 'static,
-{
+impl Kind for SyncTrees {
     type Plan = Plan;
     type Error = Error;
 
@@ -51,7 +44,7 @@ where
     /// Every registered query, removed ones included until their cleanup
     /// finishes, labelled with its collection's name, or with its
     /// collection's root ID once the collection is deleted.
-    async fn targets(&self, db: &DB<S>) -> Result<Vec<(String, Target)>> {
+    async fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>> {
         let snapshot = db.new_txn(true).await?;
         let read = async { registry::all(&snapshot.systemstore()?, false).await };
         let registries = read.await;
@@ -74,7 +67,7 @@ where
     /// transaction.
     async fn plan(
         &self,
-        db: &DB<S>,
+        db: &DB,
         label: &str,
         target: Target,
         page: &Page,
@@ -105,7 +98,7 @@ where
         Ok(Planned::Apply(plan))
     }
 
-    async fn prepare(&self, db: &DB<S>, plan: Plan) -> Result<Plan> {
+    async fn prepare(&self, db: &DB, plan: Plan) -> Result<Plan> {
         prepare(db, plan).await
     }
 
@@ -127,10 +120,7 @@ where
 }
 
 /// Every collection's name, by its root ID.
-pub(crate) fn collection_names<S>(db: &DB<S>) -> Result<RapidHashMap<u32, String>>
-where
-    S: Store + 'static,
-{
+pub(crate) fn collection_names(db: &DB) -> Result<RapidHashMap<u32, String>> {
     let mut names = RapidHashMap::new();
     for name in db.list_collections()? {
         if let Some(collection) = db.get_collection(&name)? {
@@ -140,10 +130,7 @@ where
     Ok(names)
 }
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Applies every write noted for every sync query, and finishes every
     /// backfill and removal, until nothing is owed but what fails, which
     /// stays owed. The first failure is returned.
@@ -151,5 +138,34 @@ where
         drain_all(self, Arc::new(SyncTrees))
             .await
             .map_err(crate::Error::from)
+    }
+
+    /// Applies up to `pages` pages of every registered query's owed work.
+    /// The drain task and [`Self::drain_sync_queries`] run every page; a
+    /// caller can stop partway to observe the saved backfill place.
+    pub async fn drain_sync_queries_pages(&self, pages: usize) -> crate::Result<()> {
+        let kind = Arc::new(SyncTrees);
+        let mut failure = None;
+        for (label, target) in kind.targets(self).await.map_err(crate::Error::from)? {
+            let report = turn(
+                self,
+                &kind,
+                &label,
+                target,
+                pages,
+                RapidHashSet::default(),
+                PageSize::default(),
+            )
+            .await;
+            let item = report
+                .failed
+                .into_iter()
+                .next()
+                .map(|(_, source)| kind.failed(&label, target, source));
+            if let Some(error) = report.broke.or(item) {
+                failure.get_or_insert(error);
+            }
+        }
+        failure.map_or(Ok(()), Err).map_err(crate::Error::from)
     }
 }

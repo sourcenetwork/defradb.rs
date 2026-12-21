@@ -5,7 +5,7 @@ use std::fmt;
 use datastore::NamespaceView;
 use schema::CollectionVersion;
 use serde_json::Value;
-use storage::corekv::{Key as _, Store};
+use storage::corekv::Key as _;
 use storage::keys::sync_query::sync_query_log;
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
 
@@ -65,10 +65,7 @@ pub struct SyncQueryStatus {
     pub complete: bool,
 }
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Registers `filter` on the collection named `collection`, or returns
     /// the query already registered with the same ID.
     pub async fn add_sync_query(&self, collection: &str, filter: Value) -> Result<SyncQuery> {

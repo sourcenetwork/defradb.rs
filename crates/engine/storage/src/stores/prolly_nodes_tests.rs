@@ -7,8 +7,8 @@ use super::{
     NODES_PER_PAGE, NODES_PER_SWEEP, RECLAIM_PERIOD,
 };
 use crate::backends::RegolithStore;
+use crate::corekv::engine_retry_options;
 use crate::corekv::Dropable as _;
-use crate::corekv::{engine_retry_options, Store};
 
 /// The cache's budget: far below the tree's size.
 const BUDGET: usize = 64 * 1024;
@@ -32,7 +32,7 @@ where
     items
 }
 
-fn nodes(store: &Arc<RegolithStore>) -> Cached<ProllyNodes<RegolithStore>> {
+fn nodes(store: &Arc<RegolithStore>) -> Cached<ProllyNodes> {
     let nodes = ProllyNodes::new(Arc::clone(store), engine_retry_options(5));
     Cached::new(nodes, BUDGET)
 }
@@ -53,17 +53,11 @@ pub(super) async fn node_keys(store: &RegolithStore) -> Vec<Vec<u8>> {
 }
 
 /// Publishes `roots` as the live roots of the tree [`TREE`].
-pub(super) async fn publish<S>(nodes: &mut ProllyNodes<S>, roots: &[Hash])
-where
-    S: Store + 'static,
-{
+pub(super) async fn publish(nodes: &mut ProllyNodes, roots: &[Hash]) {
     publish_tree(nodes, TREE, roots).await;
 }
 
-pub(super) async fn publish_tree<S>(nodes: &mut ProllyNodes<S>, tree: &[u8], roots: &[Hash])
-where
-    S: Store + 'static,
-{
+pub(super) async fn publish_tree(nodes: &mut ProllyNodes, tree: &[u8], roots: &[Hash]) {
     nodes.publish(tree, roots).await.unwrap();
 }
 

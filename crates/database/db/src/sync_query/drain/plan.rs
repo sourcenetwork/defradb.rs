@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use datastore::NamespaceView;
 use rapidhash::RapidHashSet;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 use storage::keys::doc_id_index::decode_doc_short_id_prefix;
 use storage::keys::sync_query::{sync_query_log, sync_query_member_prefix};
 
@@ -28,17 +28,14 @@ const YIELD_EVERY: u32 = 256;
 /// when nothing is owed. `collection` is the collection's active version,
 /// which only a removed query's cleanup does without. Reads one snapshot;
 /// the apply validates what it decided on.
-pub(crate) async fn plan<S>(
-    db: &DB<S>,
+pub(crate) async fn plan(
+    db: &DB,
     collection: Option<&Collection>,
     root_id: u32,
     query: u32,
     size: PageSize,
     skip: &RapidHashSet<u64>,
-) -> Result<Option<Plan>>
-where
-    S: Store + 'static,
-{
+) -> Result<Option<Plan>> {
     let snapshot = db.new_txn(true).await?;
     let planned = async {
         let views = Views {
@@ -53,18 +50,15 @@ where
     planned
 }
 
-async fn plan_on<S>(
-    db: &DB<S>,
+async fn plan_on(
+    db: &DB,
     views: &Views,
     collection: Option<&Collection>,
     root_id: u32,
     query: u32,
     size: PageSize,
     skip: &RapidHashSet<u64>,
-) -> Result<Option<Plan>>
-where
-    S: Store + 'static,
-{
+) -> Result<Option<Plan>> {
     let registry = Registry::load(&views.systemstore, root_id).await?;
     let Some(registered) = registry.query(query) else {
         return Ok(None);

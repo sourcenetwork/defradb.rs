@@ -21,6 +21,7 @@
 //! - `commits`: Commits query handling
 
 mod arrivals;
+pub(crate) mod atomic;
 mod chunk_access;
 mod commits;
 mod commits_height;
@@ -43,6 +44,7 @@ mod json_conflicts;
 mod json_conflicts_tests;
 mod mutation;
 mod mutation_inputs;
+mod nac_scope;
 mod owner_confirmation;
 mod owners;
 mod pinned;
@@ -58,11 +60,15 @@ mod prepare_parse_tests;
 mod query;
 mod remembered;
 mod remote_authority;
+mod scoped_fetcher;
+#[cfg(test)]
+#[path = "scoped_fetcher_install_tests.rs"]
+mod scoped_fetcher_install_tests;
 mod se_transport;
 #[cfg(test)]
 mod similarity_validation_tests;
 mod strict_access;
-mod turn;
+pub(crate) mod turn;
 #[cfg(test)]
 mod txn_schema_reuse_tests;
 #[cfg(test)]
@@ -166,17 +172,14 @@ impl DocumentACP for NoOpDocumentAcp {
 }
 
 /// Query runner that executes GraphQL queries against storage.
-pub struct QueryRunner<F, R = NoOpTransactionRegistry>
-where
-    F: DocFetcher,
-    R: TransactionRegistry,
-{
+#[derive(Clone)]
+pub struct QueryRunner {
     /// Document fetcher for storage access (used for non-transactional queries)
-    pub(crate) fetcher: Arc<F>,
+    pub(crate) fetcher: Arc<dyn DocFetcher>,
     /// Collection provider for on-demand schema resolution
     pub(crate) collection_provider: Arc<dyn CollectionProvider>,
     /// Transaction registry for transaction lifecycle management
-    pub(crate) registry: Arc<R>,
+    pub(crate) registry: Arc<dyn TransactionRegistry>,
     /// Document mutator for mutation operations (optional)
     pub(crate) mutator: Option<Arc<dyn DocMutator>>,
     /// Collection truncator for local hard-delete mutations (optional).
@@ -212,6 +215,19 @@ where
     pub(crate) introspection_cache: Arc<introspection::cache::IntrospectionSchemaCache>,
     /// Parent cuts keyed by text digest and splitter settings.
     pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
+    /// The `@chunk` cutters this node cuts with.
+    pub(crate) cutters: chunk_split::split::Cutters,
+    /// The collections the request's access walk decided, when a backstop
+    /// must refuse a read of any other collection
+    /// ([`scoped_fetcher::ScopedFetcher`]). Set only when node access control
+    /// is on, the walk decided a collection, and the caller holds no
+    /// node-wide `get-collection`.
+    pub(crate) backstop: Option<Arc<scoped_fetcher::DecidedCollections>>,
+    /// A test's replacement for the set a walk's decided set installs, so a
+    /// runner-level test can tell the backstop's refusal from the walk's and
+    /// fail when an install point goes missing.
+    #[cfg(test)]
+    pub(crate) backstop_doctor: Option<Arc<BackstopDoctor>>,
     /// Optional embedded `sagax` vectorized/JIT query runtime.
     pub(crate) sagax: Option<Arc<crate::sagax_bridge::SagaxRuntime>>,
     /// Whether this runner executes inside an explicit transaction rather than
@@ -232,194 +248,23 @@ where
 #[cfg(feature = "testing")]
 type PlanReady = dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync;
 
-impl<F, R> Clone for QueryRunner<F, R>
-where
-    F: DocFetcher,
-    R: TransactionRegistry,
-{
-    fn clone(&self) -> Self {
-        Self {
-            fetcher: self.fetcher.clone(),
-            collection_provider: self.collection_provider.clone(),
-            registry: self.registry.clone(),
-            mutator: self.mutator.clone(),
-            collection_truncator: self.collection_truncator.clone(),
-            acp: self.acp.clone(),
-            acp_registration_projection: self.acp_registration_projection.clone(),
-            lens_store: self.lens_store.clone(),
-            query_timeout: self.query_timeout,
-            deadline_pool: self.deadline_pool.clone(),
-            query_limits: self.query_limits,
-            se_transport: self.se_transport.clone(),
-            retry_inputs: self.retry_inputs.clone(),
-            read_validator: self.read_validator.clone(),
-            write_validator: self.write_validator.clone(),
-            introspection_cache: self.introspection_cache.clone(),
-            chunk_cuts: self.chunk_cuts.clone(),
-            sagax: self.sagax.clone(),
-            in_explicit_txn: self.in_explicit_txn,
-            committed_collection_provider: self.committed_collection_provider.clone(),
-            context: self.context.clone(),
-            #[cfg(feature = "testing")]
-            plan_ready: self.plan_ready.clone(),
-        }
-    }
-}
+#[cfg(test)]
+type BackstopDoctor = dyn Fn(
+        Option<Arc<scoped_fetcher::DecidedCollections>>,
+    ) -> Option<Arc<scoped_fetcher::DecidedCollections>>
+    + Send
+    + Sync;
 
-impl<F> QueryRunner<F, NoOpTransactionRegistry>
-where
-    F: DocFetcher + 'static,
-{
-    /// Create a new query runner with the given fetcher and collections.
-    ///
-    /// This creates a runner without transaction support. Use `with_registry`
-    /// to enable transaction support.
-    pub fn new(fetcher: F, collections: Vec<CollectionVersion>) -> Self {
-        Self {
-            fetcher: Arc::new(fetcher),
-            collection_provider: Arc::new(StaticCollectionProvider::new(collections)),
-            registry: Arc::new(NoOpTransactionRegistry),
-            mutator: None,
-            collection_truncator: None,
-            acp: Arc::new(NoOpDocumentAcp),
-            acp_registration_projection: None,
-            lens_store: None,
-            query_timeout: 30,
-            deadline_pool: None,
-            query_limits: QueryLimits::default(),
-            read_validator: None,
-            write_validator: None,
-            retry_inputs: None,
-            #[cfg(feature = "testing")]
-            plan_ready: None,
-            se_transport: None,
-            introspection_cache: Default::default(),
-            chunk_cuts: Default::default(),
-            sagax: None,
-            in_explicit_txn: false,
-            committed_collection_provider: None,
-            context: None,
-        }
-    }
-
-    /// Create a new query runner with a collection provider.
-    ///
-    /// This creates a runner without transaction support. The provider is used
-    /// to resolve collections on-demand, enabling dynamic schema updates.
-    pub fn with_provider(fetcher: F, provider: Arc<dyn CollectionProvider>) -> Self {
-        Self {
-            fetcher: Arc::new(fetcher),
-            collection_provider: provider,
-            registry: Arc::new(NoOpTransactionRegistry),
-            mutator: None,
-            collection_truncator: None,
-            acp: Arc::new(NoOpDocumentAcp),
-            acp_registration_projection: None,
-            lens_store: None,
-            query_timeout: 30,
-            deadline_pool: None,
-            query_limits: QueryLimits::default(),
-            read_validator: None,
-            write_validator: None,
-            retry_inputs: None,
-            #[cfg(feature = "testing")]
-            plan_ready: None,
-            se_transport: None,
-            introspection_cache: Default::default(),
-            chunk_cuts: Default::default(),
-            sagax: None,
-            in_explicit_txn: false,
-            committed_collection_provider: None,
-            context: None,
-        }
-    }
-}
-
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
-    /// Create a new query runner with transaction support.
-    ///
-    /// This uses a static collection provider for backward compatibility.
-    /// For dynamic schema updates, use `with_registry_and_provider`.
-    pub fn with_registry(fetcher: F, collections: Vec<CollectionVersion>, registry: R) -> Self {
-        Self {
-            fetcher: Arc::new(fetcher),
-            collection_provider: Arc::new(StaticCollectionProvider::new(collections)),
-            registry: Arc::new(registry),
-            mutator: None,
-            collection_truncator: None,
-            acp: Arc::new(NoOpDocumentAcp),
-            acp_registration_projection: None,
-            lens_store: None,
-            query_timeout: 30,
-            deadline_pool: None,
-            query_limits: QueryLimits::default(),
-            read_validator: None,
-            write_validator: None,
-            retry_inputs: None,
-            #[cfg(feature = "testing")]
-            plan_ready: None,
-            se_transport: None,
-            introspection_cache: Default::default(),
-            chunk_cuts: Default::default(),
-            sagax: None,
-            in_explicit_txn: false,
-            committed_collection_provider: None,
-            context: None,
-        }
-    }
-
-    /// Create a new query runner with transaction support and a collection provider.
-    ///
-    /// This is the recommended constructor for production use. The provider resolves
-    /// collections on-demand from the database, ensuring newly added schemas are
-    /// immediately available for queries.
-    pub fn with_registry_and_provider(
-        fetcher: F,
+impl QueryRunner {
+    /// Create a new query runner from dynamically dispatched fetcher, provider,
+    /// and transaction registry handles.
+    pub fn from_dyn(
+        fetcher: Arc<dyn DocFetcher>,
         provider: Arc<dyn CollectionProvider>,
-        registry: R,
+        registry: Arc<dyn TransactionRegistry>,
     ) -> Self {
         Self {
-            fetcher: Arc::new(fetcher),
-            collection_provider: provider,
-            registry: Arc::new(registry),
-            mutator: None,
-            collection_truncator: None,
-            acp: Arc::new(NoOpDocumentAcp),
-            acp_registration_projection: None,
-            lens_store: None,
-            query_timeout: 30,
-            deadline_pool: None,
-            query_limits: QueryLimits::default(),
-            read_validator: None,
-            retry_inputs: None,
-            #[cfg(feature = "testing")]
-            plan_ready: None,
-            write_validator: None,
-            se_transport: None,
-            introspection_cache: Default::default(),
-            chunk_cuts: Default::default(),
-            sagax: None,
-            in_explicit_txn: false,
-            committed_collection_provider: None,
-            context: None,
-        }
-    }
-
-    /// Create a new query runner with a shared transaction registry.
-    ///
-    /// Use this when you need to share the registry with other components
-    /// (e.g., for transaction-aware migration configuration).
-    pub fn with_arc_registry_and_provider(
-        fetcher: F,
-        provider: Arc<dyn CollectionProvider>,
-        registry: Arc<R>,
-    ) -> Self {
-        Self {
-            fetcher: Arc::new(fetcher),
+            fetcher,
             collection_provider: provider,
             registry,
             mutator: None,
@@ -431,18 +276,101 @@ where
             deadline_pool: None,
             query_limits: QueryLimits::default(),
             read_validator: None,
+            write_validator: None,
             retry_inputs: None,
             #[cfg(feature = "testing")]
             plan_ready: None,
-            write_validator: None,
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
+            backstop: None,
+            #[cfg(test)]
+            backstop_doctor: None,
             sagax: None,
             in_explicit_txn: false,
             committed_collection_provider: None,
             context: None,
         }
+    }
+
+    /// Create a new query runner with the given fetcher and collections.
+    ///
+    /// This creates a runner without transaction support. Use `with_registry`
+    /// to enable transaction support.
+    pub fn new<F>(fetcher: F, collections: Vec<CollectionVersion>) -> Self
+    where
+        F: DocFetcher + 'static,
+    {
+        Self::from_dyn(
+            Arc::new(fetcher),
+            Arc::new(StaticCollectionProvider::new(collections)),
+            Arc::new(NoOpTransactionRegistry),
+        )
+    }
+
+    /// Create a new query runner with a collection provider.
+    ///
+    /// This creates a runner without transaction support. The provider is used
+    /// to resolve collections on-demand, enabling dynamic schema updates.
+    pub fn with_provider<F>(fetcher: F, provider: Arc<dyn CollectionProvider>) -> Self
+    where
+        F: DocFetcher + 'static,
+    {
+        Self::from_dyn(
+            Arc::new(fetcher),
+            provider,
+            Arc::new(NoOpTransactionRegistry),
+        )
+    }
+
+    /// Create a new query runner with transaction support.
+    ///
+    /// This uses a static collection provider for backward compatibility.
+    /// For dynamic schema updates, use `with_registry_and_provider`.
+    pub fn with_registry<F, R>(fetcher: F, collections: Vec<CollectionVersion>, registry: R) -> Self
+    where
+        F: DocFetcher + 'static,
+        R: TransactionRegistry,
+    {
+        Self::from_dyn(
+            Arc::new(fetcher),
+            Arc::new(StaticCollectionProvider::new(collections)),
+            Arc::new(registry),
+        )
+    }
+
+    /// Create a new query runner with transaction support and a collection provider.
+    ///
+    /// This is the recommended constructor for production use. The provider resolves
+    /// collections on-demand from the database, ensuring newly added schemas are
+    /// immediately available for queries.
+    pub fn with_registry_and_provider<F, R>(
+        fetcher: F,
+        provider: Arc<dyn CollectionProvider>,
+        registry: R,
+    ) -> Self
+    where
+        F: DocFetcher + 'static,
+        R: TransactionRegistry,
+    {
+        Self::from_dyn(Arc::new(fetcher), provider, Arc::new(registry))
+    }
+
+    /// Create a new query runner with a shared transaction registry.
+    ///
+    /// Use this when you need to share the registry with other components
+    /// (e.g., for transaction-aware migration configuration).
+    pub fn with_arc_registry_and_provider<F, R>(
+        fetcher: F,
+        provider: Arc<dyn CollectionProvider>,
+        registry: Arc<R>,
+    ) -> Self
+    where
+        F: DocFetcher + 'static,
+        R: TransactionRegistry,
+    {
+        Self::from_dyn(Arc::new(fetcher), provider, registry)
     }
 
     /// Set the document mutator for mutation operations.
@@ -524,6 +452,17 @@ where
             mutator.set_document_acp(acp.clone());
         }
         self.acp = acp;
+        self
+    }
+
+    /// Cuts chunks with the `@chunk` cutters of this node, `cutters`. A runner
+    /// given other cutters starts with a fresh cut cache, so a cut cached under
+    /// the cutters it no longer has is never read back.
+    pub fn with_cutters(mut self, cutters: chunk_split::split::Cutters) -> Self {
+        if !self.cutters.same_as(&cutters) {
+            self.chunk_cuts = Default::default();
+        }
+        self.cutters = cutters;
         self
     }
 
@@ -624,6 +563,28 @@ where
         Ok(readable)
     }
 
+    /// What hides `collection`'s documents from `identity`: the same
+    /// decision a plan's permission filter makes for a row of it, for the
+    /// reads that happen outside a plan. `None` when nothing hides any.
+    pub(crate) fn read_gate(
+        &self,
+        identity: Option<&Did>,
+        collection: &CollectionVersion,
+    ) -> Option<crate::plan::ReadGate> {
+        crate::plan::ReadGate::new(
+            crate::plan::AcpRead::bind(
+                &self.acp,
+                identity.cloned(),
+                self.context().dac_bypass(),
+                self.context().strict_access_reads(),
+                collection,
+            ),
+            self.app_read_check(identity.cloned(), collection),
+            self.acp_registration_projection.clone(),
+            self.retry_inputs.clone(),
+        )
+    }
+
     pub(crate) fn app_read_check(
         &self,
         identity: Option<Did>,
@@ -654,6 +615,53 @@ where
     pub fn with_query_timeout(mut self, timeout_secs: u64) -> Self {
         self.query_timeout = timeout_secs;
         self
+    }
+
+    /// This runner with the walk's decided set installed: every read it makes
+    /// through [`Self::read_fetcher`] is refused outside the set.
+    pub(crate) fn with_backstop(
+        mut self,
+        decided: Arc<scoped_fetcher::DecidedCollections>,
+    ) -> Self {
+        self.backstop = Some(decided);
+        self
+    }
+
+    /// Replace the set each path installs for the walk's decided set, for a
+    /// test that must tell the backstop's refusal from the walk's.
+    #[cfg(test)]
+    pub(crate) fn with_backstop_doctor(mut self, doctor: Arc<BackstopDoctor>) -> Self {
+        self.backstop_doctor = Some(doctor);
+        self
+    }
+
+    /// The set `walked` installs under this request's reads, if any: the
+    /// walk's own, unless a test doctor's it.
+    pub(crate) fn installable_backstop(
+        &self,
+        walked: &nac_scope::WalkedTargets,
+    ) -> Option<Arc<scoped_fetcher::DecidedCollections>> {
+        #[cfg(test)]
+        if let Some(doctor) = &self.backstop_doctor {
+            return doctor(walked.backstop());
+        }
+        walked.backstop()
+    }
+
+    /// The fetcher this request's reads go through: this runner's own, or the
+    /// same one behind the walk's backstop when the request has a decided set
+    /// (see [`scoped_fetcher`]). With no backstop it is a plain share of the
+    /// runner's fetcher.
+    pub(crate) fn read_fetcher(&self) -> Arc<dyn DocFetcher> {
+        let inner: Arc<dyn DocFetcher> = self.fetcher.clone();
+        self.guard(inner)
+    }
+
+    /// `inner` under this request's backstop, when it has one. A path reading
+    /// through a transaction's or a batch's own fetcher wraps that fetcher
+    /// here, so the guard sees the transaction's reads.
+    pub(crate) fn guard(&self, inner: Arc<dyn DocFetcher>) -> Arc<dyn DocFetcher> {
+        scoped_fetcher::guarded(self.backstop.as_ref(), inner)
     }
 
     /// Set the pool that owns off-worker deadline timers for this runner.
@@ -716,6 +724,7 @@ where
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(crate) fn transaction_collection_provider(
         &self,
         handle: &crate::txn::TransactionHandle,

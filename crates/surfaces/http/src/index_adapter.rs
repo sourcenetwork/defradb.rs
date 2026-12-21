@@ -9,23 +9,16 @@ use defra_core::RequestContext;
 
 use crate::router::{IndexFieldInfo, IndexInfo, IndexOperations};
 use schema::IndexedFieldDescription;
-use storage::corekv::Store;
 
 /// Adapter that implements IndexOperations using the database.
-pub struct IndexAdapter<S>
-where
-    S: Store,
-{
-    database: Arc<db::DB<S>>,
+pub struct IndexAdapter {
+    database: Arc<db::DB>,
     /// The request this adapter serves, for one bound to it.
     context: Option<RequestContext>,
 }
 
-impl<S> IndexAdapter<S>
-where
-    S: Store + 'static,
-{
-    pub fn new(database: Arc<db::DB<S>>) -> Self {
+impl IndexAdapter {
+    pub fn new(database: Arc<db::DB>) -> Self {
         Self {
             database,
             context: None,
@@ -36,16 +29,13 @@ where
         RequestContext::bound_or_ambient(self.context.as_ref())
     }
 
-    pub fn new_arc(database: Arc<db::DB<S>>) -> Arc<dyn IndexOperations> {
+    pub fn new_arc(database: Arc<db::DB>) -> Arc<dyn IndexOperations> {
         Arc::new(Self::new(database))
     }
 }
 
 #[async_trait]
-impl<S> IndexOperations for IndexAdapter<S>
-where
-    S: Store + 'static,
-{
+impl IndexOperations for IndexAdapter {
     fn bind_request(&self, context: &RequestContext) -> Option<Arc<dyn IndexOperations>> {
         Some(Arc::new(Self {
             database: Arc::clone(&self.database),

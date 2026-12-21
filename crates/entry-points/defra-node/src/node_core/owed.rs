@@ -21,7 +21,7 @@ use defra_core::{RequestContext, TxnId};
 use identity::Did;
 
 use super::NodeCore;
-use crate::{Error, Result, SignerCredential};
+use crate::{run_on_pool, Error, Result, SignerCredential};
 
 /// Whose entries a caller may see.
 enum Reader {
@@ -85,11 +85,9 @@ impl NodeCore<'_> {
                 "only an actor and the node read what the actor owes",
             ));
         }
-        self.node
-            .on_acp(
-                move || async move { Ok(acp.owed_entries(acp::OwedFilter::Actor(&actor)).await?) },
-            )
-            .await
+        run_on_pool!(self.node.acp_pool(), async move {
+            Ok(acp.owed_entries(acp::OwedFilter::Actor(&actor)).await?)
+        })
     }
 
     /// Send what `actor` owes the document ACP provider now: the
@@ -121,26 +119,22 @@ impl NodeCore<'_> {
                 "only an actor and the node send what the actor owes",
             ));
         }
-        self.node
-            .on_acp(move || async move {
-                let owed = acp.owed_entries(acp::OwedFilter::Actor(&actor)).await?;
-                let registrations: Vec<acp::AcpObject<'_>> = owed
-                    .iter()
-                    .filter(|entry| entry.sendable && entry.what == acp::OwedWhat::Registration)
-                    // The owed record keeps the relationships a gated create
-                    // derived, and the redrive sends it as recorded.
-                    .map(|entry| {
-                        acp::AcpObject::new(&entry.policy_id, &entry.resource, &entry.object)
-                    })
-                    .collect();
-                // A registration or change that is not sent stays owed, with the
-                // reason in the listing returned below.
-                drop(acp.redrive_registrations(&registrations).await);
-                acp.settle_owed_changes(acp::OwedScope::Actor(&actor))
-                    .await?;
-                Ok(acp.owed_entries(acp::OwedFilter::Actor(&actor)).await?)
-            })
-            .await
+        run_on_pool!(self.node.acp_pool(), async move {
+            let owed = acp.owed_entries(acp::OwedFilter::Actor(&actor)).await?;
+            let registrations: Vec<acp::AcpObject<'_>> = owed
+                .iter()
+                .filter(|entry| entry.sendable && entry.what == acp::OwedWhat::Registration)
+                // The owed record keeps the relationships a gated create
+                // derived, and the redrive sends it as recorded.
+                .map(|entry| acp::AcpObject::new(&entry.policy_id, &entry.resource, &entry.object))
+                .collect();
+            // A registration or change that is not sent stays owed, with the
+            // reason in the listing returned below.
+            drop(acp.redrive_registrations(&registrations).await);
+            acp.settle_owed_changes(acp::OwedScope::Actor(&actor))
+                .await?;
+            Ok(acp.owed_entries(acp::OwedFilter::Actor(&actor)).await?)
+        })
     }
 
     /// Send everything the node owes the document ACP provider once: every
@@ -152,42 +146,40 @@ impl NodeCore<'_> {
     #[cfg(feature = "embedded-vera")]
     pub(crate) async fn send_all_owed_acp(&self) -> Result<()> {
         let acp = self.node.ops().document_acp;
-        self.node
-            .on_acp(move || async move {
-                let (registrations, changes) = acp.drain_owed_once().await?;
-                let retry = registrations.wants_another_pass() || changes.wants_another_pass();
-                if retry {
-                    acp.schedule_owed_retry(true);
-                }
-                match acp.owed_count().await {
-                    Ok(remaining) => tracing::info!(
-                        registrations_settled = registrations.settled,
-                        registrations_left = registrations.failed,
-                        registrations_retryable = registrations.retryable,
-                        changes_settled = changes.settled,
-                        provider_unavailable =
-                            registrations.provider_unavailable || changes.provider_unavailable,
-                        retry_scheduled = retry,
-                        owed_retryable = remaining.retryable(),
-                        owed_parked = remaining.parked(),
-                        owed_total = remaining.total(),
-                        "Sent what the node owed its document ACP provider"
-                    ),
-                    Err(error) => tracing::warn!(
-                        registrations_settled = registrations.settled,
-                        registrations_left = registrations.failed,
-                        registrations_retryable = registrations.retryable,
-                        changes_settled = changes.settled,
-                        provider_unavailable =
-                            registrations.provider_unavailable || changes.provider_unavailable,
-                        retry_scheduled = retry,
-                        %error,
-                        "Sent what the node owed its document ACP provider, but could not count remaining owed entries"
-                    ),
-                }
-                Ok(())
-            })
-            .await
+        run_on_pool!(self.node.acp_pool(), async move {
+            let (registrations, changes) = acp.drain_owed_once().await?;
+            let retry = registrations.wants_another_pass() || changes.wants_another_pass();
+            if retry {
+                acp.schedule_owed_retry(true);
+            }
+            match acp.owed_count().await {
+                Ok(remaining) => tracing::info!(
+                    registrations_settled = registrations.settled,
+                    registrations_left = registrations.failed,
+                    registrations_retryable = registrations.retryable,
+                    changes_settled = changes.settled,
+                    provider_unavailable =
+                        registrations.provider_unavailable || changes.provider_unavailable,
+                    retry_scheduled = retry,
+                    owed_retryable = remaining.retryable(),
+                    owed_parked = remaining.parked(),
+                    owed_total = remaining.total(),
+                    "Sent what the node owed its document ACP provider"
+                ),
+                Err(error) => tracing::warn!(
+                    registrations_settled = registrations.settled,
+                    registrations_left = registrations.failed,
+                    registrations_retryable = registrations.retryable,
+                    changes_settled = changes.settled,
+                    provider_unavailable =
+                        registrations.provider_unavailable || changes.provider_unavailable,
+                    retry_scheduled = retry,
+                    %error,
+                    "Sent what the node owed its document ACP provider, but could not count remaining owed entries"
+                ),
+            }
+            Ok(())
+        })
     }
 
     /// Wait, for at most `deadline`, until what the committed transaction
@@ -209,44 +201,42 @@ impl NodeCore<'_> {
     ) -> Result<acp::OwedWait> {
         let reader = self.owed_reader(context)?;
         let acp = self.node.ops().document_acp;
-        self.node
-            .on_acp(move || async move {
-                // An actor's wait is for its own entries: another's neither
-                // show in it nor keep it.
-                let only = match &reader {
-                    Reader::Node => None,
-                    Reader::Actor(actor) => Some(actor),
-                };
-                let wait = match workers::timeout(deadline, acp.await_owed(txn.route, only)).await {
-                    Ok(wait) => wait?,
-                    // The wait is dropped with whatever it was submitting still
-                    // in flight, as a commit that stops waiting leaves it.
-                    Err(workers::Error::TimedOut) => {
-                        let mut left = acp
-                            .owed_entries(acp::OwedFilter::Transaction(txn.route))
-                            .await?;
-                        left.retain(|entry| reader.reads(acp.as_ref(), &entry.actor));
-                        match left.is_empty() {
-                            true => acp::OwedWait::Settled,
-                            false if left.iter().any(|entry| entry.sendable) => {
-                                acp::OwedWait::Pending {
-                                    entries: left,
-                                    provider_unavailable: false,
-                                }
+        run_on_pool!(self.node.acp_pool(), async move {
+            // An actor's wait is for its own entries: another's neither
+            // show in it nor keep it.
+            let only = match &reader {
+                Reader::Node => None,
+                Reader::Actor(actor) => Some(actor),
+            };
+            let wait = match workers::timeout(deadline, acp.await_owed(txn.route, only)).await {
+                Ok(wait) => wait?,
+                // The wait is dropped with whatever it was submitting still
+                // in flight, as a commit that stops waiting leaves it.
+                Err(workers::Error::TimedOut) => {
+                    let mut left = acp
+                        .owed_entries(acp::OwedFilter::Transaction(txn.route))
+                        .await?;
+                    left.retain(|entry| reader.reads(acp.as_ref(), &entry.actor));
+                    match left.is_empty() {
+                        true => acp::OwedWait::Settled,
+                        false if left.iter().any(|entry| entry.sendable) => {
+                            acp::OwedWait::Pending {
+                                entries: left,
+                                provider_unavailable: false,
                             }
-                            false => acp::OwedWait::Parked(left),
                         }
+                        false => acp::OwedWait::Parked(left),
                     }
-                    Err(error) => {
-                        return Err(query::QueryError::execution(format!(
-                            "could not wait for owed ACP changes: {error}"
-                        ))
-                        .into())
-                    }
-                };
-                Ok(wait)
-            })
-            .await
+                }
+                Err(error) => {
+                    return Err(query::QueryError::execution(format!(
+                        "could not wait for owed ACP changes: {error}"
+                    ))
+                    .into())
+                }
+            };
+            Ok(wait)
+        })
     }
 
     /// Hand the node a fresh credential for one owed registration or one
@@ -290,32 +280,30 @@ impl NodeCore<'_> {
         let caller = context.identity().unwrap_or_default().to_owned();
         let acp = self.node.ops().document_acp;
         let entry = entry.clone();
-        self.node
-            .on_acp(move || async move {
-                let unknown = || acp::Error::OwedEntryNotFound {
-                    entry: entry.to_string(),
-                    actor: caller.clone(),
-                };
-                let owed = acp
-                    .owed_entries(acp::OwedFilter::Entry(&entry))
-                    .await?
-                    .pop()
-                    .filter(|owed| reader.reads(acp.as_ref(), &owed.actor))
-                    .ok_or_else(unknown)?;
-                // The credential is carried for the entry's actor and no one
-                // else, under the spelling the entry keeps it in. It is to be
-                // recorded and used when no request is there to vouch for it,
-                // so it counts only where the provider gives the node something
-                // to check it against: the requirement a verified write makes.
-                let carried = credential.carried_by(
-                    RequestContext::default().with_transactional_authority_required(),
-                    owed.actor.as_str(),
-                );
-                Ok(acp::bound_to_request(&acp, &carried)
-                    .reauthorize_owed(&owed.actor, &entry)
-                    .await?)
-            })
-            .await
+        run_on_pool!(self.node.acp_pool(), async move {
+            let unknown = || acp::Error::OwedEntryNotFound {
+                entry: entry.to_string(),
+                actor: caller.clone(),
+            };
+            let owed = acp
+                .owed_entries(acp::OwedFilter::Entry(&entry))
+                .await?
+                .pop()
+                .filter(|owed| reader.reads(acp.as_ref(), &owed.actor))
+                .ok_or_else(unknown)?;
+            // The credential is carried for the entry's actor and no one
+            // else, under the spelling the entry keeps it in. It is to be
+            // recorded and used when no request is there to vouch for it,
+            // so it counts only where the provider gives the node something
+            // to check it against: the requirement a verified write makes.
+            let carried = credential.carried_by(
+                RequestContext::default().with_transactional_authority_required(),
+                owed.actor.as_str(),
+            );
+            Ok(acp::bound_to_request(&acp, &carried)
+                .reauthorize_owed(&owed.actor, &entry)
+                .await?)
+        })
     }
 
     /// Give up the relationship change at place `seq` of the node's queue,
@@ -349,8 +337,8 @@ impl NodeCore<'_> {
             }
         };
         let acp = self.node.ops().document_acp;
-        self.node
-            .on_acp(move || async move { Ok(acp.abandon_owed_change(&actor, seq).await?) })
-            .await
+        run_on_pool!(self.node.acp_pool(), async move {
+            Ok(acp.abandon_owed_change(&actor, seq).await?)
+        })
     }
 }

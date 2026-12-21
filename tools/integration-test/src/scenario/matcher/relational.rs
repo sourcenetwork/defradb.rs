@@ -6,8 +6,8 @@ use serde_json::{json, Map, Value};
 use super::branchable::branchable_create_graph;
 use super::explain::{match_explain_graph, match_explain_scan};
 use super::scalar::{
-    match_current_timestamp, match_length, match_nonempty, match_pinc_address, match_similarity,
-    not_plain_cbor_string, valid_doc_id,
+    match_current_timestamp, match_hybrid_pinc_address, match_length, match_nonempty,
+    match_pinc_address, match_similarity, not_plain_cbor_string, valid_doc_id,
 };
 use super::{contains_matcher, Bindings, Options};
 use crate::scenario::number::json_eq;
@@ -161,11 +161,17 @@ impl Engine<'_> {
             "currentTimestamp" => match_current_timestamp(got, Utc::now()) && next(current),
             "nonemptyString" => got.as_str().is_some_and(|s| !s.is_empty()) && next(current),
             "pincAddress" => match_pinc_address(got) && next(current),
+            "hybridPincAddress" => match_hybrid_pinc_address(got) && next(current),
             "nonempty" => match_nonempty(got) && next(current),
             "positive" => got.as_f64().is_some_and(|n| n > 0.0) && next(current),
             "atLeast" => {
                 let floor = w.get("value").and_then(Value::as_f64).unwrap_or_default();
                 got.as_f64().is_some_and(|n| n >= floor) && next(current)
+            }
+            "numberText" => {
+                got.as_number()
+                    .is_some_and(|number| number.to_string() == string_of("value"))
+                    && next(current)
             }
             "length" => match_length(&w["value"], got) && next(current),
             "substring" => {

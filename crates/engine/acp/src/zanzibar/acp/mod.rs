@@ -22,19 +22,13 @@ pub const UPDATER_RELATION: &str = "updater";
 pub const DELETER_RELATION: &str = "deleter";
 pub const ADMIN_RELATION: &str = "admin";
 
-pub struct ZanzibarDocumentACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
-    store: Arc<S>,
-    engine: PolicyCache<S>,
+pub struct ZanzibarDocumentACP {
+    store: Arc<dyn ZanzibarStore>,
+    engine: PolicyCache,
 }
 
-impl<S> ZanzibarDocumentACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
-    pub fn new(store: Arc<S>) -> Self {
+impl ZanzibarDocumentACP {
+    pub fn new(store: Arc<dyn ZanzibarStore>) -> Self {
         Self {
             store: store.clone(),
             engine: PolicyCache::new(store),
@@ -43,10 +37,7 @@ where
 
     /// An ACP over `store` (a transaction or a scope) that shares this one's
     /// policy snapshot, so a policy is read and parsed once per process.
-    fn scoped<T>(&self, store: Arc<T>) -> ZanzibarDocumentACP<T>
-    where
-        T: ZanzibarStore + ?Sized + 'static,
-    {
+    fn scoped(&self, store: Arc<dyn ZanzibarStore>) -> ZanzibarDocumentACP {
         ZanzibarDocumentACP {
             engine: self.engine.sharing(store.clone()),
             store,
@@ -111,7 +102,7 @@ where
         &self,
         policy_id: &str,
         resource_name: &str,
-    ) -> Result<zanzibar::PermissionEngine<S>> {
+    ) -> Result<zanzibar::PermissionEngine> {
         loop {
             let before = self.engine.snapshot();
             if before.lookup.has_policy(policy_id) {

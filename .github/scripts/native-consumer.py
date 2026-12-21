@@ -72,6 +72,8 @@ UNIT_NAMES = (
     "follow::effect::tests::an_archive_and_other_requests_are_told_apart",
     "follow::effect::tests::a_transfer_is_read_back_with_its_new_owner_and_its_delegation",
     "follow::effect::tests::registrations_and_relationship_changes_are_read_back_with_their_delegation",
+    "follow::holder::tests::a_revision_of_another_term_is_accepted_from_any_listed_device",
+    "follow::holder::tests::a_revision_of_the_certified_term_signed_by_another_device_is_refused",
     "follow::journal::tests::a_failed_write_leaves_what_the_journal_reports_as_it_was",
     "follow::journal::tests::a_gap_in_the_sequences_is_refused",
     "follow::journal::tests::a_journal_begun_for_a_worker_that_signed_before_cannot_vouch_for_those_requests",
@@ -121,8 +123,13 @@ UNIT_NAMES = (
     "follow::tests::a_void_within_the_journal_after_pruning_is_checked",
     "follow::tests::every_term_is_a_new_epoch_for_cached_decisions",
     "follow::tests::whatever_names_a_request_sent_again_learns_what_it_came_to",
+    "foreign_home_trust::tests::a_block_signed_by_a_device_the_committee_does_not_list_is_refused",
+    "foreign_home_trust::tests::a_committee_of_another_genesis_is_refused",
+    "foreign_home_trust::tests::a_homes_committee_of_epoch_zero_verifies_its_blocks_with_no_key_before_it",
+    "foreign_home_trust::tests::a_trust_whose_commitment_differs_is_refused_before_any_read",
     "header_catchup::tests::a_failed_head_lookup_keeps_the_subscription_opened_first",
     "header_catchup::tests::a_head_older_than_the_light_clients_freshness_limit_is_not_sent",
+    "outcome_note::tests::a_failed_staging_cleanup_does_not_mask_the_primary_write_error",
     "outcome_note::tests::a_note_of_another_version_is_refused",
     "outcome_note::tests::a_noted_outcome_is_revised_to_what_a_replay_came_to",
     "outcome_note::tests::a_recorded_hash_reads_its_own_outcome_and_no_other",
@@ -131,6 +138,7 @@ UNIT_NAMES = (
     "outcome_note::tests::an_outcome_survives_a_reopen_and_the_oldest_is_pushed_out",
     "provider::audience_tests::a_provider_checks_the_genesis_identity_it_reports",
     "provider::assignments::tests::position_floor_rejects_replays_and_accepts_a_verified_new_term",
+    "provider::bound_registration::tests::startup_legacy_and_twin_cannot_send_a_bound_request",
     "provider::exact_relationship::tests::a_previous_owners_grant_is_not_issued_by_the_new_owner",
     "provider::exact_relationship::tests::a_proof_at_another_root_answers_nothing",
     "provider::exact_relationship::tests::an_absent_owner_refuses_as_a_registered_document_does",
@@ -144,7 +152,33 @@ UNIT_NAMES = (
     "provider::exact_relationship::tests::real_light_client_reconciles_synchronously_and_maps_overtaken_errors",
     "provider::exact_relationship::tests::stale_cached_policy_root_evicts_and_succeeds_on_next_attempt",
     "provider::exact_relationship::tests::unauthorized_target_returns_denied_despite_concurrent_object_error",
+    "provider::foreign::tests::a_decision_at_another_state_is_not_kept_under_the_requested_key",
+    "provider::foreign::tests::a_home_is_read_only_once_its_genesis_is_proven",
+    "provider::foreign::home_tests::the_observer_keeps_an_unread_home_provable",
+    "provider::foreign::home_tests::the_observer_keeps_the_anchor_a_read_recorded_while_it_proved",
+    "provider::foreign::home_tests::an_answer_in_another_term_is_asked_again_and_never_counts",
+    "provider::foreign::home_tests::an_answer_at_another_historys_revision_never_counts",
+    "provider::foreign::home_tests::a_home_that_changes_history_during_a_read_refuses_the_answer",
+    "provider::foreign::home_tests::an_answer_at_a_stale_revision_is_unavailable",
+    "provider::foreign::home_tests::an_owner_answer_is_reused_within_its_verified_state",
+    "provider::foreign::home_tests::a_newer_answer_keeps_the_held_revision_readable",
+    "provider::foreign::home_tests::a_newer_owner_answer_is_not_cached_under_the_requested_state",
+    "provider::foreign::home_tests::an_answer_at_a_superseded_root_is_asked_again",
+    "provider::foreign::home_tests::an_answer_at_a_newer_proven_revision_counts",
+    "provider::foreign::home_tests::a_record_of_the_home_stays_cached_while_its_root_is_unchanged",
+    "provider::foreign::home_tests::a_cached_record_at_an_unchanged_root_is_read_at_the_fresh_height",
+    "provider::foreign::home_tests::a_home_that_changes_to_another_history_is_refused_for_good",
+    "provider::foreign::home_tests::a_home_on_the_configured_history_is_read_at_each_new_revision",
+    "provider::foreign::home_tests::a_home_serving_another_history_is_refused_before_any_evidence",
     "provider::genesis::tests::a_genesis_identity_is_taken_only_from_a_proven_first_block",
+    "provider::lineage::tests::a_revision_beyond_the_genesis_span_is_proven_from_an_anchor",
+    "provider::lineage::tests::a_proof_that_verifies_neither_genesis_is_retryable",
+    "provider::lineage::tests::a_read_that_started_earlier_does_not_drop_a_kept_anchor",
+    "provider::lineage::tests::a_pruned_home_proves_from_an_anchor_it_retains",
+    "provider::lineage::tests::a_revision_in_an_epoch_the_home_has_not_proven_is_unavailable",
+    "provider::lineage::tests::a_revision_is_proven_from_the_newest_anchor_below_it",
+    "provider::lineage::tests::an_anchor_a_later_term_voided_refuses_nothing",
+    "provider::lineage::tests::another_history_under_the_same_key_is_refused",
     "provider::owed_request::tests::a_recorded_hash_names_the_request_and_bytes_alone_do_not",
     "provider::owed_request::tests::without_a_hash_the_bytes_name_the_request",
     "provider::reach::tests::a_transport_failure_is_told_from_an_answer",
@@ -161,6 +195,8 @@ UNIT_NAMES = (
     "provider::terms::tests::a_check_that_failed_closed_says_why_even_with_nothing_replayed",
     "provider::terms::tests::a_lost_policy_creation_is_named_with_its_creator",
     "provider::terms::tests::the_event_keeps_what_is_owed_again_and_the_cut_of_its_term",
+    "provider::signer_tests::a_create_left_in_the_journal_is_reported_for_its_policy",
+    "provider::signer_tests::a_pending_hybrid_create_is_reported_for_its_policy",
     "provider::signer_tests::a_signature_vera_rs_would_refuse_is_never_sent",
     "provider::signer_tests::the_drainer_sends_nothing_while_the_provider_is_not_admitted",
     "provider::signer_tests::the_provider_signs_its_delegations_through_its_signer",
@@ -174,6 +210,7 @@ UNIT_NAMES = (
     "provider::transport_tests::an_invalid_trusted_key_is_refused_before_a_transport_is_used",
     "provider::verified::tests::a_decision_the_chain_overtook_is_asked_again",
     "provider::verified::tests::a_late_read_is_told_from_a_wrong_one",
+    "provider::verified::tests::a_non_followed_startup_waits_for_the_stream_alone",
     "provider::verified::tests::a_read_at_a_stale_revision_fails_once_the_patience_is_spent",
     "provider::verified::tests::a_read_at_a_stale_revision_waits_for_the_next_and_is_answered",
     "provider::verified::tests::a_read_overtaken_at_every_ask_returns_the_refusal_after_the_last",
@@ -181,18 +218,35 @@ UNIT_NAMES = (
     "provider::verified::tests::a_read_the_node_answered_late_is_asked_again_until_answered",
     "provider::verified::tests::a_read_the_node_answered_late_once_is_answered_on_the_wall_clock",
     "provider::verified::tests::a_slow_busy_node_spends_patience_early",
+    "provider::verified::tests::a_stream_header_ends_the_startup_race_while_the_witness_waits",
     "provider::verified::tests::another_node_error_is_returned_at_the_first_ask",
     "provider::verified::tests::any_other_error_is_returned_at_the_first_ask",
     "provider::verified::tests::busy_retries_of_two_readers_are_spread",
     "provider::verified::tests::busy_retries_stay_within_patience",
     "provider::verified::tests::late_and_overtaken_answers_are_counted_apart",
+    "provider::verified::tests::missed_startup_challenges_back_off_and_the_local_witness_ends_the_race",
     "provider::verified::tests::reconcile_overtaken_root_uses_head_when_already_caught_up_and_handles_terms",
     "provider_commands::request_bearer_tests::a_remote_identity_acts_with_the_token_its_request_carries",
     "provider_commands::request_bearer_tests::the_node_holds_a_registered_local_key_and_not_a_request_token",
     "receipt_wait::tests::a_header_verified_while_the_request_is_sent_still_ends_the_wait",
     "receipt_wait::tests::a_receipt_is_asked_for_at_the_next_verified_height_and_not_after_a_sleep",
     "receipt_wait::tests::with_no_header_each_wait_ends_at_its_fallback_and_an_unheard_send_is_sent_again",
+    "provider::sealed_bulletin::tests::a_new_holder_below_the_old_head_requires_a_new_term_check",
+    "provider::tests::staged_worker_requires_a_binding_proof_at_the_certified_holder_advance",
+    "worker::tests::a_failed_reservation_rename_removes_only_its_staging_file",
+    "worker::tests::a_fresh_sdk_signer_cannot_adopt_an_old_reservation",
+    "worker::tests::a_worker_reopened_without_a_retained_keyring_activates_a_certified_rotation",
+    "worker::tests::an_old_backup_keeps_its_journal_identity_but_can_miss_an_attempt",
+    "worker::tests::an_unbound_pending_wire_cannot_be_retagged",
+    "worker::tests::configured_hybrid_signing_keeps_the_pending_command_and_sequence",
+    "worker::tests::enrollment_reconciliation_requires_the_exact_first_generation_key",
+    "worker::tests::handoff_outlives_the_sdk_slot_and_replay_journal",
+    "worker::tests::journal_identity_distinguishes_a_new_directory_using_the_same_signer",
     "worker::tests::pending_request_and_identity_survive_reopen",
+    "worker::tests::pending_rotation_keeps_the_signature_of_the_key_it_replaces",
+    "worker::tests::reservation_recovers_before_an_identical_caller_can_use_the_slot",
+    "worker::tests::uncertain_reservation_write_disables_the_worker_until_reopen",
+    "worker::tests::worker_reopen_cleans_the_reservation_orphan_before_allowing_use",
 )
 UNIT_TESTS = tuple("vera_rs::" + name for name in UNIT_NAMES)
 LIVE_CASES = (
@@ -287,18 +341,36 @@ def git_pins(text):
 def sdk_versions(text):
     """Return the version of every published SDK crate a manifest depends on.
 
-    A crate must be declared as `name = "x.y.z"`. Any other form, and the crate under another name
-    (`package = "..."`), is refused, not skipped.
+    A crate must be declared as `name = "x.y.z"` or, under any name, as `{ version = "x.y.z" }`
+    with optional `features` and `default-features`: a crate may disable unneeded default features
+    or enable a test-only feature on a dev-dependency. Any other form, a crate under another name
+    without a version, and one crate declared at two versions are refused, not skipped. A crate's
+    versions are returned once, however many times it is declared.
     """
-    versions = []
+    versions = {}
     for name, spec in dependencies(text):
         crate = spec.get("package", name) if isinstance(spec, dict) else name
         if crate not in SDK_CRATES:
             continue
-        if not isinstance(spec, str) or re.fullmatch(r"\d+\.\d+\.\d+", spec) is None:
+        if isinstance(spec, str):
+            version = spec
+        elif isinstance(spec, dict) and not set(spec) - {"package", "version", "features", "default-features"}:
+            version = spec.get("version")
+            features = spec.get("features", [])
+            default_features = spec.get("default-features", True)
+            if (
+                not isinstance(features, list)
+                or not all(isinstance(feature, str) for feature in features)
+                or not isinstance(default_features, bool)
+            ):
+                version = None
+        else:
+            version = None
+        if not isinstance(version, str) or re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
             raise Guard("published native SDK declarations must be plain versions")
-        versions.append(spec)
-    return versions
+        if versions.setdefault(crate, version) != version:
+            raise Guard("a published native SDK crate is declared at two versions")
+    return list(versions.values())
 
 
 def light_client_versions(text):

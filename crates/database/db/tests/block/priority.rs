@@ -10,14 +10,10 @@ use query::fetcher::CommitsQueryOptions;
 use std::sync::Arc;
 use storage::corekv::IterOptions;
 use storage::corekv::Key;
-use storage::corekv::Store;
 use storage::keys::HeadstorePriorityKey;
 use storage::RegolithStore;
 
-async fn count_priority_entries<S>(txn: &DbTxn<S>) -> usize
-where
-    S: Store,
-{
+async fn count_priority_entries(txn: &DbTxn) -> usize {
     let headstore = txn.headstore().unwrap();
     let mut iter = headstore
         .iterator(IterOptions::new().with_prefix(b"/p/".to_vec()))
@@ -31,10 +27,7 @@ where
     count
 }
 
-async fn has_priority_index_marker<S>(txn: &DbTxn<S>) -> bool
-where
-    S: Store,
-{
+async fn has_priority_index_marker(txn: &DbTxn) -> bool {
     txn.headstore()
         .unwrap()
         .get(COMMIT_PRIORITY_INDEX_MARKER_KEY)
