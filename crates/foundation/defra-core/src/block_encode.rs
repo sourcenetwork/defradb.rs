@@ -17,23 +17,23 @@ use crate::block::{
 };
 use crate::Result;
 
-const UNSIGNED: u8 = 0;
-const NEGATIVE: u8 = 1;
-const BYTES: u8 = 2;
-const TEXT: u8 = 3;
-const ARRAY: u8 = 4;
-const MAP: u8 = 5;
-const TAG: u8 = 6;
+pub(crate) const UNSIGNED: u8 = 0;
+pub(crate) const NEGATIVE: u8 = 1;
+pub(crate) const BYTES: u8 = 2;
+pub(crate) const TEXT: u8 = 3;
+pub(crate) const ARRAY: u8 = 4;
+pub(crate) const MAP: u8 = 5;
+pub(crate) const TAG: u8 = 6;
 
 /// The simple value `true`.
-const TRUE: u8 = 0xf5;
+pub(crate) const TRUE: u8 = 0xf5;
 
 /// The DAG-CBOR tag of a CID.
-const CID_TAG: u64 = 42;
+pub(crate) const CID_TAG: u64 = 42;
 
 /// Where an encoding pass puts its bytes: a counter for the sizing pass, the
 /// buffer for the writing pass.
-trait Sink {
+pub(crate) trait Sink {
     fn put(&mut self, bytes: &[u8]);
     fn cid(&mut self, cid: &Cid) -> Result<()>;
 }
@@ -100,7 +100,7 @@ pub(crate) fn encode(block: &Block) -> Option<Result<Vec<u8>>> {
 }
 
 /// A data item's head: its major type and its argument, shortest form.
-fn head<S>(sink: &mut S, major: u8, value: u64)
+pub(crate) fn head<S>(sink: &mut S, major: u8, value: u64)
 where
     S: Sink,
 {
@@ -123,7 +123,7 @@ where
     }
 }
 
-fn text<S>(sink: &mut S, value: &str)
+pub(crate) fn text<S>(sink: &mut S, value: &str)
 where
     S: Sink,
 {
@@ -131,7 +131,7 @@ where
     sink.put(value.as_bytes());
 }
 
-fn bytes<S>(sink: &mut S, value: &[u8])
+pub(crate) fn bytes<S>(sink: &mut S, value: &[u8])
 where
     S: Sink,
 {
@@ -149,7 +149,7 @@ where
     }
 }
 
-fn cid<S>(sink: &mut S, cid: &Cid) -> Result<()>
+pub(crate) fn cid<S>(sink: &mut S, cid: &Cid) -> Result<()>
 where
     S: Sink,
 {
