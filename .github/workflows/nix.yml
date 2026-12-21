@@ -35,9 +35,12 @@ permissions:
 
 concurrency:
   # A pull request and a manual run on its branch share a group, so a push
-  # cancels the manual run; main, the queue and scheduled runs keep their own.
-  # The source repository keeps two forks' same-named branches apart.
-  group: nix-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
+  # cancels the manual run. Runs on main are keyed by commit: a schedule and a
+  # manual run only share a group when they test the same commit, and
+  # cancel-in-progress is off on main, so neither cancels the other. The
+  # source repository keeps two forks' same-named branches apart, and a pull
+  # request whose head repository is gone (a deleted fork) uses its PR number.
+  group: nix-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || github.repository }}-${{ github.head_ref || github.ref_name }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' && github.ref != 'refs/heads/main' }}
 
 jobs:

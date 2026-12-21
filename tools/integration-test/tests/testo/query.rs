@@ -335,5 +335,6 @@ mod simple {
     mod with_version_cid_doc_ids;
     mod with_version_cid_long_history;
     mod with_version_cid_merged;
+    mod with_version_nested;
     mod with_version_order;
 }

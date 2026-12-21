@@ -1491,6 +1491,15 @@ mod tests {
         let memory = |args: &[String]| args.windows(2).any(|pair| pair == ["--store", "memory"]);
         let by_file = launch(Some("datastore:\n  store: regolith\n"), &[], false);
         assert!(!memory(&by_file), "{by_file:?}");
+        let by_file_with_unknown_mapping = launch(
+            Some("datastore: {store: regolith}\nextra: {[a, b]: c}\n"),
+            &[],
+            false,
+        );
+        assert!(
+            !memory(&by_file_with_unknown_mapping),
+            "{by_file_with_unknown_mapping:?}"
+        );
         let by_flag = launch(None, &["--store", "regolith"], false);
         assert!(!memory(&by_flag), "{by_flag:?}");
         let unnamed = launch(Some("net:\n  p2p_disabled: true\n"), &[], false);
