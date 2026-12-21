@@ -77,6 +77,7 @@ fn a_subscribed_peer_never_receives_a_document_its_node_cannot_read() {
         actions: vec![
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: on("db0"),
                 ..Default::default()
@@ -84,6 +85,7 @@ fn a_subscribed_peer_never_receives_a_document_its_node_cannot_read() {
             .into(),
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: on("db1"),
                 ..Default::default()

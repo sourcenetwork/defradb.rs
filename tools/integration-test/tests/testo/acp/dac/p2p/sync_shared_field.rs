@@ -18,6 +18,7 @@ fn acp_p2_p_sync_shared_field_block_access_to_first_doc() {
         actions: vec![
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db0".into()),
@@ -28,6 +29,7 @@ fn acp_p2_p_sync_shared_field_block_access_to_first_doc() {
             .into(),
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db1".into()),
@@ -359,6 +361,7 @@ fn acp_p2_p_sync_shared_field_block_access_to_second_doc() {
         actions: vec![
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db0".into()),
@@ -369,6 +372,7 @@ fn acp_p2_p_sync_shared_field_block_access_to_second_doc() {
             .into(),
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db1".into()),

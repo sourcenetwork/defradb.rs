@@ -268,6 +268,7 @@ fn acp_p2_p_branchable_collection_shared_reader_can_read_on_peer_local_acp() {
         actions: vec![
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db0".into()),
@@ -278,6 +279,7 @@ fn acp_p2_p_branchable_collection_shared_reader_can_read_on_peer_local_acp() {
             .into(),
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db1".into()),
@@ -619,6 +621,7 @@ fn acp_p2_p_branchable_collection_synced_with_node_collection_access_local_acp()
         actions: vec![
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db0".into()),
@@ -629,6 +632,7 @@ fn acp_p2_p_branchable_collection_synced_with_node_collection_access_local_acp()
             .into(),
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db1".into()),

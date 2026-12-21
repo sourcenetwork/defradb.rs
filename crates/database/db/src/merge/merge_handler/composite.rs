@@ -325,22 +325,27 @@ impl DbMergeHandler {
                 ));
             }
 
-            if self.composite_merge_hook().is_some_and(|hook| {
-                crate::merge::unsigned::refuses_unsigned(
+            if let Some(hook) = self.composite_merge_hook() {
+                if crate::merge::unsigned::refuses_unsigned(
                     hook.refuses_unsigned(collection.schema()),
                     collection.schema(),
                     block,
-                )
-            }) {
-                tracing::warn!(
-                    %cid,
-                    %doc_id,
-                    collection = %collection.name(),
-                    "Refusing an unsigned document of a collection under a policy"
-                );
-                return Ok(CompositeMergePreparation::Complete(MergeOutcome::rejected(
-                    MergeOutcome::UNSIGNED_UNDER_POLICY,
-                )));
+                ) {
+                    tracing::warn!(
+                        %cid,
+                        %doc_id,
+                        collection = %collection.name(),
+                        "Refusing an unsigned document of a collection under a policy"
+                    );
+                    let reason = if hook.supports_transactions() {
+                        MergeOutcome::UNSIGNED_UNDER_LOCAL_POLICY
+                    } else {
+                        MergeOutcome::UNSIGNED_UNDER_POLICY
+                    };
+                    return Ok(CompositeMergePreparation::Complete(MergeOutcome::rejected(
+                        reason,
+                    )));
+                }
             }
 
             // A restore is not a replicated write: a downsample source's

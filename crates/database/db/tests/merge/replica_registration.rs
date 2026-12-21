@@ -463,6 +463,42 @@ fn a_local_provider_registers_a_replica_without_opting_it_in() {
 }
 
 #[test]
+fn a_signing_local_provider_registers_the_signer_of_a_create_without_a_creator() {
+    workers::block_on(async {
+        let receiver = local_receiver(None).await;
+        let source = Source::in_local_mode().await;
+        let signer = key();
+
+        let (doc, genesis) = source.create(&signer, "Alice").await;
+        assert_eq!(
+            source
+                .acp()
+                .get_doc_owner(POLICY, RESOURCE, &doc)
+                .await
+                .unwrap(),
+            Some(signer.did.clone()),
+            "the creating node registers the signing identity"
+        );
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        assert_eq!(
+            receiver
+                .acp()
+                .get_doc_owner(POLICY, RESOURCE, &doc)
+                .await
+                .unwrap(),
+            Some(signer.did.clone()),
+            "the receiver registers the same verified signer"
+        );
+        assert!(reads(&receiver, &doc, acp::Identity::Authenticated(signer.did)).await);
+        assert!(!reads(&receiver, &doc, acp::Identity::Anonymous).await);
+    })
+    .unwrap()
+}
+
+#[test]
 fn a_local_provider_checks_replicated_updates_against_the_owner_policy() {
     workers::block_on(async {
         let receiver = local_receiver(None).await;
@@ -530,18 +566,75 @@ fn a_local_provider_waits_for_a_genesis_and_refuses_unsigned_changes() {
         let unsigned = source.unsigned(vec![genesis.0], 3).await;
         assert_eq!(
             receiver.receive(&source, &doc, &unsigned).await,
-            MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_POLICY)
+            MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_LOCAL_POLICY)
         );
         let (unsigned_doc, unsigned_genesis) = source.create_unsigned("Unsigned").await;
         assert_eq!(
             receiver
                 .receive_anonymous(&source, &unsigned_doc, &unsigned_genesis)
                 .await,
-            MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_POLICY)
+            MergeOutcome::rejected(MergeOutcome::UNSIGNED_UNDER_LOCAL_POLICY)
         );
         assert!(!receiver.holds(&unsigned_doc).await);
     })
     .unwrap()
+}
+
+#[test]
+fn a_local_provider_registers_an_empty_signed_genesis() {
+    workers::block_on(async {
+        let receiver = local_receiver(None).await;
+        let source = Source::open().await;
+        let owner = key();
+        let (doc, genesis) = source.create_empty(&owner).await;
+
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        assert_eq!(
+            receiver
+                .acp()
+                .get_doc_owner(POLICY, RESOURCE, &doc)
+                .await
+                .unwrap(),
+            Some(owner.did)
+        );
+        assert!(receiver.holds(&doc).await);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_local_provider_keeps_a_restored_owner_instead_of_registering_the_genesis_signer() {
+    workers::block_on(async {
+        let receiver = local_receiver(None).await;
+        let source = Source::open().await;
+        let signer = key();
+        let restored_owner = key();
+        let (doc, genesis) = source.create(&signer, "Alice").await;
+        receiver
+            .acp()
+            .register_doc_object(&restored_owner.did, POLICY, RESOURCE, &doc, &[])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            receiver
+                .receive_restore(&source, &doc, &genesis, &signer.did)
+                .await,
+            MergeOutcome::Merged
+        );
+        assert_eq!(
+            receiver
+                .acp()
+                .get_doc_owner(POLICY, RESOURCE, &doc)
+                .await
+                .unwrap(),
+            Some(restored_owner.did)
+        );
+    })
+    .unwrap();
 }
 
 /// With a local provider a collection the host opted into genesis read

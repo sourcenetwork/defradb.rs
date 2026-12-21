@@ -146,7 +146,8 @@ impl DbMergeHandler {
             return Ok(None);
         }
 
-        if state.field_values.is_empty() && !state.parked_fields {
+        let is_genesis_block = context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty);
+        if state.field_values.is_empty() && !state.parked_fields && !is_genesis_block {
             return Ok(None);
         }
 
@@ -286,7 +287,7 @@ impl DbMergeHandler {
             .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
 
         if old_doc.is_none() && !doc_is_tombstoned {
-            if context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
+            if is_genesis_block {
                 if let (Some(provider), Some(policy), Some(signer)) = (
                     self.db.document_acp(),
                     collection.schema().policy.as_ref(),
@@ -311,7 +312,8 @@ impl DbMergeHandler {
                     } else {
                         // A local provider registers every signed protected
                         // genesis's signer as owner in this transaction. A
-                        // host opt-in still decides the initial reader.
+                        // host opt-in still decides the initial reader. A CAR
+                        // restore keeps the backup's relationships instead.
                         let access = crate::document_projection::genesis_read_access(
                             datastore,
                             collection.name(),
@@ -321,7 +323,7 @@ impl DbMergeHandler {
                         .map_err(MergeError::Database)?;
                         let local_default = provider.supports_transactions()
                             && !provider.is_foreign_policy(&policy.id);
-                        if access.is_some() || local_default {
+                        if !context.metadata.is_restore && (access.is_some() || local_default) {
                             if let Some(scoped) = provider.bind_transaction(acpstore) {
                                 let signer = identity::Did::new(signer)
                                     .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
