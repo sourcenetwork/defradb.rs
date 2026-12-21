@@ -164,6 +164,15 @@ where
                     },
                 )
                 .await?;
+                super::announce::stamp_on_commit(
+                    &super::announce::Publish::of(&db),
+                    |callback| txn.on_commit(callback),
+                    &collection,
+                    &doc_id,
+                    written.cid,
+                    &written.block,
+                    context.creator().map(str::to_owned),
+                )?;
                 Ok(written.cid)
             })
         })

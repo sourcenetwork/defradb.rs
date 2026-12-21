@@ -9,6 +9,7 @@
 //! rebuilt by replaying its valid blocks, its indexes following the
 //! difference. A refused block is never stored.
 
+mod announce;
 pub(crate) mod auto_stamp;
 mod error;
 mod explain;

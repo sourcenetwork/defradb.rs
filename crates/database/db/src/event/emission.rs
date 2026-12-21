@@ -102,6 +102,39 @@ pub(crate) fn register_update_event_callback<S>(
 where
     S: Store + 'static,
 {
+    register_update_event_on(
+        |callback| txn.on_commit(callback),
+        bus,
+        broadcaster,
+        release,
+        TxnBroadcastEvent {
+            collection_name,
+            collection_id,
+            doc_id,
+            doc_cid,
+            doc_block,
+            document_json,
+            collection_block,
+            creator_did,
+            follows,
+        },
+        origin,
+    )
+}
+
+/// [`register_update_event_callback`] for `event`, registering its
+/// callbacks through `on_commit`: for a transaction that is not a `DbTxn`.
+pub(crate) fn register_update_event_on<F>(
+    on_commit: F,
+    bus: Option<&Arc<dyn Bus>>,
+    broadcaster: Option<&Arc<dyn TxnBroadcaster>>,
+    release: Option<&Arc<dyn LocalCommitRelease>>,
+    event: TxnBroadcastEvent,
+    origin: Option<String>,
+) -> Result<()>
+where
+    F: Fn(OnCommit) -> Result<()>,
+{
     if bus.is_none() && broadcaster.is_none() && release.is_none() {
         return Ok(());
     }
@@ -112,18 +145,7 @@ where
         .is_some()
         .then(|| Arc::new(regolith::sync::Event::new()));
     let handed = delivered.clone();
-    let event = TxnBroadcastEvent {
-        collection_name,
-        collection_id,
-        doc_id,
-        doc_cid,
-        doc_block,
-        document_json,
-        collection_block,
-        creator_did,
-        follows,
-    };
-    txn.on_commit(OnCommit::Ordered(Box::new(move || {
+    on_commit(OnCommit::Ordered(Box::new(move || {
         if let Some(bus) = &bus {
             bus.publish(Message::update(
                 Update::new(
@@ -159,7 +181,7 @@ where
         }
     })))?;
     if let Some(delivered) = delivered {
-        txn.on_commit(OnCommit::Async(Box::new(move || {
+        on_commit(OnCommit::Async(Box::new(move || {
             Box::pin(async move { delivered.wait().await })
         })))?;
     }

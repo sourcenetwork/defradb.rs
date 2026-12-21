@@ -105,6 +105,8 @@ pub(crate) struct Plan {
     release: Option<Release>,
     /// The signatures of the stamps on the heads the plan read.
     signatures: PreparedInputMemo,
+    /// Where a stamp is published once it commits, as a local write is.
+    publish: super::announce::Publish,
 }
 
 impl<S> Kind<S> for AutoStamp
@@ -189,6 +191,7 @@ where
             requests: db.owed.requests.clone(),
             release: db.local_commit_release().cloned(),
             signatures,
+            publish: super::announce::Publish::of(db),
         }))
     }
 
@@ -289,6 +292,15 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
                 plan.release.as_ref(),
             )
             .await?;
+            super::announce::stamp_on_commit(
+                &plan.publish,
+                |callback| txn.on_commit_shared(callback).map_err(crate::Error::from),
+                &collection,
+                &doc_id,
+                written.cid,
+                &written.block,
+                plan.context.creator().map(str::to_owned),
+            )?;
         }
     } else {
         worked.moved.extend(plan.docs.iter().copied());
