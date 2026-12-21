@@ -21,9 +21,11 @@ use wasmtime::Module;
 
 use tracing::{debug, info};
 
-use crate::engine::{CompiledModule, Pipeline, ThreadTicks, TickSource, WasmSandboxConfig};
+use crate::engine::{
+    declare, CompiledModule, Pipeline, ThreadTicks, TickSource, WasmSandboxConfig,
+};
 use crate::store::{first_output, LensDocResultStream, LensDocStream, TransformId, TransformStore};
-use crate::{Error, LensConfig, LensDoc, LensModule, Result};
+use crate::{Error, LensConfig, LensDoc, LensModule, ModuleScope, Result};
 use shared_engine::SharedEngine;
 
 mod shared_engine;
@@ -35,6 +37,8 @@ pub struct WasmTransformStore {
     engine: SharedEngine,
     modules: HopscotchMap<TransformId, Pipeline, RandomState>,
     configs: HopscotchMap<TransformId, LensConfig, RandomState>,
+    /// Each lens's module declarations, read on first use.
+    scopes: HopscotchMap<TransformId, Arc<[ModuleScope]>, RandomState>,
 }
 
 impl WasmTransformStore {
@@ -63,6 +67,7 @@ impl WasmTransformStore {
             engine: SharedEngine::new(sandbox, ticks)?,
             modules: HopscotchMap::with_hasher(RandomState::default()),
             configs: HopscotchMap::with_hasher(RandomState::default()),
+            scopes: HopscotchMap::with_hasher(RandomState::default()),
         })
     }
 
@@ -71,6 +76,7 @@ impl WasmTransformStore {
             engine: self.engine.clone(),
             modules: HopscotchMap::with_hasher(RandomState::default()),
             configs: HopscotchMap::with_hasher(RandomState::default()),
+            scopes: HopscotchMap::with_hasher(RandomState::default()),
         }
     }
 
@@ -312,6 +318,24 @@ impl TransformStore for WasmTransformStore {
         first_output(output).await
     }
 
+    /// Read once per lens: two first calls that race may both read it, and
+    /// the same bytes declare the same scope.
+    async fn module_scopes(&self, id: &TransformId) -> Result<Arc<[ModuleScope]>> {
+        if let Some(scopes) = self.scopes.get(id) {
+            return Ok(scopes);
+        }
+        let pipeline = self.pipeline(id)?;
+        let engine = self.engine.get()?;
+        let mut scopes = Vec::with_capacity(pipeline.len());
+        for module in pipeline.iter() {
+            scopes.push(declare(engine, module).await?);
+        }
+        let scopes: Arc<[ModuleScope]> = Arc::from(scopes);
+        self.scopes
+            .insert_if_absent(id.clone(), Arc::clone(&scopes));
+        Ok(scopes)
+    }
+
     fn has_transform(&self, id: &TransformId) -> bool {
         self.modules.contains_key(id)
     }
@@ -321,6 +345,7 @@ impl TransformStore for WasmTransformStore {
             return Err(Error::TransformNotFound(id.to_string()));
         }
         self.configs.remove(id);
+        self.scopes.remove(id);
         Ok(())
     }
 }
@@ -336,5 +361,7 @@ fn json_value_type(value: &serde_json::Value) -> &'static str {
     }
 }
 
+#[cfg(test)]
+mod scope_tests;
 #[cfg(test)]
 mod tests;
