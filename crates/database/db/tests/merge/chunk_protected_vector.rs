@@ -44,7 +44,7 @@ async fn signed_vector_update(
     id: &DocID,
     short_id: u64,
     vector: [f64; 2],
-    signing: &SigningConfig,
+    signing: Option<&SigningConfig>,
 ) -> cid::Cid {
     let mut doc = Document::new(collection.schema_arc());
     doc.set_id(id.clone());
@@ -60,7 +60,7 @@ async fn signed_vector_update(
         db::block::builder::DocRef::new(collection.resolved_root_id(), short_id),
         Some(&modified),
         None,
-        Some(signing),
+        signing,
         None,
     )
     .await
@@ -74,6 +74,43 @@ async fn signed_vector_update(
     .unwrap();
     txn.force_commit().await.unwrap();
     update.cid
+}
+
+/// The composite heads `node` holds for the chunk `doc_id`, from the
+/// headstore itself: what a refused block would have left behind.
+async fn composite_heads(node: &Node, doc_id: &str) -> Vec<cid::Cid> {
+    let txn = node.db.new_txn(true).await.unwrap();
+    let doc_ref = {
+        let systemstore = txn.systemstore().unwrap();
+        db::docid::map::get_doc_ref(&systemstore, doc_id)
+            .await
+            .unwrap()
+            .expect("doc ref")
+    };
+    let heads = db::merge::push_docs_common::load_latest_composite_head_cids(
+        &txn.headstore().unwrap(),
+        &txn.blockstore().unwrap(),
+        doc_ref.doc_short_id,
+    )
+    .await;
+    txn.force_discard().unwrap();
+    heads
+}
+
+/// The CIDs of the chunk `doc_id`'s commits, as its parent's owner reads them.
+async fn commit_cids(node: &Node, doc_id: &str, reader: Did) -> Vec<String> {
+    let data = node
+        .run(
+            &format!(r#"{{ _commits(docID: "{doc_id}") {{ cid }} }}"#),
+            Some(reader),
+        )
+        .await;
+    data["_commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["cid"].as_str().unwrap().to_string())
+        .collect()
 }
 
 async fn vector_of(node: &Node, id: &DocID) -> Option<Vec<f64>> {
@@ -132,8 +169,15 @@ fn a_vector_only_peer_update_needs_the_parent_update_permission() {
         assert!(outcome.is_merged(), "{outcome:?}");
 
         let id = DocID::from_string(&chunk_id).unwrap();
-        let owner_update =
-            signed_vector_update(&author, &chunks, &id, short_id, [1.0, 0.0], &owner_signing).await;
+        let owner_update = signed_vector_update(
+            &author,
+            &chunks,
+            &id,
+            short_id,
+            [1.0, 0.0],
+            Some(&owner_signing),
+        )
+        .await;
         let outcome = merge_outcome_in(
             &author,
             &peer,
@@ -152,7 +196,7 @@ fn a_vector_only_peer_update_needs_the_parent_update_permission() {
             &id,
             short_id,
             [0.0, 1.0],
-            &stranger_signing,
+            Some(&stranger_signing),
         )
         .await;
         let refused = merge_outcome_in(
@@ -173,6 +217,82 @@ fn a_vector_only_peer_update_needs_the_parent_update_permission() {
             "{reason}"
         );
         assert_eq!(vector_of(&peer, &id).await, Some(vec![1.0, 0.0]));
+        // The refusal left no head or commit of the stranger's block behind.
+        let heads = composite_heads(&peer, &chunk_id).await;
+        assert!(!heads.contains(&stranger_update), "{heads:?}");
+        let commits = commit_cids(&peer, &chunk_id, owner_did.clone()).await;
+        assert!(
+            !commits.contains(&stranger_update.to_string()),
+            "{commits:?}"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.protected")]
+fn an_unsigned_peer_vector_update_is_refused() {
+    workers::block_on(async {
+        let (owner_signing, owner_did) = signing();
+        let author = node_with_sdl(SDL).await;
+        let peer = node_with_sdl(SDL).await;
+        protect(&peer);
+
+        let created = peer
+            .run(
+                r#"mutation { add_Article(input: { body: "" }) { _docID } }"#,
+                Some(owner_did.clone()),
+            )
+            .await;
+        let parent = created["add_Article"][0]["_docID"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        peer.acp
+            .register_doc_object(&owner_did, "chunk-policy", "articles", &parent, &[])
+            .await
+            .unwrap();
+        let (_, short_id, chunk) = create_chunk(&author, &parent, BODY, Some(&owner_signing)).await;
+        let chunk_id = chunk.doc_id.clone();
+        let chunks = author.chunks();
+        let outcome = merge_outcome_in(
+            &author,
+            &peer,
+            &chunk.cid,
+            &chunk_id,
+            author.chunks().collection_id(),
+        )
+        .await
+        .unwrap();
+        assert!(outcome.is_merged(), "{outcome:?}");
+
+        let id = DocID::from_string(&chunk_id).unwrap();
+        let unsigned_update =
+            signed_vector_update(&author, &chunks, &id, short_id, [0.0, 1.0], None).await;
+        let refused = merge_outcome_in(
+            &author,
+            &peer,
+            &unsigned_update,
+            &chunk_id,
+            author.chunks().collection_id(),
+        )
+        .await
+        .unwrap();
+        let MergeOutcome::Rejected { reason } = refused else {
+            panic!("expected a rejection, got {refused:?}");
+        };
+        assert!(
+            reason.contains("its signer may not update its parent") && reason.contains("unsigned"),
+            "{reason}"
+        );
+        assert_eq!(vector_of(&peer, &id).await, None);
+        let heads = composite_heads(&peer, &chunk_id).await;
+        assert!(!heads.contains(&unsigned_update), "{heads:?}");
+        let commits = commit_cids(&peer, &chunk_id, owner_did.clone()).await;
+        assert!(
+            !commits.contains(&unsigned_update.to_string()),
+            "{commits:?}"
+        );
     })
     .unwrap()
 }

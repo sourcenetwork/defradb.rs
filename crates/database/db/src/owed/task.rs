@@ -163,7 +163,7 @@ impl DB {
 
     /// Every kind of owed work whose pages wait on the network.
     pub(crate) fn remote_owed_kinds(&self) -> Vec<Box<dyn Drive>> {
-        vec![crate::chunk::embed::kind()]
+        vec![crate::chunk::embed::kind(&self.chunk_embed_paces)]
     }
 
     /// How each kind of owed work stands now.

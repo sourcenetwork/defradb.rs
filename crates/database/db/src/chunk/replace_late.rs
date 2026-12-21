@@ -6,7 +6,8 @@
 //! — preparing the new vector outside any regolith transaction via
 //! `PreparedInputMemo` — without storing the superseded-generation chunk.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use blockstore::Blockstore as _;
@@ -14,6 +15,7 @@ use blockstore::Blockstore as _;
 use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::block::Block;
+use defra_core::cid_encoding::CidText;
 use defra_core::merge::{BlockMetadata, MergeOutcome};
 use defra_core::RequestContext;
 use document::{DocID, NormalValue};
@@ -889,15 +891,15 @@ impl DbMergeHandler {
         }
 
         // Nearest first, then by CID, so two peers rebuild the same replacement.
-        let mut frontier: VecDeque<(Cid, usize)> = block
+        let mut frontier: BinaryHeap<Reverse<(usize, CidText, Cid)>> = block
             .heads
             .iter()
             .flatten()
-            .map(|previous| (*previous, 0usize))
+            .map(|previous| Reverse((0usize, CidText::new(previous), *previous)))
             .collect();
         let mut visited: RapidHashSet<Cid> = RapidHashSet::default();
         let mut slice = workers::Budget::new(16);
-        while let Some((previous, depth)) = frontier.pop_front() {
+        while let Some(Reverse((depth, _, previous))) = frontier.pop() {
             if !visited.insert(previous) {
                 continue;
             }
@@ -926,15 +928,8 @@ impl DbMergeHandler {
                     .heads
                     .iter()
                     .flatten()
-                    .map(|head| (*head, depth + 1)),
+                    .map(|head| Reverse((depth + 1, CidText::new(head), *head))),
             );
-            let mut pending: Vec<(Cid, usize)> = frontier.drain(..).collect();
-            pending.sort_by(|left, right| {
-                left.1
-                    .cmp(&right.1)
-                    .then(left.0.to_string().cmp(&right.0.to_string()))
-            });
-            frontier.extend(pending);
         }
         Ok(links)
     }

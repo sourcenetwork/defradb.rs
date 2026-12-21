@@ -44,6 +44,10 @@ pub(super) enum Unbuilt {
 
 impl From<crate::error::Error> for Unbuilt {
     fn from(error: crate::error::Error) -> Self {
+        // A conflict is the page's to retry, not the chunk's failure.
+        if error.is_txn_conflict() || error.is_txn_retry_exhausted() {
+            return Self::Page(Error::from(error));
+        }
         match Error::from(error) {
             Error::Storage(error) if fails_page(&error) => Self::Page(Error::Storage(error)),
             error => Self::Chunk(error.to_string()),

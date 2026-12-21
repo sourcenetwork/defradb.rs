@@ -49,10 +49,12 @@ impl Drive for Only {
     }
 
     fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>, String> {
-        let mut targets = self.kind.targets(db)?;
-        targets.retain(|(_, target)| *target == self.target);
-        self.gone.set(targets.is_empty());
-        Ok(targets)
+        let label = self.kind.target(db, self.target)?;
+        self.gone.set(label.is_none());
+        Ok(label
+            .map(|label| (label, self.target))
+            .into_iter()
+            .collect())
     }
 
     fn turn<'a>(

@@ -1,8 +1,8 @@
 //! Chunk vectors follow the write (`defra.chunk.embed.deferred`).
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDACPolicy, AddDoc, Close, DeleteDoc, EmbeddingModel,
-    EmbeddingStatus, NewNode, Request, Start,
+    Actions, AddCollection, AddDACPolicy, AddDoc, Close, DeleteCollection, DeleteDoc,
+    EmbeddingModel, EmbeddingStatus, NewNode, PurgeDocs, Request, Start, Truncate,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -11,7 +11,7 @@ use integration_test::USER_ACP_POLICY;
 use serde_json::{json, Value};
 
 use super::access_support::{ALICE, BOB};
-use super::embed_failure::{model_answers, model_fails};
+use super::embed_failure::{model_answers, model_fails, MODEL_FAILED};
 use super::embed_support::{
     add_embedded_collection, chunks_have_no_vectors, chunks_have_vectors, chunks_have_vectors_but,
     chunks_of, embedded_schema, embedding_input, embedding_status, embedding_status_becomes,
@@ -595,6 +595,110 @@ fn a_node_that_does_not_sign_writes_the_vector_update_unsigned() {
             json!([{ "signature": null }, { "signature": null }]),
             "db0",
         ),
+    ])
+    .execute();
+}
+
+/// Every chunk owed is failing, so the notes of the article are in the log and
+/// no vector was written.
+fn owed_and_failing(paragraphs: usize) -> Actions {
+    embedding_status_becomes(
+        json!({
+            "pending": paragraphs,
+            "failing": paragraphs,
+            "error": MODEL_FAILED,
+        }),
+        None,
+    )
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.deferred.truncated")]
+fn truncating_an_article_while_its_chunks_wait_leaves_nothing_owed() {
+    let later = chunks_of(1, "music");
+    TestCase::from_actions(vec![
+        model_embedded(&[]),
+        add_embedded_collection(None),
+        model_fails().into(),
+        add_article(&body(PARAGRAPHS, "rivers"), "article"),
+        owed_and_failing(PARAGRAPHS),
+        Truncate {
+            collection: "Article".into(),
+            ..Default::default()
+        }
+        .into(),
+        embedding_status(pending(0, 0), None),
+        model_answers().into(),
+        add_article(&body(1, "music"), "later"),
+        vectors_written(None),
+        // Only the later write's chunk was asked for; the truncated ones were
+        // dropped without a request.
+        model_embedded(&inputs(&later)),
+        chunks_have_vectors(&later, None),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.deferred.truncated")]
+fn purging_an_article_while_its_chunks_wait_leaves_nothing_owed() {
+    let later = chunks_of(1, "music");
+    TestCase::from_actions(vec![
+        model_embedded(&[]),
+        add_embedded_collection(None),
+        model_fails().into(),
+        add_article(&body(PARAGRAPHS, "rivers"), "article"),
+        owed_and_failing(PARAGRAPHS),
+        PurgeDocs {
+            collection: "Article".into(),
+            doc_ids: vec![Text::reference("article")],
+            expected_count: Some(1),
+            ..Default::default()
+        }
+        .into(),
+        embedding_status(pending(0, 0), None),
+        model_answers().into(),
+        add_article(&body(1, "music"), "later"),
+        vectors_written(None),
+        model_embedded(&inputs(&later)),
+        chunks_have_vectors(&later, None),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.deferred.truncated")]
+fn deleting_a_collection_while_its_chunks_wait_leaves_nothing_owed() {
+    let later = chunks_of(1, "music");
+    TestCase::from_actions(vec![
+        model_embedded(&[]),
+        add_embedded_collection(None),
+        model_fails().into(),
+        add_article(&body(PARAGRAPHS, "rivers"), "article"),
+        owed_and_failing(PARAGRAPHS),
+        Truncate {
+            collection: "Article".into(),
+            ..Default::default()
+        }
+        .into(),
+        DeleteCollection {
+            names: vec!["Article".into()],
+            ..Default::default()
+        }
+        .into(),
+        EmbeddingStatus {
+            collection: CHUNKS.into(),
+            expected_error: Some(format!("collection '{CHUNKS}' not found")),
+            ..Default::default()
+        }
+        .into(),
+        model_answers().into(),
+        // The schema added again keeps the old number; what it owes is its own.
+        add_embedded_collection(None),
+        add_article(&body(1, "music"), "later"),
+        vectors_written(None),
+        model_embedded(&inputs(&later)),
+        chunks_have_vectors(&later, None),
     ])
     .execute();
 }

@@ -89,7 +89,7 @@ CONSTANTS             \* each constant enables one guard (TRUE) or plants its bu
   GenInId,            \* TRUE: chunk DocID includes the embedding generation
   ReplaceLateOnMerge, \* TRUE: a gen-1 node replaces an arriving late gen-0 chunk
   FenceOldOnMerge,    \* TRUE: a gen-1 node never stores an arriving gen-0 chunk as gen-0
-  TakeSecondFirst,    \* TRUE: merge guard accepts a second first block's vector via LWW
+  TakeSecondFirst,    \* TRUE: merge guard accepts a later block's vector (a second first block's included) via LWW
   HoldActiveDelete,   \* TRUE: delete guard holds a gen-0 delete while still on gen-0
   DeferFutureGen,     \* TRUE: a gen-0 node defers an arriving gen-1 chunk until it switches
   JudgeLateBlockMerged \* TRUE: a late chunk's later block is judged by the chunk, not on its own

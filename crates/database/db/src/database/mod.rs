@@ -384,6 +384,9 @@ pub struct DB {
     pub(crate) owed: crate::owed::Owed,
     /// The same for work that waits on the network.
     pub(crate) remote_owed: crate::owed::Crowd,
+    /// How fast each chunk collection's model takes texts, shared by every
+    /// chunk embedding drain (`crate::chunk::embed::Paces`).
+    pub(crate) chunk_embed_paces: crate::chunk::embed::Paces,
     /// The block backup imports running (`defra.orphan_gc.import`).
     pub(crate) import_turns: crate::backup::ImportTurns,
     pub(crate) reindex_settlements: crate::definition::migration::Settlements,
@@ -634,6 +637,7 @@ impl DB {
             commit_fences: Arc::default(),
             owed: Default::default(),
             remote_owed: Default::default(),
+            chunk_embed_paces: Default::default(),
             import_turns: Default::default(),
             reindex_settlements: Default::default(),
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
