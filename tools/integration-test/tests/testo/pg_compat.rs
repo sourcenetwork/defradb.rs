@@ -62,6 +62,156 @@ fn run_having(action: Having) {
     );
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+struct ParenthesizedAggregates;
+
+impl Action for ParenthesizedAggregates {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        state
+            .block_on(edge.spawn(check_parenthesized_aggregates(edge.clone())))
+            .unwrap();
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.aggregate_parentheses")]
+fn parenthesized_aggregate_arguments_resolve_columns() {
+    testo::action::execute::<State, ParenthesizedAggregates, ParenthesizedAggregates>(
+        State::default(),
+        &[ActionInstance::Sync(ParenthesizedAggregates)],
+    );
+}
+
+async fn check_parenthesized_aggregates(edge: edge::Edge) {
+    const QUERIES: &[&str] = &[
+        "CREATE TABLE Teams (team TEXT, bucket TEXT, points INTEGER)",
+        "INSERT INTO Teams (team, bucket, points) VALUES \
+         ('a', 'north', 1), ('b', 'north', 2), ('c', 'south', 5)",
+        "SELECT bucket, SUM((points)) AS total, MIN(((points))) AS low, MAX((points)) AS high \
+         FROM Teams GROUP BY bucket",
+        "SELECT bucket, (SUM((points))) AS total FROM Teams GROUP BY bucket",
+        "SELECT SUM((points)) AS total FROM Teams",
+        "SELECT COUNT(*) AS total FROM Teams",
+        "SELECT COUNT(1) AS total FROM Teams",
+        "SELECT COUNT('x') AS total FROM Teams",
+        "SELECT (COUNT(1)) AS total FROM Teams",
+        "SELECT COUNT(NULL) AS total FROM Teams",
+        "SELECT COUNT(DISTINCT 1) AS total FROM Teams",
+        "SELECT bucket, COUNT(1) AS ones, COUNT('x') AS texts, (COUNT(1)) AS wrapped \
+         FROM Teams GROUP BY bucket",
+        "SELECT (SUM(points)) AS total, 1 AS marker FROM Teams",
+        "SELECT (COUNT(DISTINCT points+1)) FROM Teams",
+        "SELECT (SUM(1)) FROM Teams",
+    ];
+    let responses = run_session(edge, (QUERIES, &[] as &[&str])).await;
+    for (query, response) in QUERIES[..2].iter().zip(&responses[..2]) {
+        assert!(response.is_ok(), "{query}: {response:?}");
+    }
+    let grouped = responses[2].as_ref().unwrap();
+    assert_eq!(
+        grouped.fields,
+        [("bucket", 25), ("total", 20), ("low", 20), ("high", 20)]
+            .map(|(name, oid)| (name.to_owned(), oid))
+    );
+    let mut rows = grouped.rows.clone();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [["north", "3", "1", "2"], ["south", "5", "5", "5"]]
+            .map(|row| row.map(|value| Some(value.to_owned())))
+    );
+    let wrapped = responses[3].as_ref().unwrap();
+    assert_eq!(wrapped.fields, grouped.fields[..2]);
+    let mut rows = wrapped.rows.clone();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [["north", "3"], ["south", "5"]].map(|row| row.map(|value| Some(value.to_owned())))
+    );
+    let ungrouped = responses[4].as_ref().unwrap();
+    assert_eq!(
+        ungrouped.fields,
+        [("total", 20)].map(|(name, oid)| (name.to_owned(), oid))
+    );
+    assert_eq!(ungrouped.rows, [[Some("8".to_owned())]]);
+    for (index, expected) in [
+        (5usize, "3"),
+        (6usize, "3"),
+        (7usize, "3"),
+        (8usize, "3"),
+        (9usize, "0"),
+        (10usize, "1"),
+    ] {
+        let query = QUERIES[index];
+        let counted = responses[index].as_ref().unwrap();
+        assert_eq!(
+            counted.fields,
+            [("total", 20)].map(|(name, oid)| (name.to_owned(), oid)),
+            "{query}"
+        );
+        assert_eq!(
+            counted.rows,
+            [[Some(expected.to_owned())]],
+            "{query}: {counted:?}"
+        );
+    }
+    let grouped_counts = responses[11].as_ref().unwrap();
+    assert_eq!(
+        grouped_counts.fields,
+        [("bucket", 25), ("ones", 20), ("texts", 20), ("wrapped", 20),]
+            .map(|(name, oid)| (name.to_owned(), oid))
+    );
+    let mut rows = grouped_counts.rows.clone();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [["north", "2", "2", "2"], ["south", "1", "1", "1"]]
+            .map(|row| row.map(|value| Some(value.to_owned())))
+    );
+    let mut failures = Vec::new();
+    for (index, query, expected) in [
+        (
+            12usize,
+            "SELECT (SUM(points)) AS total, 1 AS marker FROM Teams",
+            "unsupported SELECT expression: 1",
+        ),
+        (
+            13usize,
+            "SELECT (COUNT(DISTINCT points+1)) FROM Teams",
+            "aggregates require one column argument or COUNT(*)",
+        ),
+        (
+            14usize,
+            "SELECT (SUM(1)) FROM Teams",
+            "only COUNT accepts a constant argument; other aggregates require a column",
+        ),
+    ] {
+        let message = format!("unsupported SQL: {expected}");
+        let matches = match &responses[index] {
+            Err(WireError::Server(body)) => {
+                let field = |tag| {
+                    body.split(|&byte| byte == 0)
+                        .find_map(|part| part.strip_prefix(&[tag]))
+                };
+                field(b'S') == Some(b"ERROR".as_slice())
+                    && field(b'C') == Some(b"42601")
+                    && field(b'M') == Some(message.as_bytes())
+            }
+            _ => false,
+        };
+        if !matches {
+            failures.push(format!(
+                "{query}: expected 42601 {message}, got {:?}",
+                responses[index]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 type Row = Vec<Option<String>>;
 type Response = Result<QueryOutput, WireError>;
 
