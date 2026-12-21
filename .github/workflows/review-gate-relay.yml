@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const trigger = context.payload.workflow_run;
             const relay = (await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
@@ -48,5 +49,6 @@ jobs:
               if (i === 60) return core.setFailed(`Merge gate (job ${gate.id}) is still running after 10 minutes.`);
               await new Promise((r) => setTimeout(r, 10000));
             }
-            await github.rest.actions.reRunJobForWorkflowRun({ ...context.repo, job_id: gate.id });
+            // A non-idempotent POST: a retried 5xx can queue a second rerun.
+            await github.rest.actions.reRunJobForWorkflowRun({ ...context.repo, job_id: gate.id, request: { retries: 0 } });
             core.info(`Reran Merge gate (job ${gate.id}) of CI run ${run.id}.`);

@@ -1,6 +1,7 @@
 mod application_topics;
 mod car_serve_admission;
 mod cli_hub;
+mod completion_lane;
 mod disjoint_groups;
 mod gossip_admission;
 mod hub_members;
