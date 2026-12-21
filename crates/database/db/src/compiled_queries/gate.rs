@@ -1,9 +1,10 @@
 //! A hook a compiled-query round passes on the blocking thread that runs it, so a test can hold a
 //! round in flight while the node stops.
 //!
-//! The wait ends when the job task's stop begins and on nothing else: a round a test released
-//! itself would prove nothing about what the stop waits for. Only a stop that sets the flag ends
-//! it, so with the stop's wait for the round removed the held round still holds the runtime, and
+//! A gate can wait for the job task's stop to begin rather than being released by the test itself:
+//! a round a test released would prove nothing about what the stop waits for. The wait also ends
+//! at its deadline, so a test must distinguish a stop release from a timeout. Until the stop or the
+//! deadline, removing the stop's wait for the round leaves the held round holding the runtime, and
 //! with it the cache directory's lock, past the node's shutdown.
 
 use std::future::Future;
@@ -38,8 +39,8 @@ impl<'stop> QueryGateStop<'stop> {
 /// blocking thread to hold.
 ///
 /// The round holds the runtime, and through it the cache directory's lock, while it waits, so a
-/// gate that waits for [`QueryGateStop::begun`] holds a round in flight exactly until the stop that
-/// waits for it starts, without a sleep.
+/// gate that waits for [`QueryGateStop::begun`] holds a round in flight until the stop that waits
+/// for it starts or the gate deadline expires, without a sleep.
 pub trait CompiledQueryGate: Send + Sync {
     /// Called before a round runs: with `stop`, the job task's stop, which the round waits for; with
     /// `None`, a round a stop does not wait for, which the gate must not hold. Never called for a

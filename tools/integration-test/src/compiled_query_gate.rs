@@ -2,10 +2,12 @@
 //! compiled-query jobs on the blocking thread that runs it until the job task begins stopping,
 //! then lets it run and lets every later round through.
 //!
-//! The wait ends on the job task's stop and on nothing else: a round a test released would prove
-//! nothing about what the stop waits for. Only a stop that waits for the round starts that wait, so
-//! with that wait reverted the held round never ends and keeps the compiled-query runtime, and with
-//! it the cache directory's lock, past the node's shutdown.
+//! The gate waits for the job task's stop rather than letting the test release the round: a round
+//! a test released would prove nothing about what the stop waits for. The wait also ends at the
+//! gate deadline, so a test must distinguish a stop release from a timeout. Only a stop that waits
+//! for the round starts that wait, so with that wait reverted the held round keeps the
+//! compiled-query runtime, and with it the cache directory's lock, past the node's shutdown until
+//! the deadline.
 
 use defra_node::{CompiledQueryGate, CompiledQueryGateWait, QueryGateStop};
 use regolith::sync::Event;
