@@ -239,6 +239,7 @@ UNIT_NAMES = (
     "worker::tests::an_old_backup_keeps_its_journal_identity_but_can_miss_an_attempt",
     "worker::tests::an_unbound_pending_wire_cannot_be_retagged",
     "worker::tests::configured_hybrid_signing_keeps_the_pending_command_and_sequence",
+    "worker::tests::enrollment_reconciliation_requires_the_exact_first_generation_key",
     "worker::tests::handoff_outlives_the_sdk_slot_and_replay_journal",
     "worker::tests::journal_identity_distinguishes_a_new_directory_using_the_same_signer",
     "worker::tests::pending_request_and_identity_survive_reopen",

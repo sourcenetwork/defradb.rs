@@ -15,11 +15,12 @@
 //! only in memory (`age::secrecy::SecretString`). Neither is ever logged and
 //! neither reaches an error's text.
 //!
-//! age's work runs on the workers pool's blocking threads, never on the task
-//! that awaits its pieces: each piece is one job there, and the file's reader
-//! or writer stays with it between jobs. What an encryption or decryption
-//! holds is age's own 64 KiB chunk and the piece the caller asked for, never
-//! the file, and the data path takes no runtime of its own to do it.
+//! age's work runs on a workers pool's blocking threads (the owner's pool when
+//! one is given, else the process default), never on the task that awaits its
+//! pieces: each piece is one job there, and the file's reader or writer stays
+//! with it between jobs. What an encryption or decryption holds is age's own
+//! 64 KiB chunk and the piece the caller asked for, never the file, and the
+//! data path takes no runtime of its own to do it.
 
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -835,6 +836,9 @@ where
 /// the decryption was cut short rather than answering the end of a file
 /// nobody reached (`defra.backup.car.encrypt`).
 pub struct Decrypted {
+    /// The pool the owner gave this decryption, when it has one; without it
+    /// each job runs on the process default.
+    pool: Option<workers::Pool>,
     /// The file and the keys that open it, until the first piece opens them.
     source: Option<Arc<Source>>,
     /// The reader, between jobs: the job that reads a piece hands it back.
@@ -930,7 +934,7 @@ impl Decrypted {
         plain: Plain<std::fs::File>,
     ) -> crate::Result<(Plain<std::fs::File>, io::Result<u64>)> {
         self.in_job = true;
-        let measured = on_blocking_pool(move || {
+        let measured = on_blocking_pool(self.pool.as_ref(), move || {
             let mut plain = plain;
             let measured = plain
                 .seek(io::SeekFrom::End(0))
@@ -956,7 +960,7 @@ impl Decrypted {
         plain: Plain<std::fs::File>,
     ) -> crate::Result<(Plain<std::fs::File>, io::Result<Vec<u8>>)> {
         self.in_job = true;
-        let read = on_blocking_pool(move || {
+        let read = on_blocking_pool(self.pool.as_ref(), move || {
             let mut plain = plain;
             let mut piece = vec![0; READ_BYTES];
             let read = plain.read(&mut piece);
@@ -993,7 +997,7 @@ impl Decrypted {
         };
         let source = Arc::clone(source);
         self.in_job = true;
-        let opened = on_blocking_pool(move || match source.as_ref() {
+        let opened = on_blocking_pool(self.pool.as_ref(), move || match source.as_ref() {
             Source::Path { path, identities } => {
                 let file = std::fs::File::open(path).map_err(|error| {
                     BackupError::Corrupt(format!("failed to read {}: {error}", path.display()))
@@ -1036,17 +1040,21 @@ trait OnBlockingPoolCallback<T>: FnOnce() -> T + Send + 'static {}
 
 impl<F, T> OnBlockingPoolCallback<T> for F where F: FnOnce() -> T + Send + 'static {}
 
-/// Runs `job` on one of the blocking pool's threads, off the task that waits
-/// for it, and answers what it made.
+/// Runs `job` on one of `pool`'s blocking threads (or the process default
+/// pool's without one), off the task that waits for it, and answers what it
+/// made.
 ///
 /// The data path owns no runtime: the work runs on the workspace's pool, the
-/// same one a database's own blocking work runs on.
-async fn on_blocking_pool<F, T>(job: F) -> crate::Result<T>
+/// owner's own when it has one.
+async fn on_blocking_pool<F, T>(pool: Option<&workers::Pool>, job: F) -> crate::Result<T>
 where
     F: OnBlockingPoolCallback<T>,
     T: Send + 'static,
 {
-    let pool = workers::default_pool().map_err(|error| crypt_failure(&error))?;
+    let pool = match pool {
+        Some(pool) => pool.clone(),
+        None => workers::default_pool().map_err(|error| crypt_failure(&error))?,
+    };
     let task = pool
         .spawn_blocking(job)
         .await
@@ -1078,13 +1086,14 @@ fn crypt_failure(error: &workers::Error) -> crate::Error {
     BackupError::Crypt(format!("failed to run the backup's encryption: {error}")).into()
 }
 
-/// Decrypts the file at `path` with `identities` on the blocking pool, a piece
-/// at a time.
+/// Decrypts the file at `path` with `identities` on `pool`'s blocking threads
+/// (the process default pool without one), a piece at a time.
 ///
 /// Nothing is read here: the first [`Decrypted::next`] opens the file and its
 /// header, so a file no identity opens is refused there.
-pub fn decrypt(path: PathBuf, identities: Identities) -> Decrypted {
+pub fn decrypt(pool: Option<&workers::Pool>, path: PathBuf, identities: Identities) -> Decrypted {
     Decrypted {
+        pool: pool.cloned(),
         source: Some(Arc::new(Source::Path { path, identities })),
         plain: None,
         in_job: false,
@@ -1096,11 +1105,13 @@ pub fn decrypt(path: PathBuf, identities: Identities) -> Decrypted {
 /// time, as [`decrypt`] does for a path: the file is read from its start on
 /// the blocking pool and its header unwrapped by the first read.
 pub(crate) fn decrypt_file(
+    pool: Option<&workers::Pool>,
     path: PathBuf,
     file: std::fs::File,
     identities: Identities,
 ) -> Decrypted {
     Decrypted {
+        pool: pool.cloned(),
         source: Some(Arc::new(Source::File {
             path,
             file,
@@ -1119,6 +1130,9 @@ pub(crate) fn decrypt_file(
 /// finished: what is held is age's own 64 KiB payload chunk and the piece
 /// being written, never the file.
 pub struct Encrypted {
+    /// The pool the owner gave this encryption, when it has one; without it
+    /// each job runs on the process default.
+    pool: Option<workers::Pool>,
     /// The age stream, between jobs: the job that writes to it hands it back.
     stream: Option<StreamWriter<ChunkSink>>,
     /// Where its ciphertext waits to be taken, after each job.
@@ -1134,7 +1148,7 @@ impl Encrypted {
                 BackupError::Crypt("the encryptor ended before its file did".to_owned()).into(),
             );
         };
-        let (stream, written) = on_blocking_pool(move || {
+        let (stream, written) = on_blocking_pool(self.pool.as_ref(), move || {
             let mut stream = stream;
             let written = stream.write_all(&plaintext);
             (stream, written)
@@ -1148,6 +1162,7 @@ impl Encrypted {
     /// Finishes the file: its last chunk and its final tag.
     pub async fn finish(self) -> crate::Result<Vec<u8>> {
         let Self {
+            pool,
             stream: Some(stream),
             sink,
         } = self
@@ -1156,7 +1171,7 @@ impl Encrypted {
                 BackupError::Crypt("the encryptor ended before its file did".to_owned()).into(),
             );
         };
-        let finished = on_blocking_pool(move || stream.finish()).await?;
+        let finished = on_blocking_pool(pool.as_ref(), move || stream.finish()).await?;
         // As in [`Self::write`], what the job wrote is taken before its
         // failure is answered.
         let bytes = drain(&sink);
@@ -1195,14 +1210,15 @@ impl Write for ChunkSink {
     }
 }
 
-/// Encrypts plaintext written to it as `cipher` asks, on the blocking pool.
+/// Encrypts plaintext written to it as `cipher` asks, on `pool`'s blocking
+/// threads (the process default pool without one).
 ///
 /// The age header is written by the first job, before this returns, so a
 /// cipher age refuses, or a passphrase age cannot take, is refused with
 /// nothing written.
-pub async fn encrypt(cipher: &Cipher) -> crate::Result<Encrypted> {
+pub async fn encrypt(pool: Option<&workers::Pool>, cipher: &Cipher) -> crate::Result<Encrypted> {
     let cipher = cipher.clone();
-    let (stream, sink) = on_blocking_pool(move || {
+    let (stream, sink) = on_blocking_pool(pool, move || {
         let sink = std::sync::Arc::new(SegQueue::new());
         let stream = cipher.encryptor().and_then(|encryptor| {
             encryptor
@@ -1213,14 +1229,19 @@ pub async fn encrypt(cipher: &Cipher) -> crate::Result<Encrypted> {
     })
     .await?;
     Ok(Encrypted {
+        pool: pool.cloned(),
         stream: Some(stream?),
         sink,
     })
 }
 
 /// The whole of `plaintext` under `cipher`: for a test or a small file.
-pub async fn encrypt_all(cipher: &Cipher, plaintext: Vec<u8>) -> crate::Result<Vec<u8>> {
-    let mut file = encrypt(cipher).await?;
+pub async fn encrypt_all(
+    pool: Option<&workers::Pool>,
+    cipher: &Cipher,
+    plaintext: Vec<u8>,
+) -> crate::Result<Vec<u8>> {
+    let mut file = encrypt(pool, cipher).await?;
     let mut bytes = file.write(plaintext).await?;
     bytes.extend_from_slice(&file.finish().await?);
     Ok(bytes)
