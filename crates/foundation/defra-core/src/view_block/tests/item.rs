@@ -35,11 +35,16 @@ fn refused(bytes: &[u8]) -> ViewBlockError {
     view_block_error(ViewItem::accept(bytes).expect_err("refused"))
 }
 
+/// Writes an item's output field into its encoding buffer.
+trait WriteOutput: FnOnce(&mut Vec<u8>) {}
+
+impl<F> WriteOutput for F where F: FnOnce(&mut Vec<u8>) {}
+
 /// An item's bytes with the output written by `output`, every other field
 /// as `item` writes it.
 fn with_output<F>(output: F) -> Vec<u8>
 where
-    F: FnOnce(&mut Vec<u8>),
+    F: WriteOutput,
 {
     let mut out = Vec::new();
     cbor::map_head(&mut out, 4);
