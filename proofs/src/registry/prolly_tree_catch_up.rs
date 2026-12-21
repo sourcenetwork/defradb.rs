@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "prolly (the p2p pull is not wired yet, #2977)";
+pub(super) const CRATES: &str = "prolly, defra-pinc (the pull's stream protocol)";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -58,8 +58,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/foundation/prolly/tests/integration/remote_walk.rs the_frontier_caps_what_is_asked_for_and_held, an_open_sibling_never_takes_the_place_the_descent_needs, a_batch_of_arrived_nodes_opens_within_one_call, a_dropped_advance_loses_nothing",
     },
     Property {
-        // The pull is not wired into p2p yet (#2977); the model is its contract.
-        // Each pull is one atomic step and read access never changes, so
+        // The pull runs over pinc (`defra-pinc`'s `prolly_pull`); what the
+        // puller fetches for a differing entry is its caller's, so FetchChanged
+        // and InvalidateOnMerge are the contract of view sync, the first
+        // caller (#3647 stage 3). Each pull is one atomic step and read access never changes, so
         // "caught up" means caught up with the responder as it was at that
         // step, and a read revoked mid-pull is not checked. PulledHolds is
         // about pulls whose walk completes: `ProllyTree.diff_eq` and
@@ -70,9 +72,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Prolly tree catch-up",
         name: "NoLeak / PulledHolds: a pull never shows a peer a document it may not read, and a pull that ends caught up leaves the puller holding every version the responder could show it at that pull",
         axis: Tla,
-        anchor: "crates/foundation/prolly/src/tree.rs Tree::build, Tree::root; crates/foundation/prolly/src/diff.rs diff",
+        anchor: "crates/foundation/prolly/src/tree.rs Tree::build, Tree::root; crates/foundation/prolly/src/diff.rs diff; crates/database/pinc/src/prolly_pull/serve.rs PullHandler::serve, page; crates/database/pinc/src/prolly_pull/pull.rs Pull::open, Pull::walk, PullWalk::next, Pull::fetch",
         model_ref: "MC_ProllySync_Green.cfg (GREEN) / MC_ProllySync_{Red_NoFilter,Red_StaleRoot,Red_MissingOnly,Red_KeepClaim}.cfg (RED)",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "crates/database/pinc/src/tests/prolly_pull.rs equal_roots_end_the_pull_at_once, one_changed_leaf_fetches_one_path, a_root_request_for_a_tree_not_served_offers_none_and_cannot_be_walked",
     },
 ];

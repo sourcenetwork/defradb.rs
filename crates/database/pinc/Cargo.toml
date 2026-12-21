@@ -29,6 +29,7 @@ p2p = { path = "../../database/p2p" }
 defra-core = { path = "../../foundation/defra-core" }
 crypto = { path = "../../foundation/crypto" }
 identity = { path = "../../building-blocks/identity" }
+prolly = { path = "../../foundation/prolly" }
 pinc = { workspace = true }
 kovan = { workspace = true }
 regolith = { workspace = true }
@@ -62,6 +63,7 @@ bytes = { workspace = true }
 # The direct topic envelope's payload, a CBOR byte string.
 serde_bytes = { workspace = true }
 cid = { workspace = true }
+serde_bytes = { workspace = true }
 multihash-codetable = { workspace = true }
 hex = { workspace = true }
 # `Sec-WebSocket-Accept` for the hub's WebSocket carrier upgrade.

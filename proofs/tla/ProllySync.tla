@@ -45,9 +45,20 @@
 \*   documents (Filter). Modeled by `Pull`'s `Shown` and `SentRoot`.
 \* * `crates/foundation/prolly/src/diff.rs` `diff`: the documents whose entries differ.
 \*   Modeled by `Pull`'s `differ`.
-\* * The pull itself is not wired into `crates/p2p` yet (#2977): this model is
-\*   its contract, written before that code, with the fetch rule (FetchChanged)
-\*   it must keep.
+\* * `crates/database/pinc/src/prolly_pull/serve.rs` `PullHandler::serve`: the
+\*   responder answers a root request from its `TreeSource` (`TreeSource::answer`,
+\*   `crates/database/pinc/src/prolly_pull/mod.rs`), which builds or reads the
+\*   tree of what the puller may read when asked (Filter, FreshRoot), and serves
+\*   that tree's nodes for the rest of the stream (`NodeSource::node`): the one
+\*   tree `Sent` the root comparison and the walk both read.
+\* * `crates/database/pinc/src/prolly_pull/pull.rs` `Pull::open` (the root),
+\*   `Pull::walk` (equal roots end the pull at once: the walk is done before it
+\*   asks for a node) and `PullWalk::next` (the walk down to the differing
+\*   entries, fetching the nodes it needs). Modeled by `Pull`'s `differ`.
+\* * What the puller fetches for a differing entry (FetchChanged) and what it
+\*   claims once caught up (InvalidateOnMerge) are its caller's: the pull
+\*   reports differences and fetches nothing else. View sync (#3647 stage 3)
+\*   is its first caller; until then this model is that caller's contract.
 EXTENDS Naturals, FiniteSets
 
 \* MaxVersion: how many writes happen in total, so the model is finite.
