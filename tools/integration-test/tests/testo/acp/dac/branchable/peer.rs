@@ -495,6 +495,7 @@ resources:
                 doc_map: Some(json!({ "name": "Shahzad", "age": 28 })),
                 common: Common {
                     node: Some("db0".into()),
+                    identity_seed: Some(2),
                     retry: true,
                     capture: captures([("doc0_0", "/docID")]),
                     ..Default::default()
@@ -581,6 +582,20 @@ resources:
                 ..Default::default()
             }
             .into(),
+            AddDACActorRelationship {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc0_0"),
+                relation: "reader".into(),
+                target_identity_seed: Some(3),
+                expected_data: json!({ "existedAlready": false }),
+                common: Common {
+                    node: Some("db1".into()),
+                    identity_seed: Some(2),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
             Request {
                 request: r#"
                     query {
@@ -621,7 +636,6 @@ fn acp_p2_p_branchable_collection_synced_with_node_collection_access_local_acp()
         actions: vec![
             NewNode {
                 network: true,
-                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db0".into()),
@@ -632,7 +646,6 @@ fn acp_p2_p_branchable_collection_synced_with_node_collection_access_local_acp()
             .into(),
             NewNode {
                 network: true,
-                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db1".into()),
@@ -846,8 +859,10 @@ resources:
             AddDoc {
                 collection: "Users".into(),
                 doc_map: Some(json!({ "name": "Shahzad", "age": 28 })),
+                enable_signing: Some(true),
                 common: Common {
                     node: Some("db0".into()),
+                    identity_seed: Some(2),
                     retry: true,
                     capture: captures([("doc0_0", "/docID")]),
                     ..Default::default()
@@ -936,6 +951,9 @@ resources:
                     query {
                         _commits {
                             cid
+                            docID
+                            fieldName
+                            collectionVersionId
                         }
                     }
                 "#

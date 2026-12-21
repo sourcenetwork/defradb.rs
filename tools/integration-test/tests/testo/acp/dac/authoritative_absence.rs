@@ -166,6 +166,8 @@ fn peer_document_is_unknown_until_replication_makes_it_visible() {
         actions.push(
             NewNode {
                 network: true,
+                enable_signing: node == "source",
+                node_identity_seed: (node == "source").then_some(2),
                 database_dir: (node == "replica").then(String::new),
                 common: on(node),
                 ..Default::default()
@@ -198,7 +200,16 @@ fn peer_document_is_unknown_until_replication_makes_it_visible() {
     }
     let ids = vec![Text::reference("doc"), Text::reference("private")];
     actions.extend([
-        add("source", "peer write", writer, "doc"),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "peer write" })),
+            common: Common {
+                capture: captures([("doc", "/docID")]),
+                ..on("source")
+            },
+            ..Default::default()
+        }
+        .into(),
         WaitForSync {
             doc_id: Some(Text::reference("doc")),
             common: Common {
@@ -232,10 +243,9 @@ fn peer_document_is_unknown_until_replication_makes_it_visible() {
             ..Default::default()
         }
         .into(),
-        // Replication copies the signed blocks without registering the row on
-        // the replica. This `Visible` comes from the public rule for
-        // unregistered documents, not from the writer owning the row: on the
-        // replica any actor holding `DocumentRead` sees it too.
+        // Replication registers the source node identity, which is the
+        // replica's identity too, as owner. The row is visible to it and
+        // remains hidden from actors without a read grant.
         ObserveDocumentAccess {
             doc_ids: ids,
             ..observe("replica", writer, json!(["Visible", "Denied"]))

@@ -53,7 +53,7 @@ fn config(directory: &Path) -> HostConfig {
             devices: Vec::new(),
         },
         device: vera_embedded::HostDevice::Alone,
-        listen: "127.0.0.1:0".parse().expect("address"),
+        listen: edge::testing::reserved_loopback(),
         dialable: None,
         start_deadline: Duration::from_secs(60),
         stop_deadline: Duration::from_secs(30),
@@ -247,9 +247,9 @@ async fn a_dropped_provider_lets_go_of_its_worker_at_once() {
 async fn a_node_on_port_zero_reports_the_port_it_bound() {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let edge = edge::testing::edge();
-    let node = HostedNode::start(config(directories[0].path()), &edge)
-        .await
-        .expect("hosted node");
+    let mut asked = config(directories[0].path());
+    asked.listen = "127.0.0.1:0".parse().expect("address");
+    let node = HostedNode::start(asked, &edge).await.expect("hosted node");
     let address = node.consensus_addr();
     assert_ne!(address.port(), 0, "the port the system chose");
 
@@ -901,7 +901,10 @@ async fn idle_backup_refreshes_a_verified_read_through_the_holder() {
         DeviceKey::generate().unwrap(),
         DeviceKey::generate().unwrap(),
     ];
-    let addresses = [backup_owed::free_address(), backup_owed::free_address()];
+    let addresses = [
+        edge::testing::reserved_loopback(),
+        edge::testing::reserved_loopback(),
+    ];
     let identity = vera_node::SoloGenesis {
         sealed_bulletin: false,
         chain_id: DEPLOYMENT,

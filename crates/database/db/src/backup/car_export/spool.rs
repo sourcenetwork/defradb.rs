@@ -50,9 +50,10 @@ pub async fn write_file(
     expected: Option<Cid>,
     identities: Option<&crate::backup::Identities>,
     sink: &mut dyn super::emit::Emit,
+    pool: Option<&workers::Pool>,
 ) -> crate::Result<()> {
     frame(sink, FILE, &[]).await?;
-    write_entries(path, expected, identities, sink).await
+    write_entries(path, expected, identities, sink, pool).await
 }
 
 /// Writes the entries of the parent file at `path` as frames to `sink`: what a
@@ -62,9 +63,10 @@ async fn write_entries(
     expected: Option<Cid>,
     identities: Option<&crate::backup::Identities>,
     sink: &mut dyn super::emit::Emit,
+    pool: Option<&workers::Pool>,
 ) -> crate::Result<()> {
     let file = open(path).await?;
-    let mut file = replay_cursor(file, path, expected, identities).await?;
+    let mut file = replay_cursor(file, path, expected, identities, pool).await?;
     while let Some(event) = file.next().await? {
         match event {
             Event::Record(Record::Doc(doc)) => {
@@ -684,7 +686,7 @@ mod tests {
             ARMED.store(true, Ordering::Relaxed);
             let _clear = Clear;
             let mut sink = Sink;
-            write_file(&path, Some(finish.trailer), None, &mut sink)
+            write_file(&path, Some(finish.trailer), None, &mut sink, None)
                 .await
                 .expect("the parent spools");
             let opened = OPENS.load(Ordering::Relaxed);
