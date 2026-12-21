@@ -62,7 +62,7 @@ fn test_api_config_reads_compiled_queries_from_yaml() {
 fn test_api_config_reads_pg_join_memory_bytes_from_yaml() {
     for bytes in [0, 131072] {
         let config: ApiConfig =
-            serde_yaml::from_str(&format!("pg_join_memory_bytes: {bytes}\n")).unwrap();
+            serde_saphyr::from_str(&format!("pg_join_memory_bytes: {bytes}\n")).unwrap();
         assert_eq!(config.pg_join_memory_bytes, bytes);
     }
 }
