@@ -203,7 +203,7 @@ impl Txn for FailingHeadTxn {
     }
 }
 
-type Handler = DbMergeHandler<DefraBlockstore>;
+type Handler = DbMergeHandler;
 
 struct Fixture {
     handler: Handler,

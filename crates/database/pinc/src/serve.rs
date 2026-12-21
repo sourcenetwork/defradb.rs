@@ -20,7 +20,7 @@ use super::endpoint::{Node, REPLY_DEADLINE};
 use super::inbound_budget::{InboundLease, PeerShare};
 use super::protocol_stream::{bridge, HANDLER_SEND_AHEAD};
 use super::services::{self, Service};
-use super::stream_protocols::{InboundStream, ProtocolRequest, Registered};
+use super::stream_protocols::{InboundStream, ProtocolRequest, ProtocolStreamLease, Registered};
 use super::token::PincResponseToken;
 use super::wire;
 
@@ -50,7 +50,7 @@ where
             let server = Rc::clone(&self);
             let share = Arc::clone(&share);
             let conn = connection.clone();
-            let spawned = self.spawn(async move {
+            let spawned = self.spawn_inline(async move {
                 server.serve_stream(conn, serial, &share, send, recv).await;
             });
             if spawned.is_none() {
@@ -109,6 +109,22 @@ where
                 return;
             }
         };
+        let stream_lease = match (defra, embedder) {
+            (None, Some(registered)) => match registered.acquire_stream(&peer_id) {
+                Some(lease) => Some(lease),
+                None => {
+                    debug!(
+                        %peer_id,
+                        tag = %String::from_utf8_lossy(&tag),
+                        "stream protocol per-peer stream limit reached"
+                    );
+                    recv.stop(RESET_BUSY).await;
+                    send.reset(RESET_BUSY).await;
+                    return;
+                }
+            },
+            _ => None,
+        };
         let Some((payload, lease)) = self.admit(&peer_id, share, service, &mut recv).await else {
             return;
         };
@@ -133,6 +149,7 @@ where
                     recv,
                     payload,
                     lease,
+                    stream_lease,
                 )
                 .await;
             }
@@ -475,11 +492,12 @@ const RECORD_RETRY_MAX: std::time::Duration = std::time::Duration::from_millis(1
 /// Serve one embedder protocol stream: its handler runs on a separate edge task
 /// until it returns, the protocol's deadline passes, or the connection closes,
 /// whichever comes first. The pumps stay here. At the deadline or on a closed
-/// connection the pumps reset the stream at once, even under a handler stuck
-/// in synchronous code, so the opener never mistakes a cut-short reply for a
-/// whole one; the handler task is stopped at its next `.await`. A handler that
-/// returns stops the receive half with `STOP_HANDLED`, the one stop an opener's
-/// finish reads as a success.
+/// connection the pumps stop the upload half with `RESET_CANCELLED`, then reset
+/// the reply half, even under a handler stuck in synchronous code, so an opener
+/// that sees the reset has seen the stop and never mistakes a cut-short reply
+/// for a whole one; the handler task is stopped at its next `.await`. A handler
+/// that returns stops the receive half with `STOP_HANDLED`, the one stop an
+/// opener's finish reads as a success.
 #[allow(clippy::too_many_arguments)]
 async fn serve_protocol<H>(
     registered: &Registered,
@@ -490,6 +508,7 @@ async fn serve_protocol<H>(
     recv: RecvStream<H>,
     request: Vec<u8>,
     lease: InboundLease,
+    stream_lease: Option<ProtocolStreamLease>,
 ) where
     H: Hosted,
 {
@@ -497,7 +516,7 @@ async fn serve_protocol<H>(
     let (send, recv, pump_send, pump_recv, cancel) = bridge(send, recv, HANDLER_SEND_AHEAD);
     let mut stream = InboundStream {
         peer: peer.clone(),
-        request: ProtocolRequest::new(request, lease),
+        request: ProtocolRequest::new(request, lease, stream_lease),
         deadline: Instant::now() + deadline,
         send,
         recv,

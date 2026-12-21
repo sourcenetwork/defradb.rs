@@ -57,7 +57,7 @@ impl ChunkSimilarityNode {
         fetcher: Option<Arc<dyn DocFetcher>>,
         in_row: ListedInRow,
     ) -> Self {
-        target.warn_without_splitter();
+        target.warn_without_cutter();
         Self {
             source,
             mapping,

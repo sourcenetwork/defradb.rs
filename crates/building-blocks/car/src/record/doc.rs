@@ -21,16 +21,25 @@ pub struct DocRecord {
     /// The document's heads as of the backup's snapshot.
     #[serde(with = "cid_bytes::list")]
     pub heads: Vec<Cid>,
+    /// The document's `_docID`, when its genesis does not name it: a chunk
+    /// document's `_docID` comes from the chunk it holds, not from any block,
+    /// so a reader that names documents by genesis cannot tell it from the
+    /// chain's. Absent for every other document, whose `_docID` is the genesis
+    /// one (`defra.backup.car.format`).
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "docID")]
+    pub doc_id: Option<String>,
 }
 
 impl DocRecord {
-    /// A document entry.
-    pub fn new(genesis: Cid, collection_id: Cid, heads: Vec<Cid>) -> Self {
+    /// A document entry, named by `doc_id` only when its genesis does not name
+    /// it.
+    pub fn new(genesis: Cid, collection_id: Cid, heads: Vec<Cid>, doc_id: Option<String>) -> Self {
         Self {
             dbk: Tagged::new(),
             genesis,
             collection_id,
             heads,
+            doc_id,
         }
     }
 
