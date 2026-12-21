@@ -14,6 +14,7 @@ on:
 
 permissions:
   actions: write
+  pull-requests: read
 
 jobs:
   cancel:
@@ -39,37 +40,76 @@ jobs:
                 }
               }
             };
-            // Runs created after this one belong to a later event (a re-enqueue), not to this one.
-            const since = new Date((await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: context.runId })).data.created_at);
-            // Listed in lifecycle order, so a run that moves on between two lists is
-            // seen again in a later one.
+            // Status is not monotonic: a run can go in_progress -> waiting on the
+            // ci-approval environment and waiting -> queued when approved. Two
+            // passes catch a run that moved between two queries; `once` cancels
+            // it at most once.
             const unfinished = ['pending', 'requested', 'queued', 'waiting', 'in_progress'];
             const seen = new Set();
             const once = (run) => !seen.has(run.id) && seen.add(run.id);
-            if (context.payload.action === 'dequeued') {
-              const prefix = `gh-readonly-queue/${pr.base.ref}/pr-${pr.number}-`;
+            const list = async (options) => {
               const runs = [];
-              for (const status of unfinished) {
-                runs.push(...await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
-                  ...context.repo, event: 'merge_group', status, per_page: 100,
-                }));
-              }
-              await cancel(runs.filter((run) => (run.head_branch || '').startsWith(prefix) && new Date(run.created_at) < since && once(run)));
-            } else {
-              const runs = [];
-              for (const workflow_id of ['ci.yml', 'perf-pr.yml']) {
+              for (let pass = 0; pass < 2; pass++) {
                 for (const status of unfinished) {
                   runs.push(...await github.paginate(github.rest.actions.listWorkflowRuns, {
-                    ...context.repo, workflow_id, branch: pr.head.ref, event: 'pull_request', status, per_page: 100,
+                    ...context.repo, ...options, status, per_page: 100,
                   }));
                 }
               }
-              // A fork's branch may share its name with one here (main, say): only runs
-              // from this pull request's head repository. When that fork was deleted, only
-              // runs whose repository is gone too, at its head commit: a live fork's branch
-              // can share both the name and the commit. Never a reopen's after the close.
-              const repo = pr.head.repo?.full_name;
+              return runs;
+            };
+            if (context.payload.action === 'dequeued') {
+              // A successful merge also delivers dequeued; its queue run may still
+              // be finishing, so leave a passing run's conclusion alone.
+              if (pr.merged === true || context.payload.reason === 'MERGE') {
+                core.info(`#${pr.number} left the queue by merging; leaving its queue run to finish`);
+                return;
+              }
+              // A stacked PR targets the branch below it, while the queue runs on
+              // main; PR numbers are unique, so match this PR's queue branch on
+              // any queue base.
+              const queueBranch = new RegExp(`^gh-readonly-queue/.+/pr-${pr.number}-[0-9a-f]+$`);
+              // Run ids rise with creation, so an id below this run's belongs to
+              // an earlier event: after a dequeue, that is the removed entry's run,
+              // even within the same whole second (timestamps have no sub-second
+              // precision, and this run's record can be created late).
+              const runs = (await list({ workflow_id: 'ci.yml', event: 'merge_group' }))
+                .filter((run) => queueBranch.test(run.head_branch || '') && run.id < context.runId);
+              // Event processing can still create this run's record after a quick
+              // re-enqueue's run. When the PR is back in the queue, keep what was
+              // created once its current entry was enqueued: a run from the same
+              // whole second as the dequeue belongs to the re-enqueue.
+              const { repository: { pullRequest } } = await github.graphql(
+                `query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+                    isInMergeQueue mergeQueueEntry { enqueuedAt }
+                  } }
+                }`,
+                { ...context.repo, number: pr.number },
+              );
+              const requeuedAt = pullRequest.isInMergeQueue && pullRequest.mergeQueueEntry?.enqueuedAt
+                ? new Date(pullRequest.mergeQueueEntry.enqueuedAt)
+                : null;
               await cancel(runs.filter((run) =>
-                (repo ? run.head_repository?.full_name === repo : !run.head_repository && run.head_sha === pr.head.sha) &&
-                new Date(run.created_at) < since && once(run)));
+                (!requeuedAt || new Date(run.created_at) < requeuedAt) && once(run)));
+            } else {
+              // The close happened at closed_at; a quick reopen's run is created
+              // at or after that whole second, unlike this job's own created_at,
+              // which follows event processing.
+              const closedAt = new Date(pr.closed_at ?? pr.updated_at);
+              const runs = [];
+              for (const workflow_id of ['ci.yml', 'perf-pr.yml']) {
+                runs.push(...await list({ workflow_id, branch: pr.head.ref, event: 'pull_request' }));
+              }
+              // A fork's branch may share its name with one here (main, say): only runs
+              // from this pull request's head repository. A deleted fork's runs have no
+              // head repository, so a fork PR matches them by head commit as well,
+              // whether the fork was deleted before or after the event. Never a reopen's
+              // after the close.
+              const repo = pr.head.repo?.full_name;
+              const fork = !pr.head.repo || pr.head.repo.fork === true;
+              await cancel(runs.filter((run) =>
+                ((repo !== undefined && run.head_repository?.full_name === repo) ||
+                  (fork && !run.head_repository && run.head_sha === pr.head.sha)) &&
+                new Date(run.created_at) < closedAt && once(run)));
             }
