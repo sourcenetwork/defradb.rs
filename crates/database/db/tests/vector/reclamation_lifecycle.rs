@@ -190,14 +190,14 @@ fn a_search_reads_and_fills_only_its_own_generation() {
     codes.insert(ID, &[3, 4], Some(7)).unwrap();
     cold.replace(2, codes);
 
-    assert_eq!(cold.get_at(ID, Some(1)), None);
-    assert_eq!(cold.get_at(ID, Some(2)), Some((vec![3, 4], Some(7))));
+    assert_eq!(cold.get_at(ID, 0, Some(1)), None);
+    assert_eq!(cold.get_at(ID, 0, Some(2)), Some((vec![3, 4], Some(7))));
     let seen = cold.idle(0).unwrap();
     assert!(cold.take(seen, 0));
-    assert!(cold.insert_at(ID, (vec![1, 2], Some(5)), Some(1)));
-    assert_eq!(cold.get_at(ID, Some(2)), None);
-    assert!(cold.insert_at(ID, (vec![3, 4], Some(7)), Some(2)));
-    assert_eq!(cold.get_at(ID, Some(2)), Some((vec![3, 4], Some(7))));
+    assert!(cold.insert_at(ID, (vec![1, 2], Some(5)), 0, Some(1)));
+    assert_eq!(cold.get_at(ID, 0, Some(2)), None);
+    assert!(cold.insert_at(ID, (vec![3, 4], Some(7)), 0, Some(2)));
+    assert_eq!(cold.get_at(ID, 0, Some(2)), Some((vec![3, 4], Some(7))));
 }
 
 #[test]
@@ -207,10 +207,10 @@ fn a_refused_code_is_reported_and_other_skips_are_not() {
     let cache = caches.get(1, 1);
     load(&cache, 1);
     let rest = budget.charge(budget.limit() - budget.used()).unwrap();
-    assert!(!cache.insert_at(NodeId(2), (vec![1, 2], None), Some(1)));
-    assert!(cache.insert_at(NodeId(2), (vec![1, 2], None), Some(2)));
+    assert!(!cache.insert_at(NodeId(2), (vec![1, 2], None), 0, Some(1)));
+    assert!(cache.insert_at(NodeId(2), (vec![1, 2], None), 0, Some(2)));
     let _reload = cache.begin_reload(2).unwrap();
-    assert!(cache.insert_at(NodeId(2), (vec![1, 2], None), Some(1)));
+    assert!(cache.insert_at(NodeId(2), (vec![1, 2], None), 0, Some(1)));
     drop(rest);
 }
 
@@ -285,7 +285,7 @@ fn a_search_that_begins_between_the_idle_check_and_the_swap_keeps_its_codes() {
     let search = cold.search().unwrap();
     assert!(!cold.take(seen, 1));
     assert!(cold.contains(ID));
-    assert_eq!(cold.get_at(ID, Some(1)), Some((vec![1, 2], None)));
+    assert_eq!(cold.get_at(ID, 0, Some(1)), Some((vec![1, 2], None)));
     search.finish(0);
     kovan::flush();
     assert_eq!(budget.used(), held);
