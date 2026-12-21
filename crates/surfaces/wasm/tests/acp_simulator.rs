@@ -431,3 +431,168 @@ async fn a_node_takes_only_the_stores_it_knows_and_stamps_when_asked() {
     assert_eq!(anonymous.node_did(), None);
     assert_eq!(anonymous.did(), None);
 }
+
+/// The blocks `node` stores of `doc`, by CID.
+async fn blocks(node: &DefraClient, doc: &str) -> (Value, Vec<Value>) {
+    node.await_judgements().await.unwrap();
+    let graph = value(node.document_blocks("Notes", doc).await.unwrap());
+    let blocks = graph["blocks"].as_array().unwrap().clone();
+    (graph, blocks)
+}
+
+fn block<'b>(blocks: &'b [Value], cid: &str) -> &'b Value {
+    blocks
+        .iter()
+        .find(|block| block["cid"] == cid)
+        .unwrap_or_else(|| panic!("{cid} is not among {blocks:?}"))
+}
+
+async fn head(node: &DefraClient, doc: &str) -> String {
+    let heads = value(node.document_heads("Notes").await.unwrap());
+    let entry = heads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["docID"] == doc)
+        .unwrap()
+        .clone();
+    entry["heads"][0].as_str().unwrap().to_owned()
+}
+
+#[wasm_bindgen_test]
+#[mantra_macros::req_test("defra.wasm.acp.inspect")]
+async fn a_node_says_why_each_block_has_its_state() {
+    let (mut o, w) = (node(30).await, node(31).await);
+    let policy = value(o.add_dac_policy(POLICY).await.unwrap())["PolicyID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    o.add_collection(&format!(
+        r#"type Notes @policy(id: "{policy}", resource: "note") {{ text: String }}"#
+    ))
+    .await
+    .unwrap();
+    let genesis = value(o.dac_policy_revisions(&policy).await.unwrap())[0]["CID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        o.dac_policy_revision_body(&policy, &genesis).await.unwrap(),
+        POLICY
+    );
+    let version = value(o.get_collections().unwrap())[0]["VersionID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.import_collection_version(o.export_collection_version(&version).await.unwrap())
+        .await
+        .unwrap();
+    w.set_active_collection_version(&version, None)
+        .await
+        .unwrap();
+    let created = request(
+        &o,
+        r#"mutation { create_Notes(input: {text: "draft"}) { _docID } }"#,
+    )
+    .await;
+    let doc = created["create_Notes"][0]["_docID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    o.add_dac_actor_relationship("Notes", &doc, "writer", &did(&w))
+        .await
+        .unwrap();
+    let bundle = o
+        .export_policy_bundle(&policy, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let described = value(o.describe_policy_bundle(bundle).unwrap());
+    assert_eq!(described["Revisions"], 1, "{described}");
+    assert_eq!(described["Operations"], 2, "{described}");
+    sync(&o, &w, &policy, &doc).await;
+
+    // W writes, then "finalizes" as a writer: an empty block that is no stamp.
+    write(&w, &doc, "w1").await;
+    let w1 = head(&w, &doc).await;
+    push(&w, &o, &doc).await;
+    let finalized = value(w.finalize_document("Notes", &doc).await.unwrap())["CID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, on_w) = blocks(&w, &doc).await;
+    let empty = block(&on_w, &finalized);
+    assert_eq!(empty["state"], "valid", "{empty}");
+    assert_eq!(empty["stamp"], false, "{empty}");
+    assert_eq!(empty["hasData"], false, "{empty}");
+    assert_eq!(empty["finalizerInPin"], false, "{empty}");
+    assert!(
+        empty["reason"]
+            .as_str()
+            .unwrap()
+            .contains("It is not a stamp"),
+        "{empty}"
+    );
+
+    // O stamps w1 and revokes W; W's empty block comes after.
+    let (_, on_o) = blocks(&o, &doc).await;
+    assert_eq!(block(&on_o, &w1)["state"], "valid");
+    request(&o, "query { Notes { text } }").await;
+    let stamp = value(o.finalize_document("Notes", &doc).await.unwrap())["CID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    o.delete_dac_actor_relationship("Notes", &doc, "writer", &did(&w))
+        .await
+        .unwrap();
+    push(&w, &o, &doc).await;
+    let (graph, on_o) = blocks(&o, &doc).await;
+    assert_eq!(graph["exists"], true);
+    assert_eq!(graph["finalCreate"], true);
+    assert_eq!(block(&on_o, &stamp)["stamp"], true);
+    let vouched = block(&on_o, &w1);
+    assert_eq!(vouched["state"], "valid", "{vouched}");
+    assert_eq!(vouched["writerInLog"], false, "{vouched}");
+    assert!(
+        vouched["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("valid and final"),
+        "{vouched}"
+    );
+    let unvouched = block(&on_o, &finalized);
+    assert_eq!(unvouched["state"], "void", "{unvouched}");
+    assert!(
+        unvouched["reason"]
+            .as_str()
+            .unwrap()
+            .contains("does not hold the write permission in the whole log"),
+        "{unvouched}"
+    );
+
+    // O grants W writer again and writes on top; W holds that block back
+    // until the grant arrives. O's block is a stamp whose view accepts W as
+    // a writer again, so it vouches for the empty block beneath it.
+    o.add_dac_actor_relationship("Notes", &doc, "writer", &did(&w))
+        .await
+        .unwrap();
+    write(&o, &doc, "o2").await;
+    let o2 = head(&o, &doc).await;
+    let pushed = push(&o, &w, &doc).await;
+    let held = value(w.document_blocks("Notes", &doc).await.unwrap())["heldBack"].clone();
+    assert!(
+        held.as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["cid"] == o2 && h["awaiting"][0]["kind"] == "operation"),
+        "{held}; pushed {pushed}"
+    );
+    assert_eq!(value(w.held_back_blocks().await.unwrap()), held);
+    exchange(&o, &w, &policy).await;
+    let (graph, on_w) = blocks(&w, &doc).await;
+    assert_eq!(graph["heldBack"], json!([]), "{graph}");
+    assert_eq!(block(&on_w, &o2)["state"], "valid");
+    let revived = block(&on_w, &finalized);
+    assert_eq!(revived["state"], "valid", "{revived}");
+    assert_eq!(revived["beneathStamp"], true, "{revived}");
+}

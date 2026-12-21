@@ -5,6 +5,7 @@
 
 mod acp_ops;
 mod collection_ops;
+mod inspect;
 mod link;
 mod node;
 

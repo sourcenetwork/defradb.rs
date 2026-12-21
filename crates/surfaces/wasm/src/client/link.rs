@@ -249,7 +249,7 @@ impl DefraClient {
 }
 
 impl DefraClient {
-    fn merge(&self) -> Result<&std::sync::Arc<super::node::Merge>> {
+    pub(super) fn merge(&self) -> Result<&std::sync::Arc<super::node::Merge>> {
         self.merge.as_ref().ok_or(WasmError::NotInitialized)
     }
 
