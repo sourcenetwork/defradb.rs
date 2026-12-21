@@ -461,9 +461,9 @@ When `SyncCollectionVersions` fetches a view version whose query source names a 
 # `defra.net.sync.view_is_non_materialized`: A synced view arrives non-materialized
 
 - **Parents:** ["go.net.sync.collection_version_view"]
-- **Scenarios:** ["net::sync::collection_version::view::a_synced_materialized_view_is_non_materialized"]
+- **Scenarios:** ["net::sync::collection_version::view_materialization::a_synced_materialized_view_is_non_materialized"]
 
-A collection definition block carries a view's query, not whether the view was materialized on its origin node. As in Go, a view received over P2P is inactive and non-materialized even when the source node materialized it. Once activated, the view reads its source live, so a source document committed afterwards appears without `RefreshViews`; refreshing the view is a successful no-op until a local patch materializes it.
+A collection definition block carries a view's query, not whether the view was materialized on its origin node. As in Go, every view version received over P2P, a patch included, is inactive and non-materialized even when the source node materialized it. Once activated, the view reads its source live, so a source document committed afterwards appears without `RefreshViews`; refreshing the view is a successful no-op until a local patch materializes it.
 
 # `defra.net.migrated_counter_merge`: An old-version counter update merges through a lens once
 

@@ -309,10 +309,10 @@ impl DbMergeHandler {
             schema.previous_version = Some(CollectionSource::new(head_cid));
         }
 
-        // Views (collections with a query_select) are non-materialized and carry query metadata.
-        // Regular collections are materialized.
+        // A view (a collection with a query) arrives non-materialized, whether
+        // this block carries the query or a patch inherits it: materialization
+        // is local state no block carries. Regular collections are materialized.
         if let Some(ref query_bytes) = payload.query_select {
-            schema.is_materialized = false;
             if let Ok(query_value) = serde_json::from_slice::<serde_json::Value>(query_bytes) {
                 let mut source = QuerySource::new(query_value);
                 if let Some(ref transform_cid) = payload.query_transform {
@@ -325,9 +325,8 @@ impl DbMergeHandler {
                     "Failed to decode query_select JSON bytes for view collection"
                 );
             }
-        } else if schema.query.is_none() {
-            schema.is_materialized = true;
         }
+        schema.is_materialized = schema.query.is_none();
 
         if let Some(error) = definition_chunks::chunk_settings_error(previous.as_ref(), &schema) {
             return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
