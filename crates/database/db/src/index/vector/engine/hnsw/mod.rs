@@ -170,11 +170,12 @@ where
         EngineKind::Hnsw
     }
 
-    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
-    where
-        E: Element,
-    {
-        Hnsw::insert(self, id, vector).await
+    fn metric(&self) -> Metric {
+        self.metric
+    }
+
+    async fn insert_prepared(&mut self, id: NodeId, vector: Vec<f32>) -> Result<()> {
+        Hnsw::insert_prepared(self, id, vector).await
     }
 
     async fn delete(&mut self, id: NodeId) -> Result<bool> {
@@ -196,18 +197,14 @@ where
     }
 
     /// `effort` is `ef_search`, defaulting to the configured value.
-    async fn search_where<E, A>(
+    async fn search_prepared(
         &self,
-        query: &[E],
+        query: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
-    ) -> Result<Vec<Neighbor>>
-    where
-        E: Element,
-        A: Admit,
-    {
-        self.search_with_ef_where(query, k, effort.unwrap_or(self.params.ef_search), admit)
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
+        self.search_with_ef_prepared(query, k, effort.unwrap_or(self.params.ef_search), admit)
             .await
     }
 }

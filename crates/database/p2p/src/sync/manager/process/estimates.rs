@@ -3,8 +3,6 @@
 
 use cid::Cid;
 
-use blockstore::Blockstore;
-
 use crate::sync::arbitration::{tie_break_reorders, PendingPeerOccupancy};
 use crate::sync::manager::pending::PendingDag;
 
@@ -19,10 +17,7 @@ pub(crate) struct PendingDagEstimates {
     pub(crate) peer_occupancy: Vec<PendingPeerOccupancy>,
 }
 
-impl<B> SyncManager<B>
-where
-    B: Blockstore + 'static,
-{
+impl SyncManager {
     /// Counts the pass when the tie-break would reorder `due`, which is in
     /// dispatch order, and samples per-source occupancy once per tick.
     pub(super) fn observe_dispatch_pass(

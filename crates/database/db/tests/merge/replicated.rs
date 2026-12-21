@@ -9,7 +9,7 @@ use defra_core::merge::{BlockMetadata, MergeBlock, MergeHandler, MergeOutcome};
 use document::{DocID, Document, NormalValue};
 use schema::CollectionVersion;
 
-pub(super) type Handler = DbMergeHandler<DefraBlockstore>;
+pub(super) type Handler = DbMergeHandler;
 
 pub(super) const LOG_SDL: &str = "type Log { address: String blockNumber: Int }";
 pub(super) const BRANCHABLE_LOG_SDL: &str =

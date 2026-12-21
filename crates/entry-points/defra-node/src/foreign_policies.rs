@@ -7,7 +7,8 @@ use crate::{Error, Node, Result};
 impl Node {
     /// Decide `policy_id` against `home` from now on: every access decision,
     /// owner and registration read for a document under it is a proof of
-    /// that deployment, verified under its consensus key, and the node
+    /// that deployment, verified under its committee schedule from the
+    /// committee of epoch 0 `home` anchors at its genesis, and the node
     /// registers, archives and changes nothing under it. A home that is away
     /// is added all the same; its decisions are retryably unavailable until
     /// it answers. Fails on a node without Vera document ACP, and for a

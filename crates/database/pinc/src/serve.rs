@@ -20,7 +20,7 @@ use super::endpoint::{Node, REPLY_DEADLINE};
 use super::inbound_budget::{InboundLease, PeerShare};
 use super::protocol_stream::{bridge, HANDLER_SEND_AHEAD};
 use super::services::{self, Service};
-use super::stream_protocols::{InboundStream, ProtocolRequest, Registered};
+use super::stream_protocols::{InboundStream, ProtocolRequest, ProtocolStreamLease, Registered};
 use super::token::PincResponseToken;
 use super::wire;
 
@@ -50,7 +50,7 @@ where
             let server = Rc::clone(&self);
             let share = Arc::clone(&share);
             let conn = connection.clone();
-            let spawned = self.spawn(async move {
+            let spawned = self.spawn_inline(async move {
                 server.serve_stream(conn, serial, &share, send, recv).await;
             });
             if spawned.is_none() {
@@ -109,6 +109,22 @@ where
                 return;
             }
         };
+        let stream_lease = match (defra, embedder) {
+            (None, Some(registered)) => match registered.acquire_stream(&peer_id) {
+                Some(lease) => Some(lease),
+                None => {
+                    debug!(
+                        %peer_id,
+                        tag = %String::from_utf8_lossy(&tag),
+                        "stream protocol per-peer stream limit reached"
+                    );
+                    recv.stop(RESET_BUSY).await;
+                    send.reset(RESET_BUSY).await;
+                    return;
+                }
+            },
+            _ => None,
+        };
         let Some((payload, lease)) = self.admit(&peer_id, share, service, &mut recv).await else {
             return;
         };
@@ -133,6 +149,7 @@ where
                     recv,
                     payload,
                     lease,
+                    stream_lease,
                 )
                 .await;
             }
@@ -475,11 +492,12 @@ const RECORD_RETRY_MAX: std::time::Duration = std::time::Duration::from_millis(1
 /// Serve one embedder protocol stream: its handler runs on a separate edge task
 /// until it returns, the protocol's deadline passes, or the connection closes,
 /// whichever comes first. The pumps stay here. At the deadline or on a closed
-/// connection the pumps reset the stream at once, even under a handler stuck
-/// in synchronous code, so the opener never mistakes a cut-short reply for a
-/// whole one; the handler task is stopped at its next `.await`. A handler that
-/// returns stops the receive half with `STOP_HANDLED`, the one stop an opener's
-/// finish reads as a success.
+/// connection the pumps stop the upload half with `RESET_CANCELLED`, then reset
+/// the reply half, even under a handler stuck in synchronous code, so an opener
+/// that sees the reset has seen the stop and never mistakes a cut-short reply
+/// for a whole one; the handler task is stopped at its next `.await`. A handler
+/// that returns stops the receive half with `STOP_HANDLED`, the one stop an
+/// opener's finish reads as a success.
 #[allow(clippy::too_many_arguments)]
 async fn serve_protocol<H>(
     registered: &Registered,
@@ -490,6 +508,7 @@ async fn serve_protocol<H>(
     recv: RecvStream<H>,
     request: Vec<u8>,
     lease: InboundLease,
+    stream_lease: Option<ProtocolStreamLease>,
 ) where
     H: Hosted,
 {
@@ -497,7 +516,7 @@ async fn serve_protocol<H>(
     let (send, recv, pump_send, pump_recv, cancel) = bridge(send, recv, HANDLER_SEND_AHEAD);
     let mut stream = InboundStream {
         peer: peer.clone(),
-        request: ProtocolRequest::new(request, lease),
+        request: ProtocolRequest::new(request, lease, stream_lease),
         deadline: Instant::now() + deadline,
         send,
         recv,
@@ -671,40 +690,24 @@ where
             msg.sender_id()
         )));
     }
-    let signature = msg.signature().ok_or(Error::MissingSignature)?;
-    let pubkey: [u8; 32] = msg
-        .pubkey()
-        .try_into()
-        .map_err(|_| Error::PublicKeyDecode("expected a 32-byte Ed25519 public key".into()))?;
-    if !is_lower_hex_of(peer_id.as_str(), &pubkey) {
+    let signature = msg.signature().ok_or(Error::MissingSignature)?.to_vec();
+    let pubkey = msg.pubkey().to_vec();
+    let node = pinc::node_from_str(peer_id.as_str()).map_err(|_| Error::PubkeyPeerIdMismatch)?;
+    if !node.matches(node.alg, &pubkey) {
         return Err(Error::PubkeyPeerIdMismatch);
     }
-    let key = ed25519_dalek::VerifyingKey::from_bytes(&pubkey)
-        .map_err(|error| Error::PublicKeyDecode(error.to_string()))?;
-    let signature =
-        ed25519_dalek::Signature::from_slice(signature).map_err(|_| Error::InvalidSignature)?;
     msg.set_signature(None);
     let bytes = defra_core::cbor::to_vec(&*msg);
-    msg.set_signature(Some(signature.to_bytes().to_vec()));
+    msg.set_signature(Some(signature.clone()));
     let bytes = bytes.map_err(|e| Error::CborSerialization(e.to_string()))?;
-    key.verify_strict(&bytes, &signature)
-        .map_err(|_| Error::InvalidSignature)
-}
-
-/// Whether `hex` is the lowercase hex of `bytes`, as `hex::encode` writes a
-/// peer id, compared digit by digit without building the string.
-fn is_lower_hex_of(hex: &str, bytes: &[u8]) -> bool {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    hex.len() == bytes.len() * 2
-        && hex
-            .as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .zip(bytes)
-            .all(|([high, low], byte)| {
-                *high == DIGITS[usize::from(byte >> 4)] && *low == DIGITS[usize::from(byte & 0xf)]
-            })
+    pinc_crypto::identity::verify_node(&node, &pubkey, &bytes, &signature).map_err(|error| {
+        match error {
+            pinc_crypto::CryptoError::NodeIdMismatch => Error::PubkeyPeerIdMismatch,
+            pinc_crypto::CryptoError::InvalidLength => Error::InvalidSignature,
+            pinc_crypto::CryptoError::InvalidPublicKey => Error::PublicKeyDecode(error.to_string()),
+            _ => Error::InvalidSignature,
+        }
+    })
 }
 
 #[cfg(test)]
@@ -712,6 +715,7 @@ mod signed_sender_tests {
     use ed25519_dalek::Signer as _;
     use p2p::message::{Message, PushLogRequest};
     use p2p::transport::PeerId;
+    use pinc_crypto::{IdentityAlg, Keypair};
 
     use super::verify_signed_sender;
     use p2p::error::Error;
@@ -773,6 +777,62 @@ mod signed_sender_tests {
         assert!(matches!(
             verify_signed_sender(&upper, &mut msg),
             Err(Error::PubkeyPeerIdMismatch)
+        ));
+    }
+
+    fn hybrid_signed() -> (PeerId, PushLogRequest, Keypair) {
+        let seed = crate::identity::hybrid_seed(&[7; 32]);
+        let key = Keypair::from_seed(IdentityAlg::Hybrid, seed.as_slice()).unwrap();
+        let node = key.node_id();
+        let peer = PeerId::new(pinc::node_to_string(&node));
+        let mut pubkey = vec![0; IdentityAlg::Hybrid.public_key_len()];
+        let len = key.public_key(&mut pubkey).unwrap();
+        pubkey.truncate(len);
+        let mut msg = PushLogRequest::new(
+            "doc".into(),
+            bytes::Bytes::from_static(&[1, 2, 3]),
+            "collection".into(),
+            "creator".into(),
+            bytes::Bytes::from_static(b"block"),
+        );
+        msg.set_message_id("1".into());
+        msg.set_version(p2p::MESSAGE_VERSION.to_string());
+        msg.set_sender_id(peer.as_str().to_owned());
+        msg.set_pubkey(pubkey);
+        msg.set_signature(None);
+        let bytes = defra_core::cbor::to_vec(&msg).unwrap();
+        let mut signature = vec![0; IdentityAlg::Hybrid.signature_len()];
+        let len = key.sign(&bytes, &mut signature).unwrap();
+        signature.truncate(len);
+        msg.set_signature(Some(signature));
+        (peer, msg, key)
+    }
+
+    #[test]
+    fn a_hybrid_message_verifies_when_both_halves_do() {
+        let (peer, mut msg, _) = hybrid_signed();
+        verify_signed_sender(&peer, &mut msg).unwrap();
+    }
+
+    #[test]
+    fn a_hybrid_message_with_an_invalid_half_is_refused() {
+        for half in [0, IdentityAlg::Hybrid.signature_len() - 1] {
+            let (peer, mut msg, _) = hybrid_signed();
+            msg.signature.as_mut().unwrap()[half] ^= 1;
+            assert!(matches!(
+                verify_signed_sender(&peer, &mut msg),
+                Err(Error::InvalidSignature)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_hybrid_message_with_a_wrong_length_signature_is_refused_as_a_bad_signature() {
+        let (peer, mut msg, _) = hybrid_signed();
+        msg.signature.as_mut().unwrap().pop();
+        assert!(matches!(
+            verify_signed_sender(&peer, &mut msg),
+            Err(Error::InvalidSignature)
         ));
     }
 }

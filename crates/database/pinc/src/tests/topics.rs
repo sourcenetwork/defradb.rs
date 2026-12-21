@@ -190,7 +190,7 @@ fn an_oversized_raw_publish_fails_its_caller_and_is_counted() {
     run(async {
         let hub = hub().await;
         let a = node_on(&hub).await;
-        let limit = crate::hub::MAX_TOPIC_MESSAGE;
+        let limit = crate::endpoint::MAX_TOPIC_MESSAGE;
         assert_eq!(a.transport.max_raw_publish(), Some(limit));
         // p2p's `a_request_and_its_reply_fit_one_pinc_topic_message` sizes
         // KMS batches against this value.
@@ -225,7 +225,7 @@ fn a_raw_publish_of_one_whole_topic_message_is_delivered() {
             .await
             .unwrap();
         connect(&a.transport, &b.transport).await;
-        let limit = crate::hub::MAX_TOPIC_MESSAGE;
+        let limit = crate::endpoint::MAX_TOPIC_MESSAGE;
         a.transport
             .publish_raw("encryption".to_owned(), vec![7; limit])
             .await
