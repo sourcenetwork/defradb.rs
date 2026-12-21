@@ -17,7 +17,7 @@ const SIBLING: &str = "sibling";
 pub(super) async fn install(
     database: &db::DB,
     blocks: &DefraBlockstore,
-    handler: &DbMergeHandler<DefraBlockstore>,
+    handler: &DbMergeHandler,
     custom_field: &str,
 ) -> db::Collection {
     let parent = database.get_collection("Article").unwrap().unwrap();

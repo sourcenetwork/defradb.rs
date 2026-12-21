@@ -1,7 +1,7 @@
 //! Durable vector epoch retirement and bounded recovery.
 
 use async_trait::async_trait;
-use storage::corekv::{IterOptions, MaybeSend, Reader, Writer};
+use storage::corekv::{IterOptions, ReaderWriter};
 use storage::encoding::decode_uvarint_ascending;
 use storage::keys::datastore::{vector_epoch_cleanup_key, vector_live_epoch_key};
 
@@ -16,10 +16,7 @@ struct Cleanup {
     after: Option<Vec<u8>>,
 }
 
-pub(crate) async fn begin<T>(txn: &mut T, collection: u32, index: u32) -> Result<bool>
-where
-    T: Reader + Writer + MaybeSend,
-{
+pub(crate) async fn begin(txn: &mut dyn ReaderWriter, collection: u32, index: u32) -> Result<bool> {
     let key = vector_epoch_cleanup_key(collection, index);
     if txn.get(&key).await?.is_some() {
         return Ok(false);
@@ -43,29 +40,23 @@ where
     Ok(true)
 }
 
-pub(crate) async fn cleanup<T>(
-    txn: &mut T,
+pub(crate) async fn cleanup(
+    txn: &mut dyn ReaderWriter,
     collection: u32,
     index: u32,
     limit: usize,
-) -> Result<bool>
-where
-    T: Reader + Writer + MaybeSend,
-{
+) -> Result<bool> {
     cleanup_counted(txn, collection, index, limit)
         .await
         .map(|(done, _)| done)
 }
 
-async fn cleanup_counted<T>(
-    txn: &mut T,
+async fn cleanup_counted(
+    txn: &mut dyn ReaderWriter,
     collection: u32,
     index: u32,
     limit: usize,
-) -> Result<(bool, usize)>
-where
-    T: Reader + Writer + MaybeSend,
-{
+) -> Result<(bool, usize)> {
     let key = vector_epoch_cleanup_key(collection, index);
     let Some(bytes) = txn.get(&key).await? else {
         return Ok((true, 0));
@@ -91,16 +82,13 @@ where
     Ok((false, removed))
 }
 
-pub(crate) async fn remove_page<T>(
-    txn: &mut T,
+pub(crate) async fn remove_page(
+    txn: &mut dyn ReaderWriter,
     collection: u32,
     index: u32,
     after: Option<&[u8]>,
     limit: usize,
-) -> Result<(usize, Option<Vec<u8>>)>
-where
-    T: Reader + Writer + MaybeSend,
-{
+) -> Result<(usize, Option<Vec<u8>>)> {
     let result = clear_page(txn, collection, index, after, limit).await?;
     if result.0 < limit.max(1) {
         txn.delete(&vector_live_epoch_key(collection, index))
@@ -111,16 +99,13 @@ where
     Ok(result)
 }
 
-pub(crate) async fn clear_page<T>(
-    txn: &mut T,
+pub(crate) async fn clear_page(
+    txn: &mut dyn ReaderWriter,
     collection: u32,
     index: u32,
     after: Option<&[u8]>,
     limit: usize,
-) -> Result<(usize, Option<Vec<u8>>)>
-where
-    T: Reader + Writer + MaybeSend,
-{
+) -> Result<(usize, Option<Vec<u8>>)> {
     let limit = limit.max(1);
     let (done, removed) = cleanup_counted(txn, collection, index, limit).await?;
     if !done {

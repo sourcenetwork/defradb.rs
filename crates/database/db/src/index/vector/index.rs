@@ -7,7 +7,7 @@
 use async_trait::async_trait;
 use document::NormalValue;
 use schema::{IndexDescription, VectorAlgorithm, VectorIndexDescription};
-use storage::corekv::{MaybeSend, Reader, Writer};
+use storage::corekv::{Reader, ReaderWriter};
 use storage::index::CollectionIndex;
 use storage::keys::datastore::vector_live_epoch_key;
 
@@ -41,7 +41,7 @@ pub(crate) async fn read_live_epoch<T>(
     index_id: u32,
 ) -> Result<u32>
 where
-    T: Reader + MaybeSend,
+    T: Reader + ?Sized,
 {
     let key = vector_live_epoch_key(collection_short_id, index_id);
     let Some(bytes) = txn.get(&key).await? else {
@@ -82,15 +82,12 @@ pub struct VectorIndex {
 }
 
 impl VectorIndex {
-    pub(crate) async fn drop_page<T>(
+    pub(crate) async fn drop_page(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         after: Option<&[u8]>,
         limit: usize,
-    ) -> storage::corekv::Result<(usize, Option<Vec<u8>>)>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    ) -> storage::corekv::Result<(usize, Option<Vec<u8>>)> {
         super::epoch_cleanup::remove_page(txn, self.collection_short_id, self.desc.id, after, limit)
             .await
             .map_err(into_storage)
@@ -207,15 +204,14 @@ impl VectorIndex {
     }
 
     /// The `k` nearest documents to `query`, nearest first.
-    pub async fn search<T, E>(
+    pub async fn search<E>(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         query: &[E],
         k: usize,
         effort: Option<usize>,
     ) -> Result<Vec<Neighbor>>
     where
-        T: Reader + Writer + MaybeSend,
         E: Element,
     {
         self.search_where(txn, query, k, effort, &super::engine::ann::AdmitAll)
@@ -225,24 +221,41 @@ impl VectorIndex {
     /// [`search`](Self::search), also answering how many index entries it
     /// read from the transaction, which an execute explain reports as
     /// `indexFetches`.
-    pub async fn search_counted<T, E>(
+    pub async fn search_counted<E>(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         query: &[E],
         k: usize,
         effort: Option<usize>,
     ) -> Result<(Vec<Neighbor>, u64)>
     where
-        T: Reader + Writer + MaybeSend,
         E: Element,
     {
+        let prepared = if k == 0 {
+            Vec::new()
+        } else {
+            self.metric.prepare(query)
+        };
+        self.search_counted_prepared(txn, &prepared, k, effort)
+            .await
+    }
+
+    async fn search_counted_prepared(
+        &self,
+        txn: &mut dyn ReaderWriter,
+        query: &[f32],
+        k: usize,
+        effort: Option<usize>,
+    ) -> Result<(Vec<Neighbor>, u64)> {
         let epoch = self.live_epoch(txn).await?;
         let pending = self.pending_entries_at(txn, epoch).await?;
         let reads = AtomicU64::new(0);
         let store = self.store_at(txn, epoch).counting_reads(&reads);
         let engine = self.engine_over(store)?;
         let hits = if pending.is_empty() {
-            engine.search(query, k, effort).await?
+            engine
+                .search_prepared(query, k, effort, &super::engine::ann::AdmitAll)
+                .await?
         } else {
             pending::merge_pending(
                 &engine,
@@ -260,44 +273,52 @@ impl VectorIndex {
     }
 
     /// [`search`](Self::search) restricted to the documents `admit` accepts.
-    pub async fn search_where<T, E, A>(
+    pub async fn search_where<E>(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         query: &[E],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
+        admit: &dyn Admit,
     ) -> Result<Vec<Neighbor>>
     where
-        T: Reader + Writer + MaybeSend,
         E: Element,
-        A: Admit,
     {
+        let prepared = if k == 0 {
+            Vec::new()
+        } else {
+            self.metric.prepare(query)
+        };
+        self.search_where_prepared(txn, &prepared, k, effort, admit)
+            .await
+    }
+
+    async fn search_where_prepared(
+        &self,
+        txn: &mut dyn ReaderWriter,
+        query: &[f32],
+        k: usize,
+        effort: Option<usize>,
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
         let pending = self.pending_entries(txn).await?;
         let engine = self.engine(txn).await?;
         if pending.is_empty() {
-            return engine.search_where(query, k, effort, admit).await;
+            return engine.search_prepared(query, k, effort, admit).await;
         }
         pending::merge_pending(&engine, &pending, self.metric, query, k, effort, admit).await
     }
 
-    /// Returns the configured algorithm behind [`VectorIndexEngine`] rather
-    /// than a concrete type, so a second algorithm is a match arm here and
-    /// nothing else in this file changes.
-    async fn engine<'txn, T>(&self, txn: &'txn mut T) -> Result<impl VectorIndexEngine + 'txn>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    /// Returns the configured algorithm behind [`Engine`], so a second
+    /// algorithm is a match arm here and nothing else in this file changes.
+    async fn engine<'txn>(
+        &self,
+        txn: &'txn mut dyn ReaderWriter,
+    ) -> Result<Engine<KvNodeStore<'txn>>> {
         self.engine_over(self.store(txn).await?)
     }
 
-    fn engine_over<'txn, T>(
-        &self,
-        store: KvNodeStore<'txn, T>,
-    ) -> Result<impl VectorIndexEngine + 'txn>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    fn engine_over<'txn>(&self, store: KvNodeStore<'txn>) -> Result<Engine<KvNodeStore<'txn>>> {
         Ok(match self.vector.algorithm {
             VectorAlgorithm::Hnsw => {
                 Engine::Hnsw(Hnsw::new(store, self.metric, self.params, self.seed))
@@ -334,10 +355,7 @@ impl VectorIndex {
     /// accumulated. Called after a bulk load lands a whole corpus at once,
     /// where asking on every write the way [`save`](Self::save) does would
     /// repeat the same question for every document instead of once at the end.
-    pub async fn build_if_needed<T>(&self, txn: &mut T) -> crate::Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    pub async fn build_if_needed(&self, txn: &mut dyn ReaderWriter) -> crate::Result<()> {
         let mut engine = self.engine(txn).await?;
         if engine.kind() != EngineKind::Hnsw && engine.should_build().await? {
             engine.build().await?;
@@ -350,10 +368,7 @@ impl VectorIndex {
     /// how many pending entries it applied, or `None` when it did nothing so an
     /// idle sweep discards rather than commits. The caller subtracts the count
     /// from the backlog only after the transaction commits.
-    pub async fn rebuild_if_due<T>(&self, txn: &mut T) -> crate::Result<Option<usize>>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    pub async fn rebuild_if_due(&self, txn: &mut dyn ReaderWriter) -> crate::Result<Option<usize>> {
         if !self.engine(txn).await?.should_build().await? {
             return Ok(None);
         }
@@ -369,10 +384,7 @@ impl VectorIndex {
     /// Meant for a read-only snapshot: the plan is applied with
     /// [`merge`](Self::merge) on another transaction, which then reads only
     /// the keys it names.
-    pub async fn merge_plan<T>(&self, txn: &mut T) -> Result<Option<MergePlan>>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    pub async fn merge_plan(&self, txn: &mut dyn ReaderWriter) -> Result<Option<MergePlan>> {
         if self.vector.algorithm != VectorAlgorithm::DiskAnn {
             return Ok(None);
         }
@@ -381,54 +393,42 @@ impl VectorIndex {
     }
 
     /// Applies a plan from [`merge_plan`](Self::merge_plan) on `txn`.
-    pub async fn merge<T>(&self, txn: &mut T, plan: MergePlan) -> Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    pub async fn merge(&self, txn: &mut dyn ReaderWriter, plan: MergePlan) -> Result<()> {
         self.diskann(txn).await?.merge(plan).await
     }
 
-    async fn diskann<'txn, T>(&self, txn: &'txn mut T) -> Result<DiskAnn<KvNodeStore<'txn, T>>>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    async fn diskann<'txn>(
+        &self,
+        txn: &'txn mut dyn ReaderWriter,
+    ) -> Result<DiskAnn<KvNodeStore<'txn>>> {
         let store = self.store(txn).await?;
         DiskAnn::try_new(store, self.metric, self.diskann, self.seed)
     }
 
     async fn live_epoch<T>(&self, txn: &T) -> Result<u32>
     where
-        T: Reader + MaybeSend,
+        T: Reader + ?Sized,
     {
         read_live_epoch(txn, self.collection_short_id, self.desc.id).await
     }
 
-    fn store_at<'txn, T>(&self, txn: &'txn mut T, epoch: u32) -> KvNodeStore<'txn, T> {
+    fn store_at<'txn>(&self, txn: &'txn mut dyn ReaderWriter, epoch: u32) -> KvNodeStore<'txn> {
         KvNodeStore::new(txn, self.collection_short_id, self.desc.id, epoch)
     }
 
-    async fn store<'txn, T>(&self, txn: &'txn mut T) -> Result<KvNodeStore<'txn, T>>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    async fn store<'txn>(&self, txn: &'txn mut dyn ReaderWriter) -> Result<KvNodeStore<'txn>> {
         let epoch = self.live_epoch(txn).await?;
         Ok(self.store_at(txn, epoch))
     }
 
     /// Atomically moves the live pointer to a fresh epoch and records the old
     /// epoch for bounded cleanup. Returns whether this call moved the pointer.
-    pub async fn begin_epoch_cleanup<T>(&self, txn: &mut T) -> Result<bool>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    pub async fn begin_epoch_cleanup(&self, txn: &mut dyn ReaderWriter) -> Result<bool> {
         super::epoch_cleanup::begin(txn, self.collection_short_id, self.desc.id).await
     }
 
     /// Removes one bounded page of the retired build, including after restart.
-    pub async fn cleanup_page<T>(&self, txn: &mut T, limit: usize) -> Result<bool>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    pub async fn cleanup_page(&self, txn: &mut dyn ReaderWriter, limit: usize) -> Result<bool> {
         super::epoch_cleanup::cleanup(txn, self.collection_short_id, self.desc.id, limit).await
     }
 
@@ -483,8 +483,9 @@ impl VectorIndex {
 }
 
 /// A document's vector at whichever width it arrived in. JSON and GraphQL
-/// deliver `f64`; an embedding model's output arrives as `f32`. Neither is
-/// converted here, because the engine takes both.
+/// deliver `f64`; an embedding model's output arrives as `f32`. Conversion and
+/// metric preparation are deferred to [`Indexable::prepare`] so rejected writes
+/// do not allocate before [`VectorIndex::landing`] approves them.
 enum Indexable<'v> {
     Narrow(&'v [f32]),
     Wide(&'v [f64]),
@@ -516,6 +517,14 @@ impl Indexable<'_> {
         };
         squared.is_finite() && squared >= defra_core::vector::NORM_THRESHOLD
     }
+
+    fn prepare(&self, metric: Metric) -> Vec<f32> {
+        match self {
+            Indexable::Narrow(v) => metric.prepare(v),
+            Indexable::Wide(v) => metric.prepare(v),
+            Indexable::Integral(v) => metric.prepare(v),
+        }
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -532,15 +541,12 @@ impl CollectionIndex for VectorIndex {
         storage::keys::datastore::vector_index_prefix(self.collection_short_id, self.desc.id)
     }
 
-    async fn save<T>(
+    async fn save(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         doc_short_id: u64,
         values: &[NormalValue],
-    ) -> storage::corekv::Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    ) -> storage::corekv::Result<()> {
         let indexable = self.vector_of(values).map_err(into_storage)?;
         let Some(indexable) = indexable else {
             return Ok(());
@@ -548,31 +554,25 @@ impl CollectionIndex for VectorIndex {
         let id = NodeId(doc_short_id);
         match self.landing(txn, id).await.map_err(into_storage)? {
             Landing::Defer => {
-                let vector = match indexable {
-                    Indexable::Narrow(v) => self.metric.prepare(v),
-                    Indexable::Wide(v) => self.metric.prepare(v),
-                    Indexable::Integral(v) => self.metric.prepare(v),
-                };
                 let entry = PendingEntry {
                     id,
                     op: PendingOp::Upsert,
-                    vector,
+                    vector: indexable.prepare(self.metric),
                 };
                 return self.defer(txn, entry).await.map_err(into_storage);
             }
             Landing::Refuse(refusal) => return Err(into_storage(refusal)),
             Landing::Inline => {}
         }
+        let vector = indexable.prepare(self.metric);
         self.supersede_pending(txn, id)
             .await
             .map_err(into_storage)?;
         let mut engine = self.engine(txn).await.map_err(into_storage)?;
-        match indexable {
-            Indexable::Narrow(v) => engine.insert(id, v).await,
-            Indexable::Wide(v) => engine.insert(id, v).await,
-            Indexable::Integral(v) => engine.insert(id, v).await,
-        }
-        .map_err(into_storage)?;
+        engine
+            .insert_prepared(id, vector)
+            .await
+            .map_err(into_storage)?;
 
         // Once built, the trained/built check is an O(1) aux lookup, so this
         // costs one extra read per write and nothing else. A kind that leaves
@@ -586,16 +586,13 @@ impl CollectionIndex for VectorIndex {
     /// Re-inserting under the same id replaces the node's vector and rebuilds
     /// its own links. Links pointing *at* it stay valid, since the id is what
     /// they name.
-    async fn update<T>(
+    async fn update(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         doc_short_id: u64,
         _old_values: &[NormalValue],
         new_values: &[NormalValue],
-    ) -> storage::corekv::Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    ) -> storage::corekv::Result<()> {
         // A field that became null leaves a node behind, so the old entry is
         // tombstoned rather than left ranking against a value that is gone.
         if self.vector_of(new_values).map_err(into_storage)?.is_none() {
@@ -604,15 +601,12 @@ impl CollectionIndex for VectorIndex {
         self.save(txn, doc_short_id, new_values).await
     }
 
-    async fn delete<T>(
+    async fn delete(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         doc_short_id: u64,
         values: &[NormalValue],
-    ) -> storage::corekv::Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    ) -> storage::corekv::Result<()> {
         let id = NodeId(doc_short_id);
         // The rule `save` indexes by: a document whose value it would not
         // index (no vector, or one the metric cannot rank, like a zero vector
@@ -653,10 +647,7 @@ impl CollectionIndex for VectorIndex {
             .map_err(into_storage)
     }
 
-    async fn remove_all<T>(&self, txn: &mut T) -> storage::corekv::Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    async fn remove_all(&self, txn: &mut dyn ReaderWriter) -> storage::corekv::Result<()> {
         let mut after = None;
         loop {
             let (removed, last) = super::epoch_cleanup::remove_page(
@@ -678,15 +669,12 @@ impl CollectionIndex for VectorIndex {
     /// Pages through the build's keys and then its pending log: the default,
     /// which scans [`key_prefix`](CollectionIndex::key_prefix) alone, would
     /// leave every pending entry behind on a drop or reindex.
-    async fn remove_page<T>(
+    async fn remove_page(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         after: Option<&[u8]>,
         limit: usize,
-    ) -> storage::corekv::Result<(usize, Option<Vec<u8>>)>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    ) -> storage::corekv::Result<(usize, Option<Vec<u8>>)> {
         super::epoch_cleanup::clear_page(txn, self.collection_short_id, self.desc.id, after, limit)
             .await
             .map_err(into_storage)

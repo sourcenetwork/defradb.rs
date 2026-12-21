@@ -24,7 +24,6 @@ use db::index::vector::store::Meta;
 use db::index::vector::store::Node;
 use db::index::vector::store::NodeId;
 use db::index::vector::store::VectorNodeStore;
-use defra_core::thread_bounds::MaybeSend;
 use defra_core::vector::Metric;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -140,10 +139,11 @@ where
         self.inner.put_meta(meta).await
     }
 
-    async fn scan_nodes<F>(&self, limit: usize, visit: F) -> Result<bool>
-    where
-        F: db::index::vector::store::IterateNodesCallback + MaybeSend,
-    {
+    async fn scan_nodes(
+        &self,
+        limit: usize,
+        visit: &mut dyn db::index::vector::store::IterateNodesCallback,
+    ) -> Result<bool> {
         self.inner.scan_nodes(limit, visit).await
     }
 
@@ -159,10 +159,11 @@ where
         self.inner.put_aux(kind, key, value).await
     }
 
-    async fn write_aux_from_nodes<F>(&mut self, kind: u8, encode: F) -> Result<u64>
-    where
-        F: db::index::vector::store::WriteAuxFromNodesCallback + MaybeSend,
-    {
+    async fn write_aux_from_nodes(
+        &mut self,
+        kind: u8,
+        encode: &mut dyn db::index::vector::store::WriteAuxFromNodesCallback,
+    ) -> Result<u64> {
         self.inner.write_aux_from_nodes(kind, encode).await
     }
 
@@ -182,10 +183,10 @@ where
     ) -> db::index::error::Result<Option<bytes::Bytes>> {
         self.inner.pending_log_entry(position).await
     }
-    async fn iterate_pending_log<F>(&self, visit: F) -> db::index::error::Result<()>
-    where
-        F: db::index::vector::store::IteratePendingLogCallback + Send,
-    {
+    async fn iterate_pending_log(
+        &self,
+        visit: &mut dyn db::index::vector::store::IteratePendingLogCallback,
+    ) -> db::index::error::Result<()> {
         self.inner.iterate_pending_log(visit).await
     }
     async fn truncate_pending_log(
@@ -198,10 +199,12 @@ where
     async fn pending_log_tail(&self) -> db::index::error::Result<Option<u64>> {
         self.inner.pending_log_tail().await
     }
-    async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], visit: F) -> Result<()>
-    where
-        F: db::index::vector::store::IterateAuxCallback + MaybeSend,
-    {
+    async fn iterate_aux(
+        &self,
+        kind: u8,
+        key_prefix: &[u8],
+        visit: &mut dyn db::index::vector::store::IterateAuxCallback,
+    ) -> Result<()> {
         self.inner.iterate_aux(kind, key_prefix, visit).await
     }
 }
@@ -441,7 +444,7 @@ fn graph_shape() {
         let mut above_layer_zero = 0usize;
         index
             .store()
-            .iterate_nodes(|node| {
+            .iterate_nodes(&mut |node| {
                 degrees.push(node.layers[0].len());
                 if node.layers.len() > 1 {
                     above_layer_zero += 1;

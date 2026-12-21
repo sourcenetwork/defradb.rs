@@ -18,10 +18,7 @@ impl<Callback, Attempt> ScopeTry<Attempt> for Callback where
 {
 }
 
-impl<S> NodeACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NodeACP {
     /// Runs the store's attempts, retaining the caller's value or refusal.
     pub async fn transact<Value, Refusal, Try, Attempt>(
         &self,

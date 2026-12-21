@@ -17,26 +17,18 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use defra_core::thread_bounds::MaybeBoxFuture;
 use events::Bus as _;
-use vera::vera_rs::{NativeWorker, RpcTransport as _, VeraRsProvider};
+use vera::vera_rs::{NativeWorker, RpcTransport, VeraRsProvider};
 use vera::{AcpTuning, VeraProvider};
 use vera_client::term::{approve_term, TermCertificate, TermChange};
-use vera_embedded::{HostConfig, HostDevice, HostedNode};
-use vera_node::{
-    Device, DeviceKey, EmbedError, EmbeddedConfig, EmbeddedNode, SoloDeployment, SoloGenesis,
-    Switching, TermRefusal,
-};
+use vera_embedded::{EmbeddedTransport, HostConfig, HostDevice, HostedNode};
+use vera_node::{Device, DeviceKey, EmbedError, EmbeddedNode, SoloGenesis, Switching, TermRefusal};
 
 use super::{config, now, ACCOUNT_KEY, DEPLOYMENT, POLICY};
 
 /// How long a catch-up, a switch or a settlement may take.
 pub(super) const PATIENCE: Duration = Duration::from_secs(120);
-
-pub(super) fn free_address() -> SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("free port")
-}
 
 /// `change` approved by the deployment's only operator, whose secret key is 1.
 pub(super) fn certify(change: TermChange) -> TermCertificate {
@@ -66,14 +58,14 @@ async fn provider(
 ) -> VeraRsProvider {
     let tuning = AcpTuning::default();
     let transport = Arc::new(node.transport(tuning.request_timeout));
-    let keyring = keyring::FileKeyring::open(directory.join("keys"), b"test-password").unwrap();
-    let worker = NativeWorker::open(&directory.join("worker"), &keyring, DEPLOYMENT).unwrap();
-    VeraRsProvider::with_transport(
+    let worker = open_worker(directory);
+    VeraRsProvider::with_transition(
         transport.clone(),
         transport,
-        node.consensus_key(),
-        vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
-        &[42; 32],
+        node.home_trust().expect("home trust"),
+        std::sync::Arc::new(
+            vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
+        ),
         worker,
         &tuning,
         Some(bus),
@@ -81,6 +73,30 @@ async fn provider(
     )
     .await
     .expect("provider")
+}
+
+fn open_worker(directory: &Path) -> NativeWorker {
+    let keyring = keyring::FileKeyring::open(directory.join("keys"), b"test-password").unwrap();
+    NativeWorker::open_with_keyring(&directory.join("worker"), Arc::new(keyring), DEPLOYMENT)
+        .unwrap()
+}
+
+/// Observe submission attempts while reads go to the active successor.
+struct NoReplaySends(Arc<EmbeddedTransport>);
+
+impl RpcTransport for NoReplaySends {
+    fn call<'request>(
+        &'request self,
+        method: &'request str,
+        params: serde_json::Value,
+        max_bytes: usize,
+    ) -> MaybeBoxFuture<'request, vera::Result<serde_json::Value>> {
+        assert_ne!(
+            method, "vera_sendNativeTx",
+            "an unbound replay must stay local"
+        );
+        self.0.call(method, params, max_bytes)
+    }
 }
 
 async fn hosted_height(node: &HostedNode) -> u64 {
@@ -159,6 +175,16 @@ async fn hosted_takeover_from(node: &HostedNode) -> TermChange {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_backup_owed_replays")]
 async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_owed() {
+    replay_after_switch(false).await;
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_backup_owed_replays")]
+async fn a_hybrid_replay_waits_when_the_certified_cut_removed_its_binding() {
+    replay_after_switch(true).await;
+}
+
+async fn replay_after_switch(hybrid: bool) {
     let edge = edge::testing::edge();
     let laptop_dir = tempfile::tempdir().unwrap();
     let phone_dir = tempfile::tempdir().unwrap();
@@ -166,8 +192,12 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
         DeviceKey::generate().unwrap(),
         DeviceKey::generate().unwrap(),
     ];
-    let [laptop_addr, phone_addr] = [free_address(), free_address()];
+    let [laptop_addr, phone_addr] = [
+        edge::testing::reserved_loopback(),
+        edge::testing::reserved_loopback(),
+    ];
     let identity = SoloGenesis {
+        sealed_bulletin: false,
         chain_id: DEPLOYMENT,
         operators: serde_json::from_value(serde_json::json!({
             "threshold": 1,
@@ -178,7 +208,9 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
         policies: Vec::new(),
         devices: keys.iter().map(DeviceKey::public_key).collect(),
     };
-    let deployment = SoloDeployment::create(&identity, laptop_addr).unwrap();
+    let laptop_vera = laptop_dir.path().join("vera");
+    std::fs::create_dir_all(&laptop_vera).unwrap();
+    let record = super::support::home(&identity, &[&laptop_vera, phone_dir.path()]);
     // The laptop asks the other device where it stands before it builds on
     // a block older than a second, as a device waking after a while does.
     let laptop_switching = Switching {
@@ -191,8 +223,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
             }],
         )
     };
-    let mut phone_active =
-        EmbeddedConfig::adopt(phone_dir.path(), deployment.clone(), phone_addr).unwrap();
+    let mut phone_active = super::support::validating(phone_dir.path(), &record, phone_addr);
     phone_active.switching = Some(Switching::new(
         keys[1].clone(),
         vec![Device {
@@ -210,7 +241,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
             laptop_dir.path(),
             laptop_addr,
             HostDevice::Active {
-                deployment: Box::new(deployment.clone()),
+                record: Some(record.clone()),
                 switching: Some(laptop_switching.clone()),
             },
         ),
@@ -220,7 +251,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
     .expect("the laptop");
     let phone = EmbeddedNode::start(phone_backup.clone()).await.unwrap();
     let bus = Arc::new(events::ChannelBus::default());
-    let acp = provider(&laptop, laptop_dir.path(), bus.clone(), &edge).await;
+    let mut acp = provider(&laptop, laptop_dir.path(), bus.clone(), &edge).await;
     let owner = acp.self_did().unwrap();
     let delegation = acp.create_bearer_token(&owner).await.unwrap();
     let kept_policy = acp.create_policy(POLICY, None).await.unwrap();
@@ -238,6 +269,17 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
     // The phone is away while the laptop registers a document; then the
     // laptop stops without handing over.
     phone.stop().await.unwrap();
+    if hybrid {
+        let document = vera::VeraDocumentACP::new(Arc::new(acp));
+        let enrollment = document.stage_hybrid_worker().await.unwrap();
+        drop(document);
+        let request = laptop
+            .hybrid_enrollment_request(enrollment, now() + 300)
+            .await
+            .unwrap();
+        laptop.administer(&super::approved(request)).await.unwrap();
+        acp = provider(&laptop, laptop_dir.path(), bus.clone(), &edge).await;
+    }
     acp.register_object(&delegation, &policy, "document", "voided", &[])
         .await
         .unwrap();
@@ -256,11 +298,45 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
     // registration is void.
     let mut phone = EmbeddedNode::start(phone_backup.clone()).await.unwrap();
     let change = takeover_from(&phone).await;
-    phone
-        .take_over(deployment.keys().clone(), certify(change))
-        .await
-        .unwrap();
+    phone.take_over(certify(change)).await.unwrap();
     assert_eq!(phone.term(), 1);
+
+    if hybrid {
+        // The provider reaches the active successor directly. Only the
+        // certified absence of the replay signer's key can make it wait.
+        let tuning = AcpTuning::default();
+        let transport = Arc::new(EmbeddedTransport::new(
+            phone.rpc().clone(),
+            tuning.request_timeout,
+            &edge,
+        ));
+        let worker = open_worker(laptop_dir.path());
+        let acp = VeraRsProvider::with_transition(
+            Arc::new(NoReplaySends(transport.clone())),
+            transport,
+            vera_embedded::home_trust(&record, phone.genesis_id().0).unwrap(),
+            Arc::new(vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).unwrap()),
+            worker,
+            &tuning,
+            None,
+            &edge,
+        )
+        .await
+        .expect("provider after the switch");
+        assert_eq!(acp.acp_light_client_status().unwrap().owed_replays, 1);
+        assert!(matches!(
+            acp.query_object_owner(&policy, "document", "voided").await,
+            Err(vera::ProviderError::Unavailable(_))
+        ));
+        assert_eq!(
+            acp.query_object_owner(&kept_policy, "document", "kept")
+                .await
+                .unwrap(),
+            (true, owner)
+        );
+        phone.stop().await.unwrap();
+        return;
+    }
 
     // The laptop wakes as it stopped, learns of the term from the phone,
     // and follows it as its backup, as its host does: what it finalized
@@ -279,7 +355,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
             laptop_dir.path(),
             laptop_addr,
             HostDevice::Active {
-                deployment: Box::new(deployment.clone()),
+                record: Some(record.clone()),
                 switching: Some(laptop_switching.clone()),
             },
         ),
@@ -332,7 +408,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
     let change = hosted_takeover_from(&laptop).await;
     assert_eq!(change.term, 2);
     laptop
-        .take_over(deployment.keys().clone(), certify(change))
+        .take_over(certify(change))
         .await
         .expect("the laptop takes over");
     eventually("the owed registration is sent", || async {

@@ -246,7 +246,7 @@ where
             return Ok(());
         };
         self.store()
-            .iterate_aux_while(codec::CODE, b"", |key: &[u8], value: &[u8]| {
+            .iterate_aux_while(codec::CODE, b"", &mut |key: &[u8], value: &[u8]| {
                 let (code, cluster) = codec::decode_code(value, m)?;
                 reload.insert(codec::id_from_key(key)?, code, cluster)
             })
@@ -289,7 +289,7 @@ where
         }
         let mut size = 0;
         self.store()
-            .iterate_aux(codec::GRAPH, &tag.to_be_bytes(), |key, _| {
+            .iterate_aux(codec::GRAPH, &tag.to_be_bytes(), &mut |key, _| {
                 size += usize::from(key.len() == 12);
                 Ok(())
             })

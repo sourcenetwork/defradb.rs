@@ -17,10 +17,7 @@ use super::client::ManageClient;
 
 const MANAGE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-async fn connect<T>(client: &ManageClient<T>, target_addr: &str) -> p2p::Result<PeerId>
-where
-    T: P2PTransport,
-{
+async fn connect(client: &ManageClient, target_addr: &str) -> p2p::Result<PeerId> {
     let (peer_id, addrs) = client.transport().parse_dial_addr(target_addr)?;
     client.transport().dial(&peer_id, addrs).await?;
     client
@@ -31,10 +28,7 @@ where
 }
 
 #[async_trait::async_trait]
-impl<T> ManageRequester for ManageClient<T>
-where
-    T: P2PTransport,
-{
+impl ManageRequester for ManageClient {
     async fn manage(
         &self,
         target_addr: &str,

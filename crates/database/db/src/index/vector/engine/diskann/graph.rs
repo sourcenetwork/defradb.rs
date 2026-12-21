@@ -10,12 +10,13 @@ use super::pending_cache::{Copy, Segment, Tag, MAX_PENDING_CACHE_BYTES};
 use super::record::{ClusterSizes, CodeReads};
 use super::DiskAnn;
 use crate::index::error::Result;
-use crate::index::vector::engine::ann::{Admit, Candidate, Neighbor, VectorIndexEngine};
+use crate::index::vector::engine::ann::{Admit, Candidate, Neighbor};
+use crate::index::vector::engine::flat;
 use crate::index::vector::engine::select::RobustPrune;
 use crate::index::vector::quantize::{ProductQuantizer, Quantizer};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 use defra_core::thread_bounds::MaybeSend;
-use defra_core::vector::{squared_euclidean, Element};
+use defra_core::vector::squared_euclidean;
 
 /// A node the walk reached, ranked by its code.
 #[derive(Debug, Clone)]
@@ -366,7 +367,7 @@ where
         F: SnapshotPendingCallback + MaybeSend,
     {
         self.store()
-            .iterate_pending_log(|position, entry| {
+            .iterate_pending_log(&mut |position, entry| {
                 let (id, code) = codec::decode_log_entry(entry, m)?;
                 if let Some(segment) = into.as_deref_mut() {
                     segment.push(position, id, code);
@@ -405,32 +406,27 @@ where
     /// Falls back to the exact scan when fewer than `k` survive: a selective
     /// filter, or a corpus smaller than `k`. That scan is bounded by the
     /// corpus, which is what the unrouted query would have read anyway.
-    pub(super) async fn search_graph<E, A>(
+    pub(super) async fn search_graph(
         &self,
         trained: &Trained,
-        query: &[E],
+        prepared: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
-    ) -> Result<Vec<Neighbor>>
-    where
-        E: Element,
-        A: Admit,
-    {
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
         if k == 0 {
             return Ok(Vec::new());
         }
-        if query.len() != trained.dimensions as usize {
+        if prepared.len() != trained.dimensions as usize {
             return Err(crate::index::error::VectorDimensionMismatch {
                 indexed: trained.dimensions as usize,
-                got: query.len(),
+                got: prepared.len(),
             }
             .into());
         }
-        let prepared = self.metric.prepare(query);
         let l = effort.unwrap_or(self.params.l_search as usize).max(k);
         let pq = self.quantizer(trained).await?;
-        let table = pq.distance_table(&prepared);
+        let table = pq.distance_table(prepared);
 
         let graph = self.graph_state().await?;
         let activity = self
@@ -471,11 +467,12 @@ where
             }
             ranked.push(Neighbor {
                 id: candidate.id,
-                distance: self.metric.distance_stored(&prepared, &node.vector),
+                distance: self.metric.distance_stored(prepared, &node.vector),
             });
         }
         if ranked.len() < k {
-            return self.staging.search_where(query, k, effort, admit).await;
+            return flat::search_prepared(self.staging.store(), self.metric, prepared, k, admit)
+                .await;
         }
         ranked.sort_by(|a, b| {
             a.distance

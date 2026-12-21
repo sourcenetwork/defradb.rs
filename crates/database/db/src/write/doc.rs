@@ -115,6 +115,14 @@ impl DbDocMutator {
         }
     }
 
+    pub(crate) fn with_prepared_inputs_value(
+        mut self,
+        inputs: query::prepared::PreparedInputMemo,
+    ) -> Self {
+        self.prepared_inputs = inputs;
+        self
+    }
+
     /// Take the transaction out of the mutator (for commit/discard). `None`
     /// once it was taken, or while another handle still holds it.
     pub async fn take_txn(&self) -> Option<DbTxn> {
@@ -368,8 +376,13 @@ impl DocMutator for DbDocMutator {
         self.ensure_collection_can_write(collection_name, &collection)
             .await?;
         crate::chunk::user_writes::ensure_user_writable(collection.schema())?;
-        let chunk_plans =
-            crate::chunk::sync::plan_chunks(collection.schema(), &doc, None, context.encryption())?;
+        let chunk_plans = crate::chunk::sync::plan_chunks(
+            collection.schema(),
+            &doc,
+            None,
+            context.encryption(),
+            self.db.options().cutters(),
+        )?;
 
         let inputs = Some(&self.prepared_inputs);
         pipeline::embed(&self.db, &collection, &mut doc, inputs).await?;
@@ -403,6 +416,7 @@ impl DocMutator for DbDocMutator {
             let headstore = txn.headstore().map_err(|e| {
                 query::error::QueryError::execution(format!("failed to get headstore: {}", e))
             })?;
+            let staged_downsamples = txn.created_downsamples();
             pipeline::persist(
                 &self.db,
                 &WriteStores {
@@ -410,6 +424,7 @@ impl DocMutator for DbDocMutator {
                     systemstore: &systemstore,
                     blockstore: &blockstore,
                     headstore: &headstore,
+                    staged_downsamples: &staged_downsamples,
                 },
                 collection_name,
                 &collection,
@@ -515,6 +530,7 @@ impl DocMutator for DbDocMutator {
             &doc,
             Some(&modified_fields),
             context.encryption(),
+            self.db.options().cutters(),
         )?;
 
         let update_doc_id = doc
@@ -532,16 +548,17 @@ impl DocMutator for DbDocMutator {
             })?;
         doc.set_id(canonical_doc_id.clone());
 
+        let staged_downsamples = self.shared_txn()?.created_downsamples();
         if context.encryption().is_none()
             && !self
                 .db
-                .is_downsample_source(collection_name)
+                .is_downsample_source_with(&collection, &staged_downsamples)
                 .map_err(|error| query::error::QueryError::execution(error.to_string()))?
             && collection
                 .retain_changed_fields(
                     &datastore,
                     doc_short_id,
-                    &doc,
+                    &mut doc,
                     &mut modified_fields,
                     query::update_parts::Run::First,
                 )
@@ -573,6 +590,7 @@ impl DocMutator for DbDocMutator {
             systemstore: &systemstore,
             blockstore: &blockstore,
             headstore: &headstore,
+            staged_downsamples: &staged_downsamples,
         };
         let doc_id_text = canonical_doc_id.to_string();
         let target = update_pipeline::Target {
@@ -611,7 +629,7 @@ impl DocMutator for DbDocMutator {
             &self.db,
             &stores,
             &target,
-            &doc,
+            &mut doc,
             &modified_fields,
             heads,
             context,

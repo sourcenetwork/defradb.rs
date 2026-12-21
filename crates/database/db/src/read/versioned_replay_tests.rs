@@ -40,11 +40,73 @@ where
 
 fn replayed(collection: &Arc<CollectionVersion>, blocks: &[(Cid, Block)]) -> NormalValue {
     let doc_id = "bae-0000";
-    replay_deltas(&crdt::Crdts::default(), collection, blocks, doc_id)
-        .unwrap()
-        .get("score")
-        .cloned()
-        .unwrap()
+    replay_deltas(&crdt::Crdts::default(), collection, blocks, doc_id, &|_| {
+        false
+    })
+    .unwrap()
+    .get("score")
+    .cloned()
+    .unwrap()
+}
+
+#[test]
+fn historical_lww_replay_keeps_readable_legacy_values_and_skips_trailing_data() {
+    for (kind, data, invalid, expected) in [
+        (
+            FieldKind::json(),
+            vec![0xf5],
+            vec![0x81, 0xf9, 0x7e, 0],
+            NormalValue::Bool(true),
+        ),
+        (
+            FieldKind::ScalarArray(schema::ScalarArrayKind::NillableFloat64Array),
+            vec![0x81, 0xf9, 0x3c, 0],
+            vec![0x82, 0xf6, 0xf9, 0x7e, 0],
+            NormalValue::Float64Array(vec![1.0]),
+        ),
+        (
+            FieldKind::float64(),
+            vec![0x42, 1, 2],
+            vec![0xf6, 0x01],
+            NormalValue::Bytes(vec![1, 2]),
+        ),
+        (
+            FieldKind::blob(),
+            vec![0x81, 0x19, 1, 0x2c],
+            vec![0xf6, 0x01],
+            NormalValue::IntArray(vec![300]),
+        ),
+    ] {
+        let collection = Arc::new(CollectionVersion::new(
+            "Scores",
+            "v1",
+            "col-scores",
+            vec![FieldDescription::new(
+                "1",
+                "score",
+                kind,
+                CType::LwwRegister,
+            )],
+        ));
+        let blocks = [data, invalid]
+            .into_iter()
+            .enumerate()
+            .map(|(i, data)| {
+                let block = Block::new(
+                    CrdtDelta::Lww(defra_core::block_delta::LwwDeltaPayload {
+                        field_name: "score".into(),
+                        priority: i as u64 + 1,
+                        collection_version_id: "v1".into(),
+                        data,
+                    }),
+                    Vec::new(),
+                    Vec::new(),
+                );
+                (block.generate_cid().unwrap(), block)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(replayed(&collection, &blocks), expected);
+    }
 }
 
 /// Go adds counter increments with `+`, which wraps on overflow; a replay
@@ -105,6 +167,7 @@ fn a_counter_block_on_an_lww_field_is_skipped_in_a_replay() {
         &collection,
         std::slice::from_ref(&increment),
         "bae-0000",
+        &|_| false,
     )
     .unwrap();
     assert_eq!(alone.get("score"), None);
@@ -154,9 +217,115 @@ fn an_undecodable_text_block_fails_the_replay_with_its_error() {
         &collection,
         &[broken.clone(), child],
         "bae-0000",
+        &|_| false,
     )
     .unwrap_err()
     .to_string();
     assert!(error.contains(&broken.0.to_string()), "{error}");
     assert!(error.contains("text ops"), "{error}");
+}
+
+#[test]
+#[mantra_macros::req_test("defra.mutation.json_depth")]
+fn a_published_legacy_json_set_replays_through_a_later_delete() {
+    use defra_core::block_delta::JsonDeltaPayload;
+    use defra_core::json_crdt::{self, JsonEdit, JsonOp, MAX_JSON_PATH_DEPTH};
+    use serde_json::json;
+    use storage::corekv::Key as _;
+
+    workers::block_on(async {
+        let collection = Arc::new(CollectionVersion::new(
+            "Notes",
+            "v1",
+            "col-notes",
+            vec![FieldDescription::new(
+                "1",
+                "meta",
+                FieldKind::json(),
+                CType::Json,
+            )],
+        ));
+        let field_block = |priority, data, heads| {
+            let block = Block::new(
+                CrdtDelta::Json(JsonDeltaPayload {
+                    field_name: "meta".into(),
+                    priority,
+                    collection_version_id: "v1".into(),
+                    data,
+                }),
+                heads,
+                Vec::new(),
+            );
+            (block.generate_cid().unwrap(), block)
+        };
+        let value = json!({"a": 1});
+        let root = field_block(
+            1,
+            json_crdt::encode_ops(&json_crdt::diff(None, Some(&value))).unwrap(),
+            Vec::new(),
+        );
+        let mut bytes = Vec::new();
+        ciborium::into_writer(
+            &json!({
+                "nonce": 1,
+                "ops": [JsonOp {
+                    path: (0..=MAX_JSON_PATH_DEPTH).map(|i| format!("missing{i}")).collect(),
+                    edit: JsonEdit::Set(json!(9)),
+                }],
+            }),
+            &mut bytes,
+        )
+        .unwrap();
+        let set = field_block(2, bytes, vec![root.0]);
+        let delete = field_block(
+            3,
+            json_crdt::encode_write(
+                2,
+                &[JsonOp {
+                    path: vec!["missing0".into()],
+                    edit: JsonEdit::Delete,
+                }],
+            )
+            .unwrap(),
+            vec![set.0],
+        );
+        let db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+        let txn = db.new_txn(false).await.unwrap();
+        let doc_id = document::DocID::new_v0(root.0).to_string();
+        crate::docid::map::set_doc_id_mapping(&txn.systemstore().unwrap(), 7, 1, &doc_id)
+            .await
+            .unwrap();
+        crate::docid::map::set_block_doc_id_mapping(
+            &txn.systemstore().unwrap(),
+            &set.0.to_string(),
+            &doc_id,
+        )
+        .await
+        .unwrap();
+        txn.headstore()
+            .unwrap()
+            .set(
+                &storage::keys::HeadstorePriorityKey::new(1, 2, set.0).bytes(),
+                crate::block::heads::document::PUBLISHED,
+            )
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        let txn = db.new_txn(true).await.unwrap();
+        let history = [root, set, delete];
+        assert!(replay_deltas(txn.crdts(), &collection, &history, &doc_id, &|_| false).is_err());
+        let before = replay_document(&txn, &collection, &history[..2], &doc_id)
+            .await
+            .unwrap();
+        assert!(matches!(
+            before.get("meta"),
+            Some(NormalValue::UnrenderableJson(_))
+        ));
+        let replayed = replay_document(&txn, &collection, &history, &doc_id)
+            .await
+            .unwrap();
+        assert_eq!(replayed.get("meta"), Some(&NormalValue::Json(value)));
+    })
+    .unwrap();
 }
