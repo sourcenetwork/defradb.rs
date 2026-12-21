@@ -50,7 +50,8 @@ const PREFIX: u8 = b't';
 // roots and reclaim validates the whole family with one scan.
 const ROOTS_PREFIX: &[u8] = b"x/prolly-roots/";
 
-/// How many node keys one bounded sweep examines before it resumes.
+/// How many node keys the node's scheduled reclaim examines a minute.
+/// Tests also use it as one page that sweeps a whole tree at once.
 pub const NODES_PER_SWEEP: usize = 8192;
 
 /// How many node keys the node's scheduled reclaim examines per page. A
@@ -58,6 +59,13 @@ pub const NODES_PER_SWEEP: usize = 8192;
 /// keeps its window small enough to commit under about 2,700 publications a
 /// second.
 pub const NODES_PER_PAGE: usize = 64;
+
+/// How long the node waits after each reclaim page: enough for at most
+/// [`NODES_PER_SWEEP`] keys a minute at [`NODES_PER_PAGE`] keys a page,
+/// rounded up to the next microsecond.
+pub const RECLAIM_PERIOD: std::time::Duration = std::time::Duration::from_micros(
+    (60_000_000 * NODES_PER_PAGE as u64).div_ceil(NODES_PER_SWEEP as u64),
+);
 
 /// A node put and not yet written: its encoding, and the put generation of
 /// its latest put (`ProllyNodes::published` keeps it when that is newer than

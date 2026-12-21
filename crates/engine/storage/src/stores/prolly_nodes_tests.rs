@@ -4,7 +4,7 @@ use prolly::{diff, tree::DEFAULT_TARGET, Cached, Hash, Item, MemStore, Tree};
 
 use super::{
     all_roots, roots_key, LiveRoots, LiveRootsFuture, Marks, ProllyNodes, ReclaimPage,
-    NODES_PER_SWEEP,
+    NODES_PER_PAGE, NODES_PER_SWEEP, RECLAIM_PERIOD,
 };
 use crate::backends::RegolithStore;
 use crate::corekv::Dropable as _;
@@ -78,6 +78,16 @@ pub(super) async fn tree_roots(store: &RegolithStore, tree: &[u8]) -> Option<Vec
 /// A sweep's mark, from a snapshot of the live roots.
 pub(super) async fn mark(store: &RegolithStore) -> Marks {
     ProllyNodes::mark(store).await.unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.prolly.reclaim.schedule")]
+fn the_reclaim_period_waits_a_sweeps_budget_between_pages() {
+    // reqs/defra/prolly.md: 64-key pages, at most 8,192 keys a minute, so
+    // 468.75 ms a page rather than a truncated 468 ms.
+    assert_eq!(NODES_PER_PAGE, 64);
+    assert_eq!(NODES_PER_SWEEP, 8192);
+    assert_eq!(RECLAIM_PERIOD, std::time::Duration::from_micros(468_750));
 }
 
 /// One whole sweep, in one page.

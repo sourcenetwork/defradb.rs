@@ -136,11 +136,11 @@ fn a_failed_page_runs_again_from_the_same_place() {
             next.push(0);
             Some(next)
         };
-        // The first page commits; the second, from the first page's end,
-        // fails.
+        // The first page skips its marked leaf; the next page's transaction
+        // fails and runs again from the same place.
         let store = Arc::new(FailFirstWrite {
             inner: Arc::clone(&regolith),
-            skip: AtomicUsize::new(1),
+            skip: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
             stall: false,
         });
@@ -149,6 +149,7 @@ fn a_failed_page_runs_again_from_the_same_place() {
         let swept = Arc::new(regolith::sync::Event::new());
         let schedule = workers::spawn_background(None, "prolly-reclaim", {
             let (pages, swept) = (Arc::clone(&pages), Arc::clone(&swept));
+            let store = Arc::clone(&store);
             move || async move {
                 let _ = run_schedule(store, Duration::from_millis(20), 1, &mut |page| {
                     pages.push(page.next_start.clone());
@@ -172,6 +173,10 @@ fn a_failed_page_runs_again_from_the_same_place() {
             node_keys(&regolith).await,
             keys[..2],
             "the sweep deleted the leaf no root names"
+        );
+        assert!(
+            store.failed.load(Ordering::SeqCst),
+            "the first delete transaction failed once"
         );
         schedule.abort();
         workers::timeout(Duration::from_secs(2), schedule)

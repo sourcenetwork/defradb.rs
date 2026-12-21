@@ -8,7 +8,7 @@ use prolly::{tree::DEFAULT_TARGET, Hash, Tree};
 
 use super::{
     all_roots, entries, entry, mark, node_keys, publish, publish_tree, sweep, LiveRoots,
-    LiveRootsFuture, ProllyNodes, NODES_PER_SWEEP, TREE,
+    LiveRootsFuture, ProllyNodes, NODES_PER_PAGE, NODES_PER_SWEEP, TREE,
 };
 use crate::backends::RegolithStore;
 use crate::corekv::{engine_retry_options, RetryAttemptIO};
@@ -336,8 +336,8 @@ impl LiveRoots for CountedRoots {
     }
 }
 
-/// Sweeps over a 200,000-entry tree, in pages of 1,024 keys and of
-/// [`NODES_PER_SWEEP`], alone and while writers on other threads edit and
+/// Sweeps over a 200,000-entry tree, in pages of [`NODES_PER_PAGE`], 1,024 and
+/// [`NODES_PER_SWEEP`] keys, alone and while writers on other threads edit and
 /// publish: one writer on the swept tree with a pause of 10, 1 or 0 ms
 /// between publications, or that writer and 3 or 15 more, each editing a
 /// tree of its own. Run with `--run-ignored only --no-capture`.
@@ -359,7 +359,7 @@ fn bench_sweep_while_writers_publish() {
     })
     .unwrap();
     let next = Arc::new(std::sync::atomic::AtomicU32::new(BUILD));
-    for page_size in [1024, NODES_PER_SWEEP] {
+    for page_size in [NODES_PER_PAGE, 1024, NODES_PER_SWEEP] {
         for (writers, pause) in ROWS {
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let published = Arc::new(AtomicUsize::new(0));

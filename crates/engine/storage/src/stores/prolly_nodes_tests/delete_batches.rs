@@ -1,5 +1,5 @@
-//! A page with nothing to delete runs no delete transaction, so it reads no
-//! roots and no publication can make it run again.
+//! A page with nothing to delete runs no delete transaction: it skips the
+//! validated root scan, so no publication can make it run again.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
