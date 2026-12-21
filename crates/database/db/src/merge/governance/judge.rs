@@ -385,4 +385,47 @@ where
     pub fn deferred_composites(&self) -> usize {
         self.deferred.len()
     }
+
+    /// The composites held back now, waiting to be judged, with what each
+    /// awaits, read from the index of deferred composites.
+    pub async fn held_back(&self) -> Vec<super::HeldBack> {
+        let mut held = Vec::new();
+        for (block, awaiting) in self.deferred.held() {
+            let decoded = match self.blockstore.get(&block.cid).await {
+                Ok(Some(data)) => Block::from_dag_cbor(&data).ok(),
+                _ => None,
+            };
+            let signer = match &decoded {
+                Some(decoded) => match self.frame_signature(&block.cid, decoded).await {
+                    Ok(super::signature::SignatureStatus::Verified(did)) => Some(did),
+                    _ => None,
+                },
+                None => None,
+            };
+            held.push(super::HeldBack {
+                cid: block.cid.to_string(),
+                doc_id: block.doc_id.clone(),
+                collection_id: block.collection_id.clone(),
+                height: decoded.as_ref().map_or(0, |b| b.delta.priority()),
+                parents: decoded
+                    .as_ref()
+                    .and_then(|b| b.heads.clone())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                pin: decoded
+                    .as_ref()
+                    .and_then(|b| b.pin.clone())
+                    .unwrap_or_default(),
+                has_data: decoded
+                    .as_ref()
+                    .is_some_and(|b| b.links.as_ref().is_some_and(|l| !l.is_empty())),
+                signer,
+                awaiting: awaiting.iter().map(super::Awaiting::of).collect(),
+            });
+        }
+        held.sort_by(|a, b| a.cid.cmp(&b.cid));
+        held
+    }
 }

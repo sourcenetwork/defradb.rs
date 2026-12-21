@@ -11,6 +11,7 @@
 
 pub(crate) mod auto_stamp;
 mod error;
+mod explain;
 mod finalize;
 mod judge;
 mod keys;
@@ -23,6 +24,7 @@ mod wait;
 mod write;
 
 pub use error::DocumentError;
+pub use explain::{Awaited, BlockExplained, DocumentExplained};
 pub(crate) use judge::is_void;
 pub(crate) use settle::Incoming;
 pub(crate) use wait::{missing, Missing};

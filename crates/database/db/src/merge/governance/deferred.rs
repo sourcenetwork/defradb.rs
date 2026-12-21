@@ -187,6 +187,14 @@ impl DeferredMerges {
         }
     }
 
+    /// Every composite indexed now, with the inputs it awaits.
+    pub(crate) fn held(&self) -> Vec<(MergeBlock, Vec<WaitKey>)> {
+        self.entries
+            .iter()
+            .map(|(_, entry)| (entry.block, entry.awaiting))
+            .collect()
+    }
+
     pub(crate) fn release(&self, merged: impl IntoIterator<Item = WaitKey>) {
         self.release_with_route(merged, None);
     }

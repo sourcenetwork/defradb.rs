@@ -39,6 +39,7 @@ pub use error::RelationshipError;
 pub use held::HeldOperation;
 pub use intake::OperationBlocks;
 
+pub(crate) use cache::Cached;
 pub(crate) use create::{CreateOutcome, DocumentCreate};
 pub use created::FirstBlock;
 pub(crate) use created::{

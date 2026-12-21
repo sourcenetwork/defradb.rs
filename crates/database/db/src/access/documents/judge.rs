@@ -131,14 +131,18 @@ pub(crate) fn counts(verdict: &[u8]) -> bool {
     verdict.starts_with(VALID)
 }
 
-/// Judge every block of `doc_id` against the log of `policy_id` and keep the
-/// verdicts. A first block whose create the log does not hold yet is left
-/// out, so it and what builds on it wait.
-pub(crate) async fn judge_document(
+/// What the rules say of every stored block of `doc_id` against the log of
+/// `policy_id`, with the judged log and the records judged. A first block
+/// whose create the log does not hold yet waits on itself. Writes nothing.
+pub(crate) async fn judgement_of(
     stores: &Stores,
     policy_id: &str,
     doc_id: &str,
-) -> Result<DocumentJudged> {
+) -> Result<(
+    DocumentJudgement<AcpDomain>,
+    std::sync::Arc<crate::access::relationships::Cached>,
+    Vec<(Cid, BlockRecord)>,
+)> {
     let cached = current(stores, policy_id).await?;
     let state = &cached.state;
     let records = records(stores, policy_id, doc_id).await?;
@@ -176,6 +180,18 @@ pub(crate) async fn judge_document(
             .blocks
             .insert(cid, Outcome::Waiting(relationship_log::Wait::Block(cid)));
     }
+    Ok((judgement, cached, records))
+}
+
+/// Judge every block of `doc_id` against the log of `policy_id` and keep the
+/// verdicts. A first block whose create the log does not hold yet is left
+/// out, so it and what builds on it wait.
+pub(crate) async fn judge_document(
+    stores: &Stores,
+    policy_id: &str,
+    doc_id: &str,
+) -> Result<DocumentJudged> {
+    let (judgement, _, _) = judgement_of(stores, policy_id, doc_id).await?;
     let before = valid_blocks(stores, policy_id, doc_id).await?;
     let mut left_waiting = false;
     for (cid, outcome) in &judgement.blocks {

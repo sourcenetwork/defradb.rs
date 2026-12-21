@@ -3,6 +3,7 @@
 
 mod awaited;
 mod deferred;
+mod held;
 mod judge;
 mod local_commit;
 mod redriven;
@@ -19,6 +20,7 @@ pub(crate) use deferred::DeferredMerges;
 pub use deferred::{
     MAX_AWAITED_PER_COMPOSITE, MAX_DEFERRED_COMPOSITES, MAX_WAITERS_PER_DEPENDENCY, REDRIVE_BUDGET,
 };
+pub use held::{Awaiting, HeldBack};
 pub(crate) use judge::{GovernedFrame, Judgement};
 pub use local_commit::LocalCommitRelease;
 pub use redriven::{RedrivenMerge, RedrivenMergeSink};
