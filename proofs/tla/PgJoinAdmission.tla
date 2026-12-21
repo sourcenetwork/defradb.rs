@@ -4,18 +4,19 @@
 \* A valid statement needs temporary space for the key and request and later space for
 \* a lookup table and results. The two allocations do not live at the same time.
 \* Rust: crates/database/pg-compat/src/bridge/dml.rs describe_target, bridge/join.rs
-\* translate_join, handler/query_join/bind.rs BoundJoin::bind and handler/query_join.rs
+\* translate_join and validate_with, handler/query_join/bind.rs BoundJoin::bind and handler/query_join.rs
 \* key_predicate, WalkOn::build and handle_join. Sizes stand for charged bytes.
 EXTENDS Naturals, Sequences \* Use small byte counts and ordered charges.
 CONSTANT Bug \* Each red run changes one rule.
 VARIABLES shape, description, execution, phase, used, cap \* Track one statement and its space.
 vars == <<shape, description, execution, phase, used, cap>> \* All changing parts.
-Init == /\ shape \in {"valid", "syntax", "call", "types", "wide"} \* A valid join or one admission problem.
+Init == /\ shape \in {"valid", "syntax", "wrappedWrite", "call", "types", "wide"} \* A valid join or one admission problem.
         /\ description = "" /\ execution = "" \* Neither request has been answered.
         /\ phase = 0 /\ used = 0 \* No storage is held before binding.
         /\ cap \in 0..10 \* Exercise exact fit and both sides of the cutoff.
 Bind == CASE shape = "types" /\ Bug # "Coerce" -> "42883" \* No cross-family operator.
           [] shape = "syntax" -> "42601" \* WITH cannot hide a parser error.
+          [] shape = "wrappedWrite" /\ Bug # "SkipCte" -> "42601" \* An unused WITH cannot discard a nested write.
           [] shape = "call" /\ Bug # "IgnoreArgs" -> "42601" \* A function is not a table.
           [] shape = "wide" /\ Bug # "Wrap" -> "54011" \* Count after expanding wildcards.
           [] OTHER -> "ok" \* The join may read rows only after both checks.
