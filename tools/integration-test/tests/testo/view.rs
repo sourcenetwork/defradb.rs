@@ -17,6 +17,7 @@ mod simple {
     mod materialized;
     mod refresh_atomic;
     mod simple;
+    mod streaming_cache;
     mod transform_cid_presence;
     mod transform_restart;
     mod with_alias;

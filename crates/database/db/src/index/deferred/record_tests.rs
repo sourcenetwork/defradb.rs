@@ -71,6 +71,25 @@ fn a_length_of_255_and_over_takes_four_more_bytes() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.mutation.json_depth")]
+fn a_legacy_record_keeps_only_its_own_descending_keys() {
+    let desc = schema::IndexDescription::new("by_x").with_field("x", true);
+    let prefix = IndexDataStoreKey::index_prefix(3, 1);
+    let frame = Frame::new(&prefix, 7);
+    let values = storage::field_value::encode_field_value(
+        Vec::new(),
+        &document::NormalValue::String("a\0b".into()),
+        true,
+    )
+    .unwrap();
+    let own = frame.key(&values);
+    // Document 12039 ends in the same separator and ID bytes as document 7.
+    let other = Frame::new(&prefix, 12_039).key(&values);
+    let record = encode_keys(&[other, own.clone()]);
+    assert_eq!(frame.recorded(Some(&record), &desc).unwrap(), [own]);
+}
+
+#[test]
 fn a_key_of_another_document_is_refused() {
     let prefix = IndexDataStoreKey::index_prefix(3, 1);
     let frame = Frame::new(&prefix, 9);

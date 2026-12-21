@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use p2p::message::DocSyncRequest;
 
 use super::dispatch::DocSyncDispatch;
-use crate::{P2PError, P2PErrorExt as _};
+use crate::P2PError;
 
 /// Reports `peer_count` connected peers and fails every send, so
 /// `sync_documents`'s `!any_sent` branch is reachable without a live

@@ -579,12 +579,16 @@ async fn exercise_transactional_http_relationships() -> Vec<Value> {
 
     let acp = node.document_acp();
     let unregistered_doc = doc.clone();
-    node.on_acp(move || async move {
-        acp.unregister_doc_object(&policy, "records", &unregistered_doc)
-            .await?;
-        Ok(())
-    })
+    workers::run_on(
+        node.acp_pool(),
+        workers::Target::LeastLoaded,
+        move || async move {
+            acp.unregister_doc_object(&policy, "records", &unregistered_doc)
+                .await
+        },
+    )
     .await
+    .unwrap()
     .unwrap();
     let response = client
         .post(&tx_url)

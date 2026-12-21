@@ -26,7 +26,7 @@
 \*
 \* Rust owners:
 \*   crates/database/p2p/src/sync/car_serve_admission.rs  ServeAdmission::offer, release, pop_expired
-\*   crates/database/p2p/src/sync/event_dispatcher.rs     run_event_dispatcher, spawn_serve, ServeSlot::drop, refuse
+\*   crates/database/p2p/src/sync/event_dispatcher.rs     run_event_dispatcher, run_event_dispatcher_erased, spawn_serve, ServeSlot::drop, refuse
 EXTENDS Naturals, FiniteSets
 
 \* Each guard below is TRUE in the GREEN configuration; a RED configuration

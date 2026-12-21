@@ -14,7 +14,6 @@ use crate::mapper::{Requestable, Select};
 use crate::plan::aggregate::{Extreme, Extremum};
 use crate::planner::index_selection::estimate_select;
 use crate::planner::{Doc, Planner};
-use crate::txn::TransactionRegistry;
 
 use super::super::fetcher::FetcherWrapper;
 use super::super::plan;
@@ -50,11 +49,7 @@ fn distinct_group_count<'a>(
     .len() as i64
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Top-level aggregates compute a single value over all documents in a collection.
     /// Unlike regular collection queries that return an array, top-level aggregates
     /// return a single value (the computed aggregate).
@@ -362,6 +357,7 @@ where
             .with_read_validator(self.read_validator.clone())
             .with_retry_inputs(self.retry_inputs.clone())
             .with_chunk_cut_cache(self.chunk_cuts.clone())
+            .with_cutters(self.cutters.clone())
             .with_index_estimates(index_estimates);
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());

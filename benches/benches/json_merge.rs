@@ -125,7 +125,7 @@ fn merge(c: &mut Criterion) {
                         data: b.data.clone(),
                     })
                     .collect();
-                black_box(json_crdt::replay(blocks).expect("a whole history"))
+                black_box(json_crdt::replay(blocks, &|_| false).expect("a whole history"))
             })
         });
     }

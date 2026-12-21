@@ -55,15 +55,15 @@ fn mutation_output_renders_time_as_go_rfc3339_nano() {
     let whole = DateTime::parse_from_rfc3339("2031-07-23T03:23:23Z").unwrap();
     let fraction = DateTime::parse_from_rfc3339("2031-07-23T03:23:23.120Z").unwrap();
     assert_eq!(
-        normal_value_to_json(&NormalValue::Time(whole)),
+        normal_value_to_json(&NormalValue::Time(whole)).unwrap(),
         json!("2031-07-23T03:23:23Z")
     );
     assert_eq!(
-        normal_value_to_json(&NormalValue::Time(fraction)),
+        normal_value_to_json(&NormalValue::Time(fraction)).unwrap(),
         json!("2031-07-23T03:23:23.12Z")
     );
     assert_eq!(
-        normal_value_to_json(&NormalValue::TimeArray(vec![whole])),
+        normal_value_to_json(&NormalValue::TimeArray(vec![whole])).unwrap(),
         json!(["2031-07-23T03:23:23Z"])
     );
 }
@@ -104,9 +104,12 @@ fn query_output_renders_time_as_go_rfc3339_nano() {
 
 #[test]
 fn mutation_output_renders_float32_as_go() {
-    assert_eq!(normal_value_to_json(&NormalValue::Float32(1.2)), json!(1.2));
     assert_eq!(
-        normal_value_to_json(&NormalValue::Float32Array(vec![1.2, 3.3])),
+        normal_value_to_json(&NormalValue::Float32(1.2)).unwrap(),
+        json!(1.2)
+    );
+    assert_eq!(
+        normal_value_to_json(&NormalValue::Float32Array(vec![1.2, 3.3])).unwrap(),
         json!([1.2, 3.3])
     );
 }
