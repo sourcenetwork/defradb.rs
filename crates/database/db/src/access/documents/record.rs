@@ -10,6 +10,12 @@ use super::error::{store, DocumentError, Result};
 use super::keys;
 use crate::access::relationships::Stores;
 
+/// Whether a composite carries data (it links field blocks) or deletes.
+pub(crate) fn carries_data(block: &Block) -> bool {
+    block.links.as_ref().is_some_and(|links| !links.is_empty())
+        || matches!(&block.delta, CrdtDelta::Composite(payload) if payload.status == 2)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BlockRecord {
     /// The verified signer, or the caller this node attested.

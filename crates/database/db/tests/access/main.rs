@@ -12,6 +12,7 @@ mod documents;
 mod exchange;
 mod key_binding;
 mod nac_toggle_race;
+mod order;
 mod policy_store;
 mod relationships;
 mod relationships_cost;

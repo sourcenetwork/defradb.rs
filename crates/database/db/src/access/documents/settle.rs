@@ -1,15 +1,16 @@
 //! One composite block of a document under a policy, judged as it is stored:
 //! the same steps on write and on merge. Its record is kept, the whole
 //! document judged, and the document rebuilt from its valid blocks unless
-//! the block simply added itself to them.
+//! the block simply added itself to them and no stored block's data is left
+//! out of them.
 
 use cid::Cid;
 use defra_core::block::Block;
 use relationship_log::{Outcome, Refusal};
 use storage::corekv::Store;
 
-use super::error::{DocumentError, Result};
-use super::judge::judge_document;
+use super::error::{store, DocumentError, Result};
+use super::judge::{judge_document, DocumentJudged};
 use super::rebuild::{rebuild, Rebuilt, Views};
 use super::record::{put_record, BlockRecord};
 use super::release::{release_on_commit, Release};
@@ -44,6 +45,32 @@ fn reason(refusal: &Refusal<crate::collection::identity::AcpDomain>) -> String {
         }
         Refusal::DeleteByOther => "only the document's owner deletes it".to_owned(),
     }
+}
+
+/// Whether a stored block of the document other than `cid` does not count
+/// and carries data or a delete: what the ordinary merge would still resolve
+/// against.
+async fn uncounted_data(
+    systemstore: &datastore::NamespaceView,
+    judged: &DocumentJudged,
+    cid: &Cid,
+) -> Result<bool> {
+    let blockstore = systemstore.sibling(storage::namespace::Namespace::Blockstore);
+    for other in judged.judgement.blocks.keys() {
+        if other == cid || judged.after.contains(other) {
+            continue;
+        }
+        let Some(bytes) = blockstore.get(&other.to_bytes()).await.map_err(store)? else {
+            continue;
+        };
+        let Ok(block) = Block::from_dag_cbor(&bytes) else {
+            return Ok(true);
+        };
+        if super::record::carries_data(&block) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl<S> DB<S>
@@ -140,7 +167,12 @@ pub(crate) async fn settle(
         }
         let mut others = judged.after.clone();
         let counts = others.remove(&incoming.cid);
-        let rebuilt = others != judged.before || (incoming.merged && !counts);
+        // The ordinary merge resolves against the field registers and heads,
+        // which every stored block reached, so it gives the merge of the
+        // blocks that count only when every block with data counts.
+        let rebuilt = others != judged.before
+            || (incoming.merged
+                && (!counts || uncounted_data(systemstore, &judged, &incoming.cid).await?));
         if rebuilt {
             let outcome = rebuild(
                 &Views::of(systemstore),

@@ -59,8 +59,7 @@ fn log(collection_short_id: u32) -> AppendLog {
 
 /// Whether a block is worth a stamp: it carries data, or deletes.
 pub(crate) fn wants_stamp(block: &Block) -> bool {
-    block.links.as_ref().is_some_and(|links| !links.is_empty())
-        || matches!(&block.delta, defra_core::block::CrdtDelta::Composite(p) if p.status == 2)
+    super::record::carries_data(block)
 }
 
 /// Note, in the transaction of `systemstore`, that the document

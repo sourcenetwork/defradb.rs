@@ -18,9 +18,9 @@ use super::relationships::{did, node, node_with, op, state_of, Node};
 
 type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
 
-struct Peer {
-    node: Node,
-    handler: Arc<Handler>,
+pub(super) struct Peer {
+    pub(super) node: Node,
+    pub(super) handler: Arc<Handler>,
     blockstore: Arc<DefraBlockstore<RegolithStore>>,
     version: String,
     forwarded: Arc<Forwarded>,
@@ -46,7 +46,7 @@ impl db::merge::governance::RedrivenMergeSink for Forwarded {
     }
 }
 
-async fn peer() -> Peer {
+pub(super) async fn peer() -> Peer {
     peer_on(node().await)
 }
 
@@ -103,7 +103,7 @@ impl Peer {
 
     /// A composite by the holder of key `byte` setting `name` to `value`,
     /// on `heads`, pinning `pin`; its CID and bytes.
-    async fn block(
+    pub(super) async fn block(
         &self,
         byte: u8,
         value: &str,
@@ -142,7 +142,7 @@ impl Peer {
 
     /// An empty composite by the holder of key `byte` on `heads`, pinning
     /// `pin`: a stamp, when its author finalizes the document.
-    async fn empty_block(
+    pub(super) async fn empty_block(
         &self,
         byte: u8,
         priority: u64,
@@ -168,7 +168,7 @@ impl Peer {
     }
 
     /// Wait until a re-drive merged `cid`.
-    async fn merged_later(&self, cid: &Cid) {
+    pub(super) async fn merged_later(&self, cid: &Cid) {
         workers::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let changed = self.forwarded.changed.notified();
@@ -183,7 +183,7 @@ impl Peer {
     }
 
     /// The document's composite heads.
-    async fn heads(&self, doc_id: &str) -> Vec<Cid> {
+    pub(super) async fn heads(&self, doc_id: &str) -> Vec<Cid> {
         let txn = self.node.db.new_txn(true).await.unwrap();
         let doc = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), doc_id)
             .await
@@ -197,7 +197,13 @@ impl Peer {
         held.field_heads("C")
     }
 
-    async fn merge(&self, cid: &Cid, bytes: &[u8], doc_id: &str, byte: u8) -> MergeOutcome {
+    pub(super) async fn merge(
+        &self,
+        cid: &Cid,
+        bytes: &[u8],
+        doc_id: &str,
+        byte: u8,
+    ) -> MergeOutcome {
         let author = did(byte);
         let collection = self.node.collection.clone();
         self.handler
@@ -210,7 +216,7 @@ impl Peer {
             .unwrap()
     }
 
-    async fn name(&self, doc_id: &str) -> Option<String> {
+    pub(super) async fn name(&self, doc_id: &str) -> Option<String> {
         let collection = self.node.db.get_collection("Users").unwrap().unwrap();
         let txn = self.node.db.new_txn(true).await.unwrap();
         let doc = collection
@@ -229,7 +235,7 @@ impl Peer {
     }
 }
 
-fn admin(doc: &str, byte: u8) -> TupleBody {
+pub(super) fn admin(doc: &str, byte: u8) -> TupleBody {
     TupleBody {
         object: doc.to_owned(),
         relation: "admin".to_owned(),
@@ -400,7 +406,7 @@ fn an_authority_stamps_received_data_and_never_a_received_stamp() {
 
 /// The owner's document on `peer`, its first block merged and its create
 /// received; its CID, the create, and the DocID.
-async fn owned_document(peer: &Peer) -> (Cid, Cid, String) {
+pub(super) async fn owned_document(peer: &Peer) -> (Cid, Cid, String) {
     let node = &peer.node;
     let (first, first_bytes) = peer.block(1, "created", 1, &[], None).await;
     let doc = db::block::builder::derive_doc_id(&first);
