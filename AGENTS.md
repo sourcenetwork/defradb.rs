@@ -498,7 +498,8 @@ reads describes the change.
 
 - While developing, run the areas the change touches through one client, `DEFRA_CLIENT=in-process`.
   A single PR runs no testo job; `ci:full` or the queue runs every client, and a `ci:testo-<client>`
-  label runs one on the PR (the "On the pull request" section). *Common Commands* has the command lines.
+  label (`rust-http`, `go-http`, `cli`, `legacy`) runs one on the PR (the "On the pull request"
+  section). *Common Commands* has the command lines.
 - If you pin `CARGO_TARGET_DIR`, give each tree you compare its own: test binaries share their names, so
   a shared dir runs the last build's code in both and a "fix" run silently tests the base.
 
@@ -550,14 +551,15 @@ How a PR reaches main, stacks included, is "Getting a Change to Main"; these rul
   plain pushes. A PR branch is never squashed, amended or force-pushed; the queue squashes each PR on merge.
 - A fix a stack needs is a new commit on the PR it belongs to, then merged up through the PRs above it, and a
   comment on that PR says what changed. A merge-up moves every head above it: a PR whose own diff changed
-  gets a full review again before the stack is queued. `ci-approval` stays on for every labelled run; after
-  a merge-up only the stack top's run needs it. GitHub refuses to enqueue a lower stack member without its
-  own `Merge gate` and `Build & Test` checks passed, so every PR in the stack passes them on its own head.
+  gets a full review again before the stack is queued. After a merge-up a `ci:`-labelled run at the stack
+  top waits for `ci-approval` again; lower entries start no suite and wait for none. Every stack member
+  still needs its own run started so its `Validate title` and `Merge gate` report; `Build & Test` skips on
+  lower members, and full CI runs only on the top or in the queue.
 - A failed queue run can name the lowest entry while the failure is in the combined tree: read the top
   entry's run before blaming a PR.
 - Keep CI on a PR to what answers a question: a `ci:full` or `ci:<job>` label on the top of a stack (or an
-  unstacked PR) only when asked for, or to find the PR that broke an ejected stack, never a rerun or repeated
-  push just to see a run pass.
+  unstacked PR) only when asked for, or to bisect a failed stack as "Stacks" describes, never a rerun or
+  repeated push just to see a run pass.
 
 ## 10. Reviewing Pull Requests
 
@@ -580,11 +582,12 @@ How a PR reaches main, stacks included, is "Getting a Change to Main"; these rul
   process, CLI and log differences.
 - A `ci:<job>` label on the top of a stack (or an unstacked PR) runs one queue job on the PR for a
   question the default PR checks cannot answer (see the "On the pull request" section). A PR below the
-  top of a stack ignores its labels: they start no suite and no `ci-approval` wait, so put `ci:` labels
-  on the top. Adding one cancels the run in progress and starts a new one, which waits for `ci-approval`
-  again. Check the labels first: `.github/workflows/queue-failure-labels.yml` adds the label of a job
-  that failed in the merge queue, but a label added with `GITHUB_TOKEN` starts no workflow, so it does
-  not mean that job has run on the PR.
+  top of a stack ignores its `ci:` labels: they start no suite and no `ci-approval` wait, so put `ci:`
+  labels on the top; `c-api:break` is honoured on any PR. Adding a label cancels the run in progress and
+  starts a new one, which waits for `ci-approval` again. Check the labels first:
+  `.github/workflows/queue-failure-labels.yml` adds the label of a job that failed in the merge queue,
+  but a label added with `GITHUB_TOKEN` starts no workflow, so it does not mean that job has run on the
+  PR.
 - Every review comment starts with a prefix naming its type: `todo:` (blocking: the change must be
   made before merge), `question:` (needs an answer), `suggestion:` (non-blocking; accept it or say why
   not), `nitpick:` (minor; can be ignored) or `thought:` (context or an idea; no action needed).
@@ -858,9 +861,10 @@ each PR still merges on its own.
   other queue entries. With `REBASE`, GitHub failed the merge-group commit of a
   stack's second PR (`invalid_merge_commit`) whenever anything was queued ahead.
 - A failed run ejects the stack. Find the PR that broke it by testing prefixes
-  of the stack locally, or with a `ci:<job>` label on a PR in the middle, whose
-  head is that prefix. Fix it in that PR with a new commit and merge it up the
-  stack, or take the PR out of the stack (it stays open), and queue it again.
+  of the stack locally, or by taking the PRs above a PR out of the stack so that
+  PR is the top, then putting a `ci:<job>` label on it. Fix it in that PR with a
+  new commit and merge it up the stack, or take the PR out of the stack (it
+  stays open), and queue it again.
 - A queued PR's branch can't be pushed: dequeue the stack first. A PR from a
   fork can't be stacked; it goes through the queue on its own.
 
