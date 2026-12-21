@@ -2191,7 +2191,7 @@ fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
                     if reason == "peer refused the connection: not authorized"
                         // A remote DENIED close without a more specific adapter cause.
                         || reason == "failed to connect: dial: peer refused the connection"),
-            "refused dial failed for a reason other than remote admission: {error}"
+            "refused dial failed for a reason other than a remote admission refusal or a dial timeout: {error}"
         );
     }
 }
@@ -2211,7 +2211,9 @@ fn refused_dial_accepts_a_remote_admission_denial() {
 }
 
 #[test]
-#[should_panic(expected = "refused dial failed for a reason other than remote admission")]
+#[should_panic(
+    expected = "refused dial failed for a reason other than a remote admission refusal or a dial timeout"
+)]
 fn refused_dial_rejects_unrelated_authorization_error() {
     assert_refused_dial(Err(defra_p2p_adapter::P2PError::Unauthorized(
         "local permission denied".into(),

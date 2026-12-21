@@ -15,12 +15,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "pinc sticky disconnect",
-        name: "confirmation_requires_response / elapsed_time_does_not_confirm / unsupported_version_does_not_confirm: neither a deadline nor an invalid reply confirms admission",
+        name: "confirmation_requires_response / elapsed_time_does_not_confirm / unsupported_version_does_not_confirm / held_link_closes_only_on_refusal / held_link_survives_a_timeout / held_link_survives_a_response: neither a deadline nor an invalid reply confirms admission, and only a refusal closes a held link",
         axis: Lean,
-        anchor: "crates/database/pinc/src/admission_probe.rs confirm_serving",
+        anchor: "crates/database/pinc/src/admission_probe.rs confirm_serving; crates/database/pinc/src/endpoint.rs Node::connection_checked",
         model_ref: "PincExplicitAdmission (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/database/pinc/src/tests/explicit_admission.rs an_explicit_dial_waits_for_a_real_application_reply, a_malformed_probe_does_not_announce_a_connection, an_unsupported_probe_version_does_not_announce_a_connection",
+        bound_by: "crates/database/pinc/src/tests/explicit_admission.rs an_explicit_dial_waits_for_a_real_application_reply, a_malformed_probe_does_not_announce_a_connection, an_unsupported_probe_version_does_not_announce_a_connection, a_refused_probe_on_a_held_link_closes_it, a_failed_probe_on_a_held_link_keeps_it",
     },
     Property {
         family: "pinc sticky disconnect",
