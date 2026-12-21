@@ -45,6 +45,15 @@ pub(crate) async fn delete_verdict<S>(
 where
     S: Store,
 {
+    // A chunk of a parent under a policy judged by its log is never deleted:
+    // the block that stopped using it may stop counting.
+    if crate::chunk::access::parent_collection(db, chunks_col.schema())?
+        .is_some_and(|parent| db.judged_policy(&parent).is_some())
+    {
+        return Ok(DeleteVerdict::Drop(
+            "a chunk of a parent under a policy is never deleted",
+        ));
+    }
     let Some(chunk) = chunks_col
         .get_with_datastore(datastore, chunk_short_id, chunk_id)
         .await?

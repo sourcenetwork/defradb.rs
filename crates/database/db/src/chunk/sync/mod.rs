@@ -253,11 +253,19 @@ where
                 }
                 docs.push((doc, hash));
             }
+            // Under a policy judged by its log no chunk is deleted: the block
+            // that stopped using one may stop counting, and a deleted chunk's
+            // ID cannot come back. Reads show only what the text uses.
+            let unneeded = if plan.sign && self.db.relationships_logged() {
+                Vec::new()
+            } else {
+                settled.delete
+            };
             missing.push((
                 plan.collection,
                 plan.field,
                 target,
-                settled.delete,
+                unneeded,
                 plan.encrypt,
                 plan.sign,
                 docs,
@@ -299,6 +307,11 @@ where
         parent_doc_id: &str,
     ) -> Result<Vec<DerivedWrite>> {
         let mut written = Vec::new();
+        // A delete under a policy judged by its log may stop counting: the
+        // chunks stay, hidden while the parent does not exist.
+        if parent.policy.is_some() && self.db.relationships_logged() {
+            return Ok(written);
+        }
         for chunked in &parent.chunked_fields {
             let owner = ChunkOwner {
                 collection: &parent.name,
