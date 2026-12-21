@@ -26,12 +26,37 @@ const CHUNK: usize = 1 << 20;
 pub unsafe fn defra_backup_import(
     node_ptr: usize,
     filepath: *const c_char,
+    identity_file: *const c_char,
+    passphrase_file: *const c_char,
     identity_ptr: usize,
+) -> DefraResult {
+    backup_import_with(
+        node_ptr,
+        filepath,
+        identity_file,
+        passphrase_file,
+        identity_ptr,
+        &db::backup::ProcessEnvironment,
+    )
+}
+
+/// [`defra_backup_import`] over `environment`: a test's own, so no test reads
+/// the process's environment under another's feet.
+#[doc(hidden)]
+pub unsafe fn backup_import_with(
+    node_ptr: usize,
+    filepath: *const c_char,
+    identity_file: *const c_char,
+    passphrase_file: *const c_char,
+    identity_ptr: usize,
+    environment: &dyn db::backup::KeyEnvironment,
 ) -> DefraResult {
     ffi_entry! {
         let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let node_ptr = try_ffi!(request.require_node("backup import"));
         let filepath = go_string(filepath);
+        let passphrase_path = go_string(passphrase_file);
+        let identity_file = go_string(identity_file);
 
         let database = try_ffi!(NODES
             .get(node_ptr, |state| state.database.clone())
@@ -39,17 +64,88 @@ pub unsafe fn defra_backup_import(
 
         let context = request.context();
         ffi_async_ok!(caller, {
-            // The import first: it is refused to a caller without
-            // `backup-import` before the file is opened, so whether the file
-            // exists is not told to one.
-            let upload = db::backup::import_backup_as(&context, &database)
-                .await
-                .map_err(|error| error.to_string())?;
-            let file = fs::File::open(&filepath)
-                .map_err(|e| format!("failed to open file '{}': {}", filepath, e))?;
-            read_into(file, upload, &filepath).await
+            // The permission first, and the keys next, both before the import
+            // takes its turn: an import writes nothing at all for a caller
+            // refused `backup-import`, and nothing either for one whose key
+            // cannot be read (`defra.backup.car.access`,
+            // `defra.backup.car.encrypt`).
+            db::backup::may(
+                &context,
+                &database,
+                acp::nac::NodePermission::BackupImport,
+                db::DevelopmentOperation::BackupImport,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            let identities =
+                identities_for(&identity_file, &passphrase_path, environment)
+                    .map_err(|error| error.to_string())?;
+            // Then the file's head and, for an encrypted file, its age
+            // header, before the import starts and writes its turn
+            // (`defra.backup.car.encrypt`): a key that cannot open the
+            // archive writes nothing at all.
+            let head = head_of(&filepath)?;
+            let reading = db::backup::choose(&head, identities).map_err(|e| e.to_string())?;
+            match reading {
+                db::backup::Reading::Plaintext => {
+                    let file = fs::File::open(&filepath)
+                        .map_err(|e| format!("failed to open file '{}': {}", filepath, e))?;
+                    let upload = db::backup::import_backup_as(&context, &database)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    read_into(file, upload, &filepath).await
+                }
+                db::backup::Reading::Encrypted(identities) => {
+                    let mut plain = db::backup::decrypt(
+                        database.pool(),
+                        std::path::PathBuf::from(&filepath),
+                        identities,
+                    );
+                    plain.open().await.map_err(|error| error.to_string())?;
+                    let upload = db::backup::import_backup_as(&context, &database)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    read_decrypted(plain, upload).await
+                }
+            }
         })
     }
+}
+
+/// The first bytes of the file at `path`, enough to tell an age file from a
+/// plaintext backup.
+fn head_of(path: &str) -> Result<Vec<u8>, String> {
+    let mut head = Vec::with_capacity(db::backup::AGE_MAGIC.len());
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(db::backup::AGE_MAGIC.len() as u64)
+                .read_to_end(&mut head)
+        })
+        .map_err(|e| format!("failed to open file '{}': {}", path, e))?;
+    Ok(head)
+}
+
+/// Pushes the plaintext of the encrypted backup at `path` into `upload`, a
+/// piece at a time, and finishes it.
+async fn read_decrypted(
+    mut plain: db::backup::Decrypted,
+    mut upload: db::backup::BackupUpload,
+) -> Result<(), String> {
+    loop {
+        let next = match plain.next().await {
+            Ok(next) => next,
+            Err(error) => {
+                upload.stop().await;
+                return Err(error.to_string());
+            }
+        };
+        let Some(piece) = next else { break };
+        if let Err(error) = upload.push(piece).await {
+            upload.stop().await;
+            return Err(error.to_string());
+        }
+    }
+    upload.finish().await.map_err(|error| error.to_string())
 }
 
 /// Pushes `file` into `upload` a chunk at a time and finishes it.
@@ -77,4 +173,25 @@ async fn read_into(
         }
     }
     upload.finish().await.map_err(|error| error.to_string())
+}
+
+/// The identities the caller's key options and `environment` name
+/// (`defra.backup.car.encrypt.keys`): the process's environment for a real
+/// call, a test's own.
+pub(crate) fn identities_for(
+    identity_file: &str,
+    passphrase_path: &str,
+    environment: &dyn db::backup::KeyEnvironment,
+) -> db::Result<Option<db::backup::Identities>> {
+    db::backup::identities_for_with(
+        match identity_file.is_empty() {
+            true => None,
+            false => Some(std::path::PathBuf::from(identity_file)),
+        },
+        match passphrase_path.is_empty() {
+            true => None,
+            false => Some(std::path::Path::new(passphrase_path)),
+        },
+        environment,
+    )
 }

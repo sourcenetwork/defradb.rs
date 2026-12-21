@@ -15,6 +15,8 @@ bench = false
 [features]
 # The in-memory local link radio, for tests outside this crate.
 testing = []
+# The standalone pinc hub (`spawn_hub`, its stream carriers and member gate).
+hub = []
 
 # The transport-independent core: what the endpoint, a hub and the browser
 # carrier all share. Everything here builds on wasm32 too.
