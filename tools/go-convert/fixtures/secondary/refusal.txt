@@ -1,1 +1,0 @@
-collection Author has secondary relation fields books, which Go stores only on the node and no definition block carries: convert a store without one

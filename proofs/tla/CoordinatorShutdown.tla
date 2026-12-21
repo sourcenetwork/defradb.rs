@@ -84,7 +84,7 @@
 \*   |                   | its future still runs (MarkFinished sets `finished` when |
 \*   |                   | it drops), and where its handle is                       |
 \*   | RegEnter, RegCheck | begin_task_registry_access: increment, then check the flag |
-\*   | RegSpawn          | spawn_task, spawn_pending_dag_fetch: TrackedTask::spawn  |
+\*   | RegSpawn          | spawn_task, spawn_task_boxed, spawn_pending_dag_fetch: TrackedTask::spawn / spawn_boxed |
 \*   | PruneLook ..      | prune_finished_tasks: inspect up to the starting length, |
 \*   | PruneBack         | drop finished handles and put live ones back            |
 \*   | RegPush           | register_task: background_tasks.push                    |

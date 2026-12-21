@@ -30,8 +30,10 @@
 \*     ScopedNode::new_txn and TxnNode::commit / discard
 \*                                                crates/entry-points/defra-node/src/node_core/transaction.rs,
 \*                                                crates/entry-points/defra-node/src/scope/txn_node.rs
-\*   - DbTransactionRegistry begin_as / run_as / commit_as / discard_as,
-\*     and the owner check Owners::run / finish   crates/database/db/src/txn/registry/lifecycle.rs,
+\*   - DbTransactionRegistry begin_as / run_as / in_txn / commit_as / discard_as,
+\*     and the owner check Owners::run / run_prepared / finish
+\*                                                crates/database/db/src/txn/registry/lifecycle.rs,
+\*                                                crates/database/db/src/txn/registry/mod.rs,
 \*                                                crates/database/db/src/txn/owner/mod.rs
 \*   - the read-only rejection                    crates/engine/query/src/runner/turn.rs
 \*   - commit-time conflict (regolith validates)  crates/database/db/src/txn/registry/lifecycle.rs commit_error

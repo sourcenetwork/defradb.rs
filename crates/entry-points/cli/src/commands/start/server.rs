@@ -100,6 +100,12 @@ impl Node {
         if let Some(identity) = node_identity.as_ref() {
             db_options = db_options.with_node_identity_arc(identity.clone());
             info!("Database configured with node identity");
+        } else if let Some(did) = defra_core::signing::find_remote_signer_did() {
+            // A backup this node exports is sealed by the remote signer, not
+            // left unsealed as a node without an identity's is
+            // (`defra.backup.car.seal`).
+            db_options = db_options.with_node_identity_did(did.clone());
+            info!("Database configured with remote signer identity {did}");
         }
         db_options = db_options
             .with_embedding_url(config.embedding.url.clone())

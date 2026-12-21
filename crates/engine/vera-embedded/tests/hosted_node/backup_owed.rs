@@ -30,12 +30,6 @@ use super::{config, now, ACCOUNT_KEY, DEPLOYMENT, POLICY};
 /// How long a catch-up, a switch or a settlement may take.
 pub(super) const PATIENCE: Duration = Duration::from_secs(120);
 
-pub(super) fn free_address() -> SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("free port")
-}
-
 /// `change` approved by the deployment's only operator, whose secret key is 1.
 pub(super) fn certify(change: TermChange) -> TermCertificate {
     let mut secret = [0u8; 32];
@@ -198,7 +192,10 @@ async fn replay_after_switch(hybrid: bool) {
         DeviceKey::generate().unwrap(),
         DeviceKey::generate().unwrap(),
     ];
-    let [laptop_addr, phone_addr] = [free_address(), free_address()];
+    let [laptop_addr, phone_addr] = [
+        edge::testing::reserved_loopback(),
+        edge::testing::reserved_loopback(),
+    ];
     let identity = SoloGenesis {
         sealed_bulletin: false,
         chain_id: DEPLOYMENT,
