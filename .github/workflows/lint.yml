@@ -28,7 +28,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: code-shape-${{ matrix.mode }}
-          key: ${{ hashFiles('tools/code-shape/Cargo.lock', 'tools/code-shape/rust-toolchain.toml') }}
+          # The solver marker keeps an old-solver cache from being restored.
+          key: next-solver-${{ hashFiles('tools/code-shape/Cargo.lock', 'tools/code-shape/rust-toolchain.toml') }}
           workspaces: '. -> target/code-shape'
           cache-directories: .tooling
           save-if: ${{ github.ref == 'refs/heads/main' }}

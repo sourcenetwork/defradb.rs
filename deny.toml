@@ -68,7 +68,7 @@ ignore = [
     "RUSTSEC-2026-0349",
 
     # zstd 0.13 and zstd-safe 7 — pulled only by commonware-storage from the
-    # iverc/commonware-upstream fork, through vera.rs and backbone's
+    # sourcenetwork/commonware fork, through vera.rs and backbone's
     # acp-light-client (pinned revs). It calls bulk::Decompressor (one-shot
     # DCtx::decompress) and CCtx, never stream::raw with_context (0391) or
     # DCtx::decompress_stream (0403). zstd-sys is already on the patched 2.1.2.
