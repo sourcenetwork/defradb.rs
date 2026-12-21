@@ -6,7 +6,6 @@ use axum::http::HeaderMap;
 use axum::Json;
 use db::database::storage_stats::StorageStats;
 use serde::Deserialize;
-use storage::corekv::Store;
 
 use crate::error::HttpError;
 use crate::handlers::txn_header::txn_id_from_headers;
@@ -20,10 +19,7 @@ pub(crate) trait StorageStatsSource: Send + Sync {
 }
 
 #[async_trait::async_trait]
-impl<S> StorageStatsSource for db::DB<S>
-where
-    S: Store + 'static,
-{
+impl StorageStatsSource for db::DB {
     async fn storage_stats(&self, versions: bool) -> db::Result<StorageStats> {
         db::DB::storage_stats(self, versions).await
     }

@@ -3,8 +3,8 @@
 use rapidhash::{HashMapExt, RapidHashMap};
 
 use crate::{
-    carried_index, definition_validation::existing_field_mutations, field_renames,
-    CollectionVersion,
+    carried_fulltext, carried_index, definition_validation::existing_field_mutations,
+    field_renames, CollectionVersion,
 };
 
 use super::DefinitionState;
@@ -318,9 +318,28 @@ pub(super) fn validate_indexes_not_modified(
             .iter()
             .map(|index| carried_index(index, &renames))
             .collect();
-        if new_col.indexes != carried {
+        if new_col.indexes != carried && !super::chunk_embedding_switch(old_col, new_col) {
             errs.push(format!(
                 "collection indexes cannot be mutated. CollectionID: {}",
+                new_col.version_id
+            ));
+        }
+
+        // A chunk embedding switch can replace a vector index, never a BM25 index.
+        let old = &old_col.fulltext_indexes;
+        let new = &new_col.fulltext_indexes;
+        let unchanged = if renames.is_empty() {
+            old == new
+        } else {
+            old.len() == new.len()
+                && old
+                    .iter()
+                    .zip(new)
+                    .all(|(before, after)| carried_fulltext(before, &renames) == *after)
+        };
+        if !unchanged {
+            errs.push(format!(
+                "collection full-text indexes cannot be mutated. CollectionID: {}",
                 new_col.version_id
             ));
         }

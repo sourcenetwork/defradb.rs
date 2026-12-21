@@ -21,7 +21,7 @@ fn a_patch_cannot_move_or_change_a_chunk_embedding() {
         EmbeddingModel::default().into(),
         add_embedded_collection(None),
         refused(
-            r#"[{"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Model","value":"other"}]"#,
+            r#"[{"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/FieldName","value":"other"}]"#,
             "a generated chunk collection's embeddings cannot be mutated. Collection: Article__body_chunk",
         )
         .into(),

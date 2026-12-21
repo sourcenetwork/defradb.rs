@@ -48,9 +48,11 @@
 \*
 \*   | Model            | Rust                                                     |
 \*   |------------------|----------------------------------------------------------|
-\*   | OpenOut          | LinkTable::pump and opened for a request; local_link/bridge.rs      |
-\*   |                  | Node::link_event sends the hello (HostEvent::Opened)     |
-\*   | OpenIn           | LinkTable::opened with no request; the same hello        |
+\*   | OpenOut          | LinkTable::pump, then LinkTable::opened for              |
+\*   |                  | Opening::Asked; local_link/bridge.rs Node::link_opened   |
+\*   |                  | sends the hello                                          |
+\*   | OpenIn           | LinkTable::opened for Opening::Accepted; the same hello  |
+\*   |                  | from Node::link_opened                                   |
 \*   | Hello            | local_link/bridge.rs LinkBridge::hello, LinkTable::claimed          |
 \*   | Proof            | local_link/bridge.rs Node::link_bytes (Message::Proof), local_link/proof.rs    |
 \*   |                  | Handshake::check, Node::link_proved, LinkTable::proved   |
@@ -83,6 +85,11 @@ CONSTANTS K, TranscriptGuard, OrderGuard, HintGuard
 
 Nodes == {1, 2, 3}
 \* The honest nodes, each with a key only it can sign with.
+\* Each number stands for a complete NodeId (algorithm and bytes). Hybrid
+\* transcripts encode both algorithm tags as well as both node byte arrays;
+\* the all-Ed25519 transcript retains its original encoding and context.
+\* Handshake::check binds a carried hybrid key to that complete NodeId and
+\* verifies both halves, modeled separately in PincHybridIdentity.tla.
 
 NoNode == 0
 \* The node a link names before its hello arrives.

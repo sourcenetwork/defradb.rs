@@ -6,24 +6,17 @@ use async_trait::async_trait;
 use cid::Cid;
 use defra_core::{is_lens_block, Block as DefraBlock, Signature};
 use p2p::access::{BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate};
-use storage::corekv::Store;
 
-pub struct DbBlockClassifier<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<db::DB<S>>,
+pub struct DbBlockClassifier {
+    db: Arc<db::DB>,
 }
 
-impl<S> DbBlockClassifier<S>
-where
-    S: Store + 'static,
-{
-    pub fn new(db: Arc<db::DB<S>>) -> Self {
+impl DbBlockClassifier {
+    pub fn new(db: Arc<db::DB>) -> Self {
         Self { db }
     }
 
-    pub fn new_arc(db: Arc<db::DB<S>>) -> Arc<dyn BlockClassifier> {
+    pub fn new_arc(db: Arc<db::DB>) -> Arc<dyn BlockClassifier> {
         Arc::new(Self::new(db))
     }
 
@@ -61,7 +54,7 @@ where
         meta
     }
 
-    async fn indexed_meta_in(&self, txn: &db::DbTxn<S>, cid: &Cid) -> Option<BlockAcpMeta> {
+    async fn indexed_meta_in(&self, txn: &db::DbTxn, cid: &Cid) -> Option<BlockAcpMeta> {
         let attribution = match txn.systemstore() {
             Ok(systemstore) => self.indexed_attribution(&systemstore, cid).await,
             Err(_) => None,
@@ -82,7 +75,7 @@ where
     /// A chunk's blocks are checked as its parent's, so a missing parent denies.
     async fn attribute(
         &self,
-        txn: &db::DbTxn<S>,
+        txn: &db::DbTxn,
         collection: &schema::CollectionVersion,
         doc_ids: Vec<String>,
     ) -> Option<BlockAcpMeta> {
@@ -158,10 +151,7 @@ where
 }
 
 #[async_trait]
-impl<S> BlockClassifier for DbBlockClassifier<S>
-where
-    S: Store + 'static,
-{
+impl BlockClassifier for DbBlockClassifier {
     async fn classify(&self, cid: &Cid, data: &[u8]) -> BlockClass {
         match defra_core::block::generate_cid_from_bytes(data) {
             Ok(actual) if &actual == cid => {}
@@ -285,7 +275,7 @@ mod tests {
     use super::{DbBlockClassifier, DbBlockReadGate};
 
     /// `name`'s version as `get_collections_as` reports it.
-    async fn collection(db: &db::DB<RegolithStore>, name: &str) -> CollectionVersion {
+    async fn collection(db: &db::DB, name: &str) -> CollectionVersion {
         db.get_collections_as(
             &defra_core::RequestContext::ambient(),
             &db::CollectionSelector::with_names(vec![name.into()]),
@@ -296,7 +286,7 @@ mod tests {
     }
 
     /// A database holding `User`, branchable under `policy1`, and its version.
-    async fn user_db() -> (Arc<db::DB<RegolithStore>>, CollectionVersion) {
+    async fn user_db() -> (Arc<db::DB>, CollectionVersion) {
         let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(
             &defra_core::RequestContext::ambient(),
@@ -555,7 +545,7 @@ mod tests {
         body: String @chunk(maxChars: 64)
     }"#;
 
-    async fn article_with_chunks() -> (Arc<db::DB<RegolithStore>>, query::mutator::CreateResult) {
+    async fn article_with_chunks() -> (Arc<db::DB>, query::mutator::CreateResult) {
         use query::DocMutator;
 
         let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
@@ -578,7 +568,7 @@ mod tests {
         (db, created)
     }
 
-    async fn chunk_block(db: &db::DB<RegolithStore>, cid: &cid::Cid) -> Vec<u8> {
+    async fn chunk_block(db: &db::DB, cid: &cid::Cid) -> Vec<u8> {
         use blockstore::Blockstore as _;
 
         blockstore::DefraBlockstore::new(db.store().clone(), false)

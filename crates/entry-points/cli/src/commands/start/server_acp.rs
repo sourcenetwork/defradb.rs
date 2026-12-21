@@ -14,7 +14,7 @@ use identity::Did;
 pub(super) struct DocumentAcpSetup {
     pub(super) document_acp: Arc<dyn acp::DocumentACP>,
     /// The remote ACP gate whose owed changes the node's drainer submits.
-    pub(super) owed_gate: Option<Arc<acp::ExternalDocumentAcp<storage::DynStore>>>,
+    pub(super) owed_gate: Option<Arc<acp::ExternalDocumentAcp>>,
     /// The node's DAC policies, installed on the database.
     pub(super) dac_policies: Arc<db::DacPolicies>,
     /// The Vera node started for document ACP; shutdown stops it.
@@ -162,7 +162,10 @@ impl Node {
             nac_config = nac_config.with_enabled();
         }
         let owner = config.acp.node_owner_did()?.or_else(|| user_did.cloned());
-        let manager: Arc<dyn db::NacManagerApi> = Arc::new(db::NacManager::new(
+        // Bound to the database's store: the collection `owner` tuples this
+        // manager writes run in the transaction that creates the collection,
+        // and a deciding scan runs in the transaction that clears it.
+        let manager: Arc<dyn db::NacManagerApi> = Arc::new(db::NacManager::new_bound(
             Arc::new(acp::PersistentZanzibarStore::from_store(store)),
             nac_config,
         ));
@@ -198,21 +201,23 @@ impl Node {
 fn gate_external_acp(
     provider: Arc<dyn acp::DocumentACP>,
     store: Arc<storage::DynStore>,
-) -> Arc<acp::ExternalDocumentAcp<storage::DynStore>> {
+) -> Arc<acp::ExternalDocumentAcp> {
     Arc::new(acp::ExternalDocumentAcp::new(provider, store))
 }
 
-/// The timeouts of a vera.rs provider, from the ACP configuration.
+/// The timeouts and trust period of a vera.rs provider, from the ACP configuration.
 #[cfg(feature = "vera")]
 pub(super) fn vera_tuning(config: &Config) -> vera::AcpTuning {
     info!(
         request_timeout_s = config.acp.request_timeout,
         receipt_timeout_s = config.acp.receipt_timeout,
+        trust_period_s = config.acp.vera_trust_period,
         "Resolved ACP tuning (vera.rs)"
     );
     vera::AcpTuning {
         request_timeout: std::time::Duration::from_secs(config.acp.request_timeout),
         receipt_timeout: std::time::Duration::from_secs(config.acp.receipt_timeout),
+        trust_period: std::time::Duration::from_secs(config.acp.vera_trust_period),
         ..vera::AcpTuning::default()
     }
 }
@@ -246,9 +251,9 @@ pub(super) async fn open_vera_worker(
     let worker_config = config.clone();
     edge.spawn_blocking(move || {
         let keyring = crate::commands::open_keyring(&worker_config)?;
-        vera::vera_rs::NativeWorker::open(
+        vera::vera_rs::NativeWorker::open_with_keyring(
             &worker_config.rootdir.join("vera-worker"),
-            keyring.as_ref(),
+            Arc::from(keyring),
             deployment,
         )
         .map_err(|e| Error::InvalidConfig(format!("Vera worker: {e}")))
@@ -294,6 +299,16 @@ pub(super) fn vera_setup(
 #[cfg(all(test, feature = "vera"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_configured_trust_period_reaches_the_provider_tuning() {
+        let mut config = Config::default();
+        config.acp.vera_trust_period = 45;
+        assert_eq!(
+            vera_tuning(&config).trust_period,
+            std::time::Duration::from_secs(45)
+        );
+    }
 
     fn genesis(configured: &str) -> Result<vera::vera_rs::GenesisSource> {
         let mut config = Config::default();

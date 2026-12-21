@@ -361,7 +361,7 @@ fn main() {
         serde_json::json!({
             "baseline_run": {
                 "revision": git(&["rev-parse", "HEAD"]),
-                "dirty": !git(&["status", "--porcelain"]).is_empty(),
+                "dirty": !git(&["--no-optional-locks", "status", "--porcelain"]).is_empty(),
                 "host": defra_perf::run_meta::host(),
                 "toolchain": defra_perf::run_meta::toolchain(),
                 "profile": std::env::var("DEFRA_BASELINE_PROFILE").unwrap_or_else(|_| "unspecified".into()),

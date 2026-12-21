@@ -1,0 +1,124 @@
+use integration_test::test_case::State;
+use nuclei::net::TcpStream;
+use serde::Serialize;
+use testo::prelude::*;
+
+use super::super::{assert_error, run_session, sql, Session, WireError};
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct Memory;
+
+impl Action for Memory {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        state
+            .block_on(edge.spawn(run_session(edge.clone(), *self)))
+            .unwrap();
+        state
+            .block_on(edge.spawn(run_session(edge.clone(), ZeroBudget)))
+            .unwrap();
+    }
+}
+
+struct ZeroBudget;
+
+impl Session for ZeroBudget {
+    type Output = ();
+    const JOIN_MEMORY_BYTES: Option<usize> = Some(0);
+
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
+        sql(&mut client, "CREATE TABLE Items (n INTEGER)").await?;
+        let empty = "SELECT a.n FROM Items a JOIN Items b ON a.n = b.n WHERE a.n = 7";
+        assert_error(
+            sql(&mut client, empty).await,
+            empty,
+            "54000",
+            "JOIN working memory limit exceeded",
+        );
+        sql(&mut client, "INSERT INTO Items (n) VALUES (1)").await?;
+        let query = "SELECT a.n FROM Items a JOIN Items b ON a.n = b.n";
+        assert_error(
+            sql(&mut client, query).await,
+            query,
+            "54000",
+            "JOIN working memory limit exceeded",
+        );
+        assert_eq!(sql(&mut client, "SELECT n FROM Items").await?.rows.len(), 1);
+        Ok(())
+    }
+}
+
+impl Session for Memory {
+    type Output = ();
+    const JOIN_MEMORY_BYTES: Option<usize> = Some(128 * 1024);
+
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
+        sql(
+            &mut client,
+            "CREATE TABLE Labels (bucket INTEGER, label TEXT)",
+        )
+        .await?;
+        // Each Labels.* contributes _docID, bucket and label. Even on an
+        // empty table the expanded header must fit a signed field count.
+        let wide = format!(
+            "SELECT {}l.bucket,l.label FROM Labels l JOIN Labels r ON l.bucket = r.bucket",
+            "l.*,".repeat(10922)
+        );
+        assert_error(
+            sql(&mut client, &wide).await,
+            &wide,
+            "54011",
+            "too many columns in JOIN result",
+        );
+        let padding = "x".repeat(256);
+        let values = (0..24)
+            .map(|i| format!("(1, '{padding}{i}')"))
+            .collect::<Vec<_>>()
+            .join(",");
+        sql(
+            &mut client,
+            &format!("INSERT INTO Labels (bucket, label) VALUES {values}"),
+        )
+        .await?;
+
+        // The same fetched documents and index fit for a single row or group.
+        // The full 24 x 24 product exceeds the budget in either encoder.
+        for query in [
+            "SELECT l.label, r.label FROM Labels l JOIN Labels r ON l.bucket = r.bucket",
+            "SELECT l.label, r.label, COUNT(*) FROM Labels l JOIN Labels r \
+             ON l.bucket = r.bucket GROUP BY l.label, r.label",
+        ] {
+            assert_error(
+                sql(&mut client, query).await,
+                query,
+                "54000",
+                "JOIN working memory limit exceeded",
+            );
+            let page = sql(&mut client, &format!("{query} LIMIT 1")).await?;
+            assert_eq!(page.rows.len(), 1);
+            for value in &page.rows[0][..2] {
+                assert!(value.as_ref().unwrap().starts_with(&padding));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.pg_grouped_join")]
+fn joins_bound_each_statements_working_memory() {
+    testo::action::execute::<State, Memory, Memory>(
+        State::default(),
+        &[ActionInstance::Sync(Memory)],
+    );
+}

@@ -33,7 +33,7 @@ fn acting(did: &str) -> RequestContext {
     RequestContext::default().with_identity(Some(did.to_owned()))
 }
 
-fn local_db() -> (DB<RegolithStore>, Arc<MemoryZanzibarStore>) {
+fn local_db() -> (DB, Arc<MemoryZanzibarStore>) {
     let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
     let store = Arc::new(MemoryZanzibarStore::new());
     db.set_dac_policies(Arc::new(DacPolicies::local(store.clone())));
@@ -89,7 +89,7 @@ impl RemotePolicies for Remote {
     }
 }
 
-fn remote_db() -> (DB<RegolithStore>, Arc<Remote>, Arc<MemoryZanzibarStore>) {
+fn remote_db() -> (DB, Arc<Remote>, Arc<MemoryZanzibarStore>) {
     let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
     let remote = Arc::new(Remote::default());
     let mirror = Arc::new(MemoryZanzibarStore::new());

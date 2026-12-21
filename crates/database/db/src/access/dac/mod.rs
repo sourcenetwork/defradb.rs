@@ -13,7 +13,6 @@ use acp::nac::NodePermission;
 use acp::policy_yaml::{self, ParsedPolicy};
 use acp::{LightClientStatus, Policy, PolicyNonce};
 use defra_core::RequestContext;
-use storage::corekv::Store;
 
 use crate::database::DB;
 
@@ -40,10 +39,7 @@ enum IdSeed {
     Nonce(PolicyNonce),
 }
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Install the node's DAC policies. First call wins; install them where
     /// the document ACP is installed.
     pub fn set_dac_policies(&self, policies: Arc<DacPolicies>) {

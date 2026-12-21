@@ -9,4 +9,4 @@ pub use convert::{
 };
 pub use mapping::{DocumentMapping, RenderKey, DOC_ID_FIELD_INDEX};
 
-pub(crate) use convert::matches_document_filter;
+pub(crate) use convert::{filter_mapping, matches_document_filter};

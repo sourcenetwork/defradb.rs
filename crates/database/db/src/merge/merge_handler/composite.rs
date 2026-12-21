@@ -1,4 +1,7 @@
-use super::batch::{PendingFieldBlockFinalization, PendingMergeEvent, PendingPostCommitAction};
+use super::batch::{
+    drain_post_commit_actions, PendingFieldBlockFinalization, PendingMergeEvent,
+    PendingPostCommitAction,
+};
 use super::frame_source::FrameSource;
 use super::protected_update::Refusal;
 use super::*;
@@ -150,11 +153,7 @@ enum CompositeMergeFrame {
     },
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Process a Composite delta from a block.
     ///
     /// Composite deltas contain links to the actual field blocks.
@@ -188,8 +187,31 @@ where
         from_collection: bool,
         depth: usize,
     ) -> std::result::Result<MergeOutcome, MergeError> {
-        self.process_composite_fast(cid, block, payload, metadata, from_collection, depth)
-            .await
+        if self.retry_inputs().is_some() {
+            return self
+                .process_composite_fast(cid, block, payload, metadata, from_collection, depth)
+                .await;
+        }
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
+        let context = defra_core::RequestContext::default();
+        loop {
+            let handler = self.with_retry_inputs(Arc::clone(&retry_inputs));
+            match handler
+                .process_composite_fast(cid, block, payload, metadata, from_collection, depth)
+                .await
+            {
+                Err(MergeError::NeedsInput(request)) => {
+                    retry_inputs
+                        .answer_wave(&request, |wave| {
+                            crate::write::prepare::resolve_inputs(&self.db, &context, wave)
+                        })
+                        .await
+                        .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+                }
+                other => return other,
+            }
+        }
     }
 
     async fn process_composite_fast(
@@ -208,6 +230,12 @@ where
         // below still covers the concurrent-first-delivery race.
         if self.merged_composites.contains_key(cid) {
             return Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED));
+        }
+
+        // A reserved priority is decidable from the block alone, so reject it
+        // before identity resolution can defer it as merely unresolved.
+        if payload.priority == u64::MAX {
+            return Err(MergeError::UnadvanceablePriority);
         }
 
         let doc_id_str = match self.resolve_composite_doc_id_merge(cid, block, depth).await {
@@ -248,6 +276,13 @@ where
         doc_id: &str,
         mode: CompositeMergeMode,
     ) -> std::result::Result<CompositeMergePreparation, MergeError> {
+        // Every composite write prepares here first, under the document it is
+        // written to, in each mode: standalone, in a transaction, and the
+        // history walk, root and ancestors alike.
+        restore_owns(metadata, doc_id)?;
+        if payload.priority == u64::MAX {
+            return Err(MergeError::UnadvanceablePriority);
+        }
         if mode.is_standalone() {
             tracing::info!(
                 %cid,
@@ -308,10 +343,15 @@ where
                 )));
             }
 
-            if let Some(reason) = self
-                .db
-                .replicated_downsample_source_skip_reason(collection.schema())?
-            {
+            // A restore is not a replicated write: a downsample source's
+            // documents come back with it (`defra.backup.car.import.faithful`).
+            let downsample_skip = match metadata.is_restore {
+                true => None,
+                false => self
+                    .db
+                    .replicated_downsample_source_skip_reason(collection.schema())?,
+            };
+            if let Some(reason) = downsample_skip {
                 tracing::warn!(
                     collection = %collection.name(),
                     %doc_id,
@@ -466,7 +506,8 @@ where
                         continue;
                     }
 
-                    let Some((block, payload)) = self.frame_block(&cid, source).await else {
+                    let Some((block, payload)) = self.frame_block(&cid, source, metadata).await?
+                    else {
                         continue;
                     };
 
@@ -607,6 +648,107 @@ where
                 .await
                 .map_err(MergeError::Database)?;
         }
+        if let Some(collection) = collection_lookup.as_ref() {
+            if collection.schema().chunk_of.is_some()
+                && payload.collection_version_id != collection.version_id()
+            {
+                let systemstore = match txn.systemstore() {
+                    Ok(systemstore) => systemstore,
+                    Err(e) => {
+                        let _ = txn.force_discard();
+                        return Err(MergeError::Database(e));
+                    }
+                };
+                let relation = crate::chunk::replace_late::classify_chunk_version(
+                    &systemstore,
+                    collection.schema(),
+                    &payload.collection_version_id,
+                )
+                .await
+                .map_err(MergeError::Database)?;
+                match relation {
+                    crate::chunk::replace_late::ChunkVersionRelation::Active => {}
+                    crate::chunk::replace_late::ChunkVersionRelation::FutureOrUnrelated => {
+                        let _ = txn.force_discard();
+                        return Ok(MergeOutcome::retryable_skip(
+                            "chunk belongs to an unactivated embedding generation",
+                        ));
+                    }
+                    crate::chunk::replace_late::ChunkVersionRelation::OlderGeneration
+                        if payload.status != 2 =>
+                    {
+                        let datastore = txn.datastore().map_err(MergeError::Database)?;
+                        let headstore = txn.headstore().map_err(MergeError::Database)?;
+                        let batch_merged = cid_set();
+                        let pending_events = SegQueue::new();
+                        let pending_post_commit_actions = SegQueue::new();
+                        let pending_field_block_finalizations = SegQueue::new();
+                        let outcome = match self
+                            .replace_late_old_gen_chunk(
+                                &datastore,
+                                &headstore,
+                                &systemstore,
+                                cid,
+                                block,
+                                metadata,
+                                collection,
+                                &batch_merged,
+                                &pending_events,
+                                &pending_post_commit_actions,
+                                &pending_field_block_finalizations,
+                            )
+                            .await
+                        {
+                            Ok(outcome) => outcome,
+                            Err(err) => {
+                                let _ = txn.force_discard();
+                                return Err(err);
+                            }
+                        };
+                        drop(datastore);
+                        drop(headstore);
+                        drop(systemstore);
+                        if !outcome.is_merged() {
+                            let _ = txn.force_discard();
+                            return Ok(outcome);
+                        }
+                        let mut events = Vec::new();
+                        while let Some(event) = pending_events.pop() {
+                            events.push(event.message);
+                        }
+                        if !events.is_empty() {
+                            crate::event::emission::register_ordered_events(
+                                &txn,
+                                self.db.event_bus(),
+                                events,
+                            )
+                            .map_err(MergeError::Database)?;
+                        }
+                        let actions =
+                            drain_post_commit_actions(&txn, &pending_post_commit_actions)?;
+                        txn.commit().await.map_err(MergeError::Database)?;
+                        let merged_cids: Vec<_> = batch_merged.keys().collect();
+                        self.merged_composites
+                            .extend(merged_cids.iter().map(|merged| (*merged, ())));
+                        for merged in &merged_cids {
+                            self.release_merged_composite(merged, None).await;
+                        }
+                        for action in actions {
+                            let _ = action.run().await;
+                        }
+                        let mut field_cids = Vec::new();
+                        while let Some(fin) = pending_field_block_finalizations.pop() {
+                            field_cids.extend(fin.cids);
+                        }
+                        self.best_effort_finalize_linked_field_blocks(&field_cids)
+                            .await;
+                        return Ok(outcome);
+                    }
+                    crate::chunk::replace_late::ChunkVersionRelation::OlderGeneration => {}
+                }
+            }
+        }
+
         let doc_short_id = {
             let collection = collection_lookup.as_ref().ok_or_else(|| {
                 MergeError::MissingMetadata(format!(
@@ -906,6 +1048,12 @@ where
         pending_field_block_finalizations: &SegQueue<PendingFieldBlockFinalization>,
         depth: usize,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        // A reserved priority is decidable from the block alone, so judge it
+        // before identity resolution can defer it and before the history walk
+        // can report its ancestry as merely incomplete.
+        if payload.priority == u64::MAX {
+            return Err(MergeError::UnadvanceablePriority);
+        }
         if self.history_mode {
             return self
                 .history_turn(
@@ -981,7 +1129,8 @@ where
                         continue;
                     }
 
-                    let Some((block, payload)) = self.frame_block(&cid, source).await else {
+                    let Some((block, payload)) = self.frame_block(&cid, source, metadata).await?
+                    else {
                         continue;
                     };
                     let doc_id = doc_id.clone();
@@ -1093,6 +1242,33 @@ where
         Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED))
     }
 
+    /// The wait keys this merge releases: the blocks it links and the
+    /// `@immutable` fields its set applies.
+    fn applied_wake_keys(
+        &self,
+        context: &CompositeMergeContext<'_, '_>,
+        state: &CompositeMergeState,
+        block: &Block,
+    ) -> Vec<WaitKey> {
+        let mut keys: Vec<WaitKey> = crate::merge::governance::block_link_keys(block).collect();
+        let Some(collection) = context.collection.as_ref() else {
+            return keys;
+        };
+        let schema = collection.schema();
+        keys.extend(
+            state
+                .field_values
+                .iter()
+                .filter(|(name, _)| {
+                    crate::merge::governance::is_immutable_scalar_field(schema, name)
+                })
+                .filter_map(|(name, value)| {
+                    WaitKey::immutable_field(&schema.name, name, value).ok()
+                }),
+        );
+        keys
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn process_composite_delta_in_txn_body(
         &self,
@@ -1115,6 +1291,48 @@ where
         replica: ReplicaStep,
         reads: &mut super::block_reads::BlockReads,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        if let Some(collection) = collection_lookup.as_ref() {
+            if collection.schema().chunk_of.is_some()
+                && payload.collection_version_id != collection.version_id()
+            {
+                let relation = crate::chunk::replace_late::classify_chunk_version(
+                    systemstore,
+                    collection.schema(),
+                    &payload.collection_version_id,
+                )
+                .await
+                .map_err(MergeError::Database)?;
+                match relation {
+                    crate::chunk::replace_late::ChunkVersionRelation::Active => {}
+                    crate::chunk::replace_late::ChunkVersionRelation::FutureOrUnrelated => {
+                        return Ok(MergeOutcome::retryable_skip(
+                            "chunk belongs to an unactivated embedding generation",
+                        ));
+                    }
+                    crate::chunk::replace_late::ChunkVersionRelation::OlderGeneration
+                        if payload.status != 2 =>
+                    {
+                        return self
+                            .replace_late_old_gen_chunk(
+                                datastore,
+                                headstore,
+                                systemstore,
+                                cid,
+                                block,
+                                metadata,
+                                collection,
+                                batch_merged,
+                                pending_events,
+                                pending_post_commit_actions,
+                                pending_field_block_finalizations,
+                            )
+                            .await;
+                    }
+                    crate::chunk::replace_late::ChunkVersionRelation::OlderGeneration => {}
+                }
+            }
+        }
+
         let doc_short_id = {
             let collection = collection_lookup.as_ref().ok_or_else(|| {
                 MergeError::MissingMetadata(format!(
@@ -1224,6 +1442,11 @@ where
                 .await?;
 
                 batch_merged.insert(*cid, ());
+                // The keys this merge wakes are taken from the values it
+                // applied, not read again: a waiter filed later in the same
+                // batch is still released by this commit, and no read stands
+                // between the commit and the wake-up it owes.
+                self.record_wakes(*cid, self.applied_wake_keys(&context, &state, block));
 
                 if !state.linked_field_cids.is_empty() {
                     pending_field_block_finalizations.push(PendingFieldBlockFinalization {
@@ -1247,7 +1470,8 @@ where
                         metadata,
                         relationships,
                     ) {
-                        pending_post_commit_actions.push(PendingPostCommitAction { action });
+                        pending_post_commit_actions
+                            .push(PendingPostCommitAction::async_action(action));
                     }
                 }
 
@@ -1258,7 +1482,8 @@ where
                     if let Some(action) =
                         self.se_post_commit_action(doc_id_str, collection.schema())
                     {
-                        pending_post_commit_actions.push(PendingPostCommitAction { action });
+                        pending_post_commit_actions
+                            .push(PendingPostCommitAction::async_action(action));
                     }
                 }
 
@@ -1339,4 +1564,26 @@ fn after_replica_genesis() -> MergeOutcome {
     MergeOutcome::retryable_skip(
         "replicated protected document is not yet registered; its genesis registers it first",
     )
+}
+
+/// Refuses, in a restore, a head whose ancestry resolves to another document
+/// than the one its backup record names: whether the head is merged as the
+/// backup says or checked as a peer's change follows from the record's
+/// document, so a record naming a document the import creates must not
+/// carry a head of one the node held before, and a collection record, which
+/// names no document, carries no document's head at all
+/// (`defra.backup.car.import.populated`). Every composite of a restored
+/// head's history is written under the head's document, so each is checked.
+fn restore_owns(
+    metadata: &BlockMetadata<'_>,
+    resolved: &str,
+) -> std::result::Result<(), MergeError> {
+    let claimed = metadata.doc_id.unwrap_or_default();
+    match metadata.is_restore && claimed != resolved {
+        true => Err(MergeError::RestoreForeignHead {
+            claimed: claimed.to_owned(),
+            resolved: resolved.to_owned(),
+        }),
+        false => Ok(()),
+    }
 }

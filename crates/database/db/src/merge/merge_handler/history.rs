@@ -259,11 +259,7 @@ async fn cleanup(
     Ok(more)
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     pub(super) async fn composite_was_applied(
         systemstore: &NamespaceView,
         headstore: &NamespaceView,
@@ -362,6 +358,7 @@ where
                     context,
                     generation,
                     reason: error.to_string(),
+                    refusal: error.is_restore_refusal().then(|| Box::new(error)),
                 }))
             } else {
                 error

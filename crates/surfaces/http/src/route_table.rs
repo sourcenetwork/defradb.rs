@@ -174,6 +174,10 @@ pub const ROUTES: &[Route] = &[
     row_caller("/api/v0/acp/node/source-permission", POST, Dynamic),
     row("/api/v0/acp/node/disable", POST, Dynamic),
     row("/api/v0/acp/node/re-enable", POST, Dynamic),
+    // ACP Collection (collection-level NAC relationships; an unidentified
+    // caller is rejected in every node state, including under wildcard admin).
+    row_caller("/api/v0/acp/collection/relationship", POST, Dynamic),
+    row_caller("/api/v0/acp/collection/relationship", DELETE, Dynamic),
     // Backup
     row("/api/v0/backup/export", POST, Dynamic),
     row("/api/v0/backup/import", POST, Dynamic),
@@ -198,6 +202,9 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/purge", POST, Dynamic),
     // A Rust-only route: the handler asks the core for `read-document`.
     row("/api/v0/storage/stats", GET, Dynamic),
+    row("/api/v0/storage/backups", POST, Dynamic),
+    row("/api/v0/storage/backups", GET, Dynamic),
+    row("/api/v0/storage/backups/purge", POST, Dynamic),
     row("/api/v0/node/options", GET, Dynamic),
     row("/api/v0/node/identity", GET, Dynamic),
 ];

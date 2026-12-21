@@ -4,7 +4,7 @@ use defra_core::RequestContext;
 
 use super::handle::NodeOps;
 use super::request::acting_identity;
-use crate::{Error, Result};
+use crate::{run_on_pool, Error, Result};
 
 impl NodeOps {
     /// [`crate::Node::verify_block_signature`] as `context` names, with no
@@ -40,7 +40,7 @@ impl NodeOps {
             context.clone(),
         );
         let (cid, public_key) = (cid.to_owned(), public_key.to_owned());
-        self.on_pool(move || async move {
+        run_on_pool!(self.pool(), async move {
             db::block::verify::verify_block_signature_as(
                 &context,
                 &database,
@@ -53,7 +53,6 @@ impl NodeOps {
             .await
             .map_err(Error::BlockAccess)
         })
-        .await
     }
 
     /// [`crate::Node::authorized_signed_block_bytes`] as `context` names:
@@ -70,7 +69,7 @@ impl NodeOps {
             self.document_acp.clone(),
             cid.to_owned(),
         );
-        self.on_pool(move || async move {
+        run_on_pool!(self.pool(), async move {
             db::block::verify::authorized_signed_block_bytes_as(
                 &context,
                 &database,
@@ -81,6 +80,5 @@ impl NodeOps {
             .await
             .map_err(Error::BlockAccess)
         })
-        .await
     }
 }

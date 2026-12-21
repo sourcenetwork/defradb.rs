@@ -4,5 +4,6 @@
 mod cli;
 mod http;
 
+pub(crate) use cli::defradb_offline;
 pub use cli::{Cli, CliFailure, CliRun};
 pub use http::{Http, HttpRun};

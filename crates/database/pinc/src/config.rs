@@ -7,6 +7,7 @@ use std::time::Duration;
 use rapidhash::RapidHashSet;
 use zeroize::Zeroizing;
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::local_link::LinkConfig;
 use super::stream_protocols::StreamRegistration;
 
@@ -25,7 +26,7 @@ pub enum PincAllowlistConfig {
 /// A pinc endpoint's configuration.
 #[derive(Clone)]
 pub struct PincEndpointConfig {
-    /// The Ed25519 seed the node's peer id comes from.
+    /// The stored Ed25519 seed the node's hybrid pinc identity is derived from.
     pub seed: Zeroizing<[u8; 32]>,
     /// The UDP address to bind; port 0 picks one. A wildcard IP (`0.0.0.0`,
     /// `[::]`) listens on every interface and lists each interface's
@@ -62,16 +63,23 @@ pub struct PincEndpointConfig {
     /// the stream reset then, so the request ends instead of waiting on it;
     /// a slow peer that keeps taking bytes renews it.
     pub request_write_timeout: Duration,
-    /// The hubs topic broadcast runs through, as `<peer id>@<udp address>`,
-    /// at most four. pinc topics travel through a hub: with none, a node's
-    /// subscriptions and publishes reach no one. A hub that runs the relay
-    /// role also carries this node's sessions to peers it cannot reach
-    /// directly.
+    /// The hubs topic broadcast runs through, at most four, each `<peer
+    /// id>@<address>` with one address: `<ip>:<port>` for the hub's UDP
+    /// socket, `tcp://<ip>:<port>` for a plain TCP carrier, `ws://<ip>:<port>`
+    /// or `wss://<ip>:<port>` for a WebSocket one. pinc topics travel through a
+    /// hub: with none, a node's subscriptions and publishes reach no one. A
+    /// hub that runs the relay role also carries this node's sessions to peers
+    /// it cannot reach directly.
     pub hubs: Vec<String>,
+    /// The certificate the node trusts besides the system's roots when it
+    /// dials an `wss://` hub carrier (a self-signed hub's own, as PEM). A
+    /// hub behind a certificate the system already trusts needs none.
+    pub hub_ca: Option<std::path::PathBuf>,
     /// The embedder's stream protocols, each with its handler.
     pub stream_protocols: Vec<StreamRegistration>,
     /// The embedder's local links (a phone's Bluetooth channels, say), each
     /// one more path to a nearby peer.
+    #[cfg(not(target_arch = "wasm32"))]
     pub links: Option<LinkConfig>,
 }
 
@@ -112,7 +120,9 @@ impl PincEndpointConfig {
             block_sync_timeout: Self::DEFAULT_BLOCK_SYNC_TIMEOUT,
             request_write_timeout: Self::DEFAULT_REQUEST_WRITE_TIMEOUT,
             hubs: Vec::new(),
+            hub_ca: None,
             stream_protocols: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             links: None,
         }
     }
@@ -120,7 +130,8 @@ impl PincEndpointConfig {
 
 impl std::fmt::Debug for PincEndpointConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PincEndpointConfig")
+        let mut debug = f.debug_struct("PincEndpointConfig");
+        debug
             .field("bind", &self.bind)
             .field("public_addrs", &self.public_addrs)
             .field("allowlist", &self.allowlist)
@@ -129,8 +140,10 @@ impl std::fmt::Debug for PincEndpointConfig {
             .field("block_sync_timeout", &self.block_sync_timeout)
             .field("request_write_timeout", &self.request_write_timeout)
             .field("hubs", &self.hubs)
-            .field("stream_protocols", &self.stream_protocols.len())
-            .field("links", &self.links)
-            .finish_non_exhaustive()
+            .field("hub_ca", &self.hub_ca)
+            .field("stream_protocols", &self.stream_protocols.len());
+        #[cfg(not(target_arch = "wasm32"))]
+        debug.field("links", &self.links);
+        debug.finish_non_exhaustive()
     }
 }

@@ -12,8 +12,8 @@
 //! store ([`OnPool::with_local_acp`]); a remote provider is reached through
 //! the network.
 //!
-//! Every other route stays on the network edge: the backup import
-//! ([`ON_EDGE`]), whose every write reaches the pool on its own, the explicit transaction
+//! Every other route stays on the network edge: the backup import and export
+//! ([`ON_EDGE`]), whose work reaches the pool on its own, the explicit transaction
 //! routes (their requests go to the worker that owns the transaction), the
 //! P2P routes (they reach peers through the network), event and GraphQL
 //! subscription streams, and the routes with no storage behind them. GraphQL
@@ -34,7 +34,7 @@ use crate::error::pool_failure;
 
 /// The route prefixes, under each API prefix (`go_paths::API_PREFIXES`),
 /// whose requests run on the pool.
-pub const ON_POOL: [&str; 10] = [
+pub const ON_POOL: [&str; 11] = [
     "/collections",
     "/encrypted-indexes",
     "/backup",
@@ -43,22 +43,27 @@ pub const ON_POOL: [&str; 10] = [
     "/block",
     "/lens",
     "/acp/node",
+    "/acp/collection",
     "/actions",
     "/debug",
 ];
 
 /// The routes under an [`ON_POOL`] prefix that stay on the edge. The backup
-/// import drives a request per batch through the server's request path,
-/// which places each on the pool; run on a worker itself, the driver and
-/// every request's preparation would run there
-/// (`proofs/tla/BackupImportWritePath.tla` `INV_DriverOnCaller`).
-pub const ON_EDGE: [&str; 1] = ["/backup/import"];
+/// import and export each run as their own pool task, and the handler only
+/// moves bytes between that task and the socket: the import feeds the task
+/// the request body as it arrives, the export hands the response a stream.
+/// On the edge, a client that leaves drops the handler with its upload or
+/// stream, and the task stops at its next piece; on a worker, the handler
+/// would hold the worker while it waits on the socket.
+pub const ON_EDGE: [&str; 2] = ["/backup/import", "/backup/export"];
 
 /// Whether the route `path` (as matched) runs on the pool.
 pub fn runs_on_pool(path: &str) -> bool {
     api_route(path, |route| {
-        matches!(route, "/schema" | "/storage/stats")
-            || (ON_POOL.iter().any(|prefix| under(route, prefix)) && !ON_EDGE.contains(&route))
+        matches!(
+            route,
+            "/schema" | "/storage/stats" | "/storage/backups" | "/storage/backups/purge"
+        ) || (ON_POOL.iter().any(|prefix| under(route, prefix)) && !ON_EDGE.contains(&route))
     })
 }
 
@@ -195,14 +200,16 @@ mod tests {
             "/api/v0/collections",
             "/api/v0/collections/{name}/document/{docID}",
             "/api/v0/collections/{name}/indexes",
-            "/api/v0/backup/export",
             "/api/v0/view/refresh",
             "/api/v0/encrypted-indexes",
             "/api/v0/acp/node/status",
+            "/api/v0/acp/collection/relationship",
             "/api/v0/schema",
             "/api/v0/storage/stats",
             "/api/v1/storage/stats",
             "/api/storage/stats",
+            "/api/v0/storage/backups",
+            "/api/v1/storage/backups/purge",
             "/api/v1/collections",
             "/api/collections",
         ] {
@@ -213,6 +220,8 @@ mod tests {
             "/api/v0/tx/{id}",
             "/api/v0/backup/import",
             "/api/v1/backup/import",
+            "/api/v0/backup/export",
+            "/api/v1/backup/export",
             "/api/v0/p2p/replicators",
             "/api/v0/acp/policy",
             "/api/v0/events",

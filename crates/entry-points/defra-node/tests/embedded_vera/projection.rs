@@ -152,7 +152,7 @@ fn a_projection_stages_through_vera_for_a_manager_in_a_transaction_and_for_the_n
         });
         let node = starting_with(
             directory.path(),
-            EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),
+            EmbeddedVeraActor::Secp256k1Key(vec![42; 32].into()),
             Vec::new(),
             None,
             |builder| {

@@ -21,10 +21,9 @@ use storage::RegolithStore;
 
 use crate::common::owned::in_txn;
 
-type Runner =
-    QueryRunner<LensedAutoCommitFetcher<RegolithStore>, DbTransactionRegistry<RegolithStore>>;
+type Runner = QueryRunner;
 
-async fn users_db() -> Arc<DB<RegolithStore>> {
+async fn users_db() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(
         &defra_core::RequestContext::ambient(),
@@ -35,10 +34,7 @@ async fn users_db() -> Arc<DB<RegolithStore>> {
     db
 }
 
-fn runner(
-    db: &Arc<DB<RegolithStore>>,
-    registry: Arc<DbTransactionRegistry<RegolithStore>>,
-) -> Runner {
+fn runner(db: &Arc<DB>, registry: Arc<DbTransactionRegistry>) -> Runner {
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),
         DbCollectionProvider::new_arc(Arc::clone(db)),

@@ -3,7 +3,7 @@
 
 use super::*;
 use async_trait::async_trait;
-use query::txn::{TransactionHandle, TransactionOutcome, TransactionRegistry, TxnJob};
+use query::txn::{TransactionHandle, TransactionOutcome, TransactionRegistry, TxnJob, TxnOutput};
 use storage::corekv::MaybeSend;
 use web_time::Instant;
 
@@ -38,10 +38,7 @@ where
 
 type OutcomeKept<T> = fn(&T) -> bool;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// Runs `commit` once the database's commit gate, if it has one, lets it
     /// through, and tells the gate when it has its outcome.
     async fn gated<F>(&self, commit: F) -> F::Output
@@ -135,14 +132,77 @@ where
             })
             .into()
     }
+    async fn exec_in_txn<T>(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        timeout: Option<Duration>,
+        job: TxnJob<T>,
+    ) -> query::Result<T>
+    where
+        T: MaybeSend + 'static,
+    {
+        let id = TxnId::parse(handle).ok_or_else(|| {
+            TransactionError::not_found(format!("transaction '{handle}' not found"))
+        })?;
+        let scope = context.clone();
+        let queued = Instant::now();
+        self.owners()
+            .map_err(|error| unavailable(error, handle))?
+            .run(id, &self.caller(context), move |owned| {
+                Box::pin(async move {
+                    report_slow_phase("run", "queue", queued);
+                    let started = Instant::now();
+                    let ran = scope.mirror(within(timeout, job(owned))).await;
+                    report_slow_phase("run", "execute", started);
+                    owned.after_request();
+                    ran
+                })
+            })
+            .await
+            .map_err(|error| unavailable(error, handle))?
+    }
+
+    async fn exec_read<T>(
+        &self,
+        context: &RequestContext,
+        timeout: Option<Duration>,
+        job: TxnJob<T>,
+    ) -> query::Result<T>
+    where
+        T: MaybeSend + 'static,
+    {
+        let queued = Instant::now();
+        let db = self.db.clone();
+        let scope = context.clone();
+        self.owners()
+            .map_err(|error| TransactionError::execution(error.to_string()))?
+            .run_anywhere("txn.read", move || async move {
+                report_slow_phase("read", "queue", queued);
+                let started = Instant::now();
+                let result = scope
+                    .mirror(async move {
+                        let txn = db
+                            .new_txn(true)
+                            .await
+                            .map_err(crate::error::transaction_error)?;
+                        // A snapshot of its own, never registered: no ID names it.
+                        let mut owned = OwnedTxn::new(TxnId::unnamed(), txn, db, None)
+                            .map_err(|error| TransactionError::execution(error.to_string()))?;
+                        within(timeout, job(&mut owned)).await
+                    })
+                    .await;
+                report_slow_phase("read", "execute", started);
+                result
+            })
+            .await
+            .map_err(|error| TransactionError::execution(error.to_string()))?
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> TransactionRegistry for DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl TransactionRegistry for DbTransactionRegistry {
     fn abandon(&self, handle: &TransactionHandle) {
         if let (Ok(owners), Some(id)) = (self.owners(), TxnId::parse(handle)) {
             owners.abandon(id);
@@ -180,6 +240,44 @@ where
         Ok(TransactionHandle::new(id.to_string()))
     }
 
+    async fn run_erased(
+        &self,
+        handle: &TransactionHandle,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnOutput>,
+    ) -> query::Result<TxnOutput> {
+        self.exec_in_txn(&RequestContext::ambient(), handle, timeout, job)
+            .await
+    }
+
+    async fn run_as_erased(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnOutput>,
+    ) -> query::Result<TxnOutput> {
+        self.exec_in_txn(context, handle, timeout, job).await
+    }
+
+    async fn read_erased(
+        &self,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnOutput>,
+    ) -> query::Result<TxnOutput> {
+        self.exec_read(&RequestContext::ambient(), timeout, job)
+            .await
+    }
+
+    async fn read_as_erased(
+        &self,
+        context: &RequestContext,
+        timeout: Option<Duration>,
+        job: TxnJob<TxnOutput>,
+    ) -> query::Result<TxnOutput> {
+        self.exec_read(context, timeout, job).await
+    }
+
     async fn run<T>(
         &self,
         handle: &TransactionHandle,
@@ -189,7 +287,7 @@ where
     where
         T: MaybeSend + 'static,
     {
-        self.run_as(&RequestContext::ambient(), handle, timeout, job)
+        self.exec_in_txn(&RequestContext::ambient(), handle, timeout, job)
             .await
     }
 
@@ -203,32 +301,15 @@ where
     where
         T: MaybeSend + 'static,
     {
-        let id = TxnId::parse(handle).ok_or_else(|| {
-            TransactionError::not_found(format!("transaction '{handle}' not found"))
-        })?;
-        let scope = context.clone();
-        let queued = Instant::now();
-        self.owners()
-            .map_err(|error| unavailable(error, handle))?
-            .run(id, &self.caller(context), move |owned| {
-                Box::pin(async move {
-                    report_slow_phase("run", "queue", queued);
-                    let started = Instant::now();
-                    let ran = scope.mirror(within(timeout, job(owned))).await;
-                    report_slow_phase("run", "execute", started);
-                    owned.after_request();
-                    ran
-                })
-            })
-            .await
-            .map_err(|error| unavailable(error, handle))?
+        self.exec_in_txn(context, handle, timeout, job).await
     }
 
     async fn read<T>(&self, timeout: Option<Duration>, job: TxnJob<T>) -> query::Result<T>
     where
         T: MaybeSend + 'static,
     {
-        self.read_as(&RequestContext::ambient(), timeout, job).await
+        self.exec_read(&RequestContext::ambient(), timeout, job)
+            .await
     }
 
     async fn read_as<T>(
@@ -240,31 +321,7 @@ where
     where
         T: MaybeSend + 'static,
     {
-        let queued = Instant::now();
-        let db = self.db.clone();
-        let scope = context.clone();
-        self.owners()
-            .map_err(|error| TransactionError::execution(error.to_string()))?
-            .run_anywhere("txn.read", move || async move {
-                report_slow_phase("read", "queue", queued);
-                let started = Instant::now();
-                let result = scope
-                    .mirror(async move {
-                        let txn = db
-                            .new_txn(true)
-                            .await
-                            .map_err(crate::error::transaction_error)?;
-                        // A snapshot of its own, never registered: no ID names it.
-                        let mut owned = OwnedTxn::new(TxnId::unnamed(), txn, db, None)
-                            .map_err(|error| TransactionError::execution(error.to_string()))?;
-                        within(timeout, job(&mut owned)).await
-                    })
-                    .await;
-                report_slow_phase("read", "execute", started);
-                result
-            })
-            .await
-            .map_err(|error| TransactionError::execution(error.to_string()))?
+        self.exec_read(context, timeout, job).await
     }
 
     async fn commit(&self, handle: &TransactionHandle) -> query::Result<()> {
@@ -471,15 +528,9 @@ where
                 .await
                 .map_err(operation_error);
         };
-        let id = id.to_string();
-        self.check_node_access_in_txn_as(context, &id, acp::nac::NodePermission::CollectionGet)
+        self.select_collections_in_txn_as(context, &id.to_string(), selector)
             .await
-            .map_err(operation_error)?;
-        let versions = self
-            .get_collections_in_txn_as(context, &id)
-            .await
-            .map_err(operation_error)?;
-        crate::collection::ops::select(versions, selector).map_err(operation_error)
+            .map_err(operation_error)
     }
 
     async fn check_node_access_as(
@@ -493,6 +544,79 @@ where
                     .await
             }
             None => self.db.check_node_access_as(context, permission).await,
+        }
+        .map_err(operation_error)
+    }
+
+    async fn check_node_permissions_as(
+        &self,
+        context: &RequestContext,
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::Result<()> {
+        match context.txn() {
+            Some(id) => {
+                self.check_node_permissions_in_txn_as(context, &id.to_string(), permissions)
+                    .await
+            }
+            None => {
+                self.db
+                    .check_node_permissions_as(context, permissions)
+                    .await
+            }
+        }
+        .map_err(operation_error)
+    }
+
+    fn nac_enabled(&self) -> bool {
+        self.db.nac_manager().is_some()
+    }
+
+    async fn check_collection_access_as(
+        &self,
+        context: &RequestContext,
+        collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> query::Result<()> {
+        match context.txn() {
+            Some(id) => {
+                self.check_collection_access_in_txn_as(
+                    context,
+                    &id.to_string(),
+                    collection_id,
+                    permission,
+                )
+                .await
+            }
+            None => {
+                self.db
+                    .check_collection_access_as(context, collection_id, permission)
+                    .await
+            }
+        }
+        .map_err(operation_error)
+    }
+
+    async fn check_collection_permissions_as(
+        &self,
+        context: &RequestContext,
+        collection_id: &str,
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::Result<()> {
+        match context.txn() {
+            Some(id) => {
+                self.check_collection_permissions_in_txn_as(
+                    context,
+                    &id.to_string(),
+                    collection_id,
+                    permissions,
+                )
+                .await
+            }
+            None => {
+                self.db
+                    .check_collection_permissions_as(context, collection_id, permissions)
+                    .await
+            }
         }
         .map_err(operation_error)
     }
@@ -696,6 +820,60 @@ where
             .delete_nac_actor_relationship_as(context, relation, target_actor)
             .await
             .map_err(nac_error)
+    }
+
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> query::Result<bool> {
+        match context.txn() {
+            Some(id) => self
+                .change_nac_collection_relationship_in_txn(
+                    context,
+                    &id.to_string(),
+                    crate::nac::NacChange::Add,
+                    collection,
+                    relation,
+                    target_actor,
+                )
+                .await
+                .map_err(nac_txn_error),
+            None => self
+                .db
+                .add_nac_collection_relationship_as(context, collection, relation, target_actor)
+                .await
+                .map_err(nac_error),
+        }
+    }
+
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> query::Result<bool> {
+        match context.txn() {
+            Some(id) => self
+                .change_nac_collection_relationship_in_txn(
+                    context,
+                    &id.to_string(),
+                    crate::nac::NacChange::Remove,
+                    collection,
+                    relation,
+                    target_actor,
+                )
+                .await
+                .map_err(nac_txn_error),
+            None => self
+                .db
+                .delete_nac_collection_relationship_as(context, collection, relation, target_actor)
+                .await
+                .map_err(nac_error),
+        }
     }
 
     async fn set_active_collection_version_as(
@@ -946,6 +1124,13 @@ fn nac_error(error: crate::Error) -> query::QueryError {
         false => TransactionError::operation(error.to_string()),
     }
     .into()
+}
+
+fn nac_txn_error(error: crate::Error) -> query::QueryError {
+    match error {
+        crate::Error::TransactionNotFound(message) => TransactionError::not_found(message).into(),
+        other => nac_error(other),
+    }
 }
 
 /// A refused operation inside a transaction, in the words the core gave it;

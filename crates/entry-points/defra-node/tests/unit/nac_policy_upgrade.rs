@@ -56,7 +56,7 @@ fn open_store(path: &std::path::Path) -> Arc<RegolithStore> {
     Arc::new(RegolithStore::open(path).expect("the node's store opens"))
 }
 
-fn node_acp_over(store: &Arc<RegolithStore>) -> PersistentZanzibarStore<RegolithStore> {
+fn node_acp_over(store: &Arc<RegolithStore>) -> PersistentZanzibarStore {
     PersistentZanzibarStore::from_store(Arc::clone(store))
 }
 
@@ -386,6 +386,17 @@ impl ZanzibarStore for RecordingTransact {
             .delete_object_relationships(policy_id, resource, object_id)
             .await
     }
+    async fn objects_with_relation_subject(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        relation: &str,
+        subject: &zanzibar::types::Subject,
+    ) -> zanzibar::error::Result<Vec<String>> {
+        self.inner
+            .objects_with_relation_subject(policy_id, resource, relation, subject)
+            .await
+    }
 }
 
 /// The attempt's own store, recording each body replacement and forwarding it.
@@ -506,6 +517,17 @@ impl ZanzibarStore for RecordingPolicy {
     ) -> zanzibar::error::Result<()> {
         self.inner
             .delete_object_relationships(policy_id, resource, object_id)
+            .await
+    }
+    async fn objects_with_relation_subject(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        relation: &str,
+        subject: &zanzibar::types::Subject,
+    ) -> zanzibar::error::Result<Vec<String>> {
+        self.inner
+            .objects_with_relation_subject(policy_id, resource, relation, subject)
             .await
     }
 }
@@ -661,7 +683,7 @@ fn a_disk_node_refuses_a_body_no_build_wrote_and_keeps_it() {
         (
             "collection create rule",
             gated_collection,
-            "not the body this build writes",
+            "not the body this build or an older one with it writes",
         ),
     ] {
         assert_start_refuses_and_keeps(case, body, reason);
@@ -866,7 +888,7 @@ fn assert_start_refuses_and_keeps(case: &str, body: Policy, reason: &str) {
 
 /// Seed `zanzibar` as an older build left it: the old body, its owner and a
 /// `patch-collection` grant.
-async fn seed_an_older_node(zanzibar: &PersistentZanzibarStore<RegolithStore>) {
+async fn seed_an_older_node(zanzibar: &PersistentZanzibarStore) {
     zanzibar
         .store_policy(&an_older_body())
         .await

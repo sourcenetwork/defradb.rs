@@ -14,18 +14,13 @@ use crate::mapper::Select;
 use crate::planner::index_selection::{
     estimate_select, filter_to_index_scan, select_best_index_with_estimates, IndexEstimates,
 };
-use crate::txn::TransactionRegistry;
 
 use super::super::fetcher::FetcherWrapper;
 use super::super::plan::{self, ScanSource};
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Execute a simple query without nested selections.
     ///
     /// This is the optimized path that supports aggregations and grouping.
@@ -37,7 +32,24 @@ where
         identity: Option<Did>,
     ) -> Result<JsonValue> {
         // Build document mapping first (needed for both paths)
-        let mapping = plan::build_mapping(select, collection)?;
+        let mut mapping = plan::build_mapping(select, collection)?;
+        // A selected row's legacy depth error must not reject a different
+        // row. Never defer a value that can influence the plan's decisions.
+        mapping.defer_json_errors = select.order_by.is_none()
+            && select.group_by.is_none()
+            && select
+                .fields
+                .iter()
+                .all(|field| matches!(field, crate::mapper::Requestable::Field(_)))
+            && select.filter.as_ref().is_none_or(|filter| {
+                // referenced_fields also finds _alias under logical operators.
+                !filter.referenced_fields().iter().any(|name| {
+                    name == "_alias"
+                        || collection
+                            .field_by_name(name)
+                            .is_some_and(|field| field.crdt_type.is_json())
+                })
+            });
 
         // A fetcher-backed scan streams documents one at a time, so it honours
         // show_deleted, the scan filter, and a downstream limit without ever
@@ -221,18 +233,39 @@ mod tests {
         ) -> Result<Option<u64>> {
             panic!("exact ID estimated indexes")
         }
+        async fn open_raw_collection_stream(
+            &self,
+            _: &str,
+            _: &str,
+            _: bool,
+            _: bool,
+            _: Option<usize>,
+        ) -> Result<Option<Box<dyn crate::fetcher::RawDocStream>>> {
+            panic!("exact ID opened a raw collection stream")
+        }
+        async fn open_raw_index_stream(
+            &self,
+            _: &str,
+            _: &str,
+            _: &IndexScanParams,
+            _: bool,
+            _: bool,
+            _: Option<usize>,
+        ) -> Result<Option<Box<dyn crate::fetcher::RawDocStream>>> {
+            panic!("exact ID opened a raw index stream")
+        }
     }
 
     const NOTE_ID: &str = "bae-47bd7c29-69cc-5b8a-856f-caaa93d9ace0";
 
     /// A runner over one `Note`, with an index on each of `indexed`, whose
     /// fetcher serves only point reads and counts them.
-    fn point_only_runner(indexed: &[&str]) -> (QueryRunner<PointOnlyFetcher>, Arc<AtomicUsize>) {
+    fn point_only_runner(indexed: &[&str]) -> (QueryRunner, Arc<AtomicUsize>) {
         let inner = MockFetcher::new();
         inner.add_doc(
             "Note",
             crate::test_utils::doc_from_json(&format!(
-                r#"{{"_docID":"{NOTE_ID}","owner":"shared","status":"open"}}"#
+                r#"{{"_docID":"{NOTE_ID}","owner":"shared","status":"open","meta":{{"k":"v"}}}}"#
             )),
         );
         let reads = Arc::new(AtomicUsize::new(0));
@@ -240,7 +273,25 @@ mod tests {
             inner,
             reads: reads.clone(),
         };
-        let mut collection = CollectionVersion::new(
+        let mut collection = note_collection();
+        for (id, field) in (1..).zip(indexed) {
+            collection.indexes.push(IndexDescription {
+                id,
+                name: format!("{field}_idx"),
+                unique: false,
+                kind: None,
+                auto_generated: false,
+                fields: vec![IndexedFieldDescription {
+                    name: (*field).into(),
+                    descending: false,
+                }],
+            });
+        }
+        (QueryRunner::new(fetcher, vec![collection]), reads)
+    }
+
+    fn note_collection() -> CollectionVersion {
+        CollectionVersion::new(
             "Note",
             "v1",
             "notes",
@@ -263,22 +314,57 @@ mod tests {
                     FieldKind::string(),
                     schema::CType::LwwRegister,
                 ),
+                FieldDescription::new("4", "meta", FieldKind::json(), schema::CType::Json),
             ],
-        );
-        for (id, field) in (1..).zip(indexed) {
-            collection.indexes.push(IndexDescription {
-                id,
-                name: format!("{field}_idx"),
-                unique: false,
-                kind: None,
-                auto_generated: false,
-                fields: vec![IndexedFieldDescription {
-                    name: (*field).into(),
-                    descending: false,
-                }],
-            });
-        }
-        (QueryRunner::new(fetcher, vec![collection]), reads)
+        )
+    }
+
+    #[test]
+    fn stored_json_depth_error_survives_projection_and_nested_alias_filters() {
+        use std::error::Error;
+
+        workers::block_on(async {
+            let collection = note_collection();
+            let mut doc = Document::from_json_str(
+                &format!(r#"{{"_docID":"{NOTE_ID}","status":"open"}}"#),
+                collection.clone(),
+            )
+            .unwrap();
+            doc.set_unchecked(
+                "meta".into(),
+                document::NormalValue::UnrenderableJson(Arc::default()),
+            );
+            let fetcher = MockFetcher::new();
+            fetcher.add_doc("Note", doc);
+            let runner = QueryRunner::new(fetcher, vec![collection]);
+
+            for query in [
+                "{ Note { j: meta } }",
+                "{ Note(filter: {_or: [{_alias: {j: {_neq: null}}}]}) { j: meta } }",
+                "{ Note(filter: {_and: [{_alias: {j: {_neq: null}}}]}) { j: meta } }",
+            ] {
+                let error = runner.execute_query(query).await.unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    document::Error::StoredJsonTooDeep.to_string()
+                );
+                assert!(matches!(
+                    error
+                        .source()
+                        .and_then(|cause| cause.downcast_ref::<document::Error>()),
+                    Some(document::Error::StoredJsonTooDeep)
+                ));
+            }
+
+            let data = runner
+                .execute_query(
+                    r#"{ Note(filter: {_or: [{status: {_eq: "closed"}}]}) { j: meta } }"#,
+                )
+                .await
+                .unwrap();
+            assert_eq!(data["Note"], serde_json::json!([]));
+        })
+        .unwrap()
     }
 
     #[test]
@@ -315,5 +401,63 @@ mod tests {
         assert_eq!(reads.load(Ordering::Relaxed), 2);
     })
     .unwrap()
+    }
+
+    #[test]
+    fn compiled_queries_leave_exact_id_filters_on_the_point_read_path() {
+        workers::block_on(async {
+            let id = NOTE_ID;
+            let (runner, reads) = point_only_runner(&["owner"]);
+            let runner = runner.with_default_sagax().unwrap();
+            let data = runner
+                .execute_query(&format!(
+                    r#"{{
+                        eq_plain: Note(filter: {{_docID: {{_eq: "{id}"}}}}) {{ _docID owner }}
+                        eq_limit: Note(filter: {{_docID: {{_eq: "{id}"}}}}, limit: 1) {{ _docID owner }}
+                        eq_scoped: Note(filter: {{_docID: {{_eq: "{id}"}}, owner: {{_eq: "shared"}}}}) {{ _docID owner }}
+                        eq_and: Note(filter: {{_and: [{{_docID: {{_eq: "{id}"}}}}, {{owner: {{_eq: "shared"}}}}]}}, limit: 1) {{ _docID owner }}
+                        eq_count: COUNT(Note: {{filter: {{_docID: {{_eq: "{id}"}}}}}})
+                    }}"#
+                ))
+                .await
+                .unwrap();
+            assert_eq!(data["eq_plain"][0]["_docID"], id);
+            assert_eq!(data["eq_limit"][0]["_docID"], id);
+            assert_eq!(data["eq_scoped"][0]["_docID"], id);
+            assert_eq!(data["eq_and"][0]["_docID"], id);
+            assert_eq!(data["eq_count"], 1);
+            assert_eq!(reads.load(Ordering::Relaxed), 5);
+            assert_eq!(runner.sagax_runtime().unwrap().stats().answered, 0);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn planner_and_filters_with_nested_json_conjuncts_keep_point_read() {
+        workers::block_on(async {
+            let id = NOTE_ID;
+            let (runner, reads) = point_only_runner(&["owner"]);
+            let runner = runner.with_default_sagax().unwrap();
+            let data = runner
+                .execute_query(&format!(
+                    r#"{{
+                        matching: Note(filter: {{_and: [{{_docID: {{_eq: "{id}"}}}}, {{meta: {{k: {{_eq: "v"}}}}}}]}}) {{ _docID owner }}
+                        rejected: Note(filter: {{_and: [{{_docID: {{_eq: "{id}"}}}}, {{meta: {{k: {{_eq: "other"}}}}}}]}}) {{ _docID }}
+                        nested_and: Note(filter: {{_and: [{{_and: [{{_docID: {{_eq: "{id}"}}}}]}}, {{meta: {{k: {{_eq: "v"}}}}}}]}}) {{ _docID }}
+                        count_match: COUNT(Note: {{filter: {{_and: [{{_docID: {{_eq: "{id}"}}}}, {{meta: {{k: {{_eq: "v"}}}}}}]}}}})
+                        count_miss: COUNT(Note: {{filter: {{_and: [{{_docID: {{_eq: "{id}"}}}}, {{meta: {{k: {{_eq: "other"}}}}}}]}}}})
+                    }}"#
+                ))
+                .await
+                .unwrap();
+            assert_eq!(data["matching"][0]["_docID"], id);
+            assert_eq!(data["rejected"], serde_json::json!([]));
+            assert_eq!(data["nested_and"][0]["_docID"], id);
+            assert_eq!(data["count_match"], 1);
+            assert_eq!(data["count_miss"], 0);
+            assert_eq!(reads.load(Ordering::Relaxed), 5);
+            assert_eq!(runner.sagax_runtime().unwrap().stats().answered, 0);
+        })
+        .unwrap()
     }
 }

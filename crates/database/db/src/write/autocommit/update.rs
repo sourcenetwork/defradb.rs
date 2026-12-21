@@ -2,15 +2,13 @@ use super::*;
 use events::{Message, Update};
 use storage::corekv::OnCommit;
 
+use crate::collection::value::same_register_field;
 use crate::write::update as pipeline;
 use crate::write::WriteStores;
 use query::runner::DocFetcher;
 
-struct UpdateRetryAttempt<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+struct UpdateRetryAttempt {
+    db: Arc<DB>,
     collection_name: String,
     collection: Collection,
     expected: Option<Document>,
@@ -24,10 +22,7 @@ where
     heads: super::base_heads::BaseHeads,
 }
 
-impl<S> storage::corekv::RetryAttemptFn for UpdateRetryAttempt<S>
-where
-    S: Store + 'static,
-{
+impl storage::corekv::RetryAttemptFn for UpdateRetryAttempt {
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -47,10 +42,7 @@ where
 }
 
 #[allow(clippy::type_complexity)]
-impl<S> AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitMutator {
     pub(super) async fn update_with_resolved_inputs(
         &self,
         context: &RequestContext,
@@ -132,8 +124,18 @@ where
         mut doc: Document,
         modified_fields: rapidhash::RapidHashSet<String>,
     ) -> query::error::Result<UpdateResult> {
+        let precheck_cid = self
+            .db
+            .get_collection(collection_name)
+            .ok()
+            .flatten()
+            .map(|col| col.collection_id().to_owned());
         self.db
-            .check_node_access_as(context, acp::nac::NodePermission::DocumentUpdate)
+            .check_collection_or_node_access_as(
+                context,
+                precheck_cid.as_deref(),
+                acp::nac::NodePermission::DocumentUpdate,
+            )
             .await
             .map_err(|error| query::error::QueryError::permission_denied(error.to_string()))?;
 
@@ -202,7 +204,7 @@ where
     async fn run_update_attempt(
         &self,
         retry: &mut dyn storage::corekv::RetryTxn,
-        attempt: &UpdateRetryAttempt<S>,
+        attempt: &UpdateRetryAttempt,
     ) -> query::error::Result<UpdateAttemptOutput> {
         // A compare-and-set that finds the document changed lost a race the
         // caller asked for: report it with the reason the engine gave.
@@ -226,9 +228,10 @@ where
             .await
             .map_err(crate::error::commit_query_error)?;
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 &attempt.context,
                 txn.acpstore().map_err(crate::error::commit_query_error)?,
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentUpdate,
             )
             .await
@@ -293,7 +296,7 @@ where
             modified_fields.retain(|field| {
                 attempt.input.pending_op(field).is_some()
                     || (projected && !dependencies.contains(field))
-                    || attempt.input.get(field) != current_doc.get(field)
+                    || !same_register_field(&attempt.input, &current_doc, field)
             });
         }
         for field in &modified_fields {
@@ -387,6 +390,7 @@ where
                     systemstore: &systemstore,
                     blockstore: &blockstore,
                     headstore: &headstore,
+                    staged_downsamples: &[],
                 };
                 let doc_id_text = canonical_doc_id.to_string();
                 let target = pipeline::Target {
@@ -412,7 +416,7 @@ where
                     &self.db,
                     &stores,
                     &target,
-                    &current_doc,
+                    &mut current_doc,
                     &modified_fields,
                     heads.into_owned(),
                     &attempt.context,
@@ -420,8 +424,8 @@ where
                 )
                 .await?;
                 Ok((
-                    current_doc.clone(),
-                    current_doc.values().len(),
+                    current_doc,
+                    modified_fields.len(),
                     updated.cid,
                     updated.block,
                     updated.collection_block,

@@ -19,7 +19,7 @@ fn collection() -> CollectionVersion {
     parsed(COLLECTION_SDL)
 }
 
-async fn open() -> Arc<DB<RegolithStore>> {
+async fn open() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).expect("create db"));
     db.add_collection(&defra_core::RequestContext::ambient(), COLLECTION_SDL)
         .await

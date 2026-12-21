@@ -79,6 +79,141 @@ impl ExportOperation {
             .find_map(|step| encrypted(&step.selection, &self.fragments))
     }
 
+    /// The statically unconditional root `(collection_name, permission)` targets
+    /// of this `@export` block, in step order.
+    ///
+    /// Selections gated by `@skip`/`@include` and system queries whose
+    /// `collection` argument is a variable are omitted here and authorized
+    /// inside each step once variables and directives are resolved.
+    pub(crate) fn root_targets(&self) -> Vec<(Option<String>, acp::nac::NodePermission)> {
+        fn has_conditional_directive(
+            directives: &[graphql_parser::query::Directive<'static, String>],
+        ) -> bool {
+            directives
+                .iter()
+                .any(|d| d.name == "skip" || d.name == "include")
+        }
+
+        fn collect<'a>(
+            selection: &'a Selection<'static, String>,
+            definitions: &'a [Definition<'static, String>],
+            is_mutation: bool,
+            visited_fragments: &mut RapidHashSet<&'a str>,
+            out: &mut Vec<(Option<String>, acp::nac::NodePermission)>,
+        ) {
+            match selection {
+                Selection::Field(field) if has_conditional_directive(&field.directives) => {}
+                Selection::Field(field) if field.name == "_cursor" => {
+                    for item in &field.selection_set.items {
+                        collect(item, definitions, is_mutation, visited_fragments, out);
+                    }
+                }
+                Selection::Field(field) => {
+                    if is_mutation {
+                        if let Ok((kind, collection)) = parse_mutation_name_raw(&field.name) {
+                            let perm = match kind {
+                                MutationType::Truncate => {
+                                    acp::nac::NodePermission::CollectionTruncate
+                                }
+                                MutationType::Delete => acp::nac::NodePermission::DocumentDelete,
+                                MutationType::Add | MutationType::Update | MutationType::Upsert => {
+                                    acp::nac::NodePermission::DocumentUpdate
+                                }
+                            };
+                            out.push((Some(collection), perm));
+                        } else {
+                            out.push((None, acp::nac::NodePermission::DocumentUpdate));
+                        }
+                    } else if crate::mapper::AggregateType::parse(&field.name).is_some() {
+                        if field.arguments.is_empty() {
+                            out.push((None, acp::nac::NodePermission::CollectionGet));
+                        } else {
+                            for (arg_name, _) in &field.arguments {
+                                out.push((
+                                    Some(arg_name.clone()),
+                                    acp::nac::NodePermission::CollectionGet,
+                                ));
+                            }
+                        }
+                    } else if let Some(col) = field.name.strip_prefix("encrypted_") {
+                        out.push((
+                            Some(col.to_owned()),
+                            acp::nac::NodePermission::CollectionGet,
+                        ));
+                    } else if field.name.starts_with('_') {
+                        // `_commits` is node-wide; `_documentArrivals` / `_documentUpdates` /
+                        // `_jsonConflicts` check their collection once resolved (deferring
+                        // variable arguments to the per-step check so collection owners are
+                        // not falsely forced onto the node arm).
+                        if matches!(
+                            field.name.as_str(),
+                            "_documentArrivals" | "_documentUpdates" | "_jsonConflicts"
+                        ) {
+                            match field.arguments.iter().find(|(k, _)| k == "collection") {
+                                Some((_, graphql_parser::query::Value::String(s))) => {
+                                    out.push((
+                                        Some(s.clone()),
+                                        acp::nac::NodePermission::CollectionGet,
+                                    ));
+                                }
+                                Some((_, graphql_parser::query::Value::Variable(_))) => {}
+                                _ => {
+                                    out.push((None, acp::nac::NodePermission::CollectionGet));
+                                }
+                            }
+                        } else {
+                            out.push((None, acp::nac::NodePermission::CollectionGet));
+                        }
+                    } else {
+                        out.push((
+                            Some(field.name.clone()),
+                            acp::nac::NodePermission::CollectionGet,
+                        ));
+                    }
+                }
+                Selection::InlineFragment(fragment)
+                    if !has_conditional_directive(&fragment.directives) =>
+                {
+                    for item in &fragment.selection_set.items {
+                        collect(item, definitions, is_mutation, visited_fragments, out);
+                    }
+                }
+                Selection::InlineFragment(_) => {}
+                Selection::FragmentSpread(spread)
+                    if !has_conditional_directive(&spread.directives) =>
+                {
+                    if !visited_fragments.insert(spread.fragment_name.as_str()) {
+                        return;
+                    }
+                    if let Some(fragment) = definitions.iter().rev().find_map(|definition| {
+                        let Definition::Fragment(fragment) = definition else {
+                            return None;
+                        };
+                        (fragment.name == spread.fragment_name).then_some(fragment)
+                    }) {
+                        for item in &fragment.selection_set.items {
+                            collect(item, definitions, is_mutation, visited_fragments, out);
+                        }
+                    }
+                    visited_fragments.remove(spread.fragment_name.as_str());
+                }
+                Selection::FragmentSpread(_) => {}
+            }
+        }
+        let mut out = Vec::new();
+        let mut visited = RapidHashSet::default();
+        for step in &self.steps {
+            collect(
+                &step.selection,
+                &self.fragments,
+                self.mutation,
+                &mut visited,
+                &mut out,
+            );
+        }
+        out
+    }
+
     pub(crate) fn variables(&self, provided: Option<Variables>) -> Variables {
         let mut variables = provided.unwrap_or_default();
         variables.retain(|name, _| !self.names.contains(name));

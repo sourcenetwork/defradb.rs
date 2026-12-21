@@ -1,6 +1,9 @@
 //! Completions: the result of one piece of network work, with a deadline.
 
 use std::future::Future;
+use std::marker::PhantomData;
+#[cfg(not(target_arch = "wasm32"))]
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -8,9 +11,39 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::error::EdgeError;
-use crate::platform::{Instant, JoinHandle};
+use crate::platform::{ErasedValue, Instant, JoinHandle};
 use crate::shared::Shared;
 use crate::timer::Timer;
+
+type OutputDowncast<T> = fn(ErasedValue) -> T;
+
+fn downcast<T>(value: ErasedValue) -> T
+where
+    T: 'static,
+{
+    *value
+        .downcast::<T>()
+        .expect("erased task output matches its Task<T>")
+}
+
+/// Keeps `Task<T>` covariant in `T` and `Send` iff `T: Send` on native targets
+/// without holding a `T` value.
+#[cfg(not(target_arch = "wasm32"))]
+struct OutputMarker<T>(PhantomData<T>);
+
+// SAFETY: `OutputMarker<T>` is zero-sized and never stores or exposes a `T`;
+// `&Task<T>` only touches atomic cancellation and completion state.
+#[cfg(not(target_arch = "wasm32"))]
+unsafe impl<T> Sync for OutputMarker<T> {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T> Unpin for OutputMarker<T> {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T> UnwindSafe for OutputMarker<T> {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T> RefUnwindSafe for OutputMarker<T> {}
+
+#[cfg(target_arch = "wasm32")]
+struct OutputMarker<T>(PhantomData<fn() -> T>);
 
 /// The completion of one piece of network work.
 ///
@@ -27,11 +60,17 @@ use crate::timer::Timer;
 /// the work running, as a detached task, until it ends or the runtime
 /// stops.
 pub struct Task<T> {
-    running: Option<Running<T>>,
+    running: Option<TypedRunning<T>>,
+    _output: OutputMarker<T>,
 }
 
-struct Running<T> {
-    join: JoinHandle<crate::Result<T>>,
+struct TypedRunning<T> {
+    inner: Running,
+    take: OutputDowncast<T>,
+}
+
+struct Running {
+    join: JoinHandle,
     shared: Arc<Shared>,
     /// Armed on the first poll: detached work never pays for a timer.
     timer: Option<Timer>,
@@ -40,21 +79,75 @@ struct Running<T> {
     aborted: AtomicBool,
 }
 
-impl<T> Task<T> {
-    pub(crate) fn refused() -> Self {
-        Self { running: None }
+impl Running {
+    fn new(shared: &Arc<Shared>, join: JoinHandle) -> Self {
+        Self {
+            join,
+            shared: Arc::clone(shared),
+            timer: None,
+            submitted: Instant::now(),
+            limit: shared.deadline,
+            aborted: AtomicBool::new(false),
+        }
     }
 
-    pub(crate) fn running(shared: &Arc<Shared>, join: JoinHandle<crate::Result<T>>) -> Self {
+    fn within(&mut self, limit: Duration) {
+        self.limit = limit;
+        self.timer = None;
+    }
+
+    fn abort(&self) {
+        self.aborted.store(true, Ordering::Relaxed);
+        self.join.abort();
+    }
+
+    fn is_finished(&self) -> bool {
+        self.join.is_finished()
+    }
+
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<crate::Result<ErasedValue>> {
+        if let Poll::Ready(joined) = Pin::new(&mut self.join).poll(cx) {
+            let cut_off = matches!(joined, Err(EdgeError::Cancelled))
+                && self.shared.is_stopped()
+                && !self.aborted.load(Ordering::Relaxed);
+            return Poll::Ready(if cut_off {
+                Err(EdgeError::Closed)
+            } else {
+                joined.and_then(|outcome| outcome)
+            });
+        }
+        if self.limit == Duration::MAX && !self.shared.is_stopped() {
+            return Poll::Pending;
+        }
+        let (shared, submitted, limit) = (&self.shared, self.submitted, self.limit);
+        let timer = self
+            .timer
+            .get_or_insert_with(|| Timer::after(shared, submitted, limit));
+        timer.poll_limit(cx, limit).map(|error| {
+            self.join.abort();
+            Err(error)
+        })
+    }
+}
+
+impl<T> Task<T> {
+    pub(crate) fn refused() -> Self {
         Self {
-            running: Some(Running {
-                join,
-                shared: Arc::clone(shared),
-                timer: None,
-                submitted: Instant::now(),
-                limit: shared.deadline,
-                aborted: AtomicBool::new(false),
+            running: None,
+            _output: OutputMarker(PhantomData),
+        }
+    }
+
+    pub(crate) fn running(shared: &Arc<Shared>, join: JoinHandle) -> Self
+    where
+        T: 'static,
+    {
+        Self {
+            running: Some(TypedRunning {
+                inner: Running::new(shared, join),
+                take: downcast::<T>,
             }),
+            _output: OutputMarker(PhantomData),
         }
     }
 
@@ -62,8 +155,7 @@ impl<T> Task<T> {
     /// `Duration::MAX` is none.
     pub fn within(mut self, limit: Duration) -> Self {
         if let Some(running) = &mut self.running {
-            running.limit = limit;
-            running.timer = None;
+            running.inner.within(limit);
         }
         self
     }
@@ -72,8 +164,7 @@ impl<T> Task<T> {
     /// [`EdgeError::Cancelled`](crate::EdgeError::Cancelled).
     pub fn abort(&self) {
         if let Some(running) = &self.running {
-            running.aborted.store(true, Ordering::Relaxed);
-            running.join.abort();
+            running.inner.abort();
         }
     }
 
@@ -81,7 +172,7 @@ impl<T> Task<T> {
     pub fn is_finished(&self) -> bool {
         self.running
             .as_ref()
-            .is_none_or(|running| running.join.is_finished())
+            .is_none_or(|running| running.inner.is_finished())
     }
 }
 
@@ -92,27 +183,10 @@ impl<T> Future for Task<T> {
         let Some(running) = self.get_mut().running.as_mut() else {
             return Poll::Ready(Err(EdgeError::Closed));
         };
-        if let Poll::Ready(joined) = Pin::new(&mut running.join).poll(cx) {
-            let cut_off = matches!(joined, Err(EdgeError::Cancelled))
-                && running.shared.is_stopped()
-                && !running.aborted.load(Ordering::Relaxed);
-            return Poll::Ready(if cut_off {
-                Err(EdgeError::Closed)
-            } else {
-                joined.and_then(|outcome| outcome)
-            });
-        }
-        if running.limit == Duration::MAX && !running.shared.is_stopped() {
-            return Poll::Pending;
-        }
-        let (shared, submitted, limit) = (&running.shared, running.submitted, running.limit);
-        let timer = running
-            .timer
-            .get_or_insert_with(|| Timer::after(shared, submitted, limit));
-        timer.poll_limit(cx, limit).map(|error| {
-            running.join.abort();
-            Err(error)
-        })
+        running
+            .inner
+            .poll(cx)
+            .map(|outcome| outcome.map(running.take))
     }
 }
 
@@ -166,3 +240,13 @@ impl Drop for Service {
         self.stop();
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+const _: () = {
+    const fn assert_wasm_task_traits<T>()
+    where
+        T: Send + Sync + Unpin,
+    {
+    }
+    assert_wasm_task_traits::<Task<std::rc::Rc<()>>>();
+};

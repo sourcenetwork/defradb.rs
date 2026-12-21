@@ -7,8 +7,6 @@ use query::documents::{self, AddOptions};
 use query::{KnownInputs, QueryRequest};
 use serde_json::{Map, Value as JsonValue};
 
-use storage::corekv::Store;
-
 use super::alias::{self, Saved, ALIAS_TAKEN};
 use super::batch::{Batch, Gathered};
 use super::classify_schema_fields;
@@ -50,14 +48,11 @@ struct Target {
 
 /// [`import_database_as`] in [`defra_core::RequestContext::ambient`], with
 /// every write sent to `runner`.
-pub async fn import_database<S>(
-    database: &Arc<DB<S>>,
+pub async fn import_database(
+    database: &Arc<DB>,
     runner: &Arc<dyn query::QueryExecutor>,
     data: &str,
-) -> crate::Result<ImportStats>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<ImportStats> {
     import_database_as(
         &defra_core::RequestContext::ambient(),
         database,
@@ -90,15 +85,12 @@ where
 /// are saved together, each save all or nothing; a refused save is redone
 /// one document at a time, so a failure stops the import with every
 /// document before the one refused kept.
-pub async fn import_database_as<S>(
+pub async fn import_database_as(
     context: &defra_core::RequestContext,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     host: &dyn ImportHost,
     data: &str,
-) -> crate::Result<ImportStats>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<ImportStats> {
     database.require_development(DevelopmentOperation::BackupImport)?;
     import(context, database, host, data)
         .await
@@ -108,15 +100,12 @@ where
         })
 }
 
-async fn import<S>(
+async fn import(
     context: &defra_core::RequestContext,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     host: &dyn ImportHost,
     data: &str,
-) -> crate::Result<ImportStats>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<ImportStats> {
     let parsed: JsonValue = serde_json::from_str(data).map_err(BackupError::ImportJson)?;
 
     let root = match parsed.as_object() {
@@ -317,17 +306,14 @@ where
 /// one at a time, in file order, up to the one refused: the import keeps
 /// every document before the first it cannot import, as one create per
 /// document would.
-async fn save<S>(
+async fn save(
     host: &dyn ImportHost,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     known: &KnownInputs,
     target: &Target,
     batch: &mut Batch,
     imported: &mut Imported,
-) -> crate::Result<()>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<()> {
     if batch.is_empty() {
         return Ok(());
     }
@@ -361,17 +347,14 @@ where
 /// Checks that no file ID of `gathered` names a stored document, then
 /// creates them, whose fields are `docs`, in one request: all or none.
 /// Their new IDs, in order.
-async fn create<S>(
+async fn create(
     host: &dyn ImportHost,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     known: &KnownInputs,
     target: &Target,
     gathered: &[Gathered],
     docs: &[JsonValue],
-) -> crate::Result<Vec<String>>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<Vec<String>> {
     // The batch never holds one ID twice (`Batch::must_save_before`).
     let aliases: Vec<String> = gathered
         .iter()
@@ -397,17 +380,14 @@ where
 /// registration, and the documents stay saved. Each document's aliases are
 /// then registered on their own, so every other one still answers to its
 /// file ID, and the import fails with the first refusal.
-async fn record<S>(
+async fn record(
     host: &dyn ImportHost,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     target: &Target,
     gathered: Vec<Gathered>,
     ids: Vec<String>,
     imported: &mut Imported,
-) -> crate::Result<()>
-where
-    S: Store + 'static,
-{
+) -> crate::Result<()> {
     let saved: Vec<Saved> = ids
         .iter()
         .zip(&gathered)
@@ -466,13 +446,7 @@ fn create_error(collection: &str, message: String) -> String {
 
 /// The embedding answers the file's chunk vectors give: each chunk's text,
 /// asked of this node's model, answered with the vector the file holds.
-fn known_vectors<S>(
-    database: &Arc<DB<S>>,
-    root: &Map<String, JsonValue>,
-) -> Result<KnownInputs, String>
-where
-    S: Store + 'static,
-{
+fn known_vectors(database: &Arc<DB>, root: &Map<String, JsonValue>) -> Result<KnownInputs, String> {
     let config = database.options().embedding_config();
     let mut known = RapidHashMap::default();
     for (collection_name, docs_value) in root {

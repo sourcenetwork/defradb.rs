@@ -6,13 +6,12 @@ use crate::{spawn_hub, HubConfig, PincAllowlistConfig, PincEndpointConfig};
 use p2p::topics::DefraTopic;
 use p2p::transport::P2PTransport;
 
-/// The peer id the Ed25519 `seed` gives.
+/// The endpoint's peer id derived from its persisted seed.
 fn peer_id(seed: &[u8; 32]) -> String {
-    hex::encode(
-        ed25519_dalek::SigningKey::from_bytes(seed)
-            .verifying_key()
-            .to_bytes(),
-    )
+    crate::identity::PincIdentity::from_ed_seed(seed)
+        .unwrap()
+        .peer_id()
+        .to_string()
 }
 
 /// A node with `seed` naming only `hub`.
@@ -30,7 +29,7 @@ fn a_closed_hub_confirms_its_members_join_and_a_node_it_refuses_hears_why_its_jo
         let mut config = HubConfig::new(seed(), loopback());
         config.members =
             PincAllowlistConfig::Explicit([peer_id(&member_seed)].into_iter().collect());
-        let (hub, task) = spawn_hub(config, edge::testing::edge()).await.unwrap();
+        let (hub, _, task) = spawn_hub(config, edge::testing::edge()).await.unwrap();
         let member = node_on(&hub, member_seed).await;
         let stranger = node_on(&hub, stranger_seed.clone()).await;
         let topic = DefraTopic::collection("c1");
@@ -53,5 +52,34 @@ fn a_closed_hub_confirms_its_members_join_and_a_node_it_refuses_hears_why_its_jo
         member.shutdown().await;
         stranger.shutdown().await;
         drop(task);
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.hub.relay")]
+fn a_stopped_relay_releases_its_listen_address() {
+    run(async {
+        let edge = edge::testing::edge();
+        let scope = edge.scope();
+        let mut config = HubConfig::new(seed(), loopback());
+        config.relay = true;
+        let member_seed = seed();
+        config.members =
+            PincAllowlistConfig::Explicit([peer_id(&member_seed)].into_iter().collect());
+        let (ticket, _, task) = spawn_hub(config, scope.edge().clone()).await.unwrap();
+        let (_, address) = ticket.split_once('@').unwrap();
+        let member = node_on(&ticket, member_seed).await;
+        assert!(member
+            .transport
+            .subscribe(DefraTopic::collection("c1"))
+            .await
+            .unwrap());
+        scope.close();
+        p2p::rt::time::timeout(std::time::Duration::from_secs(10), task)
+            .await
+            .expect("relay stopped with a connected member")
+            .unwrap();
+        let _replacement = std::net::UdpSocket::bind(address).unwrap();
+        member.shutdown().await;
     });
 }

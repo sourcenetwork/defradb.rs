@@ -14,7 +14,7 @@ use acp::nac::NodePermission;
 use acp::nac::NodePermission::*;
 
 /// The operation's raw DB method(s) call `check_node_access`, so even a direct
-/// `DB<S>` handle holder is gated (no bypass). Verified locations:
+/// `DB` handle holder is gated (no bypass). Verified locations:
 /// - `CollectionPatch`: gated on the raw DB methods (`create_collection`/
 ///   `add_collection`/`delete_collection`/`delete_collections`/
 ///   `delete_collection_version`/`delete_collection_versions_batch`/
@@ -22,6 +22,8 @@ use acp::nac::NodePermission::*;
 ///   `patch/mod.rs`); `add_collection_in_txn` also gates on the registry.
 ///   `create_view_collections_as` is not: AddView needs only `add-view`, as
 ///   in Go, and its callers check that.
+/// - `CollectionCreate`: the same add sites as `CollectionPatch`, through
+///   `check_any_node_access_as`/`check_any_node_permission_in_txn`.
 /// - `CollectionTruncate`: `truncate_collection_as` (`collection_ops/truncate/`).
 /// - `DacPolicyAdd`: `add_dac_policy_as` (`access/dac/`).
 /// - `NacStatus`, `NacRelationAdd`, `NacRelationDelete`: the NAC operations in
@@ -37,12 +39,23 @@ use acp::nac::NodePermission::*;
 ///   `select.rs`), the index operations, and every request the query runner
 ///   (`check_nac`) or REST reads (`check_read_access`) take to the core. The
 ///   internal getter stays ungated, as Go's internal fetch is.
-/// - `DocumentRead`: `print_dump_as`, `export_as` (`backup/`), REST reads.
+/// - `DocumentRead`: `print_dump_as`, REST reads.
+/// - `BackupExport`: `export_backup_as` (`backup/car_export/`), before
+///   anything is read.
+/// - `BackupImport`: `import_backup_as` (`backup/car_import/`), before
+///   anything is read or written.
+/// - `BackupStore`: `create_store_backup_as`, `list_store_backups_as` and
+///   `purge_store_backups_as` (`crates/database/db/src/backup/store.rs`),
+///   before the store or the backup directory is touched.
 /// - `DacStatus`: the policy reads in `access/dac/`.
 /// - `SignatureVerify`: `block/verify.rs` (`check_signature_access`), before
 ///   any block is read.
 const DB_METHOD_GATED: &[NodePermission] = &[
     CollectionPatch,
+    // Adding a collection checks `create-collection` or `patch-collection` in
+    // one evaluation (`defra.acp.nac_collection_scope.create`); every site
+    // that gates `CollectionPatch` on an add gates it too.
+    CollectionCreate,
     CollectionTruncate,
     DacPolicyAdd,
     NacStatus,
@@ -56,6 +69,9 @@ const DB_METHOD_GATED: &[NodePermission] = &[
     DocumentRead,
     DacStatus,
     SignatureVerify,
+    BackupExport,
+    BackupImport,
+    BackupStore,
 ];
 
 /// Gated at a boundary that holds a DB handle (cli adapter, `TxnRegistry` txn
@@ -115,13 +131,7 @@ const NOT_AN_OPERATION: &[NodePermission] = &[DacBypass, DacEnable, DacDisable, 
 /// peer-driven sync ops are not `checkNodeAccess`-gated in Go (`Merge()` even
 /// clears identity). Only document-level DAC applies during merge.
 ///
-/// `CollectionCreate` is here too: no site checks it in this phase. Adding a
-/// collection keeps checking `CollectionPatch` (the compatibility rule of
-/// `defra.acp.nac_collection_scope.create` is #3882), and the collection arm
-/// that reads a collection's own object is #3883. The relation exists so
-/// `create-collection` can be granted and explained from this phase on.
 const UNGATED_BY_DESIGN: &[NodePermission] = &[
-    CollectionCreate,
     P2pSyncDocuments,
     P2pSyncCollectionVersions,
     P2pSyncBranchableCollection,

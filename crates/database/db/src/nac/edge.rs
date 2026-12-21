@@ -17,8 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use acp::nac::{NacStatus, NodePermission};
-use acp::{MemoryZanzibarStore, ZanzibarStore};
-use defra_core::thread_bounds::MaybeSendSync;
+use acp::MemoryZanzibarStore;
 use identity::Did;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 #[cfg(not(target_arch = "wasm32"))]
@@ -51,7 +50,7 @@ const UNNAMED: &str = "did:key:edge-snapshot-unnamed";
 pub(super) struct EdgeSnapshot {
     /// A manager over the copy: the engine that decided `decided`, and the
     /// one that answers when `decided` cannot.
-    grants: NacManager<MemoryZanzibarStore>,
+    grants: NacManager,
     /// `None` when deciding ahead failed; the engine answers every check.
     decided: Option<Decided>,
 }
@@ -69,7 +68,7 @@ struct Decided {
 impl EdgeSnapshot {
     /// Decide every permission of every identity `named` lists, and of the
     /// unnamed one, on `grants`.
-    async fn new(grants: NacManager<MemoryZanzibarStore>, named: Vec<Did>) -> Self {
+    async fn new(grants: NacManager, named: Vec<Did>) -> Self {
         let decided = decide(&grants, named).await;
         Self { grants, decided }
     }
@@ -111,6 +110,24 @@ impl EdgeSnapshot {
         outcomes
     }
 
+    /// Whether `identity` holds any one of `permissions`, from the decision
+    /// made ahead of time or, with none, the engine over the copy.
+    pub(super) async fn check_any(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<bool> {
+        let Some(held) = self.held(identity) else {
+            return Ok(self
+                .grants
+                .nac
+                .check_any(identity, permissions)
+                .await
+                .map_err(|error| Error::Acp(error.to_string()))?);
+        };
+        Ok(held.is_none_or(|held| permissions.iter().any(|p| held.contains(p))))
+    }
+
     /// The decision made ahead of time, if there is one for `identity`.
     fn lookup(&self, identity: &Did, permission: NodePermission) -> Option<bool> {
         self.held(identity)
@@ -146,7 +163,7 @@ impl EdgeSnapshot {
 
 /// Every permission each identity holds on `grants`, as the engine decides
 /// it; `None` if the engine fails for any of them.
-async fn decide(grants: &NacManager<MemoryZanzibarStore>, named: Vec<Did>) -> Option<Decided> {
+async fn decide(grants: &NacManager, named: Vec<Did>) -> Option<Decided> {
     let enabled = grants.nac.status().await == NacStatus::Enabled;
     let mut identities: RapidHashSet<Did> = named
         .into_iter()
@@ -170,10 +187,7 @@ async fn decide(grants: &NacManager<MemoryZanzibarStore>, named: Vec<Did>) -> Op
 }
 
 /// The permissions `identity` holds on `grants`, by the engine.
-async fn held(
-    grants: &NacManager<MemoryZanzibarStore>,
-    identity: &Did,
-) -> Option<RapidHashSet<NodePermission>> {
+async fn held(grants: &NacManager, identity: &Did) -> Option<RapidHashSet<NodePermission>> {
     let mut held = RapidHashSet::new();
     for &permission in NodePermission::all() {
         if grants
@@ -281,10 +295,7 @@ impl Drop for RefreshGuard<'_> {
     }
 }
 
-impl<S> NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NacManager {
     /// A guard to hold across a NAC write's commit and its refresh.
     pub(super) fn refresh_guard(&self) -> RefreshGuard<'_> {
         RefreshGuard {
@@ -296,6 +307,21 @@ where
     /// The published edge snapshot, if there is one.
     pub(super) fn edge_snapshot(&self) -> Option<Snapshot> {
         self.edge.current()
+    }
+
+    /// The generation of the last publish or withdraw of the edge snapshot.
+    /// A write that touches no node-object tuple (a collection tuple, for
+    /// one) leaves it unchanged, so this tells a test that the snapshot every
+    /// edge check reads was not withdrawn.
+    pub fn edge_generation(&self) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.edge.published.load().generation
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            0
+        }
     }
 
     /// Read the committed NAC state into a new snapshot and publish it. When
@@ -336,10 +362,7 @@ where
     /// The commit awaits the refresh before it returns. A transaction that ends without committing,
     /// or a savepoint rolled back over the write, leaves the snapshot
     /// withdrawn, which only costs the storage read until the next write.
-    pub(super) fn refresh_edge_on_commit(&self) -> OnCommit
-    where
-        S: MaybeSendSync,
-    {
+    pub(super) fn refresh_edge_on_commit(&self) -> OnCommit {
         self.edge.withdraw();
         let manager = NacManager {
             nac: Arc::clone(&self.nac),

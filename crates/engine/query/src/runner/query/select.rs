@@ -11,16 +11,11 @@ use crate::mapper::{Filter, Requestable, Select};
 use crate::planner::index_selection::{
     can_be_ordered_by_index, can_or_filter_use_index, filtered_index_order_prefix,
 };
-use crate::txn::TransactionRegistry;
 
 use super::super::plan;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Execute a single Select operation with a specific fetcher and identity.
     ///
     /// The select plans its indexes from the cached collections, and each index
@@ -122,22 +117,30 @@ where
         plan::validate_root_select(select, &collection)?;
 
         if let Some(ref sagax) = self.sagax {
-            if collection.policy.is_none()
-                && self.read_validator.is_none()
-                && collection.query.is_none()
-                && collection.chunk_of.is_none()
+            if self.read_validator.is_none()
+                && self.context().collection_version().is_none()
+                && crate::sagax_bridge::is_sagax_eligible_collection(&collection)
             {
-                if let Some(lowered) = crate::sagax_bridge::lower::lower_select(
-                    select,
-                    &collection,
-                    sagax,
-                    fetcher.supports_index_queries(),
-                )? {
-                    if let Some(val) =
-                        crate::sagax_bridge::exec::execute_lowered(&lowered, fetcher).await?
-                    {
-                        sagax.count_answered();
-                        return Ok(val);
+                let schema_committed = match &self.committed_collection_provider {
+                    Some(committed) => committed
+                        .get_collection(&select.collection_name)
+                        .await?
+                        .is_some_and(|c| Arc::ptr_eq(&c, &collection) || *c == *collection),
+                    None => true,
+                };
+                if schema_committed {
+                    if let Some(lowered) = crate::sagax_bridge::lower::lower_select(
+                        select,
+                        &collection,
+                        sagax,
+                        fetcher.supports_index_queries(),
+                    )? {
+                        if let Some(val) =
+                            crate::sagax_bridge::exec::execute_lowered(&lowered, fetcher).await?
+                        {
+                            sagax.count_answered();
+                            return Ok(val);
+                        }
                     }
                 }
             }
@@ -225,10 +228,28 @@ where
                 )
             );
 
+        // A live top-level aggregate whose target filter narrows to an exact
+        // `_docID` goes through the planner so `ScanNode::point_id_for` issues
+        // a validated `get_by_ids` point read even when the collection has no
+        // secondary indexes.
+        let aggregate_filter_is_point_read = !select.show_deleted
+            && matches!(
+                select.fields.as_slice(),
+                [Requestable::Aggregate(agg)] if matches!(
+                    agg.targets.as_slice(),
+                    [target] if target.limit.is_none()
+                        && target.order.is_none()
+                        && target.filter.as_ref().is_some_and(|tf| {
+                            crate::plan::ScanNode::point_id_for(None, Some(tf)).is_some()
+                        })
+                )
+            );
+
         // Handle top-level aggregates specially - return single value, not array
         if is_top_level_aggregate {
             if aggregate_filter_has_relations
                 || aggregate_filter_can_use_index
+                || aggregate_filter_is_point_read
                 || collection.chunk_of.is_some()
             {
                 // Use planner path to join relation data before filtering

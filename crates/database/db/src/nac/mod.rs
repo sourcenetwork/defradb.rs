@@ -13,7 +13,10 @@ pub use factory::create_memory_nac_manager;
 #[cfg(not(target_arch = "wasm32"))]
 pub use factory::create_persistent_nac_manager;
 pub use toggle::NacCaller;
-pub use write::{NacChange, NacRelation, NacRelationshipRequest, NacTarget};
+pub use write::{
+    NacChange, NacCollectionLookup, NacCollectionRelation, NacCollectionRelationshipRequest,
+    NacRelation, NacRelationshipRequest, NacTarget,
+};
 
 use std::sync::Arc;
 
@@ -135,7 +138,44 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
     fn edge_refresh_owed(&self) -> storage::corekv::OnCommit {
         storage::corekv::OnCommit::Async(storage::corekv::make_async_callback(|| async {}))
     }
-    /// [`Self::decide`] through the given transaction, in one evaluation.
+    /// [`Self::decide`] evaluated against `collection:<collection_id>`, in one
+    /// evaluation (node arm first, then the collection's own relations).
+    async fn decide_collection(
+        &self,
+        _collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<NodeDecision> {
+        self.decide(identity, permissions).await
+    }
+    /// [`Self::decide_collection`] through the given transaction, in one
+    /// evaluation: the default provider cannot bind it and answers from its
+    /// own store.
+    async fn decide_collection_in_txn(
+        &self,
+        _view: datastore::NamespaceView,
+        collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<NodeDecision> {
+        self.decide_collection(collection_id, identity, permissions)
+            .await
+    }
+    /// Decide collection-scoped `permissions` in order through the given
+    /// transaction, in one evaluation. `None` means the provider cannot bind,
+    /// or NAC is inactive when `require_active` is set.
+    async fn decide_collection_bound_in_txn(
+        &self,
+        _view: datastore::NamespaceView,
+        _collection_id: &str,
+        _identity: &Did,
+        _permissions: &[NodePermission],
+        _require_active: bool,
+    ) -> crate::Result<Option<NodeDecision>> {
+        Ok(None)
+    }
+    /// [`Self::decide`] through the given transaction, in one evaluation: the
+    /// default provider cannot bind it and answers from its own store.
     async fn decide_in_txn(
         &self,
         _view: datastore::NamespaceView,
@@ -143,6 +183,57 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         permissions: &[NodePermission],
     ) -> crate::Result<NodeDecision> {
         self.decide(identity, permissions).await
+    }
+    /// Whether `identity` holds any one of `permissions`, in one evaluation
+    /// with one result cache and a fresh work budget per permission. NAC that
+    /// is not enabled grants them all, so an empty list is allowed too.
+    async fn check_any_permission(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<bool> {
+        if permissions.is_empty() {
+            return Ok(true);
+        }
+        for &permission in permissions {
+            if self.check_permission(identity, permission).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    /// [`Self::check_any_permission`] read in the transaction `view` belongs
+    /// to, in one evaluation: `None` when the provider cannot bind.
+    async fn decide_any_in_txn(
+        &self,
+        _view: datastore::NamespaceView,
+        _identity: &Did,
+        _permissions: &[NodePermission],
+    ) -> crate::Result<Option<bool>> {
+        Ok(None)
+    }
+    /// Write each of `object_ids`' `owner` relationship in the transaction
+    /// `view` belongs to, when NAC is enabled there: `Some(false)` when it is
+    /// not. `None` when the provider cannot bind, which a caller that writes a
+    /// collection with NAC enabled records as a failure rather than
+    /// committing outside the transaction.
+    async fn record_collection_owners_in_txn(
+        &self,
+        _view: datastore::NamespaceView,
+        _object_ids: &[String],
+        _owner: &Did,
+    ) -> crate::Result<Option<bool>> {
+        Ok(None)
+    }
+    /// Remove every relationship on each of `object_ids` in the transaction
+    /// `view` belongs to, whether or not NAC is enabled; `None` when the
+    /// provider cannot bind, so it holds no collection relation to clear.
+    async fn clear_collection_relations_in_txn(
+        &self,
+        _view: datastore::NamespaceView,
+        _object_ids: &[String],
+    ) -> crate::Result<Option<()>> {
+        Ok(None)
     }
     /// Decide `permissions` in order through the given transaction, in one
     /// evaluation. None means the provider cannot bind, or NAC is inactive
@@ -156,6 +247,11 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         _require_active: bool,
     ) -> crate::Result<Option<NodeDecision>> {
         Ok(None)
+    }
+    /// Whether [`Self::decide_bound_in_txn`] reads the transaction it is
+    /// given: false for a provider that cannot bind one.
+    fn binds_transactions(&self) -> bool {
+        false
     }
     /// Change a source relationship only through the caller's bound store.
     async fn change_source_permission_in_txn(
@@ -189,6 +285,20 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         caller: &NacCaller,
         request: &NacRelationshipRequest,
     ) -> crate::Result<bool>;
+    /// Add or remove a collection relationship (`reader`) for `caller` inside
+    /// the transaction `view` belongs to, deciding in the same transaction as
+    /// the write; returns `(existed_or_found, object_id)` so the caller can
+    /// audit only after commit. Returns `None` when the provider cannot bind
+    /// the caller's transaction.
+    async fn change_collection_relationship_in_txn(
+        &self,
+        _view: datastore::NamespaceView,
+        _caller: &NacCaller,
+        _request: &NacCollectionRelationshipRequest,
+        _collection_lookup: NacCollectionLookup,
+    ) -> crate::Result<Option<(bool, String)>> {
+        Ok(None)
+    }
     async fn purge(&self, requestor: &Did) -> crate::Result<()>;
     async fn add_admin(&self, requestor: &Did, target: &Did) -> crate::Result<bool>;
     async fn remove_admin(&self, requestor: &Did, target: &Did) -> crate::Result<bool>;
@@ -238,23 +348,18 @@ fn checked(outcomes: Vec<acp::Result<bool>>) -> Vec<Result<bool>> {
 /// - Initialization based on configuration
 /// - Permission checking with config-aware fallbacks
 /// - Admin management with authorization
-pub struct NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
-    nac: Arc<NodeACP<S>>,
+pub struct NacManager {
+    nac: Arc<NodeACP>,
     config: NacConfig,
     transaction_store_bound: bool,
     /// The committed grants edge checks read; see [`edge`].
     edge: Arc<edge::EdgeGrants>,
 }
 
-impl<S> NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NacManager {
     /// Create a new NAC manager with the given store and config.
-    pub fn new(store: Arc<S>, config: NacConfig) -> Self {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub fn new(store: Arc<dyn ZanzibarStore>, config: NacConfig) -> Self {
         Self {
             nac: Arc::new(NodeACP::new(store)),
             config,
@@ -264,7 +369,8 @@ where
     }
 
     /// The caller supplies the same storage engine used by its database transactions.
-    pub fn new_bound(store: Arc<S>, config: NacConfig) -> Self {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub fn new_bound(store: Arc<dyn ZanzibarStore>, config: NacConfig) -> Self {
         Self {
             nac: Arc::new(NodeACP::new(store)),
             config,
@@ -276,10 +382,8 @@ where
     /// A manager over `store` (a transaction or a scope) that shares this
     /// one's policy snapshot. It has no edge snapshot of its own: its checks
     /// read `store`.
-    fn scoped<T>(&self, store: Arc<T>) -> NacManager<T>
-    where
-        T: ZanzibarStore + ?Sized + 'static,
-    {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn scoped(&self, store: Arc<dyn ZanzibarStore>) -> NacManager {
         NacManager {
             nac: Arc::new(self.nac.scoped(store)),
             config: self.config.clone(),
@@ -496,6 +600,112 @@ where
             .await
             .map_err(|error| Error::Acp(error.to_string()))?;
         decided
+    }
+
+    /// [`Self::decide`] evaluated against `collection:<collection_id>`: one
+    /// evaluation, node arm first. When the edge's node snapshot already
+    /// grants every requested permission on the node arm, returns `Granted`
+    /// without reading storage; otherwise evaluates `collection:<collection_id>`
+    /// in one read scope.
+    pub async fn decide_collection(
+        &self,
+        collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<NodeDecision> {
+        if permissions.is_empty() {
+            return Ok(NodeDecision::Granted);
+        }
+        // Node arm first: if the in-memory edge snapshot grants every
+        // requested permission on the node object, the collection check's
+        // first union arm short-circuits to yes without touching storage.
+        if let Some(grants) = self.edge.current() {
+            let outcomes = grants.check_all(identity, permissions).await;
+            if outcomes.len() == permissions.len()
+                && outcomes.iter().all(|outcome| matches!(outcome, Ok(true)))
+            {
+                return Ok(NodeDecision::Granted);
+            }
+        }
+        let scope = self
+            .nac
+            .begin_scope(true)
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        let Some(scope) = scope else {
+            return NodeDecision::from_outcomes(
+                permissions,
+                checked(
+                    self.nac
+                        .check_collection_in_order(collection_id, identity, permissions)
+                        .await,
+                ),
+            );
+        };
+        let scoped = self.scoped(scope.store());
+        scoped
+            .nac
+            .load()
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        let decided = NodeDecision::from_outcomes(
+            permissions,
+            checked(
+                scoped
+                    .nac
+                    .check_collection_in_order(collection_id, identity, permissions)
+                    .await,
+            ),
+        );
+        drop(scoped);
+        scope
+            .commit()
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        decided
+    }
+
+    /// Whether `identity` holds any one of `permissions`, in one evaluation
+    /// with one result cache and a fresh work budget per permission, read in
+    /// one snapshot: the edge's copy when there is one, else a read scope.
+    /// NAC that is not enabled grants them all.
+    pub async fn check_any_permission(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<bool> {
+        if let Some(grants) = self.edge.current() {
+            return grants.check_any(identity, permissions).await;
+        }
+        let scope = self
+            .nac
+            .begin_scope(true)
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        let Some(scope) = scope else {
+            return Ok(self
+                .nac
+                .check_any(identity, permissions)
+                .await
+                .map_err(|error| Error::Acp(error.to_string()))?);
+        };
+        let scoped = self.scoped(scope.store());
+        scoped
+            .nac
+            .load()
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        let granted = scoped
+            .nac
+            .check_any(identity, permissions)
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        drop(scoped);
+        scope
+            .commit()
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        Ok(granted)
     }
 
     /// Check if an identity is an admin.

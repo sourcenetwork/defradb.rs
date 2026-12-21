@@ -54,9 +54,10 @@ async fn hub() -> (String, edge::Task<()>) {
     let bind = std::net::SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
     let mut config = crate::PincHubConfig::new(seed, bind);
     config.members = defra_pinc::PincAllowlistConfig::AcceptAll;
-    crate::spawn_pinc_hub(config, edge::testing::edge())
+    let (ticket, _, task) = crate::spawn_pinc_hub(config, edge::testing::edge())
         .await
-        .expect("hub")
+        .expect("hub");
+    (ticket, task)
 }
 
 /// A node with the Wide collection, subscribed to it when `subscribe`.

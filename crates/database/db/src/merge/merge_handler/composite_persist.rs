@@ -1,5 +1,6 @@
 use super::composite::{CompositeMergeContext, CompositeMergeState};
 use super::*;
+use crate::collection::value::same_register_field;
 use crate::merge::replica::ReplicaStep;
 
 /// Marker byte indicating a document is deleted (matches Go's DeletedObjectMarker).
@@ -10,11 +11,7 @@ fn build_deleted_key(collection_id: &str, doc_short_id: u64) -> Vec<u8> {
     storage::keys::deleted_doc_key(collection_id, doc_short_id)
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Record, in the genesis merge's transaction, what the node owes or
     /// waits for on a replicated document it was planned to register or
     /// adopt ([`ReplicaStep`]). Transaction-supporting providers do not
@@ -189,7 +186,49 @@ where
             let first_block = context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty);
             crate::chunk::guard::check_chunk_merge(old_doc.as_ref(), &doc, encrypted, first_block)
                 .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
-            if old_doc.is_none() {
+            if !encrypted && first_block && context.block.signature.is_none() {
+                let has_id_parts = [
+                    schema::CHUNK_SOURCE_ID_FIELD,
+                    schema::CHUNK_SOURCE_CID_FIELD,
+                    schema::CHUNK_HASH_FIELD,
+                ]
+                .iter()
+                .all(|field| matches!(doc.get(field), Some(NormalValue::String(_))));
+                if !has_id_parts && !collection.schema().vector_embeddings.is_empty() {
+                    return Err(MergeError::ChunkRejected(
+                        "a chunk with embeddings must carry _sourceID, sourceCID, and hash".into(),
+                    ));
+                }
+                if has_id_parts {
+                    let exact_version =
+                        if context.payload.collection_version_id == collection.version_id() {
+                            collection.schema().clone()
+                        } else {
+                            self.exact_collection_version(
+                                &context.payload.collection_version_id,
+                                Some(systemstore),
+                            )
+                            .await?
+                            .filter(|version| !version.is_placeholder)
+                            .ok_or_else(|| {
+                                MergeError::MissingMetadata(format!(
+                                    "collection version {} for chunk genesis is not stored locally",
+                                    context.payload.collection_version_id
+                                ))
+                            })?
+                        };
+                    let expected = crate::chunk::id::of_document(&exact_version, &doc)
+                        .map_err(|error| MergeError::ChunkRejected(error.to_string()))?
+                        .to_string();
+                    if context.doc_id_str != expected {
+                        return Err(MergeError::ChunkRejected(format!(
+                            "chunk DocID '{}' does not match expected '{expected}'",
+                            context.doc_id_str
+                        )));
+                    }
+                }
+            }
+            if old_doc.is_none() || first_block {
                 self.check_chunk_signer(datastore, systemstore, context, collection, &doc)
                     .await?;
             }
@@ -320,17 +359,44 @@ where
             .map_err(MergeError::Database)?;
         }
 
-        // A block whose every field lost to a stored state left the document
-        // as it was. A parked field lands later, with no merge of its own.
+        // Even if every incoming field lost, materializing the winners can
+        // repair a legacy document. A register-only rewrite is not an update.
+        let visible_repair = || {
+            use crdt::FieldCrdt;
+            let Some(old) = &old_doc else {
+                return false;
+            };
+            state.field_priorities.iter().any(|(name, order)| {
+                if same_register_field(old, &doc, name) {
+                    return false;
+                }
+                // A field block can arrive before its composite. A different
+                // vote belongs to that later composite, not to this replay.
+                // Only a new spelling of the prior vote is a repair here.
+                let (Some(value), Some(raw), Some(field)) = (
+                    old.get(name),
+                    order.raw_value.as_deref(),
+                    collection.schema().field_by_name(name),
+                ) else {
+                    return false;
+                };
+                field.crdt_type == schema::CType::LwwRegister
+                    && crdt::field::LwwField
+                        .state(field, order.priority, value)
+                        .is_ok_and(|prior| prior.value == raw)
+            })
+        };
+        // A parked field lands later, with no merge of its own.
         // Another node's first block of a stored chunk names no head, yet its
         // vector can change here, so that one is an update too.
         let heads = context.block.heads.as_deref();
         let first_block = heads.is_none_or(<[Cid]>::is_empty);
         let onto_a_stored_chunk = old_doc.is_some() && collection.schema().chunk_of.is_some();
-        if !doc_is_tombstoned
-            && (state.any_field_stands || state.parked_fields)
-            && (!first_block || onto_a_stored_chunk)
-        {
+        // On a cold handler an ancestor can be the first block to repair
+        // an existing document. A real create has no prior value to repair.
+        let report_update = (!first_block || onto_a_stored_chunk)
+            && (state.any_field_stands || state.parked_fields);
+        if !doc_is_tombstoned && (report_update || visible_repair()) {
             crate::event::updates::record(
                 systemstore,
                 collection.resolved_root_id(),

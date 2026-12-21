@@ -69,10 +69,14 @@ pub fn nonempty_string() -> Value {
     json!({"$match": "nonemptyString"})
 }
 
-/// Matches a pinc address of one socket, `<peer id>@<ip>:<port>`, whose
-/// peer ID is 64 lowercase hex digits (an Ed25519 public key).
+/// Matches a pinc address of one socket, `<peer id>@<ip>:<port>`.
 pub fn pinc_address() -> Value {
     json!({"$match": "pincAddress"})
+}
+
+/// Matches a pinc address whose peer ID is the tagged hybrid node ID.
+pub fn hybrid_pinc_address() -> Value {
+    json!({"$match": "hybridPincAddress"})
 }
 
 pub fn length(count: u64) -> Value {
@@ -81,6 +85,11 @@ pub fn length(count: u64) -> Value {
 
 pub fn substring(text: &str) -> Value {
     json!({"$match": "substring", "value": text})
+}
+
+/// Matches the string rendering of a parsed JSON number, not its raw token.
+pub fn number_text(text: &str) -> Value {
+    json!({"$match": "numberText", "value": text})
 }
 
 pub fn json_reference(value: &str) -> Value {

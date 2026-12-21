@@ -39,10 +39,15 @@ pub use embedding::*;
 pub use encrypted_index::*;
 pub use graphql_get::GraphqlGet;
 pub use http_auth::HttpAuth;
-pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub, WaitForCliHubRefusal};
+pub use hub::{
+    CliHub, HubSignal, StartCliHub, StopCliHub, WaitForCliHubCarriers, WaitForCliHubRefusal,
+};
 pub use index::*;
 pub use lens::*;
-pub use link::{LinkInRange, LinkOutOfRange, PeerPath};
+pub use link::{
+    LinkCutNextOpen, LinkFailNextOpen, LinkHandles, LinkInRange, LinkOutOfRange, LinkReportedAgain,
+    PeerPath,
+};
 pub use list_actions::ListActions;
 pub use nac::*;
 pub use node::*;
@@ -141,9 +146,12 @@ client_actions! {
         AddDocumentSubscription,
         AddLens,
         AddNACActorRelationship,
+        AddNACCollectionRelationship,
         AddReplicator,
         AddView,
         ChangeNACSourcePermission,
+        CompactBackup,
+        CompareBackups,
         ConfigureMigration,
         ConnectPeers,
         DeleteCollection,
@@ -154,6 +162,7 @@ client_actions! {
         DeleteEncryptedIndex,
         DeleteIndex,
         DeleteNACActorRelationship,
+        DeleteNACCollectionRelationship,
         DeleteReplicator,
         DeleteWithFilter,
         DisableNAC,
@@ -162,8 +171,10 @@ client_actions! {
         ExportBackup,
         GetCollections,
         GetNACStatus,
+        GetNodeIdentity,
         HttpAuth,
         ImportBackup,
+        InspectBackup,
         IntrospectionRequest,
         ListActions,
         ListEncryptedIndexes,
@@ -182,6 +193,7 @@ client_actions! {
         PruneHistory,
         PurgeDocs,
         ReEnableNAC,
+        ReadBackup,
         RefreshViews,
         Request,
         SetActiveCollectionVersion,
@@ -195,19 +207,32 @@ client_actions! {
         TxnOutcome,
         UpdateDoc,
         UpdateWithFilter,
+        VerifyBackup,
         VerifyBlockSignature,
     ],
     shared: [
         ParkedChunkReplay,
+        ReceiveCollectionVersion,
         LensFile,
+        CorruptCollectionDefinition,
         StartCliHub,
         StopCliHub,
         WaitForCliHubRefusal,
+        LinkCutNextOpen,
+        LinkFailNextOpen,
+        LinkHandles,
         LinkInRange,
         LinkOutOfRange,
+        LinkReportedAgain,
         PeerPath,
+        WaitForCliHubCarriers,
         ArmCommitFault,
         StorageStats,
+        CreateStoreBackup,
+        ListStoreBackups,
+        PurgeStoreBackups,
+        RestoreStoreBackup,
+        CutStoreRestoreShort,
         CompiledQueryFiles,
         CompiledQueryReport,
         Connect,
@@ -228,9 +253,9 @@ client_actions! {
         BlsBearer,
         ClientSigningSession,
         Close,
+        DamageBackup,
         CrashCommit,
         EmbeddingModel,
-        GetNodeIdentity,
         ListAllEncryptedIndexes,
         NewNode,
         NodeVersion,

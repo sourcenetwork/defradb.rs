@@ -39,8 +39,9 @@ fn a_strict_read_fails_while_the_deployment_cannot_be_reached() {
             .data_path(home.join("data"))
             .with_vera(VeraConfig {
                 rpc_address: format!("http://{rpc}"),
-                consensus_key: trust.consensus_key,
+                consensus_key: String::new(),
                 genesis_id: None,
+                home: Some(trust.home),
                 deployment_id: trust.chain_id,
                 actor: VeraActor::Signer(Arc::clone(&signer)),
                 worker_dir: home.join("worker"),

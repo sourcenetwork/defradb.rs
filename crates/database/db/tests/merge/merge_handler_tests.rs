@@ -124,7 +124,7 @@ where
 }
 
 async fn register_test_block_owner(
-    handler: &DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    handler: &DbMergeHandler,
     collection_short_id: u32,
     doc_id: &str,
     cid: &Cid,
@@ -147,7 +147,7 @@ async fn register_test_block_owner(
 /// Create a document locally through the genesis-CID identity flow:
 /// blocks first (derives the DocID), then mappings, then the blob.
 pub(super) async fn create_doc_locally(
-    handler: &DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    handler: &DbMergeHandler,
     collection: &Collection,
     doc: &mut Document,
 ) -> (DocID, u64, db::block::builder::BlockResult) {
@@ -208,10 +208,7 @@ pub(super) async fn create_doc_locally(
     output
 }
 
-fn make_handler() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-) {
+fn make_handler() -> (DbMergeHandler, Arc<DefraBlockstore>) {
     let store = RegolithStore::in_memory().unwrap();
     let store_arc = Arc::new(store);
     let db = Arc::new(DB::from_arc(store_arc.clone()).unwrap());
@@ -286,11 +283,8 @@ fn agentdocs_collection_id() -> &'static str {
     &ID
 }
 
-pub(super) async fn make_handler_with_schema_and_bus() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-    Arc<ChannelBus>,
-) {
+pub(super) async fn make_handler_with_schema_and_bus(
+) -> (DbMergeHandler, Arc<DefraBlockstore>, Arc<ChannelBus>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let bus = Arc::new(ChannelBus::new());
 
@@ -308,9 +302,9 @@ pub(super) async fn make_handler_with_schema_and_bus() -> (
 }
 
 async fn make_counting_handler_with_schema() -> (
-    DbMergeHandler<RegolithStore, CountingBlockstore<DefraBlockstore<RegolithStore>>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-    Arc<CountingBlockstore<DefraBlockstore<RegolithStore>>>,
+    DbMergeHandler,
+    Arc<DefraBlockstore>,
+    Arc<CountingBlockstore<DefraBlockstore>>,
 ) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
@@ -324,10 +318,7 @@ async fn make_counting_handler_with_schema() -> (
     (handler, inner, blockstore)
 }
 
-async fn make_handler_with_counter_schema() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-) {
+async fn make_handler_with_counter_schema() -> (DbMergeHandler, Arc<DefraBlockstore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
 
@@ -372,7 +363,7 @@ impl CompositeMergeHook for FailingCompositeHook {
 }
 
 pub(super) async fn build_merge_block(
-    blockstore: &Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: &Arc<DefraBlockstore>,
     name: &str,
     age: i64,
 ) -> MergeBlock {
@@ -470,7 +461,7 @@ fn verify_unsigned_block_returns_none() {
 /// Returns (private_key, hex_pubkey, did).
 async fn sign_block_ed25519(
     block: &mut Block,
-    blockstore: &DefraBlockstore<RegolithStore>,
+    blockstore: &DefraBlockstore,
 ) -> (crypto::Ed25519PrivateKey, String, String) {
     let private_key = crypto::generate_ed25519().unwrap();
     let public_key = private_key.public_key();
@@ -588,7 +579,7 @@ fn validate_explicit_replay_authorization_checks_collection_and_creator() {
             explicit_replay_authorization: None,
             verified_creator: None,
         };
-        let valid_authorization = p2p::ExplicitReplayAuthorization {
+        let valid_authorization = ExplicitReplayAuthorization {
             source_peer_id: "source-peer".to_string(),
             target_peer_id: "target-peer".to_string(),
             collection_id: users_version_id().to_string(),
@@ -602,7 +593,7 @@ fn validate_explicit_replay_authorization_checks_collection_and_creator() {
             .await
             .expect("matching explicit replay authorization should validate");
 
-        let wrong_creator = p2p::ExplicitReplayAuthorization {
+        let wrong_creator = ExplicitReplayAuthorization {
             authorizer_did: "did:key:z6MkWrongCreator".to_string(),
             ..valid_authorization.clone()
         };
@@ -807,13 +798,9 @@ fn verify_signature_rejects_non_utf8_identity() {
 
 /// Helper: sign a block with a BLS12-381 key (using blst directly), store signature in blockstore.
 /// Returns (hex_pubkey, did).
-async fn sign_block_bls(
-    block: &mut Block,
-    blockstore: &DefraBlockstore<RegolithStore>,
-) -> (String, String) {
+async fn sign_block_bls(block: &mut Block, blockstore: &DefraBlockstore) -> (String, String) {
     // Generate a BLS secret key from random bytes
-    let mut ikm = [0u8; 32];
-    getrandom::getrandom(&mut ikm).unwrap();
+    let ikm: [u8; 32] = rand::random();
     let sk = blst::min_pk::SecretKey::key_gen(&ikm, &[]).unwrap();
     let pk = sk.sk_to_pk();
 
@@ -1024,7 +1011,7 @@ fn synced_collection_definition_persists_short_id_mapping() {
 
         let payload = CollectionDefinitionDeltaPayload::new(1).with_name("Users");
         let block = Block {
-            delta: CrdtDelta::CollectionDefinition(payload.clone()),
+            delta: CrdtDelta::CollectionDefinition(Box::new(payload.clone())),
             heads: None,
             links: None,
             encryption: None,
@@ -1120,7 +1107,7 @@ fn counter_merge_marks_cid_merged() {
 
 /// A counter's committed value: its part of the document value, the counter's
 /// only stored copy, read through a fresh read txn on `db`.
-async fn read_counter_value(db: &Arc<DB<RegolithStore>>, doc_id: &str, field: &str) -> i64 {
+async fn read_counter_value(db: &Arc<DB>, doc_id: &str, field: &str) -> i64 {
     let collection = db.get_collection("Counters").unwrap().unwrap();
     let txn = db.new_txn(true).await.expect("read txn");
     let doc = collection
@@ -1141,7 +1128,7 @@ async fn read_counter_value(db: &Arc<DB<RegolithStore>>, doc_id: &str, field: &s
 /// given integer increment, returning its CID and the metadata to merge it.
 /// The block is persisted in the blockstore.
 async fn put_counter_delta_block(
-    blockstore: &Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: &Arc<DefraBlockstore>,
     _doc_id: &str,
     increment: i64,
     priority: u64,
@@ -1684,19 +1671,13 @@ fn composite_merge_skips_locally_merged_counter_parent() {
     .unwrap()
 }
 
-async fn make_handler_with_immutable_schema() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-) {
+async fn make_handler_with_immutable_schema() -> (DbMergeHandler, Arc<DefraBlockstore>) {
     let (handler, blockstore, _) = make_handler_with_immutable_schema_and_bus().await;
     (handler, blockstore)
 }
 
-async fn make_handler_with_immutable_schema_and_bus() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-    Arc<ChannelBus>,
-) {
+async fn make_handler_with_immutable_schema_and_bus(
+) -> (DbMergeHandler, Arc<DefraBlockstore>, Arc<ChannelBus>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let bus = Arc::new(ChannelBus::new());
     let mut db = DB::from_arc(store.clone()).unwrap();
@@ -3421,19 +3402,13 @@ fn decrypt_block_data_no_kms_no_cid_passthrough() {
     .unwrap()
 }
 
-async fn make_handler_with_unique_index_schema() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-) {
+async fn make_handler_with_unique_index_schema() -> (DbMergeHandler, Arc<DefraBlockstore>) {
     let (handler, blockstore, _) = make_handler_with_unique_index_schema_and_bus().await;
     (handler, blockstore)
 }
 
-async fn make_handler_with_unique_index_schema_and_bus() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-    Arc<dyn events::Bus>,
-) {
+async fn make_handler_with_unique_index_schema_and_bus(
+) -> (DbMergeHandler, Arc<DefraBlockstore>, Arc<dyn events::Bus>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let mut db = DB::from_arc(store.clone()).unwrap();
     let bus: Arc<dyn events::Bus> = Arc::new(events::ChannelBus::new());
@@ -3717,7 +3692,7 @@ fn remote_composite_merge_with_corrupted_unique_index_entry_is_rejected() {
 // `non_storage_index_error_is_not_classified`).
 
 async fn build_session_merge_block(
-    blockstore: &Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: &Arc<DefraBlockstore>,
     name: &str,
     session_id: &str,
 ) -> (MergeBlock, DocID) {
@@ -3750,7 +3725,7 @@ async fn build_session_merge_block(
 }
 
 async fn read_session_doc(
-    handler: &DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    handler: &DbMergeHandler,
     collection: &Collection,
     doc_id: &DocID,
 ) -> Option<Document> {
@@ -3778,7 +3753,7 @@ async fn read_session_doc(
 /// `MergeOutcome::Rejected`, rather than the live-twin case #1126 now
 /// resolves deterministically.
 async fn corrupt_unique_index_entry(
-    handler: &DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    handler: &DbMergeHandler,
     collection: &Collection,
     session_id: &str,
 ) {
@@ -4379,6 +4354,574 @@ fn first_materialization_and_local_create_arrive_in_commit_order() {
         assert_eq!(page.head, 2);
         assert_eq!(page.entries[0].doc_id, peer_id);
         assert_eq!(page.entries[1].doc_id, local_id);
+    })
+    .unwrap()
+}
+
+/// A register and a document from an older peer both hold the array [1].
+/// A concurrent Blob [2] must win in both places, despite its lower CBOR header.
+#[test]
+fn legacy_blob_part_agrees_with_register() {
+    check_legacy_blob(&[0x81, 1], &[0x81, 1], &[0x41, 2]);
+}
+
+#[test]
+fn unprojectable_document_part_does_not_block_a_resolved_put() {
+    check_legacy_blob(&[0x81, 0x19, 1, 0x2c], &[0x41, 1], &[0x41, 2]);
+}
+
+#[test]
+fn unprojectable_legacy_register_keeps_its_bytewise_vote() {
+    let legacy = &[0x81, 0x19, 1, 0x2c];
+    check_legacy_blob(legacy, legacy, legacy);
+}
+
+fn check_legacy_blob(document_bytes: &[u8], register_bytes: &[u8], expected: &[u8]) {
+    merge_legacy_blob(document_bytes, register_bytes, 2, &[0x41, 2], expected);
+}
+
+#[test]
+fn a_replicated_immutable_float32_accepts_the_same_rounded_integer() {
+    let mut stored = Vec::new();
+    ciborium::into_writer(&16_777_216.0_f32, &mut stored).unwrap();
+    let mut wire = Vec::new();
+    ciborium::into_writer(&16_777_217_i64, &mut wire).unwrap();
+    let rounded = NormalValue::Float32(16_777_216.0);
+    merge_legacy_value(
+        (
+            "type Files { content: Float32 @immutable }",
+            rounded.clone(),
+        ),
+        &stored,
+        &stored,
+        2,
+        &wire,
+        Some((&stored, rounded)),
+    );
+}
+
+#[test]
+fn a_replicated_immutable_datetime_accepts_the_same_timestamp() {
+    let text = "2024-01-01T00:00:00.5Z";
+    let time = NormalValue::Time(document::parse_rfc3339("2024-01-01T00:00:00.500+00:00").unwrap());
+    let mut stored = Vec::new();
+    ciborium::into_writer(text, &mut stored).unwrap();
+    let mut wire = Vec::new();
+    ciborium::into_writer(&time, &mut wire).unwrap();
+    merge_legacy_value(
+        ("type Files { content: DateTime @immutable }", time),
+        &stored,
+        &stored,
+        2,
+        &wire,
+        Some((&stored, NormalValue::String(text.into()))),
+    );
+}
+
+#[test]
+fn immutable_datetime_rejects_changed_or_invalid_replay() {
+    let original = "2024-01-01T00:00:00.5Z";
+    for (prior, incoming) in [
+        (original, "2024-01-01T00:00:00.6Z"),
+        (original, "2024-01-01T01:00:00.5+01:00"),
+        ("invalid", "invalid"),
+    ] {
+        let mut stored = Vec::new();
+        ciborium::into_writer(prior, &mut stored).unwrap();
+        let mut wire = Vec::new();
+        ciborium::into_writer(incoming, &mut wire).unwrap();
+        merge_legacy_value(
+            (
+                "type Files { content: DateTime @immutable }",
+                NormalValue::Time(document::parse_rfc3339(original).unwrap()),
+            ),
+            &stored,
+            &stored,
+            2,
+            &wire,
+            None,
+        );
+    }
+}
+
+#[test]
+fn a_replicated_immutable_float64_accepts_the_same_integer() {
+    let stored = &[0xf9, 0x47, 0];
+    merge_legacy_value(
+        (
+            "type Files { content: Float64 @immutable }",
+            NormalValue::Float64(7.0),
+        ),
+        stored,
+        stored,
+        2,
+        &[7],
+        Some((stored, NormalValue::Float64(7.0))),
+    );
+}
+
+#[test]
+fn a_legacy_integer_seed_is_projected_before_the_float_tie_break() {
+    // The old part (07) sorts below the incoming 6.0 (f9 4600). Its
+    // projected 7.0 (f9 4700) must beat 6.0 before any later repair.
+    merge_legacy_value(
+        ("type Files { content: Float64 }", NormalValue::Null),
+        &[7],
+        &[0xf6],
+        1,
+        &[0xf9, 0x46, 0],
+        Some((&[0xf9, 0x47, 0], NormalValue::Float64(7.0))),
+    );
+}
+
+#[test]
+fn an_unprojectable_document_at_the_head_priority_seeds_the_register() {
+    // The document used a wide integer. The register seed is the
+    // materialized value encoded by LwwField::stored, not a copy of those bytes.
+    let wide = &[0x81, 0x1a, 0, 0, 1, 0x2c];
+    merge_legacy_blob(wide, &[0x41, 1], 1, &[0x41, 2], &[0x81, 0x19, 1, 0x2c]);
+}
+
+#[test]
+fn an_in_flight_legacy_block_uses_the_document_seeds_spelling() {
+    let wide = &[0x81, 0x1a, 0, 0, 1, 0x2c];
+    merge_legacy_blob(&[0x41, 1], &[0x41, 1], 2, wide, &[0x81, 0x19, 1, 0x2c]);
+    let larger = &[0x81, 0x19, 2, 0];
+    merge_legacy_blob(wide, wide, 2, larger, larger);
+    merge_legacy_blob(wide, wide, 2, &[0x41, 2], &[0x81, 0x19, 1, 0x2c]);
+    merge_legacy_blob(wide, &[0x41, 1], 1, larger, larger);
+}
+
+#[test]
+fn legacy_bytes_remain_bytes_for_blocks_registers_and_document_seeds() {
+    let bytes = &[0x42, 1, 2][..];
+    let empty = &[0xf6][..];
+    for sdl in [
+        "type Files { content: String }",
+        "type Files { content: [Int] }",
+    ] {
+        merge_legacy_value(
+            (sdl, NormalValue::Null),
+            bytes,
+            empty,
+            1,
+            empty,
+            Some((bytes, NormalValue::Bytes(vec![1, 2]))),
+        );
+    }
+    for (doc, register, priority, incoming) in [
+        (empty, empty, 2, bytes),
+        (bytes, bytes, 2, empty),
+        (bytes, empty, 1, empty),
+    ] {
+        merge_legacy_value(
+            ("type Files { content: Float64 }", NormalValue::Null),
+            doc,
+            register,
+            priority,
+            incoming,
+            Some((bytes, NormalValue::Bytes(vec![1, 2]))),
+        );
+    }
+}
+
+#[test]
+fn a_relation_document_seed_recovers_an_old_wire_register() {
+    let schema = schema::CollectionBuilder::new("Target", "bafytarget")
+        .field(schema::FieldDescription::new(
+            "1",
+            "name",
+            schema::FieldKind::string(),
+            schema::CType::LwwRegister,
+        ))
+        .build();
+    let mut child = Document::new(schema);
+    child.set("name", "Ann").unwrap();
+    child.set_id(document::DocID::new_v0_from_seed("target"));
+    let child = NormalValue::Document(Box::new(child));
+    let mut wire = Vec::new();
+    ciborium::into_writer(&child, &mut wire).unwrap();
+    let map = b"\xa1\x64name\x63Ann";
+    let sdl = "type Files { content: Target } type Target { name: String files: [Files] }";
+    let envelope = NormalValue::Json(
+        serde_json::json!({"values":{"z":{"crdt_type":{"custom":"label"},"value":"x"}}}),
+    );
+    let stored = crdt::field::LwwField::stored("content".into(), 1, &envelope).unwrap();
+    merge_legacy_value(
+        (sdl, child.clone()),
+        &stored.value,
+        &[0xf6],
+        1,
+        &[0xf6],
+        Some((&stored.value, envelope)),
+    );
+    // A materialized relation is a child map. Reseeding must neither
+    // collapse its integer to a float nor unwrap a real `values` field.
+    for map in [
+        // Both keys outrank the replayed genesis key `name`.
+        serde_json::json!({"number": 9_007_199_254_740_993_i64}),
+        serde_json::json!({"values": {}}),
+    ] {
+        let mut raw = Vec::new();
+        ciborium::into_writer(&map, &mut raw).unwrap();
+        merge_legacy_value(
+            (sdl, child.clone()),
+            &raw,
+            &[0x80],
+            1,
+            &[0x80],
+            Some((&raw, NormalValue::Json(map))),
+        );
+    }
+    // Neither the stored part nor its accidental wire projection may
+    // override the register's already resolved equal-priority winner.
+    let winner = b"\xa1\x61a\x61x";
+    merge_legacy_value(
+        (sdl, child.clone()),
+        &stored.value,
+        winner,
+        2,
+        &[0xf6],
+        Some((winner, NormalValue::Json(serde_json::json!({"a":"x"})))),
+    );
+    merge_legacy_value(
+        (sdl, child),
+        map,
+        &wire,
+        1,
+        &[0xf6],
+        Some((map, NormalValue::Json(serde_json::json!({"name":"Ann"})))),
+    );
+}
+
+#[test]
+fn json_document_seeds_keep_exact_integers() {
+    use serde_json::json;
+
+    let big = 9_007_199_254_740_993_i64;
+    for value in [
+        NormalValue::Json(json!({"n": big})),
+        NormalValue::JsonArray(vec![json!(null), json!({"nested": [-big]})]),
+    ] {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&value, &mut bytes).unwrap();
+        // The register and incoming block both hold []. At equal priority
+        // the local container outranks them, so repair must persist its vote.
+        merge_legacy_value(
+            ("type Files { content: JSON }", value.clone()),
+            &bytes,
+            &[0x80],
+            1,
+            &[0x80],
+            Some((&bytes, value)),
+        );
+    }
+}
+
+#[test]
+fn a_nonfinite_json_array_cannot_win_as_a_legacy_float_array() {
+    merge_legacy_value(
+        ("type Files { content: JSON }", NormalValue::Bool(true)),
+        &[0xf5],
+        &[0xf5],
+        1,
+        &[0x81, 0xf9, 0x7e, 0],
+        None,
+    );
+}
+
+#[test]
+fn trailing_data_in_a_legacy_block_is_terminal() {
+    merge_legacy_value(
+        (
+            "type Files { content: [Int!] }",
+            NormalValue::IntArray(vec![0]),
+        ),
+        &[0x81, 0],
+        &[0x81, 0],
+        2,
+        &[0x82, 0xf6, 1, 1],
+        None,
+    );
+}
+
+fn merge_legacy_blob(
+    document_bytes: &[u8],
+    register_bytes: &[u8],
+    priority: u8,
+    incoming: &[u8],
+    expected: &[u8],
+) {
+    let expected_value = if expected == [0x41, 2] {
+        NormalValue::Bytes(vec![2])
+    } else if expected == [0x81, 0x19, 2, 0] {
+        NormalValue::IntArray(vec![512])
+    } else {
+        NormalValue::IntArray(vec![300])
+    };
+    merge_legacy_value(
+        ("type Files { content: Blob }", NormalValue::Bytes(vec![0])),
+        document_bytes,
+        register_bytes,
+        priority,
+        incoming,
+        Some((expected, expected_value)),
+    );
+}
+
+#[test]
+fn a_legacy_non_null_int_array_with_a_null_element_still_replays() {
+    let legacy = &[0x82, 0xf6, 1];
+    merge_legacy_value(
+        (
+            "type Files { content: [Int!] }",
+            NormalValue::IntArray(vec![0]),
+        ),
+        &[0x81, 0],
+        &[0x81, 0],
+        2,
+        legacy,
+        Some((
+            &[0x82, 0xf6, 0xf9, 0x3c, 0],
+            NormalValue::JsonArray(vec![serde_json::Value::Null, serde_json::json!(1)]),
+        )),
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.delivery.merge-once")]
+fn a_losing_branch_journals_only_a_visible_legacy_repair() {
+    let array = &[0x82, 1, 2][..];
+    let blob = &[0x42, 1, 2][..];
+    // Both registers need repair, but only the first document still reads
+    // as an integer array. The older peer's bytes must never replace either.
+    for parent_seen in [false, true] {
+        for (document, journaled) in [(array, true), (blob, false)] {
+            merge_legacy_value_at(
+                ("type Files { content: Blob }", NormalValue::Bytes(vec![0])),
+                document,
+                array,
+                3,
+                (2, &[0x41, 9]),
+                Some((blob, NormalValue::Bytes(vec![1, 2]))),
+                Some((parent_seen, journaled)),
+            );
+        }
+    }
+}
+
+fn merge_legacy_value(
+    schema: (&str, NormalValue),
+    document_bytes: &[u8],
+    register_bytes: &[u8],
+    priority: u8,
+    incoming: &[u8],
+    expected: Option<(&[u8], NormalValue)>,
+) {
+    merge_legacy_value_at(
+        schema,
+        document_bytes,
+        register_bytes,
+        priority,
+        (priority, incoming),
+        expected,
+        None,
+    );
+}
+
+fn merge_legacy_value_at(
+    schema: (&str, NormalValue),
+    document_bytes: &[u8],
+    register_bytes: &[u8],
+    priority: u8,
+    (incoming_priority, incoming): (u8, &[u8]),
+    expected: Option<(&[u8], NormalValue)>,
+    journal: Option<(bool, bool)>,
+) {
+    workers::block_on(async {
+        let (handler, blockstore) = make_handler();
+        handler
+            .db()
+            .add_collection(&defra_core::RequestContext::ambient(), schema.0)
+            .await
+            .unwrap();
+        let mut collection = handler.db().get_collection("Files").unwrap().unwrap();
+        if matches!(&schema.1, NormalValue::Document(_)) {
+            // SDL relations use a separate ID field and no block writer on
+            // the relation itself. Exercise a stored LWW relation explicitly.
+            let mut definition = collection.schema().clone();
+            let field = definition
+                .fields
+                .iter_mut()
+                .find(|f| f.name == "content")
+                .unwrap();
+            assert!(field.kind.is_relation());
+            field.crdt_type = schema::CType::LwwRegister;
+            let txn = handler.db().new_txn(false).await.unwrap();
+            txn.systemstore()
+                .unwrap()
+                .set(
+                    &storage::keys::systemstore::CollectionKey::new(&definition.version_id).bytes(),
+                    &serde_json::to_vec(&definition).unwrap(),
+                )
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+            let _ = handler
+                .db()
+                .add_collection_to_cache(definition)
+                .await
+                .unwrap();
+            collection = handler.db().get_collection("Files").unwrap().unwrap();
+        }
+        let version = collection.version_id();
+        let mut doc = Document::new(collection.schema_arc());
+        doc.set("content", schema.1).unwrap();
+        doc.set_collection_version_id(version);
+        let (doc_id, short_id, created) = create_doc_locally(&handler, &collection, &mut doc).await;
+        let id = doc_id.to_string();
+        let metadata = BlockMetadata::normal(
+            &id,
+            collection.collection_id(),
+            "did:key:z6MkrBlob",
+            None,
+            false,
+        );
+        if matches!(journal, Some((true, _))) {
+            // Mark the parent seen through a real merge before installing
+            // the legacy state. Only the arriving branch can repair it now.
+            let genesis = Block::from_dag_cbor(&created.block).unwrap();
+            let CrdtDelta::Composite(payload) = &genesis.delta else {
+                panic!("expected composite")
+            };
+            handler
+                .process_composite_delta(&created.cid, &genesis, payload, &metadata, false, 0)
+                .await
+                .unwrap();
+        }
+        let register = storage::keys::CRDTValueKey::new(
+            version.to_string(),
+            id.as_bytes().to_vec(),
+            "content",
+        );
+        let key = collection.doc_key(short_id);
+        let txn = handler.db().new_txn(false).await.unwrap();
+        {
+            let datastore = txn.datastore().unwrap();
+            let bytes = datastore.get(&key).await.unwrap().unwrap();
+            let mut stored = crdt::stored::StoredDocument::decode(&bytes).unwrap();
+            let part = stored
+                .fields
+                .values_mut()
+                .find(|field| field.name == "content")
+                .unwrap();
+            part.priority = u64::from(priority);
+            part.value = document_bytes.to_vec();
+            datastore
+                .set(&register.bytes(), register_bytes)
+                .await
+                .unwrap();
+            datastore
+                .set(&register.priority_key().bytes(), &[priority])
+                .await
+                .unwrap();
+            datastore
+                .set(&key, &stored.encode().unwrap())
+                .await
+                .unwrap();
+        }
+        txn.force_commit().await.unwrap();
+
+        let field = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: "content".into(),
+                collection_version_id: version.to_string(),
+                priority: u64::from(incoming_priority),
+                data: incoming.to_vec(),
+            }),
+            created.field_cids,
+            vec![],
+        );
+        let field_cid = field.generate_cid().unwrap();
+        blockstore
+            .put(&field_cid, &field.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let payload = CompositeDeltaPayload {
+            collection_version_id: version.to_string(),
+            priority: 2,
+            status: 1,
+        };
+        let block = Block::new(
+            CrdtDelta::Composite(payload.clone()),
+            vec![created.cid],
+            vec![DAGLink::new("content", field_cid)],
+        );
+        let cid = block.generate_cid().unwrap();
+        blockstore
+            .put(&cid, &block.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let result = handler
+            .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+            .await;
+        let Some((expected, expected_value)) = expected else {
+            if collection
+                .schema()
+                .field_by_name("content")
+                .unwrap()
+                .immutable
+            {
+                assert_eq!(
+                    result.unwrap(),
+                    MergeOutcome::Skipped {
+                        reason: "immutable field 'content' cannot be changed".into(),
+                        terminal: true,
+                    }
+                );
+                return;
+            }
+            let error = MergeError::from(result.unwrap_err());
+            assert!(matches!(error, MergeError::BlockDecode(_)), "{error}");
+            assert_eq!(
+                handler.error_disposition(&error),
+                MergeErrorDisposition::Terminal
+            );
+            return;
+        };
+        assert_eq!(result.unwrap(), MergeOutcome::Merged);
+        if let Some((parent_seen, journaled)) = journal {
+            let page = super::update_journal::journal_for(handler.db(), "Files").await;
+            assert_eq!(page.head, u64::from(journaled));
+            if journaled {
+                assert_eq!(page.entries.len(), 1);
+                assert_eq!(page.entries[0].doc_id, id);
+                let repairing_block = if parent_seen { cid } else { created.cid };
+                assert_eq!(page.entries[0].cid, repairing_block.to_string());
+            }
+        }
+
+        let txn = handler.db().new_txn(true).await.unwrap();
+        let datastore = txn.datastore().unwrap();
+        let winner = datastore.get(&register.bytes()).await.unwrap().unwrap();
+        assert_eq!(
+            winner.as_ref(),
+            expected,
+            "doc={document_bytes:?} register={register_bytes:?} incoming={incoming:?}"
+        );
+        let bytes = datastore.get(&key).await.unwrap().unwrap();
+        let stored = crdt::stored::StoredDocument::decode(&bytes).unwrap();
+        let part = stored
+            .fields
+            .values()
+            .find(|field| field.name == "content")
+            .unwrap();
+        assert_eq!(part.priority, u64::from(priority));
+        assert_eq!(part.value.as_slice(), winner.as_ref());
+        let doc = stored
+            .materialize(collection.schema_arc(), collection.crdts())
+            .unwrap();
+        assert_eq!(doc.get("content"), Some(&expected_value));
     })
     .unwrap()
 }

@@ -139,6 +139,16 @@ impl<'n> TxnNode<'n> {
         }
     }
 
+    /// This scope's queries working through collection version `version`,
+    /// possibly inactive, or the active version for `None`. See
+    /// [`Node::with_collection_version`].
+    pub fn with_collection_version(self, version: Option<String>) -> Self {
+        Self {
+            scope: self.scope.with_collection_version(version),
+            ..self
+        }
+    }
+
     /// The node acting for `actor`, an identity the embedding process has
     /// authenticated, in this transaction: the transaction stays the node's,
     /// checked as the node's principal, while native NAC and DAC check

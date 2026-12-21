@@ -97,6 +97,16 @@ impl FetcherWrapper {
 unsafe impl Send for FetcherWrapper {}
 unsafe impl Sync for FetcherWrapper {}
 
+/// A read failure as the planner's fetcher reports it, with the backstop's
+/// refusal left as it is: its class and words are the request's answer, and a
+/// caller that reads it must see the refusal rather than a generic failure.
+fn planner_read_error(context: String, error: QueryError) -> QueryError {
+    match error {
+        error @ QueryError::AccessRefused(_) => error,
+        error => QueryError::execution(format!("{context}: {error}")),
+    }
+}
+
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for FetcherWrapper {
@@ -105,10 +115,12 @@ impl DocFetcher for FetcherWrapper {
             .get_all(collection_name)
             .await
             .map_err(|e| {
-                QueryError::execution(format!(
-                    "fetcher error during planner execution for collection '{}': {}",
-                    collection_name, e
-                ))
+                planner_read_error(
+                    format!(
+                        "fetcher error during planner execution for collection '{collection_name}'"
+                    ),
+                    e,
+                )
             })
     }
 
@@ -139,11 +151,13 @@ impl DocFetcher for FetcherWrapper {
             .stream_by_doc_short_ids(collection_name, doc_short_ids, show_deleted)
             .await
             .map_err(|e| {
-                QueryError::execution(format!(
-                    "fetcher error during planner execution for collection '{}' \
-                     (get_by_doc_short_ids): {}",
-                    collection_name, e
-                ))
+                planner_read_error(
+                    format!(
+                        "fetcher error during planner execution for collection '{collection_name}' \
+                         (get_by_doc_short_ids)"
+                    ),
+                    e,
+                )
             })
     }
 
@@ -156,10 +170,13 @@ impl DocFetcher for FetcherWrapper {
             .get_all_with_deleted(collection_name, show_deleted)
             .await
             .map_err(|e| {
-                QueryError::execution(format!(
-                    "fetcher error during planner execution for collection '{}' (get_all_with_deleted): {}",
-                    collection_name, e
-                ))
+                planner_read_error(
+                    format!(
+                        "fetcher error during planner execution for collection '{collection_name}' \
+                         (get_all_with_deleted)"
+                    ),
+                    e,
+                )
             })
     }
 
@@ -176,10 +193,13 @@ impl DocFetcher for FetcherWrapper {
             .stream_all_with_deleted(collection_name, show_deleted)
             .await
             .map_err(|e| {
-                QueryError::execution(format!(
-                    "fetcher error during planner execution for collection '{}' (stream_all_with_deleted): {}",
-                    collection_name, e
-                ))
+                planner_read_error(
+                    format!(
+                        "fetcher error during planner execution for collection '{collection_name}' \
+                         (stream_all_with_deleted)"
+                    ),
+                    e,
+                )
             })
     }
 
@@ -200,12 +220,14 @@ impl DocFetcher for FetcherWrapper {
             .get_by_ids(collection_name, doc_ids)
             .await
             .map_err(|e| {
-                QueryError::execution(format!(
-                    "fetcher error during planner execution for collection '{}' (fetching {} doc IDs): {}",
-                    collection_name,
-                    doc_ids.len(),
-                    e
-                ))
+                planner_read_error(
+                    format!(
+                        "fetcher error during planner execution for collection '{collection_name}' \
+                         (fetching {} doc IDs)",
+                        doc_ids.len()
+                    ),
+                    e,
+                )
             })
     }
 
@@ -219,10 +241,13 @@ impl DocFetcher for FetcherWrapper {
             .get_by_field_value(collection_name, field_name, value)
             .await
             .map_err(|e| {
-                QueryError::execution(format!(
-                    "fetcher error during planner execution for collection '{}' (field lookup {}='{}'): {}",
-                    collection_name, field_name, value, e
-                ))
+                planner_read_error(
+                    format!(
+                        "fetcher error during planner execution for collection '{collection_name}' \
+                         (field lookup {field_name}='{value}')"
+                    ),
+                    e,
+                )
             })
     }
 
@@ -247,10 +272,14 @@ impl DocFetcher for FetcherWrapper {
             .await
             .map_err(|e| match e {
                 QueryError::IndexOwed(_) => e,
-                e => QueryError::execution(format!(
-                    "fetcher error during planner execution for collection '{}' (index scan on '{}'): {}",
-                    collection_name, params.index_name, e
-                )),
+                e => planner_read_error(
+                    format!(
+                        "fetcher error during planner execution for collection '{collection_name}' \
+                         (index scan on '{}')",
+                        params.index_name
+                    ),
+                    e,
+                ),
             })
     }
 
@@ -267,6 +296,19 @@ impl DocFetcher for FetcherWrapper {
 
     fn supports_index_queries(&self) -> bool {
         self.indexes && self.get_fetcher().supports_index_queries()
+    }
+
+    async fn index_candidate_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+    ) -> Result<Option<Vec<u64>>> {
+        if !self.indexes {
+            return Ok(None);
+        }
+        self.get_fetcher()
+            .index_candidate_short_ids(collection_name, params)
+            .await
     }
 
     async fn estimate_index_scan(
@@ -385,21 +427,25 @@ impl DocFetcher for FetcherWrapper {
             .await
     }
 
-    async fn search_fulltext_scored(
+    async fn search_fulltext_scored_within(
         &self,
         collection_name: &str,
         field_name: &str,
         query: &str,
+        candidates: Option<&[u64]>,
     ) -> Result<RapidHashMap<String, f64>> {
         self.get_fetcher()
-            .search_fulltext_scored(collection_name, field_name, query)
+            .search_fulltext_scored_within(collection_name, field_name, query, candidates)
             .await
             .map_err(|error| match error {
                 QueryError::FullTextIndexNotReady { .. } => error,
-                other => QueryError::execution(format!(
-                    "fetcher error during fulltext search for collection '{}' field '{}': {}",
-                    collection_name, field_name, other
-                )),
+                other => planner_read_error(
+                    format!(
+                        "fetcher error during fulltext search for collection '{collection_name}' \
+                         field '{field_name}'"
+                    ),
+                    other,
+                ),
             })
     }
 
@@ -408,28 +454,55 @@ impl DocFetcher for FetcherWrapper {
             .get_view_cache_items(collection_id)
             .await
             .map_err(|e| {
-                QueryError::execution(format!(
-                    "fetcher error during view cache retrieval for collection {}: {}",
-                    collection_id, e
-                ))
+                planner_read_error(
+                    format!(
+                        "fetcher error during view cache retrieval for collection {collection_id}"
+                    ),
+                    e,
+                )
+            })
+    }
+
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> Result<Option<Box<dyn crate::fetcher::ViewCacheStream>>> {
+        self.get_fetcher()
+            .open_view_cache_stream(collection_id)
+            .await
+            .map_err(|error| {
+                planner_read_error(
+                    format!(
+                        "fetcher error during view cache retrieval for collection {collection_id}"
+                    ),
+                    error,
+                )
             })
     }
 
     async fn open_raw_collection_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
     ) -> Result<Option<Box<dyn RawDocStream>>> {
         self.get_fetcher()
-            .open_raw_collection_stream(collection_name, show_deleted, need_doc_id, limit_hint)
+            .open_raw_collection_stream(
+                collection_name,
+                expected_version_id,
+                show_deleted,
+                need_doc_id,
+                limit_hint,
+            )
             .await
     }
 
     async fn open_raw_index_stream(
         &self,
         collection_name: &str,
+        expected_version_id: &str,
         params: &IndexScanParams,
         show_deleted: bool,
         need_doc_id: bool,
@@ -441,6 +514,7 @@ impl DocFetcher for FetcherWrapper {
         self.get_fetcher()
             .open_raw_index_stream(
                 collection_name,
+                expected_version_id,
                 params,
                 show_deleted,
                 need_doc_id,
