@@ -117,7 +117,9 @@ regolith = { workspace = true, optional = true }
 zstd = { workspace = true, optional = true }
 
 [build-dependencies]
-zstd.workspace = true
+# Compresses the OpenAPI JSON specs at build time (server); optional so direct
+# `--no-default-features` builds do not compile zstd on the host.
+zstd = { workspace = true, optional = true }
 
 [dev-dependencies]
 mantra-macros = "0.9"

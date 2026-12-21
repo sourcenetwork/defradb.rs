@@ -104,6 +104,14 @@ impl Default for Config {
     }
 }
 
+/// Whether a `config.yaml` body sets `section.key`, whatever its value: the
+/// loaded config cannot tell a key written as its default from one left out.
+pub fn config_names(body: &str, section: &str, key: &str) -> bool {
+    yaml_value::parse_yaml_value(body)
+        .ok()
+        .is_some_and(|file| file.get(section).and_then(|s| s.get(key)).is_some())
+}
+
 impl Config {
     /// Load configuration from CLI args, environment, and config file
     pub fn load(cli: &Cli) -> Result<Self> {

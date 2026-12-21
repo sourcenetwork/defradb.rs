@@ -5314,7 +5314,6 @@ dependencies = [
  "rustls",
  "schema",
  "serde",
- "serde-saphyr",
  "serde_ipld_dagcbor",
  "serde_json",
  "serial_test",
