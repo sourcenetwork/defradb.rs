@@ -487,7 +487,7 @@ impl<'docs> JoinWalker<'docs> {
 
     /// Ordinary queries stop before searching for another path. Grouped
     /// queries instead consume `advance` to exhaustion and page the groups.
-    async fn window(
+    async fn window<F>(
         &mut self,
         mut skip: usize,
         mut take: usize,

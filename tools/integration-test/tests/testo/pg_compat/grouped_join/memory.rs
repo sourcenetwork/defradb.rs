@@ -120,8 +120,8 @@ impl Session for Memory {
         )
         .await?;
 
-        // Each quoted value expands to 72 KiB. The two requests fit separately,
-        // but rendering both filters together would exceed the 128 KiB limit.
+        // Each value costs 72 KiB after escaping. The wire distinguishes
+        // per-request charging from a combined charge, not buffer lifetimes.
         let quoted = "\"".repeat(36 * 1024);
         let join = "SELECT l.label, r.label FROM Labels l JOIN Labels r ON l.bucket = r.bucket";
         let query = format!(
