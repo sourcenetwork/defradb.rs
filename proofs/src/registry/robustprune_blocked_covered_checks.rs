@@ -15,11 +15,11 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "RobustPrune blocked covered checks",
-        name: "strict_keeps_every_copy_of_the_base — RobustPrune's cover test is strict, so a candidate that is an exact copy of the base is never covered and the copies of one vector keep their edges to each other; a copy of another candidate is still covered",
+        name: "selected_keeps_every_copy — copies are decided by copy-group slots, never by cover: copies of the base take up to half of max slots, rotating with the base id across the copy group, so a copy group larger than R neither fills the edge list nor strands any copy",
         axis: Lean,
-        anchor: "crates/database/db/src/index/vector/engine/select/robust_prune.rs RobustPrune::keep",
-        model_ref: "RobustPruneBlocks.strict_never_covers_a_copy_of_the_base / strict_keeps_every_copy_of_the_base / strict_still_covers_a_copy_of_a_kept_edge / loose_drops_a_copy_of_the_base",
+        anchor: "crates/database/db/src/index/vector/engine/select/robust_prune.rs RobustPrune::keep, RobustPrune::copy_slots; crates/database/db/src/index/vector/engine/diskann/graph.rs DiskAnn::link, DiskAnn::prune",
+        model_ref: "RobustPruneBlocks.strict_never_covers_a_copy_of_the_base / selected_keeps_every_copy / window_caps_a_copy_group / window_rotates_over_every_member / window_covers_every_position / strict_keeps_a_distinct_tie / loose_drops_a_copy_of_the_base",
         tiers: &[Contract],
-        bound_by: "crates/database/db/tests/vector/diskann_duplicates.rs every_copy_of_a_repeated_vector_is_reachable, a_search_returns_every_copy_of_the_vector_it_names; crates/database/db/tests/vector/edge_selection.rs robust_prune_keeps_every_copy_of_the_base",
+        bound_by: "crates/database/db/tests/vector/diskann_duplicates.rs every_copy_of_a_repeated_vector_is_reachable, a_search_returns_every_copy_of_the_vector_it_names, copies_inserted_after_training_stay_reachable_after_a_merge, a_lossy_update_and_merge_keeps_every_copy_reachable, more_copies_than_r_leave_the_entry_navigable; crates/database/db/tests/vector/edge_selection.rs robust_prune_keeps_every_copy_of_the_base, more_copies_than_r_leave_slots_and_rotate_across_bases; tools/integration-test/tests/testo/index/vector_diskann_duplicates.rs every_copy_is_reachable_after_a_lossy_update_and_merge",
     },
 ];

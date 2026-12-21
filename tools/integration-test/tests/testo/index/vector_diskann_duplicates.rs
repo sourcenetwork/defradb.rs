@@ -1,12 +1,25 @@
 //! A DiskANN index finds every copy of a repeated vector
 //! (`defra.index.vector.diskann.duplicates`).
 
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use db::index::vector::engine::diskann::codec;
+use db::index::vector::index::{VectorIndex, LIVE_EPOCH};
+use db::index::vector::store::{KvNodeStore, VectorNodeStore};
+use db::DB;
+use defra_core::RequestContext;
+use document::NormalValue;
 use integration_test::actions::{Actions, AddCollection, Request};
 use integration_test::m;
-use integration_test::test_case::TestCase;
+use integration_test::test_case::{State, TestCase};
 use integration_test::ClientType;
+use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
+use serde::Serialize;
 use serde_json::{json, Value};
-use testo::prelude::ActionInstance;
+use storage::index::CollectionIndex;
+use storage::RegolithStore;
+use testo::prelude::*;
 
 type Action = ActionInstance<Actions>;
 
@@ -15,9 +28,9 @@ const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, Cl
 
 const DIMENSIONS: usize = 16;
 const CLUSTERS: usize = 12;
-/// Distinct vectors, each stored `COPIES` times: more than the 1,024 the index
-/// needs before it builds its graph.
-const UNIQUE: usize = 240;
+/// Distinct vectors, each stored `COPIES` times: more than the 256 PQ encodes
+/// exactly, and more than the 1,024 the index needs before it builds its graph.
+const UNIQUE: usize = 300;
 const COPIES: usize = 5;
 /// Every `PROBE`th distinct vector is searched for.
 const PROBE: usize = 4;
@@ -133,4 +146,141 @@ fn a_search_finds_every_copy_of_a_repeated_vector() {
         ..Default::default()
     }
     .execute();
+}
+
+const SDL: &str = "type Note { name: String vec: [Float32!] @index(vector: {\
+    dimensions: 16, diskann: {metric: COSINE, R: 24, lBuild: 64, lSearch: 64, m: 8}}) }";
+
+#[derive(Clone, Debug, Serialize)]
+struct ReachableAfterMerge;
+
+impl testo::prelude::Action for ReachableAfterMerge {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        state.block_on(check_reachability_after_merge());
+    }
+}
+
+/// The graph itself, after training inline and draining the pending log
+/// through the same merge the background sweep runs. Also updates copy 0 of
+/// the first group to a far vector, so the remaining copies must stay
+/// reachable after the group's base leaves.
+async fn check_reachability_after_merge() {
+    let database = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+    let context = RequestContext::ambient();
+    database.add_collection(&context, SDL).await.unwrap();
+    let collection = database.get_collection("Note").unwrap().unwrap();
+    let coll_id = collection.schema().resolved_root_id();
+    let desc = collection.schema().indexes[0].clone();
+    let index = VectorIndex::try_new(coll_id, desc.clone()).unwrap();
+    let distinct: Vec<Vec<f32>> = vectors()
+        .iter()
+        .map(|vector| vector.iter().map(|&x| x as f32).collect())
+        .collect();
+
+    let txn = database.new_txn(false).await.unwrap();
+    {
+        let mut data = txn.datastore().unwrap();
+        for (u, vector) in distinct.iter().enumerate() {
+            for c in 0..COPIES {
+                let id = (u * COPIES + c + 1) as u64;
+                let values = [NormalValue::Float32Array(vector.clone())];
+                index.save(&mut data, id, &values).await.unwrap();
+            }
+        }
+    }
+    txn.commit().await.unwrap();
+    // Training built the first 1,024 nodes inline; the rest are pending.
+    database.rebuild_due_vector_indexes().await.unwrap();
+
+    let far = vec![1.0f32; DIMENSIONS];
+    let txn = database.new_txn(false).await.unwrap();
+    {
+        let mut data = txn.datastore().unwrap();
+        let values = [NormalValue::Float32Array(far)];
+        index.save(&mut data, 1, &values).await.unwrap();
+    }
+    txn.commit().await.unwrap();
+    database.rebuild_due_vector_indexes().await.unwrap();
+
+    let txn = database.new_txn(true).await.unwrap();
+    let reached = {
+        let mut data = txn.datastore().unwrap();
+        let store = KvNodeStore::new(&mut data, coll_id, desc.id, LIVE_EPOCH);
+        let trained = store
+            .get_aux(codec::TRAINED, b"")
+            .await
+            .unwrap()
+            .expect("the index trained");
+        let m = codec::decode_trained(&trained).unwrap().m as usize;
+        let graph = store
+            .get_aux(codec::GRAPH_STATE, b"")
+            .await
+            .unwrap()
+            .expect("the graph state is written");
+        let state = codec::decode_graph_state(&graph).unwrap();
+        assert_eq!(state.live, (UNIQUE * COPIES) as u64, "every node is merged");
+        let mut edges = RapidHashMap::new();
+        store
+            .iterate_aux(codec::GRAPH, b"", &mut |key, value| {
+                let ids = codec::decode_record(value, m)?
+                    .neighbors
+                    .into_iter()
+                    .map(|(id, _)| id.0)
+                    .collect::<Vec<_>>();
+                edges.insert(codec::graph_id(key)?.0, ids);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let entry = state.entry.expect("the graph has an entry").0;
+        let mut seen = RapidHashSet::new();
+        seen.insert(entry);
+        let mut queue = VecDeque::from([entry]);
+        while let Some(id) = queue.pop_front() {
+            for &next in edges.get(&id).into_iter().flatten() {
+                if seen.insert(next) {
+                    queue.push_back(next);
+                }
+            }
+        }
+        assert_eq!(
+            seen.len(),
+            UNIQUE * COPIES,
+            "{} of {} nodes cannot be reached from the entry point",
+            UNIQUE * COPIES - seen.len(),
+            UNIQUE * COPIES
+        );
+        seen
+    };
+    assert_eq!(reached.len(), UNIQUE * COPIES);
+
+    let mut data = txn.datastore().unwrap();
+    for (u, vector) in distinct.iter().enumerate() {
+        let want: RapidHashSet<u64> = if u == 0 {
+            (2..=5).collect()
+        } else {
+            (0..COPIES).map(|c| (u * COPIES + c + 1) as u64).collect()
+        };
+        let got: RapidHashSet<u64> = index
+            .search(&mut data, vector.as_slice(), want.len(), None)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|neighbor| neighbor.id.0)
+            .collect();
+        assert_eq!(got, want, "group {u} after the merge");
+    }
+    drop(data);
+    txn.discard().unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn every_copy_is_reachable_after_a_lossy_update_and_merge() {
+    testo::action::execute::<State, ReachableAfterMerge, ReachableAfterMerge>(
+        State::default(),
+        &[ActionInstance::Sync(ReachableAfterMerge)],
+    );
 }
