@@ -41,7 +41,14 @@
 \*     that build. Until then the one thing the node takes is the answer to
 \*     its own build's full pull, which is how a view-only peer builds.
 \*
-\* What must never happen: a node sends (a push, broadcast, replay, pull or
+\* Until admission on maintaining nodes is built, only a view-only peer takes
+\* versions from peers: a node that maintains the view (it holds every
+\* source and writes the view itself) refuses a direct push with
+\* ViewMaintainedHere, drops a broadcast and takes no pull answer, so it serves
+\* only what it writes. A view-only peer writes nothing and takes as before.
+\*
+\* What must never happen: a maintaining node takes a version another node
+\* wrote while that limit holds; a node sends (a push, broadcast, replay, pull or
 \* fetch answer) a version of a view that is not eligible on it at the time of
 \* the send, or admits one that is not eligible on it at the time of the
 \* admission, even when the other node holds the view eligible; a node's
@@ -56,7 +63,8 @@
 \* already, which closes no gate, and log lines for the second gate.
 \*
 \* Code it models (planned code is marked so; the rest exists today and changes):
-\*   crates/database/p2p/src/sync/receive_gate.rs   ArrivalRefusal (the ViewNotSyncable refusal)
+\*   crates/database/p2p/src/sync/receive_gate.rs   ArrivalRefusal (the ViewNotSyncable and
+\*                                                  ViewMaintainedHere refusals)
 \*   crates/surfaces/p2p-adapter/src/retry.rs       run_retry_pass (the replay, which skips an
 \*                                                  ineligible view and keeps its markers)
 \*   crates/surfaces/p2p-adapter/src/peer.rs        add_p2p_collections, add_replicator (the refusal
@@ -97,7 +105,13 @@ CONSTANTS
   GateCheck,    \* "Both": sends and admissions each read the second gate |
                 \* "AdmitOnly" (bug): the send paths read the policies only |
                 \* "SendOnly" (bug): the admission reads the policies only
-  OpensAt       \* "BuildDone": the gate opens when the build completes | "BuildStart" (bug): when it starts
+  OpensAt,      \* "BuildDone": the gate opens when the build completes | "BuildStart" (bug): when it starts
+  Maintainers,  \* the nodes that maintain the view and write it; the others are view-only peers,
+                \* which write nothing
+  MaintainerTakes, \* "No": the limit, a maintaining node takes no other node's versions |
+                   \* "Yes": the limit lifted, every node takes as eligibility allows
+  MaintainerCheck  \* "On": admission reads whether the node maintains the view |
+                   \* "Off" (bug): it does not, so a maintaining node takes under the limit
 
 \* Every constant takes one of its allowed values.
 ASSUME W \in Nat /\ Activations \in Nat /\ Disagree \in {"On", "Scope", "Off"}
@@ -107,6 +121,7 @@ ASSUME Reach \in {"All", "DirectOnly"} /\ Logging \in {"Once", "Every"} /\ Keep 
 ASSUME Resume \in {"On", "Off"} /\ Markers \in {"Keep", "Drop"}
 ASSUME Closes \in Nat /\ GateCheck \in {"Both", "AdmitOnly", "SendOnly"}
 ASSUME OpensAt \in {"BuildDone", "BuildStart"}
+ASSUME Maintainers \subseteq Nodes /\ MaintainerTakes \in {"No", "Yes"} /\ MaintainerCheck \in {"On", "Off"}
 
 \* What a view's eligibility reads: the view itself, its direct source, a
 \* source it reaches through a relation, one it reaches through a migration,
@@ -147,11 +162,12 @@ VARIABLES
   badFlow,    \* ghost: a node admitted while the view was not eligible on it, or from a sender on which it was not
   lost,       \* ghost: a node dropped versions it held
   markerLost, \* ghost: a sender dropped a retry marker with no answer from its receiver
-  actLeft     \* activations left
+  actLeft,    \* activations left
+  badMaint    \* ghost: a maintaining node took another node's version while the limit holds
 
 \* Every variable, for stuttering.
 vars == <<policy, gate, closesLeft, has, written, msgs, marker, subscribed, subOk, replies, logs, trans, badSend,
-          badFlow, lost, markerLost, actLeft>>
+          badFlow, lost, markerLost, actLeft, badMaint>>
 
 \* What each variable may hold.
 TypeOK ==
@@ -187,11 +203,16 @@ Checked(n) == PublicChecked(n) /\ ReadsOpen(gate[n])
 Decides(n) == IF Check = "AsItRuns" THEN Checked(n) ELSE subOk[n]
 \* What n's send paths go by (in the bug, they forget the second gate).
 SendDecides(n) == IF GateCheck = "AdmitOnly" THEN PublicChecked(n) ELSE Decides(n)
+\* Whether the limit keeps m from taking anything: m maintains the view, the
+\* limit holds, and the admission reads m's role (in the bug, it does not).
+HeldBack(m) == m \in Maintainers /\ MaintainerTakes = "No" /\ MaintainerCheck = "On"
 \* What m's admission goes by for path k (in the bug, it forgets the second
-\* gate): the same check, or an answer to its own build's full pull.
+\* gate): the same check, or an answer to its own build's full pull; and
+\* nothing at all on a maintaining node while the limit holds.
 AdmitDecides(m, k) ==
-  IF GateCheck = "SendOnly" THEN PublicChecked(m)
-  ELSE Decides(m) \/ (k = "full" /\ PublicChecked(m) /\ gate[m] = "building")
+  /\ ~HeldBack(m)
+  /\ IF GateCheck = "SendOnly" THEN PublicChecked(m)
+     ELSE Decides(m) \/ (k = "full" /\ PublicChecked(m) /\ gate[m] = "building")
 
 \* The starting policies: none, except on the last node's related source when
 \* Disagree is On; and every node's definition Single scope, except the last
@@ -214,7 +235,7 @@ Init ==
   \* Nothing logged; no transitions yet.
   /\ logs = [n \in Nodes |-> 0] /\ trans = [n \in Nodes |-> 0]
   \* No ghost has fired.
-  /\ badSend = FALSE /\ badFlow = FALSE /\ lost = FALSE /\ markerLost = FALSE
+  /\ badSend = FALSE /\ badFlow = FALSE /\ lost = FALSE /\ markerLost = FALSE /\ badMaint = FALSE
   \* The activation budget.
   /\ actLeft = Activations
 
@@ -222,12 +243,14 @@ Init ==
 \* whatever its policies. A truncated view writes none until a build runs, and
 \* an OnDemand one stores nothing.
 Write(n) ==
+  \* Only a maintaining node writes the view.
+  /\ n \in Maintainers
   /\ written[n] < W /\ gate[n] \in {"open", "building"}
   /\ written' = [written EXCEPT ![n] = written[n] + 1]
   /\ has' = [has EXCEPT ![n] = has[n] \cup {<<n, written[n] + 1>>}]
   \* Nothing else changes.
   /\ UNCHANGED <<policy, gate, closesLeft, msgs, marker, subscribed, subOk, replies, logs, trans, badSend, badFlow,
-                 lost, markerLost, actLeft>>
+                 lost, markerLost, actLeft, badMaint>>
 
 \* Whether version v is already on its way to m.
 InFlight(m, v) == \E x \in msgs : x.to = m /\ x.v = v
@@ -255,7 +278,7 @@ Send(n, m, v, k) ==
   /\ marker' = IF k = "direct" THEN [marker EXCEPT ![n] = marker[n] \cup {<<m, v>>}] ELSE marker
   \* Nothing else changes.
   /\ UNCHANGED <<policy, gate, closesLeft, has, written, subscribed, subOk, replies, logs, trans, badFlow, lost,
-                 markerLost, actLeft>>
+                 markerLost, actLeft, badMaint>>
 
 \* The replay sweep resends a marked push whose message was lost. It checks
 \* eligibility as it runs: while the view is not eligible on n it skips the
@@ -268,7 +291,7 @@ Replay(n, m, v) ==
   /\ Emit(n, m, v, "direct")
   \* Nothing else changes.
   /\ UNCHANGED <<policy, gate, closesLeft, has, written, marker, subscribed, subOk, replies, logs, trans, badFlow,
-                 lost, markerLost, actLeft>>
+                 lost, markerLost, actLeft, badMaint>>
 
 \* The network loses a direct push; its marker stays for the replay.
 Lose(x) ==
@@ -276,7 +299,7 @@ Lose(x) ==
   /\ msgs' = msgs \ {x}
   \* Nothing else changes.
   /\ UNCHANGED <<policy, gate, closesLeft, has, written, marker, subscribed, subOk, replies, logs, trans, badSend,
-                 badFlow, lost, markerLost, actLeft>>
+                 badFlow, lost, markerLost, actLeft, badMaint>>
 
 \* Node x.to receives message x. Its admission checks eligibility as it runs
 \* (in the bug, only the sender checked). If it fails, a direct push is answered
@@ -293,11 +316,13 @@ Receive(x) ==
        \* Admitted: m holds the version; record a flow either side should have stopped.
        THEN /\ has' = [has EXCEPT ![m] = has[m] \cup {x.v}]
             /\ badFlow' = (badFlow \/ ~MayTake(m, x.kind) \/ ~x.se)
+            \* Record a maintaining node taking another node's version under the limit.
+            /\ badMaint' = (badMaint \/ (m \in Maintainers /\ MaintainerTakes = "No" /\ x.v[1] # m))
             /\ UNCHANGED <<replies, logs>>
        \* Refused: the reply for a direct push; in the bug, a log line on every refusal.
        ELSE /\ replies' = IF x.kind = "direct" THEN replies \cup {x} ELSE replies
             /\ logs' = IF Logging = "Every" THEN [logs EXCEPT ![m] = logs[m] + 1] ELSE logs
-            /\ UNCHANGED <<has, badFlow>>
+            /\ UNCHANGED <<has, badFlow, badMaint>>
   \* Nothing else changes.
   /\ UNCHANGED <<policy, gate, closesLeft, written, subscribed, subOk, trans, badSend, lost, markerLost, actLeft>>
 
@@ -332,7 +357,7 @@ Activate(n, s, p) ==
      /\ marker' = IF Markers = "Drop" /\ was /\ ~now THEN [marker EXCEPT ![n] = {}] ELSE marker
      /\ markerLost' = (markerLost \/ (Markers = "Drop" /\ was /\ ~now /\ marker[n] # {}))
   \* Nothing else changes.
-  /\ UNCHANGED <<gate, closesLeft, written, msgs, subOk, replies, badSend, badFlow>>
+  /\ UNCHANGED <<gate, closesLeft, written, msgs, subOk, replies, badSend, badFlow, badMaint>>
 
 \* The second gate on node n moves to state g in one commit, which also
 \* unsubscribes where the gate closes and resubscribes where it opens, if the
@@ -345,7 +370,7 @@ MoveGate(n, g) ==
                      [] OTHER -> subscribed
   \* Nothing else changes: what was sent stays sent, and the retry markers stay.
   /\ UNCHANGED <<policy, has, written, msgs, marker, subOk, replies, logs, trans, badSend, badFlow,
-                 lost, markerLost, actLeft>>
+                 lost, markerLost, actLeft, badMaint>>
 
 \* A user truncates the view on node n (g "truncated"), or sets its storage to
 \* OnDemand there (g "ondemand"). Either also ends a build that is running.
@@ -412,7 +437,11 @@ INV_SentStays == ~lost
 \* the view became ineligible on the sender.
 INV_MarkersKept == ~markerLost
 
+\* While admission on maintaining nodes is not built, a node that maintains the
+\* view never takes a version another node wrote: it serves only its own.
+INV_MaintainerTakesNothing == ~badMaint
+
 \* Every safety property at once.
 Safety == /\ INV_NoSendIneligible /\ INV_FlowNeedsBoth /\ INV_RefusalNamed /\ INV_SubscribedIffEligible
-          /\ INV_LogOnce /\ INV_SentStays /\ INV_MarkersKept
+          /\ INV_LogOnce /\ INV_SentStays /\ INV_MarkersKept /\ INV_MaintainerTakesNothing
 ====
