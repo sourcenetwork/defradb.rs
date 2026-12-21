@@ -134,12 +134,13 @@ fn protected_similarity_pages_count_only_authorized_documents() {
     );
     // A routed explain counts only the rows the read check let through, never
     // the hidden candidates, and reports the same number of index entries as
-    // document fetches. A fallback reads every document (20 exist), so a count
-    // below that is what a routed scan alone reports.
+    // document fetches. The page is four rows (limit 3 after skipping 1), and
+    // the routed scan fetches only its page and in-flight window, fewer than the
+    // ten readable documents a redacted fallback would report.
     let fetched = total(&explain, "docFetches");
     assert!(
-        fetched < 20,
-        "a routed page must not read the whole collection: {fetched} fetched\n{explain:#}"
+        (4..10).contains(&fetched),
+        "a routed page fetches only its page, not the whole collection\n{explain:#}"
     );
     assert_eq!(
         total(&explain, "indexFetches"),

@@ -13,20 +13,21 @@
 \* when `Limit + Offset` rows cleared the checks, so pulling one more row while
 \* the checks already in flight could fill the page is wasted: the scan would
 \* see a short page and widen the search, or read the whole collection, for rows
-\* the reader never asked for. The filter therefore pulls only while
-\* `accepted + pending < Limit + Offset` (or nothing is in flight), so every
-\* decision the scan makes about a short page is exact: even if every pending
-\* check passes, the page is still short.
+\* the reader never asked for. During the routed phase the filter therefore
+\* pulls only while `accepted + pending < Limit + Offset` (or nothing is in
+\* flight), so every decision the scan makes about a short page is exact: even
+\* if every pending check passes, the page is still short. The fallback drops
+\* that page target, so it may fill its check window freely.
 \*
 \* The index holds only the documents that have a vector (`IndexSize` of the
 \* `N` documents); the rest are outside it. When the index cannot fill the page
 \* the scan reads the whole collection, skipping the documents the routed phase
 \* already handed over. That read is storage order, not similarity order: it
 \* may hand over any document still unread, in any order, and it must go on
-\* until it has read every document (`fbpos = N`), because a row the page still
+\* until it has read every document (`fbunread = {}`), because a row the page still
 \* owes may sit anywhere in it. Asking the index for more than
-\* `MaxBudget` candidates ends the routed phase, so the fallback carries the
-\* page from there. The consumer sorts what it is handed by similarity and
+\* `MaxBudget` candidates ends the routed phase without a search, so the
+\* fallback carries the page from there. The consumer sorts what it is handed by similarity and
 \* keeps the page of `Limit` rows after `Offset`.
 \*
 \* The story must end with the same page the exhaustive path returns: the top
@@ -51,20 +52,22 @@ CONSTANT Offset \* How many readable rows the page skips first.
 CONSTANT Width \* How many read checks may be in flight at once (`MAX_IN_FLIGHT_PERMISSION_CHECKS`, 16 in Rust; small here).
 CONSTANT IndexSize \* How many documents carry a vector, so how many the index holds; `IndexSize <= N`, the rest are outside it.
 CONSTANT MaxBudget \* The widest search the scan pays for (`MAX_VECTOR_CANDIDATES` in Rust; small here). Asking wider ends the routed phase.
-CONSTANT Fault \* Which guard to break: "none", "countEmitted", "noDedup" or "noPullRule".
+CONSTANT Fault \* Which guard to break: "none", "countEmitted", "noDedup", "noPullRule", "deliverHidden" or "finishEarly".
 
 VARIABLES
   phase, \* "route" while reading the index, "fallback" while reading the collection, "done".
-  budget, \* How many nearest candidates the index has been asked for.
+  budget, \* How many nearest candidates the last successful index search was asked for.
+  stopped, \* Whether a widen request passed `MaxBudget`, so no search followed it.
   pulled, \* How many index candidates the filter pulled from the scan (the scan's `emitted`).
   pending, \* The candidates pulled but not yet yielded, as a queue in pull order.
   ready, \* Which positions of `pending` have their answer; a later check may answer before an earlier one.
-  emitted, \* The documents the filter has yielded: the routed phase's and the fallback's together.
-  yields, \* How many rows the filter has yielded in all, duplicates included.
+  emitted, \* The candidates the filter has consumed: readable and hidden together.
+  delivered, \* The rows the filter let through to the reader.
+  yields, \* How many rows the filter has delivered in all, duplicates included.
   fbunread, \* Which collection documents the fallback has not read yet, in storage order.
   readable \* Which documents this reader may read, by similarity rank; chosen in `Init`.
 
-vars == <<phase, budget, pulled, pending, ready, emitted, yields, fbunread, readable>>
+vars == <<phase, budget, stopped, pulled, pending, ready, emitted, delivered, yields, fbunread, readable>>
 
 Rows == 1..N \* The documents, named by similarity rank: 1 is the nearest.
 Indexed == 1..IndexSize \* The documents with a vector, so the ones the index can return: the nearest `IndexSize`.
@@ -79,16 +82,17 @@ Available(b) == MinOf(b, IndexSize)
 
 \* The widest search the scan will pay for. Asking for more ends the routed
 \* phase, as `next_k > MAX_VECTOR_CANDIDATES` does in Rust.
-TooWide == budget > MaxBudget
+TooWide == stopped
 
 \* The index has nothing left: an ask wider than the index came back short, the
 \* scan already saw that asking wider returns no new ids, or the next ask would
 \* pass the candidate budget.
 Exhausted == budget > IndexSize \/ TooWide
 
-\* The routed page's readable rows, counted by the scan (`accepted` below is
-\* that count as a set of the rows themselves).
-Accepted == { r \in emitted : r \in readable } \* The readable rows handed to the reader so far.
+\* The rows delivered to the reader; the page protocol counts this set. For a
+\* correct filter it is `{ r \in emitted : r \in readable }`; tracking the
+\* delivery itself makes the readable-only invariant below non-tautological.
+Accepted == delivered
 
 \* The documents the routed phase produced: the index candidates the scan handed
 \* over, nearest first, up to what the last search returned. Rust keeps exactly
@@ -103,11 +107,13 @@ Returnable == 1..Available(budget)
 TypeOK ==
   /\ phase \in {"route", "fallback", "done"}
   /\ budget \in 0..(MaxBudget + 2)
+  /\ stopped \in BOOLEAN
   /\ pulled \in 0..N
   /\ pending \in Seq(Rows)
   /\ Len(pending) <= Width
   /\ ready \subseteq 1..Len(pending)
   /\ emitted \subseteq Rows
+  /\ delivered \subseteq Rows
   /\ yields \in 0..(2 * N)
   /\ fbunread \subseteq Rows
   /\ readable \subseteq Rows
@@ -128,6 +134,7 @@ PageShort ==
 \* which pulls whenever the window has room.
 MayPull ==
   \/ Fault = "noPullRule"
+  \/ phase = "fallback"
   \/ Len(pending) = 0
   \/ Cardinality(Accepted) + Len(pending) < Page
 
@@ -145,7 +152,7 @@ PullRoute ==
   /\ HasRoom
   /\ pending' = Append(pending, pulled + 1) \* Hand the next-nearest rank over.
   /\ pulled' = pulled + 1 \* It has been handed over once.
-  /\ UNCHANGED <<phase, budget, ready, emitted, yields, fbunread, readable>>
+  /\ UNCHANGED <<phase, budget, stopped, ready, emitted, delivered, yields, fbunread, readable>>
 
 \* A check computes its answer. Any queued check may finish at any time: a later
 \* one may answer before an earlier one, exactly as an async check can. Its
@@ -153,7 +160,11 @@ PullRoute ==
 Decide ==
   /\ Len(pending) > 0 \* Only a queued check can answer.
   /\ \E i \in 1..Len(pending) : ready' = ready \cup {i} \* This queued row's check now has its answer.
-  /\ UNCHANGED <<phase, budget, pulled, pending, emitted, yields, fbunread, readable>>
+  /\ UNCHANGED <<phase, budget, stopped, pulled, pending, emitted, delivered, yields, fbunread, readable>>
+
+\* Whether the head row's check lets it through to the reader. The
+\* "deliverHidden" fault plants a filter that delivers a denied row.
+Delivers(row) == Fault = "deliverHidden" \/ row \in readable
 
 \* The filter yields the answer at the head of the queue and moves on, which is
 \* the only way a row reaches the page. A later row that already answered
@@ -162,11 +173,12 @@ Decide ==
 Consume ==
   /\ Len(pending) > 0 \* There is a row to yield.
   /\ 1 \in ready \* The head's check has answered; the ones behind it wait.
-  /\ emitted' = emitted \cup {Head(pending)} \* It has been handed to the reader.
-  /\ yields' = IF Head(pending) \in readable THEN yields + 1 ELSE yields \* A readable row was handed over once.
+  /\ emitted' = emitted \cup {Head(pending)} \* It has been consumed.
+  /\ delivered' = IF Delivers(Head(pending)) THEN delivered \cup {Head(pending)} ELSE delivered
+  /\ yields' = IF Delivers(Head(pending)) THEN yields + 1 ELSE yields \* A delivered row counts once, duplicate deliveries included.
   /\ pending' = Tail(pending) \* The queue moves on; positions shift down by one.
   /\ ready' = { i - 1 : i \in ready \ {1} } \* Every remaining answer moves down with its row.
-  /\ UNCHANGED <<phase, budget, pulled, fbunread, readable>>
+  /\ UNCHANGED <<phase, budget, stopped, pulled, fbunread, readable>>
 
 \* The index stream ran dry and the page is short: ask for twice as many. The
 \* pull that found the dry stream was allowed by `HasRoom`, so the short page is
@@ -177,10 +189,15 @@ Widen ==
   /\ ~Exhausted \* The index has more to offer.
   /\ HasRoom \* The filter pulled, and one more row could still fill the page.
   /\ PageShort \* The reader's page is still short.
-  /\ budget' = MinOf(2 * budget, MaxBudget + 1) \* Ask for twice as many; the next ask may pass the budget.
-  /\ UNCHANGED <<phase, pulled, pending, ready, emitted, yields, fbunread, readable>>
+  /\ IF 2 * budget <= MaxBudget \* The next ask is within the candidate budget.
+     THEN /\ budget' = 2 * budget \* Ask for twice as many.
+          /\ stopped' = stopped
+     ELSE /\ budget' = budget \* The refused ask returns no candidates.
+          /\ stopped' = TRUE \* Mark exhaustion without expanding the last successful width.
+  /\ UNCHANGED <<phase, pulled, pending, ready, emitted, delivered, yields, fbunread, readable>>
 
-\* The index has nothing more and the page is short: read the collection.
+\* The index has nothing more and the page is short: read the collection. The
+\* page target is dropped here, so `MayPull` no longer caps the check window.
 Fallback ==
   /\ phase = "route" \* The routed phase is over.
   /\ pulled = Available(budget) \* Its index stream is drained.
@@ -189,7 +206,7 @@ Fallback ==
   /\ PageShort \* The reader's page is still short.
   /\ phase' = "fallback"
   /\ fbunread' = Rows \* Start the collection read with every document unread.
-  /\ UNCHANGED <<budget, pulled, pending, ready, emitted, yields, readable>>
+  /\ UNCHANGED <<budget, stopped, pulled, pending, ready, emitted, delivered, yields, readable>>
 
 \* One step of the collection read, in storage order: it hands over any document
 \* it has not read yet, in any order. A document the routed phase already
@@ -206,7 +223,7 @@ PullFallback ==
           THEN pending' = pending \* The correct scan skips it, so nothing can repeat.
           ELSE /\ HasRoom \* A row the page may need can be handed over.
                /\ pending' = Append(pending, next)
-  /\ UNCHANGED <<phase, budget, pulled, ready, emitted, yields, readable>>
+  /\ UNCHANGED <<phase, budget, stopped, pulled, ready, emitted, delivered, yields, readable>>
 
 \* The routed page is full, so the scan stops without reading the collection:
 \* the rows it needs are all candidates already handed over.
@@ -215,7 +232,7 @@ FinishRoute ==
   /\ ~PageShort \* The page is full.
   /\ pending = <<>> \* Nothing was handed over and left undecided.
   /\ phase' = "done"
-  /\ UNCHANGED <<budget, pulled, pending, ready, emitted, yields, fbunread, readable>>
+  /\ UNCHANGED <<budget, stopped, pulled, pending, ready, emitted, delivered, yields, fbunread, readable>>
 
 \* The collection read reached its last document and every handed-over row has
 \* been decided: a row still in flight could be one page row the reader is owed,
@@ -223,10 +240,10 @@ FinishRoute ==
 \* it does not stop early because the page already looks full.
 FinishFallback ==
   /\ phase = "fallback"
-  /\ fbunread = {} \* Every document has been read.
-  /\ pending = <<>> \* Nothing was handed over and left undecided.
+  /\ (Fault = "finishEarly" \/ fbunread = {}) \* Every document has been read, unless the finishEarly fault stops short.
+  /\ (Fault = "finishEarly" \/ pending = <<>>) \* Nothing was handed over and left undecided.
   /\ phase' = "done"
-  /\ UNCHANGED <<budget, pulled, pending, ready, emitted, yields, fbunread, readable>>
+  /\ UNCHANGED <<budget, stopped, pulled, pending, ready, emitted, delivered, yields, fbunread, readable>>
 
 Next ==
   \/ PullRoute \/ Decide \/ Consume \/ Widen \/ Fallback \/ PullFallback
@@ -238,11 +255,13 @@ Next ==
 \* anything between.
 Init ==
   /\ phase = "route"
-  /\ budget = Page \* The first search asks for exactly the page (`route.k`); configurations keep `Limit + Offset <= N`.
+  /\ budget = (IF Page > MaxBudget THEN 0 ELSE Page) \* The first search asks for exactly the page (`route.k`) unless it passes the budget, which refuses the search.
+  /\ stopped = (Page > MaxBudget) \* A first ask past the candidate budget performs no search.
   /\ pulled = 0
   /\ pending = <<>> \* Nothing in flight.
   /\ ready = {} \* No answer yet.
-  /\ emitted = {} \* Nothing handed to the reader.
+  /\ emitted = {} \* Nothing consumed yet.
+  /\ delivered = {} \* Nothing delivered yet.
   /\ yields = 0
   /\ fbunread = {} \* No collection read yet.
   /\ readable \in SUBSET Rows \* Which documents this reader may read, chosen freely.
@@ -275,7 +294,7 @@ AcceptedIsReadable ==
 \* top `Offset + Limit` readable documents all reached the reader, so none was
 \* dropped anywhere in the scan.
 PageRowsEmitted ==
-  phase = "done" => PageOf(readable) \subseteq emitted
+  phase = "done" => PageOf(readable) \subseteq delivered
 
 \* PROMISE: the fallback opens only when the readable documents the index could
 \* return — within the candidate budget — are fewer than the page, so the index

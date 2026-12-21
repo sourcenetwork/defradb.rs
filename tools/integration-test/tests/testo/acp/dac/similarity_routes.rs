@@ -4,7 +4,7 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc,
-    DeleteDACActorRelationship, Request,
+    DeleteDACActorRelationship, NewNode, Request,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -28,6 +28,13 @@ fn notes() -> Vec<Actions> {
 fn as_identity(identity: u64) -> Common {
     Common {
         identity_seed: Some(identity),
+        ..Default::default()
+    }
+}
+
+fn on(node: &str) -> Common {
+    Common {
+        node: Some(node.to_owned()),
         ..Default::default()
     }
 }
@@ -206,6 +213,8 @@ fn a_protected_page_is_the_readers_nearest_notes() {
         }
         .into(),
         // Alice's page fills from the first batch: two candidates, both hers.
+        // A Flat search reads every indexed vector, so even with nothing hidden
+        // the routed explain reports only the entries for her two rows.
         explained(
             2,
             ALICE,
@@ -213,7 +222,7 @@ fn a_protected_page_is_the_readers_nearest_notes() {
                 "iterations": 3,
                 "docFetches": 2,
                 "fieldFetches": 4,
-                "indexFetches": 7,
+                "indexFetches": 2,
                 "vectorIndex": "Note_vec_ASC",
             }),
         )
@@ -389,5 +398,169 @@ fn an_anonymous_explain_reveals_nothing_about_hidden_documents() {
         }
         .into(),
     ]);
+    TestCase::from_actions(actions).execute();
+}
+
+/// The app read validator half of the requirement: a node whose validator
+/// refuses every read of `Note` still routes the query, returns an empty page,
+/// carries no `VECTOR_INDEX_UNUSED` warning, and redacts its explain to zero
+/// reads.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.protected_vector")]
+fn an_app_read_validator_refuses_every_row_without_a_warning() {
+    let node = "refused";
+    let mut actions: Vec<Actions> = vec![
+        NewNode {
+            refuse_reads: Some("Note".to_owned()),
+            common: on(node),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: r#"type Note {
+                title: String
+                vec: [Float32!] @index(vector: {dimensions: 3, flat: {metric: DOT}})
+            }"#
+            .into(),
+            common: on(node),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for (title, x) in [("near", 10.0), ("far", 1.0)] {
+        actions.push(
+            AddDoc {
+                collection: "Note".into(),
+                doc_map: Some(json!({ "title": title, "vec": [x, 0, 0] })),
+                common: on(node),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    let mut query = similarity(1, None);
+    query.expected_data = json!({ "Note": [] });
+    query.common = on(node);
+    actions.push(query.into());
+    actions.push(
+        Request {
+            request: format!(
+                "query @explain(type: execute) {{ Note(limit: 1, order: {{_alias: {{sim: DESC}}}}) {{
+                    title sim: SIMILARITY(vec: {{vector: {VECTOR}}})
+                }} }}"
+            )
+            .into(),
+            expected_data: json!(m::explain_target(
+                "scanNode",
+                false,
+                0,
+                json!({
+                    "iterations": 1,
+                    "docFetches": 0,
+                    "fieldFetches": 0,
+                    "indexFetches": 0,
+                }),
+            )),
+            common: on(node),
+            ..Default::default()
+        }
+        .into(),
+    );
+    let mut case = TestCase::from_actions(actions);
+    case.without_db = true;
+    case.client_types = Some(&[integration_test::ClientType::InProcess]);
+    case.execute();
+}
+
+/// A protected root that is joined to an indexed child through a one-to-many
+/// join is drained for parent IDs before the permission filter above the join
+/// runs. The drain must not make the routed parent scan widen waiting for
+/// accepted rows; the query still returns the reader's nearest root page.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.protected_vector")]
+fn a_protected_root_join_drains_without_waiting_on_a_hidden_page() {
+    let mut actions: Vec<Actions> = vec![
+        AddDACPolicy {
+            policy: USER_ACP_POLICY.into(),
+            expected_data: json!({ "policyID": m::nonempty_string() }),
+            common: Common {
+                identity_seed: Some(ALICE),
+                capture: captures([("policy", "/policyID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Author @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(
+                    r#"", resource: "users") {
+                        name: String
+                        vec: [Float32!] @index(vector: {dimensions: 3, flat: {metric: DOT}})
+                        notes: [Note]
+                    }
+                    type Note {
+                        title: String
+                        author: Author @index
+                    }"#,
+                ),
+            ]),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for (name, x) in [("a0", 10.0), ("a1", 9.0), ("a2", 8.0)] {
+        actions.push(
+            AddDoc {
+                collection: "Author".into(),
+                doc_map: Some(json!({ "name": name, "vec": [x, 0, 0] })),
+                common: Common {
+                    identity_seed: Some(ALICE),
+                    capture: captures([(name, "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.push(
+        AddDoc {
+            collection: "Note".into(),
+            doc_map: Some(json!({ "title": "n0", "_authorID": m::r("a0") })),
+            common: as_identity(ALICE),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        Request {
+            request: format!(
+                "query {{ Author(limit: 2, order: {{_alias: {{sim: DESC}}}}) {{
+                    name notes {{ title }}
+                    sim: SIMILARITY(vec: {{vector: {VECTOR}}})
+                }} }}"
+            )
+            .into(),
+            expected_extensions: routed(),
+            expected_data: json!({ "Author": [
+                {
+                    "name": "a0",
+                    "notes": [{ "title": "n0" }],
+                    "sim": m::similarity_score("DOT", json!([10.0, 0, 0]), json!([1, 0, 0])),
+                },
+                {
+                    "name": "a1",
+                    "notes": [],
+                    "sim": m::similarity_score("DOT", json!([9.0, 0, 0]), json!([1, 0, 0])),
+                },
+            ] }),
+            common: as_identity(ALICE),
+            ..Default::default()
+        }
+        .into(),
+    );
     TestCase::from_actions(actions).execute();
 }

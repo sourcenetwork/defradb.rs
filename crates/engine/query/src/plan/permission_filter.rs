@@ -586,6 +586,10 @@ impl PlanNode for PermissionFilterNode {
 
     // Rows this node drops would come out of a bounded scan's page, so the
     // scan may seek but must read until the cursor has its page.
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.source.set_parent_drain(draining);
+    }
+
     fn set_cursor_seek(&mut self, seek: CursorSeek) -> bool {
         self.source.set_cursor_seek(CursorSeek {
             fetch_limit: None,
@@ -627,7 +631,11 @@ impl PlanNode for PermissionFilterNode {
         info.iterations = info.iterations.saturating_sub(self.hidden_docs);
         info.docs_fetched = info.docs_fetched.saturating_sub(self.hidden_docs);
         info.fields_fetched = info.fields_fetched.saturating_sub(self.hidden_fields);
-        info.indexes_fetched = info.indexes_fetched.saturating_sub(self.hidden_docs);
+        info.indexes_fetched = if self.accepted.is_some() {
+            info.indexes_fetched.min(self.visible_docs)
+        } else {
+            info.indexes_fetched.saturating_sub(self.hidden_docs)
+        };
         info
     }
 }
@@ -677,8 +685,10 @@ impl PermissionFilterNode {
 /// that count says how many candidates were hidden. For it, `indexFetches` is
 /// redacted the way `docFetches` is: it becomes the entries for the rows that
 /// survived, `visible`, leaving `indexFetches == docFetches` as an unprotected
-/// routed page reports. An unrouted scan's `indexFetches` is one read per
-/// document, so the hidden rows are simply subtracted.
+/// routed page reports. This holds even when no returned candidate was denied:
+/// a Flat search reads every indexed vector, so a raw count would still say how
+/// many documents are hidden beyond the page. An unrouted scan's `indexFetches`
+/// is one read per document, so the hidden rows are simply subtracted.
 fn subtract_scan_metrics(
     value: &mut serde_json::Value,
     docs: u64,
@@ -701,23 +711,21 @@ fn subtract_scan_metrics(
                 subtract_count(scan, "iterations", docs);
                 subtract_count(scan, "docFetches", docs);
                 subtract_count(scan, "fieldFetches", fields);
-                match (routed, docs) {
-                    // A routed scan that hid nothing reports what it read: no
-                    // count of hidden rows can leak from it.
-                    (true, 0) => {}
-                    // A routed scan that hid rows reports the entries for the
-                    // rows that survived, never the widening's raw count.
-                    (true, _) => {
-                        scan.insert(
-                            "indexFetches".to_string(),
-                            serde_json::json!(visible.min(
-                                scan.get("indexFetches")
-                                    .and_then(serde_json::Value::as_u64)
-                                    .unwrap_or(0)
-                            )),
-                        );
-                    }
-                    (false, _) => subtract_count(scan, "indexFetches", docs),
+                if routed {
+                    // A routed scan reports the index entries for the rows that
+                    // survived, even when every candidate was readable: a Flat
+                    // search reads every indexed vector, so its raw count would
+                    // reveal how many hidden documents sit beyond the page.
+                    scan.insert(
+                        "indexFetches".to_string(),
+                        serde_json::json!(visible.min(
+                            scan.get("indexFetches")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0)
+                        )),
+                    );
+                } else {
+                    subtract_count(scan, "indexFetches", docs);
                 }
                 return true;
             }
@@ -1221,6 +1229,33 @@ mod tests {
         assert_eq!(
             explanation["selectNode"]["scanNode"]["indexFetches"], 1,
             "a routed scan reports the index entries of the rows that survived"
+        );
+    }
+
+    /// Even when every returned candidate was readable, a routed Flat search
+    /// reads every indexed vector: its raw index count would reveal how many
+    /// hidden documents exist beyond the page, so it is redacted too.
+    #[test]
+    fn a_routed_scan_redacts_index_entries_when_no_returned_row_was_hidden() {
+        let mut explanation = serde_json::json!({
+            "selectNode": {
+                "iterations": 3,
+                "filterMatches": 3,
+                "scanNode": {
+                    "iterations": 3,
+                    "docFetches": 3,
+                    "fieldFetches": 6,
+                    "indexFetches": 17,
+                },
+            },
+        });
+
+        assert!(subtract_scan_metrics(&mut explanation, 0, 0, 3, true));
+        assert_eq!(explanation["selectNode"]["filterMatches"], 3);
+        assert_eq!(explanation["selectNode"]["scanNode"]["docFetches"], 3);
+        assert_eq!(
+            explanation["selectNode"]["scanNode"]["indexFetches"], 3,
+            "a routed scan hides hidden vectors even when all its rows survived"
         );
     }
 

@@ -18,6 +18,8 @@ struct MockPlanNode {
     mapping: DocumentMapping,
     current: Doc,
     position: usize,
+    parent_drain: bool,
+    drain_log: Option<Arc<std::sync::Mutex<Vec<String>>>>,
 }
 
 impl MockPlanNode {
@@ -27,6 +29,25 @@ impl MockPlanNode {
             mapping,
             current: Doc::default(),
             position: 0,
+            parent_drain: false,
+            drain_log: None,
+        }
+    }
+
+    fn logging_drain(
+        docs: Vec<Doc>,
+        mapping: DocumentMapping,
+        drain_log: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> Self {
+        Self {
+            drain_log: Some(drain_log),
+            ..Self::new(docs, mapping)
+        }
+    }
+
+    fn log(&self, event: &str) {
+        if let Some(log) = &self.drain_log {
+            log.lock().unwrap().push(event.to_string());
         }
     }
 }
@@ -154,6 +175,7 @@ impl PlanNode for MockPlanNode {
     async fn init(&mut self) -> Result<()> {
         self.position = 0;
         self.current = Doc::default();
+        self.log(&format!("init:{}", self.parent_drain));
         Ok(())
     }
 
@@ -181,6 +203,11 @@ impl PlanNode for MockPlanNode {
 
     fn source(&self) -> Option<&dyn PlanNode> {
         None
+    }
+
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.parent_drain = draining;
+        self.log(&format!("set:{draining}"));
     }
 
     fn document_map(&self) -> &DocumentMapping {
@@ -482,6 +509,71 @@ fn debug_explain_wraps_grouped_child_in_group_and_pipe_nodes() {
             ),
             Some(&json!({ "mockPlan": {} }))
         );
+    })
+    .unwrap()
+}
+
+/// Collecting parent IDs for an indexed child fetch drains the parent plan
+/// with the drain marker set, so a routed scan below knows the read check above
+/// the join is not filling its page, and clears it once the drain is done.
+#[test]
+fn parent_drain_marks_the_parent_plan_and_clears_it_afterwards() {
+    workers::block_on(async {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let parent_collection = make_parent_collection();
+        let child_collection = make_child_collection();
+
+        let parent_plan: Box<dyn PlanNode> = Box::new(MockPlanNode::logging_drain(
+            vec![make_parent_doc("user-1"), make_parent_doc("user-3")],
+            make_parent_mapping(),
+            log.clone(),
+        ));
+        let child_plan: Box<dyn PlanNode> =
+            Box::new(MockPlanNode::new(Vec::new(), make_child_mapping()));
+
+        let mut join_mapping = make_parent_mapping();
+        join_mapping.set_child_at(1, make_child_mapping());
+        let parent_side = JoinSide::new(
+            parent_collection.clone(),
+            parent_collection.field_by_name("posts").unwrap().clone(),
+            1,
+        )
+        .unwrap();
+        let child_side = JoinSide::new(
+            child_collection.clone(),
+            child_collection.field_by_name("author").unwrap().clone(),
+            2,
+        )
+        .unwrap();
+        let fetcher = Arc::new(IndexedMockFetcher {
+            docs: vec![make_child_storage_doc(
+                "bae-7b649bba-3168-5c05-827c-514c0f8d56fd",
+                "hello",
+                "user-1",
+            )],
+        });
+        let mut join = TypeJoinMany::new(
+            parent_plan,
+            child_plan,
+            parent_side,
+            child_side,
+            join_mapping,
+        )
+        .unwrap()
+        .with_indexed_child_fetch(fetcher, "posts", "_authorID", "posts__authorID_ASC");
+
+        join.init().await.unwrap();
+
+        let log = log.lock().unwrap().clone();
+        assert!(
+            log.starts_with(&[
+                "set:true".to_string(),
+                "init:true".to_string(),
+                "set:false".to_string()
+            ]),
+            "the parent drain runs with the marker set and clears it: {log:?}"
+        );
+        assert_eq!(log.last().map(String::as_str), Some("init:false"));
     })
     .unwrap()
 }

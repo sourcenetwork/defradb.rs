@@ -340,6 +340,10 @@ impl TypeJoinMany {
     pub(super) async fn collect_parent_doc_ids(&mut self) -> Result<RapidHashSet<String>> {
         let mut parent_doc_ids = RapidHashSet::new();
 
+        // The root read check is applied above this join and has not run, so a
+        // routed scan below must not wait on rows it will never report: drain
+        // reads the collection directly.
+        self.parent_plan.set_parent_drain(true);
         self.parent_plan.init().await?;
         self.parent_plan.start().await?;
 
@@ -350,6 +354,7 @@ impl TypeJoinMany {
         }
 
         self.parent_plan.close().await?;
+        self.parent_plan.set_parent_drain(false);
 
         Ok(parent_doc_ids)
     }

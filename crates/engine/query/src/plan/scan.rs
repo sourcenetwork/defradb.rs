@@ -114,6 +114,9 @@ pub struct ScanNode {
     /// hide candidates it cannot see. A routed page is full when this reaches
     /// `k`, not when the scan has emitted `k` candidates.
     vector_page: Option<crate::planner::vector_routing::AcceptedRows>,
+    /// An enclosing join is draining this scan for parent IDs, so the read
+    /// checks above it are not deciding a page; read the collection directly.
+    parent_drain: bool,
     /// Whether to show deleted documents
     show_deleted: bool,
     /// Current document
@@ -169,6 +172,7 @@ impl ScanNode {
             vector_returned: RapidHashSet::new(),
             vector_fell_back: false,
             vector_page: None,
+            parent_drain: false,
             show_deleted: false,
             current_doc: Doc::default(),
             docs: Vec::new(),
@@ -247,7 +251,7 @@ impl ScanNode {
         let (Some(route), Some(fetcher)) = (self.vector_route.clone(), self.fetcher.clone()) else {
             return Ok(false);
         };
-        if self.vector_exhausted {
+        if self.drain_disables_route() || self.vector_exhausted {
             return Ok(false);
         }
 
@@ -343,7 +347,11 @@ impl ScanNode {
         let (Some(route), Some(fetcher)) = (self.vector_route.clone(), self.fetcher.clone()) else {
             return Ok(false);
         };
-        if self.vector_fell_back || !self.vector_exhausted || !self.page_is_short(route.k) {
+        if self.drain_disables_route()
+            || self.vector_fell_back
+            || !self.vector_exhausted
+            || !self.page_is_short(route.k)
+        {
             return Ok(false);
         }
 
@@ -378,12 +386,20 @@ impl ScanNode {
         Ok(true)
     }
 
+    /// Whether an enclosing join is draining this scan and the page is counted
+    /// in rows a read check above the join accepts. During the drain that check
+    /// does not run, so the routed page can never fill: read the collection.
+    fn drain_disables_route(&self) -> bool {
+        self.parent_drain && self.vector_page.is_some()
+    }
+
     /// The vector index serving this scan, by name.
     ///
     /// `indexFetches` alone cannot say which index was used, so a scan narrowed
-    /// by a vector index names it. Its absence means the scan was not routed,
-    /// which is the difference between "the index answered this" and "some
-    /// index was read".
+    /// by a vector index names it. Its absence means the index did not serve
+    /// the page: the scan was not routed, or it fell back to reading the
+    /// collection, which is the difference between "the index answered this"
+    /// and "some index was read".
     fn vector_index_name(&self) -> Option<&str> {
         if !self.vector_indexed {
             return None;
@@ -520,6 +536,10 @@ impl PlanNode for ScanNode {
         true
     }
 
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.parent_drain = draining;
+    }
+
     fn accepts_chunk_source_ids(&self) -> bool {
         self.chunk_source_index.is_some()
     }
@@ -547,7 +567,10 @@ impl PlanNode for ScanNode {
         self.emitted = 0;
 
         if !self.docs_provided {
-            if self.vector_route.is_some() && self.open_vector_stream().await? {
+            if self.vector_route.is_some()
+                && !self.drain_disables_route()
+                && self.open_vector_stream().await?
+            {
                 self.initialized = true;
                 return Ok(());
             }
@@ -648,11 +671,13 @@ impl PlanNode for ScanNode {
                         is_deleted,
                     )?,
                     None => {
-                        if self.wants_more_candidates() && self.open_vector_stream().await? {
-                            continue;
-                        }
-                        if self.open_vector_fallback_scan().await? {
-                            continue;
+                        if !self.drain_disables_route() {
+                            if self.wants_more_candidates() && self.open_vector_stream().await? {
+                                continue;
+                            }
+                            if self.open_vector_fallback_scan().await? {
+                                continue;
+                            }
                         }
                         return Ok(false);
                     }

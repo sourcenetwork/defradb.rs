@@ -707,12 +707,42 @@ fn a_fallback_scan_keeps_checks_in_flight() {
         fallbacks, 1,
         "a four-row index cannot fill a five-row page, so the fallback opens"
     );
-    assert!(
-        rows >= 5,
-        "the fallback must supply the rows the index could not: {rows}"
+    assert_eq!(
+        rows, CORPUS as usize,
+        "every collection row reaches the filter exactly once: four from the index and the rest through the fallback"
     );
     assert!(
         in_flight > 1,
         "the fallback must keep more than one check in flight, saw {in_flight}"
     );
+}
+
+/// A join draining its parent for parent IDs does not pass through the read
+/// check above it, so a routed scan must not widen waiting for accepted rows:
+/// it reads the collection directly, once.
+#[test]
+fn a_parent_drain_reads_the_collection_without_touching_the_index() {
+    workers::block_on(async {
+        let fetcher = Arc::new(WideningFetcher::default());
+        let page = query::planner::vector_routing::AcceptedRows::new();
+        let mut node = ScanNode::new(collection(), mapping())
+            .with_fetcher(fetcher.clone())
+            .with_vector_route(VectorRoute {
+                index_id: 0,
+                query_vector: vec![1.0],
+                k: 4,
+            })
+            .with_vector_page(page);
+        node.set_parent_drain(true);
+
+        assert_eq!(drain(&mut node).await, CORPUS as usize);
+        assert_eq!(
+            fetcher.searches.load(Ordering::Relaxed),
+            0,
+            "a parent drain must not search the vector index"
+        );
+        assert_eq!(fetcher.max_requested.load(Ordering::Relaxed), 0);
+        assert_eq!(fetcher.opened.load(Ordering::Relaxed), 1);
+    })
+    .unwrap();
 }
