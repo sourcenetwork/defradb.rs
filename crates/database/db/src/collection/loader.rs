@@ -737,6 +737,61 @@ mod tests {
         .unwrap()
     }
 
+    /// A version history that cannot be read does not stop the collection
+    /// loading, and does not disable reading its nodes' vectors from the
+    /// documents: it is taken to hold a lens, so a writer keeps vectors in the
+    /// nodes it writes, and a node written without one is still filled in.
+    #[test]
+    fn an_unreadable_version_history_is_a_lens_and_documents_are_still_read() {
+        workers::block_on(async {
+            let (db, stale, _) = stale_handle_and_lens().await;
+            let first = {
+                let txn = db.new_txn(true).await.unwrap();
+                let systemstore = txn.systemstore().unwrap();
+                let versions = crate::definition::loader::get_collections_by_collection_id_known(
+                    &systemstore,
+                    &stale.schema().collection_id,
+                    None,
+                )
+                .await
+                .unwrap();
+                drop(systemstore);
+                txn.force_discard().unwrap();
+                versions
+                    .into_iter()
+                    .find(|version| version.previous_version.is_none())
+                    .expect("the first version")
+                    .version_id
+            };
+            let txn = db.new_txn(false).await.unwrap();
+            txn.systemstore()
+                .unwrap()
+                .set(
+                    &storage::corekv::Key::bytes(&super::CollectionKey::new(&first)),
+                    b"not a definition",
+                )
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+
+            let txn = db.new_txn(true).await.unwrap();
+            let systemstore = txn.systemstore().unwrap();
+            let lensed = crate::collection::lens_in_history(&systemstore, stale.schema()).await;
+            let loaded = Collection::load_index_actions(stale.schema().clone(), &systemstore).await;
+            drop(systemstore);
+            txn.force_discard().unwrap();
+            assert_eq!(lensed, Some(true));
+            let loaded = loaded.expect("an unreadable history does not fail the load");
+            assert!(!loaded.stored_values_are_indexed());
+            let index = loaded.schema().indexes.first().unwrap();
+            assert!(
+                crate::index::vector::documents::VectorField::on(&loaded, index).is_some(),
+                "the documents are still where a node with no vector reads it from"
+            );
+        })
+        .unwrap()
+    }
+
     /// A database of a DiskANN collection with three versions, a handle read
     /// at the third, and the lens from the first to the second, not yet set.
     async fn stale_handle_and_lens() -> (Arc<crate::DB>, Collection, lens::LensConfig) {

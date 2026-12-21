@@ -352,11 +352,7 @@ impl VectorNodeStore for KvNodeStore<'_> {
 
     /// Streams the epoch's nodes, holding one at a time rather than the graph.
     /// The prefix stops at this epoch's node discriminator.
-    async fn scan_nodes(
-        &self,
-        limit: usize,
-        visit: &mut dyn IterateNodesCallback,
-    ) -> Result<bool> {
+    async fn scan_nodes(&self, limit: usize, visit: &mut dyn IterateNodesCallback) -> Result<bool> {
         scan_records(self, limit, None, visit).await
     }
 

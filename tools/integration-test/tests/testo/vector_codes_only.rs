@@ -1002,3 +1002,61 @@ fn codes_only_cannot_be_turned_off_for_an_index_by_a_patch() {
         r#"[{"op":"replace","path":"/Note/Indexes/0/KindDescription/DISKANN/CodesOnly","value":false}]"#,
     );
 }
+
+/// A patch that changes only metadata is written in place, under the version's
+/// own ID, and republishes the collection. The history the collection had been
+/// read as lens-free must survive that: a document written afterwards still
+/// takes the codes-only layout, and a search still answers from the documents.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann_codes_only")]
+fn a_metadata_patch_keeps_a_trained_index_in_the_codes_only_layout() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: sdl().into(),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: add_all().into(),
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                patch: r#"[{"op":"add","path":"/Note/RetentionMaxDepth","value":100}]"#.into(),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: add_far().into(),
+                ..Default::default()
+            }
+            .into(),
+            layout(NodeLayout::CodesOnly).into(),
+            Request {
+                request: query().into(),
+                expected_data: expected_top_ten(),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// Five documents written after the patch, all farther from the query than the
+/// ten it answers.
+fn add_far() -> String {
+    let notes = (0..5)
+        .map(|j| {
+            format!(
+                "{{title: \"far{j}\", embedding: {}}}",
+                serde_json::to_string(&embedding(DOCUMENTS + j)).unwrap()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("mutation {{ add_Note(input: [{notes}]) {{ title }} }}")
+}
