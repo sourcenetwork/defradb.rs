@@ -8,7 +8,7 @@
 //! committee schedule, which the fixture supplies as the node's home trust, so a policy, document or relationship one node writes is what every
 //! other node decides on.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -91,12 +91,12 @@ impl SharedVera {
                     devices: Vec::new(),
                 },
                 device: HostDevice::Alone,
-                listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                listen: edge::testing::reserved_loopback(),
                 dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),
             },
-            Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+            Some(edge::testing::reserved_loopback()),
             edge,
         )
         .await?;
