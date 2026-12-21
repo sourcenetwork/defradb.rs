@@ -39,7 +39,7 @@ const CREATOR: &str = "did:key:z6MkrMergeDagBench";
 const DEPTHS: [usize; 3] = [1, 8, 64];
 const FIELD_COUNTS: [usize; 2] = [1, 4];
 
-type BenchHandler = DbMergeHandler<DefraBlockstore>;
+type BenchHandler = DbMergeHandler;
 
 fn field_names(field_count: usize) -> Vec<String> {
     (0..field_count).map(|i| format!("field_{i}")).collect()

@@ -186,7 +186,7 @@ async fn write(
 /// index built in memory.
 async fn snapshot(mem: &MemoryNodeStore) -> (Vec<Node>, Aux, Vec<Vec<u8>>, Option<Meta>) {
     let mut nodes = Vec::new();
-    mem.iterate_nodes(|node| {
+    mem.iterate_nodes(&mut |node| {
         nodes.push(node);
         Ok(())
     })
@@ -194,7 +194,7 @@ async fn snapshot(mem: &MemoryNodeStore) -> (Vec<Node>, Aux, Vec<Vec<u8>>, Optio
     .unwrap();
     let mut aux = Vec::new();
     for kind in 0..=u8::MAX {
-        mem.iterate_aux(kind, b"", |key, value| {
+        mem.iterate_aux(kind, b"", &mut |key, value| {
             aux.push((kind, key.to_vec(), value.to_vec()));
             Ok(())
         })
@@ -202,7 +202,7 @@ async fn snapshot(mem: &MemoryNodeStore) -> (Vec<Node>, Aux, Vec<Vec<u8>>, Optio
         .unwrap();
     }
     let mut log = Vec::new();
-    mem.iterate_pending_log(|_, entry| {
+    mem.iterate_pending_log(&mut |_, entry| {
         log.push(entry.to_vec());
         Ok(ControlFlow::Continue(()))
     })

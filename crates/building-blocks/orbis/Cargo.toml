@@ -38,9 +38,6 @@ hex.workspace = true
 # Error handling
 thiserror.workspace = true
 
-[target.'cfg(not(target_env = "msvc"))'.dependencies]
-sha2 = { workspace = true, features = ["asm"] }
-
 [dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
 net = { path = "../../building-blocks/net", default-features = false, features = ["server", "http2"] }

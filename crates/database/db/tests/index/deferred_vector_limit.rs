@@ -28,7 +28,7 @@ fn refusal(limit: u64) -> String {
     format!("deferred vector index pending limit reached. Index: User_vector_ASC, Limit: {limit}")
 }
 
-type Runner = QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry>;
+type Runner = QueryRunner;
 
 struct Node {
     db: Arc<DB>,
@@ -140,7 +140,7 @@ impl Node {
         let pending = count_pending(&store).await.unwrap();
         let mut nodes = 0;
         store
-            .iterate_nodes(|_| {
+            .iterate_nodes(&mut |_| {
                 nodes += 1;
                 Ok(())
             })

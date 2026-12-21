@@ -162,10 +162,7 @@ mod tests {
         CollectionVersion::new("Users", version, "users", vec![])
     }
 
-    fn runner_with(
-        enabled: bool,
-        provider: Arc<dyn CollectionProvider>,
-    ) -> QueryRunner<MockFetcher> {
+    fn runner_with(enabled: bool, provider: Arc<dyn CollectionProvider>) -> QueryRunner {
         QueryRunner::with_provider(MockFetcher::new(), provider).with_introspection_cache(enabled)
     }
 
@@ -401,7 +398,7 @@ mod tests {
 
     /// The type `__type(name: <name>)` answers, or `None` when the schema
     /// the runner served does not hold it.
-    async fn served_type(runner: &QueryRunner<MockFetcher>, name: &str) -> Option<String> {
+    async fn served_type(runner: &QueryRunner, name: &str) -> Option<String> {
         let query = format!(r#"{{ __type(name: "{name}") {{ name }} }}"#);
         let result = runner.execute_introspection(&query).await.unwrap();
         result["__type"]["name"].as_str().map(str::to_string)

@@ -1,10 +1,7 @@
 use super::*;
 use crate::merge::replica::ReplicaStep;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn history_page(
         &self,
@@ -115,6 +112,7 @@ where
                     context,
                     generation,
                     reason,
+                    refusal: None,
                 })));
             }
             let more = cleanup(store, root, budget, &mut progress).await?;
@@ -149,8 +147,7 @@ where
                 root_block.clone()
             } else {
                 let bytes = self
-                    .blockstore
-                    .get(&cid)
+                    .cached_block_bytes(&cid)
                     .await
                     .map_err(storage_error)?
                     .ok_or_else(|| storage_error(format!("missing history block {cid}")))?;
@@ -161,6 +158,13 @@ where
                     "non-composite history ancestor".into(),
                 ));
             };
+            // A frame is judged as soon as it is read, before its parents are
+            // walked: a missing parent is what its ancestry still owes, while
+            // a reserved priority is the block's own defect and no later write
+            // can advance it.
+            if payload.priority == u64::MAX {
+                return Err(MergeError::UnadvanceablePriority);
+            }
             let heads = block.heads.as_deref().unwrap_or_default();
             if progress.doc.is_none() {
                 let owners =
@@ -247,7 +251,15 @@ where
                             "cyclic composite history".into(),
                         ))
                     }
-                    None => {}
+                    None => {
+                        // A restore has no peer to fetch a parent from: one
+                        // it does not hold is history the backup left out.
+                        if metadata.is_restore
+                            && !self.blockstore.has(parent).await.map_err(storage_error)?
+                        {
+                            return Err(MergeError::RestoreMissingParent(Box::new((cid, *parent))));
+                        }
+                    }
                 }
                 frame.next += 1;
                 rewrite_bookkeeping(

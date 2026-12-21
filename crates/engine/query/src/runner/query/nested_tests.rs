@@ -147,11 +147,12 @@ impl DocFetcher for FullTextTestFetcher {
             .collect())
     }
 
-    async fn search_fulltext_scored(
+    async fn search_fulltext_scored_within(
         &self,
         collection_name: &str,
         field_name: &str,
         query: &str,
+        _candidates: Option<&[u64]>,
     ) -> Result<RapidHashMap<String, f64>> {
         if self.refuse_scores {
             return Err(crate::error::QueryError::access_refused(
@@ -369,6 +370,8 @@ fn doc(json: &str) -> Document {
 
 struct MockDocumentAcp {
     private_docs: RapidHashMap<String, Did>,
+    /// Every access check fails, as if the ACP provider were unreachable.
+    fail_checks: bool,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -411,6 +414,9 @@ impl DocumentACP for MockDocumentAcp {
         _resource_name: &str,
         doc_id: &str,
     ) -> acp::Result<bool> {
+        if self.fail_checks {
+            return Err(acp::Error::PolicyLookup("provider unreachable".into()));
+        }
         Ok(match self.private_docs.get(doc_id) {
             None => true,
             Some(owner) => identity.did().map(|did| did == owner).unwrap_or(false),
@@ -502,6 +508,7 @@ fn compute_fulltext_path_scores_lifts_parent_relation_scores() {
                 "auth",
                 runner.fetcher.as_ref(),
                 &collections_map,
+                Default::default(),
             )
             .await
             .unwrap();
@@ -599,6 +606,7 @@ fn nested_acp_relations_keep_public_join_targets() {
             (emp_private_public.to_string(), employee_owner.clone()),
             (emp_private_private.to_string(), employee_owner),
         ]),
+        fail_checks: false,
     });
 
     let runner =
@@ -694,6 +702,7 @@ fn compute_fulltext_path_scores_lifts_reverse_relation_scores() {
                 "parse_token",
                 runner.fetcher.as_ref(),
                 &collections_map,
+                Default::default(),
             )
             .await
             .unwrap();
@@ -748,6 +757,7 @@ fn compute_fulltext_path_scores_with_parsed_sdl_schema() {
             "auth",
             runner.fetcher.as_ref(),
             &collections_map,
+                Default::default(),
         )
         .await
         .unwrap();
@@ -788,6 +798,7 @@ fn compute_fulltext_path_scores_resolves_target_collection_by_collection_id() {
                 "auth",
                 runner.fetcher.as_ref(),
                 &collections_map,
+                Default::default(),
             )
             .await
             .unwrap();
@@ -823,7 +834,7 @@ fn a_refused_bm25_precompute_fails_the_request() {
 
         let runner = QueryRunner::new(fetcher, vec![]);
         let error = runner
-            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map)
+            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None)
             .await
             .expect_err("the precompute's refusal is the request's");
         assert!(
@@ -872,7 +883,7 @@ fn precompute_fulltext_scores_scopes_nested_bm25_aliases() {
 
     let runner = QueryRunner::new(fetcher, vec![]);
     let scores = runner
-        .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map)
+        .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None)
         .await
         .unwrap();
 
@@ -925,7 +936,7 @@ fn precompute_fulltext_scores_skips_nested_local_bm25_fields() {
 
         let runner = QueryRunner::new(fetcher, vec![]);
         let scores = runner
-            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map)
+            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None)
             .await
             .unwrap();
 
@@ -966,8 +977,7 @@ fn apply_scoped_relation_fulltext_scores_and_orders_nested_items() {
         ]
     })];
 
-    let scored =
-        QueryRunner::<FullTextTestFetcher>::apply_scoped_relation_fulltext(results, &select);
+    let scored = QueryRunner::apply_scoped_relation_fulltext(results, &select);
     let messages = scored[0]["messages"].as_array().unwrap();
 
     assert_eq!(messages[0]["_docID"], "msg-2");
@@ -1026,12 +1036,8 @@ fn compute_scoped_fulltext_scores_matches_bm25_crate_scores() {
         .expect("BM25 selection should be present");
 
     let mut profile = ScopedFulltextProfile::default();
-    let scoped_scores = QueryRunner::<FullTextTestFetcher>::compute_scoped_fulltext_scores(
-        &items,
-        fts,
-        &mut profile,
-        None,
-    );
+    let scoped_scores =
+        QueryRunner::compute_scoped_fulltext_scores(&items, fts, &mut profile, None);
 
     let documents = items
         .iter()
@@ -1102,15 +1108,14 @@ fn apply_scoped_relation_fulltext_top_k_preserves_offset_window() {
         ]
     })];
 
-    let scored =
-        QueryRunner::<FullTextTestFetcher>::apply_scoped_relation_fulltext(results, &select);
+    let scored = QueryRunner::apply_scoped_relation_fulltext(results, &select);
     let prelimited_messages = scored[0]["messages"].as_array().unwrap();
 
     assert_eq!(prelimited_messages.len(), 2);
     assert_eq!(prelimited_messages[0]["_docID"], "msg-2");
     assert_eq!(prelimited_messages[1]["_docID"], "msg-1");
 
-    let limited = QueryRunner::<FullTextTestFetcher>::apply_relation_limits(scored, &select);
+    let limited = QueryRunner::apply_relation_limits(scored, &select);
     let messages = limited[0]["messages"].as_array().unwrap();
 
     assert_eq!(messages.len(), 1);
@@ -1143,8 +1148,7 @@ fn apply_scoped_relation_fulltext_top_k_preserves_original_zero_score_order() {
         ]
     })];
 
-    let scored =
-        QueryRunner::<FullTextTestFetcher>::apply_scoped_relation_fulltext(results, &select);
+    let scored = QueryRunner::apply_scoped_relation_fulltext(results, &select);
     let messages = scored[0]["messages"].as_array().unwrap();
 
     assert_eq!(messages.len(), 2);
@@ -1152,4 +1156,225 @@ fn apply_scoped_relation_fulltext_top_k_preserves_original_zero_score_order() {
     assert_eq!(messages[1]["_docID"], "msg-2");
     assert_eq!(messages[0]["score"].as_f64(), Some(0.0));
     assert_eq!(messages[1]["score"].as_f64(), Some(0.0));
+}
+
+/// `File`s whose `Function`s are under a policy, with one function matching
+/// "handle" for the `File { BM25(fields: ["functions.name"]) }` search.
+fn path_under_a_policy() -> (
+    FullTextTestFetcher,
+    Vec<CollectionVersion>,
+    RapidHashMap<String, Arc<CollectionVersion>>,
+    crate::mapper::Select,
+    &'static str,
+) {
+    let (file_collection, mut function_collection, _) = relation_collections();
+    function_collection.policy = Some(PolicyDescription::new("policy", "functions"));
+    let collections = vec![file_collection, function_collection];
+    let collections_map = collections
+        .iter()
+        .map(|collection| (collection.name.clone(), Arc::new(collection.clone())))
+        .collect();
+
+    let file = "bae-7b649bba-3168-5c05-827c-514c0f8d56fd";
+    let function = "bae-bdeed30f-a5e4-5952-93df-27eccec5a5b9";
+    let fetcher = FullTextTestFetcher::default();
+    fetcher.add_doc(
+        "File",
+        doc(&format!(r#"{{"_docID":"{file}","name":"auth.rs"}}"#)),
+    );
+    fetcher.add_doc(
+        "Function",
+        doc(&format!(
+            r#"{{"_docID":"{function}","name":"handle","_fileID":"{file}"}}"#
+        )),
+    );
+    fetcher.set_scores(
+        "Function",
+        "name",
+        "handle",
+        RapidHashMap::from_iter([(function.to_string(), 1.0)]),
+    );
+    let select = crate::parse_query(
+        r#"query { File { score: BM25(query: "handle", fields: ["functions.name"]) } }"#,
+    )
+    .unwrap()
+    .into_iter()
+    .next()
+    .unwrap();
+    (fetcher, collections, collections_map, select, file)
+}
+
+#[test]
+fn a_strict_search_fails_when_an_access_check_on_its_path_cannot_be_answered() {
+    workers::block_on(async {
+        let (fetcher, collections, collections_map, select, _) = path_under_a_policy();
+        let runner = QueryRunner::new(fetcher, collections)
+            .with_acp(Arc::new(MockDocumentAcp {
+                private_docs: RapidHashMap::default(),
+                fail_checks: true,
+            }))
+            .for_request(defra_core::RequestContext::ambient().with_strict_access_reads());
+        let error = runner
+            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None)
+            .await
+            .expect_err("a check that cannot be answered fails a strict read");
+        assert!(
+            matches!(
+                error,
+                crate::error::QueryError::AccessCheckUnavailable { .. }
+            ),
+            "{error}"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_search_leaves_out_a_document_whose_access_check_cannot_be_answered() {
+    workers::block_on(async {
+        let (fetcher, collections, collections_map, select, file) = path_under_a_policy();
+        let runner = QueryRunner::new(fetcher, collections).with_acp(Arc::new(MockDocumentAcp {
+            private_docs: RapidHashMap::default(),
+            fail_checks: true,
+        }));
+        let scores = runner
+            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None)
+            .await
+            .unwrap();
+        // The unanswerable check hides the function, so the file it points at
+        // is not scored from it.
+        assert!(
+            scores.values().all(|path| !path.contains_key(file)),
+            "{scores:?}"
+        );
+    })
+    .unwrap()
+}
+
+/// Hides every `Function` from the reader, or none.
+struct FunctionReads {
+    allow: bool,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl crate::access_hooks::ReadValidator for FunctionReads {
+    fn governs(&self, collection: &CollectionVersion) -> bool {
+        collection.name == "Function"
+    }
+
+    async fn may_read(
+        &self,
+        _request: &crate::access_hooks::ReadRequest<'_>,
+    ) -> crate::Result<bool> {
+        Ok(self.allow)
+    }
+}
+
+#[test]
+fn an_app_read_check_decides_which_documents_of_a_path_score() {
+    workers::block_on(async {
+        for allow in [true, false] {
+            let (fetcher, collections, collections_map, select, file) = path_under_a_policy();
+            let runner = QueryRunner::new(fetcher, collections)
+                .with_acp(Arc::new(MockDocumentAcp {
+                    private_docs: RapidHashMap::default(),
+                    fail_checks: false,
+                }))
+                .with_read_validator(Arc::new(FunctionReads { allow }));
+            let scores = runner
+                .precompute_fulltext_scores(
+                    &select,
+                    runner.fetcher.as_ref(),
+                    &collections_map,
+                    None,
+                )
+                .await
+                .unwrap();
+            let scored = scores.values().any(|path| path.contains_key(file));
+            assert_eq!(scored, allow, "{scores:?}");
+        }
+    })
+    .unwrap()
+}
+
+#[test]
+fn only_an_authenticated_bypass_reader_is_spared_the_access_check() {
+    workers::block_on(async {
+        let reader = Did::new("did:key:z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN4Zq7oMMsw").unwrap();
+        for (identity, spared) in [(Some(&reader), true), (None, false)] {
+            let (fetcher, collections, collections_map, select, file) = path_under_a_policy();
+            let runner = QueryRunner::new(fetcher, collections)
+                .with_acp(Arc::new(MockDocumentAcp {
+                    private_docs: RapidHashMap::default(),
+                    fail_checks: true,
+                }))
+                .for_request(
+                    defra_core::RequestContext::ambient()
+                        .with_strict_access_reads()
+                        .with_dac_bypass(true),
+                );
+            let result = runner
+                .precompute_fulltext_scores(
+                    &select,
+                    runner.fetcher.as_ref(),
+                    &collections_map,
+                    identity,
+                )
+                .await;
+            match (spared, result) {
+                (true, Ok(scores)) => {
+                    assert!(
+                        scores.values().any(|path| path.contains_key(file)),
+                        "{scores:?}"
+                    )
+                }
+                (false, Err(crate::error::QueryError::AccessCheckUnavailable { .. })) => {}
+                (_, other) => panic!("unexpected {other:?}"),
+            }
+        }
+    })
+    .unwrap()
+}
+
+/// An app read validator that fails on a path's document. `AppReadCheck`
+/// treats a failing validator as a refusal ("Read validator failed, hiding
+/// document"), for a plan's permission filter and for a path search alike.
+struct FailingFunctionReads;
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl crate::access_hooks::ReadValidator for FailingFunctionReads {
+    fn governs(&self, collection: &CollectionVersion) -> bool {
+        collection.name == "Function"
+    }
+
+    async fn may_read(
+        &self,
+        _request: &crate::access_hooks::ReadRequest<'_>,
+    ) -> crate::Result<bool> {
+        Err(crate::error::QueryError::execution("validator unreachable"))
+    }
+}
+
+#[test]
+fn a_failing_app_validator_hides_the_path_document_as_it_hides_a_read() {
+    workers::block_on(async {
+        let (fetcher, collections, collections_map, select, file) = path_under_a_policy();
+        let runner = QueryRunner::new(fetcher, collections)
+            .with_acp(Arc::new(MockDocumentAcp {
+                private_docs: RapidHashMap::default(),
+                fail_checks: false,
+            }))
+            .with_read_validator(Arc::new(FailingFunctionReads));
+        let scores = runner
+            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None)
+            .await
+            .unwrap();
+        assert!(
+            !scores.values().any(|path| path.contains_key(file)),
+            "{scores:?}"
+        );
+    })
+    .unwrap()
 }

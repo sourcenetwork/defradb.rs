@@ -8,10 +8,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "SSE loss and error delivery",
         name: "INV_DetectedLossEnds / INV_ErrorForwarded / LossEndsStream",
         axis: Tla,
-        anchor: "crates/foundation/events/src/channel_bus.rs ChannelBus::publish_raw; crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/surfaces/http/tests/graphql_sse_recovery.rs",
+        anchor: "crates/foundation/events/src/channel_bus.rs ChannelBus::publish_raw; crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/surfaces/http/tests/integration/graphql_sse_recovery.rs",
         model_ref: "MC_SseDelivery_{Green,Red_*}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/surfaces/http/tests/graphql_sse_recovery.rs overflow_ends_the_graphql_stream_before_a_queued_result, query_error_is_delivered_even_without_rows",
+        bound_by: "crates/surfaces/http/tests/integration/graphql_sse_recovery.rs overflow_ends_the_graphql_stream_before_a_queued_result, query_error_is_delivered_even_without_rows",
     },
     Property {
         family: "SSE loss and error delivery",
@@ -20,7 +20,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/foundation/events/src/channel_bus.rs ChannelBus::publish_raw; crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/engine/query/src/executor.rs QueryResponseError::from_query_error",
         model_ref: "SseDelivery (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/foundation/events/tests/unit/channel_bus.rs overflow_wakes_reader_that_drained_before_loss_was_recorded, ordinary_raw_subscription_remains_open_after_overflow; crates/surfaces/http/tests/graphql_sse_recovery.rs typed_permission_refusal_keeps_its_code_in_the_graphql_stream",
+        bound_by: "crates/foundation/events/tests/unit/channel_bus.rs overflow_wakes_reader_that_drained_before_loss_was_recorded, ordinary_raw_subscription_remains_open_after_overflow; crates/surfaces/http/tests/integration/graphql_sse_recovery.rs typed_permission_refusal_keeps_its_code_in_the_graphql_stream",
     },
     Property {
         // A subscription is subscribed first and checked once through the
@@ -34,7 +34,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/entry-points/ffi/src/query/exec.rs subscribe; crates/engine/query/src/subscription.rs open_failure, update_refused; crates/engine/query/src/error.rs QueryError::is_invalid_request; tools/integration-test/src/actions/query/subscription.rs SubscriptionRequest::open",
         model_ref: "MC_SubscriptionOpenCheck_{Green,Red_SkipCheck,Red_CheckThenSubscribe,Red_CheckIgnoresClosing,Red_TransientRefuses,Red_UpdateDropsInvalid}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/surfaces/http/tests/graphql_sse_recovery.rs a_subscription_the_plain_path_refuses_sends_its_error_then_completes, a_transient_failure_at_open_keeps_the_stream; crates/engine/query/tests/filter_shape_checks.rs a_failed_lookup_does_not_make_the_request_invalid, a_bad_cursor_argument_makes_the_request_invalid; crates/engine/query/src/subscription.rs only_an_invalid_request_refuses_an_update; crates/surfaces/http/tests/sse_ends_when_closing.rs a_graphql_subscription_ends_when_its_edge_closes; tools/integration-test/tests/testo/subscription/with_filter_unknown.rs subscription_with_an_unknown_filter_field_is_refused_on_open, subscription_with_a_valid_filter_variable_streams",
+        bound_by: "crates/surfaces/http/tests/integration/graphql_sse_recovery.rs a_subscription_the_plain_path_refuses_sends_its_error_then_completes, a_transient_failure_at_open_keeps_the_stream; crates/engine/query/tests/integration/filter_shape_checks.rs a_failed_lookup_does_not_make_the_request_invalid, a_bad_cursor_argument_makes_the_request_invalid; crates/engine/query/src/subscription.rs only_an_invalid_request_refuses_an_update; crates/surfaces/http/tests/integration/sse_ends_when_closing.rs a_graphql_subscription_ends_when_its_edge_closes; tools/integration-test/tests/testo/subscription/with_filter_unknown.rs subscription_with_an_unknown_filter_field_is_refused_on_open, subscription_with_a_valid_filter_variable_streams",
     },
     Property {
         family: "SSE loss and error delivery",
@@ -43,7 +43,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/engine/query/src/subscription.rs open_failure, update_refused; crates/entry-points/ffi/src/query/exec.rs subscribe",
         model_ref: "SseDelivery (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/surfaces/http/tests/graphql_sse_recovery.rs a_subscription_the_plain_path_refuses_sends_its_error_then_completes, a_transient_failure_at_open_keeps_the_stream; crates/engine/query/src/subscription.rs only_an_invalid_request_refuses_an_update",
+        bound_by: "crates/surfaces/http/tests/integration/graphql_sse_recovery.rs a_subscription_the_plain_path_refuses_sends_its_error_then_completes, a_transient_failure_at_open_keeps_the_stream; crates/engine/query/src/subscription.rs only_an_invalid_request_refuses_an_update",
     },
     Property {
         // A write's event carries its request's origin tag from the moment
@@ -70,7 +70,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/query/src/subscription.rs subscription_accepts_collection, subscription_collection_name, subscription_collection_filter; crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse, subscription_collection_id; crates/entry-points/ffi/src/query/exec.rs subscribe; crates/foundation/events/src/event.rs Update::observation_collection_id",
         model_ref: "MC_SubscriptionCollection_{Green,Red_ByVersionId,Red_SkipAll,Red_NoFilter}.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/subscription/with_collection.rs another_collections_update_is_skipped_before_its_query, a_merged_update_of_the_subscribed_collection_is_delivered, a_live_views_subscription_skips_no_source_update; crates/database/db/tests/stream/delivery.rs another_collections_update_runs_no_query_and_a_merge_of_its_own_does; crates/surfaces/http/tests/subscription_collection_skip.rs another_collections_update_runs_no_query, a_chunk_rebuild_or_merge_of_the_subscribed_collection_still_runs_its_query",
+        bound_by: "tools/integration-test/tests/testo/subscription/with_collection.rs another_collections_update_is_skipped_before_its_query, a_merged_update_of_the_subscribed_collection_is_delivered, a_live_views_subscription_skips_no_source_update; crates/database/db/tests/stream/delivery.rs another_collections_update_runs_no_query_and_a_merge_of_its_own_does; crates/surfaces/http/tests/integration/subscription_collection_skip.rs another_collections_update_runs_no_query, a_chunk_rebuild_or_merge_of_the_subscribed_collection_still_runs_its_query",
     },
     Property {
         family: "SSE loss and error delivery",

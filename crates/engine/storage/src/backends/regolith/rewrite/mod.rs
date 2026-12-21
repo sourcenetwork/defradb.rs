@@ -66,7 +66,16 @@ pub(super) fn open(
     engine: Options,
     options: &RegolithStoreOptions,
 ) -> Result<OptimisticTransactionDb> {
-    open_with_steps(path, engine, options, &mut |_| {})
+    let env = options.files_env();
+    // A restore that took the directory after the look before the open
+    // fails the open on its lock: the restore's refusal says why.
+    let db = open_with_steps(path, engine, options, &mut |_| {})
+        .map_err(|error| super::backups::refused_open(&*env, path, error))?;
+    // A restore that took the directory after the look before the open and
+    // was cut short before the open took it left its mark: the store this
+    // open found is not whole (`defra.backup.store.restore.live`).
+    super::backups::refuse_cut_short(&*env, path)?;
+    Ok(db)
 }
 
 fn open_with_steps(
@@ -81,6 +90,7 @@ fn open_with_steps(
     if !Arc::ptr_eq(&env, &regolith::env::std_env()) {
         return open_engine(path, engine);
     }
+    super::backups::refuse_restoring(&*env, path)?;
     super::foreign::refuse_badger(path)?;
     let names = Names::new(path)?;
     let mut lock = None;
@@ -128,18 +138,17 @@ fn open_with_steps(
 /// when there is no store yet or its files are sealed: only this release
 /// seals them, and it never writes wrapper values.
 fn look(path: &Path, engine: &Options) -> Result<Option<Db>> {
-    match std::fs::read_dir(path) {
-        Ok(entries) => {
-            if entries.into_iter().next().is_none() {
-                return Ok(None);
-            }
-        }
+    // Embedders can place their own metadata in the data directory before
+    // creating the database. Only the engine manifest identifies a store.
+    let manifest = path.join("MANIFEST");
+    match std::fs::symlink_metadata(&manifest) {
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(Error::Io(
                 crate::corekv::IoFailure::from(error).with_context(format!(
-                    "failed to read the store folder '{}'",
-                    path.display()
+                    "failed to inspect the store manifest '{}'",
+                    manifest.display()
                 )),
             ))
         }

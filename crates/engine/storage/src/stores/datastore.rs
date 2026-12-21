@@ -39,6 +39,12 @@ impl Store for Datastore {
         self.store.crdts()
     }
 
+    /// Forwards the limit the wrapped store enforces, so a caller never takes a
+    /// value the backend refuses.
+    fn max_value_size(&self) -> Option<usize> {
+        self.store.max_value_size()
+    }
+
     async fn allocate(&self, key: &[u8], count: u64) -> Result<std::ops::Range<u64>> {
         self.store.allocate(key, count).await
     }
@@ -403,4 +409,4 @@ impl Txn for DatastoreTxn {
     }
 }
 
-// Tests extracted to crates/engine/storage/tests/datastore_tests.rs
+// Tests extracted to crates/engine/storage/tests/integration/datastore_tests.rs

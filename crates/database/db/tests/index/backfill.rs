@@ -82,7 +82,7 @@ fn creating_a_vector_index_backfills_every_document() {
             let mut view = datastore.clone();
             let kv = KvNodeStore::new(&mut view, COLLECTION_SHORT_ID, index_id, 0);
             let mut ids = Vec::new();
-            kv.iterate_nodes(|node| {
+            kv.iterate_nodes(&mut |node| {
                 assert_eq!(
                     node.vector.len(),
                     DIMENSIONS as usize,
@@ -105,6 +105,76 @@ fn creating_a_vector_index_backfills_every_document() {
             );
         }
         txn.commit().await.unwrap();
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.vector.json")]
+fn json_vectors_are_whole_on_backfill_write_and_reindex() {
+    use db::index::vector::index::VectorIndex;
+    use db::AutoCommitMutator;
+    use query::DocMutator;
+    use std::sync::Arc;
+
+    workers::block_on(async {
+        let db = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type docs { embedding: JSON }",
+        )
+        .await
+        .unwrap();
+        let mutator = AutoCommitMutator::new(db.clone());
+        let collection = db.require_collection("docs").unwrap();
+        let before = Document::from_json_str(
+            r#"{"embedding":[1.5,0.0,0.0,0.0]}"#,
+            collection.schema_arc(),
+        )
+        .unwrap();
+        let before = mutator.create("docs", before).await.unwrap().doc_id;
+        let desc = db
+            .create_index(
+                "docs",
+                Some("by_embedding"),
+                vec![IndexedFieldDescription {
+                    name: "embedding".into(),
+                    descending: false,
+                }],
+                vector_kind(),
+            )
+            .await
+            .unwrap();
+        let collection = db.require_collection("docs").unwrap();
+        let index = VectorIndex::try_new(collection.resolved_root_id(), desc).unwrap();
+        let mut after = Document::new(collection.schema_arc());
+        after
+            .set(
+                "embedding",
+                NormalValue::Json(serde_json::json!([0, 1, 0, 0])),
+            )
+            .unwrap();
+        let after = mutator.create("docs", after).await.unwrap().doc_id;
+
+        for rebuild in [false, true] {
+            if rebuild {
+                db.reindex_collection_with_migrations("docs").await.unwrap();
+            }
+            let txn = db.new_txn(true).await.unwrap();
+            let mut view = txn.datastore().unwrap();
+            let system = txn.systemstore().unwrap();
+            let hits = index
+                .search(&mut view, &[1.0f64, 0.0, 0.0, 0.0], 2, None)
+                .await
+                .unwrap();
+            assert_eq!(hits.len(), 2);
+            for (hit, doc) in hits.iter().zip([&before, &after]) {
+                assert_eq!(
+                    Some(hit.id.0),
+                    collection.resolve_doc_short_id(&system, doc).await.unwrap()
+                );
+            }
+        }
     })
     .unwrap()
 }
@@ -152,7 +222,7 @@ fn backfill_skips_documents_without_a_vector() {
             let mut view = datastore.clone();
             let kv = KvNodeStore::new(&mut view, COLLECTION_SHORT_ID, desc.id, 0);
             let mut ids = Vec::new();
-            kv.iterate_nodes(|node| {
+            kv.iterate_nodes(&mut |node| {
                 ids.push(node.id);
                 Ok(())
             })
@@ -207,7 +277,7 @@ fn merged_documents_are_indexed() {
             let mut view = datastore.clone();
             let kv = KvNodeStore::new(&mut view, COLLECTION_SHORT_ID, desc.id, 0);
             let mut ids = Vec::new();
-            kv.iterate_nodes(|node| {
+            kv.iterate_nodes(&mut |node| {
                 ids.push(node.id);
                 Ok(())
             })
@@ -351,7 +421,7 @@ where
 {
     let kv = KvNodeStore::new(view, COLLECTION_SHORT_ID, index_id, 0);
     let mut ids = Vec::new();
-    kv.iterate_nodes(|node| {
+    kv.iterate_nodes(&mut |node| {
         ids.push(node.id);
         Ok(())
     })

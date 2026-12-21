@@ -1,5 +1,5 @@
 //! Go wire paths, defined once because the router, the CLI and Go's client all
-//! have to agree on them. `tests/go_route_paths.rs` proves each one resolves.
+//! have to agree on them. `tests/integration/go_route_paths.rs` proves each one resolves.
 
 /// The API prefixes the router mounts, oldest version first.
 ///

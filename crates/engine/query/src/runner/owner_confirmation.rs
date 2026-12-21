@@ -12,22 +12,20 @@
 
 use defra_core::RequestContext;
 
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 use crate::error::TransactionError;
 use crate::prepared::PreparedInputMemo;
-use crate::txn::{TransactionHandle, TransactionRegistry};
+use crate::txn::TransactionHandle;
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Commit `handle`, confirming first what its transaction was told by the
     /// provider. The look and the commit are one step where the transaction
     /// lives, so a transaction told nothing commits as it always did; on a
     /// provider that joins transactions there is nothing to look at. A
     /// provider that cannot be reached refuses the commit retryably, with
-    /// nothing committed and the transaction still open.
+    /// nothing committed. A direct `QueryExecutor` caller retains the handle
+    /// for another commit or discard only. A `TransactionGuard` abandons it
+    /// when its consuming commit fails.
     pub(super) async fn commit_confirming(
         &self,
         context: &RequestContext,
@@ -59,8 +57,7 @@ where
             .map_err(|error| {
                 TransactionError::execution(format!(
                     "the document ACP provider could not confirm the owners this transaction \
-                     was told, so nothing was committed and the transaction is still open; \
-                     commit it again: {error}"
+                     was told, so nothing was committed: {error}"
                 ))
             })?;
         let confirmations = requests

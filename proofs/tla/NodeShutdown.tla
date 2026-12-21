@@ -122,8 +122,8 @@
 \*                   neither a client that goes away nor a timeout ends the
 \*                   request's admission before its handler ends. Regression:
 \*                   a_transaction_committed_during_shutdown_is_refused_or_keeps_its_head_marker
-\*                   in crates/entry-points/defra-node/tests/commit_during_shutdown.rs, and
-\*                   crates/surfaces/http/tests/request_admission.rs;
+\*                   in crates/entry-points/defra-node/tests/integration/commit_during_shutdown.rs, and
+\*                   crates/surfaces/http/tests/integration/request_admission.rs;
 \*   CommitsAdmitted crates/entry-points/defra-node/src/lib.rs Node::as_request, through
 \*                   which Node::new_txn, TxnNode::commit, NodeCore::execute_as
 \*                   and the unsigned
@@ -139,7 +139,7 @@
 \*                   ends the registry's transactions after the node's drain
 \*                   and before close_database. Regression:
 \*                   a_transaction_left_open_by_a_refused_commit_does_not_stall_shutdown
-\*                   in crates/entry-points/defra-node/tests/commit_during_shutdown.rs;
+\*                   in crates/entry-points/defra-node/tests/integration/commit_during_shutdown.rs;
 \*   SweepsHeld      crates/surfaces/p2p-adapter/src/pinc_peer/shutdown.rs
 \*                   PincPeerShutdown::shutdown, which aborts and awaits each
 \*                   sweep it holds when P2P shuts down. PincPeer::start
@@ -151,7 +151,7 @@
 \*                   drop(start_orphan_sweep(..)), which left the sweep running
 \*                   on the pool until the workers stopped. Regression:
 \*                   shutdown_ends_a_sweep_held_in_a_merge_before_the_store_closes
-\*                   in crates/entry-points/defra-node/tests/pinc_sweep_shutdown.rs;
+\*                   in crates/entry-points/defra-node/tests/integration/pinc_sweep_shutdown.rs;
 \*   CloseWaitsForCalls crates/engine/storage/src/backends/regolith/store.rs
 \*                   RegolithStore::close, whose quiesce waits, up to the
 \*                   close timeout, for every transaction and commit still
@@ -183,7 +183,7 @@
 \*                   stop_waits_for_a_running_blocking_job_to_drop_what_it_holds
 \*                   in crates/foundation/workers/src/pool/tests.rs and
 \*                   a_node_closed_and_reopened_two_hundred_times_never_finds_its_cache_locked
-\*                   in crates/entry-points/defra-node/tests/compiled_queries.rs.
+\*                   in crates/entry-points/defra-node/tests/integration/compiled_queries.rs.
 
 EXTENDS Naturals  \* numbers, for comparing step positions
 

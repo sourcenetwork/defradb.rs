@@ -17,7 +17,7 @@
 -- crates/database/db/src/definition/migration/reindex/page.rs: ReindexPage::walk;
 -- crates/database/db/src/index/manager/value_extraction.rs: IndexManager::
 -- expand_value_for_indexing and encode_index_key.
--- Regressions: crates/building-blocks/document/tests/datetime_array_tests.rs
+-- Regressions: crates/building-blocks/document/tests/integration/datetime_array_tests.rs
 -- (a_stored_datetime_array_loads_as_times, a_stored_empty_json_array_loads_as_an_empty_time_array,
 -- a_stored_null_element_json_array_loads_as_nillable_times, a_non_rfc3339_element_keeps_the_stored_array,
 -- a_retyped_time_array_renders_its_shortest_fraction); crates/database/db/tests/

@@ -157,10 +157,10 @@ fn writable_provider_reflects_uncommitted_ddl_and_migration() {
         // without requiring a committed entry.
         let inline_schema = CollectionVersion::new("InlineCol", "inline-v1", "inline-c1", vec![]);
         let inline_bytes = serde_json::to_vec(&inline_schema).unwrap();
-        let inline_root_id =
-            crate::collection::ensure_persisted_collection_short_id(&system, "inline-c1")
-                .await
-                .unwrap();
+        let inline_root_id = db
+            .ensure_persisted_collection_short_id(&system, "inline-c1")
+            .await
+            .unwrap();
         system
             .set(&CollectionNameKey::new("InlineCol").bytes(), &inline_bytes)
             .await

@@ -1,16 +1,12 @@
 //! Moving a document to another owner on the node's own document ACP.
 
 use identity::Did;
-use zanzibar::store::ZanzibarStore;
 use zanzibar::types::Relationship;
 
 use super::{ZanzibarDocumentACP, OWNER_RELATION};
 use crate::error::{Error, Result};
 
-impl<S> ZanzibarDocumentACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl ZanzibarDocumentACP {
     /// Replace the owner tuple of one object, held by `actor` alone, with
     /// one naming `new_owner`, in the store this ACP writes through (the
     /// caller's transaction when it joins one). Every other relationship on

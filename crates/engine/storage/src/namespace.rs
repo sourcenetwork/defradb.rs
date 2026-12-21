@@ -146,6 +146,12 @@ impl Store for NamespacedStore {
         self.store.crdts()
     }
 
+    /// Forwards the limit the wrapped store enforces, so a caller never takes a
+    /// value the backend refuses.
+    fn max_value_size(&self) -> Option<usize> {
+        self.store.max_value_size()
+    }
+
     async fn allocate(&self, key: &[u8], count: u64) -> Result<std::ops::Range<u64>> {
         self.store
             .allocate(&self.namespace.prefix_key(key), count)
@@ -565,4 +571,4 @@ impl Iterator for NamespacedIterator {
     }
 }
 
-// Tests extracted to crates/engine/storage/tests/namespace_tests.rs
+// Tests extracted to crates/engine/storage/tests/integration/namespace_tests.rs

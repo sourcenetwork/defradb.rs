@@ -6,7 +6,7 @@ set -euo pipefail
 # metadata must not prevent Ubuntu packages from being refreshed. Build a
 # request-local source set instead of mutating the runner's global APT
 # configuration.
-unneeded_sources='deb\.nodesource\.com|dl\.google\.com/linux/chrome'
+unneeded_sources='deb\.nodesource\.com|dl\.google\.com/linux/chrome|packages\.microsoft\.com'
 filtered_root="$(mktemp -d)"
 trap 'rm -rf "${filtered_root}"' EXIT
 mkdir -p "${filtered_root}/sources.list.d"

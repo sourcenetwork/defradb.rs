@@ -83,7 +83,9 @@ An FFI identity made from a bearer token (`defra_identity_new_from_bearer_token`
 # `defra.auth.pg_session`: A Postgres-wire session lasts as long as its login token
 
 - **Parents:** ["defra.auth"]
-- **Scenarios:** ["a_session_ends_when_its_login_token_expires", "a_session_its_token_ends_drops_its_open_transaction", "a_statement_carries_its_session_expiry_to_dispatch"]
+- **Scenarios:** ["a_session_ends_when_its_login_token_expires", "a_session_its_token_ends_drops_its_open_transaction", "a_statement_carries_its_session_expiry_to_dispatch", "pg_compat::prepared::expired_describe_ends_the_session"]
+
+An expired session also rejects `Describe` for a prepared statement or a bound portal with `FATAL`, SQLSTATE `28000`, `auth token has expired`.
 
 A Postgres-wire login checks its token like any other surface, then keeps the token's `exp` for the session. Every statement checks it first: a statement made at or after `exp` does not run, and the session ends with a `FATAL` error, SQLSTATE `28000`, `auth token has expired`, which closes the connection. A transaction the session had open is dropped with it, uncommitted, as a `ROLLBACK` would. A statement made before `exp` carries it to the database as an HTTP request does: one that reaches dispatch at or after `exp`, after waiting on a collection lookup or a busy worker, is refused with `request authorization expired before dispatch`. A client that keeps a session open for long logs in with a token minted for as long as it needs (`defra.auth.token_command`). An anonymous session has no token and does not expire.
 
