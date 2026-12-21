@@ -24,6 +24,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
-          command: check advisories
+          tool: cargo-deny@0.22.2
+      - run: cargo deny --all-features check advisories

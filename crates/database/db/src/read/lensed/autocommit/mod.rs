@@ -271,6 +271,15 @@ impl DocFetcher for LensedAutoCommitFetcher {
             .await
     }
 
+    async fn index_candidate_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+    ) -> query::error::Result<Option<Vec<u64>>> {
+        self.index_candidate_short_ids_impl(collection_name, params)
+            .await
+    }
+
     async fn index_entries_outside(
         &self,
         collection_name: &str,
@@ -349,22 +358,37 @@ impl DocFetcher for LensedAutoCommitFetcher {
             .await
     }
 
-    async fn search_fulltext_scored(
+    async fn search_fulltext_scored_within(
         &self,
         collection_name: &str,
         field_name: &str,
         query: &str,
+        candidates: Option<&[u64]>,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
         let txn = self.db.new_txn(true).await.map_err(|e| {
             query::error::QueryError::execution(format!("failed to create txn: {}", e))
         })?;
-        let result = crate::read::fulltext::search(&txn, collection_name, field_name, query).await;
+        let result =
+            crate::read::fulltext::search(&txn, collection_name, field_name, query, candidates)
+                .await;
         let _ = txn.discard();
         result
     }
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
         self.get_view_cache_items_impl(collection_id).await
+    }
+
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::ViewCacheStream>>> {
+        let txn = self.db.new_txn(true).await.map_err(|error| {
+            query::error::QueryError::execution(format!("failed to create txn: {error}"))
+        })?;
+        let stream =
+            crate::read::view_cache::DbViewCacheStream::open_owned(txn, collection_id).await?;
+        Ok(Some(Box::new(stream)))
     }
 
     /// Read at node access control's own snapshot, for a write's preparation

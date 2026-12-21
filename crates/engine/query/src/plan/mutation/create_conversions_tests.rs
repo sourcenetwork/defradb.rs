@@ -7,6 +7,20 @@ use serde_json::json;
 use super::json_to_normal_value_with_kind;
 
 #[test]
+fn stored_json_depth_error_survives_mutation_conversion() {
+    let value = document::NormalValue::UnrenderableJson(Default::default());
+    let error = super::normal_value_to_json(&value).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        document::Error::StoredJsonTooDeep.to_string()
+    );
+    assert!(matches!(
+        error,
+        crate::QueryError::Document(document::Error::StoredJsonTooDeep)
+    ));
+}
+
+#[test]
 fn non_nillable_scalar_array_rejects_null_element() {
     for kind in [
         ScalarArrayKind::BoolArray,

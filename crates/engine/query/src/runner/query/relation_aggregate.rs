@@ -9,9 +9,8 @@ use serde_json::Value as JsonValue;
 use crate::error::Result;
 use crate::mapper::{AggregateTarget, AggregateType, Requestable, Select};
 use crate::plan::aggregate::{Extreme, Extremum, SumTotal};
-use crate::txn::TransactionRegistry;
 
-use super::super::{DocFetcher, QueryRunner};
+use super::super::QueryRunner;
 
 /// Order exact numbers (so a `MAX` of `2^53 + 1` is above `2^53`) and actual
 /// strings, not their JSON encodings. A null sorts below every value.
@@ -30,11 +29,7 @@ fn order(value: &JsonValue, expected: &JsonValue) -> std::cmp::Ordering {
     }
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Compute aggregate values from joined relation data.
     ///
     /// For each relation-based aggregate (e.g., _count(books: {})), this function:

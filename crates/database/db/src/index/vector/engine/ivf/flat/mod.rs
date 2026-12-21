@@ -34,7 +34,7 @@ use crate::index::vector::engine::ivf::{self, TrainedState};
 use crate::index::vector::engine::trained_cache::TrainedCache;
 use crate::index::vector::quantize::Centroids;
 use crate::index::vector::store::{NodeId, VectorNodeStore};
-use defra_core::vector::{Element, Metric};
+use defra_core::vector::Metric;
 
 /// A coarse-partitioned index whose lists hold full-precision vectors.
 #[derive(Debug, Clone)]
@@ -134,6 +134,10 @@ where
         EngineKind::IvfFlat
     }
 
+    fn metric(&self) -> Metric {
+        self.metric
+    }
+
     /// The vector is always stored, trained or not: it is what a rebuild reads
     /// and what keeps the index exact until one happens.
     ///
@@ -142,20 +146,17 @@ where
     /// holds the vector of whatever was assigned to it, so a stale one
     /// returns the document a second time, ranked at a distance it no longer
     /// has.
-    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
-    where
-        E: Element,
-    {
+    async fn insert_prepared(&mut self, id: NodeId, vector: Vec<f32>) -> Result<()> {
         let trained = self.trained().await?;
 
-        // Read before the write, because `staging.insert` overwrites the node
+        // Read before the write, because `staging.insert_prepared` overwrites the node
         // and the old vector is what names the list to clear.
         let previous = match trained {
             Some(_) => self.store().get_node(id).await?,
             None => None,
         };
 
-        self.staging.insert(id, vector).await?;
+        self.staging.insert_prepared(id, vector).await?;
 
         if let Some(state) = trained {
             let stored =
@@ -212,19 +213,15 @@ where
         self.build().await.map(|_| ())
     }
 
-    async fn search_where<E, A>(
+    async fn search_prepared(
         &self,
-        query: &[E],
+        query: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
-    ) -> Result<Vec<Neighbor>>
-    where
-        E: Element,
-        A: Admit,
-    {
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
         match self.trained().await? {
-            None => self.staging.search_where(query, k, effort, admit).await,
+            None => self.staging.search_prepared(query, k, effort, admit).await,
             Some(state) => self.search_lists(&state, query, k, effort, admit).await,
         }
     }

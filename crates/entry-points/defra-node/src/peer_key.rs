@@ -1,4 +1,4 @@
-//! The node's peer key: the Ed25519 seed its pinc peer id comes from.
+//! The node's peer key: the Ed25519 seed its hybrid pinc identity is derived from.
 //!
 //! An application keyring keeps new peer keys outside the database. Without
 //! one, the existing peerstore-backed identity remains supported.
