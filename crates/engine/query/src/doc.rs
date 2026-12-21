@@ -26,6 +26,9 @@ pub struct Doc {
     pub collection_version_id: Option<String>,
     /// Number of stored fields from the original document (for fieldFetches metrics)
     pub stored_field_count: usize,
+    /// A selected JSON field cannot be rendered. Only the output path may
+    /// defer its error until after the row passes filtering and permissions.
+    pub(crate) unrenderable_json: bool,
 }
 
 impl Doc {
@@ -37,6 +40,7 @@ impl Doc {
             status: DocStatus::Active,
             collection_version_id: None,
             stored_field_count: 0,
+            unrenderable_json: false,
         }
     }
 
@@ -48,6 +52,7 @@ impl Doc {
             status: DocStatus::Active,
             collection_version_id: None,
             stored_field_count: 0,
+            unrenderable_json: false,
         }
     }
 
@@ -92,13 +97,7 @@ impl Doc {
 
     /// Clone the document
     pub fn deep_clone(&self) -> Self {
-        Self {
-            hidden: self.hidden,
-            fields: self.fields.clone(),
-            status: self.status,
-            collection_version_id: self.collection_version_id.clone(),
-            stored_field_count: self.stored_field_count,
-        }
+        self.clone()
     }
 
     /// Mark as deleted

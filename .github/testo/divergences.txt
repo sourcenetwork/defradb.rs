@@ -6,6 +6,10 @@
 # - an entry a pull request adds is printed as a warning naming that pull request.
 # A test belongs here or in known-failures/go-http.txt, never both.
 
+# Rust does not validate compared fields of other candidates when an indexed
+# upsert adds after ACP hides its raw match; Go conflicts on the crossing write.
+testo index::update_filter_candidates::acp::a_hidden_index_match_does_not_block_an_upsert_add
+
 # Go refuses indexes on accumulated counter fields, so it cannot create the
 # schema for the indexed truncate case. The unindexed case still runs on Go.
 testo collection::truncate::under_writers::truncate_finishes_while_writers_update_the_collection
@@ -22,6 +26,14 @@ testo txn::patch_collection::txn_failed_patch_rolls_back_only_its_own_changes
 # Go accepts removing this indexed field; Rust refuses it. Go's indexed-field
 # patch behavior is tracked at https://github.com/sourcenetwork/defradb/issues/4722.
 testo index::remove_indexed_field::removing_an_indexed_field_names_the_index_and_keeps_the_collection_usable
+# Go accepts a patch adding a `Blob` field with no piece settings, and its `Blob` is
+# the nillable blob, kind 13; Rust refuses it with "@pieces is required on a Blob field",
+# since every `Blob` field states how it is cut.
+testo collection_version::updates::add::field::kind::blob::collection_version_updates_add_field_kind_blob
+# Same refusal, by the kind's numeric ID with a document added to the collection afterwards.
+testo collection_version::updates::add::field::kind::blob::collection_version_updates_add_field_kind_blob_with_add
+# Same refusal, with the kind by name and a document added to the collection afterwards.
+testo collection_version::updates::add::field::kind::blob::collection_version_updates_add_field_kind_blob_substitution_with_add
 # Rust names the missing path ("path /Foo/Fields does not exist"); Go reports "add operation does not apply: doc is missing path".
 testo collection_version::updates::add::simple::collection_version_updates_add_simple_errors_adding_unsupported_collection_prop
 # Rust names the missing path ("path /Foo does not exist"); Go reports "add operation does not apply: doc is missing path".
@@ -31,6 +43,9 @@ testo collection_version::updates::add::simple::collection_version_updates_add_s
 testo view::simple::with_multiple_sources::add_view_with_two_source_selections_fails_and_creates_no_view
 # When the source collection is removed, Go reports "collection not found" and clears the previous cached rows.
 testo view::simple::refresh_atomic::failed_refresh_preserves_previous_rows
+# Rust filters a view's rows with comparison operators on its fields; Go's view filter input has no `_gte` on the
+# view's Int field and refuses the query ("In field \"_gte\": Unknown field").
+testo view::simple::streaming_cache::materialized_view_filters_orders_and_limits_a_large_cache
 # Rust stamps a migrated document only when every transition on its path ran a transform; Go stamps a partial read, so the
 # field a later lens sets comes back null (sourcenetwork/defradb#4736).
 testo issues::t_3044::indexed_collection_query_after_two_lenses_returns_migrated_fields
@@ -186,6 +201,16 @@ testo explain::execute::vector_index_fetches::ivfflat_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ivfpq_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
+# Go clears the previous cache on a failed refresh. Rust restores it.
+testo txn::view_materialization::failed_autocommit_refresh_keeps_the_previous_cache
+# Go clears the previous cache outside the explicit transaction and can conflict at commit. Rust restores the statement savepoint.
+testo txn::view_materialization::failed_refresh_in_txn_keeps_the_cache_and_earlier_writes
+# Go rejects the missing source during query validation before starting a refresh.
+# Rust reaches the build, rolls back the view and records the failed refresh action.
+testo txn::view_materialization::failed_autocommit_add_view_leaves_a_visible_action
+# Go's autocommit refresh waits on the collection lock the open transaction holds, so the request times out after 30s.
+# Rust refreshes from committed state at once, and the transaction's commit then conflicts and keeps the newer cache.
+testo txn::view_materialization::explicit_refresh_conflict_preserves_the_newer_cache
 # Go's HNSW misses the only matching vector inserted after 100 identical vectors.
 testo query::simple::with_similarity_hnsw_repeated_vectors::hnsw_finds_a_distinct_match_beyond_the_search_breadth
 
@@ -260,3 +285,24 @@ testo collection_version::updates::replace::branchable::col_version_update_repla
 testo net::sync::collection_version::branchable_definition::a_peer_that_only_syncs_a_branchable_definition_holds_it_branchable
 testo query::commits::branchables::simple::query_commits_branchables_with_all_fields
 testo query::commits::branchables::field_id::query_commits_branchables_with_field_name_filter
+# Rust's indexed filter update decides on the documents its whole filter matches; Go reports a transaction conflict for a concurrent write of a document the index names and the filter rejects.
+testo index::update_filter_candidates::two_indexed_filter_updates_of_different_documents_both_commit
+testo index::update_filter_candidates::indexed_filter_updates_of_different_documents_all_commit
+testo index::update_filter_candidates::a_document_that_starts_matching_is_left_out_of_an_indexed_filter_update
+# Rust's indexed filter delete and upsert decide on the document they match, and an upsert that adds on the fields its filter compares; Go reports a transaction conflict for a concurrent write of a document the index names.
+testo index::update_filter_candidates::an_indexed_filter_delete_commits_beside_a_write_of_a_rejected_candidate
+testo index::update_filter_candidates::an_indexed_filter_upsert_commits_beside_a_write_of_a_rejected_candidate
+testo index::update_filter_candidates::an_indexed_filter_upsert_that_adds_commits_beside_a_write_of_another_field
+# Go's `Commit` type has no `status` field, so a deleted document's delete composite is only an empty `_C` commit there;
+# Rust shows a composite commit's status (`ACTIVE` or `DELETED`) and null on field and collection commits.
+testo query::commits::with_status::status_marks_the_delete_composite_and_leaves_field_commits_null
+testo query::commits::with_status::version_shows_each_composite_status
+testo query::commits::with_status::branchable_collection_commits_have_no_status
+testo query::commits::with_status::commit_status_introspects_as_an_enum
+# Go v1.2.0 has no JSON CRDT type (`@crdt(type: json)` is refused as an invalid CRDTType), so it cannot create the schema; Rust merges JSON per path.
+testo mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch
+# Go ignores `order` on a nested `links`/`heads` selection in `_version` (ASC and DESC come back in the same
+# order); Rust honours it.
+testo query::simple::with_version_nested::version_orders_a_nested_selection_and_names_its_type
+# Go names a commit signature's `__typename` "signature", not its schema type `Signature`; Rust returns the type name.
+testo query::simple::with_version_nested::version_renders_the_commit_signature

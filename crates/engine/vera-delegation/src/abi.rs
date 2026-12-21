@@ -1,12 +1,25 @@
 //! The ACP precompile a policy command is submitted to.
 
-use alloy_primitives::{address, Address};
+use alloy_primitives::{address, Address, Bytes};
+use alloy_sol_types::SolCall as _;
 
 pub use vera_modules::acp::abi::IAcp;
 
 /// The address of vera.rs's ACP precompile, `0x0810`: vera.rs's client
 /// names the same one.
 pub const ACP_ADDRESS: Address = address!("0000000000000000000000000000000000000810");
+
+/// Encode creation of a policy from the short YAML representation.
+pub fn create_policy_calldata(token: String, policy: &str, nonce: [u8; 32]) -> Bytes {
+    IAcp::bearerCreatePolicyCall {
+        bearerToken: token,
+        policy: policy.as_bytes().to_vec().into(),
+        marshalType: 1,
+        nonce: nonce.into(),
+    }
+    .abi_encode()
+    .into()
+}
 
 #[cfg(test)]
 mod tests {

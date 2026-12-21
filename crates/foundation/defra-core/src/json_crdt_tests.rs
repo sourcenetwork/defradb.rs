@@ -10,6 +10,12 @@ struct SimBlock {
     ops: Vec<JsonOp>,
 }
 
+impl Frontier {
+    fn value(&self) -> Value {
+        self.materialize().unwrap().unwrap_or(Value::Null)
+    }
+}
+
 struct Sim {
     blocks: Vec<SimBlock>,
 }
@@ -80,7 +86,7 @@ fn op(path: &[&str], edit: JsonEdit) -> JsonOp {
 /// What a frontier reads as: its value and its conflicts. Two peers holding
 /// the same blocks agree on both, whatever order they merged them in.
 fn view(frontier: &Frontier) -> (Option<Value>, Vec<Conflict>) {
-    (frontier.materialize(), frontier.conflicts())
+    (frontier.materialize().unwrap(), frontier.conflicts())
 }
 
 fn create(sim: &mut Sim, value: Value) -> usize {
@@ -332,6 +338,7 @@ fn a_replay_of_the_whole_dag_matches_merging_it_block_by_block() {
                 data: encode_ops(&sim.blocks[b].ops).unwrap(),
             })
             .collect(),
+        &|_| false,
     )
     .unwrap();
     assert_eq!(view(&replayed).0, view(&sim.merge(&[root, y, x, z])).0);
@@ -541,4 +548,136 @@ trait DeltaPerOpCallback: Fn(&[u8]) -> bool {}
 impl<CallbackImplementation> DeltaPerOpCallback for CallbackImplementation where
     CallbackImplementation: Fn(&[u8]) -> bool + ?Sized
 {
+}
+
+fn path_of(depth: usize) -> Path {
+    (0..depth).map(|index| format!("k{index}")).collect()
+}
+
+/// A block's bytes written without the checked encoder, as a peer could send
+/// them.
+fn raw_ops(ops: &[JsonOp]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(ops, &mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn a_path_of_the_limit_decodes() {
+    // The limit is 128 nested containers: a path of 128 segments holds a
+    // scalar at its end, and a map there would be a 129th.
+    let ops = vec![JsonOp {
+        path: path_of(MAX_JSON_PATH_DEPTH),
+        edit: JsonEdit::Set(json!(7)),
+    }];
+    assert_eq!(decode_ops(&raw_ops(&ops)).unwrap(), ops);
+
+    for edit in [JsonEdit::Map, JsonEdit::Set(json!([]))] {
+        let bytes = raw_ops(&[JsonOp {
+            path: path_of(MAX_JSON_PATH_DEPTH),
+            edit,
+        }]);
+        let error = decode_ops(&bytes).expect_err("it builds one container too many");
+        assert!(
+            matches!(error, Error::JsonPathTooDeep { depth, limit }
+                if depth == MAX_JSON_PATH_DEPTH + 1 && limit == MAX_JSON_PATH_DEPTH),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_path_one_past_the_limit_is_refused() {
+    let depth = MAX_JSON_PATH_DEPTH + 1;
+    let bytes = raw_ops(&[
+        JsonOp {
+            path: vec!["a".to_string()],
+            edit: JsonEdit::Map,
+        },
+        JsonOp {
+            path: path_of(depth),
+            edit: JsonEdit::Set(json!(1)),
+        },
+    ]);
+    let error = decode_ops(&bytes).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("JSON value nests {depth} containers; maximum is {MAX_JSON_PATH_DEPTH}")
+    );
+    assert!(matches!(
+        error,
+        Error::JsonPathTooDeep { depth: actual, limit } if actual == MAX_JSON_PATH_DEPTH + 1 && limit == MAX_JSON_PATH_DEPTH
+    ));
+}
+
+#[test]
+fn a_bounded_preview_reports_the_first_container_it_cannot_open() {
+    for op in [
+        JsonOp {
+            path: path_of(MAX_JSON_PATH_DEPTH + 1),
+            edit: JsonEdit::Set(json!(1)),
+        },
+        JsonOp {
+            path: path_of(MAX_JSON_PATH_DEPTH),
+            edit: JsonEdit::Set(json!([])),
+        },
+    ] {
+        let frontier = Frontier::default().local_delta(&[op], b"legacy", 1);
+        let mut path = Vec::new();
+        assert!(matches!(
+            frontier.materialize_with_path(&mut path),
+            Err(Error::JsonPathTooDeep { .. })
+        ));
+        assert_eq!(path, path_of(MAX_JSON_PATH_DEPTH));
+    }
+}
+
+#[test]
+fn a_delete_opens_no_containers_in_either_block_layout() {
+    let root = JsonOp {
+        path: Vec::new(),
+        edit: JsonEdit::Map,
+    };
+    let value = set(&["a"], json!(1));
+    let ops = [JsonOp {
+        path: path_of(MAX_JSON_PATH_DEPTH + 1),
+        edit: JsonEdit::Delete,
+    }];
+    let first = encode_ops(&[root, value]).unwrap();
+    for data in [encode_write(1, &ops).unwrap(), raw_ops(&ops)] {
+        assert_eq!(decode_ops(&data).unwrap(), ops);
+        let replayed = replay(
+            vec![
+                ReplayBlock {
+                    cid: vec![1],
+                    priority: 1,
+                    parents: vec![],
+                    data: first.clone(),
+                },
+                ReplayBlock {
+                    cid: vec![2],
+                    priority: 2,
+                    parents: vec![vec![1]],
+                    data,
+                },
+            ],
+            &|_| false,
+        )
+        .unwrap();
+        assert_eq!(replayed.value(), json!({"a": 1}));
+        assert_eq!(
+            replayed.entries().last().unwrap().seen,
+            vec![block_id(1, &[], &first)]
+        );
+    }
+}
+
+#[test]
+fn a_local_write_one_past_the_limit_is_refused() {
+    let ops = vec![JsonOp {
+        path: path_of(MAX_JSON_PATH_DEPTH + 1),
+        edit: JsonEdit::Map,
+    }];
+    assert!(encode_ops(&ops).is_err());
+    assert!(encode_write(1, &ops).is_err());
 }

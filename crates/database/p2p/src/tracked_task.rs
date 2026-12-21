@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use defra_core::thread_bounds::MaybeSend;
+use defra_core::thread_bounds::{MaybeBoxFuture, MaybeSend};
 use edge::Edge;
 use futures::future::select;
 use regolith::sync::Event;
@@ -44,25 +44,30 @@ impl Drop for MarkFinished {
     }
 }
 
-struct FinishedAfterDrop<F> {
+struct FinishedAfterDrop {
     // Field order also covers dropping the run future before its first poll.
-    future: F,
+    future: MaybeBoxFuture<'static, ()>,
     finished: MarkFinished,
 }
 
-impl<F> FinishedAfterDrop<F>
-where
-    F: Future<Output = ()>,
-{
+impl FinishedAfterDrop {
     async fn run(self, stopped: Arc<Event>) {
         let Self { future, finished } = self;
-        let _ = select(std::pin::pin!(future), std::pin::pin!(stopped.wait())).await;
+        let _ = select(future, std::pin::pin!(stopped.wait())).await;
         drop(finished);
     }
 }
 
 impl TrackedTask {
-    pub fn spawn(edge: &Edge, future: impl Future<Output = ()> + MaybeSend + 'static) -> Self {
+    pub fn spawn<F>(edge: &Edge, future: F) -> Self
+    where
+        F: Future<Output = ()> + MaybeSend + 'static,
+    {
+        Self::spawn_boxed(edge, Box::pin(future))
+    }
+
+    #[inline(never)]
+    pub(crate) fn spawn_boxed(edge: &Edge, future: MaybeBoxFuture<'static, ()>) -> Self {
         let finished = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(Event::new());
         let stopped = Arc::clone(&stop);
@@ -137,12 +142,17 @@ impl TrackedTaskSet {
 
     /// Spawn into the set, first dropping handles of tasks that have finished
     /// so the set tracks live work rather than every task ever spawned.
-    pub fn spawn(
-        &mut self,
-        future: impl Future<Output = ()> + MaybeSend + 'static,
-    ) -> TrackedAbort {
+    pub fn spawn<F>(&mut self, future: F) -> TrackedAbort
+    where
+        F: Future<Output = ()> + MaybeSend + 'static,
+    {
+        self.spawn_boxed(Box::pin(future))
+    }
+
+    #[inline(never)]
+    fn spawn_boxed(&mut self, future: MaybeBoxFuture<'static, ()>) -> TrackedAbort {
         self.tasks.retain(|task| !task.is_finished());
-        let task = TrackedTask::spawn(&self.edge, future);
+        let task = TrackedTask::spawn_boxed(&self.edge, future);
         let abort = task.abort_handle();
         self.tasks.push(task);
         abort
@@ -240,7 +250,7 @@ mod tests {
         for poll_first in [false, true] {
             let finished = Arc::new(AtomicBool::new(false));
             let task = FinishedAfterDrop {
-                future: Pending(Arc::clone(&finished)),
+                future: Box::pin(Pending(Arc::clone(&finished))),
                 finished: MarkFinished(Arc::clone(&finished)),
             };
             {

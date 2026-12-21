@@ -20,10 +20,7 @@ impl Refusal {
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Judge one composite by its own signature. Ancestors loaded from the
     /// blockstore and composites linked from a collection block arrive with
     /// the carrier's metadata, whose signer says nothing about this block.

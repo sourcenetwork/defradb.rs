@@ -15,7 +15,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/surfaces/http/src/handlers/graphql/query.rs graphql_get, selects_mutation; crates/surfaces/http/src/error.rs HttpError::write_aborted; crates/engine/query/src/query_parse/parser.rs parse_document, parse_request_document; crates/surfaces/http/src/server.rs Server::router; crates/entry-points/cli/src/commands/client/http_client/mod.rs HttpClient::send_with_retries",
         model_ref: "MC_GraphqlGetReadOnly_{Green,Red_NoGuard,Red_NamedOnly,Red_AnyMutation,Red_OtherParser,Red_RefuseAfterRun}.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/node/graphql_get.rs a_mutation_sent_as_a_get_is_refused_and_writes_nothing, a_mutation_selected_by_operation_name_in_a_get_is_refused_and_writes_nothing, a_query_sent_as_a_get_answers; crates/surfaces/http/tests/request_admission.rs a_request_on_a_stopped_edge_is_answered_indeterminate",
+        bound_by: "tools/integration-test/tests/testo/node/graphql_get.rs a_mutation_sent_as_a_get_is_refused_and_writes_nothing, a_mutation_selected_by_operation_name_in_a_get_is_refused_and_writes_nothing, a_query_sent_as_a_get_answers; crates/surfaces/http/tests/integration/request_admission.rs a_request_on_a_stopped_edge_is_answered_indeterminate",
     },
     Property {
         family: "GraphQL GET read-only",

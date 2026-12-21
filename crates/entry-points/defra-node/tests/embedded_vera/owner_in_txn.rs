@@ -48,7 +48,7 @@ impl Home {
             directory.path(),
             EmbeddedVeraActor::Signer(Arc::clone(&signer)),
             Vec::new(),
-            Some(([127, 0, 0, 1], 0).into()),
+            Some(edge::testing::reserved_loopback()),
             |builder| builder.with_http(defra_node::HttpConfig::with_listener(listener).unwrap()),
         )
         .await
@@ -201,10 +201,9 @@ impl Home {
             trust.chain_id,
         )
         .expect("worker");
-        let provider = vera::VeraRsProvider::new_with_signer(
+        let provider = vera::VeraRsProvider::new_with_trust(
             format!("http://{}", self.rpc),
-            &trust.consensus_key,
-            vera::vera_rs::GenesisSource::Unnamed,
+            trust.home.schedule().expect("home trust"),
             Arc::clone(&self.signer),
             worker,
             &vera::AcpTuning::default(),

@@ -5,8 +5,11 @@ use sqlparser::ast::{
 
 use crate::error::PgCompatError;
 
-use super::expr::{expr_to_field_name, translate_where};
-use super::{extract_table_name, AggFunc, AggregateExpr, HavingOp, HavingPredicate, SqlStatement};
+use super::expr::{expr_to_field_name, peel_nested, translate_where};
+use super::{
+    extract_table_name, AggFunc, AggregateExpr, FieldTypeMap, HavingOp, HavingPredicate,
+    SqlStatement,
+};
 
 pub(super) fn is_aggregate_query(select: &sqlparser::ast::Select) -> bool {
     select.projection.iter().any(|item| match item {
@@ -25,6 +28,7 @@ pub(super) fn has_group_by(select: &sqlparser::ast::Select) -> bool {
 pub(super) fn translate_aggregate(
     select: &sqlparser::ast::Select,
     _query: &sqlparser::ast::Query,
+    types: Option<&FieldTypeMap>,
 ) -> Result<SqlStatement, PgCompatError> {
     let table_name = if select.from.is_empty() {
         return Err(PgCompatError::UnsupportedSql(
@@ -58,7 +62,11 @@ pub(super) fn translate_aggregate(
         ));
     }
 
-    let filter = select.selection.as_ref().map(translate_where).transpose()?;
+    let filter = select
+        .selection
+        .as_ref()
+        .map(|sel| translate_where(sel, types))
+        .transpose()?;
 
     Ok(SqlStatement::Aggregate {
         table_name,
@@ -70,6 +78,7 @@ pub(super) fn translate_aggregate(
 pub(super) fn translate_group_by(
     select: &sqlparser::ast::Select,
     _query: &sqlparser::ast::Query,
+    types: Option<&FieldTypeMap>,
 ) -> Result<SqlStatement, PgCompatError> {
     let table_name = if select.from.is_empty() {
         return Err(PgCompatError::UnsupportedSql(
@@ -119,7 +128,11 @@ pub(super) fn translate_group_by(
         }
     }
 
-    let filter = select.selection.as_ref().map(translate_where).transpose()?;
+    let filter = select
+        .selection
+        .as_ref()
+        .map(|sel| translate_where(sel, types))
+        .transpose()?;
 
     let having_filter = select
         .having
@@ -187,26 +200,22 @@ fn aggregate_expr(func: AggFunc, field: Option<String>, distinct: bool) -> Aggre
     }
 }
 
-fn peel_nested(mut expr: &Expr) -> &Expr {
-    while let Expr::Nested(inner) = expr {
-        expr = inner;
-    }
-    expr
+pub(super) fn has_function_modifiers(func: &Function) -> bool {
+    func.uses_odbc_syntax
+        || !matches!(func.parameters, FunctionArguments::None)
+        || func.filter.is_some()
+        || func.null_treatment.is_some()
+        || func.over.is_some()
+        || !func.within_group.is_empty()
+        || matches!(&func.args, FunctionArguments::List(args) if !args.clauses.is_empty())
 }
-
 // Unlike the legacy aggregate parser, this only accepts AST shapes that the
 // grouped result can represent without losing arguments or modifiers.
 fn parse_having_aggregate(expr: &Expr) -> Result<Option<(AggFunc, Option<&str>)>, PgCompatError> {
     let Some((kind, func)) = aggregate_function(peel_nested(expr)) else {
         return Ok(None);
     };
-    if func.uses_odbc_syntax
-        || !matches!(func.parameters, FunctionArguments::None)
-        || func.filter.is_some()
-        || func.null_treatment.is_some()
-        || func.over.is_some()
-        || !func.within_group.is_empty()
-    {
+    if has_function_modifiers(func) {
         return Err(unsupported_having_modifiers());
     }
 
@@ -218,7 +227,7 @@ fn parse_having_aggregate(expr: &Expr) -> Result<Option<(AggFunc, Option<&str>)>
     let FunctionArguments::List(args) = &func.args else {
         return Err(invalid_args());
     };
-    if args.duplicate_treatment.is_some() || !args.clauses.is_empty() {
+    if args.duplicate_treatment.is_some() {
         return Err(unsupported_having_modifiers());
     }
     let field = match args.args.as_slice() {

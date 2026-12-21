@@ -23,7 +23,6 @@ use schema::{CType, CollectionVersion};
 
 use crate::chunk::hash::distinct;
 use crate::chunk::owner::ChunkOwner;
-use crate::chunk::split::split;
 use crate::collection::Collection;
 use crate::database::DB;
 use crate::event::emission::{FollowedParent, TxnBroadcaster};
@@ -66,6 +65,7 @@ pub(crate) fn plan_chunks(
     doc: &Document,
     modified: Option<&RapidHashSet<String>>,
     encryption: Option<&EncryptionConfig>,
+    cutters: &chunk_split::split::Cutters,
 ) -> Result<Vec<FieldChunks>> {
     let mut plans = Vec::new();
     for chunked in &schema.chunked_fields {
@@ -80,9 +80,22 @@ pub(crate) fn plan_chunks(
         // A text set to null uses no chunk, so its plan deletes them all.
         let chunks = match doc.get(field).and_then(NormalValue::as_str) {
             Some(text) => {
-                let config = crate::chunk::chunk_config(&schema.name, chunked)
+                let cutter = crate::chunk::chunk_cutter(&schema.name, chunked, cutters)
                     .map_err(|error| QueryError::execution(error.to_string()))?;
-                distinct(&split(text, &config))
+                let cut = cutter.cut(text);
+                let chunks = distinct(&cut);
+                // Peers refuse a chunk whose hash is not its text's, so a
+                // cutter that misreports one must not get it stored here.
+                if let Some(chunk) = chunks
+                    .iter()
+                    .find(|chunk| chunk.hash != chunk_split::hash::text_hash(&chunk.text))
+                {
+                    return Err(QueryError::execution(format!(
+                        "@chunk cutter for {}.{field} returned a chunk whose hash {} is not its text's",
+                        schema.name, chunk.hash
+                    )));
+                }
+                chunks
                     .into_iter()
                     .map(|chunk| (chunk.text.clone(), chunk.hash.clone()))
                     .collect()
@@ -336,15 +349,173 @@ mod tests {
         doc.set("body", NormalValue::String("plain text".into()))
             .unwrap();
 
-        assert_eq!(plan_chunks(&schema, &doc, None, None).unwrap().len(), 1);
+        let cutters = chunk_split::split::Cutters::default();
+        assert_eq!(
+            plan_chunks(&schema, &doc, None, None, &cutters)
+                .unwrap()
+                .len(),
+            1
+        );
         let encryption = EncryptionConfig {
             encrypt_fields: vec!["body".into()],
             ..Default::default()
         };
         assert!(matches!(
-            plan_chunks(&schema, &doc, None, Some(&encryption)),
+            plan_chunks(&schema, &doc, None, Some(&encryption), &cutters),
             Err(QueryError::Execution(message))
                 if message == "@chunk on a Text CRDT field cannot be encrypted. Field: Note.body"
         ));
+    }
+
+    /// A peer-written definition's cutter this node lacks refuses the write, rather than cut another way.
+    #[test]
+    fn a_write_to_a_field_whose_cutter_this_node_lacks_is_refused() {
+        let cutters = chunk_split::split::Cutters::default();
+        let mut schema = query::parse_sdl("type Note { body: String @chunk }")
+            .unwrap()
+            .into_iter()
+            .find(|collection| collection.name == "Note")
+            .unwrap();
+        schema.chunked_fields[0].cutter = "scenes".into();
+        let mut doc = Document::new(schema.clone());
+        doc.set("body", NormalValue::String("plain text".into()))
+            .unwrap();
+
+        assert!(matches!(
+            plan_chunks(&schema, &doc, None, None, &cutters),
+            Err(QueryError::Execution(message))
+                if message == "cannot cut or check the chunks of Note.body: @chunk cutter 'scenes' is not provided by this node, which provides 'text'. Upgrade the node to write or check these chunks"
+        ));
+    }
+
+    /// A cutter that reports a hash other than its text's refuses the write,
+    /// since peers would refuse the chunk.
+    #[test]
+    fn a_chunk_whose_hash_is_not_its_texts_is_refused() {
+        struct Misreporting;
+        impl chunk_split::split::Cutter for Misreporting {
+            fn name(&self) -> &'static str {
+                "misreporting"
+            }
+            fn version(&self) -> u32 {
+                1
+            }
+            fn cut(&self, source: &str) -> Vec<chunk_split::split::Chunk> {
+                vec![chunk_split::split::Chunk {
+                    start: 0,
+                    end: source.chars().count(),
+                    text: source.to_string(),
+                    hash: "00".repeat(32),
+                }]
+            }
+        }
+        let cutters = chunk_split::split::Cutters::new([chunk_split::split::Registration::new(
+            "misreporting",
+            |_| Misreporting,
+        )])
+        .unwrap();
+        let mut schema = query::parse_sdl("type Note { body: String @chunk }")
+            .unwrap()
+            .into_iter()
+            .find(|collection| collection.name == "Note")
+            .unwrap();
+        schema.chunked_fields[0].cutter = "misreporting".into();
+        let mut doc = Document::new(schema.clone());
+        doc.set("body", NormalValue::String("plain text".into()))
+            .unwrap();
+
+        assert!(matches!(
+            plan_chunks(&schema, &doc, None, None, &cutters),
+            Err(QueryError::Execution(message))
+                if message.contains("returned a chunk whose hash")
+        ));
+    }
+
+    /// A merge rebuild whose cutter reports a hash other than its text's is
+    /// refused before any chunk is stored, as the write path refuses it.
+    #[test]
+    fn a_rebuilt_chunk_whose_hash_is_not_its_texts_is_refused() {
+        struct Misreporting;
+        impl chunk_split::split::Cutter for Misreporting {
+            fn name(&self) -> &'static str {
+                "misreporting"
+            }
+            fn version(&self) -> u32 {
+                1
+            }
+            fn cut(&self, source: &str) -> Vec<chunk_split::split::Chunk> {
+                vec![chunk_split::split::Chunk {
+                    start: 0,
+                    end: source.chars().count(),
+                    text: source.to_string(),
+                    hash: "00".repeat(32),
+                }]
+            }
+        }
+        let cutters = chunk_split::split::Cutters::new([chunk_split::split::Registration::new(
+            "misreporting",
+            |_| Misreporting,
+        )])
+        .unwrap();
+        workers::block_on(async {
+            let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+            let db = Arc::new(
+                DB::from_arc_with_options(store, crate::DbOptions::default().with_cutters(cutters))
+                    .unwrap(),
+            );
+            let schema = r#"type Note { body: String @chunk(cutter: "misreporting") }"#;
+            db.add_collection(&defra_core::RequestContext::ambient(), schema)
+                .await
+                .unwrap();
+            let collection = db.get_collection("Note").unwrap().unwrap();
+            let mut doc = Document::new(collection.schema_arc());
+            doc.set("body", NormalValue::String("Some text.".into()))
+                .unwrap();
+            let merging: cid::Cid = "bafyreidykglsfhoixmivffc5uwhcgshx4j465xwqntbmu43nb2dzqwfvae"
+                .parse()
+                .unwrap();
+            let commits = [("body".to_string(), merging)];
+            let mut head_write = storage::merge::head_set::Write::default();
+            head_write.add(&crate::block::heads::document::name("body", &merging), 1);
+            let mut heads = storage::merge::head_set::Set::default();
+            heads.apply(&head_write);
+            let doc_id = document::DocID::new_v0_from_seed("rebuilt chunk parent");
+            let doc_id = doc_id.to_string();
+            let txn = db.new_txn(false).await.unwrap();
+            let error = crate::chunk::rebuild::reconcile(
+                db.as_ref(),
+                &txn.datastore().unwrap(),
+                &txn.systemstore().unwrap(),
+                crate::chunk::rebuild::MergedParent {
+                    collection: &collection,
+                    doc_short_id: 1,
+                    doc_id: &doc_id,
+                    doc: &doc,
+                    commits: &commits,
+                    heads: &heads,
+                    encrypted: false,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    crate::merge::merge_handler::MergeError::MergeFailed(message)
+                        if message.contains(
+                            "@chunk cutter for Note.body returned a chunk whose hash"
+                        )
+                ),
+                "{error}"
+            );
+            let chunks = db.get_collection("Note__body_chunk").unwrap().unwrap();
+            let stored = chunks
+                .get_all_with_datastore(&txn.datastore().unwrap(), &txn.systemstore().unwrap())
+                .await
+                .unwrap();
+            assert!(stored.is_empty(), "{stored:?}");
+            txn.discard().unwrap();
+        })
+        .unwrap();
     }
 }
