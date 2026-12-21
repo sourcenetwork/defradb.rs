@@ -943,7 +943,7 @@ fn a_protected_head_is_withheld_from_a_non_reader_and_sent_after_admission() {
         .await
         .unwrap();
         assert!(
-            received.try_recv().is_err(),
+            received.try_recv().is_none(),
             "the replay sent the protected head"
         );
         assert_eq!(authority.replays_withheld(), 1);
@@ -975,7 +975,7 @@ fn a_protected_head_is_withheld_from_a_non_reader_and_sent_after_admission() {
         .await
         .unwrap();
         assert!(
-            received.try_recv().is_err(),
+            received.try_recv().is_none(),
             "the retry sent the protected head"
         );
         assert_eq!(authority.replays_withheld(), 2);
@@ -1004,7 +1004,7 @@ fn a_protected_head_is_withheld_from_a_non_reader_and_sent_after_admission() {
         .await
         .unwrap();
         assert!(
-            received.try_recv().is_ok(),
+            received.try_recv().is_some(),
             "the admitted head was not sent"
         );
         assert_eq!(authority.replays_withheld(), 2);
