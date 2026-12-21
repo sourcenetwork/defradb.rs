@@ -287,7 +287,7 @@ impl crate::database::DB {
 
         // Add to transaction's cache
         txn.cache_collection(Collection::new(schema.clone(), txn.crdts().clone()));
-        txn.mark_collection_created(collection_id.clone());
+        txn.mark_collection_created(&schema);
 
         tracing::info!(
             collection_name = %name,

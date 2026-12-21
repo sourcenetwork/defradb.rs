@@ -397,6 +397,9 @@ pub struct NodeInitOptions {
     /// The Ed25519 public key of the home's creator, 32 bytes in hex (an `0x`
     /// prefix is allowed), which holds term 0.
     pub vera_home_creator: *const c_char,
+    /// Maximum completion events handled at once by the event dispatcher.
+    /// Zero means use the default (16).
+    pub max_active_completions: usize,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -490,6 +493,7 @@ impl Default for NodeInitOptions {
             vera_home_activation_commitment: ptr::null(),
             vera_home_committee: ptr::null(),
             vera_home_creator: ptr::null(),
+            max_active_completions: 0,
         }
     }
 }

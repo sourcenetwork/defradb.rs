@@ -177,7 +177,7 @@ pub use defra_pinc;
 /// Runs a pinc hub, which pinc topics travel through, and with
 /// [`PincHubConfig::relay`] the sessions of members that cannot reach each
 /// other directly.
-#[cfg(feature = "p2p")]
+#[cfg(feature = "pinc-hub")]
 pub use defra_pinc::{spawn_hub as spawn_pinc_hub, HubConfig as PincHubConfig};
 pub use dense_search::{DenseHybridSearchHit, DenseHybridSearchRequest, DenseHybridSearchResponse};
 pub use embedded_signer::{EmbeddedSigner, EmbeddedSignerError};
@@ -1407,7 +1407,7 @@ mod p2p_bench;
 #[cfg(all(test, feature = "p2p"))]
 mod p2p_tests;
 
-#[cfg(all(test, feature = "p2p"))]
+#[cfg(all(test, feature = "pinc-hub"))]
 mod p2p_line_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

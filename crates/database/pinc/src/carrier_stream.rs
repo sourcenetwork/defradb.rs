@@ -22,7 +22,9 @@ use base64::Engine as _;
 use futures::io::{AsyncRead, AsyncWrite};
 use sha1::{Digest as _, Sha1};
 
-use net::tls::{ClientTlsStream, ServerTlsStream};
+use net::tls::ClientTlsStream;
+#[cfg(any(test, feature = "hub"))]
+use net::tls::ServerTlsStream;
 
 /// The RFC 6455 GUID a client's key is hashed with.
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -35,6 +37,7 @@ pub(super) const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::f
 const MAX_HEAD: usize = 8 * 1024;
 
 /// The first bytes of a WebSocket upgrade: an HTTP request line's start.
+#[cfg(any(test, feature = "hub"))]
 pub(super) const WS_OPENING: [u8; 4] = *b"GET ";
 
 /// A carrier's bytes, plain or over TLS, and the bytes its handshake read
@@ -52,11 +55,13 @@ pub(super) struct CarrierStream {
 struct StreamState {
     io: StreamIo,
     /// Bytes read for the handshake that belong to the carrier.
+    #[cfg(any(test, feature = "hub"))]
     prefix: Vec<u8>,
 }
 
 enum StreamIo {
     Plain(nuclei::net::TcpStream),
+    #[cfg(any(test, feature = "hub"))]
     Server(Box<ServerTlsStream<nuclei::net::TcpStream>>),
     Client(Box<ClientTlsStream<nuclei::net::TcpStream>>),
 }
@@ -66,6 +71,7 @@ impl CarrierStream {
         Self::with_io(StreamIo::Plain(socket))
     }
 
+    #[cfg(any(test, feature = "hub"))]
     pub(super) fn server_tls(stream: ServerTlsStream<nuclei::net::TcpStream>) -> Self {
         Self::with_io(StreamIo::Server(Box::new(stream)))
     }
@@ -78,6 +84,7 @@ impl CarrierStream {
         Self {
             state: RefCell::new(StreamState {
                 io,
+                #[cfg(any(test, feature = "hub"))]
                 prefix: Vec::new(),
             }),
         }
@@ -85,6 +92,7 @@ impl CarrierStream {
 
     /// Hand pinc `bytes` before whatever the socket has: the handshake read
     /// them while it looked for its own head.
+    #[cfg(any(test, feature = "hub"))]
     pub(super) fn push_back(&self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
@@ -97,24 +105,27 @@ impl CarrierStream {
     }
 
     pub(super) async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-        // The handshake's held-back bytes first, which costs no poll.
-        let held = {
-            let mut state = self.state.borrow_mut();
-            match state.prefix.is_empty() {
-                true => None,
-                false => {
-                    let take = state.prefix.len().min(buf.len());
-                    let (head, rest) = state.prefix.split_at(take);
-                    buf.get_mut(..take)
-                        .unwrap_or_default()
-                        .copy_from_slice(head);
-                    state.prefix = rest.to_vec();
-                    Some(take)
+        #[cfg(any(test, feature = "hub"))]
+        {
+            // The handshake's held-back bytes first, which costs no poll.
+            let held = {
+                let mut state = self.state.borrow_mut();
+                match state.prefix.is_empty() {
+                    true => None,
+                    false => {
+                        let take = state.prefix.len().min(buf.len());
+                        let (head, rest) = state.prefix.split_at(take);
+                        buf.get_mut(..take)
+                            .unwrap_or_default()
+                            .copy_from_slice(head);
+                        state.prefix = rest.to_vec();
+                        Some(take)
+                    }
                 }
+            };
+            if let Some(take) = held {
+                return Ok(take);
             }
-        };
-        if let Some(take) = held {
-            return Ok(take);
         }
         // The socket is borrowed for the poll alone: a `Pending` leaves it
         // free for the write in flight.
@@ -160,6 +171,7 @@ impl CarrierStream {
             StreamIo::Plain(socket) => {
                 let _ = socket.get_ref().shutdown(std::net::Shutdown::Both);
             }
+            #[cfg(any(test, feature = "hub"))]
             StreamIo::Server(stream) => {
                 let _ = stream
                     .get_ref()
@@ -182,6 +194,7 @@ impl StreamIo {
     fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
         match self {
             Self::Plain(socket) => Pin::new(socket).poll_read(cx, buf),
+            #[cfg(any(test, feature = "hub"))]
             Self::Server(stream) => Pin::new(stream.as_mut()).poll_read(cx, buf),
             Self::Client(stream) => Pin::new(stream.as_mut()).poll_read(cx, buf),
         }
@@ -190,6 +203,7 @@ impl StreamIo {
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self {
             Self::Plain(socket) => Pin::new(socket).poll_flush(cx),
+            #[cfg(any(test, feature = "hub"))]
             Self::Server(stream) => Pin::new(stream.as_mut()).poll_flush(cx),
             Self::Client(stream) => Pin::new(stream.as_mut()).poll_flush(cx),
         }
@@ -198,6 +212,7 @@ impl StreamIo {
     fn poll_write(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         match self {
             Self::Plain(socket) => Pin::new(socket).poll_write(cx, buf),
+            #[cfg(any(test, feature = "hub"))]
             Self::Server(stream) => Pin::new(stream.as_mut()).poll_write(cx, buf),
             Self::Client(stream) => Pin::new(stream.as_mut()).poll_write(cx, buf),
         }
@@ -206,6 +221,7 @@ impl StreamIo {
     fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self {
             Self::Plain(socket) => Pin::new(socket).poll_close(cx),
+            #[cfg(any(test, feature = "hub"))]
             Self::Server(stream) => Pin::new(stream.as_mut()).poll_close(cx),
             Self::Client(stream) => Pin::new(stream.as_mut()).poll_close(cx),
         }
@@ -238,6 +254,7 @@ fn websocket_key() -> io::Result<String> {
 
 /// The `Sec-WebSocket-Key` a head carries. A head with none, or one that is
 /// not a WebSocket request, has no answer.
+#[cfg(any(test, feature = "hub"))]
 fn request_key(head: &[u8]) -> io::Result<String> {
     let text = String::from_utf8_lossy(head);
     text.lines()
@@ -275,6 +292,7 @@ async fn read_head(stream: &CarrierStream, first: &[u8]) -> io::Result<Vec<u8>> 
 /// Answer the WebSocket upgrade `stream` opened with, once its request head
 /// has arrived, with RFC 6455's `101`. `first` is the request's own opening
 /// bytes, which the caller read to tell this from another protocol.
+#[cfg(any(test, feature = "hub"))]
 pub(super) async fn answer_upgrade(stream: &CarrierStream, first: &[u8]) -> io::Result<()> {
     let head = read_head(stream, first).await?;
     let accept = websocket_accept(&request_key(&head)?);

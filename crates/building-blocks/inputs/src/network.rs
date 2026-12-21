@@ -197,14 +197,61 @@ impl Runtime {
         // loop round trips need: nothing to cross.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(network) = self.network.as_ref().filter(|_| workers::on_worker()) {
-            let (done, output) = regolith::sync::unbounded();
+            let (done, output) = hand_off_channel();
             network.spawn(Box::pin(async move {
-                let _ = done.try_send(make().await);
+                send_hand_off(done, HandOffPayload::new(make().await));
             }));
-            return output.recv_async().await;
+            return recv_hand_off(output)
+                .await
+                .and_then(HandOffPayload::downcast);
         }
         Some(make().await)
     }
+}
+
+/// A named wrapper around the erased output so the channel's `T: 'static`
+/// bound holds under `Send` checks on `recv_async`.
+#[cfg(not(target_arch = "wasm32"))]
+struct HandOffPayload(Box<dyn std::any::Any + Send>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HandOffPayload {
+    fn new<T>(value: T) -> Self
+    where
+        T: Send + 'static,
+    {
+        Self(Box::new(value))
+    }
+
+    fn downcast<T>(self) -> Option<T>
+    where
+        T: 'static,
+    {
+        self.0.downcast::<T>().ok().map(|value| *value)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn hand_off_channel() -> (
+    regolith::sync::UnboundedSender<HandOffPayload>,
+    regolith::sync::UnboundedReceiver<HandOffPayload>,
+) {
+    regolith::sync::unbounded()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn send_hand_off(done: regolith::sync::UnboundedSender<HandOffPayload>, value: HandOffPayload) {
+    let _ = done.try_send(value);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+async fn recv_hand_off(
+    output: regolith::sync::UnboundedReceiver<HandOffPayload>,
+) -> Option<HandOffPayload> {
+    output.recv_async().await
 }
 
 impl fmt::Debug for Runtime {

@@ -29,6 +29,7 @@
 pub mod artifact_gen;
 pub mod coordinator;
 pub mod receiver;
+#[cfg(feature = "p2p")]
 pub mod serve;
 pub mod storage;
 pub mod validate;

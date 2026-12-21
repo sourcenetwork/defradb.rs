@@ -41,7 +41,7 @@ fn records_hold_ids_and_recall_holds() {
         assert_eq!(count(&index, codec::CODE).await, CORPUS);
         index
             .store()
-            .iterate_aux(codec::GRAPH, b"", |_, record| {
+            .iterate_aux(codec::GRAPH, b"", &mut |_, record| {
                 codec::decode_ids(record)?;
                 Ok(())
             })
