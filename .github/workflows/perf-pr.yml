@@ -193,6 +193,17 @@ jobs:
           just perf-matrix
       - uses: dtolnay/rust-toolchain@stable
       - run: head/.github/scripts/install-linux-ci-deps.sh
+      - if: hashFiles('head/.github/actions/cargo-deps/action.yml') != ''
+        uses: ./head/.github/actions/cargo-deps
+        with:
+          # Key on the head lockfiles (with the prefix main's paths lack) so
+          # a head equal to main gets an exact restore; fetch the base graph
+          # too because each side builds in its own checkout.
+          lockfiles: |
+            head/Cargo.lock
+            head/tools/lenses/Cargo.lock
+            head/tools/integration-test/test-lenses/set_default/Cargo.lock
+          extra-manifests: base/Cargo.toml
       # Each side builds into its own target directory: cargo names a path
       # crate's artifacts by its path inside the workspace, so in one shared
       # directory a crate of one side is taken for the other's.

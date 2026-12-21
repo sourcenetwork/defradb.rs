@@ -33,6 +33,19 @@ jobs:
           workspaces: '. -> target/code-shape'
           cache-directories: .tooling
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/cargo-deps
+        with:
+          # cargo-dylint builds its driver crate from crates.io, outside any
+          # lockfile in the cache key, so this job keeps network access.
+          offline: 'false'
+          # native runs the lint library's own tests, and tools also lints
+          # the standalone tool workspaces; wasm needs only the workspace graph.
+          lockfiles: |
+            Cargo.lock
+            ${{ matrix.mode != 'wasm' && 'tools/code-shape/Cargo.lock' || '' }}
+            ${{ matrix.mode == 'tools' && 'tools/vector-bench/Cargo.lock' || '' }}
+            ${{ matrix.mode == 'tools' && 'tools/lenses/Cargo.lock' || '' }}
+            ${{ matrix.mode == 'tools' && 'tools/integration-test/test-lenses/set_default/Cargo.lock' || '' }}
       - name: Install pinned lint tools
         run: .github/scripts/code-shape.sh setup
       - name: Check all code-shape violations

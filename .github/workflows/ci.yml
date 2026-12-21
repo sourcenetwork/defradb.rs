@@ -498,6 +498,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
+        with:
+          save: ${{ env.SAVE_CACHE == 'true' }}
       - run: cargo clippy --all --all-targets -- -D warnings
       - run: cargo clippy -p integration-test --features generator --bin gen_scenarios --tests -- -D warnings
       - name: Data path confinement
@@ -579,6 +582,7 @@ jobs:
         with:
           shared-key: feature
           save-if: ${{ env.SAVE_CACHE == 'true' && matrix.group == 'release' }}
+      - uses: ./.github/actions/cargo-deps
       - name: Run feature checks
         run: ${{ matrix.commands }}
 
@@ -598,7 +602,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
       - name: Install cargo-machete
+        env:
+          # cargo-deps makes later cargo steps offline from the cache; a
+          # cargo-install tool is not in that cache (yet), so it fetches.
+          CARGO_NET_OFFLINE: 'false'
         run: command -v cargo-machete >/dev/null 2>&1 || cargo install cargo-machete --locked
       - name: Check unused dependencies
         run: cargo machete
@@ -624,6 +633,7 @@ jobs:
         with:
           shared-key: docs
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
       - name: Build docs with warnings denied
         env:
           RUSTDOCFLAGS: -D warnings
@@ -669,15 +679,32 @@ jobs:
               }
             }
             core.setOutput('accept', labels.includes('c-api:break') ? 'true' : 'false');
+      - name: Extract the base tree
+        # A scheduled or manual run has no base to compare against.
+        if: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          git fetch --depth=1 origin "$BASE"
+          mkdir -p "$RUNNER_TEMP/c-api-base"
+          git archive "$BASE" | tar -x -C "$RUNNER_TEMP/c-api-base"
+      - uses: ./.github/actions/cargo-deps
+        # Only the comparison step below runs cbindgen, and a scheduled or
+        # manual run has no base tree to generate the old header from.
+        if: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        with:
+          # cbindgen runs `cargo metadata --all-features` on the head tree and
+          # on the base tree; fetch the base tree's graph too when its lockfile
+          # differs from the head's.
+          extra-manifests: ${{ runner.temp }}/c-api-base/Cargo.toml
       - name: Check the C API against the base
         # A scheduled or manual run has no base to compare against.
         if: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           C_API_ACCEPT_BREAK: ${{ steps.accept.outputs.accept }}
-        run: |
-          git fetch --depth=1 origin "$BASE"
-          bash .github/scripts/check-c-api.sh "$BASE"
+          C_API_BASE_TREE: ${{ runner.temp }}/c-api-base
+        run: bash .github/scripts/check-c-api.sh "$BASE"
 
   # Mirrors `just check-openapi` and `just check-openapi-snapshot`: the served
   # HTTP document is generated from the current route table, and the Go document
@@ -694,6 +721,11 @@ jobs:
         with:
           shared-key: openapi
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
+        with:
+          # Hosted runners use GitHub's cache service, not RunsOn's S3 magic
+          # cache where lint-default saves; give them a cache of their own.
+          save: ${{ env.SAVE_CACHE == 'true' }}
       - name: Check the generated HTTP OpenAPI document
         run: bash .github/scripts/check-openapi.sh
       - name: Check the Go snapshot is Go's document at the pin
@@ -834,6 +866,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - uses: ./.github/actions/cargo-deps
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
@@ -880,6 +913,7 @@ jobs:
         with:
           shared-key: integration-binaries
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
       - name: Build binaries
         run: |
           mkdir -p artifacts/ci
@@ -957,6 +991,7 @@ jobs:
         with:
           shared-key: integration-binaries
           save-if: false
+      - uses: ./.github/actions/cargo-deps
       - if: matrix.group == 'telemetry-cli'
         run: |
           cargo nextest run --cargo-profile super-dev -p telemetry --features otlp
@@ -1012,6 +1047,7 @@ jobs:
         with:
           shared-key: wasm
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
       - name: Isolate the WASM dependency graph
         run: sed -i '/"tools\/defra-harness"/d; /"tools\/integration-test"/d; /"tools\/ffi-test"/d; /"proofs"/d' Cargo.toml
       - name: Clippy (wasm32)
@@ -1023,6 +1059,9 @@ jobs:
       - name: Check the backup codec builds without zstd (wasm32)
         run: cargo check -p car --target wasm32-unknown-unknown
       - name: Install wasm-pack
+        env:
+          # cargo-install tools are not in the dependency source cache.
+          CARGO_NET_OFFLINE: 'false'
         run: command -v wasm-pack >/dev/null 2>&1 || cargo install wasm-pack --locked
       - name: Build WASM
         env:
@@ -1034,6 +1073,8 @@ jobs:
         with:
           geckodriver-version: '0.37.1'
       - name: Install lockfile-matched wasm-bindgen-cli
+        env:
+          CARGO_NET_OFFLINE: 'false'
         run: |
           VER="$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/[",]/,""); print $3; exit}' Cargo.lock)"
           test -n "$VER"
@@ -1064,6 +1105,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cargo-deps
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -1183,6 +1225,7 @@ jobs:
         with:
           shared-key: lean-conformance
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
       - name: Build Lean proofs
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
         with:
@@ -1258,6 +1301,7 @@ jobs:
         with:
           shared-key: integration
           save-if: false
+      - uses: ./.github/actions/cargo-deps
       - uses: actions/download-artifact@v8
         with:
           name: defra-ci-binaries
@@ -1306,6 +1350,7 @@ jobs:
         with:
           shared-key: integration
           save-if: ${{ env.SAVE_CACHE == 'true' && matrix.suite == 'go-compat' }}
+      - uses: ./.github/actions/cargo-deps
       - uses: actions/download-artifact@v8
         with:
           name: defra-ci-binaries
@@ -1427,6 +1472,7 @@ jobs:
         with:
           shared-key: integration
           save-if: false
+      - uses: ./.github/actions/cargo-deps
       - name: Archive the test binaries
         run: >-
           cargo nextest archive --cargo-profile super-dev -p integration-test
@@ -1477,6 +1523,7 @@ jobs:
       - uses: runs-on/action@v2
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cargo-deps
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
