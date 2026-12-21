@@ -17,6 +17,17 @@ theorem knownBuiltStaysBuilt {Status : Type} (loaded : Option Status) :
   -- The outer Some makes the lookup choose the cache.
   rfl
 
+-- DeleteVersions::delete_collection_version_with_txn validates each surviving index's
+-- status. If the cached offer omits it, only a still-current load may commit.
+theorem restoredStatusIsCurrent {Status : Type} (cached : Option (Option Status))
+    (loaded settled : Option Status) (validated : loaded = settled)
+    (published : ∀ s, cached = some s → s = settled) :
+    indexStatus cached loaded = settled := by
+  -- A missing slot needs the validated read; a present one has the publication.
+  cases cached with
+  | none => exact validated
+  | some s => exact published s rfl
+
 -- IndexManager::next_index_id picks the successor of the shared floor or the
 -- largest existing ID, whichever is greater. Checked addition rejects overflow.
 def nextIndexId (floor highest : Nat) : Nat :=

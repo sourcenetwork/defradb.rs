@@ -25,10 +25,14 @@
 \* revocation waits: a read of one document may follow relationships to
 \* other documents of its policy, so the whole policy waits. The node sends
 \* nothing of its own either, so nothing it signs later overtakes the
-\* waiting requests in the worker's sequence.
+\* waiting requests in the worker's sequence. A hybrid replay also waits
+\* when the certified branch has no binding for its signer, as when the
+\* cut removed its enrollment. This applies even if the device is active
+\* or a relay can reach the active device.
 \*
 \* The device may become active again (a takeover). The check then sends each
-\* waiting request again, exactly as signed, in order. It asks for a request's
+\* waiting request again, exactly as signed, in order, once the signer
+\* has its certified binding. It asks for a request's
 \* receipt before sending it, so a request the deployment already holds is
 \* not executed twice. A grant refused because its authority expired while it
 \* waited is reported and not owed again, and a carried copy is owed no more
@@ -41,6 +45,7 @@
 \*
 \* What must never happen:
 \*   * the node submits anything while its own node is a backup;
+\*   * the node replays a request whose hybrid signer has no certified binding;
 \*   * a waiting request is taken as settled without being held, owed again
 \*     or reported (nothing is lost);
 \*   * a request is executed twice;
@@ -53,7 +58,7 @@
 \*   * an expired grant that takes access away is dropped.
 \* What must happen: while the requests wait on a backup, a read of B is
 \* served, whether or not an earlier revocation waits too; once the device
-\* stays active, the term is checked.
+\* stays active and the binding is present, the term is checked.
 \*
 \* Code this models (defradb.rs):
 \*   crates/engine/vera/src/vera_rs/follow/mod.rs         reconcile (Replay::Standby ends the check
@@ -62,7 +67,8 @@
 \*   crates/engine/vera/src/vera_rs/follow/deferral.rs    Deferral::of (the waiting requests and the
 \*       journal's undelivered changes), Deferral::covers (by policy)
 \*   crates/engine/vera/src/vera_rs/follow/chain.rs       ProviderChain::send_and_confirm (asks first,
-\*       Start::Ask; a standby refusal ends it with Replay::Standby; Replayed::time), subtracts
+\*       Start::Ask; a standby refusal or absent binding ends it with Replay::Standby;
+\*       Replayed::time), require_replay_signing_key, subtracts
 \*   crates/engine/vera/src/vera_rs/follow/journal.rs     Journal::begin_replay, Journal::replaying,
 \*       Journal::undelivered
 \*   crates/engine/vera/src/vera_rs/follow/lost.rs        single_effect (an expired grant is
@@ -78,6 +84,7 @@
 \* Correspondence table (model -> Rust):
 \*   role                 whether this device's Vera node is a backup or the active device
 \*   Relay                a host forwarder (SubmissionForwarder) delivers a backup's submissions
+\*   bound                replay signer has a certified command-key binding
 \*   chain                the deployment's executed requests, in order (a worker's sequence)
 \*   mark                 Journal::replaying, durable
 \*   deferred             Standing::deferred, in memory, lost on Restart
@@ -95,6 +102,7 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
+    GuardBinding,      \* TRUE: Replay requires the certified command-key binding.
     Relay,             \* TRUE: the host forwards a backup's submissions to the active device
     MaxSwitches,       \* how many times the device's role changes (keeps the model finite)
     MaxRestarts,       \* how many times the node restarts
@@ -120,6 +128,7 @@ New == 3
 
 VARIABLES
     role,            \* "backup" or "active": what this device's own Vera node is
+    bound,           \* whether the signer has its command-key binding
     switches,        \* how many role changes happened
     restarts,        \* how many restarts happened
     chain,           \* the deployment's executed or refused requests, in order
@@ -137,7 +146,7 @@ VARIABLES
     wide,            \* TRUE once a read was answered that a waiting revocation would change
     servedB          \* TRUE once a read of B was served while the requests waited
 
-vars == <<role, switches, restarts, chain, mark, deferred, handled, earlier, expired, restrictive,
+vars == <<role, bound, switches, restarts, chain, mark, deferred, handled, earlier, expired, restrictive,
           refusedExpired, owedAgain, reported, sentOnBackup, newSent, wide, servedB>>
 
 \* The set of the elements of a sequence.
@@ -182,7 +191,7 @@ TypeOK ==
     /\ role \in {"backup", "active"}                                 \* a role
     /\ switches \in 0..MaxSwitches /\ restarts \in 0..MaxRestarts    \* counts
     /\ chain \in Seq(Voided \cup {New})                              \* requests
-    /\ {mark, deferred, handled, earlier, restrictive, refusedExpired, sentOnBackup, newSent,
+    /\ {bound, mark, deferred, handled, earlier, restrictive, refusedExpired, sentOnBackup, newSent,
         wide, servedB} \subseteq BOOLEAN                             \* flags
     /\ expired \subseteq Voided /\ owedAgain \subseteq Voided /\ reported \subseteq Voided  \* sets
 
@@ -191,6 +200,7 @@ TypeOK ==
 \* and the grant's policy may subtract.
 Init ==
     /\ role = "backup" /\ switches = 0 /\ restarts = 0  \* a backup, nothing happened yet
+    /\ bound \in BOOLEAN                                \* the cut may have removed enrollment
     /\ chain = <<>>                                      \* the deployment holds neither request
     /\ mark = TRUE /\ deferred = FALSE /\ handled = FALSE \* marked, not checked
     /\ earlier \in BOOLEAN                               \* an earlier revocation waits, or not
@@ -202,12 +212,13 @@ Init ==
     /\ wide = FALSE /\ servedB = FALSE                   \* nothing read
 
 \* The check finds the next waiting request and cannot send it: the node is a
-\* backup and nothing relays it. It stops; with KeepMark it keeps the mark and
+\* backup and nothing relays it, or the signer has no command-key binding.
+\* It stops; with KeepMark it keeps the mark and
 \* the term unchecked and knows the requests wait, without it the term is
 \* taken as checked. Without GuardSend the backup sends it anyway.
 Defer ==
     /\ mark /\ ~handled /\ ~deferred                      \* a replay is marked and not running
-    /\ NextOwed # 0 /\ ~Reaches                           \* a request waits; nothing reaches the active device
+    /\ NextOwed # 0 /\ (~Reaches \/ ~bound)              \* the replay cannot be sent
     /\ IF GuardSend
        THEN /\ IF KeepMark
                THEN /\ deferred' = TRUE                   \* the requests wait, marked
@@ -216,9 +227,9 @@ Defer ==
                     /\ deferred' = FALSE
             /\ UNCHANGED <<chain, sentOnBackup>>
        ELSE /\ chain' = Append(chain, NextOwed)           \* the backup submits it
-            /\ sentOnBackup' = TRUE                       \* which must never happen
+            /\ sentOnBackup' = (sentOnBackup \/ ~Reaches)
             /\ UNCHANGED <<mark, deferred, handled>>
-    /\ UNCHANGED <<role, switches, restarts, earlier, expired, restrictive, refusedExpired,
+    /\ UNCHANGED <<role, bound, switches, restarts, earlier, expired, restrictive, refusedExpired,
                    owedAgain, reported, newSent, wide, servedB>>
 
 \* Whether a refused grant is dropped as expired: DropExpired is on, and the
@@ -232,7 +243,7 @@ DropsGrant == DropExpired /\ ~(restrictive /\ KeepRestrictive)
 \* an expired grant that takes no access away; then its carried copy is
 \* owed no more (UncarryExpired).
 Replay ==
-    /\ mark /\ ~handled /\ Reaches                        \* a replay is marked; the active device is reached
+    /\ mark /\ ~handled /\ Reaches /\ (bound \/ ~GuardBinding) \* only a bound signer may replay
     /\ LET r == IF AskFirst \/ NextOwed # 0 THEN NextOwed ELSE Revoke  \* the request sent
        IN /\ r # 0                                      \* there is one
           /\ chain' = Append(chain, r)                  \* the deployment executes or refuses it
@@ -245,14 +256,14 @@ Replay ==
                        /\ UNCHANGED reported
              ELSE UNCHANGED <<owedAgain, reported>>     \* executed again
     /\ deferred' = FALSE                                  \* it no longer waits
-    /\ UNCHANGED <<role, switches, restarts, mark, handled, earlier, expired, restrictive,
+    /\ UNCHANGED <<role, bound, switches, restarts, mark, handled, earlier, expired, restrictive,
                    sentOnBackup, newSent, wide, servedB>>
 
 \* Every voided request is held: the term is checked and the mark cleared.
 Finish ==
     /\ mark /\ ~handled /\ NextOwed = 0                   \* the deployment holds both
     /\ handled' = TRUE /\ mark' = FALSE /\ deferred' = FALSE  \* checked
-    /\ UNCHANGED <<role, switches, restarts, chain, earlier, expired, restrictive, refusedExpired,
+    /\ UNCHANGED <<role, bound, switches, restarts, chain, earlier, expired, restrictive, refusedExpired,
                    owedAgain, reported, sentOnBackup, newSent, wide, servedB>>
 
 \* Once the term is checked, the earlier revocation goes to the outbox with
@@ -260,13 +271,13 @@ Finish ==
 Deliver ==
     /\ handled /\ earlier                                 \* checked, and the earlier change waits
     /\ earlier' = FALSE                                   \* the outbox holds it now
-    /\ UNCHANGED <<role, switches, restarts, chain, mark, deferred, handled, expired, restrictive,
+    /\ UNCHANGED <<role, bound, switches, restarts, chain, mark, deferred, handled, expired, restrictive,
                    refusedExpired, owedAgain, reported, sentOnBackup, newSent, wide, servedB>>
 
 \* A request's authority runs out while it waits.
 Expire ==
     /\ \E r \in Voided \ (Held \cup expired) : expired' = expired \cup {r}  \* one more expired
-    /\ UNCHANGED <<role, switches, restarts, chain, mark, deferred, handled, earlier, restrictive,
+    /\ UNCHANGED <<role, bound, switches, restarts, chain, mark, deferred, handled, earlier, restrictive,
                    refusedExpired, owedAgain, reported, sentOnBackup, newSent, wide, servedB>>
 
 \* The device's role changes: a takeover makes it active, a switch away a backup.
@@ -274,15 +285,23 @@ Switch ==
     /\ switches < MaxSwitches                             \* the run still switches
     /\ role' = IF role = "backup" THEN "active" ELSE "backup"  \* the other role
     /\ switches' = switches + 1                           \* one more switch
-    /\ UNCHANGED <<restarts, chain, mark, deferred, handled, earlier, expired, restrictive,
+    /\ UNCHANGED <<bound, restarts, chain, mark, deferred, handled, earlier, expired, restrictive,
                    refusedExpired, owedAgain, reported, sentOnBackup, newSent, wide, servedB>>
+
+\* A later certified state may hold the signer's binding.
+Enroll ==
+    /\ ~bound
+    /\ bound' = TRUE
+    /\ UNCHANGED <<role, switches, restarts, chain, mark, deferred, handled, earlier,
+                   expired, restrictive, refusedExpired, owedAgain, reported, sentOnBackup,
+                   newSent, wide, servedB>>
 
 \* The node restarts: it forgets that the check waits; the mark stays.
 Restart ==
     /\ restarts < MaxRestarts                             \* the run still restarts
     /\ restarts' = restarts + 1                           \* one more restart
     /\ deferred' = FALSE                                  \* in memory: gone
-    /\ UNCHANGED <<role, switches, chain, mark, handled, earlier, expired, restrictive,
+    /\ UNCHANGED <<role, bound, switches, chain, mark, handled, earlier, expired, restrictive,
                    refusedExpired, owedAgain, reported, sentOnBackup, newSent, wide, servedB>>
 
 \* The worker sends a request it signed after the voided ones, when it may send
@@ -292,7 +311,7 @@ SendNew ==
     /\ SendOpen \/ (~OrderFirst /\ deferred)              \* admitted (or, without OrderFirst, while they wait)
     /\ chain' = Append(chain, New)                        \* the deployment takes it
     /\ newSent' = TRUE                                    \* sent
-    /\ UNCHANGED <<role, switches, restarts, mark, deferred, handled, earlier, expired, restrictive,
+    /\ UNCHANGED <<role, bound, switches, restarts, mark, deferred, handled, earlier, expired, restrictive,
                    refusedExpired, owedAgain, reported, sentOnBackup, wide, servedB>>
 
 \* A read of policy P is answered: while the revocation waits, from a state
@@ -300,14 +319,14 @@ SendNew ==
 ReadA ==
     /\ ReadAOpen                                          \* admitted
     /\ wide' = (wide \/ (Revoke \notin Held /\ Revoke \notin owedAgain))  \* wider than intended?
-    /\ UNCHANGED <<role, switches, restarts, chain, mark, deferred, handled, earlier, expired,
+    /\ UNCHANGED <<role, bound, switches, restarts, chain, mark, deferred, handled, earlier, expired,
                    restrictive, refusedExpired, owedAgain, reported, sentOnBackup, newSent, servedB>>
 
 \* A read of B, in a third policy, is answered.
 ReadB ==
     /\ ReadBOpen /\ ~servedB                              \* admitted, not served yet
     /\ servedB' = TRUE                                    \* served
-    /\ UNCHANGED <<role, switches, restarts, chain, mark, deferred, handled, earlier, expired,
+    /\ UNCHANGED <<role, bound, switches, restarts, chain, mark, deferred, handled, earlier, expired,
                    restrictive, refusedExpired, owedAgain, reported, sentOnBackup, newSent, wide>>
 
 \* A read of policy Q is answered: while the earlier revocation is not handed
@@ -315,7 +334,7 @@ ReadB ==
 ReadC ==
     /\ ReadCOpen                                          \* admitted
     /\ wide' = (wide \/ earlier)                          \* wider than intended?
-    /\ UNCHANGED <<role, switches, restarts, chain, mark, deferred, handled, earlier, expired,
+    /\ UNCHANGED <<role, bound, switches, restarts, chain, mark, deferred, handled, earlier, expired,
                    restrictive, refusedExpired, owedAgain, reported, sentOnBackup, newSent, servedB>>
 
 \* Nothing more happens for now: the device waits as a backup for a
@@ -323,7 +342,7 @@ ReadC ==
 Rest == UNCHANGED vars
 
 \* One of these happens at each step.
-Next == Defer \/ Replay \/ Finish \/ Deliver \/ Expire \/ Switch \/ Restart \/ SendNew \/ ReadA
+Next == Defer \/ Replay \/ Finish \/ Deliver \/ Expire \/ Switch \/ Enroll \/ Restart \/ SendNew \/ ReadA
         \/ ReadB \/ ReadC \/ Rest
 
 \* The node keeps checking, reading and sending.
@@ -333,6 +352,9 @@ Spec == Init /\ [][Next]_vars
 
 \* Nothing is submitted by a backup's own check.
 INV_BackupNeverSubmits == ~sentOnBackup
+
+\* No hybrid replay is sent before its signer has a binding.
+INV_NoUnboundReplay == ~bound => chain = <<>>
 
 \* A checked term leaves every voided request held, owed again or reported.
 INV_NothingLost ==
@@ -358,6 +380,6 @@ INV_RestrictiveGrantKept == (refusedExpired /\ restrictive) => Grant \in owedAga
 \* While the requests wait on a backup, a read of B is served.
 LIVE_BackupServes == (deferred /\ role = "backup") ~> (servedB \/ ~deferred)
 
-\* Once the device stays active, the term is checked.
-LIVE_ActiveChecks == <>[](role = "active") => <>handled
+\* Once the device stays active with its binding, the term is checked.
+LIVE_ActiveChecks == <>[](role = "active" /\ bound) => <>handled
 ====

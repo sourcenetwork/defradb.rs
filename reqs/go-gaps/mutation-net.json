@@ -10,7 +10,7 @@
       "tools/integration-test/tests/testo/mutation/add/with_version.rs::mutation_add_returns_version_cid"
     ],
     "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2357).",
-    "note": "Not asserted: `_version { cid }` on add_ returning exactly one valid CID (only read by a helper, crates/entry-points/defra-node/tests/access_hooks.rs::create); the array create checks the returned count, not that a later query returns each doc with its _docID."
+    "note": "Not asserted: `_version { cid }` on add_ returning exactly one valid CID (only read by a helper, crates/entry-points/defra-node/tests/integration/access_hooks.rs::create); the array create checks the returned count, not that a later query returns each doc with its _docID."
   },
   {
     "id": "go.mutation.add.null_input",
@@ -29,8 +29,8 @@
     "id": "go.mutation.add.variables",
     "verdict": "partial",
     "rust_tests": [
-      "crates/entry-points/defra-node/tests/mutation_input_variables.rs::update_and_upsert_resolve_object_variables",
-      "crates/engine/query/tests/mutation_input_variables.rs::default_object_input_is_resolved"
+      "crates/entry-points/defra-node/tests/integration/mutation_input_variables.rs::update_and_upsert_resolve_object_variables",
+      "crates/engine/query/tests/integration/mutation_input_variables.rs::default_object_input_is_resolved"
     ],
     "evidence": "defra-node mutation_input_variables.rs:21-24 and 41-44 assert an object variable (with a JSON payload {nested:[1,null,true]}) is applied and returned; query mutation_input_variables.rs:49 asserts a variable default resolves at parse time",
     "note": "Covers update/upsert input variables, not add_ with a `[UsersMutationInputArg!]!` list variable; a variable inside a JSON object literal (`{embed: {message: $message}}`) is not tested; the default-value case is parse-level only."
@@ -217,8 +217,8 @@
     "id": "go.mutation.field_kinds.nillable_arrays",
     "verdict": "partial",
     "rust_tests": [
-      "crates/building-blocks/document/tests/encoding_tests.rs::nillable_array_preserves_null_elements",
-      "crates/building-blocks/document/tests/encoding_tests.rs::nullable_float_elements_preserve_null_and_reject_nonfinite_values"
+      "crates/building-blocks/document/tests/integration/encoding_tests.rs::nillable_array_preserves_null_elements",
+      "crates/building-blocks/document/tests/integration/encoding_tests.rs::nullable_float_elements_preserve_null_and_reject_nonfinite_values"
     ],
     "evidence": "encoding_tests.rs:326-345 asserts [Boolean] and [DateTime] JSON with a null element convert with None in place; :398-404 asserts [Float64]/[Float32] with a null render as [1.5, null, 2.5]",
     "note": "Conversion layer only: no create-then-query round trip for any nillable array kind; [Int] and [String] with null elements are not covered."
@@ -230,7 +230,7 @@
       "tools/integration-test/tests/legacy/query/cross_runtime_indexes.rs::go_cross_runtime_index_key_ordering"
     ],
     "evidence": "cross_runtime_indexes.rs:278-283 asserts [Int!] values [5, 5, 8] and [5, 9] are returned in order (and equal Go's)",
-    "note": "Only [Int!] is round-tripped end to end; [Boolean!], [Float!], [Float32!], [Float64!], [String!] and [DateTime!] (including from RFC 3339 strings) are not. crates/building-blocks/document/tests/encoding_tests.rs homogeneous-array tests only check is_array()."
+    "note": "Only [Int!] is round-tripped end to end; [Boolean!], [Float!], [Float32!], [Float64!], [String!] and [DateTime!] (including from RFC 3339 strings) are not. crates/building-blocks/document/tests/integration/encoding_tests.rs homogeneous-array tests only check is_array()."
   },
   {
     "id": "go.mutation.field_kinds.json",
@@ -273,7 +273,7 @@
     "id": "go.mutation.crdt.overflow",
     "verdict": "partial",
     "rust_tests": [
-      "crates/building-blocks/crdt/tests/field_contract.rs::an_integer_counter_wraps_on_overflow"
+      "crates/building-blocks/crdt/tests/integration/field_contract.rs::an_integer_counter_wraps_on_overflow"
     ],
     "evidence": "field_contract.rs:98 asserts a pncounter at i64::MAX plus 1 yields i64::MIN (Go's wrap)",
     "note": "Go-Bug-Suspect leaf; Rust matches Go's wrap at the CRDT unit level, but there is no mutation-level test, no pcounter wrap test, and no test for float pncounter overflow to +Inf/-Inf or for an insignificant float increment leaving the value unchanged."
@@ -282,7 +282,7 @@
     "id": "go.mutation.relation.one_to_one_link",
     "verdict": "partial",
     "rust_tests": [
-      "crates/entry-points/defra-node/tests/one_to_one_primary.rs::a_primary_side_create_commits"
+      "crates/entry-points/defra-node/tests/integration/one_to_one_primary.rs::a_primary_side_create_commits"
     ],
     "evidence": "one_to_one_primary.rs:84-87 asserts a Publisher created with book: <id> (primary side) is visible as Book { publisher { name } }",
     "note": "Not asserted: linking via update (and in the update_ response selection), the `_<field>ID` form, querying from the primary side, explicit `null` on the primary side, and a self-referencing one-to-one resolving both ways."
@@ -292,7 +292,7 @@
     "verdict": "missing",
     "rust_tests": [],
     "evidence": "",
-    "note": "No create/update test sets a one-to-one relation from the secondary side. crates/building-blocks/document/tests/document_tests.rs::set_refuses_a_relation_from_its_secondary_side only covers a list (one-to-many) secondary field at the Document level; the GraphQL `Argument \"input\" has invalid value` rejection is not tested."
+    "note": "No create/update test sets a one-to-one relation from the secondary side. crates/building-blocks/document/tests/integration/document_tests.rs::set_refuses_a_relation_from_its_secondary_side only covers a list (one-to-many) secondary field at the Document level; the GraphQL `Argument \"input\" has invalid value` rejection is not tested."
   },
   {
     "id": "go.mutation.relation.one_to_one_unique",
@@ -322,7 +322,7 @@
     "id": "go.mutation.relation.one_to_many_single_side",
     "verdict": "partial",
     "rust_tests": [
-      "crates/building-blocks/document/tests/document_tests.rs::set_refuses_a_relation_from_its_secondary_side"
+      "crates/building-blocks/document/tests/integration/document_tests.rs::set_refuses_a_relation_from_its_secondary_side"
     ],
     "evidence": "document_tests.rs:550-553 asserts setting the list relation `books` on Author fails with CannotSetRelationFromSecondarySide('books') ('cannot set relation from secondary side') and leaves the doc empty",
     "note": "Document level only. Not asserted: updating Author with `_publishedID` failing with `the given field does not exist`, the collection-API update path, and the GraphQL `Argument \"input\" has invalid value` rejection."
@@ -345,13 +345,13 @@
     "verdict": "missing",
     "rust_tests": [],
     "evidence": "",
-    "note": "Go-Bug-Suspect leaf. Only crates/building-blocks/document/tests/doc_id_tests.rs::test_invalid_string_bad_uuid checks that DocID::from_string rejects a bad UUID (no message). No mutation sets a relation field to a 30-character UUID part; the Go uuid-library message is not ported."
+    "note": "Go-Bug-Suspect leaf. Only crates/building-blocks/document/tests/integration/doc_id_tests.rs::test_invalid_string_bad_uuid checks that DocID::from_string rejects a bad UUID (no message). No mutation sets a relation field to a 30-character UUID part; the Go uuid-library message is not ported."
   },
   {
     "id": "go.mutation.update.basic",
     "verdict": "partial",
     "rust_tests": [
-      "crates/entry-points/defra-node/tests/json_update_revalidation.rs::retained_json_survives_unrelated_updates",
+      "crates/entry-points/defra-node/tests/integration/json_update_revalidation.rs::retained_json_survives_unrelated_updates",
       "tools/integration-test/tests/legacy/basic/document_lifecycle.rs::document_lifecycle_test"
     ],
     "evidence": "json_update_revalidation.rs:64 asserts a JSON field is unchanged after updating only `sibling`; document_lifecycle.rs:118 asserts collection_update sets views=100",
@@ -601,7 +601,7 @@
     "verdict": "partial",
     "rust_tests": [
       "tools/integration-test/tests/legacy/issue1194_repro.rs::issue1194_same_doc_txn_pair_still_conflicts",
-      "crates/entry-points/defra-node/tests/commit_conflict.rs::losing_commit_reports_a_typed_conflict",
+      "crates/entry-points/defra-node/tests/integration/commit_conflict.rs::losing_commit_reports_a_typed_conflict",
       "tools/integration-test/tests/legacy/issue1194_repro.rs::issue1194_identical_delta_txn_pair_distinct_docs"
     ],
     "evidence": "issue1194_repro.rs:226-229 asserts the second commit on the same doc fails with `transaction conflict`; commit_conflict.rs:40 same at the embedded layer; issue1194_repro.rs:183 expects two txns updating different docs both to commit",
@@ -1069,6 +1069,6 @@
     "verdict": "missing",
     "rust_tests": [],
     "evidence": "",
-    "note": "No test syncs a collection version with non-nillable scalar (Boolean!, Int!, Float64!, Float32!, String!, DateTime!, Blob!, JSON!) or non-nillable array fields and checks that the receiving node keeps the non-nillable kind with an LWW register. Searched for NonNillable/non_nillable together with sync/merge/block in crates/database/db/tests, crates/database/p2p*, crates/foundation/schema, tools/integration-test. crates/foundation/schema/tests/field_kind_tests.rs:371/414 round-trip kinds through JSON only, not through a synced definition block; governance/definition.rs:336 checks identity reproduction for a String field only."
+    "note": "No test syncs a collection version with non-nillable scalar (Boolean!, Int!, Float64!, Float32!, String!, DateTime!, Blob!, JSON!) or non-nillable array fields and checks that the receiving node keeps the non-nillable kind with an LWW register. Searched for NonNillable/non_nillable together with sync/merge/block in crates/database/db/tests, crates/database/p2p*, crates/foundation/schema, tools/integration-test. crates/foundation/schema/tests/integration/field_kind_tests.rs:371/414 round-trip kinds through JSON only, not through a synced definition block; governance/definition.rs:336 checks identity reproduction for a String field only."
   }
 ]

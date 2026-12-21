@@ -20,6 +20,7 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<JsonValue> {
         NormalValue::Bytes(b) => bytes_to_json(b),
         NormalValue::Time(t) => Ok(JsonValue::String(format_time_rfc3339_nano(t))),
         NormalValue::Json(j) => Ok(j.clone()),
+        NormalValue::UnrenderableJson(_) => Err(document::Error::StoredJsonTooDeep.into()),
         NormalValue::IntArray(arr) => Ok(JsonValue::Array(
             arr.iter().map(|i| JsonValue::Number((*i).into())).collect(),
         )),

@@ -28,7 +28,7 @@ where
 {
     let mut out = Vec::new();
     store
-        .iterate_aux(kind, prefix, |key, value| {
+        .iterate_aux(kind, prefix, &mut |key, value| {
             out.push((key.to_vec(), value.to_vec()));
             Ok(())
         })
@@ -159,7 +159,7 @@ fn an_aux_scan_stops_at_the_first_break() {
 
             let mut visits = 0;
             store
-                .iterate_aux_while(LIST, b"", |key: &[u8], value: &[u8]| {
+                .iterate_aux_while(LIST, b"", &mut |key: &[u8], value: &[u8]| {
                     visits += 1;
                     assert_eq!(key, b"a");
                     assert_eq!(value, b"first");
@@ -229,7 +229,7 @@ fn the_graph_and_the_aux_space_are_independent() {
 
             let mut nodes = 0;
             store
-                .iterate_nodes(|_| {
+                .iterate_nodes(&mut |_| {
                     nodes += 1;
                     Ok(())
                 })

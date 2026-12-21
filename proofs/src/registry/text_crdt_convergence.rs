@@ -44,7 +44,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/building-blocks/crdt/src/field/text.rs TextField (CausalCrdt::block_op, check_version, merge_from); crates/building-blocks/crdt/src/fugue.rs merge_text, BaseSpan::checked; crates/database/db/src/merge/merge_handler/field_causal.rs merge_field_causal, causal_block, concurrent_value",
         model_ref: "MC_TextReplayBounds_{Green,Red_NoRecordedCheck,Red_NoSignedSpanCheck,Red_NoFallback}.cfg",
         tiers: &[Contract],
-        bound_by: "crates/building-blocks/crdt/tests/field_contract.rs text_version_counts_characters_in_its_own_version, an_out_of_range_own_version_count_has_a_specific_error; crates/building-blocks/crdt/src/fugue_tests.rs a_base_span_checks_the_signed_index_width, a_base_too_wide_to_be_a_span_asks_for_a_full_replay, a_base_past_the_signed_span_asks_for_a_full_replay, a_merge_that_does_not_fit_the_stored_text_asks_for_a_full_replay",
+        bound_by: "crates/building-blocks/crdt/tests/integration/field_contract.rs text_version_counts_characters_in_its_own_version, an_out_of_range_own_version_count_has_a_specific_error; crates/building-blocks/crdt/src/fugue_tests.rs a_base_span_checks_the_signed_index_width, a_base_too_wide_to_be_a_span_asks_for_a_full_replay, a_base_past_the_signed_span_asks_for_a_full_replay, a_merge_that_does_not_fit_the_stored_text_asks_for_a_full_replay",
     },
     Property {
         family: "Text CRDT convergence",

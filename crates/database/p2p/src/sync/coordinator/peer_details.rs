@@ -1,6 +1,5 @@
 //! Everything the sync layer knows about one peer, for debugging.
 
-use blockstore::Blockstore;
 use chrono::DateTime;
 
 use super::SyncCoordinator;
@@ -63,11 +62,7 @@ pub struct QuarantinedRoot {
     pub quarantined_at: Option<Timestamp>,
 }
 
-impl<B, T> SyncCoordinator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Everything this node knows about one peer. A source that fails is
     /// named in `source_errors` and the rest are still returned.
     pub async fn peer_details(&self, peer_id: &PeerId) -> PeerDetails {

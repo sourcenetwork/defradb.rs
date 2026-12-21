@@ -30,7 +30,7 @@ const POLICY_SDL: &str = r#"type Article @policy(id: "chunk-policy", resource: "
 pub(super) const CHUNKS: &str = "Article__body_chunk";
 pub(super) const BODY: &str = "A short story.";
 
-type Handler = DbMergeHandler<DefraBlockstore>;
+type Handler = DbMergeHandler;
 
 pub(super) fn owner() -> Did {
     Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap()
