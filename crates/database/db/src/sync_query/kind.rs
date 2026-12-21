@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use datastore::BasicTxn;
 use defra_core::thread_bounds::MaybeBoxFuture;
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 
 use super::drain::{apply, plan, prepare, Plan, Work};
 use super::error::{Error, Result};
 use super::registry;
 use crate::database::DB;
-use crate::owed::{drain_all, Drive, Driven, Kind, Page, Planned, Target, Worked};
+use crate::owed::{drain_all, turn, Drive, Driven, Kind, Page, PageSize, Planned, Target, Worked};
 
 /// The name sync query targets carry.
 pub const KIND: &str = "sync_tree";
@@ -138,5 +138,34 @@ impl DB {
         drain_all(self, Arc::new(SyncTrees))
             .await
             .map_err(crate::Error::from)
+    }
+
+    /// Applies up to `pages` pages of every registered query's owed work.
+    /// The drain task and [`Self::drain_sync_queries`] run every page; a
+    /// caller can stop partway to observe the saved backfill place.
+    pub async fn drain_sync_queries_pages(&self, pages: usize) -> crate::Result<()> {
+        let kind = Arc::new(SyncTrees);
+        let mut failure = None;
+        for (label, target) in kind.targets(self).await.map_err(crate::Error::from)? {
+            let report = turn(
+                self,
+                &kind,
+                &label,
+                target,
+                pages,
+                RapidHashSet::default(),
+                PageSize::default(),
+            )
+            .await;
+            let item = report
+                .failed
+                .into_iter()
+                .next()
+                .map(|(_, source)| kind.failed(&label, target, source));
+            if let Some(error) = report.broke.or(item) {
+                failure.get_or_insert(error);
+            }
+        }
+        failure.map_or(Ok(()), Err).map_err(crate::Error::from)
     }
 }

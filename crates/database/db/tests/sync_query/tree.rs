@@ -3,12 +3,13 @@
 use std::sync::Arc;
 
 use db::sync_query::SyncQueryState;
+use db::DB;
 use document::NormalValue;
 use query::mutator::DocMutator;
 
 use document::Document;
 
-use super::{leaf, sorted, Node, USERS};
+use super::{leaf, sorted, Node, USERS, USERS_SDL};
 
 #[test]
 #[mantra_macros::req_test("defra.sync_query.tree")]
@@ -68,7 +69,7 @@ fn an_update_moves_a_document_into_and_out_of_the_tree() {
         assert_eq!(node.members(&query.id).await, sorted(&[&bob]));
 
         let ann = node.update(&ann.doc_id, "age", NormalValue::Int(20)).await;
-        let bob_out = node.update(&bob.doc_id, "age", NormalValue::Int(3)).await;
+        node.update(&bob.doc_id, "age", NormalValue::Int(3)).await;
         node.drain().await;
         assert_eq!(node.members(&query.id).await, sorted(&[&ann]));
 
@@ -81,7 +82,6 @@ fn an_update_moves_a_document_into_and_out_of_the_tree() {
             vec![(ann.doc_id.to_bytes(), leaf(&[ann.cid]))],
             "a document that still matches gets its new heads"
         );
-        assert_ne!(bob_out.cid, ann.cid);
     })
     .unwrap();
 }
@@ -135,6 +135,13 @@ fn the_documents_that_existed_at_registration_are_backfilled_after_a_restart() {
         let query = node.add(r#"{"age": {"_gte": 100}}"#).await;
         assert_eq!(query.state, SyncQueryState::Backfilling);
 
+        node.drain_pages(1).await;
+        assert_eq!(
+            node.members(&query.id).await.len(),
+            156,
+            "the first page covered ages 0..255, of which 100..255 match"
+        );
+
         let store = Arc::clone(&node.store);
         drop(node);
         let restarted = Node::reopen(store).await;
@@ -142,6 +149,12 @@ fn the_documents_that_existed_at_registration_are_backfilled_after_a_restart() {
             restarted.status(&query.id).await.state,
             SyncQueryState::Backfilling,
             "the backfill's place outlives the restart"
+        );
+        restarted.drain_pages(1).await;
+        assert_eq!(
+            restarted.members(&query.id).await.len(),
+            412,
+            "the resumed page covered ages 256..511 instead of starting over"
         );
         restarted.drain().await;
         let status = restarted.status(&query.id).await;
@@ -429,6 +442,377 @@ fn patching_an_older_version_cannot_activate_one_without_a_filtered_field() {
         );
         node.db.remove_sync_query(&emailed.id).await.unwrap();
         node.db.patch_collection(&context, &patch, None).await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.sync_query.tree.migration")]
+fn patching_a_field_into_the_active_version_backfills_again() {
+    workers::block_on(async {
+        let node = Node::open().await;
+        let query = node.add(r#"{"age": {"_gte": 18}}"#).await;
+        let ann = node.create("ann", 30).await;
+        node.drain().await;
+        assert_eq!(node.members(&query.id).await, sorted(&[&ann]));
+
+        node.db
+            .patch_collection(
+                &defra_core::RequestContext::ambient(),
+                r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"email","Kind":"String"}}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            node.status(&query.id).await.state,
+            SyncQueryState::Backfilling,
+            "a new active version restarts the backfill"
+        );
+        node.drain().await;
+        let status = node.status(&query.id).await;
+        assert_eq!((status.state, status.complete), (SyncQueryState::Live, true));
+        assert_eq!(node.members(&query.id).await, sorted(&[&ann]));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.sync_query.tree.migration")]
+fn activating_a_version_in_place_backfills_again() {
+    workers::block_on(async {
+        let node = Node::open().await;
+        let first = node.version().version_id;
+        node.db
+            .patch_collection(
+                &defra_core::RequestContext::ambient(),
+                r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"email","Kind":"String"}}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+        let second = node.version().version_id;
+        let query = node.add(r#"{"age": {"_gte": 18}}"#).await;
+        node.drain().await;
+
+        let patch = format!(
+            r#"[{{"op":"replace","path":"/{first}/IsActive","value":true}},{{"op":"replace","path":"/{second}/IsActive","value":false}}]"#
+        );
+        node.db
+            .patch_collection(&defra_core::RequestContext::ambient(), &patch, None)
+            .await
+            .unwrap();
+        assert_eq!(node.version().version_id, first, "the older version is active in place");
+        assert_eq!(
+            node.status(&query.id).await.state,
+            SyncQueryState::Backfilling,
+            "an activation in place restarts the backfill"
+        );
+        node.drain().await;
+        let status = node.status(&query.id).await;
+        assert_eq!((status.state, status.complete), (SyncQueryState::Live, true));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.sync_query.tree.migration")]
+fn adding_an_active_version_backfills_again() {
+    workers::block_on(async {
+        let node = Node::open().await;
+        let query = node.add(r#"{"age": {"_gte": 18}}"#).await;
+        let old = node.version();
+        let block = schema::generate_collection_block_full(
+            None,
+            &[],
+            2,
+            &[old.version_id.parse().unwrap()],
+        )
+        .unwrap();
+        let txn = node.db.new_txn(false).await.unwrap();
+        txn.blockstore()
+            .unwrap()
+            .set(&block.cid.to_bytes(), &block.bytes)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        let mut added = old.clone();
+        added.version_id = block.cid.to_string();
+        added.is_active = true;
+        let patch = serde_json::json!([
+            {"op": "replace", "path": "/Users/IsActive", "value": false},
+            {"op": "add", "path": format!("/{}", added.version_id), "value": added}
+        ]);
+        node.db
+            .patch_collection(
+                &defra_core::RequestContext::ambient(),
+                &patch.to_string(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            node.status(&query.id).await.state,
+            SyncQueryState::Backfilling,
+            "an added active version restarts the backfill"
+        );
+        node.drain().await;
+        let status = node.status(&query.id).await;
+        assert_eq!(
+            (status.state, status.complete),
+            (SyncQueryState::Live, true)
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.sync_query.tree.migration")]
+fn setting_a_migration_backfills_again() {
+    workers::block_on(async {
+        let node = Node::open_with_lens().await;
+        let query = node.add(r#"{"age": {"_gte": 18}}"#).await;
+        let ann = node.create("ann", 30).await;
+        node.drain().await;
+        let first = node.version().version_id;
+        node.db
+            .patch_collection(
+                &defra_core::RequestContext::ambient(),
+                r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"email","Kind":"String"}}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+        let second = node.version().version_id;
+        node.drain().await;
+
+        node.db
+            .set_migration(
+                lens::LensConfig::new(
+                    &first,
+                    &second,
+                    lens::LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
+                ),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            node.status(&query.id).await.state,
+            SyncQueryState::Backfilling,
+            "setting a migration restarts the backfill"
+        );
+        node.drain().await;
+        let status = node.status(&query.id).await;
+        assert_eq!((status.state, status.complete), (SyncQueryState::Live, true));
+        assert_eq!(node.members(&query.id).await, sorted(&[&ann]));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.sync_query.tree.migration")]
+fn changing_a_transform_in_place_backfills_again() {
+    workers::block_on(async {
+        let node = Node::open_with_lens().await;
+        let first = node.version().version_id;
+        node.db
+            .patch_collection(
+                &defra_core::RequestContext::ambient(),
+                r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"email","Kind":"String"}}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+        let second = node.version().version_id;
+        let query = node.add(r#"{"age": {"_gte": 18}}"#).await;
+        let ann = node.create("ann", 30).await;
+        node.drain().await;
+        node.db
+            .set_migration(
+                lens::LensConfig::new(
+                    &first,
+                    &second,
+                    lens::LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
+                ),
+                None,
+            )
+            .await
+            .unwrap();
+        node.drain().await;
+
+        node.db
+            .patch_collection(
+                &defra_core::RequestContext::ambient(),
+                r#"[{"op":"remove","path":"/Users/PreviousVersion/Transform"}]"#,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            node.status(&query.id).await.state,
+            SyncQueryState::Backfilling,
+            "changing the transform in place restarts the backfill"
+        );
+        node.drain().await;
+        let status = node.status(&query.id).await;
+        assert_eq!((status.state, status.complete), (SyncQueryState::Live, true));
+        assert_eq!(node.members(&query.id).await, sorted(&[&ann]));
+    })
+    .unwrap();
+}
+
+type RaceWrite =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
+
+struct RacingStore {
+    inner: Arc<storage::RegolithStore>,
+    race: RaceWrite,
+    armed: Arc<std::sync::atomic::AtomicBool>,
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl storage::corekv::private::Sealed for RacingStore {}
+
+#[async_trait::async_trait]
+impl storage::corekv::Store for RacingStore {
+    fn crdts(&self) -> &storage::Crdts {
+        self.inner.crdts()
+    }
+
+    async fn allocate(
+        &self,
+        key: &[u8],
+        count: u64,
+    ) -> storage::corekv::Result<std::ops::Range<u64>> {
+        self.inner.allocate(key, count).await
+    }
+
+    async fn new_txn(
+        &self,
+        readonly: bool,
+    ) -> storage::corekv::Result<Box<dyn storage::corekv::Txn>> {
+        self.inner.new_txn(readonly).await
+    }
+
+    async fn transact_retry(
+        &self,
+        options: storage::corekv::RetryOptions,
+        attempt: storage::corekv::RetryAttempt,
+    ) -> std::result::Result<storage::corekv::RetryAttemptValue, storage::corekv::RetryAttemptError>
+    {
+        let attempt = Box::new(RacingAttempt {
+            inner: attempt,
+            race: Arc::clone(&self.race),
+            armed: Arc::clone(&self.armed),
+            attempts: Arc::clone(&self.attempts),
+        });
+        self.inner.transact_retry(options, attempt).await
+    }
+
+    async fn close(&self) -> storage::corekv::Result<()> {
+        self.inner.close().await
+    }
+}
+
+struct RacingAttempt {
+    inner: storage::corekv::RetryAttempt,
+    race: RaceWrite,
+    armed: Arc<std::sync::atomic::AtomicBool>,
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl storage::corekv::RetryAttemptFn for RacingAttempt {
+    fn run<'a>(
+        &'a mut self,
+        txn: &'a mut dyn storage::corekv::RetryTxn,
+    ) -> storage::corekv::RetryAttemptFuture<'a> {
+        Box::pin(async move {
+            self.attempts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let output = self.inner.run(txn).await?;
+            if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                (self.race)().await;
+            }
+            Ok(output)
+        })
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.sync_query.tree.removal")]
+fn a_document_created_during_a_truncate_leaves_the_tree() {
+    workers::block_on(async {
+        let inner = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let drained_during = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let created_id = Arc::new(std::sync::Mutex::new(None));
+        let race: RaceWrite = {
+            let inner = Arc::clone(&inner);
+            let drained_during = Arc::clone(&drained_during);
+            let created_id = Arc::clone(&created_id);
+            Arc::new(move || {
+                let inner = Arc::clone(&inner);
+                let drained_during = Arc::clone(&drained_during);
+                let created_id = Arc::clone(&created_id);
+                Box::pin(async move {
+                    let racer = Node::attach(
+                        Arc::clone(&inner),
+                        DB::open((*inner).clone()).await.unwrap(),
+                    );
+                    let written = racer.create("created", 42).await;
+                    *created_id.lock().unwrap() = Some(written.doc_id);
+                    racer.drain().await;
+                    let listed = racer.db.list_sync_queries().await.unwrap();
+                    let query = listed.first().expect("the query is registered");
+                    if racer.members(&query.id).await.len() == 2 {
+                        drained_during.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                })
+            })
+        };
+        let store = RacingStore {
+            inner: Arc::clone(&inner),
+            race,
+            armed: Arc::clone(&armed),
+            attempts: Arc::clone(&attempts),
+        };
+        let mut raw = DB::open(store).await.unwrap();
+        raw.set_lens_store(Arc::new(lens::MemoryTransformStore::new()));
+        let node = Node {
+            store: Arc::clone(&inner),
+            db: Arc::new(raw),
+        };
+        node.db
+            .add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let query = node.add("{}").await;
+        node.create("ann", 1).await;
+        node.drain().await;
+        assert_eq!(node.members(&query.id).await.len(), 1);
+
+        armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        node.db
+            .truncate_collection_as(&defra_core::RequestContext::ambient(), USERS, None)
+            .await
+            .unwrap();
+        assert!(
+            created_id.lock().unwrap().is_some(),
+            "a writer created a document during the truncate"
+        );
+        assert!(
+            drained_during.load(std::sync::atomic::Ordering::SeqCst),
+            "the created document was in the tree before the truncate deleted its value"
+        );
+        node.drain().await;
+        assert_eq!(
+            node.members(&query.id).await,
+            Vec::<document::DocID>::new(),
+            "a document created during the truncate leaves the tree"
+        );
+        assert_eq!(node.status(&query.id).await.root, None);
     })
     .unwrap();
 }

@@ -27,6 +27,7 @@ const USERS: &str = "Users";
 const USERS_SDL: &str = "type Users { name: String age: Int }";
 
 /// One node with the `Users` collection.
+#[derive(Clone)]
 struct Node {
     store: Arc<RegolithStore>,
     db: Arc<DB>,
@@ -57,6 +58,26 @@ impl Node {
     async fn reopen(store: Arc<RegolithStore>) -> Self {
         let db = Arc::new(DB::open_from_arc(Arc::clone(&store)).await.unwrap());
         Self { store, db }
+    }
+
+    /// A fresh node whose lens store passes documents through unchanged.
+    async fn open_with_lens() -> Self {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let mut raw = DB::from_arc(Arc::clone(&store)).unwrap();
+        raw.set_lens_store(Arc::new(lens::MemoryTransformStore::new()));
+        let db = Arc::new(raw);
+        db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        Self { store, db }
+    }
+
+    /// A node on `store` whose database is already open.
+    fn attach(store: Arc<RegolithStore>, db: DB) -> Self {
+        Self {
+            store,
+            db: Arc::new(db),
+        }
     }
 
     fn version(&self) -> CollectionVersion {
@@ -117,6 +138,10 @@ impl Node {
 
     async fn drain(&self) {
         self.db.drain_sync_queries().await.unwrap();
+    }
+
+    async fn drain_pages(&self, pages: usize) {
+        self.db.drain_sync_queries_pages(pages).await.unwrap();
     }
 
     async fn status(&self, id: &str) -> SyncQueryStatus {
