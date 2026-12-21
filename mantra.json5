@@ -78,6 +78,10 @@
             // it until filtered sync's p2p service (#4044) calls it, so its
             // tests drive the walk in the `prolly` crate.
             { path: "crates/foundation/prolly/", source: "content", pattern: "*.rs" },
+            // A piece store's layout, and the value ceiling a profile sets on it:
+            // no testo client constructs a piece store yet, and none configures
+            // a store's value ceiling, so the tests drive the store directly.
+            { path: "crates/engine/storage/src/stores/", source: "content", pattern: "*/piece_*.rs" },
         ],
     }],
 }

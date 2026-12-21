@@ -51,6 +51,11 @@ pub type RetryPayloadFailure =
 /// A store backup operation's failure; two are equal when their texts are.
 #[cfg(not(target_arch = "wasm32"))]
 pub type StoreBackupFailure = SharedFailure<crate::backends::regolith::StoreBackupError, String>;
+/// A piece store refusal shared with its typed cause, equal by its kind and text.
+pub type PieceFailure = SharedFailure<
+    crate::stores::piece_store::PieceError,
+    (Discriminant<crate::stores::piece_store::PieceError>, String),
+>;
 
 #[cfg(test)]
 mod tests {

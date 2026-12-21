@@ -9,9 +9,19 @@ use regolith::{KeyClass, KeyClassifier};
 use super::DefraKeyClassifier;
 use crate::corekv::{Error, Key, Store};
 use crate::keys::{HeadstoreColPublishedKey, HeadstoreColSetKey, HeadstoreDocSetKey};
+use crate::stores::piece_keys::{piece_key, piece_part_key};
 use crate::{RegolithStore, RegolithStoreOptions};
 
 const CID: &str = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
+
+/// A CIDv1 of raw bytes sealed by BLAKE3's 32-byte digest: the codec `0x55`,
+/// the multihash code `0x1e` and the digest's length `0x20`, as a piece's CID
+/// is built.
+fn blake3_raw_cid() -> Vec<u8> {
+    let mut bytes = vec![0x01, 0x55, 0x1e, 0x20];
+    bytes.extend((0u8..32).map(|byte| byte.wrapping_mul(7).wrapping_add(1)));
+    bytes
+}
 
 fn class(key: &[u8]) -> KeyClass {
     DefraKeyClassifier.classify(key)
@@ -106,6 +116,58 @@ fn every_other_family_has_its_declared_class() {
     ] {
         assert_eq!(class(key), KeyClass::Ordinary, "{key:?}");
     }
+}
+
+/// A piece's key names its bytes, and so does a part of a big piece: the CID of
+/// the piece and the four bytes of the part's index. A key short of its CID or
+/// of its index, or with bytes where the index is not, stays ordinary.
+#[test]
+fn pieces_and_their_parts_are_content_addressed() {
+    let cid = blake3_raw_cid();
+    assert_eq!(class(&piece_key(&cid)), KeyClass::ContentAddressed);
+    for index in [0u32, 1, u32::MAX] {
+        assert_eq!(
+            class(&piece_part_key(&cid, index)),
+            KeyClass::ContentAddressed,
+            "{index}"
+        );
+    }
+    for key in [
+        b"f".as_slice(),
+        b"f\x01",
+        b"f\x01\x55",
+        b"f\x01\x55\x1e",
+        b"fp",
+        b"fp\x01",
+        b"fp\x01\x55",
+        b"fp\x01\x55\x1e",
+        b"fp\x01\x55\x00\x03ab",
+    ] {
+        assert_eq!(class(key), KeyClass::Ordinary, "{key:?}");
+    }
+    let truncated = &cid[..cid.len() - 1];
+    assert_eq!(class(&piece_key(truncated)), KeyClass::Ordinary);
+    // A CID key names its bytes and nothing after them: a block, a piece or a
+    // prolly node whose key carries more is not one of those.
+    let piece = piece_key(&cid);
+    let trailing = [piece.as_slice(), b"\x00"].concat();
+    assert_eq!(class(&trailing), KeyClass::Ordinary);
+    assert_eq!(
+        class(&[b"b".as_slice(), &cid[..], b"\x00"].concat()),
+        KeyClass::Ordinary
+    );
+    assert_eq!(
+        class(&[b"t".as_slice(), &cid[..], b"\x00"].concat()),
+        KeyClass::Ordinary
+    );
+    // A part's key is its piece's CID and four bytes of index, no fewer and no
+    // more.
+    let part = piece_part_key(&cid, 1);
+    assert_eq!(class(&part[..part.len() - 1]), KeyClass::Ordinary);
+    assert_eq!(
+        class(&[part.as_slice(), b"\x00"].concat()),
+        KeyClass::Ordinary
+    );
 }
 
 /// Two writers of one head set each read it without naming parts and merge
