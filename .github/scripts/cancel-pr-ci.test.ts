@@ -39,7 +39,7 @@ function api(
   finished: number[],
   cancelled: number[],
   failWith?: ErrorSpec,
-  inQueue = false,
+  queuedAt: string | null = null,
 ) {
   const status = new Map(runs.map((run) => [run.id, run.status]));
   let queries = 0;
@@ -74,7 +74,14 @@ function api(
         },
       },
     },
-    graphql: async () => ({ repository: { pullRequest: { isInMergeQueue: inQueue } } }),
+    graphql: async () => ({
+      repository: {
+        pullRequest: {
+          isInMergeQueue: queuedAt !== null,
+          mergeQueueEntry: queuedAt !== null ? { enqueuedAt: queuedAt } : null,
+        },
+      },
+    }),
     paginate: async (list: (options: unknown) => Promise<{ data: { workflow_runs: unknown[] } }>, options: unknown) =>
       (await list(options)).data.workflow_runs,
   };
@@ -84,13 +91,13 @@ async function cancel(
   action: string,
   pr: Pr,
   runs: Run[],
-  opts: { finished?: number[]; failWith?: ErrorSpec; reason?: string; inQueue?: boolean; runId?: number } = {},
+  opts: { finished?: number[]; failWith?: ErrorSpec; reason?: string; queuedAt?: string | null; runId?: number } = {},
 ) {
   const cancelled: number[] = [];
   const logs: string[] = [];
   await runCancel(
     { eventName: "pull_request_target", payload: { action, pull_request: pr, reason: opts.reason }, repo: { owner: "o", repo: "r" }, runId: opts.runId ?? 99 },
-    api(runs, opts.finished ?? [], cancelled, opts.failWith, opts.inQueue ?? false),
+    api(runs, opts.finished ?? [], cancelled, opts.failWith, opts.queuedAt ?? null),
     { info: (line: string) => logs.push(line) },
   );
   return { cancelled, logs };
@@ -160,7 +167,8 @@ test("dequeued leaves the run of a re-enqueue created after it", async () => {
 test("dequeued keeps the live run of a re-enqueue that started in the same second", async () => {
   // Dequeue at 12:00:00.4, re-enqueue at 12:00:00.9: the new run's id can be
   // below this job's id when event processing lags, and its created_at is the
-  // same whole second. The PR's current queue entry names the live run's head.
+  // same whole second as the enqueue. Only the run created since the PR was
+  // re-enqueued is live.
   const { cancelled } = await cancel(
     "dequeued",
     pr(),
@@ -168,8 +176,15 @@ test("dequeued keeps the live run of a re-enqueue that started in the same secon
       run(50, {}),
       run(80, { status: "queued", head_branch: "gh-readonly-queue/main/pr-42-fff000", created_at: eventAt }),
     ],
-    { inQueue: true },
+    { queuedAt: eventAt },
   );
+  expect(cancelled).toEqual([50]);
+});
+
+test("dequeued cancels the removed run while the re-enqueued run does not exist yet", async () => {
+  // The PR is back in the queue, but its new entry's run has not been created
+  // (or already finished): the only matching run is the removed entry's.
+  const { cancelled } = await cancel("dequeued", pr(), [run(50, {})], { queuedAt: eventAt });
   expect(cancelled).toEqual([50]);
 });
 
@@ -207,6 +222,17 @@ test("closing a fork's PR cancels its runs, not this repository's same-named bra
   expect(cancelled).toEqual([31]);
 });
 
+test("closing a same-repository PR does not match a run with no head repository", async () => {
+  // The deleted-fork fallback is for fork PRs only: a same-repository PR's
+  // branch with the same commit as an unrelated gone-repository run leaves it.
+  const branch = "fredcarle/feat/a-change";
+  const { cancelled } = await cancel("closed", pr(), [
+    run(35, { event: "pull_request", head_branch: branch, head_repository: null, head_sha: "head" }),
+    run(36, { event: "pull_request", head_branch: branch }),
+  ]);
+  expect(cancelled).toEqual([36]);
+});
+
 test("closing a deleted fork's PR cancels only the runs of its gone repository at its head commit", async () => {
   const branch = "fredcarle/feat/a-change";
   const { cancelled } = await cancel("closed", pr("main", 42, null), [
@@ -230,7 +256,10 @@ test("closing a fork's PR cancels its runs when the fork is deleted before the j
 
 test("closing leaves the runs of a reopen from the same second or later", async () => {
   const branch = "fredcarle/feat/a-change";
-  const { cancelled } = await cancel("closed", pr(), [
+  // The close was at noon; the PR's updated_at moved later (a reopen's own
+  // update or anything else). A run since the close is timed by closed_at.
+  const closed = pr("main", 42, "o/r", { closed_at: eventAt, updated_at: "2026-12-16T12:00:10Z" });
+  const { cancelled } = await cancel("closed", closed, [
     run(61, { event: "pull_request", head_branch: branch }),
     run(62, { event: "pull_request", head_branch: branch, created_at: eventAt }),
     run(63, { event: "pull_request", head_branch: branch, created_at: "2026-12-16T12:00:05Z" }),

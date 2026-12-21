@@ -76,18 +76,23 @@ jobs:
               const runs = (await list({ workflow_id: 'ci.yml', event: 'merge_group' }))
                 .filter((run) => queueBranch.test(run.head_branch || ''));
               // Event processing can still create this run's record after a quick
-              // re-enqueue's run. When the PR is back in the queue, keep its newest
-              // run (the requeued entry's); the old entry's run has a lower id.
+              // re-enqueue's run, and a run created within the same whole second
+              // as the dequeue can belong to the re-enqueue. When the PR is back
+              // in the queue, only a run created since its current entry was
+              // enqueued is live; the removed entry's run predates it.
               const { repository: { pullRequest } } = await github.graphql(
                 `query($owner: String!, $repo: String!, $number: Int!) {
-                  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { isInMergeQueue } }
+                  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+                    isInMergeQueue mergeQueueEntry { enqueuedAt }
+                  } }
                 }`,
                 { ...context.repo, number: pr.number },
               );
-              const keep = pullRequest.isInMergeQueue && runs.length > 0
-                ? runs.reduce((a, b) => (b.id > a.id ? b : a)).id
+              const requeuedAt = pullRequest.isInMergeQueue && pullRequest.mergeQueueEntry?.enqueuedAt
+                ? new Date(pullRequest.mergeQueueEntry.enqueuedAt)
                 : null;
-              await cancel(runs.filter((run) => run.id !== keep && run.id < context.runId && once(run)));
+              await cancel(runs.filter((run) =>
+                run.id < context.runId && (!requeuedAt || new Date(run.created_at) < requeuedAt) && once(run)));
             } else {
               // The close happened at closed_at; a quick reopen's run is created
               // at or after that whole second, unlike this job's own created_at,
