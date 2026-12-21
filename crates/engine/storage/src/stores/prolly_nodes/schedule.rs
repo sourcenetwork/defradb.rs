@@ -47,7 +47,7 @@ pub(super) async fn run_schedule(
     let mut sweep = None;
     loop {
         workers::sleep(period)?.await;
-        match reclaim_page(&*store, &mut sweep, start.clone(), limit).await {
+        match reclaim_page(&store, &mut sweep, start.clone(), limit).await {
             Ok(page) => {
                 tracing::debug!(
                     scanned = page.scanned,

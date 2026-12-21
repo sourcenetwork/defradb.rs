@@ -344,19 +344,22 @@ fn bench_sweep_while_a_writer_publishes() {
     const BUILD: u32 = 200_000;
     const PAGE: usize = 1024;
     const RUN: std::time::Duration = std::time::Duration::from_secs(5);
-    let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let mut tree = workers::block_on(async {
-        let mut owner = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
-        let tree = Tree::build(&mut owner, DEFAULT_TARGET, (0..BUILD).map(entry))
-            .await
-            .unwrap();
-        publish(&mut owner, &[tree.root().unwrap()]).await;
-        tree
-    })
-    .unwrap();
     let pauses = [None, Some(0), Some(1), Some(10), Some(100)];
-    let next = Arc::new(std::sync::atomic::AtomicU32::new(BUILD));
     for pause in pauses {
+        // Each case starts from the same tree and the same key counter, in a
+        // store of its own, so neither a prior writer's edits nor the keys it
+        // left unreclaimed reach the next case.
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let mut tree = workers::block_on(async {
+            let mut owner = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
+            let tree = Tree::build(&mut owner, DEFAULT_TARGET, (0..BUILD).map(entry))
+                .await
+                .unwrap();
+            publish(&mut owner, &[tree.root().unwrap()]).await;
+            tree
+        })
+        .unwrap();
+        let next = Arc::new(std::sync::atomic::AtomicU32::new(BUILD));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let published = Arc::new(AtomicUsize::new(0));
         let writer = pause.map(|pause| {

@@ -25,7 +25,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         // newer roots add from a fresh snapshot. A sweep's candidates are one
         // bounded page. The delete transaction reads the live roots itself,
         // validated, marks only what roots its marks lack add, so a root
-        // published before its commit re-runs it. Marks that outgrew their
+        // published before its commit re-runs a page that stages deletes,
+        // while a page that deletes nothing commits at its snapshot. Marks
+        // that outgrew their
         // bound are replaced by a fresh mark. A tree edit's nodes wait in
         // memory and commit in the transaction that publishes their root,
         // its own or a caller's. The writer stages unproven nodes it read

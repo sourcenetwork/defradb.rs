@@ -6,8 +6,8 @@ use super::{
     read_roots, LiveRoots, LiveRootsFuture, Marks, ProllyNodes, ReclaimPage, NODES_PER_SWEEP,
 };
 use crate::backends::RegolithStore;
-use crate::corekv::Dropable as _;
 use crate::corekv::engine_retry_options;
+use crate::corekv::Dropable as _;
 
 /// The cache's budget: far below the tree's size.
 const BUDGET: usize = 64 * 1024;

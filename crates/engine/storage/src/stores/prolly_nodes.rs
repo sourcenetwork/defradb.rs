@@ -150,14 +150,9 @@ impl ProllyNodes {
     /// cap the pending set or spill it under a provisional root (#4044).
     pub async fn publish(&mut self, roots: &[Hash]) -> crate::Result<()> {
         let publication = self.publication(roots);
-        transact::<_, ()>(
-            &self.store,
-            self.retry,
-            None,
-            Box::new(publication.clone()),
-        )
-        .await
-        .map_err(crate::corekv::RetryAttemptError::into_storage)?;
+        transact::<_, ()>(&self.store, self.retry, None, Box::new(publication.clone()))
+            .await
+            .map_err(crate::corekv::RetryAttemptError::into_storage)?;
         self.published(publication);
         Ok(())
     }
