@@ -46,9 +46,12 @@ fn local_db() -> (DB, Arc<MemoryZanzibarStore>) {
 struct Remote {
     creators: Atom<Vec<String>>,
     nonces: Atom<Vec<Option<PolicyNonce>>>,
+    get_calls: Atom<usize>,
     unavailable: bool,
     /// The body a lookup answers with, when it answers with one.
     served: Option<Policy>,
+    /// A body another caller stores before this lookup's copy is kept.
+    winner: Option<(Arc<PersistentZanzibarStore>, Policy)>,
 }
 
 #[async_trait::async_trait]
@@ -74,6 +77,10 @@ impl RemotePolicies for Remote {
     async fn get_policy(&self, _policy_id: &str) -> acp::Result<Option<Policy>> {
         if self.unavailable {
             return Err(acp::Error::PolicyLookup("provider offline".to_owned()));
+        }
+        self.get_calls.store(self.get_calls.load_clone() + 1);
+        if let Some((store, winner)) = &self.winner {
+            store.store_policy(winner).await?;
         }
         Ok(self.served.clone())
     }
@@ -513,8 +520,9 @@ fn a_second_identity_adding_a_held_policy_keeps_the_first_author() {
 }
 
 /// A lookup that fetches a body the remote ACP holds without an author, when
-/// the node has already recorded one for that ID, keeps the recorded author:
-/// the copy is stored again with the body the node holds.
+/// another caller stored an authored body under the same ID before the copy
+/// is kept, keeps the held body: the returned copy and the stored copy both
+/// carry the first author.
 #[test]
 fn a_fetched_copy_keeps_the_author_the_node_recorded() {
     workers::block_on(async {
@@ -524,8 +532,11 @@ fn a_fetched_copy_keeps_the_author_the_node_recorded() {
         let mut fetched = build_policy(&parsed, 1).unwrap();
         fetched.id = "remote-policy".to_owned();
         assert_eq!(fetched.author, None);
+        let mut winner = fetched.clone();
+        winner.author = Some(OWNER_DID.to_owned());
         let remote = Arc::new(Remote {
             served: Some(fetched),
+            winner: Some((zanzibar.clone(), winner)),
             ..Default::default()
         });
         let db = DB::from_arc(store).unwrap();
@@ -537,14 +548,28 @@ fn a_fetched_copy_keeps_the_author_the_node_recorded() {
             .unwrap();
         assert_eq!(added, "remote-policy");
 
-        // The lookup fetches an authorless copy under the authored ID.
-        db.validate_resource_interface(&added, "users")
+        let policies = db.dac_policies().unwrap();
+        let got = policies
+            .get("remote-policy")
             .await
+            .unwrap()
             .expect("the fetched copy is kept");
+        assert_eq!(remote.get_calls.load_clone(), 1, "the remote lookup ran");
         assert_eq!(
-            zanzibar.get_policy(&added).await.unwrap().unwrap().author,
-            Some(OWNER_DID.to_owned()),
-            "the node keeps the author it recorded"
+            got.author.as_deref(),
+            Some(OWNER_DID),
+            "the returned copy keeps the held author"
+        );
+        assert_eq!(
+            zanzibar
+                .get_policy("remote-policy")
+                .await
+                .unwrap()
+                .unwrap()
+                .author
+                .as_deref(),
+            Some(OWNER_DID),
+            "the stored copy keeps the held author"
         );
     })
     .unwrap();

@@ -464,7 +464,7 @@ impl crate::database::DB {
                 )));
             }
             if let (Some(_), Some(policy)) = (self.dac_policies(), new_schema.policy.as_ref()) {
-                self.validate_policy_attachment(context, &policy.id)
+                self.validate_policy_attachment_in_txn(context, txn.acpstore()?, &policy.id)
                     .await
                     .map_err(|error| {
                         Error::InvalidPatch(format!(

@@ -1594,6 +1594,7 @@ resources:
             .unwrap();
 
         h.grant_node(ALICE, NodePermission::CollectionCreate).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
         h.grant_node(CHARLIE, NodePermission::CollectionGet).await;
         h.grant_node(CHARLIE, NodePermission::DocumentRead).await;
         h.grant_node(CHARLIE, NodePermission::DocumentUpdate).await;

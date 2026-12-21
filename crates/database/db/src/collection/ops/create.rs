@@ -365,6 +365,32 @@ impl crate::database::DB {
         Ok(finalized_schemas)
     }
 
+    /// Check the @policy attachment grant of every collection in `schemas`
+    /// in `txn`: a revoke that commits first aborts the attempt, and the
+    /// engine runs it again on what committed. The checks before the
+    /// transaction only refuse sooner.
+    pub(crate) async fn check_policy_attachments_in_txn(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        schemas: &[CollectionVersion],
+    ) -> Result<()> {
+        let policy_ids: Vec<&str> = schemas
+            .iter()
+            .filter_map(|schema| schema.policy.as_ref())
+            .map(|policy| policy.id.as_str())
+            .collect();
+        if policy_ids.is_empty() {
+            return Ok(());
+        }
+        let view = txn.acpstore()?;
+        for policy_id in policy_ids {
+            self.validate_policy_attachment_in_txn(context, view.clone(), policy_id)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Stage the creation of `schemas` on `txn`, validated against the
     /// collections `txn` sees: their definitions, their branchable ACP
     /// registration, and their cache entries once `txn` commits. The caller
@@ -401,6 +427,8 @@ impl crate::database::DB {
         schema::definition_validation::validate_new_collections_with_existing(&schemas, existing)
             .map_err(Error::SchemaValidation)?;
         self.require_view_transforms(txn, &schemas).await?;
+        self.check_policy_attachments_in_txn(txn, context, &schemas)
+            .await?;
 
         // Track old collection_id -> new collection_id mappings.
         // When views are created, create_collection_with_txn regenerates CIDs to include

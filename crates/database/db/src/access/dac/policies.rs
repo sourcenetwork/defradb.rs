@@ -49,12 +49,12 @@ impl DacPolicies {
         self.remote.as_ref()
     }
 
-    /// Take the author of the body the node holds for `policy`'s ID, if it
-    /// holds one: what a write that lost a race to another caller needs, so
-    /// the bytes it writes are the ones already stored.
-    async fn adopt_held_author(&self, policy: &mut Policy) -> crate::Result<()> {
+    /// Replace `policy` with the body the node holds for its ID, if it holds
+    /// one: what a write that lost a race to another caller stores, so the
+    /// bytes it writes are the ones already stored.
+    async fn adopt_held_body(&self, policy: &mut Policy) -> crate::Result<()> {
         if let Some(held) = self.get_local(&policy.id).await? {
-            policy.author = held.author;
+            *policy = held;
         }
         Ok(())
     }
@@ -62,7 +62,9 @@ impl DacPolicies {
     /// Store `policy` locally, checked as a document policy must be. A policy
     /// another caller stored first, between [`Self::record_author`]'s read
     /// and this write, is read again so the body kept is the one the store
-    /// holds, and stored once more.
+    /// holds, and stored once more. A write that overlaps another and loses
+    /// its commit is met the same way: the conflict means another body is
+    /// stored, and the held body is written again.
     pub(super) async fn keep(&self, policy: &mut Policy) -> Result<(), String> {
         let options = StorePolicyOptions::new()
             .with_validation()
@@ -72,18 +74,21 @@ impl DacPolicies {
             .store_policy_with_options(policy, &options)
             .await
             .map_err(acp::Error::from);
-        match stored {
-            Err(acp::Error::PolicyAlreadyExists(_)) => {
-                self.adopt_held_author(policy)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                self.store
-                    .store_policy_with_options(policy, &options)
-                    .await
-                    .map_err(|e| acp::Error::from(e).to_string())
-            }
-            other => other.map_err(|e| e.to_string()),
+        let lost = match &stored {
+            Err(acp::Error::PolicyAlreadyExists(_)) => true,
+            Err(error) => error.is_conflict(),
+            Ok(()) => false,
+        };
+        if !lost {
+            return stored.map_err(|e| e.to_string());
         }
+        self.adopt_held_body(policy)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.store
+            .store_policy_with_options(policy, &options)
+            .await
+            .map_err(|e| acp::Error::from(e).to_string())
     }
 
     /// Set `policy`'s author to `creator` when the node does not hold it yet,
@@ -188,6 +193,112 @@ resources:
     const AUTHOR: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
     const LOSER: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
 
+    /// A store whose first policy write stores the winner's body and loses
+    /// its commit to it, as two overlapping writes do.
+    struct RacingStore {
+        inner: std::sync::Arc<PersistentZanzibarStore>,
+        winner: acp::Policy,
+        raced: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl acp::ZanzibarStore for RacingStore {
+        async fn store_policy(&self, policy: &acp::Policy) -> zanzibar::Result<()> {
+            if !self.raced.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                self.inner.store_policy(&self.winner).await?;
+                return Err(zanzibar::Error::TransactionConflict(
+                    "the winner committed first".to_owned(),
+                ));
+            }
+            self.inner.store_policy(policy).await
+        }
+        async fn replace_policy(&self, policy: &acp::Policy) -> zanzibar::Result<bool> {
+            self.inner.replace_policy(policy).await
+        }
+        async fn get_policy(&self, policy_id: &str) -> zanzibar::Result<Option<acp::Policy>> {
+            self.inner.get_policy(policy_id).await
+        }
+        async fn list_policies(&self) -> zanzibar::Result<Vec<acp::Policy>> {
+            self.inner.list_policies().await
+        }
+        async fn next_policy_counter(&self) -> zanzibar::Result<u64> {
+            self.inner.next_policy_counter().await
+        }
+        async fn delete_policy(&self, policy_id: &str) -> zanzibar::Result<bool> {
+            self.inner.delete_policy(policy_id).await
+        }
+        async fn store_relationship(
+            &self,
+            policy_id: &str,
+            rel: &acp::Relationship,
+        ) -> zanzibar::Result<()> {
+            self.inner.store_relationship(policy_id, rel).await
+        }
+        async fn delete_relationship(
+            &self,
+            policy_id: &str,
+            rel: &acp::Relationship,
+        ) -> zanzibar::Result<bool> {
+            self.inner.delete_relationship(policy_id, rel).await
+        }
+        async fn has_relationship(
+            &self,
+            policy_id: &str,
+            resource: &str,
+            object_id: &str,
+            relation: &str,
+            subject: &acp::Subject,
+        ) -> zanzibar::Result<bool> {
+            self.inner
+                .has_relationship(policy_id, resource, object_id, relation, subject)
+                .await
+        }
+        async fn check_permission_direct(
+            &self,
+            policy_id: &str,
+            resource: &str,
+            object_id: &str,
+            relation: &str,
+            subject: &zanzibar::Did,
+        ) -> zanzibar::Result<bool> {
+            self.inner
+                .check_permission_direct(policy_id, resource, object_id, relation, subject)
+                .await
+        }
+        async fn get_relation_subjects(
+            &self,
+            policy_id: &str,
+            resource: &str,
+            object_id: &str,
+            relation: &str,
+        ) -> zanzibar::Result<Vec<acp::Subject>> {
+            self.inner
+                .get_relation_subjects(policy_id, resource, object_id, relation)
+                .await
+        }
+        async fn get_relation_targets(
+            &self,
+            policy_id: &str,
+            resource: &str,
+            object_id: &str,
+            relation: &str,
+        ) -> zanzibar::Result<Vec<zanzibar::ObjectRef>> {
+            self.inner
+                .get_relation_targets(policy_id, resource, object_id, relation)
+                .await
+        }
+        async fn delete_object_relationships(
+            &self,
+            policy_id: &str,
+            resource: &str,
+            object_id: &str,
+        ) -> zanzibar::Result<()> {
+            self.inner
+                .delete_object_relationships(policy_id, resource, object_id)
+                .await
+        }
+    }
+
     /// A write that finds the body another caller stored first, after its own
     /// author read saw none, stores the body already held and answers with
     /// the author of that body.
@@ -216,6 +327,44 @@ resources:
                 .unwrap()
                 .expect("stored");
             assert_eq!(stored.author.as_deref(), Some(AUTHOR));
+        })
+        .unwrap();
+    }
+
+    /// A write whose commit lost to a concurrent writer of the same ID stores
+    /// the held body once more and succeeds, keeping the winner's author.
+    #[test]
+    fn a_write_that_lost_its_commit_stores_the_held_body() {
+        let inner_store = std::sync::Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let inner = std::sync::Arc::new(PersistentZanzibarStore::from_store(inner_store));
+        workers::block_on(async {
+            let parsed = parse_policy_yaml(POLICY).unwrap();
+            let mut winner = build_policy(&parsed, 1).unwrap();
+            winner.author = Some(AUTHOR.to_owned());
+            let store = std::sync::Arc::new(RacingStore {
+                inner: inner.clone(),
+                winner,
+                raced: std::sync::atomic::AtomicBool::new(false),
+            });
+            let policies = DacPolicies::local(store);
+
+            let mut losing = build_policy(&parsed, 1).unwrap();
+            losing.author = Some(LOSER.to_owned());
+            policies
+                .keep(&mut losing)
+                .await
+                .expect("the retry adopts the held body");
+            assert_eq!(losing.author.as_deref(), Some(AUTHOR));
+            assert_eq!(
+                inner
+                    .get_policy(&losing.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .author
+                    .as_deref(),
+                Some(AUTHOR)
+            );
         })
         .unwrap();
     }

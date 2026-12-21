@@ -262,6 +262,10 @@ impl DB {
     /// [`Self::validate_resource_interface`], which names the missing policy,
     /// so there is no author to hold the caller to and no second refusal to
     /// write.
+    ///
+    /// This is the early refusal, before a transaction opens; the grant is
+    /// read again in the transaction that commits the binding by
+    /// [`Self::validate_policy_attachment_in_txn`].
     pub(crate) async fn validate_policy_attachment(
         &self,
         context: &RequestContext,
@@ -271,25 +275,25 @@ impl DB {
             return Ok(());
         };
         let Some(policy) = policies.get(policy_id).await? else {
-            // The resource-interface check that runs beside this one names a
-            // missing policy; there is no author to hold this caller to.
-            return Ok(());
+            return Ok(false);
         };
-        let caller = context.identity().filter(|identity| !identity.is_empty());
-        if let Some(caller) = caller {
-            if policy.author.as_deref() == Some(caller) {
-                return Ok(());
-            }
+        let is_author = context
+            .identity()
+            .filter(|identity| !identity.is_empty())
+            .is_some_and(|caller| policy.author.as_deref() == Some(caller));
+        Ok(!is_author)
+    }
+}
+
+/// Map a missing node grant for [`NodePermission::DacPolicyAdd`] to the
+/// attachment refusal, keeping any other error as it is.
+fn policy_attachment_refusal(error: crate::Error, policy_id: &str) -> crate::Error {
+    match error {
+        crate::Error::NotAuthorized { .. } => DacPolicyError::NotPolicyAuthor {
+            policy_id: policy_id.to_owned(),
         }
-        self.check_node_access_as(context, NodePermission::DacPolicyAdd)
-            .await
-            .map_err(|error| match error {
-                crate::Error::NotAuthorized { .. } => DacPolicyError::NotPolicyAuthor {
-                    policy_id: policy_id.to_owned(),
-                }
-                .into(),
-                error => error,
-            })
+        .into(),
+        error => error,
     }
 }
 

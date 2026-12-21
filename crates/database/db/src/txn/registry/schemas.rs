@@ -178,6 +178,8 @@ impl DbTransactionRegistry {
                     &existing,
                 )
                 .map_err(Error::SchemaValidation)?;
+                db.check_policy_attachments_in_txn(txn, &request, &collections)
+                    .await?;
 
                 owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
