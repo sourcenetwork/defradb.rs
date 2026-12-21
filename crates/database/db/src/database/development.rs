@@ -1,8 +1,6 @@
 //! Development mode: the operations only a node started in development mode
 //! serves, and the one check each of them makes, whatever the caller.
 
-use storage::corekv::Store;
-
 use super::DB;
 use crate::error::{Error, Result};
 
@@ -11,10 +9,13 @@ use crate::error::{Error, Result};
 pub enum DevelopmentOperation {
     /// The store's keys handed to a caller (Go's `PrintDump`).
     Dump,
-    /// A backup export (Go's `BasicExport`).
+    /// A block backup export, when node access control is off.
     BackupExport,
-    /// A backup import (Go's `BasicImport`).
+    /// A block backup import, when node access control is off.
     BackupImport,
+    /// Creating, listing or purging store backups, when node access control
+    /// is off.
+    BackupStore,
     /// A lens module read from a file on the node's disk.
     LensFilePath,
 }
@@ -24,7 +25,7 @@ impl DevelopmentOperation {
     pub fn refusal(self) -> &'static str {
         match self {
             Self::Dump => "dump is only available in development mode",
-            Self::BackupExport | Self::BackupImport => {
+            Self::BackupExport | Self::BackupImport | Self::BackupStore => {
                 "operation not permitted whilst development mode is disabled"
             }
             Self::LensFilePath => {
@@ -35,10 +36,7 @@ impl DevelopmentOperation {
     }
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Refuses `operation` unless the database runs in development mode.
     pub(crate) fn require_development(&self, operation: DevelopmentOperation) -> Result<()> {
         match self.options.development {

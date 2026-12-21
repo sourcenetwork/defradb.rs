@@ -17,7 +17,8 @@
 use cid::Cid;
 use datastore::NamespaceView;
 use datastore::Result;
-use storage::corekv::Store;
+use storage::corekv::{IterOptions, Store};
+use workers::Budget;
 
 /// The counter tickets are allocated from.
 const TICKET_KEY: &[u8] = b"/p2p/pending_dag_slot_ticket";
@@ -59,11 +60,71 @@ pub(super) async fn assign(systemstore: &NamespaceView, slot: u64, root: &Cid) -
     systemstore.set(&key(slot), &root.to_bytes()).await
 }
 
-/// Frees `slot`.
-pub(super) async fn free(systemstore: &NamespaceView, slot: u64) -> Result<()> {
-    systemstore.delete(&key(slot)).await
+/// Validates the slot that evidence names before a re-push can reuse it.
+/// Repairs a missing marker only if the registration will use that slot.
+pub(super) async fn validate_evidence_owner(
+    systemstore: &NamespaceView,
+    slot: u64,
+    root: &Cid,
+    restore_missing: bool,
+) -> Result<()> {
+    let key = key(slot);
+    match systemstore.get(&key).await? {
+        Some(owner) if owner.as_ref() != root.to_bytes().as_slice() => {
+            Err(datastore::Error::Engine(storage::corekv::Error::Other(
+                format!("quarantine slot {slot} for {root} is owned by another root"),
+            )))
+        }
+        None if restore_missing => systemstore.set(&key, &root.to_bytes()).await,
+        _ => Ok(()),
+    }
+}
+
+/// Frees `slot` if `root` still holds it: a stale reference must never free a
+/// slot another root has since taken.
+pub(super) async fn free_if_owned(
+    systemstore: &NamespaceView,
+    slot: u64,
+    root: &Cid,
+) -> Result<()> {
+    let key = key(slot);
+    match systemstore.get(&key).await? {
+        Some(owner) if owner.as_ref() == root.to_bytes().as_slice() => {
+            systemstore.delete(&key).await
+        }
+        _ => Ok(()),
+    }
 }
 
 fn key(slot: u64) -> Vec<u8> {
     format!("/p2p/pending_dag_slot/{slot}").into_bytes()
+}
+
+/// Every slot key's prefix.
+const SLOT_PREFIX: &[u8] = b"/p2p/pending_dag_slot/";
+
+/// The slot `root` holds, found by reading every slot: for a root whose own
+/// records can no longer say which, as evidence this build cannot read. The
+/// scan is validated, so a slot taken or freed meanwhile re-runs the caller.
+pub(super) async fn owned_by(systemstore: &NamespaceView, root: &Cid) -> Result<Option<u64>> {
+    let opts = IterOptions::new()
+        .with_prefix(SLOT_PREFIX.to_vec())
+        .with_validation(true);
+    let mut iter = systemstore.iterator(opts).await?;
+    let owner = root.to_bytes();
+    let mut budget = Budget::new(1024);
+    let mut found = None;
+    while let Some(pair) = iter.next().await? {
+        budget.spend(1).await;
+        if pair.value.as_ref() == owner.as_slice() {
+            found = pair
+                .key
+                .strip_prefix(SLOT_PREFIX)
+                .and_then(|index| std::str::from_utf8(index).ok())
+                .and_then(|index| index.parse().ok());
+            break;
+        }
+    }
+    iter.close().await?;
+    Ok(found)
 }

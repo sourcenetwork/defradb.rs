@@ -1,11 +1,15 @@
 # `defra.txn.query-snapshot`: One snapshot from validation through the last fetch
 
 - **Parents:** ["defra.txn"]
-- **Scenarios:** ["txn::query_snapshot::a_commit_after_planning_is_invisible_to_every_scan", "txn::query_snapshot::read_only_transactions_hide_later_collection_definitions", "txn::query_snapshot::read_only_catalog_enumeration_and_version_lookup_use_the_snapshot", "txn::query_snapshot::autocommit_validates_against_its_read_turn", "txn::query_snapshot::autocommit_reads_inline_collection_definitions"]
+- **Scenarios:** ["txn::query_snapshot::a_commit_after_planning_is_invisible_to_every_scan", "txn::query_snapshot::read_only_transactions_hide_later_collection_definitions", "txn::query_snapshot::read_only_catalog_enumeration_and_version_lookup_use_the_snapshot", "txn::query_snapshot::transactional_schema_lookup_honors_the_request_version", "txn::query_snapshot::a_timed_out_query_leaves_no_version_selected", "txn::query_snapshot::selected_metadata_carries_the_policy_of_its_snapshot", "txn::query_snapshot::selected_version_sees_a_patch_only_inside_its_transaction", "txn::query_snapshot::autocommit_validates_against_its_read_turn", "txn::query_snapshot::autocommit_reads_inline_collection_definitions"]
 
 An autocommit query validates and plans against the same read snapshot used by all of its fetches, including later root selections and executed explain. If an indexed query plans with one matching row and a writer commits a second matching row before the first scan opens, both scans in that request still see one row. Dropping the index before that first scan also leaves it available to both selections in the running request. A new request sees both rows without the dropped index.
 
 A read-only transaction opened before `Users` is added rejects `query { Users { name } }` with `Cannot query field "Users" on type "Query".`; Go instead reports `collection not found`. The later collection is absent from both name enumeration and version lookup in that transaction, while collections present at its start remain visible. A fresh request can query `Users`. Existing stores with a collection definition stored directly under its name remain queryable.
+
+In a read-only or writable transaction, `collections_in_txn` returns the version selected in the request context for its own name or collection ID, even if inactive. Other collections resolve as usual. The selected version has the fields `execute_in_txn` sees and carries the policy that governs the collection at the transaction's snapshot. An unknown selection fails with `collection version '<version ID>' not found`. A subsequent request on the same transaction without a selection sees the active version, even if the selected request failed or timed out.
+
+A writable transaction can select the version created by its own uncommitted collection patch for both metadata lookup and execution. After discard, a fresh transaction cannot select that version.
 
 # `defra.txn.isolation`: What a unique index guarantees under concurrent writers
 
@@ -67,3 +71,10 @@ How a write that would put a second document on a unique index value is refused.
 - **Scenarios:** ["index::unique_refusal_code::a_create_refused_by_a_unique_index_carries_its_code", "index::unique_refusal_code::an_update_refused_by_a_unique_index_carries_its_code", "index::unique_refusal_code::a_document_add_refused_by_a_unique_index_carries_its_code"]
 
 A GraphQL mutation refused by a unique index reports `extensions.code` `UNIQUE_CONSTRAINT_VIOLATION` beside its message, which is unchanged: `can not index a doc's field(s) that violates unique index. DocID: <writer's DocID>, name: alice` for `add_User`, and `failed to update index: can not index a doc's field(s) that violates unique index. DocID: <writer's DocID>, name: alice. IndexName: User_name_ASC` for an `update_User` that changes `name` to a value another document holds. The REST document API (`POST /collections/User` with `{"name": "alice", "age": 2}`) answers the same refusal with status 409 and the body `{"error": <message>, "code": "UNIQUE_CONSTRAINT_VIOLATION"}`, stores nothing, and the Rust HTTP client returns it as a unique violation with the message unchanged. Go reports no code; the CLI prints only the message, without the `server returned error: ` prefix it printed before this requirement.
+
+# `defra.txn.cooperative-requests`: Queued transaction requests share a worker
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["txn::cooperative::queued_requests_let_other_work_run_on_the_transaction_worker"]
+
+On a single worker, a transaction processes a bounded turn of at most 16 ready requests, then yields so other runnable work can proceed. Shorter backlogs may finish before yielding. The transaction still handles each request in arrival order.

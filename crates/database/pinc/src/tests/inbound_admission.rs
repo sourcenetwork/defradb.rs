@@ -140,7 +140,7 @@ fn a_direct_topic_payload_over_the_topic_limit_is_stopped() {
         let node = TestNode::spawn().await;
         let body = crate::wire::encode(&crate::topics::DirectTopicMessage {
             topic: "encryption".to_owned(),
-            payload: vec![7; crate::hub::MAX_TOPIC_MESSAGE + 1],
+            payload: vec![7; crate::endpoint::MAX_TOPIC_MESSAGE + 1],
         })
         .unwrap();
         assert!(body.len() <= services::MAX_DIRECT_TOPIC_MESSAGE);

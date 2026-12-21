@@ -85,6 +85,7 @@ fn matcher(map: &serde_json::Map<String, Value>, indent: usize) -> Option<String
         "introspectionTypes" => "m::introspection_types()".to_owned(),
         "length" => format!("m::length({})", map.get("value")?.as_u64()?),
         "substring" => format!("m::substring({})", text("value")?),
+        "numberText" => format!("m::number_text({})", text("value")?),
         "sortedStrings" => format!("m::sorted_strings({})", text("field")?),
         "firstWhere" => format!(
             "m::first_where({}, {}, {})",

@@ -27,14 +27,15 @@ use p2p::transport::{MessageId, PeerAddr, PeerConnectionInfo, PeerId, TransportE
 
 use super::addr::{advertised, node_id, node_to_peer_id, socket_addrs};
 use super::admission::Allowlist;
+use super::admission_probe::{confirm_serving, AdmissionCheck};
 use super::carrier_stream::CarrierStream;
 use super::command::{Command, Reply};
 use super::config::PincEndpointConfig;
 use super::directory::PeerDirectory;
 use super::disconnect_gate::{DisconnectGate, PincAdmission};
 use super::fetch_stats::FetchStats;
-use super::hub::limits;
 use super::hub_ticket::hubs;
+use super::identity::pinc_identity;
 use super::inbound_budget::InboundBudget;
 use super::local_link::bridge::LinkBridge;
 use super::local_link::io::RoutedIo;
@@ -42,12 +43,27 @@ use super::local_link::LinkAddr;
 use super::node_carrier;
 use super::reply_table::ReplyTable;
 use super::services::ALPN_MUX;
-use super::stream_protocols::StreamProtocols;
+use super::stream_protocols::{StreamProtocols, MAX_STREAMS_PER_CONNECTION};
 use super::token::PincResponseToken;
 use super::topics::PublishCounters;
 use super::transport::PincTransport;
 use super::wire::pinc_error;
 use super::{Error as PincError, Result as PincResult};
+
+pub(super) use super::services::MAX_TOPIC_MESSAGE;
+
+/// The endpoint's sizes: `connections` sessions, [`MAX_STREAMS_PER_CONNECTION`]
+/// streams per connection, room for a topic per document (pinc's ceiling), and
+/// [`MAX_TOPIC_MESSAGE`].
+pub(super) fn limits(connections: usize) -> pinc::Limits {
+    pinc::Limits {
+        connections,
+        streams: MAX_STREAMS_PER_CONNECTION,
+        topics: 4096,
+        topic_message: MAX_TOPIC_MESSAGE,
+        ..pinc::Limits::default()
+    }
+}
 
 /// Events each dispatch class may queue before its senders wait.
 const EVENT_LANE_CAPACITY: usize = 64;
@@ -107,10 +123,24 @@ pub async fn spawn_endpoint(
     Arc<ReplicatorRegistry>,
     edge::Task<()>,
 )> {
-    let (command_tx, command_rx) = mpsc::channel::<Command>(COMMAND_CAPACITY);
-    let (running, stopped) = oneshot::channel::<()>();
     let (event_tx, event_rx) =
         p2p::sync::dispatch_queue::<TransportEvent<PincResponseToken>>(EVENT_LANE_CAPACITY);
+    spawn_endpoint_with_events(config, edge, event_tx, event_rx).await
+}
+
+pub(super) async fn spawn_endpoint_with_events(
+    config: PincEndpointConfig,
+    edge: edge::Edge,
+    event_tx: EventSender,
+    event_rx: EventReceiver,
+) -> PincResult<(
+    PincTransport,
+    EventReceiver,
+    Arc<ReplicatorRegistry>,
+    edge::Task<()>,
+)> {
+    let (command_tx, command_rx) = mpsc::channel::<Command>(COMMAND_CAPACITY);
+    let (running, stopped) = oneshot::channel::<()>();
     let (ready_tx, ready_rx) = oneshot::channel::<PincResult<SocketAddr>>();
     let replicators = Arc::new(ReplicatorRegistry::new());
     let publishes = Arc::new(PublishCounters::default());
@@ -144,15 +174,17 @@ pub async fn spawn_endpoint(
         Arc::clone(&replicators),
         publishes,
         fetch_stats,
-    );
+    )?;
     Ok((transport, event_rx, replicators, task))
 }
 
 /// The host's I/O for pinc: one nuclei UDP socket and nuclei's clock.
+#[cfg(any(test, feature = "hub"))]
 pub(super) struct NucleiIo {
     pub(super) socket: Rc<nuclei::Handle<std::net::UdpSocket>>,
 }
 
+#[cfg(any(test, feature = "hub"))]
 impl pinc::Io for NucleiIo {
     async fn recv(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr, usize)> {
         let (n, from) = self.socket.recv_from(buf).await?;
@@ -228,18 +260,11 @@ async fn run(
                 let (queues, shared) = links.port.take().ok_or_else(|| {
                     Error::InvalidConfig("a local links port serves one endpoint".to_string())
                 })?;
-                let me = pinc::NodeId {
-                    alg: pinc_crypto::IdentityAlg::Ed25519,
-                    bytes: ed25519_dalek::SigningKey::from_bytes(&config.seed)
-                        .verifying_key()
-                        .to_bytes(),
-                };
                 let (bridge, io) = LinkBridge::new(
                     Arc::clone(&links.host),
                     links.max_links,
                     shared,
-                    &config.seed,
-                    me,
+                    super::identity::PincIdentity::from_ed_seed(&config.seed)?,
                     local.is_ipv6(),
                 );
                 Some((bridge, io, queues))
@@ -251,8 +276,7 @@ async fn run(
         let directory = PeerDirectory::default();
         let (rels, wss) = hubs(&config.hubs)?;
         let base = pinc::Pinc::builder()
-            .seed(&config.seed)
-            .map_err(|source| PincError::protocol("pinc identity", source))?
+            .identity(pinc_identity(&config.seed)?)
             .alpn(ALPN_MUX)
             .local_addr(local)
             .limits(limits(config.max_connections))
@@ -412,6 +436,35 @@ where
     pub(super) fetch_stats: Arc<FetchStats>,
 }
 
+/// Reap finished endpoint tasks and check whether room remains for another.
+fn has_task_room(tasks: &RefCell<JoinSet<()>>, max_tasks: usize) -> bool {
+    let mut tasks = tasks.borrow_mut();
+    while let Some(done) = tasks.try_join_next() {
+        if let Err(error) = done {
+            debug!(%error, "a pinc endpoint task ended without finishing");
+        }
+    }
+    if tasks.len() >= max_tasks {
+        warn!(
+            tasks = tasks.len(),
+            "pinc endpoint has no room for another task"
+        );
+        return false;
+    }
+    true
+}
+
+/// Spawn one type-erased local task into the endpoint's `JoinSet`.
+fn spawn_local_boxed(
+    tasks: &RefCell<JoinSet<()>>,
+    future: futures::future::LocalBoxFuture<'static, ()>,
+) -> nuclei::task::AbortHandle {
+    // This runs on the edge thread the endpoint is pinned to
+    // (Edge::spawn_pinned); its tasks are !Send and stay on it.
+    #[allow(clippy::disallowed_methods)]
+    tasks.borrow_mut().spawn_local(future)
+}
+
 impl<H> Node<H>
 where
     H: Hosted + 'static,
@@ -426,28 +479,33 @@ where
 
     /// Run `future` on this thread, owned by the endpoint: it is cancelled
     /// when the endpoint stops. `None` when too many tasks run already.
+    ///
+    /// Type-erases the future so lifecycle, connection and control tasks share
+    /// a single `nuclei::task::JoinSet` task vtable. Hot per-request spawns
+    /// use [`Self::spawn_inline`] to avoid the extra box allocation.
     pub(super) fn spawn<F>(&self, future: F) -> Option<nuclei::task::AbortHandle>
     where
-        F: std::future::Future<Output = ()> + 'static,
+        F: Future<Output = ()> + 'static,
     {
-        let mut tasks = self.tasks.borrow_mut();
-        while let Some(done) = tasks.try_join_next() {
-            if let Err(error) = done {
-                debug!(%error, "a pinc endpoint task ended without finishing");
-            }
+        if !has_task_room(&self.tasks, self.max_tasks) {
+            return None;
         }
-        if tasks.len() >= self.max_tasks {
-            warn!(
-                tasks = tasks.len(),
-                "pinc endpoint has no room for another task"
-            );
+        Some(spawn_local_boxed(&self.tasks, Box::pin(future)))
+    }
+
+    /// Run a hot-path `future` directly inside `JoinSet`'s task allocation
+    /// with no extra box, reusing [`has_task_room`] for reaping and admission.
+    pub(super) fn spawn_inline<F>(&self, future: F) -> Option<nuclei::task::AbortHandle>
+    where
+        F: Future<Output = ()> + 'static,
+    {
+        if !has_task_room(&self.tasks, self.max_tasks) {
             return None;
         }
         // This runs on the edge thread the endpoint is pinned to
         // (Edge::spawn_pinned); its tasks are !Send and stay on it.
         #[allow(clippy::disallowed_methods)]
-        let handle = tasks.spawn_local(future);
-        Some(handle)
+        Some(self.tasks.borrow_mut().spawn_local(future))
     }
 
     async fn serve(
@@ -672,7 +730,26 @@ where
         peer: &NodeId,
         direct: Vec<SocketAddr>,
     ) -> Result<Connection<H>> {
+        self.connection_checked(peer, direct, AdmissionCheck::Answered)
+            .await
+    }
+
+    async fn connection_checked(
+        self: &Rc<Self>,
+        peer: &NodeId,
+        direct: Vec<SocketAddr>,
+        check: AdmissionCheck,
+    ) -> Result<Connection<H>> {
+        if !self.gate.may_dial(peer) {
+            return Err(Error::Transport(format!(
+                "peer {} was explicitly disconnected",
+                node_to_peer_id(peer)
+            )));
+        }
         if let Some(connection) = self.link(peer) {
+            if matches!(check, AdmissionCheck::Serving) {
+                confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await?;
+            }
             return Ok(connection);
         }
         for addr in &direct {
@@ -691,7 +768,18 @@ where
         let connection = p2p::rt::time::timeout(CONNECT_TIMEOUT, dial)
             .await
             .map_err(|_| Error::ConnectionTimeout(node_to_peer_id(peer).to_string()))?
-            .map_err(|error| pinc_error("dial", error))?;
+            .map_err(|error| match check {
+                AdmissionCheck::Serving => super::admission_probe::dial_error(error),
+                AdmissionCheck::Answered => pinc_error("dial", error),
+            })?;
+        if matches!(check, AdmissionCheck::Serving) {
+            if let Err(error) =
+                confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await
+            {
+                connection.close(0).await;
+                return Err(error);
+            }
+        }
         self.connected(connection.clone()).await;
         Ok(connection)
     }
@@ -745,10 +833,15 @@ where
                             "peer {peer_id} was explicitly disconnected"
                         )));
                     }
+                    let check = if explicit {
+                        AdmissionCheck::Serving
+                    } else {
+                        AdmissionCheck::Answered
+                    };
                     dialer
-                        .connection(&peer, socket_addrs(&addrs))
-                        .await
-                        .map(drop)
+                        .connection_checked(&peer, socket_addrs(&addrs), check)
+                        .await?;
+                    Ok(())
                 });
             }
             Command::Disconnect { peer_id, reply } => {
@@ -860,7 +953,7 @@ where
                 reply,
             } => {
                 let requester = Rc::clone(&self);
-                let spawned = self.spawn(async move {
+                let spawned = self.spawn_inline(async move {
                     requester.request(peer_id, tag, body, outbound, reply).await;
                 });
                 if spawned.is_none() {
@@ -877,7 +970,7 @@ where
                     )));
                     return;
                 };
-                self.spawn(async move {
+                self.spawn_inline(async move {
                     let _ = reply.send(super::serve::write_reply(stream, body).await);
                 });
             }

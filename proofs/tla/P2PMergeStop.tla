@@ -65,7 +65,7 @@
 \*                     post-commit work ended, and Member::run, which lets a
 \*                     stop end the job only while no commit holds the fence.
 \* Regression: p2p_merge_shutdown::shutdown_ends_a_replication_merge_held_in_a_validator_before_the_close
-\* in crates/entry-points/defra-node/tests/p2p_merge_shutdown.rs, the testo
+\* in crates/entry-points/defra-node/tests/integration/p2p_merge_shutdown.rs, the testo
 \* net::p2p_merge_shutdown scenario, and for FenceCommit
 \* a_stop_waits_for_a_durable_retry_commits_post_commit_work and
 \* a_stop_waits_for_a_durable_commits_post_commit_work in

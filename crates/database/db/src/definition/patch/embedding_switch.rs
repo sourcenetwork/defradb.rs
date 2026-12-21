@@ -20,7 +20,7 @@ use schema::{
     CollectionVersion, CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD,
     CHUNK_TEXT_FIELD,
 };
-use storage::corekv::{IterOptions, Key, OnCommit, Store};
+use storage::corekv::{IterOptions, Key, OnCommit};
 use storage::keys::doc_id_index::DocRef;
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVersionKey};
 use storage::namespace::Namespace;
@@ -37,14 +37,11 @@ use crate::txn::DbTxn;
 /// embedding switch.
 const SWITCH_PAGE_SIZE: usize = 256;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// Switch a chunk collection's embedding configuration via `PatchCollection`.
     pub(super) async fn switch_chunk_embeddings(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         context: &RequestContext,
         patch: PendingPatch,
         inputs: &PreparedInputMemo,
@@ -99,7 +96,7 @@ where
     /// atomically in the same transaction.
     pub(crate) async fn activate_chunk_embedding_switch(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &RequestContext,
         old_schema: &CollectionVersion,
         mut target_schema: CollectionVersion,
@@ -243,7 +240,7 @@ where
     /// bounded pages of [`SWITCH_PAGE_SIZE`] before any mutation occurs.
     async fn prepare_chunk_embedding_switch(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &RequestContext,
         old_schema: &CollectionVersion,
         new_schema: &mut CollectionVersion,
@@ -399,7 +396,7 @@ where
     #[allow(clippy::too_many_arguments)]
     async fn replace_old_chunks_and_indexes(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &RequestContext,
         old_schema: &CollectionVersion,
         mut old: ChunkCollection,
@@ -542,7 +539,7 @@ where
 
     fn release_deferred_on_version_commit(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         version_ids: Vec<String>,
     ) -> Result<()> {
         if let Some(release) = self.local_commit_release().cloned() {
@@ -560,24 +557,55 @@ where
     /// (so replacement chunks must be signed just like parent-driven writes).
     async fn authorize_embedding_switch(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &RequestContext,
         collection: &CollectionVersion,
     ) -> Result<bool> {
         let acpstore = txn.acpstore()?;
-        self.check_node_access_in_txn(context, acpstore.clone(), NodePermission::CollectionPatch)
+        let parent = match collection.chunk_of.as_ref() {
+            Some(source) => {
+                crate::collection::loader::load_collection_from_systemstore(
+                    &txn.systemstore()?,
+                    &source.collection,
+                )
+                .await?
+            }
+            None => None,
+        };
+        let parent_cid = parent
+            .as_ref()
+            .map(|p| p.collection_id())
+            .filter(|id| !id.is_empty());
+        let perms = [
+            NodePermission::CollectionPatch,
+            NodePermission::DocumentRead,
+        ];
+        // Check patch + read authority against the parent collection (or node
+        // arm if the parent is missing so unauthorized callers are refused
+        // before learning not-found), and also against the chunk collection
+        // itself when distinct.
+        self.check_collection_or_node_permissions_in_txn(
+            context,
+            acpstore.clone(),
+            parent_cid,
+            &perms,
+        )
+        .await?;
+        if !collection.collection_id.is_empty()
+            && Some(collection.collection_id.as_str()) != parent_cid
+        {
+            self.check_collection_permissions_in_txn(
+                context,
+                acpstore.clone(),
+                &collection.collection_id,
+                &perms,
+            )
             .await?;
-        self.check_node_access_in_txn(context, acpstore.clone(), NodePermission::DocumentRead)
-            .await?;
+        }
         let source = collection.chunk_of.as_ref().ok_or_else(|| {
             Error::InvalidPatch(format!("{} has no chunk source", collection.name))
         })?;
-        let parent = crate::collection::loader::load_collection_from_systemstore(
-            &txn.systemstore()?,
-            &source.collection,
-        )
-        .await?
-        .ok_or_else(|| Error::CollectionNotFound(source.collection.clone()))?;
+        let parent = parent.ok_or_else(|| Error::CollectionNotFound(source.collection.clone()))?;
         let has_policy = parent.schema().policy.is_some() || parent.schema().policy_cid.is_some();
         if !has_policy {
             return Ok(false);

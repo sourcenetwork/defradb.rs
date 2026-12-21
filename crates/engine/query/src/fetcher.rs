@@ -20,6 +20,12 @@ pub const RAW_PAGE_MAX_DOCS: usize = 256;
 /// Maximum encoded payload bytes returned per bounded raw page in [`RawDocStream::next_page`].
 pub const RAW_PAGE_MAX_BYTES: usize = 512 * 1024;
 
+/// Maximum materialized-view cache items returned per bounded page.
+pub const VIEW_CACHE_PAGE_MAX_ITEMS: usize = 64;
+
+/// Maximum encoded bytes returned per bounded materialized-view cache page.
+pub const VIEW_CACHE_PAGE_MAX_BYTES: usize = 256 * 1024;
+
 /// Raw storage entry returned by zero-copy `DFV\x01` collection/short-ID scans.
 #[derive(Debug, Clone)]
 pub struct RawDocEntry {
@@ -31,6 +37,33 @@ pub struct RawDocEntry {
     pub deleted: bool,
     /// Public `_docID`, resolved only when requested by the query.
     pub doc_id: Option<String>,
+}
+
+/// One materialized-view cache row and its zero-based position in the cache.
+#[derive(Debug, Clone)]
+pub struct ViewCacheItem {
+    pub position: u64,
+    pub bytes: Bytes,
+}
+
+/// One bounded materialized-view cache page and whether the stream ended.
+#[derive(Debug, Clone, Default)]
+pub struct ViewCachePage {
+    pub items: Vec<ViewCacheItem>,
+    pub exhausted: bool,
+}
+
+/// Pull-based bounded page stream of a materialized view's cached rows.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait ViewCacheStream: MaybeSend {
+    /// Fetch the next bounded page.
+    async fn next_page(&mut self, max_items: usize, max_bytes: usize) -> Result<ViewCachePage>;
+
+    /// Release any iterator or read transaction held by the stream.
+    async fn close(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Pull-based bounded page stream of raw `DFV\x01` storage entries.
@@ -276,6 +309,48 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// [`Self::check_verified_node_permissions`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_verified_collection_permissions(
+        &self,
+        _collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+    ) -> Result<Option<acp::nac::NodeDecision>> {
+        self.check_verified_node_permissions(identity, permissions)
+            .await
+    }
+
+    /// Whether node access control is currently enabled on the backing node.
+    /// Defaults to `true` so fetchers that do not know remain fail-closed.
+    fn nac_enabled(&self) -> bool {
+        true
+    }
+
+    /// [`Self::check_node_permissions`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_collection_permissions(
+        &self,
+        _collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+    ) -> Result<Option<acp::nac::NodeDecision>> {
+        self.check_node_permissions(identity, permissions).await
+    }
+
+    /// [`Self::check_bound_node_permissions`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_bound_collection_permissions(
+        &self,
+        _collection_id: &str,
+        identity: &identity::Did,
+        permissions: &[acp::nac::NodePermission],
+        require_active: bool,
+    ) -> Result<Option<acp::nac::NodeDecision>> {
+        self.check_bound_node_permissions(identity, permissions, require_active)
+            .await
+    }
+
     /// Stage a source-scoped node grant in this transaction, when supported.
     async fn change_source_node_permission(
         &self,
@@ -337,6 +412,15 @@ pub trait DocFetcher: MaybeSendSync {
         &self,
         _provider: std::sync::Arc<dyn acp::DocumentACP>,
     ) -> Result<Option<acp::TransactionOutbox>> {
+        Ok(None)
+    }
+
+    /// The collection provider for an implicit attempt that uses this fetcher.
+    /// A database-backed batch plans and authorizes against the same snapshot
+    /// as the documents it reads and writes.
+    fn transaction_collection_provider(
+        &self,
+    ) -> Result<Option<std::sync::Arc<dyn CollectionProvider>>> {
         Ok(None)
     }
 
@@ -478,6 +562,22 @@ pub trait DocFetcher: MaybeSendSync {
         _doc_ids: &[String],
         _fields: &rapidhash::RapidHashSet<String>,
     ) -> Result<Option<FetchByIdsResult>> {
+        Ok(None)
+    }
+
+    /// Get complete documents by ID as candidates the caller has not decided
+    /// on, in the order asked for, skipping absent and deleted ones: none of
+    /// their fields is validated, as in a collection scan that validates
+    /// nothing. The caller decides on the candidates it keeps by reading them
+    /// again with [`Self::get_by_ids_projected`] or [`Self::get_by_ids`].
+    ///
+    /// `None` from a fetcher that has no such read; the caller then reads
+    /// every candidate as a decision.
+    async fn get_candidates_by_ids(
+        &self,
+        _collection_name: &str,
+        _doc_ids: &[String],
+    ) -> Result<Option<Vec<Document>>> {
         Ok(None)
     }
 
@@ -648,6 +748,21 @@ pub trait DocFetcher: MaybeSendSync {
         false
     }
 
+    /// The document short IDs `params` names, read from the index alone.
+    ///
+    /// A caller that has already narrowed a query by an index uses this to
+    /// work from those documents instead of the collection. `None` when this
+    /// fetcher cannot read index entries, or the index cannot answer at this
+    /// snapshot (a reindex is owed), so the caller keeps its own scan.
+    async fn index_candidate_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+    ) -> Result<Option<Vec<u64>>> {
+        let _ = (collection_name, params);
+        Ok(None)
+    }
+
     /// Estimate the index entries `params` would visit, bounded by `cap`.
     ///
     /// Index selection uses this to prefer the most selective usable index.
@@ -815,6 +930,19 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(Vec::new())
     }
 
+    /// Open a bounded stream over a materialized view's cache rows.
+    ///
+    /// Defaulted to `None`; callers fall back to
+    /// [`get_view_cache_items`](Self::get_view_cache_items) when a fetcher does
+    /// not support streaming.
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> Result<Option<Box<dyn ViewCacheStream>>> {
+        let _ = collection_id;
+        Ok(None)
+    }
+
     /// Compute BM25 scores for documents matching a full-text search query.
     ///
     /// Uses the stored inverted index for the given field to compute scores
@@ -825,7 +953,30 @@ pub trait DocFetcher: MaybeSendSync {
         field_name: &str,
         query: &str,
     ) -> Result<RapidHashMap<String, f64>> {
-        let _ = (collection_name, field_name, query);
+        self.search_fulltext_scored_within(collection_name, field_name, query, None)
+            .await
+    }
+
+    /// [`Self::search_fulltext_scored`] over `candidates` alone when they are
+    /// given: the documents the query's other conditions already selected.
+    ///
+    /// A filtered BM25 query knows which documents it can return before it
+    /// scores anything, so the search reads those documents' postings instead
+    /// of the whole collection's. Scores are unchanged: a document's score is
+    /// its own postings and the corpus-wide statistics, and neither depends on
+    /// the candidate set. The candidates must therefore be a superset of the
+    /// query's possible answers.
+    ///
+    /// `None` scores every matching document, which is the answer when nothing
+    /// narrows the query.
+    async fn search_fulltext_scored_within(
+        &self,
+        collection_name: &str,
+        field_name: &str,
+        query: &str,
+        candidates: Option<&[u64]>,
+    ) -> Result<RapidHashMap<String, f64>> {
+        let _ = (collection_name, field_name, query, candidates);
         Ok(RapidHashMap::new())
     }
 

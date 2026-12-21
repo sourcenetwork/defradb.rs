@@ -65,6 +65,16 @@ pub trait CollectionProvider: MaybeSendSync {
         None
     }
 
+    /// Resolve an active collection schema by its stable `collection_id`
+    /// without scanning unrelated collections.
+    async fn get_collection_by_collection_id(
+        &self,
+        collection_id: &str,
+    ) -> Result<Option<Arc<CollectionVersion>>> {
+        let _ = collection_id;
+        Ok(None)
+    }
+
     /// Resolve a collection by its (schema) version id, **including inactive
     /// versions**. This is required by ACP-gated paths (e.g. `_commits`) that
     /// must resolve the collection a historical block was authored under — after
@@ -87,6 +97,20 @@ pub trait CollectionProvider: MaybeSendSync {
     ) -> Result<Option<PolicyDescription>> {
         Ok(version.policy.clone())
     }
+}
+
+/// Keep the selected fields but use the policy governing the collection at
+/// the provider's snapshot. The cached version must keep its own policy.
+pub(crate) async fn with_effective_policy(
+    provider: &dyn CollectionProvider,
+    mut pinned: Arc<CollectionVersion>,
+) -> Result<Arc<CollectionVersion>> {
+    if let Some(effective) = provider.effective_policy_for_version(&pinned).await? {
+        if pinned.policy.as_ref() != Some(&effective) {
+            Arc::make_mut(&mut pinned).policy = Some(effective);
+        }
+    }
+    Ok(pinned)
 }
 
 /// Static collection provider for tests and backward compatibility.
@@ -115,6 +139,17 @@ impl StaticCollectionProvider {
 impl CollectionProvider for StaticCollectionProvider {
     async fn get_collection(&self, name: &str) -> Result<Option<Arc<CollectionVersion>>> {
         Ok(self.collections.get(name).cloned())
+    }
+
+    async fn get_collection_by_collection_id(
+        &self,
+        collection_id: &str,
+    ) -> Result<Option<Arc<CollectionVersion>>> {
+        Ok(self
+            .collections
+            .values()
+            .find(|c| c.collection_id == collection_id)
+            .cloned())
     }
 
     async fn list_collections(&self) -> Result<Vec<String>> {

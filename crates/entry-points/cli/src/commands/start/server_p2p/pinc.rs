@@ -46,7 +46,7 @@ impl Node {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn setup_pinc_p2p(
         store: Arc<storage::DynStore>,
-        database: Arc<db::DB<storage::DynStore>>,
+        database: Arc<db::DB>,
         event_bus: Arc<dyn events::Bus>,
         config: &Config,
         peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,

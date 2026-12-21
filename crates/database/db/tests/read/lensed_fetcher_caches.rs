@@ -39,7 +39,7 @@ fn seeded_history() -> RapidHashMap<String, TargetedHistoryLink> {
     )])
 }
 
-async fn fetcher() -> LensedDocFetcher<RegolithStore> {
+async fn fetcher() -> LensedDocFetcher {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     let txn = db.new_txn(false).await.unwrap();
     LensedDocFetcher::new(db, txn, Arc::new(lens::MemoryTransformStore::new()))

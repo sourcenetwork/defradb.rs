@@ -61,7 +61,7 @@ pub const CONSTANTS: &[Constant] = &[
         models: &[Exact("proofs/lean/DirectTopicEnvelope.lean", "maxTopic")],
     },
     Constant {
-        file: "crates/database/pinc/src/hub.rs",
+        file: "crates/database/pinc/src/services.rs",
         name: "MAX_TOPIC_MESSAGE",
         value: Count(65536),
         models: &[Exact("proofs/lean/DirectTopicEnvelope.lean", "maxPayload")],
@@ -74,6 +74,12 @@ pub const CONSTANTS: &[Constant] = &[
             "proofs/lean/DirectTopicEnvelope.lean",
             "envelopeAllowance",
         )],
+    },
+    Constant {
+        file: "crates/database/pinc/src/stream_protocols.rs",
+        name: "DEFAULT_MAX_STREAMS_PER_PEER",
+        value: Count(16),
+        models: &[Scaled("proofs/tla/StreamLimit.tla", "Limit")],
     },
     Constant {
         file: PENDING,

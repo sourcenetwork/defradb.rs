@@ -36,7 +36,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/foundation/prolly/src/remote_walk.rs RemoteWalk::new, RemoteWalk::advance, RemoteWalk::open_arrived, RemoteWalk::open_at, RemoteWalk::children, RemoteWalk::accept, held_children; crates/foundation/prolly/src/remote_walk/local.rs Local::seek_after, Local::first_key_of; crates/foundation/prolly/src/remote_walk/check.rs check",
         model_ref: "ProllyRemoteWalk (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/foundation/prolly/tests/remote_walk.rs the_walk_reports_what_diff_reports, a_local_entry_before_a_held_subtree_is_reported, a_dropped_advance_loses_nothing, a_peer_node_out_of_place_is_refused",
+        bound_by: "crates/foundation/prolly/tests/integration/remote_walk.rs the_walk_reports_what_diff_reports, a_local_entry_before_a_held_subtree_is_reported, a_dropped_advance_loses_nothing, a_peer_node_out_of_place_is_refused",
     },
     Property {
         // The request, arrival, opening, cancellation and paging protocol
@@ -55,7 +55,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/foundation/prolly/src/remote_walk.rs RemoteWalk::new, RemoteWalk::wants, RemoteWalk::accept, RemoteWalk::open_arrived, RemoteWalk::open_at, RemoteWalk::advance, RemoteWalk::occupancy; crates/foundation/prolly/src/remote_walk/local.rs Local::seek_after, Local::first_key_of",
         model_ref: "MC_ProllyRemoteWalk_{Green,Green_SliceThree}.cfg (GREEN) / MC_ProllyRemoteWalk_Red_{PathCounted,NoReserve,Unbudgeted,DroppedReport}.cfg (RED)",
         tiers: &[Boundary],
-        bound_by: "crates/foundation/prolly/tests/remote_walk.rs the_frontier_caps_what_is_asked_for_and_held, an_open_sibling_never_takes_the_place_the_descent_needs, a_batch_of_arrived_nodes_opens_within_one_call, a_dropped_advance_loses_nothing",
+        bound_by: "crates/foundation/prolly/tests/integration/remote_walk.rs the_frontier_caps_what_is_asked_for_and_held, an_open_sibling_never_takes_the_place_the_descent_needs, a_batch_of_arrived_nodes_opens_within_one_call, a_dropped_advance_loses_nothing",
     },
     Property {
         // The pull is not wired into p2p yet (#2977); the model is its contract.

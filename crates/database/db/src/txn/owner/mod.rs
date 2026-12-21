@@ -32,7 +32,7 @@ use defra_core::thread_bounds::MaybeSend;
 use futures::future::LocalBoxFuture;
 use rand::random;
 use rapidhash::fast::RandomState;
-use regolith::sync::{unbounded, ArrayQueue, HopscotchMap};
+use regolith::sync::{unbounded, ArrayQueue, Event, HopscotchMap};
 use web_time::Instant;
 use workers::Target;
 #[cfg(not(target_family = "wasm"))]
@@ -414,7 +414,22 @@ where
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
-        let placed = self.pool.submit_with(target, named(name), make).await?;
+        self.place_with(target, named(name), make).await
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    async fn place_with<F, Fut>(
+        &self,
+        target: Target,
+        options: Submit,
+        make: F,
+    ) -> Result<Fut::Output, Unavailable>
+    where
+        F: workers::TaskFactory<Future = Fut> + Send + 'static,
+        Fut: Future + 'static,
+        Fut::Output: Send + 'static,
+    {
+        let placed = self.pool.submit_with(target, options, make).await?;
         Ok(placed.await?)
     }
 
@@ -522,27 +537,112 @@ where
     /// it that arrived earlier and before every one that arrives later. A
     /// caller whose `key` does not own it gets [`Unavailable::NotFound`], as
     /// for a transaction that does not exist.
-    pub(crate) async fn run<R, W>(&self, id: TxnId, key: &K, work: W) -> Result<R, Unavailable>
+    pub(crate) fn run<'owner, R, W>(
+        &'owner self,
+        id: TxnId,
+        key: &K,
+        work: W,
+    ) -> impl Future<Output = Result<R, Unavailable>> + use<'owner, T, K, R, W>
     where
         R: MaybeSend + 'static,
         W: RunCallback<T, R> + MaybeSend + 'static,
     {
-        // Early, for a caller turned away without a hop; `send` decides.
+        let prepared = self.prepare_run(id, key, work);
+        self.run_prepared(prepared)
+    }
+
+    /// Prepares a [`RunCallback`] request for [`Self::run_prepared`], returning
+    /// `None` without allocating when the caller is turned away early.
+    fn prepare_run<R, W>(&self, id: TxnId, key: &K, work: W) -> Option<PreparedRun<T, K, R>>
+    where
+        R: MaybeSend + 'static,
+        W: RunCallback<T, R> + MaybeSend + 'static,
+    {
+        // Early, for a caller turned away without a hop; `place_message` decides.
         if !self.table(id).runs(id, key) {
+            return None;
+        }
+        let bytes = std::mem::size_of::<W>();
+        let reply = Reply::new();
+        let guard = ReplyGuard::new(Arc::clone(&reply));
+        let message = Message::Run(actor::work(move |mut txn, idle| {
+            Box::pin(async move {
+                let answer = work(&mut txn).await;
+                finish_run(txn, idle, guard, answer);
+            })
+        }));
+        Some(PreparedRun {
+            id,
+            key: key.clone(),
+            bytes,
+            message,
+            reply,
+        })
+    }
+
+    /// Prepares an async-closure request for [`Self::run_prepared`] without an
+    /// intermediate boxed future, running `after` on the transaction before it
+    /// returns to its idle slot and its reply is sent. Returns `None` without
+    /// allocating when the caller is turned away early.
+    pub(crate) fn prepare_run_async_after<R, W>(
+        &self,
+        id: TxnId,
+        key: &K,
+        work: W,
+        after: AfterRun<T>,
+    ) -> Option<PreparedRun<T, K, R>>
+    where
+        R: MaybeSend + 'static,
+        W: RunAsyncCallback<T, R> + MaybeSend + 'static,
+    {
+        // Early, for a caller turned away without a hop; `place_message` decides.
+        if !self.table(id).runs(id, key) {
+            return None;
+        }
+        let bytes = std::mem::size_of::<W>();
+        let reply = Reply::new();
+        let guard = ReplyGuard::new(Arc::clone(&reply));
+        let message = Message::Run(actor::work(move |mut txn, idle| {
+            Box::pin(async move {
+                let answer = work(&mut txn).await;
+                finish_run_after(txn, after, idle, guard, answer);
+            })
+        }));
+        Some(PreparedRun {
+            id,
+            key: key.clone(),
+            bytes,
+            message,
+            reply,
+        })
+    }
+
+    /// Routes a prepared request to its owner worker and awaits its reply.
+    pub(crate) async fn run_prepared<R>(
+        &self,
+        prepared: Option<PreparedRun<T, K, R>>,
+    ) -> Result<R, Unavailable>
+    where
+        R: MaybeSend + 'static,
+    {
+        let Some(PreparedRun {
+            id,
+            key,
+            bytes,
+            message,
+            reply,
+        }) = prepared
+        else {
+            return Err(Unavailable::NotFound);
+        };
+        let waiter: Arc<dyn ReplyEvent> = Arc::clone(&reply) as Arc<dyn ReplyEvent>;
+        if !self
+            .place_message(id, key, "txn.request", bytes, message, waiter)
+            .await?
+        {
             return Err(Unavailable::NotFound);
         }
-        self.send(id, key, "txn.request", move |reply| {
-            Message::Run(actor::work(move |mut txn, idle| {
-                Box::pin(async move {
-                    let answer = work(&mut txn).await;
-                    // Idle again before the answer goes out, so a caller
-                    // that has it finds no request running (`finish`).
-                    let _ = idle.push(txn);
-                    let _ = reply.try_send(answer);
-                })
-            }))
-        })
-        .await
+        reply.value.pop().ok_or(Unavailable::NotFound)
     }
 
     /// Ends transaction `id` with `last`, which gets it by value, after every
@@ -556,11 +656,66 @@ where
     /// it ends unfinished. One that stops waiting later cannot undo the end:
     /// it fences it, so every transaction and read that begins afterwards
     /// waits for it to land.
-    pub(crate) async fn finish<R, L>(&self, id: TxnId, key: &K, last: L) -> Result<R, Unavailable>
+    pub(crate) fn finish<'owner, R, L>(
+        &'owner self,
+        id: TxnId,
+        key: &'owner K,
+        last: L,
+    ) -> impl Future<Output = Result<R, Unavailable>> + use<'owner, T, K, R, L>
     where
         R: MaybeSend + 'static,
         L: FinishCallback<T, R> + MaybeSend + 'static,
     {
+        let prepared = self.prepare_finish(id, key, last);
+        self.await_finish(id, key, false, prepared)
+    }
+
+    /// [`finish`](Self::finish) for a terminal commit whose outcome must not
+    /// depend on the caller's wait: the commit begins even when its caller
+    /// leaves first, while later transactions stay fenced until it lands.
+    pub(crate) fn finish_detached<'owner, R, L>(
+        &'owner self,
+        id: TxnId,
+        key: &'owner K,
+        last: L,
+    ) -> impl Future<Output = Result<R, Unavailable>> + use<'owner, T, K, R, L>
+    where
+        R: MaybeSend + 'static,
+        L: FinishCallback<T, R> + MaybeSend + 'static,
+    {
+        let prepared = self.prepare_finish(id, key, last);
+        self.await_finish(id, key, true, prepared)
+    }
+
+    fn prepare_finish<R, L>(
+        &self,
+        id: TxnId,
+        key: &K,
+        last: L,
+    ) -> Option<(actor::Last<T>, regolith::sync::UnboundedReceiver<R>)>
+    where
+        R: MaybeSend + 'static,
+        L: FinishCallback<T, R> + MaybeSend + 'static,
+    {
+        if !self.table(id).admits(id, key) {
+            return None;
+        }
+        let (reply, answer) = unbounded();
+        let last: actor::Last<T> = Box::new(move |txn, token| {
+            Box::pin(async move {
+                let _ = reply.try_send(last(txn, token).await);
+            })
+        });
+        Some((last, answer))
+    }
+
+    fn enqueue_finish(
+        &self,
+        id: TxnId,
+        key: &K,
+        detached: bool,
+        last: actor::Last<T>,
+    ) -> Result<FenceOnDrop, Unavailable> {
         let table = self.table(id);
         if !table.admits(id, key) {
             return Err(Unavailable::NotFound);
@@ -568,65 +723,41 @@ where
         let entry = table.take(id).ok_or(Unavailable::NotFound)?;
         // A request puts the transaction back before it answers, so the slot
         // is empty only while a request this end waits for is still running.
-        let begun = !entry.idle.is_empty();
+        let begun = detached || !entry.idle.is_empty();
         let fence = Fence::new(&self.fences);
         let fence_on_drop = FenceOnDrop(Some(Arc::clone(&fence)));
-        let (reply, answer) = unbounded();
         let queued = entry.mailbox.try_send(Message::Finish {
-            last: Box::new(move |txn, token| {
-                Box::pin(async move {
-                    let _ = reply.try_send(last(txn, token).await);
-                })
-            }),
+            last,
             fence: Landing::new(fence),
             begun,
         });
         // Not kept while waiting: a message its owner never takes is then
         // dropped with the channel, and its reply and fence with it.
         drop(entry);
-        let ended = match queued {
-            Ok(()) => answer.recv_async().await.ok_or(Unavailable::NotFound),
-            Err(_) => Err(Unavailable::NotFound),
-        };
-        fence_on_drop.disarm();
-        ended
+        match queued {
+            Ok(()) => Ok(fence_on_drop),
+            Err(_) => {
+                fence_on_drop.disarm();
+                Err(Unavailable::NotFound)
+            }
+        }
     }
 
-    /// [`finish`](Self::finish) for a terminal commit whose outcome must not
-    /// depend on the caller's wait: the commit begins even when its caller
-    /// leaves first, while later transactions stay fenced until it lands.
-    pub(crate) async fn finish_detached<R, L>(
+    async fn await_finish<R>(
         &self,
         id: TxnId,
         key: &K,
-        last: L,
+        detached: bool,
+        prepared: Option<(actor::Last<T>, regolith::sync::UnboundedReceiver<R>)>,
     ) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        L: FinishCallback<T, R> + MaybeSend + 'static,
     {
-        let table = self.table(id);
-        if !table.admits(id, key) {
+        let Some((last, answer)) = prepared else {
             return Err(Unavailable::NotFound);
-        }
-        let entry = table.take(id).ok_or(Unavailable::NotFound)?;
-        let fence = Fence::new(&self.fences);
-        let fence_on_drop = FenceOnDrop(Some(Arc::clone(&fence)));
-        let (reply, answer) = unbounded();
-        let queued = entry.mailbox.try_send(Message::Finish {
-            last: Box::new(move |txn, token| {
-                Box::pin(async move {
-                    let _ = reply.try_send(last(txn, token).await);
-                })
-            }),
-            fence: Landing::new(fence),
-            begun: true,
-        });
-        drop(entry);
-        let ended = match queued {
-            Ok(()) => answer.recv_async().await.ok_or(Unavailable::NotFound),
-            Err(_) => Err(Unavailable::NotFound),
         };
+        let fence_on_drop = self.enqueue_finish(id, key, detached, last)?;
+        let ended = answer.recv_async().await.ok_or(Unavailable::NotFound);
         fence_on_drop.disarm();
         ended
     }
@@ -637,12 +768,12 @@ where
     /// begun, so a request, now as while it was out of the table, finds no
     /// transaction; a commit or a discard finds it, and an abandon or the idle
     /// sweep ends it. Nothing is fenced for a transaction that was kept.
-    pub(crate) async fn finish_unless<R, L>(
-        &self,
+    pub(crate) fn finish_unless<'owner, R, L>(
+        &'owner self,
         id: TxnId,
-        key: &K,
+        key: &'owner K,
         last: L,
-    ) -> Result<R, Unavailable>
+    ) -> impl Future<Output = Result<R, Unavailable>> + use<'owner, T, K, R, L>
     where
         R: MaybeSend + 'static,
         L: FinishCallback<T, Ending<T, R>> + MaybeSend + 'static,
@@ -660,7 +791,6 @@ where
                 }
             })
         })
-        .await
     }
 
     /// Lets go of transaction `id` without finishing it, at once and without
@@ -742,42 +872,59 @@ where
             .map(|record| Arc::clone(&record.status))
     }
 
-    /// Queues the request `build` makes for transaction `id` of the caller
-    /// `key` on its owner and waits for the reply the message carries back.
-    /// Admission is decided again on the owner, by the lookup that picks the
-    /// mailbox ([`Table::send_request`]): the check at the caller only turns
-    /// a stranger away early. No reply (the message was dropped, or never
-    /// queued) means no such transaction.
-    async fn send<R, B>(
+    /// Queues `message` for transaction `id` of caller `key` on its owner and
+    /// stays alive on that worker until `waiter` signals completion (or the
+    /// message is rejected/dropped). Keeping the placed worker job alive until
+    /// completion holds the worker's admission permits and load accounting,
+    /// drains in-flight requests on graceful pool shutdown before stopping
+    /// daemon actors, and isolates a cancelled caller's reply destructor from
+    /// the transaction actor.
+    async fn place_message(
         &self,
         id: TxnId,
-        key: &K,
+        key: K,
         name: &'static str,
-        build: B,
-    ) -> Result<R, Unavailable>
-    where
-        R: MaybeSend + 'static,
-        B: SendCallback<T, R> + MaybeSend + 'static,
-    {
+        bytes: usize,
+        message: Message<T>,
+        waiter: Arc<dyn ReplyEvent>,
+    ) -> Result<bool, Unavailable> {
         let shared = Arc::downgrade(&self.shared);
         let owner = id.owner(self.workers());
-        let key = key.clone();
-        self.place(Target::Worker(owner), name, move || {
-            let (reply, answer) = unbounded();
-            let queued = shared.upgrade().is_some_and(|shared| {
-                shared.tables[owner]
-                    .send_request(id, &key, build(reply))
-                    .is_ok()
-            });
-            async move {
-                match queued {
-                    true => answer.recv_async().await,
-                    false => None,
+        #[cfg(not(target_family = "wasm"))]
+        let placed = self.place_with(
+            Target::Worker(owner),
+            Submit {
+                name: Some(name),
+                bytes: Some(bytes),
+            },
+            move || {
+                let queued = shared.upgrade().is_some_and(|shared| {
+                    shared.tables[owner].send_request(id, &key, message).is_ok()
+                });
+                async move {
+                    if queued {
+                        waiter.event().wait().await;
+                    }
+                    queued
                 }
-            }
-        })
-        .await?
-        .ok_or(Unavailable::NotFound)
+            },
+        );
+        #[cfg(target_family = "wasm")]
+        let placed = {
+            let _ = bytes;
+            self.place(Target::Worker(owner), name, move || {
+                let queued = shared.upgrade().is_some_and(|shared| {
+                    shared.tables[owner].send_request(id, &key, message).is_ok()
+                });
+                async move {
+                    if queued {
+                        waiter.event().wait().await;
+                    }
+                    queued
+                }
+            })
+        };
+        placed.await
     }
 }
 
@@ -951,18 +1098,115 @@ where
 {
 }
 
-trait SendCallback<T, R>: FnOnce(regolith::sync::UnboundedSender<R>) -> Message<T>
+/// Hook run on a transaction after its request finishes and before it returns
+/// to its idle slot.
+pub(crate) type AfterRun<T> = fn(&mut T);
+
+#[cfg(not(target_family = "wasm"))]
+trait ReplyEvent: Send + Sync + 'static {
+    fn event(&self) -> &Event;
+}
+
+#[cfg(target_family = "wasm")]
+trait ReplyEvent: 'static {
+    fn event(&self) -> &Event;
+}
+
+struct Reply<R> {
+    value: ArrayQueue<R>,
+    done: Event,
+}
+
+impl<R> Reply<R> {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            value: ArrayQueue::new(1),
+            done: Event::new(),
+        })
+    }
+}
+
+impl<R> ReplyEvent for Reply<R>
+where
+    R: MaybeSend + 'static,
+{
+    fn event(&self) -> &Event {
+        &self.done
+    }
+}
+
+/// Signals `done` whenever a request finishes, panics, or is dropped unrun so
+/// the waiting worker job always settles.
+struct ReplyGuard<R> {
+    reply: Arc<Reply<R>>,
+}
+
+impl<R> ReplyGuard<R> {
+    fn new(reply: Arc<Reply<R>>) -> Self {
+        Self { reply }
+    }
+
+    fn send(self, answer: R) {
+        let _ = self.reply.value.push(answer);
+    }
+}
+
+impl<R> Drop for ReplyGuard<R> {
+    fn drop(&mut self) {
+        self.reply.done.set();
+    }
+}
+
+/// Returns `txn` to its idle slot before sending `answer`, keeping queue and
+/// reply-event code out of every closure instantiation.
+#[inline(never)]
+fn finish_run<T, R>(txn: T, idle: &ArrayQueue<T>, reply: ReplyGuard<R>, answer: R) {
+    // Idle again before the answer goes out, so a caller
+    // that has it finds no request running (`finish`).
+    let _ = idle.push(txn);
+    reply.send(answer);
+}
+
+/// Runs `after`, then returns `txn` to its idle slot before sending `answer`.
+#[inline(never)]
+fn finish_run_after<T, R>(
+    mut txn: T,
+    after: AfterRun<T>,
+    idle: &ArrayQueue<T>,
+    reply: ReplyGuard<R>,
+    answer: R,
+) {
+    after(&mut txn);
+    finish_run(txn, idle, reply, answer);
+}
+
+/// A request message prepared on the caller, ready to route to its owner worker.
+pub(crate) struct PreparedRun<T, K, R>
+where
+    T: MaybeSend + 'static,
+    K: Clone + PartialEq + Send + Sync + 'static,
+    R: MaybeSend + 'static,
+{
+    id: TxnId,
+    key: K,
+    bytes: usize,
+    message: Message<T>,
+    reply: Arc<Reply<R>>,
+}
+
+pub(crate) trait RunAsyncCallback<T, R>:
+    for<'input> AsyncFnOnce(&'input mut T) -> R
 where
     T: MaybeSend + 'static,
     R: MaybeSend + 'static,
 {
 }
 
-impl<CallbackImplementation, T, R> SendCallback<T, R> for CallbackImplementation
+impl<CallbackImplementation, T, R> RunAsyncCallback<T, R> for CallbackImplementation
 where
     T: MaybeSend + 'static,
     R: MaybeSend + 'static,
-    CallbackImplementation: FnOnce(regolith::sync::UnboundedSender<R>) -> Message<T> + ?Sized,
+    CallbackImplementation: for<'input> AsyncFnOnce(&'input mut T) -> R + ?Sized,
 {
 }
 

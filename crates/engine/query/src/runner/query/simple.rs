@@ -14,18 +14,13 @@ use crate::mapper::Select;
 use crate::planner::index_selection::{
     estimate_select, filter_to_index_scan, select_best_index_with_estimates, IndexEstimates,
 };
-use crate::txn::TransactionRegistry;
 
 use super::super::fetcher::FetcherWrapper;
 use super::super::plan::{self, ScanSource};
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Execute a simple query without nested selections.
     ///
     /// This is the optimized path that supports aggregations and grouping.
@@ -37,7 +32,24 @@ where
         identity: Option<Did>,
     ) -> Result<JsonValue> {
         // Build document mapping first (needed for both paths)
-        let mapping = plan::build_mapping(select, collection)?;
+        let mut mapping = plan::build_mapping(select, collection)?;
+        // A selected row's legacy depth error must not reject a different
+        // row. Never defer a value that can influence the plan's decisions.
+        mapping.defer_json_errors = select.order_by.is_none()
+            && select.group_by.is_none()
+            && select
+                .fields
+                .iter()
+                .all(|field| matches!(field, crate::mapper::Requestable::Field(_)))
+            && select.filter.as_ref().is_none_or(|filter| {
+                // referenced_fields also finds _alias under logical operators.
+                !filter.referenced_fields().iter().any(|name| {
+                    name == "_alias"
+                        || collection
+                            .field_by_name(name)
+                            .is_some_and(|field| field.crdt_type.is_json())
+                })
+            });
 
         // A fetcher-backed scan streams documents one at a time, so it honours
         // show_deleted, the scan filter, and a downstream limit without ever
@@ -147,15 +159,15 @@ where
             self.init_query_plan(plan.as_mut()).await?;
             plan.start().await?;
 
-            let mut results = Vec::new();
+            let mut results = crate::limits::ResultRows::new(self.context().result_memory_bytes());
 
             while plan.next().await? {
                 let doc = plan.value();
                 let json = self.doc_to_json(doc, &mapping)?;
-                results.push(json);
+                results.push(json)?;
             }
 
-            Ok(results)
+            Ok(results.into_rows())
         }
         .await;
 
@@ -248,7 +260,7 @@ mod tests {
 
     /// A runner over one `Note`, with an index on each of `indexed`, whose
     /// fetcher serves only point reads and counts them.
-    fn point_only_runner(indexed: &[&str]) -> (QueryRunner<PointOnlyFetcher>, Arc<AtomicUsize>) {
+    fn point_only_runner(indexed: &[&str]) -> (QueryRunner, Arc<AtomicUsize>) {
         let inner = MockFetcher::new();
         inner.add_doc(
             "Note",
@@ -261,7 +273,25 @@ mod tests {
             inner,
             reads: reads.clone(),
         };
-        let mut collection = CollectionVersion::new(
+        let mut collection = note_collection();
+        for (id, field) in (1..).zip(indexed) {
+            collection.indexes.push(IndexDescription {
+                id,
+                name: format!("{field}_idx"),
+                unique: false,
+                kind: None,
+                auto_generated: false,
+                fields: vec![IndexedFieldDescription {
+                    name: (*field).into(),
+                    descending: false,
+                }],
+            });
+        }
+        (QueryRunner::new(fetcher, vec![collection]), reads)
+    }
+
+    fn note_collection() -> CollectionVersion {
+        CollectionVersion::new(
             "Note",
             "v1",
             "notes",
@@ -286,21 +316,55 @@ mod tests {
                 ),
                 FieldDescription::new("4", "meta", FieldKind::json(), schema::CType::Json),
             ],
-        );
-        for (id, field) in (1..).zip(indexed) {
-            collection.indexes.push(IndexDescription {
-                id,
-                name: format!("{field}_idx"),
-                unique: false,
-                kind: None,
-                auto_generated: false,
-                fields: vec![IndexedFieldDescription {
-                    name: (*field).into(),
-                    descending: false,
-                }],
-            });
-        }
-        (QueryRunner::new(fetcher, vec![collection]), reads)
+        )
+    }
+
+    #[test]
+    fn stored_json_depth_error_survives_projection_and_nested_alias_filters() {
+        use std::error::Error;
+
+        workers::block_on(async {
+            let collection = note_collection();
+            let mut doc = Document::from_json_str(
+                &format!(r#"{{"_docID":"{NOTE_ID}","status":"open"}}"#),
+                collection.clone(),
+            )
+            .unwrap();
+            doc.set_unchecked(
+                "meta".into(),
+                document::NormalValue::UnrenderableJson(Arc::default()),
+            );
+            let fetcher = MockFetcher::new();
+            fetcher.add_doc("Note", doc);
+            let runner = QueryRunner::new(fetcher, vec![collection]);
+
+            for query in [
+                "{ Note { j: meta } }",
+                "{ Note(filter: {_or: [{_alias: {j: {_neq: null}}}]}) { j: meta } }",
+                "{ Note(filter: {_and: [{_alias: {j: {_neq: null}}}]}) { j: meta } }",
+            ] {
+                let error = runner.execute_query(query).await.unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    document::Error::StoredJsonTooDeep.to_string()
+                );
+                assert!(matches!(
+                    error
+                        .source()
+                        .and_then(|cause| cause.downcast_ref::<document::Error>()),
+                    Some(document::Error::StoredJsonTooDeep)
+                ));
+            }
+
+            let data = runner
+                .execute_query(
+                    r#"{ Note(filter: {_or: [{status: {_eq: "closed"}}]}) { j: meta } }"#,
+                )
+                .await
+                .unwrap();
+            assert_eq!(data["Note"], serde_json::json!([]));
+        })
+        .unwrap()
     }
 
     #[test]

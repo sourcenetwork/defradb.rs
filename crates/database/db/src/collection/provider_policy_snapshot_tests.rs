@@ -28,10 +28,7 @@ fn acting() -> defra_core::RequestContext {
 
 /// A `Users` that starts policy-less, with a document access provider able to
 /// join a binding's transaction.
-async fn db() -> (
-    Arc<DB<RegolithStore>>,
-    Arc<acp::PersistentZanzibarStore<RegolithStore>>,
-) {
+async fn db() -> (Arc<DB>, Arc<acp::PersistentZanzibarStore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     let acp_store = Arc::new(acp::PersistentZanzibarStore::from_store(store));
@@ -53,7 +50,7 @@ fn a_snapshot_before_the_binding_does_not_decide_by_it() {
         let old = db.query_schema("Users").unwrap();
 
         // Opened before the binding commits: its snapshot never sees it.
-        let before: LentTxn<RegolithStore> = Arc::new(db.new_txn(true).await.unwrap());
+        let before: LentTxn = Arc::new(db.new_txn(true).await.unwrap());
         let before_provider = TxnCollectionProvider::new(db.clone(), &before);
 
         db.patch_collection(
@@ -86,7 +83,7 @@ fn a_snapshot_before_the_binding_does_not_decide_by_it() {
         );
 
         // A transaction opened after the binding does decide by it.
-        let after: LentTxn<RegolithStore> = Arc::new(db.new_txn(true).await.unwrap());
+        let after: LentTxn = Arc::new(db.new_txn(true).await.unwrap());
         let after_provider = TxnCollectionProvider::new(db.clone(), &after);
         let pinned = after_provider
             .get_collection_by_version_id(&old.version_id)

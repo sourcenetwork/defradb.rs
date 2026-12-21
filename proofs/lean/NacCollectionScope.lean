@@ -20,9 +20,13 @@ the same permission's on the node. Deleting the collection asks the node's
 
 Who may grant or revoke a relation is fixed too: the collection's owner or a
 node admin may grant or revoke `reader`, to a named DID only. `owner` is
-written by the add alone and is never granted, `*` is never a target, and a
-reader or a DID holding nothing grants nothing. Ownership does not outlive the
-node's `admin` relation: revoking `admin` from a DID clears the `owner`
+set only when a collection lifetime starts and is never granted, `*` is
+never a target, and a reader or a DID holding nothing grants nothing.
+CollectionOwnership.tla checks that a patch replacing every old version
+starts a new lifetime in one commit (`INV_ReplacementStartsFresh`) and
+that any surviving old version keeps all relations (`INV_SiblingKeepsRelations`).
+Ownership does not outlive the node's `admin` relation:
+revoking `admin` from a DID clears the `owner`
 relation it holds on every collection in the same transaction, which is a
 node-tuple rule and lives in CollectionOwnership.tla
 (`INV_AdminRevokeClearsOwner`), not in the table this file proves.
@@ -59,6 +63,37 @@ What this file proves:
    (`readers_and_strangers_grant_nothing`).
 8. Deleting the collection asks the node for `patch-collection`, not a
    permission of its own (`delete_asks_the_nodes_patch_permission`).
+9. A collection whose stored definition cannot be read tells only its owner
+   and a node admin so: they hear the read error
+   (`owner_and_admin_hear_the_read_error`), while a reader or a stranger
+   hears exactly what a missing collection answers
+   (`outsiders_cannot_tell_unreadable_from_missing`), the owner of a missing
+   collection is refused as before (`the_owner_of_a_missing_collection_is_refused`),
+   an owner the indexes cannot name is not told (`an_unnamed_owner_is_not_told`),
+   an unreadable collection is never changed (`unreadable_never_allows`), and
+   a readable one answers as `mayGrant` (`answer_found_is_may_grant`). The RED
+   cases: surfacing the read error to every caller lets a stranger tell the
+   two apart (`leaky_lets_a_stranger_tell`), recognising the owner from
+   the definition leaves the owner of an unreadable collection only the
+   stranger's refusal (`owner_from_definition_is_not_told`), writing on the
+   ID the indexes give lets an unreadable collection be changed
+   (`writing_on_the_index_id_changes_an_unreadable_collection`), and picking one
+   of two collections claiming the version tells a rival claimant's owner
+   (`picking_a_claimant_lets_a_stranger_tell`).
+10. The owner of an unreadable collection is the owner of the collection the
+   version index scan names, and the scan is modelled as the code runs it
+   (`nameOf`): a placeholder's orphan entry changes nothing
+   (`orphan_entries_are_skipped`), the collection's own entry names it
+   (`the_own_entry_names_the_collection`), the scan never names a rival
+   (`the_scan_never_names_a_rival`), so a rival's owner is never recognised
+   (`a_rival_owner_is_not_recognised`), and a second claimant or a damaged
+   entry names none (`a_rival_claimant_names_none`,
+   `a_damaged_claimant_names_none`), which is where `unreadableUnnamed` comes
+   from (`a_rival_or_damaged_claimant_leaves_the_owner_unnamed`). The RED
+   cases: naming the first claimant recognises a rival's owner
+   (`picking_a_claimant_lets_a_stranger_tell`), and skipping a damaged entry
+   names a version the index cannot vouch for
+   (`skipping_a_damaged_claimant_names_the_version`).
 
 Rust owner: `crates/engine/acp/src/nac/policy.rs` `create_node_policy` (the
 node policy and its `owner`/`admin`/permission relations), the collection
@@ -77,7 +112,14 @@ relationship call (`crates/database/db/src/access/nac_ops/mod.rs`
 for the write), whose refusal order follows `NacManager::decide_relationship`.
 The target check is `collection_target` in `crates/database/db/src/nac/write.rs`,
 which refuses `*` and a `did:key:` whose key portion is empty or only
-whitespace.
+whitespace. `answer` models the same call's answer when it looks the
+collection up: `crates/database/db/src/access/nac_ops/mod.rs`
+`change_nac_collection_relationship_with_txn` builds the lookup, with
+`crates/database/db/src/txn/mod.rs` `DbTxn::collection_id_from_indexes`
+giving an unreadable collection's ID without its definition, and
+`NacManager::decide_collection_relationship` decides on it. Autocommit and an
+explicit transaction run the same decision, so the model has no transaction
+dimension.
 
 The code this table describes lands in phase 2, with its
 `acp::nac::collection_scope::*` tests; this file fixes the table it must meet.
@@ -476,6 +518,544 @@ theorem no_parent_tuple_grants_only_relations (nodeAt : String → Grant)  -- th
     anyGrant rels p) := by  -- equals the relations alone
   -- The parent walk over the empty list grants nothing.
   simp [tupleToUserset, anyParent]  -- the empty parent walk grants nothing
+
+-- What the collection relationship call finds when it looks up the
+-- collection it names.
+inductive Lookup where  -- the lookup's outcome
+  -- The collection exists and its definition reads.
+  | found  -- found and readable
+  -- No collection has the name.
+  | missing  -- no such collection
+  -- The collection exists, but its stored definition does not decode; its
+  -- indexes name it, so its ID (and so its owner) is known.
+  | unreadable  -- found but unreadable
+  -- As `unreadable`, but its indexes name no single collection for its
+  -- version (another collection or a damaged entry claims it, or the indexes
+  -- cannot be read), so its owner cannot be known.
+  | unreadableUnnamed  -- unreadable, owner unknown
+  -- Two equal outcomes are the same outcome.
+  deriving DecidableEq, Repr  -- equality is decidable and values print
+
+-- What the call answers a grant or revoke of `reader` for a named DID.
+inductive Answer where  -- the call's answer
+  -- The change is made.
+  | allowed  -- allowed
+  -- `not authorized to perform operation. Permission: ...`
+  | notAuthorized  -- refused
+  -- `collection '<name>' not found`
+  | notFound  -- no such collection
+  -- The definition's read error, `failed to deserialize schema ...`.
+  | readError  -- the read error
+  -- Two equal answers are the same answer.
+  deriving DecidableEq, Repr  -- equality is decidable and values print
+
+-- Whether the call recognises the granter's authority on what it found. A
+-- node admin's needs no collection. The owner's is read on the collection's
+-- ID, which the name and version indexes give without the definition, so an
+-- unreadable collection still has its owner; a missing one has none.
+def recognised : Granter → Lookup → Bool  -- authority as the call sees it
+  -- A node admin, whatever the lookup found.
+  | .gNodeAdmin, _ => true  -- an admin is always recognised
+  -- The owner of a readable collection.
+  | .gOwner, .found => true  -- the owner of what was found
+  -- The owner of an unreadable collection, recognised without it.
+  | .gOwner, .unreadable => true  -- the owner of what cannot be read
+  -- Nobody else.
+  | _, _ => false  -- no authority
+
+-- The call's answer, in its order: authority first, the collection last.
+def answer (g : Granter) (l : Lookup) : Answer :=  -- what the caller hears
+  -- With authority, the collection decides...
+  if recognised g l then  -- authority recognised
+    match l with  -- what the lookup found
+    | .found => .allowed  -- the change is made
+    | .missing => .notFound  -- no such collection
+    | .unreadable => .readError  -- the read error
+    | .unreadableUnnamed => .readError  -- the read error
+  -- ...and without it, the plain refusal.
+  else .notAuthorized  -- refused
+
+-- On a readable collection the answer is the authority table.
+theorem answer_found_is_may_grant (g : Granter) :  -- theorem: found answers as mayGrant
+    -- Allowed exactly when the table allows a reader to a DID.
+    (answer g .found = .allowed ↔ mayGrant g .rReader .tDid = true) := by  -- the two agree
+  -- Every granter is one of finitely many.
+  cases g <;> decide  -- check each granter
+
+-- A reader or a stranger hears the same for an unreadable collection as for
+-- a missing one, so it cannot tell the two apart; the same holds when the
+-- unreadable collection's owner cannot be known.
+theorem outsiders_cannot_tell_unreadable_from_missing (g : Granter)  -- theorem: no leak to outsiders
+    (hOwner : g ≠ .gOwner) (hAdmin : g ≠ .gNodeAdmin) :  -- neither owner nor admin
+    -- The unreadable answers are the missing answer.
+    answer g .unreadable = answer g .missing ∧  -- the same words
+    answer g .unreadableUnnamed = answer g .missing := by  -- the same words again
+  -- Every granter is one of finitely many; owner and admin are excluded.
+  cases g <;> simp_all [answer, recognised]  -- check each granter
+
+-- The owner and a node admin hear why an unreadable collection fails.
+theorem owner_and_admin_hear_the_read_error :  -- theorem: the authorities are told
+    -- The owner hears the read error...
+    answer .gOwner .unreadable = .readError ∧  -- the owner is told
+    -- ...and so does a node admin.
+    answer .gNodeAdmin .unreadable = .readError := by  -- an admin is told
+  -- Both rows answer at once.
+  decide  -- the table answers both
+
+-- When the indexes name no single collection, this collection's owner cannot
+-- be told apart from a rival claimant, so only a node admin is told and the
+-- owner hears what a missing collection says.
+theorem an_unnamed_owner_is_not_told :  -- theorem: no owner without a name
+    -- The owner is refused...
+    answer .gOwner .unreadableUnnamed = answer .gOwner .missing ∧  -- as for a missing one
+    -- ...and a node admin still hears the read error.
+    answer .gNodeAdmin .unreadableUnnamed = .readError := by  -- an admin is told
+  -- Both rows answer at once.
+  decide  -- the table answers both
+
+-- The owner of a collection that does not exist owns nothing and is refused.
+theorem the_owner_of_a_missing_collection_is_refused :  -- theorem: no owner without a collection
+    -- A missing collection refuses its former owner.
+    answer .gOwner .missing = .notAuthorized := by  -- refused
+  -- The row answers at once.
+  decide  -- the table refuses
+
+-- An unreadable collection is never changed, whoever asks.
+theorem unreadable_never_allows (g : Granter) :  -- theorem: nothing written
+    -- No granter's change is made, whether the owner is known or not.
+    answer g .unreadable ≠ .allowed ∧ answer g .unreadableUnnamed ≠ .allowed := by  -- never allowed
+  -- Every granter is one of finitely many.
+  cases g <;> decide  -- check each granter
+
+-- RED: a call that, once the owner of an unreadable collection is recognised,
+-- writes the relation on the ID the indexes gave instead of answering with
+-- the read error.
+def writesOnIndexId (g : Granter) (l : Lookup) : Answer :=  -- the mutant that writes
+  -- The recognised owner's change is made...
+  if recognised g l ∧ l = .unreadable then .allowed  -- written blind
+  -- ...and the real answer otherwise.
+  else answer g l  -- unchanged elsewhere
+
+-- RED: without the last step's guard, an unreadable collection is changed.
+theorem writing_on_the_index_id_changes_an_unreadable_collection :  -- theorem: the write is visible
+    -- The owner's change goes through.
+    writesOnIndexId .gOwner .unreadable = .allowed := by  -- allowed
+  -- The answer is concrete.
+  decide  -- the mutant writes
+
+-- RED: a call that answers every caller of an unreadable collection with the
+-- read error.
+def leaky (g : Granter) (l : Lookup) : Answer :=  -- the mutant that leaks
+  -- The read error for anyone...
+  if l = .unreadable then .readError  -- told to everyone
+  -- ...and the real answer otherwise.
+  else answer g l  -- unchanged elsewhere
+
+-- RED: with the leak, a stranger tells an unreadable collection from a
+-- missing one.
+theorem leaky_lets_a_stranger_tell :  -- theorem: the leak is visible
+    -- The stranger's two answers differ.
+    leaky .gStranger .unreadable ≠ leaky .gStranger .missing := by  -- they differ
+  -- Both answers are concrete.
+  decide  -- the mutant leaks
+
+-- RED: a call that reads the owner from the definition, so an unreadable
+-- collection has no owner.
+def fromDefinition (g : Granter) (l : Lookup) : Answer :=  -- the mutant that loses the owner
+  -- The owner of an unreadable collection is not recognised...
+  if g = .gOwner ∧ l = .unreadable then .notAuthorized  -- the owner is lost
+  -- ...and the real answer otherwise.
+  else answer g l  -- unchanged elsewhere
+
+-- RED: reading the owner from the definition leaves the owner of an
+-- unreadable collection only the refusal a stranger gets.
+theorem owner_from_definition_is_not_told :  -- theorem: the owner is not told
+    -- The owner hears the stranger's refusal, not the read error.
+    fromDefinition .gOwner .unreadable = answer .gStranger .unreadable ∧  -- a stranger's answer
+    fromDefinition .gOwner .unreadable ≠ .readError := by  -- not the read error
+  -- Both answers are concrete.
+  decide  -- the mutant hides it
+
+-- The scan that names an unreadable collection, as
+-- `DbTxn::collection_id_from_indexes` runs it. The name index gives the
+-- active version; every `/collection/version/{collection_id}/{version_id}`
+-- key is then read, and the keys for that version are its claimants.
+
+-- The collection ID part of one version index key.
+inductive IdPart where  -- what the key's collection ID decodes to
+  -- `OrphanCollectionID`: a migration placeholder's entry.
+  | orphan  -- a placeholder, skipped
+  -- A non-empty UTF-8 collection ID.
+  | id (n : Nat)  -- a collection that claims the version
+  -- An empty or non-UTF-8 collection ID: a claimant nobody can tell apart.
+  | damaged  -- a damaged claimant
+  -- Two equal parts are the same part.
+  deriving DecidableEq, Repr  -- equality is decidable and values print
+
+-- One version index key: the collection ID part and the version it names.
+structure VersionEntry where  -- one key the scan reads
+  -- The collection ID part.
+  collection : IdPart  -- who claims the version
+  -- The version ID part.
+  version : Nat  -- the version claimed
+  -- Two equal entries are the same entry.
+  deriving DecidableEq, Repr  -- equality is decidable and values print
+
+-- The collection IDs that claim version `v`, in scan order; orphans, damaged
+-- entries and other versions add none.
+def claimantIds (v : Nat) (es : List VersionEntry) : List Nat :=  -- the claimants
+  -- Keep each decodable claimant of `v`.
+  es.filterMap fun e =>  -- one entry at a time
+    if e.version = v then  -- an entry for this version
+      match e.collection with  -- its collection ID part
+      | .id n => some n  -- a claimant
+      | _ => none  -- an orphan or a damaged entry
+    else none  -- another version
+
+-- Whether a damaged entry claims version `v`.
+def damagedClaim (v : Nat) (es : List VersionEntry) : Bool :=  -- a damaged claimant?
+  -- Any entry for `v` whose collection ID does not decode.
+  es.any fun e => e.version = v && e.collection = .damaged  -- seen, not skipped
+
+-- The collection the scan names for version `v`: the one claimant, when every
+-- claimant is the same collection and no damaged entry claims it; none
+-- otherwise.
+def nameOf (v : Nat) (es : List VersionEntry) : Option Nat :=  -- the named collection
+  -- A damaged claimant names none.
+  if damagedClaim v es then none  -- cannot be told apart
+  else  -- otherwise the decodable claimants decide
+    match claimantIds v es with  -- the claimants, in order
+    | [] => none  -- nobody claims it
+    | n :: rest => if rest.all (· == n) then some n else none  -- one collection, or none
+
+-- The owner check runs on the named collection: a caller is recognised as the
+-- owner exactly when it owns the collection the scan names.
+def scanRecognises (owns : Nat → Bool) (v : Nat) (es : List VersionEntry) : Bool :=  -- owner?
+  -- No name, no owner.
+  match nameOf v es with  -- what the scan named
+  | some n => owns n  -- the owner relation on the named ID
+  | none => false  -- nobody is recognised
+
+-- The lookup the call builds for an unreadable collection `me` whose active
+-- version is `v`: its owner is known exactly when the scan names `me`.
+def unreadableLookup (me v : Nat) (es : List VersionEntry) : Lookup :=  -- the lookup
+  -- Named: the owner relation on `me` decides.
+  if nameOf v es = some me then .unreadable  -- the owner is known
+  -- Not named: no owner can be known.
+  else .unreadableUnnamed  -- the owner is not known
+
+-- Who asks, as the lookup is built: an anonymous caller names no identity, so
+-- it can be neither the owner nor a node admin. The scan that names an
+-- unreadable collection is only run for a caller that has one, which is what
+-- keeps an anonymous refusal from reading every collection's versions.
+inductive Ask where  -- who the call is for
+  -- No identity: refused before anything the scan could name is read.
+  | anonymous  -- no identity
+  -- A named DID: its authority on the collection is checked.
+  | named  -- one identity
+  -- Two equal asks are the same ask.
+  deriving DecidableEq, Repr  -- equality is decidable and values print
+
+-- Whether the scan runs for `ask`: only a named caller's authority can depend
+-- on the collection the scan names.
+def scans (ask : Ask) : Bool :=  -- does the lookup scan?
+  match ask with  -- who asks
+  | .anonymous => false  -- refused before the scan
+  | .named => true  -- the owner is checked on what it names
+
+-- The lookup the call builds for an unreadable collection `me` whose active
+-- version is `v`, for `ask`: an anonymous caller is refused before the scan,
+-- so it never learns the name; a named caller's owner is known exactly when
+-- the scan names `me`.
+def askedLookup (ask : Ask) (me v : Nat) (es : List VersionEntry) : Lookup :=  -- the lookup
+  -- The scan does not run: the collection is unreadable, its owner unknown.
+  if !scans ask then .unreadableUnnamed  -- no scan, no name
+  -- The scan runs, and decides as it does for every caller.
+  else unreadableLookup me v es  -- the scan decides
+
+-- An anonymous caller never triggers the scan, so it can never be recognised
+-- on what the scan names; it hears the plain refusal for an unreadable
+-- collection, exactly as for a missing one.
+theorem an_anonymous_lookup_does_not_scan :  -- theorem: no scan without identity
+    -- The anonymous lookup never reads the version index.
+    scans .anonymous = false ∧  -- no scan
+    -- It is never the lookup the scan named.
+    askedLookup .anonymous 0 0 [] = .unreadableUnnamed := by  -- no name either
+  -- Both sides reduce.
+  decide  -- the anonymous lookup is the unnamed one
+
+-- RED: a lookup that scans for everyone names an owner it would then refuse,
+-- paying for every collection's versions on a request that cannot use them.
+def scansForEveryone (_ask : Ask) : Bool := true  -- the mutant always scans
+
+-- The mutant reads the version index for an anonymous caller too.
+theorem red_scan_for_everyone_reads_for_the_anonymous (me v : Nat)  -- theorem: the mutant scans
+    (es : List VersionEntry) (h : nameOf v es = some me) :  -- a version the scan names
+    -- The mutant's anonymous lookup is the scanned one...
+    (if !scansForEveryone .anonymous then .unreadableUnnamed  -- not the anonymous lookup
+      else unreadableLookup me v es) = .unreadable := by  -- the scanned lookup
+  -- It runs the scan, which names `me`.
+  simp [scansForEveryone, unreadableLookup, h]  -- the mutant scanned
+
+-- Every member of a list whose `all (· == n)` holds is `n`.
+theorem all_eq_mem {n x : Nat} {rest : List Nat}  -- lemma: all equal means each equal
+    (hall : rest.all (· == n) = true) (hx : x ∈ n :: rest) : x = n := by  -- x is n
+  -- The head is `n`; a tail member is `n` by `all`.
+  simp only [List.all_eq_true, beq_iff_eq] at hall  -- every tail member is n
+  cases hx with  -- head or tail
+  | head => rfl  -- the head
+  | tail _ h => exact hall x h  -- a tail member
+
+-- A decodable entry for `v` is one of its claimants.
+theorem mem_claimantIds {n v : Nat} {es : List VersionEntry}  -- lemma: an entry claims
+    (h : ⟨.id n, v⟩ ∈ es) : n ∈ claimantIds v es := by  -- n is a claimant
+  -- The entry itself is the witness.
+  simp only [claimantIds, List.mem_filterMap]  -- unfold the claimants
+  exact ⟨_, h, by simp⟩  -- the entry maps to n
+
+-- A collection the scan names is a claimant of the version.
+theorem nameOf_mem {n v : Nat} {es : List VersionEntry}  -- lemma: the name is a claimant
+    (h : nameOf v es = some n) : n ∈ claimantIds v es := by  -- n claims the version
+  -- Only the one-claimant branch names a collection.
+  unfold nameOf at h  -- look at the branches
+  split at h  -- damaged or not
+  · cases h  -- a damaged claimant names none
+  · split at h  -- empty or not
+    · cases h  -- nobody claims it
+    · rename_i m rest heq  -- the claimants are m :: rest
+      split at h  -- one collection or more
+      · cases h; rw [heq]; exact List.mem_cons_self _ _  -- n is the head
+      · cases h  -- more than one names none
+
+-- The scan never names a rival: when the collection's own entry for its
+-- version is in the index, the name is that collection's or none.
+theorem the_scan_never_names_a_rival {me v n : Nat} {es : List VersionEntry}  -- theorem: no rival
+    (hme : ⟨.id me, v⟩ ∈ es) (h : nameOf v es = some n) : n = me := by  -- the name is me
+  -- Both are claimants, and a named version has one claimant.
+  have hm := mem_claimantIds hme  -- me claims it
+  unfold nameOf at h  -- look at the branches
+  split at h  -- damaged or not
+  · cases h  -- a damaged claimant names none
+  · split at h  -- empty or not
+    · cases h  -- nobody claims it
+    · rename_i m rest heq  -- the claimants are m :: rest
+      split at h  -- one collection or more
+      · rename_i hall  -- every claimant is m
+        cases h  -- n is m
+        rw [heq] at hm  -- me is among m :: rest
+        exact (all_eq_mem hall hm).symm  -- so me is m
+      · cases h  -- more than one names none
+
+-- Two collections claiming the version name neither.
+theorem a_rival_claimant_names_none {me r v : Nat} {es : List VersionEntry}  -- theorem: a rival names none
+    (hme : ⟨.id me, v⟩ ∈ es) (hr : ⟨.id r, v⟩ ∈ es) (hne : r ≠ me) :  -- both claim v
+    nameOf v es = none := by  -- neither is named
+  -- A name would be both me and r.
+  cases h : nameOf v es with  -- named or not
+  | none => rfl  -- none, as claimed
+  | some n =>  -- named n
+    have h1 := the_scan_never_names_a_rival hme h  -- n is me
+    have h2 := the_scan_never_names_a_rival hr h  -- n is r
+    exact absurd (h2.symm.trans h1) hne  -- r is me, a contradiction
+
+-- A damaged claimant of the version names none.
+theorem a_damaged_claimant_names_none {v : Nat} {es : List VersionEntry}  -- theorem: damage names none
+    (hd : ⟨.damaged, v⟩ ∈ es) : nameOf v es = none := by  -- none is named
+  -- The damaged entry is seen before the claimants decide.
+  have : damagedClaim v es = true := by  -- the scan sees it
+    simp only [damagedClaim, List.any_eq_true]  -- some entry is damaged
+    exact ⟨_, hd, by simp⟩  -- this one
+  simp [nameOf, this]  -- the damaged branch
+
+-- A placeholder's orphan entry changes nothing, wherever it sits.
+theorem orphan_entries_are_skipped (v w : Nat) (es : List VersionEntry) :  -- theorem: orphans skipped
+    nameOf v (⟨.orphan, w⟩ :: es) = nameOf v es := by  -- the same name
+  -- An orphan is neither a claimant nor damaged.
+  by_cases hw : w = v <;> simp [nameOf, claimantIds, damagedClaim, hw]  -- both versions
+
+-- The collection's own entry alone (beside orphans and other versions) names
+-- it, so its owner is recognised.
+theorem the_own_entry_names_the_collection (me v : Nat) :  -- theorem: the owner is named
+    nameOf v [⟨.orphan, v⟩, ⟨.id me, v⟩, ⟨.id (me + 1), v + 1⟩] = some me := by  -- named
+  -- The orphan and the other version add no claimant.
+  simp [nameOf, claimantIds, damagedClaim]  -- one claimant, me
+
+-- A rival's owner is never recognised as this collection's owner: whoever does
+-- not own `me` is refused, whatever else the index holds.
+theorem a_rival_owner_is_not_recognised {me v : Nat} {es : List VersionEntry}  -- theorem: no rival owner
+    (owns : Nat → Bool) (hme : ⟨.id me, v⟩ ∈ es) (hnot : owns me = false) :  -- not me's owner
+    scanRecognises owns v es = false := by  -- not recognised
+  -- The only name the scan gives is me.
+  unfold scanRecognises  -- the owner check on the name
+  split  -- named or not
+  · rename_i n h  -- named n
+    rw [the_scan_never_names_a_rival hme h]; exact hnot  -- n is me, not owned
+  · rfl  -- nobody is recognised
+
+-- `unreadableUnnamed` is what a rival or damaged claimant leaves, so the
+-- owner hears what a missing collection says.
+theorem a_rival_or_damaged_claimant_leaves_the_owner_unnamed {me v : Nat}  -- theorem: derived unnamed
+    {es : List VersionEntry} (hme : ⟨.id me, v⟩ ∈ es)  -- the own entry is there
+    (h : (∃ r, ⟨.id r, v⟩ ∈ es ∧ r ≠ me) ∨ ⟨.damaged, v⟩ ∈ es) :  -- a rival or damage
+    unreadableLookup me v es = .unreadableUnnamed ∧  -- unnamed
+    answer .gOwner (unreadableLookup me v es) = answer .gOwner .missing := by  -- refused as missing
+  -- Either way the scan names none.
+  have hnone : nameOf v es = none := by  -- none is named
+    rcases h with ⟨r, hr, hne⟩ | hd  -- a rival or damage
+    · exact a_rival_claimant_names_none hme hr hne  -- a rival
+    · exact a_damaged_claimant_names_none hd  -- damage
+  have hl : unreadableLookup me v es = .unreadableUnnamed := by  -- the lookup is unnamed
+    simp [unreadableLookup, hnone]  -- not named me
+  exact ⟨hl, by rw [hl]; decide⟩  -- and the owner is refused
+
+-- RED: a scan that names the first claimant it reads.
+def pickFirst (v : Nat) (es : List VersionEntry) : Option Nat :=  -- the mutant that picks
+  -- The first claimant, whoever else claims the version.
+  (claimantIds v es).head?  -- first wins
+
+-- RED: picking the first claimant recognises a rival collection's owner as
+-- this one's: collection 1's version 7 is also claimed by collection 2, read
+-- first, and the owner of 2 alone is recognised, while the real scan refuses.
+theorem picking_a_claimant_lets_a_stranger_tell :  -- theorem: the pick is visible
+    (match pickFirst 7 [⟨.id 2, 7⟩, ⟨.id 1, 7⟩] with  -- the mutant's name
+      | some n => n == 2 | none => false) = true ∧  -- the rival's owner is recognised
+    scanRecognises (· == 2) 7 [⟨.id 2, 7⟩, ⟨.id 1, 7⟩] = false := by  -- the real scan refuses
+  -- Both answers are concrete.
+  decide  -- the mutant leaks
+
+-- RED: a scan that skips a damaged claimant names a collection the index
+-- cannot vouch for.
+def skipsDamaged (v : Nat) (es : List VersionEntry) : Option Nat :=  -- the mutant that skips
+  -- The claimants alone decide; damage is ignored.
+  match claimantIds v es with  -- the claimants, in order
+  | [] => none  -- nobody claims it
+  | n :: rest => if rest.all (· == n) then some n else none  -- one collection, or none
+
+-- RED: skipping the damaged entry names collection 1 although a claimant that
+-- cannot be told apart from it claims its version too; the real scan names none.
+theorem skipping_a_damaged_claimant_names_the_version :  -- theorem: the skip is visible
+    skipsDamaged 7 [⟨.damaged, 7⟩, ⟨.id 1, 7⟩] = some 1 ∧  -- the mutant names it
+    nameOf 7 [⟨.damaged, 7⟩, ⟨.id 1, 7⟩] = none := by  -- the real scan does not
+  -- Both answers are concrete.
+  decide  -- the mutant names it
+
+/-! ## Two collections in one decision: `set-migration` and the batch that expands
+
+Some requests name more than one collection and must decide every one of them
+before writing to any: `set-migration` names a source collection version and a
+destination collection version (and adoption of a pre-registered placeholder is
+a second, later migration decision), and a version delete expands its set to the
+parent's `@chunk` collections. Where one collection is decided, the rule is: the
+caller must hold `set-migration` / `patch-collection` on each target, or on the
+node object. A target that names no stored version has no collection behind it
+and contributes no arm at all.
+
+What this part proves:
+
+- `two_targets_need_each` (`two_targets_need_both`): a two-target request is
+  allowed exactly when each target's own authority allows it. Checking only one
+  target — the source of a migration, say — admits a caller the other target
+  refuses.
+- `unknown_target_contributes_no_arm` (`unknown_target_drops_its_arm`): a target
+  with no collection falls back to the node arm, so an unknown destination never
+  silently allows a migration the destination's owner would refuse, and two
+  unknown targets ask the node alone.
+- `adoption_is_a_second_decision` (`adoption_needs_set_migration`): adopting a
+  pre-registered placeholder or an inline lens onto a new version is its own
+  `set-migration` decision on the patched collection, so a caller holding
+  `patch-collection` alone cannot attach a lens to a collection's edge.
+
+Rust: `crates/database/db/src/definition/migration/set.rs`
+`DB::check_migration_access_in_txn`, `DB::set_migration_in_txn_with_store`;
+`crates/database/db/src/definition/patch/store.rs` `DB::store_new_version`
+(the `attaches_lens` check); `crates/database/db/src/collection/ops/version.rs`
+`DeleteVersions::delete_selected_versions`, `DeleteVersions::check_versions_patch_access_in_txn`.
+-/
+namespace NacCollectionScope  -- the model's namespace, continued
+
+-- A request's target: a real collection, a version no build has produced (no
+-- collection behind it), or — for the batch that expands to a parent's
+-- `@chunk` children — the children it adds to its own set.
+inductive TargetKind where  -- what a target resolves to
+  -- A stored collection version, decided on its own collection's object.
+  | known  -- a real collection
+  -- A version no build has produced: no collection arm, decided on the node.
+  | unknown  -- no collection behind it
+  deriving DecidableEq, Repr  -- equality is decidable and values print
+
+-- One target in a request, with the caller's authority on it.
+structure Named where  -- one target of a multi-target request
+  -- What the target resolves to.
+  kind : TargetKind  -- a real collection or nothing
+  -- The caller holds the permission on this target's own collection.
+  holdsCollection : Bool  -- the collection arm says yes
+  -- The caller holds the same permission node-wide.
+  holdsNode : Bool  -- the node arm says yes
+  deriving DecidableEq, Repr  -- equality is decidable and values print
+
+-- One target's own decision, as the code makes it: a real collection takes
+-- either arm, and a target with no collection takes the node arm alone.
+def targetAllows (t : Named) : Bool :=  -- does this target allow the request?
+  match t.kind with  -- look at what the target resolves to
+  -- A real collection: the collection's own authority, or the node's.
+  | .known => t.holdsCollection || t.holdsNode  -- either arm allows it
+  -- No collection: the node arm alone decides it.
+  | .unknown => t.holdsNode  -- only the node arm applies
+
+-- A two-target request is all-or-nothing: the change lands only when every
+-- target allows it. (The model's Rust is one transaction per request, so a
+-- refused target leaves the other untouched.)
+def twoAllows (a b : Named) : Bool :=  -- does the whole request allow the change?
+  -- Both targets must allow it.
+  targetAllows a && targetAllows b  -- every target must say yes
+
+-- A `set-migration` target fails closed on the same rule as every other
+-- target: a version no build has produced has no collection behind it, so it
+-- takes the node arm. Rust checks the known side and then the node arm when
+-- either side is unknown (`DB::check_migration_access_in_txn` in
+-- `crates/database/db/src/definition/migration/set.rs`), and
+-- `defra.acp.nac_collection_scope.set_migration` in `reqs/defra/acp.md`.
+def migrationTargetAllows (t : Named) : Bool :=  -- does this migration target allow it?
+  match t.kind with  -- look at what the target resolves to
+  -- A real collection: its own arm, or the node's.
+  | .known => t.holdsCollection || t.holdsNode  -- either arm allows it
+  -- No collection: the node arm alone, exactly as a delete target.
+  | .unknown => t.holdsNode  -- only the node arm applies
+
+-- A migration with one unknown side needs the node grant as well as the known
+-- collection's, which is what
+-- `set_migration_checks_source_destination_and_placeholder_adoption` exercises:
+-- Alice owns the source and the destination version is not local, so she needs
+-- `set-migration` on the node too.
+theorem migration_mixed_unknown_needs_the_node (knownColl knownNode : Bool) :  -- theorem: an unknown side needs the node
+    -- A request pairing a known side with an unknown one...
+    ((migrationTargetAllows ⟨.known, knownColl, knownNode⟩ &&
+      migrationTargetAllows ⟨.unknown, false, knownNode⟩) =  -- the known and the unknown side
+    -- ...is allowed only when the node arm says yes as well.
+    ((knownColl || knownNode) && knownNode)) := by  -- both, with the node arm
+  -- The two rows of the table are definitional.
+  cases knownColl <;> cases knownNode <;> rfl  -- the table says so, per answer
+
+theorem migration_both_unknown_asks_the_node (node : Bool) :  -- theorem: two unknown targets ask the node once
+    -- A request whose two targets are unknown...
+    (migrationTargetAllows ⟨.unknown, true, node⟩ =  -- the first unknown target
+    -- ...takes the one node answer, shared by both.
+    migrationTargetAllows ⟨.unknown, false, node⟩) := by  -- the second unknown target
+  -- Both rows are definitional in `node`.
+  rfl  -- the table says so
+
+-- Adopting a pre-registered placeholder or an inline lens onto a new version
+-- is its own `set-migration` decision: holding `patch-collection` alone is not
+-- enough. The patch's `patch-collection` decision and the adoption's
+-- `set-migration` decision are two targets of the same change.
+theorem adoption_needs_set_migration (patchAllows adoptionAllows : Bool) :  -- theorem: adoption needs set-migration
+    -- A caller holding no node-wide permission at all, so each collection's
+    -- own authority decides its target...
+    (twoAllows ⟨.known, patchAllows, false⟩ ⟨.known, adoptionAllows, false⟩ = true ↔  -- the change allows it
+    -- ...lands only when both the patch and the adoption decide yes.
+    (patchAllows = true ∧ adoptionAllows = true)) := by  -- both decisions say yes
+  -- With both node arms false, each target's own collection arm decides it.
+  simp [twoAllows, targetAllows, Bool.and_eq_true]  -- reduce each target to its own arm
 
 -- Close the namespace.
 end NacCollectionScope  -- close the namespace

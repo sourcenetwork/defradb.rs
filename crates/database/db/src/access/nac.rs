@@ -1,9 +1,10 @@
+use std::sync::Arc;
+
 use crate::database::DB;
 use crate::error::{Error, Result};
 use acp::nac::{NodeDecision, NodePermission};
 use defra_core::RequestContext;
 use identity::Did;
-use storage::corekv::Store;
 
 /// The identity acting in `context`, the wildcard for an anonymous request or
 /// an identity that is not a DID.
@@ -21,10 +22,88 @@ pub(crate) fn ambient_as(identity: Option<&Did>) -> RequestContext {
     }
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+/// Authorization carried into a page-oriented maintenance transaction so each
+/// write attempt validates its collection permission inside that transaction.
+#[derive(Clone)]
+pub(crate) struct CollectionTxnAuth {
+    nac: Arc<dyn crate::NacManagerApi>,
+    node_did: Option<Did>,
+    identity: Option<Did>,
+    permission: NodePermission,
+}
+
+impl CollectionTxnAuth {
+    pub(crate) async fn check_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        collection_id: &str,
+    ) -> Result<()> {
+        self.check_target_in_txn(view, Some(collection_id)).await
+    }
+
+    /// A missing collection needs the node permission before reporting it missing.
+    pub(crate) async fn check_target_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        collection_id: Option<&str>,
+    ) -> Result<()> {
+        if self
+            .identity
+            .as_ref()
+            .is_some_and(|identity| self.node_did.as_ref() == Some(identity))
+        {
+            return Ok(());
+        }
+        let wildcard;
+        let identity = match self.identity.as_ref() {
+            Some(identity) => identity,
+            None => {
+                wildcard = Did::wildcard();
+                &wildcard
+            }
+        };
+        let permissions = self.permission.go_order();
+        let decision = match collection_id {
+            Some(id) => {
+                self.nac
+                    .decide_collection_in_txn(view, id, identity, &permissions)
+                    .await
+            }
+            None => self.nac.decide_in_txn(view, identity, &permissions).await,
+        }
+        .map_err(|error| Error::Acp(error.to_string()))?;
+        authorized(decision)
+    }
+
+    pub(crate) async fn clear_relations_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        collection_ids: &[String],
+    ) -> Result<()> {
+        self.nac
+            .clear_collection_relations_in_txn(view, collection_ids)
+            .await?;
+        Ok(())
+    }
+}
+
+impl DB {
+    /// Build a transaction-bound collection authorization handle for
+    /// page-oriented maintenance operations, or `None` when NAC is absent.
+    pub(crate) fn collection_txn_auth(
+        &self,
+        context: &RequestContext,
+        permission: NodePermission,
+    ) -> Option<CollectionTxnAuth> {
+        let nac = self.nac_manager()?.clone();
+        Some(CollectionTxnAuth {
+            nac,
+            node_did: self.node_did(),
+            identity: acting_did(context),
+            permission,
+        })
+    }
+
     /// [`Self::check_node_access_as`] read in the transaction `view` belongs
     /// to: [`NodePermission::go_order`] decided in one call.
     pub(crate) async fn check_node_access_in_txn(
@@ -80,6 +159,125 @@ where
             }
         };
         nac.decide_in_txn(view, identity, permissions)
+            .await
+            .map(Some)
+            .map_err(|error| Error::Acp(error.to_string()))
+    }
+
+    /// `permissions` read in the transaction `view` belongs to, decided in
+    /// order in one call against `collection:<collection_id>`: refused names
+    /// the first one missing.
+    pub(crate) async fn check_collection_access_in_txn(
+        &self,
+        context: &RequestContext,
+        view: datastore::NamespaceView,
+        collection_id: &str,
+        permission: NodePermission,
+    ) -> Result<()> {
+        self.check_collection_permissions_in_txn(
+            context,
+            view,
+            collection_id,
+            &permission.go_order(),
+        )
+        .await
+    }
+
+    /// `permissions` read in the transaction `view` belongs to, decided in
+    /// order in one call against `collection:<collection_id>`: refused names
+    /// the first one missing.
+    pub(crate) async fn check_collection_permissions_in_txn(
+        &self,
+        context: &RequestContext,
+        view: datastore::NamespaceView,
+        collection_id: &str,
+        permissions: &[NodePermission],
+    ) -> Result<()> {
+        let identity = acting_did(context);
+        match self
+            .decide_collection_permissions_in_txn(
+                view,
+                collection_id,
+                identity.as_ref(),
+                permissions,
+            )
+            .await?
+        {
+            Some(decided) => authorized(decided),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Self::check_collection_access_in_txn`] when `collection_id` names a
+    /// live collection, else [`Self::check_node_access_in_txn`] on the node
+    /// object (so a missing collection still refuses an unauthorized caller
+    /// before reporting not-found).
+    pub(crate) async fn check_collection_or_node_access_in_txn(
+        &self,
+        context: &RequestContext,
+        view: datastore::NamespaceView,
+        collection_id: Option<&str>,
+        permission: NodePermission,
+    ) -> Result<()> {
+        match collection_id.filter(|id| !id.is_empty()) {
+            Some(collection_id) => {
+                self.check_collection_access_in_txn(context, view, collection_id, permission)
+                    .await
+            }
+            None => {
+                self.check_node_access_in_txn(context, view, permission)
+                    .await
+            }
+        }
+    }
+
+    /// [`Self::check_collection_permissions_in_txn`] when `collection_id`
+    /// names a live collection, else [`Self::check_node_permissions_in_txn`].
+    pub(crate) async fn check_collection_or_node_permissions_in_txn(
+        &self,
+        context: &RequestContext,
+        view: datastore::NamespaceView,
+        collection_id: Option<&str>,
+        permissions: &[NodePermission],
+    ) -> Result<()> {
+        match collection_id.filter(|id| !id.is_empty()) {
+            Some(collection_id) => {
+                self.check_collection_permissions_in_txn(context, view, collection_id, permissions)
+                    .await
+            }
+            None => {
+                self.check_node_permissions_in_txn(context, view, permissions)
+                    .await
+            }
+        }
+    }
+
+    /// What `identity` (the wildcard when `None`) holds of `permissions` on
+    /// `collection:<collection_id>`, decided in order in one call, read in the
+    /// transaction `view` belongs to; `None` when the database has no node
+    /// access control. The node's own identity holds every permission.
+    pub(crate) async fn decide_collection_permissions_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        collection_id: &str,
+        identity: Option<&Did>,
+        permissions: &[NodePermission],
+    ) -> Result<Option<NodeDecision>> {
+        let Some(nac) = self.nac_manager() else {
+            return Ok(None);
+        };
+        if identity.is_some_and(|identity| self.node_did().as_ref() == Some(identity)) {
+            return Ok(Some(NodeDecision::Granted));
+        }
+        let wildcard;
+        let identity = match identity {
+            Some(identity) => identity,
+            None => {
+                wildcard = Did::wildcard();
+                &wildcard
+            }
+        };
+        nac.decide_collection_in_txn(view, collection_id, identity, permissions)
             .await
             .map(Some)
             .map_err(|error| Error::Acp(error.to_string()))
@@ -192,29 +390,6 @@ where
         Ok(())
     }
 
-    /// Remove every relationship on each of `object_ids` in the transaction
-    /// `view` belongs to, whether or not NAC is enabled, so a collection added
-    /// again under the same ID starts with no relation.
-    pub(crate) async fn clear_collection_relations_in_txn(
-        &self,
-        view: datastore::NamespaceView,
-        object_ids: &[String],
-    ) -> Result<()> {
-        let Some(nac) = self.nac_manager() else {
-            return Ok(());
-        };
-        if object_ids.is_empty() {
-            return Ok(());
-        }
-        // A manager that cannot bind the deleting transaction answers `None`.
-        // It holds no collection relation: the only collection write through
-        // this node is the owner write above, which an unbound manager
-        // refuses, so there is nothing to clear.
-        nac.clear_collection_relations_in_txn(view, object_ids)
-            .await?;
-        Ok(())
-    }
-
     /// Check NAC permission for the identity acting in `context` before
     /// proceeding with a node-level operation. Matches Go's
     /// `db.checkNodeAccess()` pattern.
@@ -227,6 +402,17 @@ where
         &self,
         context: &RequestContext,
         permission: NodePermission,
+    ) -> Result<()> {
+        self.check_node_permissions_as(context, &permission.go_order())
+            .await
+    }
+
+    /// Check `permissions` in order on the node object for the identity acting
+    /// in `context`, in one evaluation.
+    pub async fn check_node_permissions_as(
+        &self,
+        context: &RequestContext,
+        permissions: &[NodePermission],
     ) -> Result<()> {
         let nac = match self.nac_manager() {
             Some(nac) => nac,
@@ -244,15 +430,92 @@ where
         }
         let did = resolved.unwrap_or_else(Did::wildcard);
         let decided = nac
-            .decide(&did, &permission.go_order())
+            .decide(&did, permissions)
             .await
             .map_err(|error| Error::Acp(error.to_string()))?;
         authorized(decided)
     }
+
+    /// Check [`NodePermission::go_order`] for `permission` against
+    /// `collection:<collection_id>` (node arm first, then collection
+    /// relations), in one evaluation.
+    pub async fn check_collection_access_as(
+        &self,
+        context: &RequestContext,
+        collection_id: &str,
+        permission: NodePermission,
+    ) -> Result<()> {
+        self.check_collection_permissions_as(context, collection_id, &permission.go_order())
+            .await
+    }
+
+    /// Check `permissions` in order against `collection:<collection_id>`
+    /// (node arm first, then collection relations), in one evaluation.
+    pub async fn check_collection_permissions_as(
+        &self,
+        context: &RequestContext,
+        collection_id: &str,
+        permissions: &[NodePermission],
+    ) -> Result<()> {
+        let nac = match self.nac_manager() {
+            Some(nac) => nac,
+            None => return Ok(()),
+        };
+        if !nac.is_enabled().await {
+            return Ok(());
+        }
+        let resolved = acting_did(context);
+        // Node's own identity always has access (mirrors Go db_nac.go).
+        if let Some(node) = self.node_did() {
+            if resolved.as_ref() == Some(&node) {
+                return Ok(());
+            }
+        }
+        let did = resolved.unwrap_or_else(Did::wildcard);
+        let decided = nac
+            .decide_collection(collection_id, &did, permissions)
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        authorized(decided)
+    }
+
+    /// [`Self::check_collection_access_as`] when `collection_id` names a live
+    /// collection, else [`Self::check_node_access_as`].
+    pub async fn check_collection_or_node_access_as(
+        &self,
+        context: &RequestContext,
+        collection_id: Option<&str>,
+        permission: NodePermission,
+    ) -> Result<()> {
+        match collection_id.filter(|id| !id.is_empty()) {
+            Some(collection_id) => {
+                self.check_collection_access_as(context, collection_id, permission)
+                    .await
+            }
+            None => self.check_node_access_as(context, permission).await,
+        }
+    }
+
+    /// [`Self::check_collection_permissions_as`] when `collection_id` names a
+    /// live collection, else [`Self::check_node_permissions_as`].
+    pub async fn check_collection_or_node_permissions_as(
+        &self,
+        context: &RequestContext,
+        collection_id: Option<&str>,
+        permissions: &[NodePermission],
+    ) -> Result<()> {
+        match collection_id.filter(|id| !id.is_empty()) {
+            Some(collection_id) => {
+                self.check_collection_permissions_as(context, collection_id, permissions)
+                    .await
+            }
+            None => self.check_node_permissions_as(context, permissions).await,
+        }
+    }
 }
 
 /// `decided` as the access it allows: refused names the permission missing.
-fn authorized(decided: NodeDecision) -> Result<()> {
+pub(crate) fn authorized(decided: NodeDecision) -> Result<()> {
     match decided {
         NodeDecision::Granted => Ok(()),
         NodeDecision::Refused(permission) => Err(Error::NotAuthorized {

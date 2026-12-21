@@ -29,7 +29,7 @@ fn collection_id() -> String {
     super::create::users_schema(COLLECTION).collection_id
 }
 
-async fn actions_for(db: &DB<RegolithStore>, action: Action) -> Vec<defra_core::ActionExecution> {
+async fn actions_for(db: &DB, action: Action) -> Vec<defra_core::ActionExecution> {
     db.list_actions()
         .await
         .unwrap()
@@ -38,7 +38,7 @@ async fn actions_for(db: &DB<RegolithStore>, action: Action) -> Vec<defra_core::
         .collect()
 }
 
-async fn write_definition(db: &DB<RegolithStore>, schema: &CollectionVersion) {
+async fn write_definition(db: &DB, schema: &CollectionVersion) {
     let txn = db.new_txn(false).await.unwrap();
     {
         let systemstore = txn.systemstore().unwrap();
@@ -67,7 +67,7 @@ async fn half_backfilled(
     indexed: usize,
 ) -> (
     Arc<RegolithStore>,
-    Arc<DB<RegolithStore>>,
+    Arc<DB>,
     CollectionVersion,
     IndexDescription,
 ) {
@@ -376,7 +376,7 @@ fn drop_progress_survives_its_encoding() {
 }
 
 /// Every datastore key but the id sequences, which only ever grow.
-async fn datastore_keys(db: &DB<RegolithStore>) -> BTreeSet<Vec<u8>> {
+async fn datastore_keys(db: &DB) -> BTreeSet<Vec<u8>> {
     let txn = db.new_txn(true).await.unwrap();
     let datastore = txn.datastore().unwrap();
     let mut iter = datastore

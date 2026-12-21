@@ -6,17 +6,16 @@ use defra_core::{
 };
 use rapidhash::{HashSetExt, RapidHashSet};
 
-use crate::{P2PError, P2PErrorExt as _, P2PResult};
+use crate::{P2PError, P2PResult};
 
 /// Apply fetched definition ancestors before their patches. Fetching a block
 /// alone does not register the collection version it describes.
-pub(crate) async fn merge_schema_history<B, M>(
+pub(crate) async fn merge_schema_history<M>(
     root: Cid,
-    blockstore: &B,
+    blockstore: &dyn Blockstore,
     handler: &M,
 ) -> P2PResult<()>
 where
-    B: Blockstore,
     M: MergeHandler,
 {
     let mut pending = vec![(root, false)];

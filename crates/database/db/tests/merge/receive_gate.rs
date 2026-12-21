@@ -39,12 +39,7 @@ impl ReplicationFilter for Cutoff {
     }
 }
 
-async fn gate(
-    options: DbOptions,
-) -> (
-    DbReceiveGate<RegolithStore>,
-    Arc<DefraBlockstore<RegolithStore>>,
-) {
+async fn gate(options: DbOptions) -> (DbReceiveGate, Arc<DefraBlockstore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc_with_options(store.clone(), options).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), LOG_SDL)
@@ -56,7 +51,7 @@ async fn gate(
 
 /// A Log at `height`: its DocID, its head and the blocks the head links.
 async fn pushed(
-    blocks: &Arc<DefraBlockstore<RegolithStore>>,
+    blocks: &Arc<DefraBlockstore>,
     height: i64,
 ) -> (String, Vec<u8>, Vec<(cid::Cid, Bytes)>) {
     let mut doc = Document::new(logs());
@@ -81,7 +76,7 @@ async fn pushed(
 }
 
 async fn allows(
-    gate: &DbReceiveGate<RegolithStore>,
+    gate: &DbReceiveGate,
     doc_id: &str,
     head: &[u8],
     linked: Vec<(cid::Cid, Bytes)>,
@@ -129,7 +124,7 @@ const GUARDED_SDL: &str =
 
 /// A database holding `Log`, under no policy, and `Guarded`, under one; no
 /// replication filter. Answers the gate and the two collections' IDs.
-async fn signed_only_gate(signed_only: bool) -> (DbReceiveGate<RegolithStore>, String, String) {
+async fn signed_only_gate(signed_only: bool) -> (DbReceiveGate, String, String) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store).unwrap());
     let context = defra_core::RequestContext::ambient();
@@ -168,7 +163,7 @@ fn signed_head() -> Block {
 }
 
 async fn refusal(
-    gate: &DbReceiveGate<RegolithStore>,
+    gate: &DbReceiveGate,
     collection_id: &str,
     head: &Block,
 ) -> Option<ArrivalRefusal> {

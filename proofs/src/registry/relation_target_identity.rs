@@ -25,6 +25,6 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/query/src/runner/introspection/input_types.rs field_kind_to_input_type_ref, build_mutation_input_type",
         model_ref: "RelationTargetIdentity (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/engine/query/src/runner/introspection/named_relation_tests.rs a_named_relation_is_an_id_in_a_mutation_input, a_named_relation_to_many_is_an_id_too; crates/entry-points/defra-node/tests/relation_identity.rs a_stored_named_relation_keeps_its_identity_and_the_node_its_schema",
+        bound_by: "crates/engine/query/src/runner/introspection/named_relation_tests.rs a_named_relation_is_an_id_in_a_mutation_input, a_named_relation_to_many_is_an_id_too; crates/entry-points/defra-node/tests/integration/relation_identity.rs a_stored_named_relation_keeps_its_identity_and_the_node_its_schema",
     },
 ];
