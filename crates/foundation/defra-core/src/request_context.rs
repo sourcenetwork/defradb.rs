@@ -83,12 +83,26 @@ struct Fields {
     /// check that could not be answered fails the request instead of
     /// hiding the row.
     strict_access_reads: bool,
+    result_memory_bytes: Option<usize>,
     shared_transport_sentinel: Option<SharedTransportSentinel>,
     /// The tag the client that sent this request names itself by.
     origin: Option<String>,
 }
 
 impl RequestContext {
+    /// Bound retained JSON rows in the plain and nested select collectors,
+    /// including array capacity. Specialized queries such as aggregates do not
+    /// use these collectors.
+    #[must_use]
+    pub fn with_result_memory_bytes(mut self, bytes: usize) -> Self {
+        Arc::make_mut(&mut self.0).result_memory_bytes = Some(bytes);
+        self
+    }
+
+    pub fn result_memory_bytes(&self) -> Option<usize> {
+        self.0.result_memory_bytes
+    }
+
     pub fn with_shared_transport_sentinel(mut self, selection: SharedTransportSentinel) -> Self {
         Arc::make_mut(&mut self.0).shared_transport_sentinel = Some(selection);
         self

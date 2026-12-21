@@ -80,6 +80,35 @@ impl Session for Memory {
             "54011",
             "too many columns in JOIN result",
         );
+        sql(
+            &mut client,
+            "INSERT INTO Labels (bucket, label) VALUES (NULL, 'orphan')",
+        )
+        .await?;
+        let left = "FROM Labels l LEFT JOIN Labels r ON l.bucket = r.bucket";
+        // The null fields fit on the wire without a second, wider projection buffer.
+        let wide = format!("SELECT l.label, {}l.label {left}", "r.label,".repeat(6000));
+        let page = sql(&mut client, &wide).await?;
+        assert_eq!(page.rows.len(), 1);
+        let row = &page.rows[0];
+        assert_eq!(row.len(), 6002);
+        assert_eq!(row[0].as_deref(), Some("orphan"));
+        assert!(row[1..6001].iter().all(Option::is_none));
+        assert_eq!(row[6001].as_deref(), Some("orphan"));
+
+        // Only one input field is fetched, but the grouping key occurs twice
+        // in memory while the first group is retained.
+        let grouped = format!(
+            "SELECT COUNT(*) {left} GROUP BY {}l.label",
+            "l.label,".repeat(3599)
+        );
+        assert_error(
+            sql(&mut client, &grouped).await,
+            &grouped,
+            "54000",
+            "JOIN working memory limit exceeded",
+        );
+
         let padding = "x".repeat(256);
         let values = (0..24)
             .map(|i| format!("(1, '{padding}{i}')"))
@@ -110,6 +139,61 @@ impl Session for Memory {
                 assert!(value.as_ref().unwrap().starts_with(&padding));
             }
         }
+
+        // The request and the row fit separately, but not while fetching.
+        // A NULL key means there is no matching right input or output row
+        // that could independently cause the same refusal.
+        sql(
+            &mut client,
+            "CREATE TABLE Payloads (bucket INTEGER, tag TEXT, body TEXT)",
+        )
+        .await?;
+        sql(
+            &mut client,
+            &format!(
+                "INSERT INTO Payloads (bucket, tag, body) VALUES (NULL, 'hit', '{}')",
+                "x".repeat(96 * 1024)
+            ),
+        )
+        .await?;
+        let fetch = "SELECT p.body FROM Payloads p JOIN Labels l ON p.bucket = l.bucket";
+        let small = format!("{fetch} WHERE p.tag = 'hit' LIMIT 1");
+        assert!(sql(&mut client, &small).await?.rows.is_empty());
+        let overlap = format!(
+            "{fetch} WHERE p.tag IN ('hit', '{}') LIMIT 1",
+            "y".repeat(48 * 1024)
+        );
+        assert_error(
+            sql(&mut client, &overlap).await,
+            &overlap,
+            "54000",
+            "JOIN working memory limit exceeded",
+        );
+
+        // A failed input fetch must not retain the transaction's budget.
+        sql(&mut client, "BEGIN").await?;
+        let large = "x".repeat(72 * 1024);
+        sql(
+            &mut client,
+            &format!("INSERT INTO Labels (bucket, label) VALUES (2, '{large}a'), (2, '{large}b')"),
+        )
+        .await?;
+        assert_eq!(
+            sql(&mut client, "SELECT label FROM Labels WHERE bucket = 2")
+                .await?
+                .rows
+                .len(),
+            2
+        );
+        let query = "SELECT l.label FROM Labels l JOIN Labels r ON l.bucket = r.bucket LIMIT 1";
+        assert_error(
+            sql(&mut client, query).await,
+            query,
+            "54000",
+            "JOIN working memory limit exceeded",
+        );
+        sql(&mut client, "ROLLBACK").await?;
+        assert_eq!(sql(&mut client, query).await?.rows.len(), 1);
         Ok(())
     }
 }

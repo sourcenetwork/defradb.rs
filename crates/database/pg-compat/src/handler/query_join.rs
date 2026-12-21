@@ -42,11 +42,7 @@ impl DefraQueryHandler {
             let handle = id
                 .parse()
                 .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
-            let context = identity::auth::request_context(
-                caller.map(|c| &c.did),
-                None,
-                caller.map(|c| c.expires_at),
-            );
+            let context = super::session_context(caller);
             snapshot = self
                 .executor
                 .collections_in_txn(context, &handle)
@@ -109,8 +105,8 @@ impl DefraQueryHandler {
         let mut docs: Vec<Vec<Value>> = Vec::with_capacity(plan.tables.len());
         let mut slice = WorkSlice::default();
         for (idx, (table, mut predicates)) in plan.tables.iter().zip(filters).enumerate() {
-            // Release the query and its temporary predicate before charging
-            // retained documents to the next phase of this statement.
+            // Temporary predicates only overlap request construction. The
+            // request itself stays live while the engine collects rows.
             let response = {
                 let mut scratch = Budget(budget.0);
                 if idx != 0 {
@@ -153,13 +149,25 @@ impl DefraQueryHandler {
                 let fields = build_field_list(plan, idx, group);
                 scratch.debit(fields.capacity())?;
                 let graphql = join_request(table, &predicates, &fields, scratch)?;
+                drop(fields);
+                drop(predicates);
+                let result_bytes = budget.0.saturating_sub(graphql.capacity());
                 debug!(%graphql, "JOIN: querying table");
                 #[cfg(test)]
                 self.join_reads
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                self.execute_graphql(graphql, txn_id, caller).await?
+                let mut request = Self::session_request(query::QueryRequest::new(graphql), caller);
+                request.context = request.context.with_result_memory_bytes(result_bytes);
+                Self::execute_request_on(self.executor.as_ref(), request, txn_id).await?
             };
             if response.has_errors() {
+                if response
+                    .errors
+                    .iter()
+                    .any(|error| error.code() == Some(query::limits::RESULT_MEMORY_EXCEEDED))
+                {
+                    return Err(Budget::exceeded());
+                }
                 let message = super::format_errors(&response.errors);
                 return Err(pg_error("XX000", format!("JOIN input {table}: {message}")));
             }
@@ -178,6 +186,7 @@ impl DefraQueryHandler {
                 budget = Budget(self.join_memory_bytes);
                 continue;
             }
+            // Charge the final post-processed rows to subsequent join phases.
             budget.debit(rows.capacity() * size_of::<Value>())?;
             for row in &rows {
                 slice.step().await;
@@ -342,9 +351,9 @@ struct JoinWalker<'docs> {
 
 type Projected<'docs> = (&'docs str, Option<&'docs Value>);
 
-trait VisitJoinedRow<'docs>: FnMut(&[Projected<'docs>]) -> PgWireResult<()> {}
+trait VisitJoinedRow<'docs>: FnMut(&JoinWalker<'docs>) -> PgWireResult<()> {}
 
-impl<'docs, F> VisitJoinedRow<'docs> for F where F: FnMut(&[Projected<'docs>]) -> PgWireResult<()> {}
+impl<'docs, F> VisitJoinedRow<'docs> for F where F: FnMut(&JoinWalker<'docs>) -> PgWireResult<()> {}
 
 impl<'docs> JoinWalker<'docs> {
     #[cfg(test)]
@@ -459,6 +468,16 @@ impl<'docs> JoinWalker<'docs> {
         self.primary_pos += 1;
     }
 
+    fn projected(&self) -> impl Iterator<Item = Projected<'docs>> + '_ {
+        self.plan.projection.iter().map(|item| {
+            let JoinItem::Column { source, alias } = item else {
+                unreachable!("ordinary join projections contain only bound columns")
+            };
+            let doc = self.row[source.slot()];
+            (alias.as_str(), doc.get(&source.field))
+        })
+    }
+
     /// Ordinary queries stop before searching for another path. Grouped
     /// queries instead consume `advance` to exhaustion and page the groups.
     async fn window<F>(
@@ -470,21 +489,12 @@ impl<'docs> JoinWalker<'docs> {
     where
         F: VisitJoinedRow<'docs>,
     {
-        let mut columns = Vec::new();
         while take != 0 && self.advance().await? {
             if skip != 0 {
                 skip -= 1;
                 continue;
             }
-            columns.clear();
-            for item in &self.plan.projection {
-                let JoinItem::Column { source, alias } = item else {
-                    continue;
-                };
-                let doc = self.row[source.slot()];
-                columns.push((alias.as_str(), doc.get(&source.field)));
-            }
-            visit(&columns)?;
+            visit(self)?;
             take -= 1;
         }
         Ok(())
@@ -545,8 +555,8 @@ impl JoinRowEncoder {
     fn value(&mut self, value: Option<&Value>, field: &FieldInfo) -> PgWireResult<()> {
         match value {
             None | Some(Value::Null) => self.text(None),
-            Some(Value::String(s)) => self.text(Some(s)),
-            Some(Value::Bool(b)) => self.scalar(b, field),
+            Some(Value::String(s)) if *field.datatype() != Type::JSONB => self.text(Some(s)),
+            Some(Value::Bool(b)) if *field.datatype() != Type::JSONB => self.scalar(b, field),
             Some(Value::Number(n)) if *field.datatype() == Type::INT8 => {
                 self.scalar(n.as_i64().unwrap_or(0), field)
             }
@@ -609,8 +619,8 @@ async fn encode_join_rows(
             encoder
                 .budget
                 .debit(2 * size_of::<PgWireResult<DataRow>>())?;
-            for ((_, value), field) in row.iter().zip(schema.iter()) {
-                encoder.value(*value, field)?;
+            for ((_, value), field) in row.projected().zip(schema.iter()) {
+                encoder.value(value, field)?;
             }
             encoded.push(Ok(encoder.take_row(schema.len())));
             Ok(())
@@ -654,7 +664,7 @@ mod walk_tests {
         let mut rows = Vec::new();
         walker
             .window(skip, take, |row| {
-                rows.push(row.to_vec());
+                rows.push(row.projected().collect());
                 Ok(())
             })
             .now_or_never()
@@ -701,6 +711,31 @@ mod walk_tests {
         assert_eq!(rows, [[Some(name.clone()), Some(name), None, Some(tags)]]);
         assert!(
             matches!(run(bytes - 1), Err(PgWireError::UserError(info)) if info.code == "54000")
+        );
+    }
+
+    #[test]
+    fn grouped_json_strings_charge_escaped_bytes_and_preserve_sql_null() {
+        let plan = plan(
+            "SELECT e.tags FROM Accounts a LEFT JOIN Entries e ON a.id = e.owner GROUP BY e.tags",
+        );
+        let escaped = "\u{1}".repeat(1024);
+        let docs = [
+            vec![json!({"id": 1}), json!({"id": 2})],
+            vec![json!({"owner": 1, "tags": escaped})],
+        ];
+        let run = |budget| {
+            let group = GroupedJoin::bind(&plan, &tests::collections()).unwrap();
+            encode_grouped_join_rows(group, &mut JoinWalker::new(&plan, &docs), budget)
+                .now_or_never()
+                .unwrap()
+        };
+        assert_eq!(
+            tests::decode(run(Budget::DEFAULT).unwrap(), &[("tags", Type::JSONB)]),
+            [[Some(json!(escaped).to_string())], [None]]
+        );
+        assert!(
+            matches!(run(Budget(4096)), Err(PgWireError::UserError(info)) if info.code == "54000")
         );
     }
 
