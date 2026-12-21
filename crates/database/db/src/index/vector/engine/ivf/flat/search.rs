@@ -7,33 +7,27 @@ use crate::index::error::Result;
 use crate::index::vector::engine::ann::{Admit, Neighbor};
 use crate::index::vector::engine::ivf::{self, TrainedState};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
-use defra_core::vector::Element;
 
 impl<S> IvfFlat<S>
 where
     S: VectorNodeStore,
 {
-    pub(super) async fn search_lists<E, A>(
+    pub(super) async fn search_lists(
         &self,
         state: &TrainedState,
-        query: &[E],
+        query: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
-    ) -> Result<Vec<Neighbor>>
-    where
-        E: Element,
-        A: Admit,
-    {
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
         if k == 0 {
             return Ok(Vec::new());
         }
 
-        let query = self.metric().prepare(query);
         let metric = self.metric();
 
         let centroids = self.trained_centroids(state).await?;
-        let lists = ivf::probe_lists(query.as_slice(), centroids, self.params().nprobe, effort);
+        let lists = ivf::probe_lists(query, centroids, self.params().nprobe, effort);
 
         // A max-heap of size k: the worst of the current best is on top, so a
         // new candidate is one comparison and at most one pop, exactly as
@@ -41,19 +35,23 @@ where
         let mut best: BinaryHeap<Ranked> = BinaryHeap::with_capacity(k + 1);
         for list in lists {
             self.store()
-                .iterate_aux(ivf::LIST, &ivf::list_prefix(list as u32), |key, value| {
-                    let id = ivf::node_from_list_key(key)?;
-                    if !admit.admits(id) {
-                        return Ok(());
-                    }
-                    let vector = ivf::decode_vector(value)?;
-                    let distance = metric.distance_stored(query.as_slice(), &vector);
-                    best.push(Ranked { id, distance });
-                    if best.len() > k {
-                        best.pop();
-                    }
-                    Ok(())
-                })
+                .iterate_aux(
+                    ivf::LIST,
+                    &ivf::list_prefix(list as u32),
+                    &mut |key, value| {
+                        let id = ivf::node_from_list_key(key)?;
+                        if !admit.admits(id) {
+                            return Ok(());
+                        }
+                        let vector = ivf::decode_vector(value)?;
+                        let distance = metric.distance_stored(query, &vector);
+                        best.push(Ranked { id, distance });
+                        if best.len() > k {
+                            best.pop();
+                        }
+                        Ok(())
+                    },
+                )
                 .await?;
         }
 

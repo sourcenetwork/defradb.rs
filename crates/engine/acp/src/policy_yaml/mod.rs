@@ -1,8 +1,10 @@
 mod bounded_yaml;
+mod null_tags;
 mod parse;
 mod schema;
 mod validate;
 
+pub use null_tags::malformed_null_tag_message;
 pub use parse::{check_duplicate_yaml_keys, parse_policy_yaml};
 pub use validate::validate_policy_expressions;
 
@@ -104,7 +106,7 @@ fn hash_policy_fields(policy: &ParsedPolicy) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParsedPolicy {
     #[serde(default)]
@@ -113,11 +115,11 @@ pub struct ParsedPolicy {
     pub description: String,
     #[serde(default, deserialize_with = "parse::deserialize_specification")]
     pub spec: PolicySpecification,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "parse::deserialize_null_default")]
     pub meta: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "parse::deserialize_null_default")]
     pub actor: PolicyActor,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "parse::deserialize_null_default")]
     pub resources: Vec<PolicyResource>,
 }
 
@@ -127,9 +129,9 @@ pub struct PolicyResource {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "parse::deserialize_null_default")]
     pub permissions: Vec<PolicyPermission>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "parse::deserialize_null_default")]
     pub relations: Vec<PolicyRelation>,
     /// Collection access control: who may add objects to the resource.
     #[serde(default)]
@@ -165,16 +167,16 @@ pub struct PolicyRelation {
     pub name: String,
     #[serde(default)]
     pub doc: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "parse::deserialize_null_default")]
     pub types: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "parse::deserialize_null_default")]
     pub manages: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyActor {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "parse::deserialize_null_default")]
     pub relations: Vec<PolicyRelation>,
 }
 
