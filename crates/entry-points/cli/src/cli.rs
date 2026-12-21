@@ -3,8 +3,8 @@
 use clap::{Parser, Subcommand};
 
 use crate::commands::{
-    ClientArgs, HubArgs, IdentityArgs, KeyringArgs, SdlArgs, ServerDumpArgs, StartCommand,
-    StorageArgs, VersionArgs, WizardArgs,
+    BackupFileArgs, ClientArgs, HubArgs, IdentityArgs, KeyringArgs, SdlArgs, ServerDumpArgs,
+    StartCommand, StorageArgs, VersionArgs, WizardArgs,
 };
 use crate::config::Config;
 use crate::error::Result;
@@ -83,6 +83,11 @@ pub struct Cli {
     #[cfg(feature = "vera")]
     #[arg(long, global = true, env = "DEFRA_VERA_ADDRESS")]
     pub vera_address: Option<String>,
+
+    /// Maximum age in seconds of a verified Vera ACP revision (default 300, minimum 15).
+    #[cfg(feature = "vera")]
+    #[arg(long, global = true, env = "DEFRA_VERA_TRUST_PERIOD")]
+    pub vera_trust_period: Option<u64>,
 
     /// Trusted Vera consensus public key from operator configuration (hex)
     #[cfg(feature = "vera")]
@@ -199,6 +204,10 @@ pub enum Command {
     /// Interact with a DefraDB node
     Client(ClientArgs),
 
+    /// Verify or inspect block backup files, or import one into the store on
+    /// this machine, without a node
+    Backup(BackupFileArgs),
+
     /// Manage identities
     Identity(IdentityArgs),
 
@@ -224,6 +233,7 @@ impl Cli {
             Command::Version(args) => args.execute(),
             Command::Keyring(args) => args.execute(config),
             Command::Client(args) => args.execute(config, self.url, edge).await,
+            Command::Backup(args) => args.execute(&config, &edge).await,
             Command::Identity(args) => args.execute(config),
             Command::Sdl(args) => args.execute(),
             Command::ServerDump(args) => args.execute(&config).await,

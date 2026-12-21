@@ -81,6 +81,8 @@ pub struct Planner {
     pub(super) fetcher: Option<Arc<dyn DocFetcher>>,
     /// Cut hashes shared by the query runners of this node.
     pub(super) chunk_cuts: Option<Arc<crate::plan::ChunkCutCache>>,
+    /// The `@chunk` cutters of this node. The default holds the text cutter alone.
+    pub(super) cutters: chunk_split::split::Cutters,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
     /// Optional ACP for permission filtering in plans
@@ -139,6 +141,7 @@ impl Planner {
             collections_by_id,
             fetcher: None,
             chunk_cuts: None,
+            cutters: Default::default(),
             lens_store: None,
             acp: None,
             acp_registration_projection: None,
@@ -164,6 +167,11 @@ impl Planner {
 
     pub(crate) fn with_chunk_cut_cache(mut self, cuts: Arc<crate::plan::ChunkCutCache>) -> Self {
         self.chunk_cuts = Some(cuts);
+        self
+    }
+
+    pub(crate) fn with_cutters(mut self, cutters: chunk_split::split::Cutters) -> Self {
+        self.cutters = cutters;
         self
     }
 
@@ -246,19 +254,13 @@ impl Planner {
     }
 
     pub(super) fn acp_read(&self, collection: &CollectionVersion) -> Option<crate::plan::AcpRead> {
-        match (&self.acp, &collection.policy) {
-            (Some(acp), Some(policy)) => Some(crate::plan::AcpRead {
-                acp: acp.clone(),
-                identity: acp::Identity::from(self.identity_did.clone()),
-                dac_bypass: self.dac_bypass,
-                strict: self.strict_access,
-                policy_id: policy.id.clone(),
-                resource_name: policy.resource_name.clone(),
-                collection_id: collection.collection_id.clone(),
-                is_branchable: collection.is_branchable,
-            }),
-            _ => None,
-        }
+        crate::plan::AcpRead::bind(
+            self.acp.as_ref()?,
+            self.identity_did.clone(),
+            self.dac_bypass,
+            self.strict_access,
+            collection,
+        )
     }
 
     pub(super) fn app_read(
@@ -281,19 +283,32 @@ impl Planner {
         collection: &CollectionVersion,
         accepted: Option<vector_routing::AcceptedRows>,
     ) -> Box<dyn PlanNode> {
+        self.wrap_reporting_gate(plan, collection, accepted).0
+    }
+
+    /// [`Self::maybe_wrap_with_acp_filter`], and whether it wrapped: whether
+    /// some rows of `collection` are hidden from this reader.
+    pub(super) fn wrap_reporting_gate(
+        &self,
+        plan: Box<dyn PlanNode>,
+        collection: &CollectionVersion,
+        accepted: Option<vector_routing::AcceptedRows>,
+    ) -> (Box<dyn PlanNode>, bool) {
         if let Some(check) = self.chunk_read_check(collection) {
-            return Box::new(PermissionFilterNode::inherited(plan, check));
+            return (Box::new(PermissionFilterNode::inherited(plan, check)), true);
         }
         let acp = self.acp_read(collection);
         let app = self.app_read(collection);
-        PermissionFilterNode::wrap_with_accepted_rows(
+        let gated = acp.is_some() || app.is_some();
+        let plan = PermissionFilterNode::wrap_with_accepted_rows(
             plan,
             acp,
             app,
             self.acp_registration_projection.clone(),
             self.retry_inputs.clone(),
             accepted,
-        )
+        );
+        (plan, gated)
     }
 
     /// Get a collection by name or CollectionID.
@@ -476,8 +491,8 @@ impl Planner {
         // Index selection works for both pre-loaded docs and fetcher-based loading.
         // An exact ID bounds the source to one document. A scope-field index
         // must not turn that read back into a scan of every document it owns.
-        let point_read = !select.show_deleted
-            && ScanNode::point_id_for(select.doc_ids.as_deref(), scalar_filter.as_ref()).is_some();
+        let point_id = ScanNode::point_id_for(select.doc_ids.as_deref(), select.filter.as_ref());
+        let point_read = !select.show_deleted && point_id.is_some();
         let (index_scan, index_provides_ordering) = if vector_route.is_some() || point_read {
             (None, false)
         } else if let Some(ref fetcher) = self.fetcher {
@@ -573,6 +588,11 @@ impl Planner {
             // Keep separately supplied document IDs out of the scan filter.
             if let Some(ref doc_ids) = select.doc_ids {
                 scan = scan.with_doc_ids(doc_ids.clone());
+            } else if let Some(id) = point_id {
+                // Preserve conjunctive `_docID: {_eq: ...}` point reads when a
+                // complex filter (e.g. `_and` with a nested JSON or relation
+                // conjunct) is deferred to a post-join SelectNode.
+                scan = scan.with_point_doc_id(id.to_owned());
             }
             // Push scalar filter to ScanNode (matches Go DefraDB plan construction).
             // For complex filters, strip _alias conditions: they reference aliased
@@ -783,19 +803,26 @@ impl Planner {
             }
         }
 
-        // 4c. Add BM25Nodes for BM25 full-text search fields.
+        // 4c. Check access before the BM25 nodes, so a row the reader cannot
+        // read never reaches them: what a node reports of its search (the rows
+        // it pulled, the documents it scored) is then only the reader's own.
+        // The scores themselves were worked out before planning, over the
+        // filter's candidates; the nodes only look them up for the rows that
+        // arrive. Then add the BM25Nodes for the full-text search fields.
+        let mut reads_gated = routes_passages;
+        if !routes_passages {
+            (plan, reads_gated) =
+                self.wrap_reporting_gate(plan, &collection, accepted_rows.clone());
+        }
         plan = self.add_bm25_nodes(
             plan,
             select,
             &scan_mapping,
             &[select.field.output_name().to_string()],
+            reads_gated,
         )?;
 
-        // Check access before scoring, so a hidden document is never scored, then
-        // apply the alias filter on the scores. Before GroupBy/Aggregates/OrderBy/Limit.
-        if !routes_passages {
-            plan = self.maybe_wrap_with_acp_filter(plan, &collection, accepted_rows.clone());
-        }
+        // Apply the alias filter on the scores, before GroupBy/Aggregates/OrderBy/Limit.
         plan = self.add_similarity_nodes(plan, select, &scan_mapping, &collection)?;
         if !routes_chunks {
             plan = self.add_chunk_similarity_nodes(plan, select, &scan_mapping, &collection)?;

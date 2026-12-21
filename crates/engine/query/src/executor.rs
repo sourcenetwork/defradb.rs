@@ -3,6 +3,8 @@
 //! This module defines the interface between the HTTP layer and the query execution engine.
 //! The HTTP crate depends on this trait, allowing parallel development of HTTP and query execution.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use defra_core::thread_bounds::{MaybeBoxFuture, MaybeSend};
 use defra_core::RequestContext;
@@ -24,6 +26,16 @@ impl<F> Respond for F where F: FnOnce(QueryResponse) + MaybeSend + 'static {}
 /// A boxed [`Respond`].
 pub type ResponseCallback = Box<dyn Respond>;
 
+/// One replayable operation. Run requests sequentially with [`QueryExecutor::execute`]
+/// on the supplied executor. Each invocation gets a fresh transaction; rebuild
+/// all results there and do not retain the executor or publish any side effects.
+#[cfg(not(target_arch = "wasm32"))]
+pub type AtomicOperation =
+    Arc<dyn Fn(Arc<dyn QueryExecutor>) -> crate::mutator::MutationBatchFuture + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+pub type AtomicOperation =
+    Arc<dyn Fn(Arc<dyn QueryExecutor>) -> crate::mutator::MutationBatchFuture>;
+
 /// Stable GraphQL extension code for retryable transaction conflicts.
 pub const TXN_CONFLICT_ERROR_CODE: &str = "TXN_CONFLICT";
 pub const TXN_RETRY_EXHAUSTED_ERROR_CODE: &str = "TXN_RETRY_EXHAUSTED";
@@ -41,8 +53,10 @@ pub const WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE: &str = "WRITE_AUTHORITY_UNAVAI
 /// so the write may be made again with one.
 pub const DELEGATION_OUTSIDE_WINDOW_ERROR_CODE: &str = "DELEGATION_OUTSIDE_WINDOW";
 
-/// The storage operation failed with a typed disk-full cause. Commit outcome
-/// remains unknown; clients must not infer that replaying a mutation is safe.
+/// The storage operation failed with a typed disk-full cause. A write the WAL
+/// latch refused carries `outcome: aborted`, so replaying it is safe; any other
+/// disk-full failure leaves the commit outcome unknown, and replaying that one
+/// is not safe.
 pub const STORAGE_FULL_ERROR_CODE: &str = "STORAGE_FULL";
 
 /// A mutation input named the secondary side of a relation. The collection
@@ -386,6 +400,11 @@ pub struct QueryResponseError {
     /// Whether the request itself is invalid. Never serialized.
     #[serde(skip)]
     pub(crate) invalid_request: bool,
+
+    /// Preserve a typed node-access refusal without changing GraphQL's
+    /// uncoded error response or conflating it with a validation error.
+    #[serde(skip)]
+    access_refused: bool,
 }
 
 impl QueryResponseError {
@@ -398,6 +417,7 @@ impl QueryResponseError {
             extensions: None,
             retry_input: None,
             invalid_request: false,
+            access_refused: false,
         }
     }
 
@@ -421,6 +441,14 @@ impl QueryResponseError {
             provider_time: None,
         });
         self
+    }
+
+    /// Whether the engine already decided what this error's write did, so
+    /// that a later pass over the response cannot replace it.
+    pub fn has_commit_outcome(&self) -> bool {
+        self.extensions
+            .as_ref()
+            .is_some_and(|extensions| extensions.outcome.is_some())
     }
 
     /// Record whether a write was applied. Only `aborted` is safe for a
@@ -460,6 +488,17 @@ impl QueryResponseError {
         self.invalid_request
     }
 
+    /// Whether the node refused access, including the uncoded refusal
+    /// returned by the permission walk. Failure to decide is not a refusal.
+    pub fn is_access_refused(&self) -> bool {
+        self.access_refused
+            || (self.code().is_none()
+                && (self.message == "not authorized to perform operation"
+                    || self
+                        .message
+                        .starts_with("not authorized to perform operation. Permission: ")))
+    }
+
     /// Return the machine-readable error code, if present.
     pub fn code(&self) -> Option<&str> {
         self.extensions
@@ -477,6 +516,7 @@ impl QueryResponseError {
             crate::error::QueryError::TransactionRetryExhausted(_)
         );
         let is_permission_denied = matches!(&error, crate::error::QueryError::PermissionDenied(_));
+        let access_refused = matches!(&error, crate::error::QueryError::AccessRefused(_));
         let lacks_write_authority = matches!(
             &error,
             crate::error::QueryError::WriteAuthorityUnavailable(_)
@@ -543,6 +583,7 @@ impl QueryResponseError {
         };
         response_error.retry_input = retry_input;
         response_error.invalid_request = invalid_request;
+        response_error.access_refused = access_refused;
         response_error = match commit_outcome.and_then(WriteOutcome::of_commit) {
             Some(outcome) => response_error.with_outcome(outcome),
             None => response_error,
@@ -684,6 +725,32 @@ pub trait QueryExecutor: MaybeSendSync {
     /// committed on success.
     async fn execute(&self, request: QueryRequest) -> QueryResponse;
 
+    /// Execute a logical operation as one implicit transaction under `context`.
+    /// The operation may be replayed. A failed request or an error returned by
+    /// the operation aborts the whole attempt; only a committed result escapes.
+    async fn execute_atomic(
+        &self,
+        _context: RequestContext,
+        _operation: AtomicOperation,
+    ) -> Result<JsonValue> {
+        Err(
+            TransactionError::not_supported("atomic operations are not supported by this executor")
+                .into(),
+        )
+    }
+
+    /// The database side of [`Self::execute_atomic`]. A pooled executor keeps
+    /// input resolution on its caller and routes only this part to a worker.
+    #[doc(hidden)]
+    async fn execute_atomic_prepared(
+        &self,
+        context: RequestContext,
+        operation: AtomicOperation,
+        _prepared: Arc<crate::prepared::PreparedMutations>,
+    ) -> Result<JsonValue> {
+        self.execute_atomic(context, operation).await
+    }
+
     /// Execute a query within an existing transaction context.
     ///
     /// This allows batching multiple operations in a single transaction.
@@ -696,6 +763,20 @@ pub trait QueryExecutor: MaybeSendSync {
         request: QueryRequest,
         handle: &TransactionHandle,
     ) -> QueryResponse;
+
+    /// Resolve query inputs against the same snapshot as `execute_in_txn`.
+    /// An executor without transactional schema access must not bind against
+    /// a newer global schema.
+    fn collections_in_txn(
+        &self,
+        _context: RequestContext,
+        _handle: &TransactionHandle,
+    ) -> crate::Result<std::sync::Arc<dyn crate::CollectionProvider>> {
+        Err(TransactionError::not_supported(
+            "transactional schema lookup is not supported by this executor",
+        )
+        .into())
+    }
 
     /// Observe owners of known documents through the existing transaction's
     /// actor, read gates and actually bound local authorization snapshot.
@@ -1002,6 +1083,32 @@ pub trait QueryExecutor: MaybeSendSync {
         Ok(())
     }
 
+    /// [`Self::check_node_access_as`] evaluated against
+    /// `collection:<collection_id>` (node arm first, then collection relations).
+    async fn check_collection_access_as(
+        &self,
+        context: &RequestContext,
+        _collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        self.check_node_access_as(context, permission).await
+    }
+
+    /// The core's access check for opening a GraphQL subscription: checks
+    /// `get-collection` on every collection the subscription reads (root,
+    /// relations, joins and filters), falling back to `node#get-collection`
+    /// when the subscription names no single collection (e.g. `_commits`).
+    async fn check_subscription_access_as(
+        &self,
+        context: &RequestContext,
+        _query: &str,
+        _variables: Option<&serde_json::Value>,
+        _operation_name: Option<&str>,
+    ) -> crate::Result<()> {
+        self.check_node_access_as(context, acp::nac::NodePermission::CollectionGet)
+            .await
+    }
+
     /// [`TransactionRegistry::nac_status_as`](crate::txn::TransactionRegistry::nac_status_as).
     async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         let _ = context;
@@ -1077,6 +1184,36 @@ pub trait QueryExecutor: MaybeSendSync {
         target_actor: &str,
     ) -> crate::Result<bool> {
         let _ = (context, relation, target_actor);
+        Err(TransactionError::not_supported(
+            "node access control is not supported by this executor",
+        )
+        .into())
+    }
+
+    /// [`TransactionRegistry::add_nac_collection_relationship_as`](crate::txn::TransactionRegistry::add_nac_collection_relationship_as).
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        let _ = (context, collection, relation, target_actor);
+        Err(TransactionError::not_supported(
+            "node access control is not supported by this executor",
+        )
+        .into())
+    }
+
+    /// [`TransactionRegistry::delete_nac_collection_relationship_as`](crate::txn::TransactionRegistry::delete_nac_collection_relationship_as).
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        let _ = (context, collection, relation, target_actor);
         Err(TransactionError::not_supported(
             "node access control is not supported by this executor",
         )

@@ -5,8 +5,6 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use defra_core::thread_bounds::MaybeSend;
-use std::future::Future;
 use std::sync::{Arc, Weak};
 
 use kms::{
@@ -14,28 +12,25 @@ use kms::{
     EncryptionCid, NodeAcpRead,
 };
 
-/// Runs `read` on `db`'s worker pool when it has one, so a KMS request the
-/// network serves reads storage on a worker, never on a network thread.
-async fn on_pool<S, T, F, Fut>(db: Arc<crate::DB<S>>, read: F) -> kms::Result<T>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-    F: OnPoolCallback<S, T, Fut> + MaybeSend + 'static,
-    Fut: Future<Output = kms::Result<T>> + 'static,
-    T: MaybeSend + 'static,
-{
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let pool = db.pool().cloned();
-        workers::run_on(pool.as_ref(), workers::Target::LeastLoaded, move || {
-            read(db)
-        })
-        .await
-        .map_err(|error| kms::Error::Storage(error.report("KMS storage read").to_string()))?
-    }
-    // A browser's one worker is the page's thread: the read runs where it
-    // is asked for.
-    #[cfg(target_arch = "wasm32")]
-    read(db).await
+#[cfg(not(target_arch = "wasm32"))]
+fn pool_error(error: workers::Error) -> kms::Error {
+    kms::Error::Storage(error.report("KMS storage read").to_string())
+}
+
+macro_rules! run_on_pool {
+    ($db:expr, $body:expr) => {{
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let pool = $db.pool().cloned();
+            workers::run_on(pool.as_ref(), workers::Target::LeastLoaded, move || $body)
+                .await
+                .map_err(pool_error)?
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            $body.await
+        }
+    }};
 }
 
 /// Resolves doc_id → collection via the DB headstore (Go's
@@ -46,18 +41,12 @@ where
 /// that keeps the DB — and its storage lock — alive forever (#976). Each call
 /// upgrades the weak handle; if the DB is gone the node is shutting down, so we
 /// report no collection.
-pub struct DbDocCollectionLookup<S>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-{
-    db: Weak<crate::DB<S>>,
+pub struct DbDocCollectionLookup {
+    db: Weak<crate::DB>,
 }
 
-impl<S> DbDocCollectionLookup<S>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-{
-    pub fn new(db: Arc<crate::DB<S>>) -> Self {
+impl DbDocCollectionLookup {
+    pub fn new(db: Arc<crate::DB>) -> Self {
         Self {
             db: Arc::downgrade(&db),
         }
@@ -66,17 +55,14 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocCollectionLookup for DbDocCollectionLookup<S>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-{
+impl DocCollectionLookup for DbDocCollectionLookup {
     async fn collection_for_doc(&self, doc_id: &str) -> kms::Result<Option<DocCollectionInfo>> {
         let Some(db) = self.db.upgrade() else {
             // DB dropped → node shutting down → treat as "no collection".
             return Ok(None);
         };
         let doc_id = doc_id.to_owned();
-        on_pool(db, move |db| async move {
+        run_on_pool!(db, async move {
             match crate::resolve_collection_from_doc_id(&db, &doc_id).await {
                 Ok(Some(info)) => Ok(Some(DocCollectionInfo {
                     collection_id: info.collection_id,
@@ -89,25 +75,18 @@ where
                 Err(e) => Err(kms::Error::Storage(e.to_string())),
             }
         })
-        .await
     }
 }
 
 /// Resolves which documents own a block via the systemstore ownership
 /// index (Go's `ResolveBlockDocIDs` port). Weak back-reference for the
 /// same cycle reason as [`DbDocCollectionLookup`].
-pub struct DbBlockDocIDResolver<S>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-{
-    db: Weak<crate::DB<S>>,
+pub struct DbBlockDocIDResolver {
+    db: Weak<crate::DB>,
 }
 
-impl<S> DbBlockDocIDResolver<S>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-{
-    pub fn new(db: Arc<crate::DB<S>>) -> Self {
+impl DbBlockDocIDResolver {
+    pub fn new(db: Arc<crate::DB>) -> Self {
         Self {
             db: Arc::downgrade(&db),
         }
@@ -116,16 +95,13 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> BlockDocIDResolver for DbBlockDocIDResolver<S>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-{
+impl BlockDocIDResolver for DbBlockDocIDResolver {
     async fn owners_of_block(&self, cid: &EncryptionCid) -> kms::Result<Vec<BlockOwner>> {
         let Some(db) = self.db.upgrade() else {
             return Ok(Vec::new());
         };
         let cid = cid.to_string();
-        on_pool(db, move |db| async move {
+        run_on_pool!(db, async move {
             let txn = db
                 .new_txn(true)
                 .await
@@ -145,7 +121,6 @@ where
             let _ = txn.discard();
             owners
         })
-        .await
     }
 }
 
@@ -170,37 +145,36 @@ where
 /// was just written, forcing a redundant cross-peer fetch + `put` whose
 /// independent write transaction conflicts with the in-flight merge txn
 /// ("transaction conflict. Please retry") and aborts the merge.
-pub struct DbEncBlockStore<S, B>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-    B: blockstore::Blockstore,
-{
-    db: Weak<crate::DB<S>>,
-    blockstore: Weak<B>,
+pub struct DbEncBlockStore {
+    db: Weak<crate::DB>,
+    blockstore: Weak<dyn blockstore::Blockstore>,
 }
 
-impl<S, B> DbEncBlockStore<S, B>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-    B: blockstore::Blockstore,
-{
+impl DbEncBlockStore {
     /// `blockstore` must be the node's shared durable blockstore; the caller
-    /// retains the owning `Arc` for the node's lifetime (see struct docs).
-    pub fn new(db: Arc<crate::DB<S>>, blockstore: Arc<B>) -> Self {
+    /// must keep the underlying `Arc` alive (for example via
+    /// [`crate::DB::set_kms_blockstore`]) for the node's lifetime (see struct
+    /// docs). If a [`blockstore::DynBlockstore`] wrapper is passed, this
+    /// downgrades its inner `Arc` so a transient wrapper clone dropping cannot
+    /// sever the weak reference.
+    pub fn new(db: Arc<crate::DB>, blockstore: Arc<dyn blockstore::Blockstore>) -> Self {
+        let blockstore = if let Some(erased) =
+            (&*blockstore as &dyn std::any::Any).downcast_ref::<blockstore::DynBlockstore>()
+        {
+            Arc::downgrade(erased.inner())
+        } else {
+            Arc::downgrade(&blockstore)
+        };
         Self {
             db: Arc::downgrade(&db),
-            blockstore: Arc::downgrade(&blockstore),
+            blockstore,
         }
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B> EncBlockStore for DbEncBlockStore<S, B>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-    B: blockstore::Blockstore + 'static,
-{
+impl EncBlockStore for DbEncBlockStore {
     async fn get_block(&self, cid: &EncryptionCid) -> kms::Result<Option<Bytes>> {
         let Some(db) = self.db.upgrade() else {
             // DB dropped → node shutting down → nothing to serve.
@@ -208,7 +182,7 @@ where
         };
         // Mirror the merge decrypt path: encstore first, then blockstore.
         let key = cid.to_bytes();
-        let from_encstore = on_pool(db, move |db| async move {
+        let from_encstore = run_on_pool!(db, async move {
             let txn = db
                 .new_txn(true)
                 .await
@@ -220,8 +194,7 @@ where
                 .get(&key)
                 .await
                 .map_err(|e| kms::Error::Storage(e.to_string()))
-        })
-        .await?;
+        })?;
         if let Some(bytes) = from_encstore {
             return Ok(Some(bytes));
         }
@@ -284,19 +257,35 @@ impl NodeAcpRead for DbNodeAcpRead {
     }
 }
 
-trait OnPoolCallback<S, T, Fut>: FnOnce(Arc<crate::DB<S>>) -> Fut
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-    Fut: Future<Output = kms::Result<T>> + 'static,
-    T: MaybeSend + 'static,
-{
-}
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use blockstore::{DefraBlockstore, DynBlockstore};
+    use defra_core::block::generate_cid_from_bytes;
+    use storage::RegolithStore;
 
-impl<CallbackImplementation, S, T, Fut> OnPoolCallback<S, T, Fut> for CallbackImplementation
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-    Fut: Future<Output = kms::Result<T>> + 'static,
-    T: MaybeSend + 'static,
-    CallbackImplementation: FnOnce(Arc<crate::DB<S>>) -> Fut + ?Sized,
-{
+    #[test]
+    fn db_enc_block_store_survives_dropping_transient_dyn_wrapper() {
+        workers::block_on(async {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let db = Arc::new(crate::DB::from_arc(Arc::clone(&store)).unwrap());
+            let bs = Arc::new(DefraBlockstore::new(store, true));
+
+            let transient = DynBlockstore::into_dyn_arc(Arc::clone(&bs));
+            let enc = DbEncBlockStore::new(Arc::clone(&db), transient);
+
+            let payload = Bytes::from_static(b"enc-block-payload");
+            let cid = generate_cid_from_bytes(&payload).unwrap();
+            enc.put_block(cid, payload.clone()).await.unwrap();
+            assert_eq!(enc.get_block(&cid).await.unwrap(), Some(payload));
+
+            drop(bs);
+            assert!(enc.get_block(&cid).await.unwrap().is_none());
+            assert!(enc
+                .put_block(cid, Bytes::from_static(b"after-drop"))
+                .await
+                .is_err());
+        })
+        .unwrap();
+    }
 }

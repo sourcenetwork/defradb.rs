@@ -28,6 +28,8 @@
 //! A filter that dropped any of them would change what a reader or a later
 //! merge sees, which compaction must never do, so the store installs none.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod backups;
 mod classifier;
 mod config;
 mod encryption;
@@ -49,11 +51,18 @@ mod rewrite;
 mod slots;
 mod store;
 mod transaction;
+mod tuning;
 mod worker_io;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use backups::{
+    restore as restore_store_backup, ListedStoreBackup, StoreBackup, StoreBackupError,
+    StoreBackupTurn, StoreBackups, RESTORING as STORE_RESTORE_MARKER,
+};
 pub use config::RegolithStoreOptions;
 pub use store::RegolithStore;
 pub use transaction::RegolithTxn;
+pub use tuning::{MemoryBudget, StoreProfile, StoreTuning, MIN_STORE_MEMORY_BUDGET};
 #[cfg(not(target_arch = "wasm32"))]
 pub use worker_io::start_pool;
 pub use worker_io::{with_worker_io, WorkerIo};

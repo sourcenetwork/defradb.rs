@@ -38,6 +38,26 @@ pub enum DocumentRegistration {
 /// task that made it, which it must not hold up.
 pub trait ObjectChangeListener: MaybeSendSync {
     fn changed(&self, policy_id: &str, resource_name: &str, object_id: &str);
+
+    /// The state of a policy another deployment owns may have changed: its
+    /// home's verified state moved ([`DocumentACP::is_foreign_policy`]).
+    /// Any object of the policy may have changed.
+    fn policy_changed(&self, _policy_id: &str) {}
+
+    /// The policy is no longer decided by another deployment's home: what
+    /// waits on that home's state is no longer asked again because of it.
+    fn policy_removed(&self, _policy_id: &str) {}
+
+    /// How many parked objects of the policy new states of its home have
+    /// released so far.
+    fn released_under(&self, _policy_id: &str) -> usize {
+        0
+    }
+
+    /// How many objects of the policy something waits under.
+    fn waiting_under(&self, _policy_id: &str) -> usize {
+        0
+    }
 }
 
 /// Told when the provider refuses an owed relationship change for good
@@ -92,6 +112,14 @@ pub trait DocumentACP: MaybeSendSync {
         _delete: bool,
     ) -> Result<bool> {
         Err(Error::UnsupportedAdministrativeRelationship)
+    }
+
+    /// Whether `policy_id` is owned by another deployment, whose home
+    /// decides it: every decision, owner and registration read for it is
+    /// that home's, and this node registers, archives and changes nothing
+    /// under it ([`Error::ForeignPolicy`]).
+    fn is_foreign_policy(&self, _policy_id: &str) -> bool {
+        false
     }
 
     /// Whether local reads and writes must share the authorized transaction.
@@ -355,10 +383,25 @@ pub trait DocumentACP: MaybeSendSync {
         Ok(crate::outbox::OwedWait::Settled)
     }
 
+    /// How many registrations and relationship changes this node still owes
+    /// its external provider, split by retryable versus parked entries.
+    /// Nothing is owed to a provider that keeps no outbox.
+    async fn owed_count(&self) -> Result<crate::OwedCount> {
+        Ok(crate::OwedCount::default())
+    }
+
     /// A record of something owed to this provider was written or deleted
     /// by a transaction that has now committed: whoever waits for what is
     /// owed looks again.
     fn owed_changed(&self) {}
+
+    /// Schedule the background drainer to retry owed work after its back-off.
+    /// When `reset_backoff` is true (for example after a device takeover or a
+    /// voided term), any longer back-off from earlier failures starts over from
+    /// the initial delay.
+    fn schedule_owed_retry(&self, reset_backoff: bool) {
+        let _ = reset_backoff;
+    }
 
     /// Take the credential of the request this provider serves
     /// ([`bind_request`](Self::bind_request)) as the fresh authority of one
@@ -546,6 +589,26 @@ pub trait DocumentACP: MaybeSendSync {
         Ok(crate::RedriveReport::default())
     }
 
+    /// Send every staged (or newly sendable) registration owed to this
+    /// provider once, skipping registrations parked as refused or still
+    /// waiting for a fresh credential. Nothing is owed to a provider that
+    /// keeps no outbox.
+    async fn redrive_staged_registrations(&self) -> Result<crate::RedriveReport> {
+        Ok(crate::RedriveReport::default())
+    }
+
+    /// Run one combined pass over all staged owed registrations followed by
+    /// all staged owed relationship changes under the settling lock, skipping
+    /// any object in the change pass whose registration already failed in the
+    /// registration phase of this same pass. Nothing is owed to a provider
+    /// that keeps no outbox.
+    async fn drain_owed_once(&self) -> Result<(crate::RedriveReport, crate::OwedSettlement)> {
+        Ok((
+            crate::RedriveReport::default(),
+            crate::OwedSettlement::default(),
+        ))
+    }
+
     /// [`Self::redrive_registration`] for each of `objects`, in their order:
     /// what each came to. A provider that settles owed registrations sends
     /// those one owner owes together ([`Self::register_objects`]); every
@@ -588,6 +651,77 @@ pub trait DocumentACP: MaybeSendSync {
             registered.map_err(|error| RegistrationFailure::new(index, error))?;
         }
         Ok(())
+    }
+
+    /// Register view objects and report only creations attributable to this call.
+    /// A legacy success says the objects are usable, not who created them.
+    async fn register_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[AcpObject<'_>],
+    ) -> crate::ViewRegistrationAnswer {
+        crate::ViewRegistrationAnswer {
+            result: self.register_objects(identity, objects).await,
+            created: Vec::new(),
+            unattributed: (0..objects.len()).collect(),
+            receipts: Vec::new(),
+        }
+    }
+
+    /// Largest list for which this provider accepts durable application bindings.
+    fn view_registration_batch_limit(&self) -> Option<std::num::NonZeroUsize> {
+        None
+    }
+
+    fn view_journal_id(&self) -> Option<crate::ViewJournalId> {
+        None
+    }
+
+    /// Register using the application IDs already durable for these exact groups.
+    async fn register_bound_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[AcpObject<'_>],
+        _attempts: &[crate::ViewRegistrationAttempt],
+        _dispatch: &dyn crate::ViewRegistrationDispatch,
+    ) -> (
+        crate::ViewRegistrationAnswer,
+        Vec<crate::ViewRegistrationHandoff>,
+    ) {
+        (
+            self.register_view_objects(identity, objects).await,
+            Vec::new(),
+        )
+    }
+
+    /// Read an attempt's current certified result without registration authority.
+    async fn view_registration_outcome(
+        &self,
+        _id: crate::AppAttemptId,
+    ) -> Result<crate::ViewRegistrationLookup> {
+        Ok(crate::ViewRegistrationLookup::Pending)
+    }
+
+    /// Release provider-side evidence only after the application durably owns it.
+    async fn acknowledge_view_registration(
+        &self,
+        _handoff: crate::ViewRegistrationHandoff,
+    ) -> Result<()> {
+        Err(Error::ProviderUnavailable(
+            "view registration handoff unavailable".into(),
+        ))
+    }
+
+    /// Undo an attributed view registration in the serving request. Success
+    /// means removal was confirmed. Implementations must not leave a command
+    /// in flight on error; a provider with ambiguous cleanup replies needs
+    /// its durable command journal instead.
+    async fn undo_attributed_view_registration(
+        &self,
+        _actor: &Did,
+        _object: AcpObject<'_>,
+    ) -> Result<()> {
+        Err(Error::UnsupportedArchive)
     }
 
     /// Register an ACP object with creator as owner.

@@ -132,7 +132,7 @@ fn records_stay_within_the_slack_limit() {
         let (mut records, mut over_r) = (0, 0);
         index
             .store()
-            .iterate_aux(codec::GRAPH, b"", |_, value| {
+            .iterate_aux(codec::GRAPH, b"", &mut |_, value| {
                 let record = codec::decode_record(value, m)?;
                 assert!(record.neighbors.len() <= limit);
                 assert!(
@@ -311,6 +311,7 @@ pub struct Counting {
     pub record_reads: std::sync::atomic::AtomicUsize,
     pub record_hits: std::sync::atomic::AtomicUsize,
     code_visits: std::sync::atomic::AtomicUsize,
+    code_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Counting {
@@ -320,7 +321,13 @@ impl Counting {
             record_reads: Default::default(),
             record_hits: Default::default(),
             code_visits: Default::default(),
+            code_reads: Default::default(),
         }
+    }
+
+    /// Point reads of a node's code.
+    pub(super) fn code_reads(&self) -> usize {
+        self.code_reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(super) fn code_visits(&self) -> usize {
@@ -351,10 +358,11 @@ impl VectorNodeStore for Counting {
     ) -> db::index::error::Result<()> {
         self.inner.put_meta(meta).await
     }
-    async fn scan_nodes<F>(&self, limit: usize, visit: F) -> db::index::error::Result<bool>
-    where
-        F: db::index::vector::store::IterateNodesCallback + Send,
-    {
+    async fn scan_nodes(
+        &self,
+        limit: usize,
+        visit: &mut dyn db::index::vector::store::IterateNodesCallback,
+    ) -> db::index::error::Result<bool> {
         self.inner.scan_nodes(limit, visit).await
     }
     async fn clear(&mut self) -> db::index::error::Result<()> {
@@ -373,6 +381,9 @@ impl VectorNodeStore for Counting {
                 usize::from(value.is_some()),
                 std::sync::atomic::Ordering::Relaxed,
             );
+        } else if kind == codec::CODE {
+            self.code_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         Ok(value)
     }
@@ -384,14 +395,11 @@ impl VectorNodeStore for Counting {
     ) -> db::index::error::Result<()> {
         self.inner.put_aux(kind, key, value).await
     }
-    async fn write_aux_from_nodes<F>(
+    async fn write_aux_from_nodes(
         &mut self,
         kind: u8,
-        encode: F,
-    ) -> db::index::error::Result<u64>
-    where
-        F: db::index::vector::store::WriteAuxFromNodesCallback + Send,
-    {
+        encode: &mut dyn db::index::vector::store::WriteAuxFromNodesCallback,
+    ) -> db::index::error::Result<u64> {
         self.inner.write_aux_from_nodes(kind, encode).await
     }
     async fn delete_aux(&mut self, kind: u8, key: &[u8]) -> db::index::error::Result<()> {
@@ -409,10 +417,10 @@ impl VectorNodeStore for Counting {
     ) -> db::index::error::Result<Option<bytes::Bytes>> {
         self.inner.pending_log_entry(position).await
     }
-    async fn iterate_pending_log<F>(&self, visit: F) -> db::index::error::Result<()>
-    where
-        F: db::index::vector::store::IteratePendingLogCallback + Send,
-    {
+    async fn iterate_pending_log(
+        &self,
+        visit: &mut dyn db::index::vector::store::IteratePendingLogCallback,
+    ) -> db::index::error::Result<()> {
         self.inner.iterate_pending_log(visit).await
     }
     async fn truncate_pending_log(
@@ -425,28 +433,22 @@ impl VectorNodeStore for Counting {
     async fn pending_log_tail(&self) -> db::index::error::Result<Option<u64>> {
         self.inner.pending_log_tail().await
     }
-    async fn iterate_aux<F>(
+    async fn iterate_aux(
         &self,
         kind: u8,
         key_prefix: &[u8],
-        visit: F,
-    ) -> db::index::error::Result<()>
-    where
-        F: db::index::vector::store::IterateAuxCallback + Send,
-    {
+        visit: &mut dyn db::index::vector::store::IterateAuxCallback,
+    ) -> db::index::error::Result<()> {
         self.inner.iterate_aux(kind, key_prefix, visit).await
     }
-    async fn iterate_aux_while<F>(
+    async fn iterate_aux_while(
         &self,
         kind: u8,
         key_prefix: &[u8],
-        mut visit: F,
-    ) -> db::index::error::Result<()>
-    where
-        F: db::index::vector::store::IterateAuxWhileCallback + Send,
-    {
+        visit: &mut dyn db::index::vector::store::IterateAuxWhileCallback,
+    ) -> db::index::error::Result<()> {
         self.inner
-            .iterate_aux_while(kind, key_prefix, |key: &[u8], value: &[u8]| {
+            .iterate_aux_while(kind, key_prefix, &mut |key: &[u8], value: &[u8]| {
                 self.code_visits
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 visit(key, value)
@@ -492,7 +494,7 @@ fn a_walk_is_bounded_even_along_an_ever_closer_chain() {
         let mut codes = Vec::new();
         index
             .store()
-            .iterate_aux(codec::GRAPH, b"", |key, value| {
+            .iterate_aux(codec::GRAPH, b"", &mut |key, value| {
                 let record = codec::decode_record(value, m)?;
                 codes.push((codec::id_from_key(key)?, record.code));
                 Ok(())
@@ -548,7 +550,7 @@ pub async fn count(index: &DiskAnn<MemoryNodeStore>, kind: u8) -> usize {
     let mut n = 0;
     index
         .store()
-        .iterate_aux(kind, b"", |_, _| {
+        .iterate_aux(kind, b"", &mut |_, _| {
             n += 1;
             Ok(())
         })
@@ -562,7 +564,7 @@ pub async fn pending(index: &DiskAnn<MemoryNodeStore>) -> usize {
     let mut n = 0;
     index
         .store()
-        .iterate_pending_log(|_, _| {
+        .iterate_pending_log(&mut |_, _| {
             n += 1;
             Ok(std::ops::ControlFlow::Continue(()))
         })

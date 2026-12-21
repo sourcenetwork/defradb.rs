@@ -38,9 +38,9 @@ pending-DAG storage, and the retry sweep on a fixed interval. Overload at the ne
 edge waits on a semaphore; overload inside the node surfaces as queue depth, never as
 unbounded memory.
 
-> **Why signed, expiring records instead of a DHT of availability.** A peer's claim
-> "I hold collection X" is useless if stale: the fetch fan-out burns a round trip per
-> dead claim. Expiry forces re-assertion; signatures make records unforgeable
-> (availability claims become attributable); and the book of newest-valid-records is
-> small, local and cheap to consult, where a global availability index would be a
-> coordination point the design does not otherwise need.
+> **Why signed, expiring records with a local address book.** A record binds the
+> addresses a peer can be dialed at to its identity. Expiry forces re-assertion;
+> signatures make records unforgeable and attributable. Pinc keeps the newest valid
+> records beside the local address book it fills from direct contact, and consults
+> both. A global address index would be a coordination point the design does not
+> otherwise need.

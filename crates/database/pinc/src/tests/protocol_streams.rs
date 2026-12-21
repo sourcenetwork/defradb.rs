@@ -9,8 +9,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use super::{connect, loopback, run, seed, TestNode, IO_TIMEOUT};
+use crate::protocol_stream::RECV_GATHER;
 use crate::{
-    InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol, RESET_CANCELLED,
+    InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol,
+    MAX_STREAMS_PER_CONNECTION, RESET_CANCELLED,
 };
 use p2p::rt::mpsc;
 use p2p::transport::P2PTransport;
@@ -25,12 +27,17 @@ const FLOOD: usize = 40 * 1024 * 1024;
 const IN_FLIGHT: usize = 4 * 1024 * 1024;
 
 fn protocol(tag: &'static [u8], deadline: Duration) -> StreamProtocol {
-    StreamProtocol {
-        tag,
-        priority: Priority::Sync,
-        max_message: 1024,
-        deadline,
-    }
+    StreamProtocol::new(tag, Priority::Sync, 1024, deadline)
+}
+
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.registration")]
+fn the_named_connection_stream_limit_is_the_one_applied() {
+    assert_eq!(MAX_STREAMS_PER_CONNECTION, 100);
+    assert_eq!(
+        crate::endpoint::limits(1).streams,
+        MAX_STREAMS_PER_CONNECTION
+    );
 }
 
 async fn serving(protocol: StreamProtocol, handler: Arc<dyn StreamHandler>) -> TestNode {
@@ -241,6 +248,28 @@ impl StreamHandler for SlowReader {
     }
 }
 
+/// Waits for `release`, then reports every chunk it receives and the bytes
+/// they carry.
+struct Gathered {
+    release: Arc<regolith::sync::Event>,
+    result: mpsc::Sender<(Vec<usize>, Vec<u8>)>,
+}
+
+#[async_trait]
+impl StreamHandler for Gathered {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        self.release.wait().await;
+        let mut sizes = Vec::new();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.recv.read_chunk().await.unwrap() {
+            sizes.push(chunk.len());
+            bytes.extend_from_slice(&chunk);
+        }
+        let _ = self.result.send((sizes, bytes)).await;
+    }
+}
+
 /// Answers `echo` after reading the request.
 struct Echo;
 
@@ -254,10 +283,77 @@ impl StreamHandler for Echo {
     }
 }
 
+struct Hang {
+    served: mpsc::Sender<()>,
+}
+
+#[async_trait]
+impl StreamHandler for Hang {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        let _ = self.served.send(()).await;
+        std::future::pending::<()>().await;
+    }
+}
+
+#[test]
+fn a_protocol_limit_resets_excess_streams_busy_before_the_handler() {
+    run(async {
+        let tag: &'static [u8] = b"/test/limited/1";
+        let deadline = Duration::from_secs(5);
+        let limited = protocol(tag, deadline).with_max_streams_per_peer(2);
+        let (served, mut starts) = mpsc::channel(4);
+        let server = serving(limited, Arc::new(Hang { served }) as Arc<dyn StreamHandler>).await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let (send, recv) = opener
+                .transport
+                .open_stream(&server.id, addrs.clone(), &limited, b"go".to_vec())
+                .await
+                .unwrap();
+            held.push((send, recv));
+            p2p::rt::time::timeout(IO_TIMEOUT, starts.recv())
+                .await
+                .expect("an admitted stream did not reach its handler")
+                .expect("the handler did not report its start");
+        }
+        let excess = opener
+            .transport
+            .open_stream(&server.id, addrs, &limited, b"go".to_vec())
+            .await;
+        let error = match excess {
+            Err(error) => error,
+            Ok((mut send, mut recv)) => match send.write_all(b"more").await {
+                Err(error) => error,
+                Ok(()) => recv
+                    .read(&mut [0; 1])
+                    .await
+                    .expect_err("the excess stream stayed open"),
+            },
+        };
+        assert!(
+            matches!(error, crate::Error::StreamReset { code, .. } if code == crate::RESET_BUSY),
+            "{error:?}"
+        );
+        assert!(
+            p2p::rt::time::timeout(Duration::from_millis(100), starts.recv())
+                .await
+                .is_err(),
+            "the excess stream reached the handler"
+        );
+        drop(held);
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
 /// The receive bridge is bounded: an upload whose handler is not reading
 /// fills it and waits on the stream window, while the endpoint still serves a
 /// different protocol on the same connection.
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.handler_thread")]
 fn a_slow_reader_only_stalls_its_own_stream() {
     run(async {
         let release = Arc::new(regolith::sync::Event::new());
@@ -327,6 +423,62 @@ fn a_slow_reader_only_stalls_its_own_stream() {
     });
 }
 
+/// Every chunk the receive bridge hands on stays within its gather cap, and
+/// the bytes cross the stream unchanged.
+#[test]
+fn receive_chunks_stay_within_the_gather_cap_and_in_order() {
+    run(async {
+        let release = Arc::new(regolith::sync::Event::new());
+        let (result, mut received) = mpsc::channel(1);
+        let tag: &'static [u8] = b"/test/gather/1";
+        let deadline = Duration::from_secs(5);
+        let server = serving(
+            protocol(tag, deadline),
+            Arc::new(Gathered {
+                release: Arc::clone(&release),
+                result,
+            }),
+        )
+        .await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let (mut send, _recv) = opener
+            .transport
+            .open_stream(
+                &server.id,
+                addrs,
+                &protocol(tag, deadline),
+                b"gather".to_vec(),
+            )
+            .await
+            .unwrap();
+        let bytes: Vec<u8> = (0..RECV_GATHER * 4 + 16 * 1024)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let upload = async {
+            send.write_vec(bytes.clone()).await.unwrap();
+            send.finish().await.unwrap();
+        };
+        let wait_to_release = async {
+            p2p::rt::time::sleep(Duration::from_millis(300)).await;
+            release.set();
+        };
+        futures::join!(upload, wait_to_release);
+        let (sizes, gathered) = p2p::rt::time::timeout(IO_TIMEOUT, received.recv())
+            .await
+            .expect("the handler never finished")
+            .expect("the handler task ended");
+        assert!(!sizes.is_empty());
+        assert!(
+            sizes.iter().all(|size| *size <= RECV_GATHER),
+            "chunk sizes: {sizes:?}"
+        );
+        assert_eq!(gathered, bytes);
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
 /// Reads `recv` until it ends or fails.
 async fn drain(recv: &mut crate::ProtocolRecvStream) -> Option<crate::Error> {
     p2p::rt::time::timeout(IO_TIMEOUT, async {
@@ -367,7 +519,7 @@ fn a_finish_after_the_handler_was_cut_at_its_deadline_fails() {
         p2p::rt::time::timeout(IO_TIMEOUT, was_cut.recv())
             .await
             .expect("the handler outlived its deadline");
-        // The cut resets the reply half and stops the upload half together.
+        // The cut stops the upload half before it resets the reply half.
         let ended = drain(&mut recv).await;
         assert!(
             matches!(
@@ -447,6 +599,7 @@ impl StreamHandler for Late {
 /// allows 5 s. The handler runs to its reply: only the protocol's deadline
 /// bounds it.
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.own")]
 fn a_handler_runs_past_the_edge_task_deadline_up_to_its_own() {
     let runtime = edge::EdgeRuntime::start(edge::EdgeConfig {
         deadline: Duration::from_millis(200),
@@ -500,6 +653,7 @@ impl StreamHandler for Wedged {
 /// At the deadline the node stops the stream at once, so the opener's
 /// pending write fails with code 7 while the handler is still stuck.
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.blocked")]
 fn an_upload_to_a_stuck_handler_is_stopped_at_its_deadline() {
     run(async {
         let tag: &'static [u8] = b"/test/wedged/1";

@@ -17,6 +17,10 @@ pub struct DeleteCollection {
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_commit_outcome: Option<String>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -34,6 +38,14 @@ impl Op for DeleteCollection {
         self.expected_error.as_deref()
     }
 
+    fn expected_error_code(&self) -> Option<&str> {
+        self.expected_error_code.as_deref()
+    }
+
+    fn expected_commit_outcome(&self) -> Option<&str> {
+        self.expected_commit_outcome.as_deref()
+    }
+
     /// In a transaction through the node's runner, which deletes only in the
     /// transaction the context carries; otherwise straight on the database,
     /// as the HTTP API does.
@@ -48,16 +60,38 @@ impl Op for DeleteCollection {
                     node.runner()
                         .delete_collections_as(&context, names, self.active_only),
                 )
-                .map_err(|e| e.to_string()),
+                .map_err(query_failure),
             None => state
                 .block_on(
                     node.database()
                         .delete_collections_as(&context, names, self.active_only),
                 )
-                .map_err(|e| e.to_string()),
+                .map_err(db_failure),
         };
-        deleted.map(|()| json!({})).map_err(Failure::operation)
+        deleted.map(|()| json!({}))
     }
+}
+
+fn query_failure(error: query::error::QueryError) -> Failure {
+    let storage_full = match &error {
+        query::error::QueryError::Storage(source) => source.is_storage_full(),
+        query::error::QueryError::Transaction(query::error::TransactionError::Storage(source)) => {
+            source.is_storage_full()
+        }
+        _ => false,
+    };
+    Failure::operation(error.to_string())
+        .with_code(storage_full.then_some(query::executor::STORAGE_FULL_ERROR_CODE))
+        .with_outcome(error.commit_outcome())
+}
+
+fn db_failure(error: db::error::Error) -> Failure {
+    let storage_full = error.is_storage_full();
+    let message = error.to_string();
+    let outcome = db::error::commit_query_error(error).commit_outcome();
+    Failure::operation(message)
+        .with_code(storage_full.then_some(query::executor::STORAGE_FULL_ERROR_CODE))
+        .with_outcome(outcome)
 }
 
 impl Action for DeleteCollection {
@@ -84,7 +118,11 @@ impl HttpRun for DeleteCollection {
                     client.collection_delete(&names, active_only).await
                 })?
                 .map(|()| json!({}))
-                .map_err(|e| Failure::operation(e.to_string()))
+                .map_err(|e| {
+                    Failure::operation(e.to_string())
+                        .with_code(e.code())
+                        .with_outcome(e.commit_outcome())
+                })
         });
     }
 }

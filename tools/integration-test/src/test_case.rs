@@ -38,6 +38,8 @@ pub struct State {
     pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
     /// Root-only pushers kept connected for the rest of the test.
     pub pushers: crate::actions::KeptPushers,
+    /// The block backup files the test wrote, by name.
+    pub backups: crate::actions::BackupFiles,
     /// How many nodes the test has started, Go's next node index.
     pub go_nodes_started: u64,
     /// The Vera node the test's nodes share for document ACP, once a
@@ -89,6 +91,22 @@ pub struct Nodes(RapidHashMap<String, Slot>);
 impl State {
     fn slot(&self, name: &str) -> Option<&Slot> {
         self.nodes.0.get(name)
+    }
+
+    /// How node `name` starts, running or stopped.
+    pub fn spec_of(&self, name: &str) -> crate::Result<&NodeSpec> {
+        self.slot(name)
+            .map(|slot| &slot.spec)
+            .ok_or_else(|| Failure::operation(format!("no node {name}")))
+    }
+
+    /// [`State::spec_of`], to change how a stopped node next starts.
+    pub fn spec_of_mut(&mut self, name: &str) -> crate::Result<&mut NodeSpec> {
+        self.nodes
+            .0
+            .get_mut(name)
+            .map(|slot| &mut slot.spec)
+            .ok_or_else(|| Failure::operation(format!("no node {name}")))
     }
 
     pub fn client_type(&self) -> ClientType {
@@ -395,6 +413,7 @@ impl State {
             signing: None,
             txn: self.context(txn).txn(),
             origin: None,
+            collection_version: None,
         }
     }
 
@@ -621,6 +640,9 @@ impl TestCase {
                 (true, ClientType::InProcess) => ClientType::RustHttp,
                 (_, other) => other,
             };
+            if let Some(reason) = first_unsupported(&actions, client_type) {
+                panic!("unsupported op: {reason}");
+            }
             let actions = client_type.apply(&actions);
             let state = State {
                 action_gate_nodes: action_gate_nodes.clone(),
@@ -638,6 +660,34 @@ fn starts_process(action: &Actions) -> bool {
         Actions::NewNode(node) => node.process.is_some(),
         Actions::Parallel(group) => group.actions.iter().any(starts_process),
         _ => false,
+    }
+}
+
+/// The `unsupported op` reason of the first step in `actions` that no node
+/// can run under `client_type`, so the test stops before running setup that
+/// can only end there. Each reason comes from the action's own check.
+fn first_unsupported(
+    actions: &[ActionInstance<Actions>],
+    client_type: ClientType,
+) -> Option<String> {
+    actions.iter().find_map(|instance| match instance {
+        ActionInstance::Sync(action) | ActionInstance::Async(action) => {
+            unsupported_action(action, client_type)
+        }
+    })
+}
+
+fn unsupported_action(action: &Actions, client_type: ClientType) -> Option<String> {
+    match action {
+        Actions::Benchmark(_) => {
+            crate::actions::Benchmark::unsupported_under(client_type).map(str::to_owned)
+        }
+        Actions::Request(request) => request.unsupported_everywhere(),
+        Actions::Parallel(parallel) => parallel
+            .actions
+            .iter()
+            .find_map(|child| unsupported_action(child, client_type)),
+        _ => None,
     }
 }
 

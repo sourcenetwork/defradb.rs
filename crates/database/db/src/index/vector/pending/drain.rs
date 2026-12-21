@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use datastore::BasicTxn;
 use defra_core::thread_bounds::MaybeBoxFuture;
-use storage::corekv::{OnCommit, Store};
+use storage::corekv::OnCommit;
 
 use super::backlog::{Backlog, FirstCountClaim};
 use super::{count_pending, list_pending};
@@ -40,10 +40,7 @@ pub(crate) fn target(collection_short_id: u32, index_id: u32) -> Target {
 }
 
 /// The deferred vector index kind, as the drain task drives it.
-pub(crate) fn kind<S>() -> Box<dyn Drive<S>>
-where
-    S: Store + 'static,
-{
+pub(crate) fn kind() -> Box<dyn Drive> {
     Box::new(Driven(Arc::new(DeferredVector)))
 }
 
@@ -62,10 +59,7 @@ pub(crate) struct Applying {
     codes: Arc<CodeCaches>,
 }
 
-impl<S> Kind<S> for DeferredVector
-where
-    S: Store + 'static,
-{
+impl Kind for DeferredVector {
     type Plan = Applying;
     type Error = Error;
 
@@ -74,7 +68,7 @@ where
     }
 
     /// Every deferred vector index, labelled with its collection's name.
-    fn targets(&self, db: &DB<S>) -> Result<Vec<(String, Target)>> {
+    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>> {
         let mut indexes = Vec::new();
         for name in db
             .list_collections()
@@ -102,7 +96,7 @@ where
 
     async fn plan(
         &self,
-        db: &DB<S>,
+        db: &DB,
         label: &str,
         target: Target,
         _page: &Page,
@@ -189,10 +183,7 @@ where
     }
 }
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Applies every deferred vector index's pending writes. A failing index
     /// does not stop the others; the first failure is returned.
     pub(crate) async fn drain_deferred_vectors(&self) -> Result<()> {
@@ -202,10 +193,7 @@ where
 
 /// What a fresh snapshot holds pending: every write when `limit` is `None`
 /// (only counted), or the first `limit` in node order.
-async fn snapshot<S>(db: &DB<S>, target: Target, limit: Option<usize>) -> Result<Snapshot>
-where
-    S: Store + 'static,
-{
+async fn snapshot(db: &DB, target: Target, limit: Option<usize>) -> Result<Snapshot> {
     let snapshot = db
         .new_txn(true)
         .await

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use inputs::embeddings::{
-    call_embeddings_fitting, cut_to_chars, known_embedding_input_tokens, normalized_embedding_url,
+    call_embeddings_fitting, cut_to_chars, normalized_embedding_url,
     reported_embedding_input_limit, Client, EmbeddingCallError, RefusalLimit,
     EMBEDDING_LIMIT_PROBE_TIMEOUT, EMBEDDING_TIMEOUT,
 };
@@ -32,6 +32,7 @@ use crate::search::embedding::EmbeddingInput;
 #[derive(Clone)]
 pub(crate) struct Embedding {
     endpoint: Endpoint,
+    generation: Option<Arc<str>>,
     digest: [u8; 32],
     /// A query's embedding: never cached, so every query asks its provider.
     fresh: bool,
@@ -58,6 +59,7 @@ impl Embedding {
                 api_key: Arc::from(input.api_key.as_str()),
                 max_tokens: input.max_tokens.filter(|tokens| *tokens > 0),
             },
+            generation: input.generation.as_deref().map(Arc::from),
             digest: Sha256::digest(input.text.as_bytes()).into(),
             fresh,
             input: Arc::new(input),
@@ -66,14 +68,15 @@ impl Embedding {
 }
 
 /// Equal when one vector answers both: the same provider, normalized URL,
-/// model and text, both cached or both fresh. The API key opens the request
-/// but does not change the vector.
+/// model, generation, and text, both cached or both fresh. The API key opens
+/// the request but does not change the vector.
 impl PartialEq for Embedding {
     fn eq(&self, other: &Self) -> bool {
         self.endpoint.provider == other.endpoint.provider
             && self.endpoint.url == other.endpoint.url
             && self.endpoint.model == other.endpoint.model
             && self.endpoint.max_tokens == other.endpoint.max_tokens
+            && self.generation == other.generation
             && self.digest == other.digest
             && self.fresh == other.fresh
     }
@@ -90,6 +93,7 @@ impl Hash for Embedding {
         self.endpoint.url.hash(state);
         self.endpoint.model.hash(state);
         self.endpoint.max_tokens.hash(state);
+        self.generation.hash(state);
         self.digest.hash(state);
         self.fresh.hash(state);
     }
@@ -238,7 +242,7 @@ impl inputs::Source for Embeddings {
 
 /// The limit a refused text of `endpoint` is cut to: the field's `maxTokens`,
 /// else the limit the provider reports (asked until it answers, then kept per
-/// endpoint), else a supported model's published limit.
+/// endpoint).
 struct ProbedLimit<'a> {
     limits: &'a limits::ModelLimits,
     client: &'a Client,
@@ -251,8 +255,7 @@ impl RefusalLimit for ProbedLimit<'_> {
         if let Some(tokens) = endpoint.max_tokens {
             return Some(tokens);
         }
-        let reported = self
-            .limits
+        self.limits
             .reported(
                 endpoint,
                 reported_embedding_input_limit(
@@ -264,8 +267,7 @@ impl RefusalLimit for ProbedLimit<'_> {
                     EMBEDDING_LIMIT_PROBE_TIMEOUT,
                 ),
             )
-            .await;
-        reported.or_else(|| known_embedding_input_tokens(&endpoint.provider, &endpoint.model))
+            .await
     }
 }
 

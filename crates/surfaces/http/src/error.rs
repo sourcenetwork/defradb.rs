@@ -92,6 +92,18 @@ pub enum HttpError {
     #[error("not acceptable: {0}")]
     NotAcceptable(String),
 
+    /// An upload larger than the server takes: 413.
+    #[error("{0}")]
+    PayloadTooLarge(String),
+
+    /// An upload the server bounds that does not declare its length: 411.
+    #[error("{0}")]
+    LengthRequired(String),
+
+    /// An upload that sent nothing for longer than the server waits: 408.
+    #[error("{0}")]
+    RequestTimeout(String),
+
     #[error("not implemented: {0}")]
     NotImplemented(String),
 
@@ -241,6 +253,9 @@ impl HttpError {
             HttpError::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg.clone()),
             HttpError::StorageFull(msg) => (StatusCode::INSUFFICIENT_STORAGE, msg.clone()),
             HttpError::NotAcceptable(msg) => (StatusCode::NOT_ACCEPTABLE, msg.clone()),
+            HttpError::PayloadTooLarge(msg) => (StatusCode::PAYLOAD_TOO_LARGE, msg.clone()),
+            HttpError::LengthRequired(msg) => (StatusCode::LENGTH_REQUIRED, msg.clone()),
+            HttpError::RequestTimeout(msg) => (StatusCode::REQUEST_TIMEOUT, msg.clone()),
             HttpError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg.clone()),
             HttpError::NotImplemented(msg) => (StatusCode::NOT_IMPLEMENTED, msg.clone()),
             HttpError::QueryExecution(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
@@ -438,6 +453,12 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
             HttpError::NotFound(message())
         }
         QueryError::Storage(source) if source.is_not_found() => HttpError::NotFound(message()),
+        QueryError::Storage(source @ storage::Error::WalLatched(_)) if source.is_storage_full() => {
+            HttpError::StorageFull(message()).with_commit_outcome(CommitOutcome::NotCommitted)
+        }
+        QueryError::Storage(storage::Error::WalLatched(_)) => {
+            HttpError::Internal(message()).with_commit_outcome(CommitOutcome::NotCommitted)
+        }
         QueryError::Storage(source) if source.is_storage_full() => {
             HttpError::StorageFull(message())
         }
@@ -451,7 +472,11 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
         | QueryError::AcpRegistrationFailed { .. }
         | QueryError::AcpCheckFailed { .. }
         | QueryError::AcpRegistrationCheckFailed { .. } => HttpError::Unauthorized(message()),
-        QueryError::Execution(message) => http_error_from_backend_message(message.clone()),
+        // The walk's words and the backstop's are one refusal: the same
+        // status, from the same classifier.
+        QueryError::AccessRefused(message) | QueryError::Execution(message) => {
+            http_error_from_backend_message(message.clone())
+        }
         QueryError::DocumentAlreadyExists(_) => HttpError::DocumentAlreadyExists(message()),
         QueryError::DocumentDeleted(_) => HttpError::DocumentDeleted(message()),
         QueryError::VectorPendingLimit(_) => HttpError::Refused {
@@ -459,6 +484,26 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
             code: query::executor::VECTOR_PENDING_LIMIT_ERROR_CODE,
         },
         _ => HttpError::BadRequest(message()),
+    }
+}
+
+/// The status a store backup's refusal or failure answers with
+/// (`defra.backup.store`): a backup directory another process holds is a
+/// conflict, a node shutting down is unavailable, the engine's failure is
+/// the node's, and the rest are the request's.
+#[cfg(not(target_arch = "wasm32"))]
+fn store_backup_status(cause: &storage::StoreBackupError, message: String) -> HttpError {
+    use storage::StoreBackupError;
+    match cause {
+        StoreBackupError::DirectoryInUse(_) => HttpError::Conflict(message),
+        #[cfg(feature = "server")]
+        StoreBackupError::Worker(workers::Error::ShutDown) => {
+            HttpError::ServiceUnavailable(message)
+        }
+        StoreBackupError::Engine { .. } | StoreBackupError::Worker(_) => {
+            HttpError::Internal(message)
+        }
+        _ => HttpError::BadRequest(message),
     }
 }
 
@@ -471,6 +516,17 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         }
         DbError::AddCollection(source) => collection_status(source.code(), message),
         DbError::NotAuthorized { .. } => HttpError::Unauthorized(message),
+        // A backup that fills the store is the store's fault, as a write's.
+        DbError::Backup(_) if err.is_storage_full() => HttpError::StorageFull(message),
+        #[cfg(not(target_arch = "wasm32"))]
+        DbError::Backup(db::backup::BackupError::Store(failure)) => {
+            store_backup_status(failure.cause(), message)
+        }
+        // An export names its collections in the request: an unknown one is
+        // the request's fault (`defra.backup.car.export.stream`).
+        DbError::Backup(db::backup::BackupError::CollectionNotFound(_)) => {
+            HttpError::BadRequest(message)
+        }
         DbError::View(_)
         | DbError::Backup(_)
         | DbError::Block(_)
@@ -486,6 +542,17 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         | DbError::EncryptedIndexMissing(_)
         | DbError::TransactionNotFound(_) => HttpError::NotFound(message),
         DbError::Storage(source) if source.is_not_found() => HttpError::NotFound(message),
+        // A latched store refuses the commit before it applies anything. The
+        // database reaches it through either wrapper: `Storage` on one path
+        // and `Datastore(Storage(..))` on the autocommit path a delete takes,
+        // so the latch class comes from the accessor
+        // (`defra.txn.commit_outcome.not_committed`).
+        error if error.is_wal_latched() && error.is_storage_full() => {
+            HttpError::StorageFull(message).with_commit_outcome(CommitOutcome::NotCommitted)
+        }
+        error if error.is_wal_latched() => {
+            HttpError::Internal(message).with_commit_outcome(CommitOutcome::NotCommitted)
+        }
         error if error.is_storage_full() => HttpError::StorageFull(message),
         DbError::CollectionAlreadyExists(_)
         | DbError::IndexDefinitionExists(_)
@@ -793,6 +860,19 @@ mod tests {
         ));
     }
 
+    /// The walk's refusal and the backstop's are one answer: the same status
+    /// for the same words, so a client sees the refusal it would see over any
+    /// surface, and a subscription closes the same way.
+    #[test]
+    #[mantra_macros::req_test("defra.acp.nac_collection_scope.isolation")]
+    fn the_backstops_refusal_is_classified_as_the_walks() {
+        let words = "not authorized to perform operation. Permission: get-collection";
+        let walk = http_error_from_query_error(&QueryError::Execution(words.to_owned()));
+        let backstop = http_error_from_query_error(&QueryError::access_refused(words));
+        assert_eq!(status(walk.clone()), StatusCode::UNAUTHORIZED);
+        assert_eq!(status(walk), status(backstop));
+    }
+
     #[test]
     fn http_error_variants_map_to_status_codes() {
         let cases = [
@@ -1032,6 +1112,65 @@ mod storage_failure_tests {
     use super::*;
 
     #[test]
+    fn an_import_that_fills_the_store_is_insufficient_storage() {
+        let cause = storage::Error::from(std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            "injected full storage",
+        ));
+        let error = DbError::Backup(db::backup::BackupError::Dump {
+            action: "store a backup block",
+            source: cause,
+        });
+        let response = HttpError::from(error).into_response();
+        assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+    }
+
+    /// A store backup answers with the status its cause calls for: another
+    /// process holding the backup directory, a node shutting down, a full
+    /// disk and the engine's failure each have their own.
+    #[test]
+    #[mantra_macros::req_test("defra.backup.store.create")]
+    #[mantra_macros::req_test("defra.backup.store.memory")]
+    fn a_store_backup_answers_with_its_causes_status() {
+        use storage::StoreBackupError;
+        let answer = |cause: StoreBackupError| match storage::Error::from(cause) {
+            storage::Error::StoreBackup(failure) => {
+                HttpError::from(DbError::Backup(db::backup::BackupError::Store(failure)))
+                    .into_response()
+                    .status()
+            }
+            other => panic!("not a store backup failure: {other}"),
+        };
+        let engine = |kind: std::io::ErrorKind| StoreBackupError::Engine {
+            action: "failed to create a store backup".into(),
+            source: regolith::Error::Io(std::io::Error::new(kind, "injected")),
+        };
+        for (cause, status) in [
+            (
+                StoreBackupError::DirectoryInUse("backups".into()),
+                StatusCode::CONFLICT,
+            ),
+            (
+                StoreBackupError::Worker(workers::Error::ShutDown),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                engine(std::io::ErrorKind::StorageFull),
+                StatusCode::INSUFFICIENT_STORAGE,
+            ),
+            (
+                engine(std::io::ErrorKind::PermissionDenied),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (StoreBackupError::InMemory, StatusCode::BAD_REQUEST),
+            (StoreBackupError::NoDirectory, StatusCode::BAD_REQUEST),
+        ] {
+            let shown = cause.to_string();
+            assert_eq!(answer(cause), status, "{shown}");
+        }
+    }
+
+    #[test]
     fn transaction_storage_full_is_structured_and_not_a_conflict() {
         workers::block_on(async {
             let cause = storage::Error::from(std::io::Error::new(
@@ -1046,6 +1185,43 @@ mod storage_failure_tests {
                 .unwrap();
             let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(body["code"], query::executor::STORAGE_FULL_ERROR_CODE);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_latched_storage_full_commit_keeps_its_status_code_and_reports_aborted() {
+        workers::block_on(async {
+            let cause = || {
+                storage::Error::from(regolith::Error::WalLatched {
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::StorageFull,
+                        "injected full storage",
+                    ),
+                })
+            };
+            for error in [
+                QueryError::from(TransactionError::Storage(cause())),
+                QueryError::Storage(cause()),
+            ] {
+                let response = HttpError::from(error).into_response();
+                assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+                let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["code"], query::executor::STORAGE_FULL_ERROR_CODE);
+                assert_eq!(body["outcome"], "aborted", "{body}");
+            }
+
+            let response = HttpError::from(DbError::Storage(cause())).into_response();
+            assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["code"], query::executor::STORAGE_FULL_ERROR_CODE);
+            assert_eq!(body["outcome"], "aborted", "{body}");
         })
         .unwrap();
     }
@@ -1114,11 +1290,9 @@ mod storage_failure_tests {
                 "lens CID not found: lens-id",
             ),
             (
-                DbError::Backup(db::backup::BackupError::Import(
-                    "invalid backup JSON".into(),
-                )),
+                DbError::Backup(db::backup::BackupError::PolicyClash("p".into())),
                 StatusCode::BAD_REQUEST,
-                "invalid backup JSON",
+                "policy p exists with a different body",
             ),
             (
                 DbError::from(db::block::BlockError::InvalidCaller(

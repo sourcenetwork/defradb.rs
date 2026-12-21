@@ -67,31 +67,22 @@ impl IndexOverlay {
 }
 
 /// `inner`, read through `overlay`.
-pub struct OverlayReader<'a, R>
-where
-    R: Reader + ?Sized,
-{
-    inner: &'a R,
+pub struct OverlayReader<'a> {
+    inner: &'a dyn Reader,
     overlay: &'a IndexOverlay,
 }
 
-impl<'a, R> OverlayReader<'a, R>
-where
-    R: Reader + ?Sized,
-{
-    pub fn new(inner: &'a R, overlay: &'a IndexOverlay) -> Self {
+impl<'a> OverlayReader<'a> {
+    pub fn new(inner: &'a dyn Reader, overlay: &'a IndexOverlay) -> Self {
         Self { inner, overlay }
     }
 }
 
-impl<R> Sealed for OverlayReader<'_, R> where R: Reader + ?Sized {}
+impl Sealed for OverlayReader<'_> {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<R> Reader for OverlayReader<'_, R>
-where
-    R: Reader + ?Sized,
-{
+impl Reader for OverlayReader<'_> {
     async fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
         self.inner.get(key).await
     }

@@ -7,15 +7,11 @@ use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::mapper::{Field, Filter, Mutation, Requestable, Select};
 use crate::plan::{AddInput, UpdateInput, UpsertInput};
-use crate::txn::TransactionRegistry;
+use identity::Did;
 
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Return the document IDs matching a filter, capped to `limit` results.
     pub async fn matching_doc_ids(
         &self,
@@ -29,19 +25,21 @@ where
             filter,
             Some(limit),
             show_deleted,
-            self.fetcher.as_ref(),
+            None,
+            self.read_fetcher().as_ref(),
         )
         .await
     }
 
     /// The document IDs a full select with `filter` returns through
-    /// `fetcher`, joins included.
+    /// `fetcher` for `caller_identity`, joins included.
     async fn selected_doc_ids(
         &self,
         collection_name: &str,
         filter: Filter,
         limit: Option<usize>,
         show_deleted: bool,
+        caller_identity: Option<Did>,
         fetcher: &dyn crate::fetcher::DocFetcher,
     ) -> Result<Vec<String>> {
         let mut mapping = DocumentMapping::new();
@@ -59,7 +57,7 @@ where
 
         let mut warnings = Vec::new();
         let result = self
-            .execute_select_internal(&select, fetcher, None, &mut warnings)
+            .execute_select_internal(&select, fetcher, caller_identity, &mut warnings)
             .await?;
         let items = result.as_array().ok_or_else(|| {
             crate::error::QueryError::internal("filtered document selection returned a non-list")
@@ -108,6 +106,7 @@ where
     pub(crate) async fn resolve_filter_to_doc_ids(
         &self,
         mutation: &Mutation,
+        caller_identity: Option<Did>,
         fetcher: &dyn crate::fetcher::DocFetcher,
     ) -> Result<Option<Vec<String>>> {
         // Only resolve if there's a filter but no explicit doc_ids
@@ -117,7 +116,8 @@ where
         };
 
         // A condition on a related document needs the join a select runs;
-        // the stored document alone cannot satisfy it.
+        // the stored document alone cannot satisfy it. The select reads as the
+        // caller, so it sees only the related documents the caller may read.
         if filter.has_relation_filters() || filter.has_alias_filter() {
             // The write decides on every document these scans read, related
             // ones included, so a concurrent change to any of them aborts it.
@@ -128,6 +128,7 @@ where
                     filter.clone(),
                     None,
                     false,
+                    caller_identity,
                     fetcher,
                 )
                 .await;
@@ -138,11 +139,7 @@ where
         // Get the collection schema on-demand from provider
         let collection = self.get_collection(&mutation.collection_name).await?;
 
-        // Build mapping from collection schema
-        let mut mapping = DocumentMapping::new();
-        for (i, field) in collection.fields.iter().enumerate() {
-            mapping.add(i, &field.name);
-        }
+        let mapping = crate::document::filter_mapping(&collection, filter);
 
         // Read the candidates: through an index that answers the filter, or
         // else the whole collection. An update reads them for the parts its
@@ -159,19 +156,22 @@ where
         } else {
             None
         };
-        let all_docs = match self
+        let (all_docs, undecided) = match self
             .index_filter_candidates(&collection, filter, decided_on.as_ref(), fetcher)
             .await?
         {
-            Some(docs) => docs,
-            None => match &decided_on {
-                Some(fields) => {
-                    fetcher
-                        .get_all_projected(&mutation.collection_name, fields)
-                        .await?
-                }
-                None => fetcher.get_all(&mutation.collection_name).await?,
-            },
+            Some(candidates) => (candidates.docs, candidates.undecided),
+            None => {
+                let docs = match &decided_on {
+                    Some(fields) => {
+                        fetcher
+                            .get_all_projected(&mutation.collection_name, fields)
+                            .await?
+                    }
+                    None => fetcher.get_all(&mutation.collection_name).await?,
+                };
+                (docs, false)
+            }
         };
 
         // Apply filter to find matching documents
@@ -186,6 +186,16 @@ where
                     matching_ids.push(id.to_string());
                 }
             }
+        }
+
+        // ACP may later hide all matches and take the add branch. That does
+        // not turn the raw filter result into a decision that none matched.
+        if undecided
+            && matching_ids.is_empty()
+            && mutation.mutation_type == crate::mapper::MutationType::Upsert
+        {
+            self.decide_no_match(&collection, filter, &all_docs, fetcher)
+                .await?;
         }
 
         Ok(Some(matching_ids))

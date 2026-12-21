@@ -205,6 +205,16 @@ pub enum NodePermission {
     // =========================================================================
     /// Set a lens migration between schema versions (used by POST /api/v0/collections/migrations)
     MigrationSet,
+
+    // =========================================================================
+    // Backup Operations
+    // =========================================================================
+    /// Export a block backup (used by POST /api/v0/backup/export)
+    BackupExport,
+    /// Import a block backup (used by POST /api/v0/backup/import)
+    BackupImport,
+    /// Create, list and purge store backups (used by /api/v0/storage/backups)
+    BackupStore,
 }
 
 impl NodePermission {
@@ -284,6 +294,11 @@ impl NodePermission {
 
             // Migration
             Self::MigrationSet => "set-migration",
+
+            // Backup
+            Self::BackupExport => "backup-export",
+            Self::BackupImport => "backup-import",
+            Self::BackupStore => "backup-store",
         }
     }
 
@@ -371,6 +386,10 @@ impl NodePermission {
             Self::ViewAdd,
             // Migration
             Self::MigrationSet,
+            // Backup
+            Self::BackupExport,
+            Self::BackupImport,
+            Self::BackupStore,
         ]
     }
 
@@ -440,6 +459,10 @@ impl NodePermission {
             "add-view" => Self::ViewAdd,
             // Migration
             "set-migration" => Self::MigrationSet,
+            // Backup
+            "backup-export" => Self::BackupExport,
+            "backup-import" => Self::BackupImport,
+            "backup-store" => Self::BackupStore,
             _ => return None,
         })
     }
@@ -465,7 +488,7 @@ mod tests {
 
     #[test]
     fn test_all_permissions_count() {
-        assert_eq!(NodePermission::all().len(), 52);
+        assert_eq!(NodePermission::all().len(), 55);
     }
 
     #[test]

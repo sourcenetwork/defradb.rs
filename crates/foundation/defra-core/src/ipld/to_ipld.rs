@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use ipld_core::ipld::Ipld;
 
 use crate::block::{
-    is_default_splitter_version, Block, ChunkOfDelta, ChunkedFieldDelta,
+    is_default_cutter, is_default_splitter_version, Block, ChunkOfDelta, ChunkedFieldDelta,
     CollectionDefinitionDeltaPayload, CollectionDeltaPayload, CompositeDeltaPayload,
     CounterDeltaPayload, CrdtDelta, CustomDeltaPayload, DAGLink, Encryption,
     FieldDefinitionDeltaPayload, ImmutableDeltaPayload, JsonDeltaPayload, LwwDeltaPayload,
-    Signature, SignatureHeader, SignatureType, TextDeltaPayload,
+    PieceSettingsDelta, Signature, SignatureHeader, SignatureType, TextDeltaPayload,
+    VectorEmbeddingDelta, VectorIndexDimensionsDelta,
 };
 use crate::{Error, Result};
 
@@ -114,7 +115,10 @@ impl TryFrom<&CrdtDelta> for Ipld {
                 map.insert("fieldDefinition".to_string(), Ipld::from(payload));
             }
             CrdtDelta::CollectionDefinition(payload) => {
-                map.insert("collectionDefinition".to_string(), Ipld::try_from(payload)?);
+                map.insert(
+                    "collectionDefinition".to_string(),
+                    Ipld::try_from(payload.as_ref())?,
+                );
             }
         }
         Ok(Ipld::Map(map))
@@ -312,6 +316,33 @@ impl From<&FieldDefinitionDeltaPayload> for Ipld {
         if let Some(ref relation) = payload.policy_relation {
             map.insert("policyRelation".to_string(), Ipld::String(relation.clone()));
         }
+        if let Some(ref pieces) = payload.pieces {
+            map.insert("pieces".to_string(), Ipld::from(pieces));
+        }
+        Ipld::Map(map)
+    }
+}
+
+impl From<&PieceSettingsDelta> for Ipld {
+    fn from(settings: &PieceSettingsDelta) -> Self {
+        let mut map = BTreeMap::new();
+        map.insert("Cutter".to_string(), Ipld::String(settings.cutter.clone()));
+        map.insert(
+            "Version".to_string(),
+            Ipld::Integer(settings.version as i128),
+        );
+        map.insert(
+            "AvgKiB".to_string(),
+            Ipld::Integer(settings.avg_kib as i128),
+        );
+        map.insert(
+            "MaxKiB".to_string(),
+            Ipld::Integer(settings.max_kib as i128),
+        );
+        map.insert(
+            "MinKiB".to_string(),
+            Ipld::Integer(settings.min_kib as i128),
+        );
         Ipld::Map(map)
     }
 }
@@ -355,6 +386,30 @@ impl TryFrom<&CollectionDefinitionDeltaPayload> for Ipld {
         if let Some(ref chunk_of) = payload.chunk_of {
             map.insert("chunkOf".to_string(), Ipld::from(chunk_of.as_ref()));
         }
+        if let Some(ref generation) = payload.embedding_generation {
+            map.insert(
+                "embeddingGeneration".to_string(),
+                Ipld::String(generation.clone()),
+            );
+        }
+        if !payload.vector_embeddings.is_empty() {
+            map.insert(
+                "vectorEmbeddings".to_string(),
+                Ipld::List(payload.vector_embeddings.iter().map(Ipld::from).collect()),
+            );
+        }
+        if !payload.vector_index_dimensions.is_empty() {
+            map.insert(
+                "vectorIndexDimensions".to_string(),
+                Ipld::List(
+                    payload
+                        .vector_index_dimensions
+                        .iter()
+                        .map(Ipld::from)
+                        .collect(),
+                ),
+            );
+        }
         Ok(Ipld::Map(map))
     }
 }
@@ -377,6 +432,9 @@ impl From<&ChunkedFieldDelta> for Ipld {
                 Ipld::Integer(chunked.splitter_version as i128),
             );
         }
+        if !is_default_cutter(&chunked.cutter) {
+            map.insert("cutter".to_string(), Ipld::String(chunked.cutter.clone()));
+        }
         Ipld::Map(map)
     }
 }
@@ -389,6 +447,50 @@ impl From<&ChunkOfDelta> for Ipld {
             Ipld::String(chunk_of.collection.clone()),
         );
         map.insert("field".to_string(), Ipld::String(chunk_of.field.clone()));
+        Ipld::Map(map)
+    }
+}
+
+impl From<&VectorEmbeddingDelta> for Ipld {
+    fn from(emb: &VectorEmbeddingDelta) -> Self {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "fieldName".to_string(),
+            Ipld::String(emb.field_name.clone()),
+        );
+        if !emb.fields.is_empty() {
+            map.insert(
+                "fields".to_string(),
+                Ipld::List(emb.fields.iter().cloned().map(Ipld::String).collect()),
+            );
+        }
+        if !emb.model.is_empty() {
+            map.insert("model".to_string(), Ipld::String(emb.model.clone()));
+        }
+        if !emb.provider.is_empty() {
+            map.insert("provider".to_string(), Ipld::String(emb.provider.clone()));
+        }
+        if !emb.template.is_empty() {
+            map.insert("template".to_string(), Ipld::String(emb.template.clone()));
+        }
+        if !emb.url.is_empty() {
+            map.insert("url".to_string(), Ipld::String(emb.url.clone()));
+        }
+        if let Some(max_tokens) = emb.max_tokens {
+            map.insert("maxTokens".to_string(), Ipld::Integer(max_tokens as i128));
+        }
+        Ipld::Map(map)
+    }
+}
+
+impl From<&VectorIndexDimensionsDelta> for Ipld {
+    fn from(index: &VectorIndexDimensionsDelta) -> Self {
+        let mut map = BTreeMap::new();
+        map.insert("name".to_string(), Ipld::String(index.name.clone()));
+        map.insert(
+            "dimensions".to_string(),
+            Ipld::Integer(index.dimensions as i128),
+        );
         Ipld::Map(map)
     }
 }

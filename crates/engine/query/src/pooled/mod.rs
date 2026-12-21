@@ -35,7 +35,9 @@ use defra_core::thread_bounds::MaybeBoxFuture;
 use defra_core::RequestContext;
 
 use crate::error::{QueryError, Result};
-use crate::executor::{QueryExecutor, QueryRequest, QueryResponse, ResponseCallback};
+use crate::executor::{
+    AtomicOperation, QueryExecutor, QueryRequest, QueryResponse, ResponseCallback,
+};
 use crate::prepared::{PreparedInputRequest, PreparedMutations};
 use crate::txn::TransactionHandle;
 
@@ -61,21 +63,6 @@ impl PooledExecutor {
             Some(pool) => Arc::new(Self::new(inner, pool.clone())),
             None => inner,
         }
-    }
-
-    /// Runs `call` on `inner` on the worker `target` names (in place when
-    /// already on a worker), and hands its output back; why it has none when
-    /// the pool could not run it.
-    async fn on_pool<T, F, Fut>(&self, target: workers::Target, call: F) -> Result<T>
-    where
-        F: OnPoolCallback<T, Fut> + Send + 'static,
-        Fut: std::future::Future<Output = T> + 'static,
-        T: Send + 'static,
-    {
-        let inner = Arc::clone(&self.inner);
-        workers::run_on(Some(&self.pool), target, move || call(inner))
-            .await
-            .map_err(unavailable)
     }
 }
 
@@ -113,10 +100,12 @@ impl QueryExecutor for PooledExecutor {
         }
         let target = route::request_target(&request);
         let request = leaving_the_caller(request);
-        self.on_pool(target, move |inner| async move {
+        let inner = Arc::clone(&self.inner);
+        workers::run_on(Some(&self.pool), target, move || async move {
             inner.execute_prepared(request, prepared).await
         })
         .await
+        .map_err(unavailable)
         .unwrap_or_else(|error| QueryResponse::error(error.to_string()))
     }
 
@@ -137,12 +126,41 @@ impl QueryExecutor for PooledExecutor {
         }
         let target = route::request_target(&request);
         let request = leaving_the_caller(request);
-        self.on_pool(
-            target,
-            move |inner| async move { inner.execute(request).await },
+        let inner = Arc::clone(&self.inner);
+        workers::run_on(Some(&self.pool), target, move || async move {
+            inner.execute(request).await
+        })
+        .await
+        .map_err(unavailable)
+        .unwrap_or_else(|error| QueryResponse::error(error.to_string()))
+    }
+
+    async fn execute_atomic(
+        &self,
+        context: RequestContext,
+        operation: AtomicOperation,
+    ) -> Result<serde_json::Value> {
+        crate::runner::atomic::drive_atomic(self, context, operation).await
+    }
+
+    async fn execute_atomic_prepared(
+        &self,
+        context: RequestContext,
+        operation: AtomicOperation,
+        prepared: Arc<PreparedMutations>,
+    ) -> Result<serde_json::Value> {
+        let inner = Arc::clone(&self.inner);
+        workers::run_on(
+            Some(&self.pool),
+            workers::Target::LeastLoaded,
+            move || async move {
+                inner
+                    .execute_atomic_prepared(context, operation, prepared)
+                    .await
+            },
         )
         .await
-        .unwrap_or_else(|error| QueryResponse::error(error.to_string()))
+        .map_err(unavailable)?
     }
 
     async fn execute_in_txn(
@@ -151,6 +169,14 @@ impl QueryExecutor for PooledExecutor {
         handle: &TransactionHandle,
     ) -> QueryResponse {
         self.inner.execute_in_txn(request, handle).await
+    }
+
+    fn collections_in_txn(
+        &self,
+        context: RequestContext,
+        handle: &TransactionHandle,
+    ) -> Result<Arc<dyn crate::CollectionProvider>> {
+        self.inner.collections_in_txn(context, handle)
     }
 
     async fn observe_document_owners_in_txn(
@@ -362,6 +388,29 @@ impl QueryExecutor for PooledExecutor {
         self.inner.check_node_access_as(context, permission).await
     }
 
+    async fn check_collection_access_as(
+        &self,
+        context: &RequestContext,
+        collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        self.inner
+            .check_collection_access_as(context, collection_id, permission)
+            .await
+    }
+
+    async fn check_subscription_access_as(
+        &self,
+        context: &RequestContext,
+        query: &str,
+        variables: Option<&serde_json::Value>,
+        operation_name: Option<&str>,
+    ) -> crate::Result<()> {
+        self.inner
+            .check_subscription_access_as(context, query, variables, operation_name)
+            .await
+    }
+
     async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         self.inner.nac_status_as(context).await
     }
@@ -411,6 +460,30 @@ impl QueryExecutor for PooledExecutor {
     ) -> crate::Result<bool> {
         self.inner
             .delete_nac_actor_relationship_as(context, relation, target_actor)
+            .await
+    }
+
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        self.inner
+            .add_nac_collection_relationship_as(context, collection, relation, target_actor)
+            .await
+    }
+
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        self.inner
+            .delete_nac_collection_relationship_as(context, collection, relation, target_actor)
             .await
     }
 
@@ -475,10 +548,14 @@ impl QueryExecutor for PooledExecutor {
     }
 
     async fn schema(&self) -> Result<String> {
-        self.on_pool(workers::Target::LeastLoaded, |inner| async move {
-            inner.schema().await
-        })
-        .await?
+        let inner = Arc::clone(&self.inner);
+        workers::run_on(
+            Some(&self.pool),
+            workers::Target::LeastLoaded,
+            move || async move { inner.schema().await },
+        )
+        .await
+        .map_err(unavailable)?
     }
 
     fn execute_then<'a>(
@@ -504,21 +581,6 @@ impl QueryExecutor for PooledExecutor {
             }
         })
     }
-}
-
-trait OnPoolCallback<T, Fut>: FnOnce(Arc<dyn QueryExecutor>) -> Fut
-where
-    Fut: std::future::Future<Output = T> + 'static,
-    T: Send + 'static,
-{
-}
-
-impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
-where
-    Fut: std::future::Future<Output = T> + 'static,
-    T: Send + 'static,
-    CallbackImplementation: FnOnce(Arc<dyn QueryExecutor>) -> Fut + ?Sized,
-{
 }
 
 #[cfg(test)]

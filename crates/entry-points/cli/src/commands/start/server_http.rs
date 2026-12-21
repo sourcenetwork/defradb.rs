@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 use identity::Did;
 
 pub(super) struct HttpServerArgs<'a> {
-    pub(super) database: Arc<db::DB<storage::DynStore>>,
+    pub(super) database: Arc<db::DB>,
     pub(super) config: &'a Config,
     pub(super) event_bus: Arc<dyn events::Bus>,
     pub(super) query_setup: &'a QueryRunnerSetup,
@@ -49,7 +49,6 @@ impl Node {
     ) -> Arc<dyn db::Client> {
         let client = db::DbClient::new(
             query_setup.registry.clone(),
-            query_setup.runner.clone(),
             acp_setup.document_acp.clone(),
             query_limits(config),
         );
@@ -113,20 +112,23 @@ impl Node {
         let signing_did = remote_signer_did
             .clone()
             .or_else(|| user_did.map(ToString::to_string))
-            .or(node_identity_did);
+            .or_else(|| node_identity_did.clone());
         server = server.with_node_options(sanitized_node_options(
             config,
             user_identity_present,
             node_identity_present,
             signing_did.is_some() && signs_blocks,
         ));
+        if let Some(did) = node_identity_did {
+            server = server.with_node_identity_did(did);
+        }
         if let Some(did) = signing_did {
             info!(
                 signing_did = %did,
                 remote_signer_fallback = remote_signer_did.is_some(),
                 "Configured HTTP signing fallback identity"
             );
-            server = server.with_node_identity_did(did);
+            server = server.with_signing_fallback_did(did);
         }
 
         if let Some(adapter) = &p2p_adapter {
@@ -210,12 +212,15 @@ impl Node {
         let pg_schema_manager: Arc<dyn pg_compat::SchemaManager> =
             Arc::new(crate::pg_schema::PgSchema(client));
 
-        Ok(Some(pg_compat::PgServer::new(
-            pg_addr,
-            query_setup.runner.clone(),
-            query_setup.collection_provider.clone(),
-            Some(pg_schema_manager),
-            edge.clone(),
-        )))
+        Ok(Some(
+            pg_compat::PgServer::new(
+                pg_addr,
+                query_setup.runner.clone(),
+                query_setup.collection_provider.clone(),
+                Some(pg_schema_manager),
+                edge.clone(),
+            )
+            .with_join_memory_bytes(config.api.pg_join_memory_bytes),
+        ))
     }
 }

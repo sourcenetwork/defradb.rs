@@ -234,7 +234,7 @@ the conformance binary. Eventual connectivity and the bounded instance are assum
 Trace validation (below) is the family's Behavioral row: recorded runs of the binary
 replay as behaviours of the model.
 
-The scenario leg is pending. It needs defra-harness to pause and throttle a node,
+The scenario leg is pending. It needs the Testo launcher to pause and throttle a node,
 CLI flags for `max_concurrent_dag_fetches` and `pending_dag_ttl_secs`, and HTTP-readable
 marker counts and `SyncStatus`. With those it covers: delivery within a bound after a
 hub restart under catch-up, an acked head delivered past the pending TTL, sibling heads

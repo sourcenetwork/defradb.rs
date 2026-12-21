@@ -19,6 +19,8 @@ use crate::Node;
 use crate::TelemetryHandle;
 use crate::{Error, QueryLimits, Result};
 
+pub use storage::StoreProfile;
+
 /// Selects which persistent storage backend to use when `data_path` is set.
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
@@ -27,19 +29,6 @@ pub enum StorageBackend {
     /// stays on the builder and a later variant does not churn it.
     #[default]
     Regolith,
-}
-
-/// The sizing profile regolith opens a store with, when no explicit options
-/// are given.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum StoreProfile {
-    /// `RegolithStoreOptions::default()`, sized for a server.
-    #[default]
-    Server,
-    /// `RegolithStoreOptions::embedded()`, sized for a 1-4 MiB working set, as a
-    /// phone or other embedded host has to live inside.
-    Embedded,
 }
 
 /// Builder for constructing an `Node`. Its setters fill in a
@@ -51,6 +40,7 @@ pub struct NodeBuilder {
     data_path: Option<PathBuf>,
     storage_backend: StorageBackend,
     storage_profile: StoreProfile,
+    store_tuning: storage::StoreTuning,
     storage_durability: storage::backends::DurabilityMode,
     regolith_options: Option<storage::RegolithStoreOptions>,
     embedding_url: Option<String>,
@@ -69,6 +59,7 @@ pub struct NodeBuilder {
     #[cfg(feature = "otel")]
     telemetry_handle: Option<TelemetryHandle>,
     crdts: Vec<crdt::Registration>,
+    cutters: Vec<chunk_split::split::Registration>,
     txn_ownership: db::TxnOwnership,
     document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
     replica_registration: Option<db::merge::ReplicaRegistration>,
@@ -82,19 +73,56 @@ pub struct NodeBuilder {
     transaction_idle: Option<(Duration, Duration)>,
 }
 
+/// Store tuning and a profile size the options the node builds itself, so
+/// either one beside explicit regolith options is refused, for an on-disk and
+/// a memory store alike, rather than one of them silently ignored.
+fn refuse_tuning_over_explicit_options(
+    explicit: Option<&storage::RegolithStoreOptions>,
+    profile: StoreProfile,
+    tuning: storage::StoreTuning,
+) -> Result<()> {
+    if explicit.is_some() && (!tuning.is_default() || profile != StoreProfile::Server) {
+        return Err(storage::corekv::Error::InvalidStoreTuning(
+            "store tuning and a store profile do not apply over explicit regolith options; \
+             size the regolith options themselves"
+                .into(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Durability is a separate builder setting, so it is applied over the
 /// caller's options rather than being one of the values they replace.
 fn resolve_regolith_options(
     explicit: Option<storage::RegolithStoreOptions>,
     profile: StoreProfile,
+    tuning: storage::StoreTuning,
     durability: storage::backends::DurabilityMode,
-) -> storage::RegolithStoreOptions {
-    explicit
-        .unwrap_or_else(|| match profile {
-            StoreProfile::Server => storage::RegolithStoreOptions::default(),
-            StoreProfile::Embedded => storage::RegolithStoreOptions::embedded(),
-        })
-        .with_durability(durability)
+) -> Result<storage::RegolithStoreOptions> {
+    refuse_tuning_over_explicit_options(explicit.as_ref(), profile, tuning)?;
+    let options = match explicit {
+        Some(options) => options,
+        None => tuning.options_for_profile(profile)?,
+    };
+    Ok(options.with_durability(durability))
+}
+
+/// The memory store's options: the memory preset with `tuning` over it. A
+/// profile sizes an on-disk store only, so one other than the server's is
+/// refused rather than ignored.
+fn memory_store_options(
+    profile: StoreProfile,
+    tuning: storage::StoreTuning,
+) -> Result<storage::RegolithStoreOptions> {
+    if profile != StoreProfile::Server {
+        return Err(storage::corekv::Error::InvalidStoreTuning(format!(
+            "store profile {profile} sizes an on-disk store; a memory store keeps the memory \
+             preset"
+        ))
+        .into());
+    }
+    Ok(tuning.memory_options()?)
 }
 
 /// The builder's at-rest keys, current and previous, installed on `options`.
@@ -112,7 +140,7 @@ fn with_at_rest_keys(
 }
 
 impl NodeBuilder {
-    #[cfg(all(test, feature = "p2p"))]
+    #[cfg(all(test, feature = "pinc-hub"))]
     pub(crate) fn with_test_kms_transport_wrapper(
         mut self,
         wrap: crate::assemble::TestKmsTransportWrapper,
@@ -153,8 +181,9 @@ impl NodeBuilder {
                     resolve_regolith_options(
                         self.regolith_options.clone(),
                         self.storage_profile,
+                        self.store_tuning,
                         self.storage_durability,
-                    ),
+                    )?,
                     self.at_rest_encryption_key,
                     &self.previous_at_rest_encryption_keys,
                 )?,
@@ -257,6 +286,35 @@ impl NodeBuilder {
         self
     }
 
+    /// Set the engine-neutral store tuning applied over the selected
+    /// [`StoreProfile`]. Building with non-default tuning together with
+    /// [`NodeBuilder::with_regolith_options`] fails.
+    pub fn with_store_tuning(mut self, tuning: storage::StoreTuning) -> Self {
+        self.store_tuning = tuning;
+        self
+    }
+
+    /// Bound the store's block cache and memtables by `bytes`, using the
+    /// default budget division. The bound holds for entries up to an arena
+    /// chunk; a larger entry or atomic batch can exceed it until its memtable
+    /// flushes. This is applied over the selected profile.
+    pub fn with_store_memory_budget(mut self, bytes: u64) -> Self {
+        self.store_tuning.memory_budget_bytes = Some(bytes);
+        self
+    }
+
+    /// Override the store's block-cache size in bytes. Zero disables it.
+    pub fn with_store_block_cache_size(mut self, bytes: u64) -> Self {
+        self.store_tuning.block_cache_bytes = Some(bytes);
+        self
+    }
+
+    /// Override the size of one store write buffer in bytes.
+    pub fn with_store_write_buffer_size(mut self, bytes: u64) -> Self {
+        self.store_tuning.write_buffer_bytes = Some(bytes);
+        self
+    }
+
     /// Enable engine file encryption at rest for the persistent storage backend.
     pub fn with_at_rest_encryption_key(mut self, key: [u8; 32]) -> Self {
         self.at_rest_encryption_key = Some(key);
@@ -322,6 +380,17 @@ impl NodeBuilder {
     #[cfg(feature = "vera")]
     pub fn with_vera(mut self, config: crate::VeraConfig) -> Self {
         self.config.document_acp = DocumentAcpConfig::Vera(config);
+        self
+    }
+
+    /// Configure remote Vera ACP with an operator-pinned ML-DSA transition.
+    #[cfg(feature = "vera")]
+    pub fn with_vera_transition(
+        mut self,
+        config: crate::VeraConfig,
+        finality: crate::Mldsa65FinalityConfig,
+    ) -> Self {
+        self.config.document_acp = DocumentAcpConfig::VeraTransition(config, finality);
         self
     }
 
@@ -477,6 +546,21 @@ impl NodeBuilder {
         self
     }
 
+    /// Hold every backup export's check at `gate` before each document, and
+    /// tell it when each export's task ends, so a test can watch an export
+    /// whose caller went away stop.
+    pub fn with_backup_export_gate(mut self, gate: Arc<dyn db::backup::ExportGate>) -> Self {
+        self.config.backup_export_gate = Some(crate::BackupExportGateHandle(gate));
+        self
+    }
+
+    /// Back the store up into `dir` when asked (`defra.backup.store`). A
+    /// node with a store on disk built without one refuses store backups.
+    pub fn with_backup_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.config.backup_dir = Some(dir.into());
+        self
+    }
+
     /// Indexes at most `docs` documents per backfill transaction.
     pub fn with_backfill_batch_docs(mut self, docs: usize) -> Self {
         self.config.backfill_batch_docs = Some(docs.max(1));
@@ -563,6 +647,28 @@ impl NodeBuilder {
         self
     }
 
+    /// A `@chunk` cutter, which a field takes with `@chunk(cutter: "<name>")`,
+    /// in the crate the cutter is defined in. It implements
+    /// [`chunk_split::split::Cutter`] and reports the name it is registered
+    /// under.
+    ///
+    /// The cutter belongs to this node alone: another node in the process has
+    /// only the cutters its own builder registers, and the built-in `text` one
+    /// every node has. A node without a cutter keeps and replicates definitions
+    /// naming it, and refuses to write or check the chunks of the fields that
+    /// name it, naming the cutters it does provide; a later build with the
+    /// cutter writes and merges them. Registering two cutters under one name,
+    /// or one that reports another name, fails [`build`](Self::build).
+    pub fn with_cutter<B, C>(mut self, name: &'static str, build: B) -> Self
+    where
+        B: chunk_split::split::BuildCutter<C>,
+        C: chunk_split::split::Cutter + 'static,
+    {
+        self.cutters
+            .push(chunk_split::split::Registration::new(name, build));
+        self
+    }
+
     /// Start from `config`, replacing every setting a setter filled in before.
     pub fn with_config(mut self, config: NodeConfig) -> Self {
         self.config = config;
@@ -575,7 +681,9 @@ impl NodeBuilder {
     }
 
     /// Size the store for an embedded host ([`StoreProfile::Embedded`]) rather
-    /// than a server. Explicit [`NodeBuilder::with_regolith_options`] win.
+    /// than a server. Building with a profile other than the server's
+    /// together with [`NodeBuilder::with_regolith_options`] fails, as does a
+    /// non-server profile without a data path.
     pub fn with_store_profile(mut self, profile: StoreProfile) -> Self {
         self.storage_profile = profile;
         self
@@ -720,6 +828,7 @@ impl NodeBuilder {
     /// Build and start the embedded DefraDB node.
     pub async fn build(mut self) -> Result<Node> {
         let crdts = crdt::Crdts::new(std::mem::take(&mut self.crdts))?;
+        let cutters = chunk_split::split::Cutters::new(std::mem::take(&mut self.cutters))?;
         #[cfg(feature = "p2p")]
         check_access_hooks(&self.config, self.access_hooks.as_ref())?;
         #[cfg(feature = "p2p")]
@@ -798,6 +907,7 @@ impl NodeBuilder {
             #[cfg(not(target_arch = "wasm32"))]
             wipe_target,
             replica_registration: self.replica_registration.take(),
+            cutters,
             #[cfg(all(test, feature = "p2p"))]
             kms_transport_wrapper: self.kms_transport_wrapper.take(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -837,6 +947,7 @@ impl NodeBuilder {
                 address: http_cfg.address,
                 request_timeout: crate::timeout_secs(http_cfg.request_timeout),
                 commit_timeout_ms: crate::timeout_millis(http_cfg.commit_timeout),
+                max_backup_size: http_cfg.max_backup_size,
                 query_limits,
                 no_signing: identity_only,
                 ..Default::default()
@@ -852,7 +963,6 @@ impl NodeBuilder {
             .with_pool(node.pool.clone())
             .with_client_arc(Arc::new(db::DbClient::new(
                 Arc::clone(&node.txn_registry),
-                node.runner.clone(),
                 Arc::clone(&node.document_acp),
                 query_limits,
             )));
@@ -874,7 +984,9 @@ impl NodeBuilder {
                 // without the management routes answers 503.
                 let server = server.with_purge_arc(node.purge.clone());
                 match http_cfg.collection_management {
-                    true => server.with_collection_mgmt_arc(collections),
+                    true => server
+                        .with_collection_mgmt_arc(collections)
+                        .with_purge_arc(node.purge.clone()),
                     false => server,
                 }
             };
@@ -959,6 +1071,11 @@ impl NodeBuilder {
         pool: &workers::Pool,
         crdts: crdt::Crdts,
     ) -> Result<Arc<storage::RegolithStore>> {
+        refuse_tuning_over_explicit_options(
+            self.regolith_options.as_ref(),
+            self.storage_profile,
+            self.store_tuning,
+        )?;
         let store = if let Some(path) = self.data_path.as_ref() {
             std::fs::create_dir_all(path)?;
             tracing::info!(
@@ -970,8 +1087,9 @@ impl NodeBuilder {
                 resolve_regolith_options(
                     self.regolith_options.clone(),
                     self.storage_profile,
+                    self.store_tuning,
                     self.storage_durability,
-                )
+                )?
                 .placed_on(pool)
                 .with_crdts(crdts),
                 self.at_rest_encryption_key,
@@ -986,7 +1104,7 @@ impl NodeBuilder {
             storage::RegolithStore::open_with_options(
                 "memory",
                 with_at_rest_keys(
-                    storage::RegolithStoreOptions::memory()
+                    memory_store_options(self.storage_profile, self.store_tuning)?
                         .placed_on(pool)
                         .with_crdts(crdts),
                     self.at_rest_encryption_key,
@@ -1020,8 +1138,10 @@ mod tests {
         let resolved = super::resolve_regolith_options(
             None,
             super::StoreProfile::Embedded,
+            storage::StoreTuning::default(),
             storage::backends::DurabilityMode::Immediate,
-        );
+        )
+        .unwrap();
 
         assert_eq!(resolved.engine.get_write_buffer_size(), 256 * 1024);
         assert_eq!(resolved.engine.get_block_cache_size(), 0);
@@ -1032,8 +1152,10 @@ mod tests {
         let resolved = super::resolve_regolith_options(
             None,
             super::StoreProfile::Server,
+            storage::StoreTuning::default(),
             storage::backends::DurabilityMode::Immediate,
-        );
+        )
+        .unwrap();
         let server = storage::RegolithStoreOptions::default();
 
         assert_eq!(
@@ -1051,14 +1173,108 @@ mod tests {
         let resolved = super::resolve_regolith_options(
             Some(storage::RegolithStoreOptions::embedded()),
             super::StoreProfile::Server,
+            storage::StoreTuning::default(),
             storage::backends::DurabilityMode::Eventual,
-        );
+        )
+        .unwrap();
         let expected = storage::RegolithStoreOptions::embedded()
             .with_durability(storage::backends::DurabilityMode::Eventual);
 
         assert_eq!(resolved.engine.get_write_buffer_size(), 256 * 1024);
         assert_eq!(resolved.engine.get_block_cache_size(), 0);
         assert_eq!(format!("{resolved:?}"), format!("{expected:?}"));
+    }
+
+    #[test]
+    fn store_tuning_is_applied_over_the_profile() {
+        let resolved = super::resolve_regolith_options(
+            None,
+            super::StoreProfile::Embedded,
+            storage::StoreTuning::default().with_memory_budget_bytes(64 * 1024 * 1024),
+            storage::backends::DurabilityMode::Immediate,
+        )
+        .unwrap();
+
+        // Half for the cache; the memtable half less four 64 KiB embedded
+        // arena chunks, over six write buffers.
+        assert_eq!(resolved.engine.get_block_cache_size(), 32 * 1024 * 1024);
+        assert_eq!(
+            resolved.engine.get_write_buffer_size(),
+            (32 * 1024 * 1024 - 4 * 64 * 1024) / 6
+        );
+        assert!(resolved.engine.get_cache_index_and_filter_blocks());
+    }
+
+    #[test]
+    fn store_tuning_over_explicit_regolith_options_is_refused() {
+        let refused = |profile, tuning| {
+            super::resolve_regolith_options(
+                Some(storage::RegolithStoreOptions::embedded()),
+                profile,
+                tuning,
+                storage::backends::DurabilityMode::Immediate,
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        let budget = storage::StoreTuning::default().with_memory_budget_bytes(1);
+        for message in [
+            refused(super::StoreProfile::Server, budget),
+            refused(
+                super::StoreProfile::Embedded,
+                storage::StoreTuning::default(),
+            ),
+        ] {
+            assert!(
+                message.contains(
+                    "store tuning and a store profile do not apply over explicit regolith options"
+                ),
+                "{message}"
+            );
+        }
+    }
+
+    /// The refusal holds whichever store the node opens: an on-disk one, and a
+    /// memory one, whose options never read the explicit ones.
+    #[test]
+    fn a_node_refuses_tuning_over_explicit_options_on_disk_and_in_memory() {
+        workers::block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let builder = || {
+                crate::Node::builder()
+                    .with_regolith_options(storage::RegolithStoreOptions::embedded())
+                    .with_store_memory_budget(64 * 1024 * 1024)
+            };
+            for (store, built) in [
+                ("on disk", builder().data_path(dir.path()).build().await),
+                ("in memory", builder().build().await),
+            ] {
+                let message = built.err().map(|error| error.to_string());
+                assert!(
+                    message.as_deref().is_some_and(|message| message.contains(
+                        "store tuning and a store profile do not apply over explicit regolith options"
+                    )),
+                    "{store}: {message:?}"
+                );
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_memory_store_refuses_a_profile_other_than_the_server() {
+        let message = super::memory_store_options(
+            super::StoreProfile::Embedded,
+            storage::StoreTuning::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            message.contains("store profile embedded sizes an on-disk store"),
+            "{message}"
+        );
+        super::memory_store_options(super::StoreProfile::Server, storage::StoreTuning::default())
+            .unwrap();
     }
 
     #[test]

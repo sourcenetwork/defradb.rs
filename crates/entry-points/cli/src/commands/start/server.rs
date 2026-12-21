@@ -3,8 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tracing::{info, warn};
+use tracing::info;
 
+use super::embedding_api_key;
 use super::node::{Node, ServerSetup};
 use super::server_http::HttpServerArgs;
 use crate::config::{AcpDocumentType, Config};
@@ -29,6 +30,7 @@ impl Node {
         zanzibar_store: Arc<dyn acp::ZanzibarStore>,
         node_identity: Option<Arc<identity::RawIdentity>>,
         se_key: Option<[u8; 32]>,
+        store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
         edge: &edge::Edge,
     ) -> Result<ServerSetup> {
@@ -91,39 +93,24 @@ impl Node {
         let mut db_options = db::DbOptions::new()
             .with_max_txn_retries(config.datastore.max_txn_retries)
             .with_vector_memory_budget(config.datastore.vector_memory_budget)
+            .with_max_merge_depth(config.datastore.max_merge_depth)
             .with_pool(pool.clone())
-            .with_development(config.development);
+            .with_development(config.development)
+            .with_store_backups(store_backups);
         if let Some(identity) = node_identity.as_ref() {
             db_options = db_options.with_node_identity_arc(identity.clone());
             info!("Database configured with node identity");
+        } else if let Some(did) = defra_core::signing::find_remote_signer_did() {
+            // A backup this node exports is sealed by the remote signer, not
+            // left unsealed as a node without an identity's is
+            // (`defra.backup.car.seal`).
+            db_options = db_options.with_node_identity_did(did.clone());
+            info!("Database configured with remote signer identity {did}");
         }
-        let embedding_api_key = if config.embedding.api_key_env.is_empty() {
-            String::new()
-        } else {
-            match std::env::var(&config.embedding.api_key_env) {
-                Ok(value) => value,
-                Err(std::env::VarError::NotPresent) => {
-                    if !config.embedding.url.is_empty() || !config.embedding.model.is_empty() {
-                        warn!(
-                            env_var = %config.embedding.api_key_env,
-                            "embedding API key env var is not set; requests will be sent without Authorization header"
-                        );
-                    }
-                    String::new()
-                }
-                Err(std::env::VarError::NotUnicode(_)) => {
-                    warn!(
-                        env_var = %config.embedding.api_key_env,
-                        "embedding API key env var is not valid Unicode; requests will be sent without Authorization header"
-                    );
-                    String::new()
-                }
-            }
-        };
         db_options = db_options
             .with_embedding_url(config.embedding.url.clone())
             .with_embedding_model(config.embedding.model.clone())
-            .with_embedding_api_key(embedding_api_key);
+            .with_embedding_api_key(embedding_api_key(config));
 
         let mut database = db::DB::open_from_arc_with_options(store.clone(), db_options)
             .await
@@ -362,18 +349,6 @@ impl Node {
             .map(|gate| database.start_refused_create_cleanup(gate));
         let owed_drainer = acp_setup.owed_gate.map(|gate| {
             workers::spawn_background(Some(pool), "acp::redrive_owed", move || async move {
-                match gate.redrive_owed().await {
-                    Ok(report) if report.settled > 0 => info!(
-                        settled = report.settled,
-                        failed = report.failed,
-                        "Settled ACP registrations owed from a previous run"
-                    ),
-                    Ok(_) => {}
-                    Err(error) => tracing::warn!(
-                        %error,
-                        "Could not read owed ACP registrations; their documents stay readable only by their creators"
-                    ),
-                }
                 acp::drain_owed_changes(gate).await;
             })
         });

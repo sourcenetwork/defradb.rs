@@ -11,14 +11,13 @@ use schema::{
     CType, ScalarKind, CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_FIELD,
     CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD,
 };
-use storage::RegolithStore;
 
 const SIBLING: &str = "sibling";
 
 pub(super) async fn install(
-    database: &db::DB<RegolithStore>,
-    blocks: &DefraBlockstore<RegolithStore>,
-    handler: &DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    database: &db::DB,
+    blocks: &DefraBlockstore,
+    handler: &DbMergeHandler,
     custom_field: &str,
 ) -> db::Collection {
     let parent = database.get_collection("Article").unwrap().unwrap();
@@ -65,7 +64,11 @@ pub(super) async fn install(
     }));
     let (cid, bytes) = put(
         blocks,
-        Block::new(CrdtDelta::CollectionDefinition(payload), vec![], links),
+        Block::new(
+            CrdtDelta::CollectionDefinition(Box::new(payload)),
+            vec![],
+            links,
+        ),
     )
     .await;
     let outcome = handler
@@ -93,7 +96,7 @@ pub(super) async fn install(
 }
 
 pub(super) async fn encrypted_sibling(
-    blocks: &DefraBlockstore<RegolithStore>,
+    blocks: &DefraBlockstore,
     collection: &db::Collection,
     encryption: &Encryption,
     encryption_cid: Cid,
@@ -120,7 +123,7 @@ pub(super) async fn encrypted_sibling(
     DAGLink::new(SIBLING, cid)
 }
 
-async fn put(blocks: &DefraBlockstore<RegolithStore>, block: Block) -> (Cid, Vec<u8>) {
+async fn put(blocks: &DefraBlockstore, block: Block) -> (Cid, Vec<u8>) {
     let bytes = block.to_dag_cbor().unwrap();
     let cid = generate_cid_from_bytes(&bytes).unwrap();
     blocks.put(&cid, &bytes).await.unwrap();

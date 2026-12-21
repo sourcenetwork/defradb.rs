@@ -17,6 +17,7 @@ sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+mantra-macros = "0.9"
 proptest.workspace = true
 workers = { path = "../workers" }
 

@@ -51,7 +51,7 @@ fn schema() -> CollectionVersion {
 }
 
 /// Writes `count` documents and returns their short ids paired with titles.
-async fn populate(db: &DB<RegolithStore>, count: usize) -> Vec<(u64, String)> {
+async fn populate(db: &DB, count: usize) -> Vec<(u64, String)> {
     let txn = db.new_txn(false).await.unwrap();
     let mut written = Vec::new();
     {

@@ -20,6 +20,8 @@ pub enum ScenarioError {
     Exhausted,
     #[error("{0}")]
     Process(#[from] crate::process::StartError),
+    #[error(transparent)]
+    Launcher(#[from] crate::launcher::Error),
     #[error("this test binary: {0}")]
     CrashExecutable(#[source] std::io::Error),
     #[error("start the node's process: {0}")]
@@ -47,6 +49,23 @@ pub enum ScenarioError {
     CrashGone,
     #[error("the node's process exited with {0}")]
     CrashExited(std::process::ExitStatus),
+    #[error("missing connections {peers:?}: {reason}")]
+    MissingConnections {
+        peers: rapidhash::RapidHashSet<String>,
+        #[source]
+        reason: crate::nodes::EventWaitError,
+    },
+    #[error("{peer} connected again within {window:?}")]
+    Reconnected {
+        peer: String,
+        window: std::time::Duration,
+    },
+    #[error("could not watch for reconnections from {peers:?}: {reason}")]
+    ReconnectWatch {
+        peers: rapidhash::RapidHashSet<String>,
+        #[source]
+        reason: crate::nodes::EventWaitError,
+    },
     #[error("missing disconnections {peers:?}: {reason}")]
     MissingDisconnections {
         peers: rapidhash::RapidHashSet<String>,

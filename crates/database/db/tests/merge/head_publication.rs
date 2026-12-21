@@ -13,7 +13,7 @@ use storage::RegolithStore;
 
 /// Every live name of every document head set, and how many keys the
 /// headstore holds under `/r/`.
-async fn heads(db: &DB<RegolithStore>) -> (Vec<Vec<u8>>, usize) {
+async fn heads(db: &DB) -> (Vec<Vec<u8>>, usize) {
     let txn = db.new_txn(true).await.unwrap();
     let view = txn.headstore().unwrap();
     let mut names = Vec::new();
@@ -38,11 +38,7 @@ async fn heads(db: &DB<RegolithStore>) -> (Vec<Vec<u8>>, usize) {
     (names, stored)
 }
 
-async fn merge(
-    db: &Arc<DB<RegolithStore>>,
-    blocks: &Arc<DefraBlockstore<RegolithStore>>,
-    block: &MergeBlock,
-) {
+async fn merge(db: &Arc<DB>, blocks: &Arc<DefraBlockstore>, block: &MergeBlock) {
     DbMergeHandler::new(db.clone(), blocks.clone())
         .handle_block(
             &block.cid,

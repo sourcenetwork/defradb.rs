@@ -117,7 +117,15 @@ pub use wipe::{check as check_wipe, wipe, WipeTarget};
 // Re-export commonly used types for convenience.
 #[cfg(not(target_arch = "wasm32"))]
 pub use backends::start_pool;
-pub use backends::{with_worker_io, RegolithStore, RegolithStoreOptions, WorkerIo};
+#[cfg(not(target_arch = "wasm32"))]
+pub use backends::{
+    restore_store_backup, ListedStoreBackup, StoreBackup, StoreBackupError, StoreBackupTurn,
+    StoreBackups, STORE_RESTORE_MARKER,
+};
+pub use backends::{
+    with_worker_io, MemoryBudget, RegolithStore, RegolithStoreOptions, StoreProfile, StoreTuning,
+    WorkerIo, MIN_STORE_MEMORY_BUDGET,
+};
 pub use corekv::{
     Error, IterOptions, Iterator, KvPair, Reader, ReaderWriter, Result, Store, Txn, Writer,
 };

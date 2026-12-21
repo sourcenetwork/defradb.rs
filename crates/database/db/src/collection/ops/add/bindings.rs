@@ -2,10 +2,7 @@
 
 use super::*;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// Refuse a binding the collection cannot honour: see
     /// [`schema::check_policy_bindings`] for what the schema must say, and
     /// [`acp::validate_relation_binding`] for what the policy must say. The

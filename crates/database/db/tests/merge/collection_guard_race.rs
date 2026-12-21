@@ -13,7 +13,7 @@ use storage::RegolithStore;
 
 const CREATOR: &str = "did:key:merge-guard-test";
 
-type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+type Handler = DbMergeHandler;
 
 const GUARD_RACE_SDL: &str = "type GuardRace @branchable { body: String }";
 

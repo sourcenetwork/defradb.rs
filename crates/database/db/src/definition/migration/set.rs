@@ -2,7 +2,7 @@
 
 use lens::{LensConfig, TransformId};
 use schema::CollectionSource;
-use storage::corekv::{Key, OnCommit, Store};
+use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{CollectionKey, CollectionVersionKey};
 use tracing::instrument;
 
@@ -18,10 +18,7 @@ pub(crate) struct SetMigrationInTxnOutcome {
     pub(crate) config: LensConfig,
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Set a migration between two schema versions.
     ///
     /// This registers a lens transform that will be applied to documents
@@ -53,29 +50,68 @@ where
         context: &defra_core::RequestContext,
         config: LensConfig,
     ) -> Result<TransformId> {
-        self.check_node_access_as(context, acp::nac::NodePermission::MigrationSet)
-            .await?;
-        let lens = self.prepare_lens(config).await?;
+        let check_txn = self.new_txn(true).await?;
+        let precheck = self
+            .check_migration_access_in_txn(
+                context,
+                &check_txn,
+                &config.source_collection_version_id,
+                &config.destination_collection_version_id,
+            )
+            .await;
+        let _ = check_txn.discard();
+        precheck?;
         let txn = self.new_txn(false).await?;
+        let staged = self.stage_migration_in_txn_as(context, &txn, config).await;
+        let transform_id = match staged {
+            Ok(transform_id) => transform_id,
+            Err(error) => {
+                let _ = txn.discard();
+                return Err(error);
+            }
+        };
+        txn.commit().await?;
+        self.bump_migration_generation();
+        self.settle_owed_reindexes_after_commit().await;
+
+        Ok(transform_id)
+    }
+
+    /// [`Self::set_migration_as`]'s check and write, both in `txn`, so they
+    /// commit together: `set-migration` is decided in the transaction that
+    /// writes the migration, and the caller adds its own check to the same
+    /// transaction (`crate::backup::car_import`). The caller commits, then
+    /// bumps the migration generation and settles what is owed, as
+    /// [`Self::set_migration_as`] does.
+    pub(crate) async fn stage_migration_in_txn_as(
+        &self,
+        context: &defra_core::RequestContext,
+        txn: &DbTxn,
+        config: LensConfig,
+    ) -> Result<TransformId> {
+        self.check_migration_access_in_txn(
+            context,
+            txn,
+            &config.source_collection_version_id,
+            &config.destination_collection_version_id,
+        )
+        .await?;
+        let lens = self.prepare_lens(config).await?;
         let SetMigrationInTxnOutcome {
             transform_id,
             updated_destination: dst_col,
             ..
         } = self
-            .stage_migration(&txn, self.lens_store().as_ref(), lens)
+            .stage_migration(txn, self.lens_store().as_ref(), lens)
             .await?;
         let collection_name = dst_col.name.clone();
         let dest_version_id = dst_col.version_id.clone();
 
         if !collection_name.is_empty() {
-            let cached_collection = crate::collection::Collection::load_index_actions(
-                dst_col.clone(),
-                &txn.systemstore()?,
-            )
-            .await?;
+            let cached_collection =
+                crate::collection::Collection::load_index_actions(dst_col, &txn.systemstore()?)
+                    .await?;
             let collections = std::sync::Arc::clone(&self.collections);
-            let collection_name = collection_name.clone();
-            let dest_version_id = dest_version_id.clone();
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                 collections.rcu(|old| {
                     let mut cache = old.clone();
@@ -95,10 +131,6 @@ where
                 });
             })))?;
         }
-        txn.commit().await?;
-        self.bump_migration_generation();
-        self.settle_owed_reindexes_after_commit().await;
-
         Ok(transform_id)
     }
 
@@ -116,7 +148,7 @@ where
     /// [`Self::set_migration_in_txn_as`] for `identity`, or for the identity acting in [`defra_core::RequestContext::ambient`] when there is none.
     pub async fn set_migration_in_txn(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         config: LensConfig,
         identity: Option<&identity::Did>,
     ) -> Result<TransformId> {
@@ -127,33 +159,111 @@ where
     pub async fn set_migration_in_txn_as(
         &self,
         context: &defra_core::RequestContext,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         config: LensConfig,
     ) -> Result<TransformId> {
-        self.check_node_access_as(context, acp::nac::NodePermission::MigrationSet)
-            .await?;
-        self.set_migration_in_txn_with_store(txn, self.lens_store().clone(), config)
+        self.set_migration_in_txn_with_store(txn, context, self.lens_store().clone(), config)
             .await
             .map(|outcome| outcome.transform_id)
     }
 
-    #[instrument(skip(self, txn, lens_store, config), fields(
+    #[instrument(skip(self, txn, context, lens_store, config), fields(
         source = %config.source_collection_version_id,
         dest = %config.destination_collection_version_id
     ))]
     pub(crate) async fn set_migration_in_txn_with_store(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
         lens_store: std::sync::Arc<dyn lens::TransformStore>,
         config: LensConfig,
     ) -> Result<SetMigrationInTxnOutcome> {
+        self.check_migration_access_in_txn(
+            context,
+            txn,
+            &config.source_collection_version_id,
+            &config.destination_collection_version_id,
+        )
+        .await?;
         let lens = self.prepare_lens(config).await?;
         self.stage_migration(txn, lens_store.as_ref(), lens).await
     }
 
+    /// Check `set-migration` in `txn` against the collection of `source_version_id`
+    /// first and then `dest_version_id` (`defra.acp.nac_collection_scope.set_migration`).
+    ///
+    /// A version unknown locally (or a placeholder) has no collection arm, so
+    /// it is decided on the node object: when only one side is known, that
+    /// side is checked on its collection and the unknown side needs
+    /// `set-migration` node-wide; when neither is known, `set-migration` is
+    /// checked on the node object alone.
+    async fn check_migration_access_in_txn(
+        &self,
+        context: &defra_core::RequestContext,
+        txn: &DbTxn,
+        source_version_id: &str,
+        dest_version_id: &str,
+    ) -> Result<()> {
+        let (src_cid, dst_cid) = {
+            let systemstore = txn.systemstore()?;
+            let src = known_collection_id_for_version(&systemstore, source_version_id).await?;
+            let dst = known_collection_id_for_version(&systemstore, dest_version_id).await?;
+            (src, dst)
+        };
+        match (src_cid.as_deref(), dst_cid.as_deref()) {
+            (Some(src), Some(dst)) => {
+                self.check_collection_access_in_txn(
+                    context,
+                    txn.acpstore()?,
+                    src,
+                    acp::nac::NodePermission::MigrationSet,
+                )
+                .await?;
+                if dst != src {
+                    self.check_collection_access_in_txn(
+                        context,
+                        txn.acpstore()?,
+                        dst,
+                        acp::nac::NodePermission::MigrationSet,
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
+            // Fail closed: a version no build has produced has no collection
+            // behind it, so the known side is still checked and the unknown
+            // side needs `set-migration` node-wide. Checking only the known
+            // side would let a collection's owner reach a collection it holds
+            // nothing on (`defra.acp.nac_collection_scope.set_migration`).
+            (Some(cid), None) | (None, Some(cid)) => {
+                self.check_collection_access_in_txn(
+                    context,
+                    txn.acpstore()?,
+                    cid,
+                    acp::nac::NodePermission::MigrationSet,
+                )
+                .await?;
+                self.check_node_access_in_txn(
+                    context,
+                    txn.acpstore()?,
+                    acp::nac::NodePermission::MigrationSet,
+                )
+                .await
+            }
+            (None, None) => {
+                self.check_node_access_in_txn(
+                    context,
+                    txn.acpstore()?,
+                    acp::nac::NodePermission::MigrationSet,
+                )
+                .await
+            }
+        }
+    }
+
     async fn stage_migration(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         lens_store: &dyn lens::TransformStore,
         lens: PreparedLens,
     ) -> Result<SetMigrationInTxnOutcome> {
@@ -180,11 +290,12 @@ where
                 })?,
                 None => {
                     let mut placeholder = create_orphan_placeholder(&source_version_id, "", "");
-                    placeholder.root_id = crate::collection::ensure_persisted_collection_short_id(
-                        &systemstore,
-                        &placeholder.collection_id,
-                    )
-                    .await?;
+                    placeholder.root_id = self
+                        .ensure_persisted_collection_short_id(
+                            &systemstore,
+                            &placeholder.collection_id,
+                        )
+                        .await?;
                     let data = serde_json::to_vec(&placeholder).map_err(|e| {
                         Error::collection_schema_json(
                             format!(
@@ -224,11 +335,12 @@ where
                         &source_col.name,
                         &source_col.collection_id,
                     );
-                    placeholder.root_id = crate::collection::ensure_persisted_collection_short_id(
-                        &systemstore,
-                        &placeholder.collection_id,
-                    )
-                    .await?;
+                    placeholder.root_id = self
+                        .ensure_persisted_collection_short_id(
+                            &systemstore,
+                            &placeholder.collection_id,
+                        )
+                        .await?;
                     let data = serde_json::to_vec(&placeholder).map_err(|e| {
                         Error::collection_schema_json(
                             format!(
@@ -248,18 +360,14 @@ where
             crate::chunk::ensure_admin_changeable(&dst_col)?;
 
             if !source_col.collection_id.is_empty() {
-                source_col.root_id = crate::collection::ensure_persisted_collection_short_id(
-                    &systemstore,
-                    &source_col.collection_id,
-                )
-                .await?;
+                source_col.root_id = self
+                    .ensure_persisted_collection_short_id(&systemstore, &source_col.collection_id)
+                    .await?;
             }
             if !dst_col.collection_id.is_empty() {
-                dst_col.root_id = crate::collection::ensure_persisted_collection_short_id(
-                    &systemstore,
-                    &dst_col.collection_id,
-                )
-                .await?;
+                dst_col.root_id = self
+                    .ensure_persisted_collection_short_id(&systemstore, &dst_col.collection_id)
+                    .await?;
             }
 
             (source_col, dst_col)
@@ -373,4 +481,29 @@ where
             config: lens.config,
         })
     }
+}
+
+/// The stable collection ID that owns `version_id` locally, or `None` when
+/// `version_id` is unknown or only a placeholder.
+async fn known_collection_id_for_version(
+    systemstore: &datastore::NamespaceView,
+    version_id: &str,
+) -> Result<Option<String>> {
+    if version_id.is_empty() {
+        return Ok(None);
+    }
+    let key = CollectionKey::new(version_id);
+    let Some(data) = systemstore.get(&key.bytes()).await.map_err(Error::from)? else {
+        return Ok(None);
+    };
+    let version: schema::CollectionVersion = serde_json::from_slice(&data).map_err(|e| {
+        Error::collection_schema_json(
+            format!("failed to deserialize schema version '{version_id}'"),
+            e,
+        )
+    })?;
+    Ok(
+        (!version.is_placeholder && !version.collection_id.is_empty())
+            .then_some(version.collection_id),
+    )
 }

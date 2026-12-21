@@ -20,10 +20,7 @@ const PARAGRAPHS: usize = 20;
 const DIMENSIONS: usize = 16;
 const LIMIT: usize = 10;
 
-type Runner = QueryRunner<
-    LensedAutoCommitFetcher<storage::RegolithStore>,
-    DbTransactionRegistry<storage::RegolithStore>,
->;
+type Runner = QueryRunner;
 
 /// A deterministic vector for `text`, so every run ranks the same articles.
 fn vector_of(text: &str) -> Vec<f64> {

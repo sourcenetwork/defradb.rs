@@ -13,6 +13,7 @@ mod sections;
 mod signing;
 mod types;
 mod workers;
+pub(crate) mod yaml_value;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,11 +24,13 @@ use crate::cli::Cli;
 use crate::error::{Error, Result};
 
 // Re-export types and sections for external use
+pub use removed_keys::PendingNetError;
 pub use sections::{
     AcpConfig, ApiConfig, DatastoreConfig, EmbeddingConfig, KeyringConfig, LogConfig, NetConfig,
 };
-pub use types::{AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput};
+pub use types::{AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput, StoreProfile};
 pub use workers::WorkersConfig;
+pub use yaml_value::{ConfigSerializeError, ConfigYamlError};
 // KeyringBackend is available but not currently used externally
 #[allow(unused_imports)]
 pub use types::KeyringBackend;
@@ -55,10 +58,24 @@ pub struct Config {
     /// The worker pool the data path runs on.
     #[serde(default)]
     pub workers: WorkersConfig,
-    /// One message per key `config.yaml` set that defradb.rs ignores, a Go
-    /// key or a removed one of its own, logged once logging is up.
+    /// Warnings about ignored or migrated config keys, logged once logging is up.
     #[serde(skip)]
     pub ignored_keys: Vec<String>,
+    /// A `net` setting the file's legacy migration could not read, kept until
+    /// a start flag has had its say (`defra.cli.config.legacy_rust_net`).
+    #[serde(skip)]
+    pub pending_net_errors: Vec<PendingNetError>,
+}
+
+/// A `net` setting a `defradb start` flag can replace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NetSetting {
+    /// `net.pinc_allowed_peers` (`--pinc-allowed-peers`).
+    Allowlist,
+    /// `net.pinc_bind_addr` (`--pinc-bind-addr`).
+    BindAddr,
+    /// `net.pinc_bind_port` (`--pinc-bind-port`).
+    BindPort,
 }
 
 fn default_replicator_retry_intervals() -> Vec<u32> {
@@ -82,8 +99,17 @@ impl Default for Config {
             replicator_retry_intervals: default_replicator_retry_intervals(),
             workers: WorkersConfig::default(),
             ignored_keys: Vec::new(),
+            pending_net_errors: Vec::new(),
         }
     }
+}
+
+/// Whether a `config.yaml` body sets `section.key`, whatever its value: the
+/// loaded config cannot tell a key written as its default from one left out.
+pub fn config_names(body: &str, section: &str, key: &str) -> bool {
+    yaml_value::parse_yaml_value(body)
+        .ok()
+        .is_some_and(|file| file.get(section).and_then(|s| s.get(key)).is_some())
 }
 
 impl Config {
@@ -117,7 +143,8 @@ impl Config {
         // `defradb start` applies its own network flags next and checks the
         // whole config they leave (`StartArgs::apply_to_config`), so the
         // file's network settings are checked there: a flag that replaces
-        // one, or `--no-p2p`, starts the node.
+        // one, or `--no-p2p`, starts the node. A legacy `net` value the
+        // loader could not read is checked there for the same reason.
         match cli.command {
             crate::cli::Command::Start(_) => config.validate_all_but_net()?,
             _ => config.validate()?,
@@ -126,10 +153,43 @@ impl Config {
         Ok(config)
     }
 
-    /// Validate the complete configuration
+    /// Validate the complete configuration. Store sizing is checked where a
+    /// command opens the store, after `start` has applied its own flags, so a
+    /// valid flag can replace an invalid value in `config.yaml`.
     pub fn validate(&self) -> Result<()> {
         self.validate_all_but_net()?;
+        // A value the file's migration could not read is reported with the
+        // migration's words, before the endpoint check reads the effective
+        // one: a flag replaces it rather than re-describing it.
+        self.check_pending_net()?;
         self.net.validate()
+    }
+
+    /// Report a `net` setting the file's legacy migration could not read.
+    ///
+    /// The check happens here, on the config the flags leave, so a flag for
+    /// the same setting starts the node anyway
+    /// (`defra.cli.config.legacy_rust_net`).
+    fn check_pending_net(&self) -> Result<()> {
+        // With P2P off no `net` setting is in effect, as `NetConfig::validate`
+        // holds.
+        if self.net.p2p_disabled {
+            return Ok(());
+        }
+        match self.pending_net_errors.first() {
+            Some(pending) => Err(Error::ParseConfig {
+                path: pending.path.clone(),
+                source: ConfigYamlError::Invalid(pending.message.clone()),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Take `setting` from a flag, so the file's value no longer decides: a
+    /// failure the loader kept for it does not fail the start.
+    pub(crate) fn net_setting_replaced(&mut self, setting: NetSetting) {
+        self.pending_net_errors
+            .retain(|pending| pending.key != setting);
     }
 
     /// Validate every section but `net`.
@@ -176,16 +236,21 @@ impl Config {
             source: e,
         })?;
 
-        let parse_error = |source| Error::ParseConfig {
-            path: path.to_path_buf(),
-            source,
-        };
-        let mut value: serde_yaml::Value = serde_yaml::from_str(&contents).map_err(parse_error)?;
+        let mut value =
+            yaml_value::parse_yaml_value(&contents).map_err(|source| Error::ParseConfig {
+                path: path.to_path_buf(),
+                source: ConfigYamlError::from(source),
+            })?;
         let mut ignored_keys = go_layout::apply(&mut value);
-        removed_keys::apply(&mut value, &mut ignored_keys);
-        let config: Self = serde_yaml::from_value(value).map_err(parse_error)?;
+        let mut pending_net_errors = Vec::new();
+        removed_keys::apply(&mut value, path, &mut ignored_keys, &mut pending_net_errors);
+        let config: Self = value.into_typed().map_err(|source| Error::ParseConfig {
+            path: path.to_path_buf(),
+            source: ConfigYamlError::from(source),
+        })?;
         Ok(Self {
             ignored_keys,
+            pending_net_errors,
             ..config
         })
     }
@@ -269,6 +334,10 @@ impl Config {
             self.acp.vera_address = addr.clone();
         }
         #[cfg(feature = "vera")]
+        if let Some(seconds) = cli.vera_trust_period {
+            self.acp.vera_trust_period = seconds;
+        }
+        #[cfg(feature = "vera")]
         if let Some(ref key) = cli.vera_consensus_key {
             self.acp.vera_consensus_key = key.clone();
         }
@@ -310,6 +379,13 @@ impl Config {
             self.keyring.path = rootdir.join(&self.keyring.path).display().to_string();
         }
 
+        // The hub CA a `wss://` carrier is trusted with
+        if let Some(ca) = &self.net.pinc_hub_ca {
+            if !ca.is_absolute() {
+                self.net.pinc_hub_ca = Some(rootdir.join(ca));
+            }
+        }
+
         // API key paths
         if !self.api.pubkey_path.is_empty() && !Path::new(&self.api.pubkey_path).is_absolute() {
             self.api.pubkey_path = rootdir.join(&self.api.pubkey_path).display().to_string();
@@ -331,7 +407,7 @@ impl Config {
 
         let config_path = self.rootdir.join("config.yaml");
         if !config_path.exists() {
-            let yaml = serde_yaml::to_string(&Self::default())?;
+            let yaml = yaml_value::serialize_yaml(&Self::default())?;
             fs::write(&config_path, yaml).map_err(|e| Error::WriteConfig {
                 path: config_path,
                 source: e,
@@ -346,6 +422,16 @@ impl Config {
             PathBuf::from(&self.datastore.path)
         } else {
             self.rootdir.join(&self.datastore.path)
+        }
+    }
+
+    /// The full path of the store backup directory; none when
+    /// `datastore.backup_path` is empty (`defra.backup.store`).
+    pub fn backup_path(&self) -> Option<PathBuf> {
+        let path = Path::new(&self.datastore.backup_path);
+        match path.as_os_str().is_empty() {
+            true => None,
+            false => Some(self.rootdir.join(path)),
         }
     }
 

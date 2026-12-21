@@ -330,16 +330,9 @@ impl Planner {
             }
         }
 
-        let mut child_scope_path = scope_path.to_vec();
-        child_scope_path.push(output_name);
-        child_plan = self.add_bm25_nodes(
-            child_plan,
-            nested_select,
-            &child_scan_mapping,
-            &child_scope_path,
-        )?;
-
-        // Filter and check access before scoring, so a hidden child is never scored.
+        // Filter and check access before the BM25 nodes, so a row the reader
+        // cannot read never reaches them: what a node reports of its search is
+        // then only the reader's own.
         let (row_filter, alias_filter) = match &combined_filter {
             Some(filter) => filter.split_for_scores(),
             None => (None, None),
@@ -351,7 +344,19 @@ impl Planner {
         }
 
         // Insert ACP permission filter for the child collection (if ACP-protected).
-        child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection, None);
+        let (gated_plan, reads_gated) =
+            self.wrap_reporting_gate(child_plan, &target_collection, None);
+        child_plan = gated_plan;
+
+        let mut child_scope_path = scope_path.to_vec();
+        child_scope_path.push(output_name);
+        child_plan = self.add_bm25_nodes(
+            child_plan,
+            nested_select,
+            &child_scan_mapping,
+            &child_scope_path,
+            reads_gated,
+        )?;
 
         child_plan = self.add_similarity_nodes(
             child_plan,

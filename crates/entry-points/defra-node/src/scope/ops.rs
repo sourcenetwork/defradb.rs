@@ -264,6 +264,22 @@ macro_rules! transactional_ops {
                 relation: &str,
                 target: &str,
             ) -> crate::Result<bool>;
+
+            /// Give `target_actor` (a named DID) `relation` (`reader` only) on
+            /// `collection`; whether it existed already.
+            fn add_nac_collection_relationship(
+                collection: &str,
+                relation: &str,
+                target_actor: &str,
+            ) -> crate::Result<bool>;
+
+            /// Take `relation` (`reader` only) on `collection` from
+            /// `target_actor` (a named DID); whether it was there.
+            fn delete_nac_collection_relationship(
+                collection: &str,
+                relation: &str,
+                target_actor: &str,
+            ) -> crate::Result<bool>;
         }
     };
 }
@@ -341,19 +357,41 @@ macro_rules! standalone_ops {
             /// Every action the node runs or has run, such as index builds.
             fn list_actions() -> crate::Result<Vec<defra_core::ActionExecution>>;
 
-            /// The documents of `collections` (every collection when empty)
-            /// as the JSON a backup file holds. Go's `BasicExport`.
-            fn export_backup(collections: &[String], pretty: bool) -> crate::Result<String>;
+            /// A block backup of `options.collections` (every collection
+            /// when empty), read a chunk at a time as it is written
+            /// (`defra.backup.car.export`). Every refusal comes here,
+            /// before the file's first byte.
+            #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+            fn export_backup(
+                options: db::backup::ExportOptions,
+            ) -> crate::Result<db::backup::BackupStream>;
 
             /// Every key of the node's store, one line each naming its
             /// namespace, the key and its value's size. Go's `PrintDump`, with
             /// the `read-document` check its HTTP route applies.
             fn print_dump() -> crate::Result<Vec<String>>;
 
-            /// Import the documents of backup `data`; they get new document
-            /// IDs, as Go's import gives them. One admitted request, run to
-            /// its end if its caller stops waiting. Go's `BasicImport`.
-            fn import_backup(data: &str) -> crate::Result<()>;
+            /// Starts a block backup import (`defra.backup.car.import`):
+            /// push the file into the upload, then finish it. Every refusal
+            /// comes here, before the file's first byte is read.
+            #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+            fn import_backup() -> crate::Result<db::backup::BackupUpload>;
+
+            /// Back the node's whole store up into its backup directory,
+            /// and describe the backup (`defra.backup.store.create`). The
+            /// copy runs off the database's workers.
+            #[cfg(not(target_arch = "wasm32"))]
+            fn create_store_backup() -> crate::Result<db::backup::ListedStoreBackup>;
+
+            /// Every backup in the node's backup directory, oldest first
+            /// (`defra.backup.store.list`).
+            #[cfg(not(target_arch = "wasm32"))]
+            fn list_store_backups() -> crate::Result<Vec<db::backup::ListedStoreBackup>>;
+
+            /// Delete every backup in the node's backup directory but the
+            /// `keep` newest (`defra.backup.store.purge`).
+            #[cfg(not(target_arch = "wasm32"))]
+            fn purge_store_backups(keep: usize) -> crate::Result<()>;
 
             /// What `actor` still owes the remote document ACP provider, for
             /// that actor or the node's principal.

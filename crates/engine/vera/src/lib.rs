@@ -1,14 +1,19 @@
 mod dac;
 mod decisions;
+mod foreign;
 mod provider;
 mod tuning;
 pub mod vera_rs;
+mod ws_url;
 
 /// A result from a Vera provider operation.
 pub type Result<Value, Error = ProviderError> = std::result::Result<Value, Error>;
 
 pub use acp::PolicyNonce;
 pub use dac::VeraDocumentACP;
+#[cfg(not(target_arch = "wasm32"))]
+pub use foreign::ForeignHome;
+pub use foreign::{ForeignPolicies, ForeignPolicyClaims};
 pub use provider::{
     owed_request_digest, AcpLightClientStatus, ActorRelationshipQuery, AssignmentPosition,
     AssignmentQuery, CertifiedAssignments, ObjectRegistration, OwedCall, OwedRequestOutcome,
