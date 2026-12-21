@@ -76,23 +76,21 @@ jobs:
               const runs = (await list({ workflow_id: 'ci.yml', event: 'merge_group' }))
                 .filter((run) => queueBranch.test(run.head_branch || ''));
               // Event processing can still create this run's record after a quick
-              // re-enqueue's run, and a run created within the same whole second
-              // as the dequeue can belong to the re-enqueue. When the PR is back
-              // in the queue, only a run created since its current entry was
-              // enqueued is live; the removed entry's run predates it.
+              // re-enqueue's run, and whole-second timestamps cannot tell two
+              // runs in one second apart. When the PR is back in the queue, the
+              // run on its current entry's merge-group commit is live: keep that
+              // one, cancel every other run of this PR.
               const { repository: { pullRequest } } = await github.graphql(
                 `query($owner: String!, $repo: String!, $number: Int!) {
                   repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-                    isInMergeQueue mergeQueueEntry { enqueuedAt }
+                    isInMergeQueue mergeQueueEntry { headCommit { oid } }
                   } }
                 }`,
                 { ...context.repo, number: pr.number },
               );
-              const requeuedAt = pullRequest.isInMergeQueue && pullRequest.mergeQueueEntry?.enqueuedAt
-                ? new Date(pullRequest.mergeQueueEntry.enqueuedAt)
-                : null;
+              const liveHead = pullRequest.isInMergeQueue ? pullRequest.mergeQueueEntry?.headCommit?.oid : null;
               await cancel(runs.filter((run) =>
-                run.id < context.runId && (!requeuedAt || new Date(run.created_at) < requeuedAt) && once(run)));
+                run.id < context.runId && run.head_sha !== liveHead && once(run)));
             } else {
               // The close happened at closed_at; a quick reopen's run is created
               // at or after that whole second, unlike this job's own created_at,
@@ -108,7 +106,7 @@ jobs:
               // whether the fork was deleted before or after the event. Never a reopen's
               // after the close.
               const repo = pr.head.repo?.full_name;
-              const fork = !pr.head.repo || pr.head.repo.fork === true;
+              const fork = !repo || repo !== `${context.repo.owner}/${context.repo.repo}`;
               await cancel(runs.filter((run) =>
                 ((repo !== undefined && run.head_repository?.full_name === repo) ||
                   (fork && !run.head_repository && run.head_sha === pr.head.sha)) &&

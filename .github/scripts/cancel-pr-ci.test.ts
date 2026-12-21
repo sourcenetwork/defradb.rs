@@ -39,7 +39,7 @@ function api(
   finished: number[],
   cancelled: number[],
   failWith?: ErrorSpec,
-  queuedAt: string | null = null,
+  liveHead: string | null = null,
 ) {
   const status = new Map(runs.map((run) => [run.id, run.status]));
   let queries = 0;
@@ -77,8 +77,8 @@ function api(
     graphql: async () => ({
       repository: {
         pullRequest: {
-          isInMergeQueue: queuedAt !== null,
-          mergeQueueEntry: queuedAt !== null ? { enqueuedAt: queuedAt } : null,
+          isInMergeQueue: liveHead !== null,
+          mergeQueueEntry: liveHead !== null ? { headCommit: { oid: liveHead } } : null,
         },
       },
     }),
@@ -91,13 +91,13 @@ async function cancel(
   action: string,
   pr: Pr,
   runs: Run[],
-  opts: { finished?: number[]; failWith?: ErrorSpec; reason?: string; queuedAt?: string | null; runId?: number } = {},
+  opts: { finished?: number[]; failWith?: ErrorSpec; reason?: string; liveHead?: string | null; runId?: number } = {},
 ) {
   const cancelled: number[] = [];
   const logs: string[] = [];
   await runCancel(
     { eventName: "pull_request_target", payload: { action, pull_request: pr, reason: opts.reason }, repo: { owner: "o", repo: "r" }, runId: opts.runId ?? 99 },
-    api(runs, opts.finished ?? [], cancelled, opts.failWith, opts.queuedAt ?? null),
+    api(runs, opts.finished ?? [], cancelled, opts.failWith, opts.liveHead ?? null),
     { info: (line: string) => logs.push(line) },
   );
   return { cancelled, logs };
@@ -156,36 +156,39 @@ test("dequeued cancels a stacked PR's queue run on main", async () => {
   expect(cancelled).toEqual([12]);
 });
 
-test("dequeued leaves the run of a re-enqueue created after it", async () => {
-  const { cancelled } = await cancel("dequeued", pr(), [
-    run(50, {}),
-    run(151, { status: "queued", head_branch: "gh-readonly-queue/main/pr-42-fff111", created_at: eventAt }),
-  ]);
-  expect(cancelled).toEqual([50]);
-});
-
-test("dequeued keeps the live run of a re-enqueue that started in the same second", async () => {
-  // Dequeue at 12:00:00.4, re-enqueue at 12:00:00.9: the new run's id can be
-  // below this job's id when event processing lags, and its created_at is the
-  // same whole second as the enqueue. Only the run created since the PR was
-  // re-enqueued is live.
+test("dequeued keeps the run on the current entry's merge-group commit", async () => {
+  // The new run's created_at is the same second as the re-enqueue, or even
+  // before this job's record; its commit is the current entry's merge-group
+  // commit, so it is the live run and is kept.
   const { cancelled } = await cancel(
     "dequeued",
     pr(),
     [
-      run(50, {}),
-      run(80, { status: "queued", head_branch: "gh-readonly-queue/main/pr-42-fff000", created_at: eventAt }),
+      run(50, { head_sha: "old" }),
+      run(80, { status: "queued", head_sha: "live", created_at: eventAt }),
     ],
-    { queuedAt: eventAt },
+    { liveHead: "live" },
   );
   expect(cancelled).toEqual([50]);
 });
 
 test("dequeued cancels the removed run while the re-enqueued run does not exist yet", async () => {
   // The PR is back in the queue, but its new entry's run has not been created
-  // (or already finished): the only matching run is the removed entry's.
-  const { cancelled } = await cancel("dequeued", pr(), [run(50, {})], { queuedAt: eventAt });
+  // (or already finished): the only matching run is the removed entry's, on a
+  // different merge-group commit.
+  const { cancelled } = await cancel("dequeued", pr(), [run(50, { head_sha: "old" })], { liveHead: "live" });
   expect(cancelled).toEqual([50]);
+});
+
+test("dequeued leaves runs created after this workflow's own run", async () => {
+  // Run ids above this job's belong to a later event, whatever their timestamp.
+  const { cancelled } = await cancel(
+    "dequeued",
+    pr(),
+    [run(151, { created_at: "2026-12-16T11:30:00Z" })],
+    { runId: 70 },
+  );
+  expect(cancelled).toEqual([]);
 });
 
 test("dequeued by a successful merge leaves its passing queue run alone", async () => {
