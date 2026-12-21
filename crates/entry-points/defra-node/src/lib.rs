@@ -852,9 +852,11 @@ impl Node {
     /// rides the connection the two nodes share; with none open, this dials
     /// one just as `connect_peer` does, which then serves both nodes' streams.
     /// The protocol's deadline bounds the opener as well as the handler,
-    /// within a small scheduling margin: when it passes, pending reads and writes fail with
-    /// `defra_pinc::Error::StreamDeadline` and the stream is reset with
-    /// `defra_pinc::RESET_CANCELLED`.
+    /// counted from the stream's opening (after any dial) within a small
+    /// scheduling margin: when it passes, the stream is reset with
+    /// `defra_pinc::RESET_CANCELLED`, and once what already arrived is read,
+    /// reads and writes fail with the peer's reset if one arrived first, and
+    /// with `defra_pinc::Error::StreamDeadline` otherwise.
     #[cfg(feature = "p2p")]
     pub async fn open_p2p_stream(
         &self,

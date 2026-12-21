@@ -13,33 +13,44 @@
 \*
 \* What can happen: the application makes attempts, each finding room for its
 \* pumps or not, until one opens or the attempts run out. An opened stream
-\* waits while its peer is silent; time advances until the opener's deadline
-\* fires, or forever when the deadline is missing.
+\* arms its deadline timer (unless the bug leaves it out) and time passes.
+\* The stream may finish on its own first, which drops the timer. The peer's
+\* handler may hit its own deadline and reset the stream; that reset can sit
+\* behind data the opener has not read yet. The opener's timer fires at the
+\* deadline, at most a scheduling margin late, and only after that does the
+\* reset go out on the wire, as a separate step.
 \*
 \* What must never happen: an attempt refused busy delivers its request, so
 \* the peer runs a handler for a request whose opener heard "busy" and
 \* retried, and the handler runs twice for one request; an opener waits past
-\* its protocol deadline for a silent peer; or the deadline timeout fails to
-\* reset the stream on the wire so the serving handler avoids the reset.
+\* its protocol deadline for a silent peer; the deadline timeout never resets
+\* the stream on the wire, so the serving handler is never told; or a reset
+\* the peer already sent is reported as the opener's own deadline instead.
 \*
 \* Code this models:
 \*   crates/database/pinc/src/stream_open.rs open_protocol_stream (Opens and
 \*     Refused: the pumps are placed in one task before the request is
-\*     written through the bridge; DeadlineFires: the opener's protocol
-\*     deadline fires, marks the streams timed out and resets both halves);
-\*   crates/database/pinc/src/protocol_stream.rs bridge, bridge_with_timeout,
-\*     pump_send, ProtocolSendStream::run, ProtocolRecvStream::read
-\*     (Ticks and DeadlineFires bound reads and writes and stop with
-\*     Error::StreamDeadline).
+\*     written through the bridge; Opens arms the deadline sleep after the
+\*     stream opened; FinishEarly: the pumps end first and the select drops
+\*     the sleep; DeadlineFires: the sleep wins, OpenerEnd::time_out runs and
+\*     the StreamCancel fires);
+\*   crates/database/pinc/src/protocol_stream.rs bridge_opener, OpenerEnd,
+\*     pump_recv, arrived_reset, pump_send, ProtocolRecvStream::ended,
+\*     ProtocolSendStream::pump_ended (PeerResets: a peer reset waiting
+\*     behind unread data; DeadlineFires reports it ahead of
+\*     Error::StreamDeadline; WireReset: the pumps stop and reset the stream
+\*     after the cancel fired).
 
 EXTENDS Naturals
 
 CONSTANTS
   Attempts,       \* how many times the application tries to open the stream
   OpenMode,       \* "SpawnFirst": pumps are placed, then the request written; "WriteFirst": the old order
-  DeadlineMode,   \* "Opener": the opener applies its protocol deadline; "None": the opener waits forever
-  Deadline,       \* how many ticks the opener may wait before its deadline fires
-  ResetMode       \* "Reset": the deadline resets the stream on the wire; "None": the bug forgets to reset it
+  DeadlineMode,   \* "Opener": the opener arms its protocol deadline; "None": the opener waits forever
+  Deadline,       \* how many ticks after opening the opener's deadline fires
+  Margin,         \* how many ticks late the runtime may run the deadline timer
+  ResetMode,      \* "Reset": the timeout resets the stream on the wire; "None": the bug forgets to
+  EndMode         \* "PeerFirst": a peer reset already received is reported; "DeadlineFirst": the bug hides it
 
 VARIABLES
   tried,          \* attempts made so far
@@ -47,12 +58,20 @@ VARIABLES
   delivered,      \* how many copies of the request reached the peer
   busy,           \* how many attempts the opener heard refused busy
   ticks,          \* time passed since the stream opened
+  armed,          \* whether the opener's deadline timer is armed
+  finished,       \* whether the stream's pumps ended on their own
+  peerReset,      \* whether the peer's own reset has reached the opener
   timedOut,       \* whether the opener's protocol deadline fired
   peerSawReset,   \* whether the serving handler observed the opener's reset
-  result          \* what the opener has reported: waiting, open or stream-deadline
+  result          \* what the opener has reported
 
 \* All the variables, for stuttering steps.
-vars == <<tried, done, delivered, busy, ticks, timedOut, peerSawReset, result>>
+vars == <<tried, done, delivered, busy, ticks, armed, finished, peerReset,
+          timedOut, peerSawReset, result>>
+
+\* The latest tick the model lets time reach: past the margin, so a missing
+\* timer shows.
+MaxTick == Deadline + Margin + 1
 
 \* Nothing has happened yet.
 Init == /\ tried = 0
@@ -64,6 +83,12 @@ Init == /\ tried = 0
         /\ busy = 0
         \* no time has passed on an open stream
         /\ ticks = 0
+        \* no timer is armed
+        /\ armed = FALSE
+        \* no stream has finished
+        /\ finished = FALSE
+        \* the peer has not reset anything
+        /\ peerReset = FALSE
         \* the opener's deadline has not fired
         /\ timedOut = FALSE
         \* the peer has not observed a reset
@@ -71,8 +96,8 @@ Init == /\ tried = 0
         \* the opener is still waiting
         /\ result = "waiting"
 
-\* An attempt finds room for its pumps: the request is written once and the
-\* stream opens.
+\* An attempt finds room for its pumps: the request is written once, the
+\* stream opens, and the deadline timer is armed from that moment.
 Opens == /\ ~done
          \* attempts are left
          /\ tried < Attempts
@@ -84,14 +109,14 @@ Opens == /\ ~done
          /\ delivered' = delivered + 1
          \* no refusal
          /\ busy' = busy
-         \* the opened stream starts its deadline clock at zero
+         \* the clock starts at zero once the stream is open
          /\ ticks' = 0
-         \* the deadline has not fired
-         /\ timedOut' = FALSE
-         \* the peer has not observed a reset
-         /\ peerSawReset' = FALSE
+         \* the timer is armed unless the bug leaves it out
+         /\ armed' = (DeadlineMode = "Opener")
          \* the opener reports the opened stream
          /\ result' = "open"
+         \* nothing has ended yet
+         /\ UNCHANGED <<finished, peerReset, timedOut, peerSawReset>>
 
 \* An attempt finds no room for its pumps and is refused busy. The guard:
 \* with the pumps placed first, nothing was written; in the old order the
@@ -107,38 +132,88 @@ Refused == /\ ~done
            /\ delivered' = IF OpenMode = "WriteFirst" THEN delivered + 1 ELSE delivered
            \* the stream did not open
            /\ done' = done
-           \* the refusal did not advance the stream's clock or deadline state
-           /\ UNCHANGED <<ticks, timedOut, peerSawReset, result>>
+           \* the refusal touches no stream state
+           /\ UNCHANGED <<ticks, armed, finished, peerReset, timedOut, peerSawReset, result>>
 
-\* Time passes on an open stream. With the opener deadline, time stops at the
-\* deadline until the timeout action runs; in the buggy mode without an opener
-\* deadline, time runs one tick past the deadline and the opener keeps waiting.
+\* Time passes on a stream still running. An armed timer fires at most a
+\* margin late, so time cannot pass that point while the timer has not run;
+\* without a timer nothing holds time back.
 Tick == /\ done
-        /\ ~timedOut
-        \* with a deadline, time only advances up to it; without one, one past it is enough to expose the bug
-        /\ (DeadlineMode = "None" \/ ticks < Deadline)
-        /\ ticks < Deadline + 1
+        \* the stream is still running
+        /\ ~finished /\ ~timedOut
+        \* an armed timer has not been overrun
+        /\ armed => ticks < Deadline + Margin
+        \* keep the state space finite
+        /\ ticks < MaxTick
+        \* one tick passes
         /\ ticks' = ticks + 1
-        /\ UNCHANGED <<tried, done, delivered, busy, timedOut, peerSawReset, result>>
+        \* nothing else changes
+        /\ UNCHANGED <<tried, done, delivered, busy, armed, finished, peerReset,
+                       timedOut, peerSawReset, result>>
 
-\* The opener's protocol deadline fires. The guard applies when the protocol
-\* deadline is enabled and enough time has passed; it marks the stream timed out
-\* and resets the stream on the wire, which the peer observes.
+\* The stream ends on its own before the deadline: both pumps return and the
+\* select drops the timer, which then never fires.
+FinishEarly == /\ done
+               \* still running
+               /\ ~finished /\ ~timedOut
+               \* the pumps are done
+               /\ finished' = TRUE
+               \* the dropped timer is disarmed
+               /\ armed' = FALSE
+               \* the opener reads the end
+               /\ result' = IF peerReset THEN "peer-reset" ELSE "ended"
+               \* nothing else changes
+               /\ UNCHANGED <<tried, done, delivered, busy, ticks, peerReset,
+                              timedOut, peerSawReset>>
+
+\* The peer's handler hits its own deadline and resets the stream. The reset
+\* reaches the opener, maybe behind data it has not read yet.
+PeerResets == /\ done
+              \* still running, and only one reset
+              /\ ~finished /\ ~timedOut /\ ~peerReset
+              \* the reset is held by the opener's stream
+              /\ peerReset' = TRUE
+              \* nothing else changes
+              /\ UNCHANGED <<tried, done, delivered, busy, ticks, armed, finished,
+                             timedOut, peerSawReset, result>>
+
+\* The opener's armed timer fires at or after the deadline. It marks the
+\* stream timed out; what the opener then reports is a reset the peer already
+\* sent if there is one, or the deadline. The wire reset is a later step.
 DeadlineFires == /\ done
-                 /\ ~timedOut
-                 /\ DeadlineMode = "Opener"
+                 \* a running stream with its timer armed
+                 /\ armed /\ ~finished /\ ~timedOut
+                 \* the deadline has passed
                  /\ ticks >= Deadline
+                 \* the stream is marked timed out and the timer is spent
                  /\ timedOut' = TRUE
-                 /\ peerSawReset' = (ResetMode = "Reset")
-                 /\ result' = "stream-deadline"
-                 /\ UNCHANGED <<tried, done, delivered, busy, ticks>>
+                 /\ armed' = FALSE
+                 \* the guard: a peer reset already received wins over the deadline
+                 /\ result' = IF peerReset /\ EndMode = "PeerFirst"
+                                THEN "peer-reset" ELSE "stream-deadline"
+                 \* nothing else changes
+                 /\ UNCHANGED <<tried, done, delivered, busy, ticks, finished,
+                                peerReset, peerSawReset>>
+
+\* After the timeout the pumps stop the receive half and reset the send half
+\* on the wire, and the serving handler sees it. The bug never does this.
+WireReset == /\ timedOut
+             \* not done yet
+             /\ ~peerSawReset
+             \* the guard: the reset goes out
+             /\ ResetMode = "Reset"
+             \* the peer observes it
+             /\ peerSawReset' = TRUE
+             \* nothing else changes
+             /\ UNCHANGED <<tried, done, delivered, busy, ticks, armed, finished,
+                            peerReset, timedOut, result>>
 
 \* Every step the system can take.
-Next == Opens \/ Refused \/ Tick \/ DeadlineFires
+Next == Opens \/ Refused \/ Tick \/ FinishEarly \/ PeerResets \/ DeadlineFires \/ WireReset
 
-\* The whole behaviour. A deadline action enabled forever on a quiet open
-\* stream must eventually run, so the opener cannot wait forever in green.
-Spec == Init /\ [][Next]_vars /\ WF_vars(DeadlineFires)
+\* The whole behaviour. Time keeps passing, a timer that can fire does, and a
+\* due wire reset goes out.
+Spec == Init /\ [][Next]_vars /\ WF_vars(Tick) /\ WF_vars(DeadlineFires) /\ WF_vars(WireReset)
 
 \* Every variable holds a value of its kind.
 INV_TypeOK == /\ tried \in 0..Attempts
@@ -148,28 +223,33 @@ INV_TypeOK == /\ tried \in 0..Attempts
               /\ delivered \in 0..Attempts
               \* refusals heard
               /\ busy \in 0..Attempts
-              \* time on an open stream, bounded one tick past the deadline so the red run is finite
-              /\ ticks \in 0..Deadline + 1
-              \* deadline fired or not
+              \* time on an open stream
+              /\ ticks \in 0..MaxTick
+              \* flags
+              /\ armed \in BOOLEAN
+              /\ finished \in BOOLEAN
+              /\ peerReset \in BOOLEAN
               /\ timedOut \in BOOLEAN
-              \* peer saw the reset or not
               /\ peerSawReset \in BOOLEAN
               \* what the opener reported
-              /\ result \in {"waiting", "open", "stream-deadline"}
+              /\ result \in {"waiting", "open", "ended", "peer-reset", "stream-deadline"}
 
 \* An attempt refused busy delivers nothing: the peer has a request only for
 \* the attempt that opened, so a retried open runs its handler once.
 INV_BusyDeliversNothing == delivered = IF done THEN 1 ELSE 0
 
-\* The opener never waits past its protocol deadline: once it is open, either
-\* the deadline has not passed or the timeout has already fired.
-INV_OpenerBounded == done => ticks <= Deadline \/ timedOut
+\* The opener never waits past its deadline and margin: a stream still
+\* running that late has already timed out.
+INV_OpenerBounded == (done /\ ~finished /\ ticks > Deadline + Margin) => timedOut
 
-\* A fired opener deadline resets the stream on the wire, so the serving
-\* handler sees it.
-INV_TimeoutResetsWire == timedOut => peerSawReset
+\* A peer reset that reached the opener before its deadline is what the
+\* opener reports, never its own deadline.
+INV_PeerResetWins == result = "stream-deadline" => ~peerReset
 
-\* Every open stream eventually reaches the opener's deadline timeout and the
-\* peer observes the reset.
-LIVE_OpenerEnds == done => <>(timedOut /\ peerSawReset)
+\* Every open stream ends: on its own or at the opener's deadline.
+LIVE_OpenerEnds == done ~> (finished \/ timedOut)
+
+\* A fired opener deadline eventually resets the stream on the wire, so the
+\* serving handler sees it.
+LIVE_TimeoutResetsWire == timedOut ~> peerSawReset
 ====

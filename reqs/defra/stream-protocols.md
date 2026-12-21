@@ -72,7 +72,7 @@ A handler runs until its protocol's deadline, however short the edge runtime's o
 - **Parents:** ["defra.stream_protocols.deadline"]
 - **Scenarios:** ["net::stream_protocols::an_opener_read_from_a_silent_peer_fails_at_the_protocol_deadline", "tests::protocol_streams::an_opener_read_and_write_fail_at_the_protocol_deadline"]
 
-The opener applies the protocol's deadline from `open_p2p_stream`. When it passes, the opener's pumps stop the receive half and reset the send half with `RESET_CANCELLED` (code 7), pending reads and writes fail with `stream deadline exceeded`, and the serving handler observes the reset. A peer that never answers no longer holds the opener past the protocol's deadline.
+The opener applies the protocol's deadline from `open_p2p_stream`. When it passes, the opener's pumps stop the receive half and reset the send half with `RESET_CANCELLED` (code 7), and the serving handler observes the reset. A read first returns what had already arrived; after it, reads and writes fail with the peer's reset when one had already reached the opener (a handler cut at the same deadline reads as `stream reset by the peer with code 7`), and with `stream deadline exceeded` otherwise. The deadline counts from the stream's opening, after any dial. A peer that never answers no longer holds the opener past the protocol's deadline.
 
 # `defra.stream_protocols.deadline.blocked`: A handler stuck in synchronous code is cut at its deadline too
 

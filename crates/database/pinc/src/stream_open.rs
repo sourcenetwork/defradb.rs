@@ -10,7 +10,7 @@ use p2p::transport::{PeerAddr, PeerId};
 
 use super::addr::{parse_node_id, socket_addrs};
 use super::endpoint::Node;
-use super::protocol_stream::{bridge_with_timeout, ProtocolRecvStream, ProtocolSendStream};
+use super::protocol_stream::{bridge_opener, ProtocolRecvStream, ProtocolSendStream};
 use super::requests::OPEN_STREAM_TIMEOUT;
 use super::stream_protocols::StreamProtocol;
 use super::wire;
@@ -45,7 +45,6 @@ where
             }
             .into());
         }
-        let deadline = p2p::rt::time::Instant::now() + protocol.deadline + OPEN_DEADLINE_MARGIN;
         let peer = parse_node_id(peer_id.as_str()).map_err(Error::InvalidPeerId)?;
         let connection = self.connection(&peer, socket_addrs(&addrs)).await?;
         let (mut send, recv) =
@@ -60,8 +59,8 @@ where
         send.set_urgency(protocol.priority.urgency())
             .await
             .map_err(|source| Error::protocol("stream urgency", source))?;
-        let (mut send, recv, pump_send, pump_recv, cancel, timed_out) =
-            bridge_with_timeout(send, recv, 0);
+        let deadline = p2p::rt::time::Instant::now() + protocol.deadline + OPEN_DEADLINE_MARGIN;
+        let (mut send, recv, pump_send, pump_recv, cancel, end) = bridge_opener(send, recv);
         let pumps = async move {
             let pumps = async {
                 futures::join!(pump_send, pump_recv);
@@ -72,7 +71,7 @@ where
             if let futures::future::Either::Right(_) =
                 futures::future::select(pumps.as_mut(), deadline.as_mut()).await
             {
-                timed_out.set();
+                end.time_out();
                 cancel.fire();
                 pumps.as_mut().await;
             }

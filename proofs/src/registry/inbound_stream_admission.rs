@@ -61,10 +61,10 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
-        name: "INV_BusyDeliversNothing / INV_OpenerBounded / INV_TimeoutResetsWire / LIVE_OpenerEnds: an attempt refused busy delivers nothing, and an opened stream stops waiting and resets the serving handler at its protocol deadline",
+        name: "INV_BusyDeliversNothing / INV_OpenerBounded / INV_PeerResetWins / LIVE_OpenerEnds / LIVE_TimeoutResetsWire: an attempt refused busy delivers nothing, and an opened stream ends on its own or at its protocol deadline, reports a peer reset it already holds ahead of the deadline, and then resets the serving handler",
         axis: Tla,
-        anchor: "crates/database/pinc/src/stream_open.rs open_protocol_stream, OPEN_DEADLINE_MARGIN; crates/database/pinc/src/protocol_stream.rs bridge, bridge_with_timeout, pump_send, ProtocolSendStream::run, ProtocolRecvStream::read; crates/entry-points/defra-node/src/lib.rs Node::open_p2p_stream",
-        model_ref: "MC_EmbedderStreamOpen_{Green,Green_Deadline,Red_WriteFirst,Red_NoDeadline,Red_NoReset}.cfg",
+        anchor: "crates/database/pinc/src/stream_open.rs open_protocol_stream, OPEN_DEADLINE_MARGIN; crates/database/pinc/src/protocol_stream.rs bridge_opener, OpenerEnd, pump_recv, arrived_reset, pump_send, ProtocolSendStream::pump_ended, ProtocolRecvStream::ended; crates/entry-points/defra-node/src/lib.rs Node::open_p2p_stream",
+        model_ref: "MC_EmbedderStreamOpen_{Green,Green_Deadline,Red_WriteFirst,Red_NoDeadline,Red_NoReset,Red_DeadlineFirst}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/pinc/src/tests/protocol_streams.rs an_opener_read_and_write_fail_at_the_protocol_deadline",
     },
