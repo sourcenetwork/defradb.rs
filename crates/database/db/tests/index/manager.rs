@@ -2158,6 +2158,7 @@ mod requested_kind {
     }
 
     #[test]
+    #[mantra_macros::req_test("defra.index.vector.direction")]
     fn a_descending_vector_request_is_refused() {
         let fields = [IndexedFieldDescription {
             name: "embedding".to_string(),
