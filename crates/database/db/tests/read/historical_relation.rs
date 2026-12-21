@@ -105,10 +105,7 @@ impl DocFetcher for Unrecorded {
     }
 }
 
-async fn run<F>(runner: &query::QueryRunner<F>, request: String) -> Value
-where
-    F: DocFetcher + 'static,
-{
+async fn run(runner: &query::QueryRunner, request: String) -> Value {
     let response = runner.execute(QueryRequest::new(request)).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     response.data.unwrap()

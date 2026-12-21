@@ -2,8 +2,8 @@
 \* A parenthesized join can hide an ordering clause several levels down.
 \* Describe and Execute must refuse it before looking at any column. An
 \* ARRAY subquery also starts a new scope: never seek its fields outside it.
-\* Rust: crates/database/pg-compat/src/bridge/join.rs join_selection,
-\* crates/database/pg-compat/src/handler/query_join/predicate.rs hints.
+\* Rust: crates/database/pg-compat/src/bridge/join.rs validate_outer_query,
+\* crates/database/pg-compat/src/handler/query_join/predicate.rs PredicateScope::resolve.
 CONSTANT Mode  \* Green follows the bridge. Each red run breaks one decision.
 VARIABLES clauses, predicate, badColumn  \* A client request, before binding.
 Init == /\ clauses \in SUBSET {"outer", "middle", "inner"}  \* Levels with ORDER BY or FETCH.

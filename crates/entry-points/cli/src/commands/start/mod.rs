@@ -318,6 +318,15 @@ pub struct StartArgs {
     #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_CAR_SERVES")]
     pub p2p_max_active_car_serves: Option<usize>,
 
+    /// Max completion events handled at once by the P2P event dispatcher, and
+    /// peers asked at once by a document or branchable collection sync. A value
+    /// below 1 counts as 1 and one above 2^58 - 1 (2^26 - 1 on a 32-bit node)
+    /// as that limit. Replies to management requests
+    /// use the same slots, so a low value can hold one past its 30-second
+    /// timeout although the peer applied the request. Default: 16.
+    #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_COMPLETIONS")]
+    pub p2p_max_active_completions: Option<usize>,
+
     /// Seconds an unacknowledged pending-DAG entry lives before eviction; an
     /// acknowledged entry does not expire. Default: 300.
     #[arg(long, env = "DEFRA_P2P_PENDING_DAG_TTL_SECS")]
@@ -716,6 +725,9 @@ impl StartArgs {
         }
         if let Some(max) = self.p2p_max_active_car_serves {
             config.net.p2p_max_active_car_serves = max;
+        }
+        if let Some(max) = self.p2p_max_active_completions {
+            config.net.p2p_max_active_completions = max;
         }
         if let Some(secs) = self.p2p_pending_dag_ttl_secs {
             config.net.p2p_pending_dag_ttl_secs = secs;

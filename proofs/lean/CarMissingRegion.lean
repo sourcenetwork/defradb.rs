@@ -8,6 +8,10 @@ block below them that no have reaches. The provider walks blocks highest
 priority first, and every link goes to a lower priority, so all the blocks
 that can tell it "this one is held" are walked before the block itself.
 
+The receiver may also name present blocks: blocks it holds without their
+whole DAG (gossip stored a head before its history). The provider walks
+through them as before but never sends them (`Sent`).
+
 What is promised:
 - a block asked for by name is always served (`wanted_served`);
 - a served block a have reaches was asked for by name: no other held block
@@ -20,7 +24,10 @@ What is promised:
 - when the walk does not run (no have is held here, or a wanted block is not
   a composite), the provider serves the whole closure below the wanted
   blocks, and the receiver again ends up holding all of it
-  (`fallback_complete`).
+  (`fallback_complete`);
+- a receiver holding its present blocks still ends up holding the whole
+  wanted DAG, on the walk and on the fallback (`sent_held_is_asked`,
+  `receiver_complete_present`, `fallback_complete_present`).
 
 A DAG is a function naming each block's links; blocks are numbers.
 
@@ -32,7 +39,7 @@ step by step on a DAG with branches and field chains, and
 `a_concurrent_branch_deeper_than_any_cut_is_served_exactly` and
 `a_merge_of_a_held_and_a_missing_branch_serves_the_missing_side`
 (`crates/database/p2p/tests/unit/car_region.rs`) check it on real blocks. The caps
-(`CAR_MAX_BLOCKS`, `CAR_MAX_BYTES`, `MAX_HAVE_CIDS`) and a block the provider
+(`CAR_MAX_BLOCKS`, `CAR_MAX_BYTES`, `MAX_HAVE_CIDS`, `MAX_PRESENT_CIDS`) and a block the provider
 cannot read (`read_wanted` returning nothing) can serve less; the receiver
 then asks again for what is still missing. The cap on held reads can only
 colour fewer blocks held, so it serves more, never less.
@@ -42,17 +49,20 @@ below it. A field block carries its composite's priority and is served with
 that composite, never popped on its own, so the priority theorems are about
 the heads DAG, not every link.
 
-The walk runs only when the provider holds a have and every wanted block is
-a composite. Otherwise (`collect_dag_blocks_within`) it serves the closure of
-the wanted blocks, cut at the caller's depth, and
-`FallbackServed` is that closure. A branchable collection's blocks take this
+The walk runs only when the provider holds a have, or the receiver names
+present blocks and sets no finite `max_depth`, and every wanted block is a
+composite. Otherwise (`fallback`, over `collect_dag_blocks_within`) it serves
+the closure of the wanted blocks, cut at the caller's depth, less the present
+blocks, and `FallbackServed` is that closure. A branchable collection's blocks take this
 path: their heads are collection blocks, and their document composite is a
 plain link the composite walk would not follow
 (`a_collection_block_head_outside_the_haves_is_served`). A depth cut serves
 less, and the receiver asks again from its missing frontier.
 
-Rust anchors: `collect_missing_region` (`crates/database/p2p/src/sync/car/region.rs`),
-`haves_from_heads` (`crates/database/p2p/src/sync/coordinator/haves.rs`).
+Rust anchors: `collect_missing_region`, `Walk::serve` and `fallback`
+(`crates/database/p2p/src/sync/car/region.rs`),
+`haves_from_heads` (`crates/database/p2p/src/sync/coordinator/haves.rs`),
+`held_below_root` (`crates/database/p2p/src/sync/coordinator/dag_fetcher.rs`).
 -/
 namespace CarMissingRegion
 
@@ -131,6 +141,51 @@ theorem served_within_fallback (g : Dag) (wants haves : List Nat) (b : Nat)
   cases hs with
   | inl hw => exact ⟨b, hw, Reaches.refl b⟩
   | inr hr => exact hr.1
+
+-- What the provider sends when the receiver also names present blocks:
+-- what it serves, less the present blocks. The walk still goes through a
+-- present block, so what lies below it is served as before.
+def Sent (g : Dag) (wants haves present : List Nat) (b : Nat) : Prop :=
+  Served g wants haves b ∧ b ∉ present
+
+-- A sent block a have reaches was asked for by name and is not present.
+theorem sent_held_is_asked (g : Dag) (wants haves present : List Nat) (b : Nat)
+    (hs : Sent g wants haves present b) (hh : ReachedFrom g haves b) :
+    b ∈ wants ∧ b ∉ present := by
+  -- The served half gives the name; the other half is the present check.
+  exact ⟨served_held_is_asked g wants haves b hs.1 hh, hs.2⟩
+
+-- A receiver holding its haves' DAGs and its present blocks holds the whole
+-- wanted DAG once it stores what it was sent.
+theorem receiver_complete_present (g : Dag) (wants haves present : List Nat)
+    (holds : Nat → Prop)
+    (held : ∀ b, ReachedFrom g haves b → holds b)
+    (hp : ∀ b, b ∈ present → holds b)
+    (stored : ∀ b, Sent g wants haves present b → holds b)
+    (b : Nat) (hw : ReachedFrom g wants b) : holds b := by
+  -- A have reaches it, or it is served; a served block is present or sent.
+  cases missing_is_served g wants haves b hw with
+  | inr hh => exact held b hh
+  | inl hs =>
+    by_cases hb : b ∈ present
+    · exact hp b hb
+    · exact stored b ⟨hs, hb⟩
+
+-- The fallback with present blocks: the closure, less the present blocks.
+def FallbackSent (g : Dag) (wants present : List Nat) (b : Nat) : Prop :=
+  FallbackServed g wants b ∧ b ∉ present
+
+-- The fallback less the present blocks still leaves the receiver holding
+-- the whole wanted DAG, since it holds the present blocks.
+theorem fallback_complete_present (g : Dag) (wants present : List Nat)
+    (holds : Nat → Prop)
+    (hp : ∀ b, b ∈ present → holds b)
+    (stored : ∀ b, FallbackSent g wants present b → holds b)
+    (b : Nat) (hw : ReachedFrom g wants b) : holds b := by
+  -- A present block is held; any other block of the closure is sent.
+  by_cases hb : b ∈ present
+  · exact hp b hb
+  · exact stored b ⟨hw, hb⟩
 
 -- With every heads link going to a lower priority, a block's priority is at
 -- most that of every block that reaches it along heads.

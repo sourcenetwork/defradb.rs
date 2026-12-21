@@ -2,7 +2,29 @@
 //! off the pool, of the database's pool (the process's default pool where
 //! it has none: a test, a one-shot tool).
 
+use std::pin::Pin;
+
 use futures::channel::oneshot;
+
+#[cfg(not(target_arch = "wasm32"))]
+type BoxedTask = Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
+
+#[cfg(target_arch = "wasm32")]
+type BoxedTask = Pin<Box<dyn std::future::Future<Output = ()> + 'static>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_boxed(pool: Option<&workers::Pool>, name: &'static str, future: BoxedTask) {
+    if let Err(error) = workers::spawn_detached(pool, name, move || future) {
+        tracing::error!(task = name, %error, "detached database work did not start");
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spawn_boxed(_pool: Option<&workers::Pool>, name: &'static str, future: BoxedTask) {
+    if let Err(error) = workers::spawn_local(future) {
+        tracing::error!(task = name, %error, "detached database work did not start");
+    }
+}
 
 /// Runs `future` to its end with nobody awaiting it. Failing to place it is
 /// said out loud: only a stopped pool refuses work.
@@ -11,21 +33,17 @@ pub(crate) fn spawn_task<F>(pool: Option<&workers::Pool>, name: &'static str, fu
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    if let Err(error) = workers::spawn_detached(pool, name, move || future) {
-        tracing::error!(task = name, %error, "detached database work did not start");
-    }
+    spawn_boxed(pool, name, Box::pin(future));
 }
 
 /// The browser's one worker is the page's own thread, where every task of a
 /// database starts, so the work stays there; its futures are not `Send`.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn spawn_task<F>(_pool: Option<&workers::Pool>, name: &'static str, future: F)
+pub(crate) fn spawn_task<F>(pool: Option<&workers::Pool>, name: &'static str, future: F)
 where
     F: std::future::Future<Output = ()> + 'static,
 {
-    if let Err(error) = workers::spawn_local(future) {
-        tracing::error!(task = name, %error, "detached database work did not start");
-    }
+    spawn_boxed(pool, name, Box::pin(future));
 }
 
 /// [`spawn_task`] for work whose caller waits for its output. The output
@@ -45,7 +63,7 @@ where
     F::Output: Send + 'static,
 {
     let (done, outcome) = oneshot::channel();
-    spawn_task(pool, name, report(future, done));
+    spawn_boxed(pool, name, Box::pin(report(future, done)));
     outcome
 }
 
@@ -61,7 +79,7 @@ where
     F::Output: 'static,
 {
     let (done, outcome) = oneshot::channel();
-    spawn_task(pool, name, report(future, done));
+    spawn_boxed(pool, name, Box::pin(report(future, done)));
     outcome
 }
 

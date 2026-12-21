@@ -2,6 +2,7 @@ use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta};
 use defra_core::merge::MergeBlock;
+#[cfg(feature = "p2p")]
 use std::future::Future;
 
 use crate::merge::merge_handler::{DbMergeHandler, MergeError};
@@ -150,6 +151,7 @@ pub const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6
 /// interval to re-judge what it deferred before it stopped. The interval is a
 /// timer of the worker pool's deadline queue; [`start_governance_sweep`] runs
 /// the whole sweep there.
+#[cfg(feature = "p2p")]
 pub async fn run_governance_sweep(
     handler: std::sync::Arc<DbMergeHandler>,
     interval: std::time::Duration,
@@ -191,7 +193,7 @@ pub async fn run_governance_sweep(
 
 /// Starts [`run_governance_sweep`] in the background on the database's worker
 /// pool. It ends at `shutdown`, when aborted, or when its worker stops.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "p2p"))]
 pub fn start_governance_sweep(
     handler: std::sync::Arc<DbMergeHandler>,
     interval: std::time::Duration,
