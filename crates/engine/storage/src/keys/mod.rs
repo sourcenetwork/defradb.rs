@@ -47,6 +47,7 @@ pub mod headstore;
 pub mod peerstore;
 pub mod systemstore;
 pub mod utils;
+pub mod view;
 pub mod view_acp_cleanup;
 
 // Re-export commonly used types
@@ -82,6 +83,7 @@ pub use systemstore::{
     ViewAcpRegistrationKey,
 };
 pub use utils::{InstanceType, SEPARATOR};
+pub use view::{ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey};
 
 #[cfg(test)]
 mod tests {
