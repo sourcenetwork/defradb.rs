@@ -284,3 +284,8 @@ testo query::commits::with_status::branchable_collection_commits_have_no_status
 testo query::commits::with_status::commit_status_introspects_as_an_enum
 # Go v1.2.0 has no JSON CRDT type (`@crdt(type: json)` is refused as an invalid CRDTType), so it cannot create the schema; Rust merges JSON per path.
 testo mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch
+# Go ignores `order` on a nested `links`/`heads` selection in `_version` (ASC and DESC come back in the same
+# order); Rust honours it.
+testo query::simple::with_version_nested::version_orders_a_nested_selection_and_names_its_type
+# Go names a commit signature's `__typename` "signature", not its schema type `Signature`; Rust returns the type name.
+testo query::simple::with_version_nested::version_renders_the_commit_signature
