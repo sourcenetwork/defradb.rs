@@ -385,3 +385,63 @@ fn a_projected_read_counts_json_fields_as_a_whole_read_does() {
         );
     }
 }
+
+/// A stored document of one custom-kind part, `state` as its bytes.
+fn custom_document(state: &[u8]) -> Vec<u8> {
+    let name = crate::custom_tagged::name();
+    let name = name.as_str().as_bytes();
+    let mut bytes = MAGIC.to_vec();
+    bytes.extend_from_slice(&1_u32.to_be_bytes());
+    bytes.extend_from_slice(&1_u32.to_be_bytes());
+    bytes.push(6); // custom kind
+    bytes.push(name.len() as u8);
+    bytes.extend_from_slice(name);
+    bytes.extend_from_slice(&1_u64.to_be_bytes());
+    bytes.extend_from_slice(&4_u32.to_be_bytes());
+    bytes.extend_from_slice(b"same");
+    bytes.extend_from_slice(&(state.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(state);
+    bytes
+}
+
+/// A custom CRDT whose state materializes to a nil is absent from a whole
+/// read, so a projected read counts it no more than it counts a native nil.
+#[test]
+fn a_projected_read_counts_custom_fields_as_a_whole_read_does() {
+    use crdt::field::Registration;
+    use defra_core::json_crdt::{Frontier, JsonEdit, JsonOp};
+
+    let root = |edit| {
+        vec![JsonOp {
+            path: Vec::new(),
+            edit,
+        }]
+    };
+    let set = |value: serde_json::Value, priority| {
+        Frontier::default().local_delta(&root(JsonEdit::Set(value)), b"set", priority)
+    };
+    let mut cleared = set(serde_json::json!({"a": 1}), 1);
+    cleared.compose(Frontier::default().local_delta(&root(JsonEdit::Delete), b"del", 2));
+    let states = [
+        ("a value", set(serde_json::json!({"a": 1}), 1)),
+        ("a deleted value", cleared),
+    ];
+    let crdts = Crdts::new([Registration::new(crate::custom_tagged::CustomJson)]).unwrap();
+    for (label, frontier) in states {
+        let state = frontier.encode().unwrap();
+        let bytes = custom_document(&state);
+        let whole = document_from_storage(&bytes, test_collection(), &crdts).unwrap();
+        let projected = document_from_storage_projected(
+            &bytes,
+            test_collection(),
+            &crdts,
+            Some(|name: &str| name == "name"),
+        )
+        .unwrap();
+        assert_eq!(
+            projected.field_names().count() + projected.unread_fields(),
+            whole.field_names().count(),
+            "{label}"
+        );
+    }
+}

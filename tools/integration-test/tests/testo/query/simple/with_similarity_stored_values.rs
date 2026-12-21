@@ -59,9 +59,9 @@ fn filter_warning() -> Value {
     }]})
 }
 
-fn run(query: &str, expected_data: Value, expected_extensions: Value) {
+fn run(scenario: &'static str, query: &str, expected_data: Value, expected_extensions: Value) {
     let mut case = fixture();
-    case.id = integration_test::scenario_id!();
+    case.id = scenario;
     case.actions.push(
         Request {
             request: query.into(),
@@ -78,6 +78,7 @@ fn run(query: &str, expected_data: Value, expected_extensions: Value) {
 #[mantra_macros::req_test("defra.query.simple.similarity.stored_values")]
 fn a_filtered_score_is_the_stored_value() {
     run(
+        integration_test::scenario_id!(),
         r#"{ Memory(filter: {user_id: {_eq: "u0"}}, order: {_alias: {sim: DESC}}) {
             memory sim: SIMILARITY(embedding: {vector: [1, 0, 0]})
         } }"#,
@@ -93,6 +94,7 @@ fn a_filtered_score_is_the_stored_value() {
 #[mantra_macros::req_test("defra.query.simple.similarity.stored_values")]
 fn selecting_the_vector_does_not_change_the_score() {
     run(
+        integration_test::scenario_id!(),
         r#"{ Memory(filter: {user_id: {_eq: "u0"}}, order: {_alias: {sim: DESC}}) {
             memory embedding sim: SIMILARITY(embedding: {vector: [1, 0, 0]})
         } }"#,
@@ -108,6 +110,7 @@ fn selecting_the_vector_does_not_change_the_score() {
 #[mantra_macros::req_test("defra.query.simple.similarity.stored_values")]
 fn a_search_the_index_answers_scores_the_stored_value() {
     run(
+        integration_test::scenario_id!(),
         r#"{ Memory(order: {_alias: {sim: DESC}}, limit: 3) {
             memory sim: SIMILARITY(embedding: {vector: [1, 0, 0]})
         } }"#,
@@ -124,6 +127,7 @@ fn a_search_the_index_answers_scores_the_stored_value() {
 #[mantra_macros::req_test("defra.query.simple.similarity.stored_values")]
 fn a_filter_on_the_vector_matches_its_decimal_values() {
     run(
+        integration_test::scenario_id!(),
         r#"{ Memory(filter: {user_id: {_eq: "u0"}, embedding: {_any: {_eq: 0.3}}}) {
             memory sim: SIMILARITY(embedding: {vector: [1, 0, 0]})
         } }"#,

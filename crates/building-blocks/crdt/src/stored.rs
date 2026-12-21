@@ -166,7 +166,8 @@ impl Part<'_> {
     /// node has, and its state is not a nil. An empty state, and a legacy CBOR
     /// null in a kind that reads CBOR, are nils without decoding the state. A
     /// JSON state is a frontier, and one whose edits delete the root is a nil
-    /// too, which only reading it shows.
+    /// too, which only reading it shows. A custom kind's state is read by its
+    /// CRDT, since its nonempty state can materialize to a nil as well.
     pub fn reads_as_value<R>(self, crdts: &R) -> bool
     where
         R: PartCrdts + ?Sized,
@@ -179,7 +180,9 @@ impl Part<'_> {
         }
         match self.kind {
             ValueKind::Lww | ValueKind::Text => self.value != [0xf6],
-            ValueKind::Json => !matches!(crdt.materialize(self), Some(NormalValue::Null)),
+            ValueKind::Json | ValueKind::Custom(_) => {
+                !matches!(crdt.materialize(self), Some(value) if value.is_nil())
+            }
             _ => true,
         }
     }
