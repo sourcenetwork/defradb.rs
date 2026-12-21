@@ -463,8 +463,9 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.code_shape == 'true' }}
     uses: ./.github/workflows/lint.yml
 
-  # Formatting and the tests of CI's own scripts: no build, so a hosted runner
-  # runs them, and a single pull request keeps them while it skips the suite.
+  # Formatting, unused dependencies and the tests of CI's own scripts: no build,
+  # so a hosted runner runs them, and a single pull request keeps them while it
+  # skips the suite.
   format:
     name: Format and scripts
     needs: ci-scope
@@ -482,6 +483,13 @@ jobs:
       - run: python3 .github/scripts/test-ci-timings.py
       - run: python3 .github/scripts/test-kache-promote.py
       - run: cargo fmt --all -- --check
+      # Reads manifests and sources without compiling, so a single pull request
+      # finds an unused dependency here rather than in the queue (#4390).
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+      - name: Check unused dependencies
+        run: cargo machete
 
   lint-default:
     name: Lint (default)
@@ -594,27 +602,15 @@ jobs:
     name: Dependency checks
     needs: ci-scope
     if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.fast == 'true' }}
-    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
+    # cargo tree only: nothing compiles, so a hosted runner does.
+    runs-on: ubuntu-latest
     steps:
-      - uses: runs-on/action@v2
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: ./.github/actions/compiler-cache
-        with:
-          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
-          key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE == 'true' }}
       - uses: ./.github/actions/cargo-deps
-      - name: Install cargo-machete
-        env:
-          # cargo-deps makes later cargo steps offline from the cache; a
-          # cargo-install tool is not in that cache (yet), so it fetches.
-          CARGO_NET_OFFLINE: 'false'
-        run: command -v cargo-machete >/dev/null 2>&1 || cargo install cargo-machete --locked
-      - name: Check unused dependencies
-        run: cargo machete
       - name: Check defra-node feature graph
         run: bash .github/scripts/assert-defra-node-graph.sh
 
