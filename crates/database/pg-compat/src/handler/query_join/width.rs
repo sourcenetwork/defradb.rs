@@ -40,7 +40,7 @@ fn join_requests_must_fit_before_dispatch() {
 fn grouping_scratch_overlaps_retained_keys_but_not_encoded_rows() {
     let repeats = 128;
     let scratch = repeats * size_of::<Key>();
-    let query = plan(&format!(
+    let mut query = plan(&format!(
         "SELECT a.name FROM Accounts a JOIN Entries e ON a.id = e.owner GROUP BY {}a.name",
         "a.name,".repeat(repeats - 1)
     ));
@@ -49,21 +49,23 @@ fn grouping_scratch_overlaps_retained_keys_but_not_encoded_rows() {
         vec![json!({"id": 1, "name": name})],
         vec![json!({"owner": 1}), json!({"owner": 1})],
     ];
-    let run = |bytes| {
+    let mut run = |offset, bytes| {
+        query.offset = offset;
         let group = GroupedJoin::bind(&query, &tests::collections()).unwrap();
         encode_grouped_join_rows(group, &mut JoinWalker::new(&query, &docs), Budget(bytes))
             .now_or_never()
             .unwrap()
     };
 
-    // One key fits, but not both the lookup key and the retained copy.
+    // At 1.5 keys the lookup key fits, but not its retained copy.
+    // Skip the sole group so row encoding cannot cause the refusal.
     assert!(matches!(
-        run(scratch + scratch / 2),
+        run(1, scratch + scratch / 2),
         Err(PgWireError::UserError(info)) if info.code == "54000"
     ));
     // Encoding the name needs the space vacated by the lookup key.
     let rows = decode(
-        run(2 * scratch + scratch / 2).unwrap(),
+        run(0, 2 * scratch + scratch / 2).unwrap(),
         &[("name", Type::TEXT)],
     );
     assert_eq!(rows, [[Some(name)]]);
