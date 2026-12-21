@@ -12,6 +12,13 @@ eligible. When a view is not eligible, the node names the source with a policy t
 first by name, so the same definitions always give the same refusal text, whatever order the
 planner reached the sources in.
 
+Until the sync of every scope is built, a view must also be Single scope: one output group per
+source document. The scope is read from the node's active definition of the view (its query's
+shape and its lens modules' declarations). A view whose sources are public but whose scope is
+not Single is refused for its scope; a view with a source under a policy is refused for the
+policy, whatever its scope, because the policy is the cause that would remain once the scope's
+sync is built.
+
 Two things the rule does not look at:
 - encryption: every view skips any source document whose composite block, or a block of a
   field the view reads, is encrypted (`ViewEncryptedSkip.lean`), so an encrypted field never
@@ -25,7 +32,9 @@ Who acts: a node checking a view before it sends, takes, subscribes, pulls, or a
 P2P or replicator collections. What can happen: definitions gain policies (a new active
 version), sources are reached through new relations or migrations, nodes disagree. What must
 never happen:
-- a view counted eligible while a source it reaches has a policy;
+- a view counted eligible while a source it reaches has a policy, or while its active
+  definition is not Single scope;
+- a scope refusal hiding a source with a policy;
 - adding a policy or a reached source turning an ineligible view eligible;
 - the decision reading anything but the node's own definitions;
 - two checks of the same definitions naming different sources;
@@ -34,9 +43,14 @@ never happen:
 
 The proofs:
 - `eligible_iff`: the rule, as the issue states it;
-- `eligible_mono`: more policies or more reached sources never make a view eligible;
-  `activation_with_policy_ineligible`: a source's activated version with a policy makes the
-  view ineligible at that commit;
+- `eligible_mono`: more policies, more reached sources or a scope that is no longer Single
+  never make a view eligible; `activation_with_policy_ineligible`: a source's activated
+  version with a policy makes the view ineligible at that commit;
+  `activation_not_single_ineligible`: so does an activated view definition that is not Single;
+- `refusal_policy_first`: a source with a policy is always the reason given, whatever the
+  scope; `scope_refusal`: a view over public sources that is not Single is refused for its
+  scope; RED witness `red_scope_unchecked`: a rule that ignores the scope counts such a view
+  eligible;
 - `refusal_local`: two nodes whose definitions agree on what the view reaches decide alike;
   `nodes_may_disagree`: two nodes whose policies differ can decide differently;
 - `refusal_sound`, `refusal_first_by_name`, `refusal_order_free`: the named source is
@@ -58,7 +72,7 @@ Rust this stands for:
   gets, which gains `ViewNotSyncable`, `ViewDefinitionNotServed` and `ViewBlockInvalid`;
 - planned: the eligibility check `view_sync_eligibility` (planned), module `db::view`, called
   by every send and admission path, by `AddP2PCollections` and by the replicator's collection
-  check.
+  check; it reads the active definition's scope from `db::view::grouping` (planned).
 -/
 namespace ViewEligibilityRule
 
@@ -73,11 +87,16 @@ structure Defs (C : Type) where
   -- The source collections a view's query reaches, through relations and migrations, in the
   -- order the planner reaches them.
   reach : C → List C
+  -- Whether this node's active definition of a view is Single scope.
+  single : C → Bool
 
--- Why a view is not eligible: a source it reaches has a policy, named `{collection}`.
+-- Why a view is not eligible: a source it reaches has a policy, named `{collection}`, or its
+-- active definition is not Single scope.
 inductive Reason (C : Type) where
   -- The source with a policy that is named.
   | sourcePolicy (c : C)
+  -- The view's scope, whose sync is not built yet.
+  | scope
   deriving DecidableEq
 
 -- Any collection names.
@@ -244,20 +263,30 @@ theorem pickLeast_same_members (name : C → Bytes) (l l' : List C) (hm : ∀ c,
 
 /-! ## The rule -/
 
--- The refusal reason for view `v` on a node, or none when the view is eligible: the source
--- with a policy that comes first by name.
-def refusal (d : Defs C) (v : C) : Option (Reason C) :=
+-- The policy reason for view `v` on a node, or none: the source with a policy that comes
+-- first by name.
+def policyRefusal (d : Defs C) (v : C) : Option (Reason C) :=
   -- Among the reached sources with a policy, the first by name.
   (pickLeast d.name ((d.reach v).filter d.policy)).map .sourcePolicy
+
+-- The refusal reason for view `v` on a node, or none when the view is eligible: a source
+-- with a policy first, then a scope that is not Single.
+def refusal (d : Defs C) (v : C) : Option (Reason C) :=
+  -- What the policies say.
+  match policyRefusal d v with
+  -- A source with a policy: that is the reason.
+  | some r => some r
+  -- No policy: the scope decides.
+  | none => if d.single v then none else some .scope
 
 -- A view is eligible when no reason refuses it.
 def eligible (d : Defs C) (v : C) : Bool := (refusal d v).isNone
 
--- The rule: eligible exactly when no reached source has a policy.
-theorem eligible_iff (d : Defs C) (v : C) :
-    eligible d v = true ↔ ∀ c ∈ d.reach v, d.policy c = false := by
-  -- Eligible means nothing is picked from the sources with a policy.
-  unfold eligible refusal
+-- No policy reason exactly when no reached source has a policy.
+theorem policyRefusal_none_iff (d : Defs C) (v : C) :
+    policyRefusal d v = none ↔ ∀ c ∈ d.reach v, d.policy c = false := by
+  -- No reason means nothing is picked from the sources with a policy.
+  unfold policyRefusal
   -- What was picked from the reached sources with a policy.
   cases hp : pickLeast d.name ((d.reach v).filter d.policy) with
   -- Nothing: no reached source has a policy.
@@ -265,44 +294,97 @@ theorem eligible_iff (d : Defs C) (v : C) :
     -- The filtered list is empty.
     have h0 := List.filter_eq_nil_iff.1 ((pickLeast_none _ _).1 hp)
     -- So every reached source fails the policy test.
-    simp only [Option.map_none', Option.isNone_none, true_iff]
+    simp only [Option.map_none', true_iff]
     -- One source at a time.
     intro c hc
     -- It has no policy.
     simpa using h0 c hc
-  -- A source `m`: it is reached and has a policy, so the rule fails.
+  -- A source `m`: it is reached and has a policy, so the right side fails.
   | some m =>
     -- `m` is reached and has a policy.
     have hm := List.mem_filter.1 (pickLeast_mem _ _ _ hp)
-    -- Refused, and the right side fails at `m`.
-    simp only [Option.map_some', Option.isNone_some, Bool.false_eq_true, false_iff]
+    -- A reason, and the right side fails at `m`.
+    simp only [Option.map_some', reduceCtorEq, false_iff]
     -- `m` would have no policy.
     intro hall
     -- But it has one.
     have := hall m hm.1; simp_all
 
+-- No reason at all exactly when there is no policy reason and the view is Single.
+theorem refusal_none_iff (d : Defs C) (v : C) :
+    refusal d v = none ↔ policyRefusal d v = none ∧ d.single v = true := by
+  -- Unfold the two steps.
+  unfold refusal
+  -- Every case of the policy reason and the scope.
+  cases hp : policyRefusal d v <;> cases hs : d.single v <;> simp
+
+-- The rule: eligible exactly when no reached source has a policy and the view is Single.
+theorem eligible_iff (d : Defs C) (v : C) :
+    eligible d v = true ↔ (∀ c ∈ d.reach v, d.policy c = false) ∧ d.single v = true := by
+  -- Eligible means no reason; no reason means no policy reason and Single.
+  rw [eligible, Option.isNone_iff_eq_none, refusal_none_iff, policyRefusal_none_iff]
+
+-- A source reason given by the rule is the policy reason.
+theorem refusal_source (d : Defs C) (v c : C) (h : refusal d v = some (.sourcePolicy c)) :
+    policyRefusal d v = some (.sourcePolicy c) := by
+  -- Unfold the rule.
+  unfold refusal at h
+  -- What the policies said.
+  cases hp : policyRefusal d v with
+  -- Nothing: then the reason is the scope, never a source.
+  | none => rw [hp] at h; cases hs : d.single v <;> simp [hs] at h
+  -- A policy reason: it is the one given.
+  | some r => rw [hp] at h; exact h
+
+-- A source with a policy is always the reason given, whatever the view's scope.
+theorem refusal_policy_first (d : Defs C) (v c : C) (hc : c ∈ d.reach v) (hp : d.policy c = true) :
+    ∃ m, refusal d v = some (.sourcePolicy m) := by
+  -- The pick from the reached sources with a policy, which hold `c`.
+  cases hm : pickLeast d.name ((d.reach v).filter d.policy) with
+  -- Nothing would mean no such source, but `c` is one.
+  | none =>
+    -- The filtered list is empty.
+    have h0 := (pickLeast_none _ _).1 hm
+    -- Yet `c` is in it.
+    have : c ∈ (d.reach v).filter d.policy := List.mem_filter.2 ⟨hc, hp⟩
+    -- A contradiction.
+    simp [h0] at this
+  -- A source `m`: the policy reason names it, and the rule gives it.
+  | some m => exact ⟨m, by simp [refusal, policyRefusal, hm]⟩
+
+-- A view over public sources that is not Single is refused for its scope.
+theorem scope_refusal (d : Defs C) (v : C) (hpub : ∀ c ∈ d.reach v, d.policy c = false)
+    (hs : d.single v = false) : refusal d v = some .scope := by
+  -- No policy reason.
+  have hp := (policyRefusal_none_iff d v).2 hpub
+  -- So the scope decides, and it is not Single.
+  simp [refusal, hp, hs]
+
 -- One node's definitions hold at least what another's do: every policy of the first is in
--- the second, and the second reaches at least as much.
+-- the second, the second reaches at least as much, and the view is Single on the second only
+-- if it is on the first.
 def Grows (d d' : Defs C) (v : C) : Prop :=
   -- Policies only added.
   (∀ c, d.policy c = true → d'.policy c = true) ∧
   -- Reached sources only added.
-  (∀ c ∈ d.reach v, c ∈ d'.reach v)
+  (∀ c ∈ d.reach v, c ∈ d'.reach v) ∧
+  -- Single scope only lost.
+  (d'.single v = true → d.single v = true)
 
--- Adding a policy or a reached source never makes a view eligible: if it is eligible after,
--- it was eligible before.
+-- Adding a policy or a reached source, or losing Single scope, never makes a view eligible:
+-- if it is eligible after, it was eligible before.
 theorem eligible_mono (d d' : Defs C) (v : C) (hg : Grows d d' v) (h : eligible d' v = true) :
     eligible d v = true := by
-  -- No reached source has a policy after.
-  have h' := (eligible_iff d' v).1 h
-  -- Show it for before.
-  refine (eligible_iff d v).2 (fun c hc => ?_)
+  -- No reached source has a policy after, and the view is Single after.
+  obtain ⟨h', hs'⟩ := (eligible_iff d' v).1 h
+  -- Show both for before: Single before, from Single after.
+  refine (eligible_iff d v).2 ⟨fun c hc => ?_, hg.2.2 hs'⟩
   -- Whether it had a policy.
   cases hp : d.policy c
   -- It had none.
   · rfl
   -- It had one, still reached and still with a policy after.
-  · have := h' c (hg.2 c hc); have := hg.1 c hp; simp_all
+  · have := h' c (hg.2.1 c hc); have := hg.1 c hp; simp_all
 
 -- The commit that activates a source's new version with a policy makes the view ineligible.
 theorem activation_with_policy_ineligible (d : Defs C) (v c : C) (hc : c ∈ d.reach v)
@@ -312,14 +394,27 @@ theorem activation_with_policy_ineligible (d : Defs C) (v c : C) (hc : c ∈ d.r
   -- It is not: done.
   · rfl
   -- Then no reached source has a policy, but `c` does.
-  · have := (eligible_iff d v).1 h c hc
+  · have := (eligible_iff d v).1 h |>.1 c hc
     -- A policy and no policy.
+    simp_all
+
+-- The commit that activates a view definition that is not Single makes the view ineligible.
+theorem activation_not_single_ineligible (d : Defs C) (v : C) (hs : d.single v = false) :
+    eligible d v = false := by
+  -- Suppose it were eligible.
+  cases h : eligible d v
+  -- It is not: done.
+  · rfl
+  -- Then it is Single, but it is not.
+  · have := (eligible_iff d v).1 h |>.2
+    -- Single and not Single.
     simp_all
 
 -- The decision reads only the node's own definitions of what the view reaches: two nodes
 -- that agree there decide alike, and name the same source.
 theorem refusal_local (d d' : Defs C) (v : C) (hr : d.reach v = d'.reach v)
-    (hp : ∀ c ∈ d.reach v, d.policy c = d'.policy c) (hn : ∀ c ∈ d.reach v, d.name c = d'.name c) :
+    (hp : ∀ c ∈ d.reach v, d.policy c = d'.policy c) (hn : ∀ c ∈ d.reach v, d.name c = d'.name c)
+    (hs : d.single v = d'.single v) :
     refusal d v = refusal d' v := by
   -- The sources with a policy are the same list on both.
   have hf : (d.reach v).filter d.policy = (d'.reach v).filter d'.policy := by
@@ -349,16 +444,22 @@ theorem refusal_local (d d' : Defs C) (v : C) (hr : d.reach v = d'.reach v)
       · rename_i m hm
         -- The names of the first and of the rest's pick agree.
         rw [hl c (by simp), hl m (by simp [pickLeast_mem d'.name cs m hm])]
-  -- Put it together.
-  unfold refusal
-  -- Same filtered list, same pick.
-  rw [hf, hpick _ (fun c hc => hn c (by rw [hr]; exact (List.mem_filter.1 hc).1))]
+  -- The policy reasons agree: same filtered list, same pick.
+  have hpr : policyRefusal d v = policyRefusal d' v := by
+    -- Unfold the policy reason.
+    unfold policyRefusal
+    -- Same filtered list, same pick.
+    rw [hf, hpick _ (fun c hc => hn c (by rw [hr]; exact (List.mem_filter.1 hc).1))]
+  -- And the scope agrees, so the whole rule does.
+  unfold refusal; rw [hpr, hs]
 
 -- Two nodes can disagree about one view, when one holds a policy the other does not.
 theorem nodes_may_disagree :
     ∃ (d d' : Defs Nat), eligible d 0 = true ∧ eligible d' 0 = false := by
-  -- View 0 reaches source 1; one node has no policies, the other a policy on source 1.
-  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1]⟩, ⟨fun c => c == 1, fun _ => [], fun _ => [1]⟩, ?_, ?_⟩
+  -- View 0 reaches source 1 and is Single on both; one node has no policies, the other a
+  -- policy on source 1.
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => true⟩,
+    ⟨fun c => c == 1, fun _ => [], fun _ => [1], fun _ => true⟩, ?_, ?_⟩
   -- The first node finds no reason.
   · rfl
   -- The second finds source 1's policy.
@@ -369,8 +470,10 @@ theorem nodes_may_disagree :
 -- The named source is reached and has a policy.
 theorem refusal_sound (d : Defs C) (v c : C) (h : refusal d v = some (.sourcePolicy c)) :
     c ∈ d.reach v ∧ d.policy c = true := by
+  -- The source reason comes from the policies.
+  have h := refusal_source d v c h
   -- What the pick found.
-  unfold refusal at h
+  unfold policyRefusal at h
   -- It found `c`.
   obtain ⟨m, hm, he⟩ := Option.map_eq_some'.1 h
   -- The reason names `m`, so `m` is `c`.
@@ -381,8 +484,10 @@ theorem refusal_sound (d : Defs C) (v c : C) (h : refusal d v = some (.sourcePol
 -- The named source comes first by name among the reached sources with a policy.
 theorem refusal_first_by_name (d : Defs C) (v c : C) (h : refusal d v = some (.sourcePolicy c)) :
     ∀ s ∈ d.reach v, d.policy s = true → lexLe (d.name c) (d.name s) = true := by
+  -- The source reason comes from the policies.
+  have h := refusal_source d v c h
   -- What the pick found.
-  unfold refusal at h
+  unfold policyRefusal at h
   -- It found `c`.
   obtain ⟨m, hm, he⟩ := Option.map_eq_some'.1 h
   -- The reason names `m`, so `m` is `c`.
@@ -393,15 +498,20 @@ theorem refusal_first_by_name (d : Defs C) (v c : C) (h : refusal d v = some (.s
 -- With collection names all different, the named source does not depend on the order the
 -- planner reached the sources in.
 theorem refusal_order_free (d d' : Defs C) (v : C) (hpol : d.policy = d'.policy) (hname : d.name = d'.name)
-    (hperm : (d.reach v).Perm (d'.reach v)) (hinj : ∀ a ∈ d.reach v, ∀ b ∈ d.reach v, d.name a = d.name b → a = b) :
+    (hperm : (d.reach v).Perm (d'.reach v)) (hinj : ∀ a ∈ d.reach v, ∀ b ∈ d.reach v, d.name a = d.name b → a = b)
+    (hs : d.single v = d'.single v) :
     refusal d v = refusal d' v := by
-  -- Pick from the same collections, by the same names.
-  unfold refusal
-  -- Rewrite the second node's policy and names as the first's.
-  rw [← hpol, ← hname]
-  -- The filtered lists hold the same collections, and names on them are all different.
-  rw [pickLeast_same_members d.name _ _ (fun c => (hperm.filter d.policy).mem_iff)
-    (fun a ha b hb => hinj a (List.mem_filter.1 ha).1 b (List.mem_filter.1 hb).1)]
+  -- The policy reasons agree.
+  have hpr : policyRefusal d v = policyRefusal d' v := by
+    -- Pick from the same collections, by the same names.
+    unfold policyRefusal
+    -- Rewrite the second node's policy and names as the first's.
+    rw [← hpol, ← hname]
+    -- The filtered lists hold the same collections, and names on them are all different.
+    rw [pickLeast_same_members d.name _ _ (fun c => (hperm.filter d.policy).mem_iff)
+      (fun a ha b hb => hinj a (List.mem_filter.1 ha).1 b (List.mem_filter.1 hb).1)]
+  -- And the scope agrees, so the whole rule does.
+  unfold refusal; rw [hpr, hs]
 
 /-! ## RED: the old rule that refused encrypted reads -/
 
@@ -413,11 +523,27 @@ def oldEligible (d : Defs C) (encReads : C → Bool) (v : C) : Bool := eligible 
 -- field, which the encrypted skip (`ViewEncryptedSkip.lean`) already keeps out of every output.
 theorem red_old_rule_refuses_encrypted_reads :
     ∃ (d : Defs Nat) (encReads : Nat → Bool), eligible d 0 = true ∧ oldEligible d encReads 0 = false := by
-  -- No policies anywhere; view 0 reads an encrypted field.
-  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1]⟩, fun _ => true, ?_, ?_⟩
+  -- No policies anywhere, view 0 Single; it reads an encrypted field.
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => true⟩, fun _ => true, ?_, ?_⟩
   -- Eligible under the rule.
   · rfl
   -- Refused under the old rule.
+  · rfl
+
+/-! ## RED: a rule that ignores the scope -/
+
+-- The rule without its scope step: only the policies decide.
+def eligibleIgnoringScope (d : Defs C) (v : C) : Bool := (policyRefusal d v).isNone
+
+-- RED: a rule that ignores the scope counts a view eligible whose active definition is not
+-- Single, a view whose sync is not built yet; the rule refuses it.
+theorem red_scope_unchecked :
+    ∃ (d : Defs Nat), eligibleIgnoringScope d 0 = true ∧ eligible d 0 = false := by
+  -- No policies anywhere; view 0 is not Single.
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => false⟩, ?_, ?_⟩
+  -- The policies alone pass it.
+  · rfl
+  -- The rule refuses it for its scope.
   · rfl
 
 /-! ## Both directions -/
@@ -439,8 +565,9 @@ def deliveredSendOnly (s _r : Defs C) (v : C) : Bool := eligible s v
 -- version of a view that is not eligible on it.
 theorem red_send_only_check_admits_ineligible :
     ∃ (s r : Defs Nat), deliveredSendOnly s r 0 = true ∧ eligible r 0 = false := by
-  -- The sender holds source 1 public; the receiver holds it under a policy.
-  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1]⟩, ⟨fun c => c == 1, fun _ => [], fun _ => [1]⟩, ?_, ?_⟩
+  -- The sender holds source 1 public; the receiver holds it under a policy; Single on both.
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => true⟩,
+    ⟨fun c => c == 1, fun _ => [], fun _ => [1], fun _ => true⟩, ?_, ?_⟩
   -- The sender sends.
   · rfl
   -- The view is not eligible on the receiver.

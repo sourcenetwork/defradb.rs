@@ -40,14 +40,14 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
-        // Each node decides eligibility from its own policies and the view's
-        // own state (truncated, OnDemand), and every
+        // Each node decides eligibility from its own policies, its active
+        // definition's scope and the view's own state (truncated, OnDemand), and every
         // send, replay and admission path checks it as it runs.
         family: "View switch and sync eligibility (#3647 stage 2)",
-        name: "INV_NoSendIneligible / INV_FlowNeedsBoth / INV_SubscribedIffEligible / INV_MarkersKept / INV_LogOnce / INV_SentStays: no node sends, replays or admits a version of a view ineligible on it at that moment, by policy or because it is truncated, OnDemand or still building after either (its own build's full pull aside), refusal runs in both directions, a view eligible again resubscribes, an ineligible sender keeps its retry markers, the node logs once, and what was sent stays",
+        name: "INV_NoSendIneligible / INV_FlowNeedsBoth / INV_SubscribedIffEligible / INV_MarkersKept / INV_LogOnce / INV_SentStays: no node sends, replays or admits a version of a view ineligible on it at that moment, by policy, by a scope that is not Single, or because it is truncated, OnDemand or still building after either (its own build's full pull aside), refusal runs in both directions, a view eligible again resubscribes, an ineligible sender keeps its retry markers, the node logs once, and what was sent stays",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/receive_gate.rs ArrivalRefusal; crates/surfaces/p2p-adapter/src/peer.rs add_p2p_collections, add_replicator; crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version",
-        model_ref: "MC_ViewEligibility_{Green,Green_Disagree,Red_AtSubscribe,Red_SenderOnly,Red_DirectOnly,Red_LogEvery,Red_Purge,Red_NoResume,Red_DropMarkers,Green_Gate,Red_GateNotSent,Red_GateNotTaken,Red_GateOpensEarly}.cfg",
+        model_ref: "MC_ViewEligibility_{Green,Green_Disagree,Red_AtSubscribe,Red_SenderOnly,Red_DirectOnly,Red_LogEvery,Red_Purge,Red_NoResume,Red_DropMarkers,Green_Gate,Red_GateNotSent,Red_GateNotTaken,Red_GateOpensEarly,Green_Scope,Red_ScopeIgnored}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

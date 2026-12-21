@@ -2,7 +2,11 @@
 \* The story. In the first release of view sync, only a view over public
 \* sources may travel between nodes: a view with no policy, none of whose
 \* source collections (read by its query directly, through a relation, or
-\* through a migration) has a policy. Encrypted source documents do not decide
+\* through a migration) has a policy. Until every scope's sync is built, the
+\* view must also be Single scope: one output group per source document. The
+\* scope comes from the view's active definition, so a node that activates a
+\* definition of another scope stops syncing the view, as a policy stops it.
+\* Encrypted source documents do not decide
 \* anything here: every view skips them on every node. Policies are local:
 \* they are never carried in a synced definition block, so each node decides
 \* a view's eligibility from its own definitions, and two nodes can disagree
@@ -22,7 +26,8 @@
 \*     answering a direct push with ViewNotSyncable (a final answer: the
 \*     sender clears its marker) and dropping a broadcast;
 \*   - a user, who activates a new version of a source collection that adds
-\*     a policy, or one that removes it. From the commit that makes the view
+\*     a policy, or one that removes it, or a new version of the view's own
+\*     definition whose scope is not Single, or is Single again. From the commit that makes the view
 \*     ineligible on a node, it is neither sent nor taken there, the node
 \*     unsubscribes from the view's topic and logs once, naming the view and
 \*     the reason; its retry markers stay, and replays skip them. From the
@@ -55,14 +60,17 @@
 \*   crates/surfaces/p2p-adapter/src/retry.rs       run_retry_pass (the replay, which skips an
 \*                                                  ineligible view and keeps its markers)
 \*   crates/surfaces/p2p-adapter/src/peer.rs        add_p2p_collections, add_replicator (the refusal
-\*                                                  to add an ineligible view, naming the reason)
+\*                                                  to add an ineligible view, naming the reason,
+\*                                                  a policy or a scope that does not sync yet)
 \*   crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version (the commit
 \*                                                  that makes a view ineligible or eligible again,
 \*                                                  and the one that activates an OnDemand version)
 \*   crates/database/db/src/collection/ops/truncate/ (the truncate of a view, which sets the mark)
 \* Planned code, named by module path as no file exists yet:
 \*   planned: db::view::sync::eligibility::view_sync_eligibility (decides from this node's own
-\*            definitions: the view, every source through the query, relations and migrations)
+\*            definitions: the view, every source through the query, relations and migrations,
+\*            and the active definition's scope, from db::view::grouping, the query's shape
+\*            and the lens modules' shared_state exports)
 \*   planned: p2p::sync::view_push (the push, broadcast and fetch send checks)
 \*   planned: p2p::sync::view_admit (the admission check)
 \*   planned: p2p::sync::view_topic (unsubscribing and resubscribing at the activating commit)
@@ -72,12 +80,15 @@ CONSTANTS
   Nodes,        \* the nodes that hold the view
   W,            \* how many versions each node writes
   Activations,  \* how many source versions that add or remove a policy may be activated
-  Disagree,     \* "On": the last node's related source has a policy from the start | "Off": all agree
+  Disagree,     \* "On": the last node's related source has a policy from the start |
+                \* "Scope": the last node's active view definition is not Single scope from the start |
+                \* "Off": all agree
   Check,        \* "AsItRuns": every send and admission checks eligibility as it runs |
                 \* "AtSubscribe" (bug): the node decided once, when it first subscribed
   Sides,        \* "Both": sender and receiver each check | "SenderOnly" (bug): the receiver does not
   Reach,        \* "All": the check reads every source through the query, relations and migrations |
-                \* "DirectOnly" (bug): it reads the view and its direct source only
+                \* "DirectOnly" (bug): it reads the view, its direct source and its scope only
+  ScopeCheck,   \* "On": the check reads the active definition's scope | "Off" (bug): it ignores the scope
   Logging,      \* "Once": a node logs once when the view becomes ineligible | "Every" (bug): on each refusal too
   Keep,         \* "On": what a node holds stays | "Purge" (bug): it drops received versions on becoming ineligible
   Resume,       \* "On": the commit that makes the view eligible again resubscribes | "Off" (bug): it does not
@@ -89,7 +100,8 @@ CONSTANTS
   OpensAt       \* "BuildDone": the gate opens when the build completes | "BuildStart" (bug): when it starts
 
 \* Every constant takes one of its allowed values.
-ASSUME W \in Nat /\ Activations \in Nat /\ Disagree \in {"On", "Off"}
+ASSUME W \in Nat /\ Activations \in Nat /\ Disagree \in {"On", "Scope", "Off"}
+ASSUME ScopeCheck \in {"On", "Off"}
 ASSUME Check \in {"AsItRuns", "AtSubscribe"} /\ Sides \in {"Both", "SenderOnly"}
 ASSUME Reach \in {"All", "DirectOnly"} /\ Logging \in {"Once", "Every"} /\ Keep \in {"On", "Purge"}
 ASSUME Resume \in {"On", "Off"} /\ Markers \in {"Keep", "Drop"}
@@ -97,10 +109,15 @@ ASSUME Closes \in Nat /\ GateCheck \in {"Both", "AdmitOnly", "SendOnly"}
 ASSUME OpensAt \in {"BuildDone", "BuildStart"}
 
 \* What a view's eligibility reads: the view itself, its direct source, a
-\* source it reaches through a relation, and one it reaches through a migration.
-Sources == {"view", "direct", "related", "migrated"}
-\* What the check reads: everything, or, in the bug, the view and its direct source.
-CheckedSources == IF Reach = "All" THEN Sources ELSE {"view", "direct"}
+\* source it reaches through a relation, one it reaches through a migration,
+\* and "scope", the view's active definition, which counts as refusing when
+\* its scope is not Single. A policy and a wrong scope refuse the same way.
+Sources == {"view", "direct", "related", "migrated", "scope"}
+\* What the check reads about sources: everything, or, in the bug, the view,
+\* its direct source and its scope.
+ReachedSources == IF Reach = "All" THEN Sources ELSE {"view", "direct", "scope"}
+\* What the check reads in all: those, less the scope in the bug that ignores it.
+CheckedSources == IF ScopeCheck = "On" THEN ReachedSources ELSE ReachedSources \ {"scope"}
 \* A version of the view: the node that wrote it and its number there.
 Versions == Nodes \X (1..W)
 \* How a version travels: a push with a reply, a topic message, a pull or fetch
@@ -113,7 +130,8 @@ GateStates == {"open", "truncated", "ondemand", "building"}
 Last == CHOOSE n \in Nodes : TRUE
 
 VARIABLES
-  policy,     \* per node, per source: whether its active version has a policy there
+  policy,     \* per node, per source: whether its active version has a policy there;
+              \* for "scope", whether the view's active definition is not Single scope
   gate,       \* per node: the state of the second gate (truncated or OnDemand)
   closesLeft, \* truncates and changes to OnDemand left
   has,        \* per node: the versions of the view it holds
@@ -148,7 +166,8 @@ TypeOK ==
   \* Flags are flags.
   /\ subscribed \in [Nodes -> BOOLEAN] /\ subOk \in [Nodes -> BOOLEAN]
 
-\* No source the view reads has a policy on n, the view itself included.
+\* No source the view reads has a policy on n, the view itself included, and
+\* n's active definition of the view is Single scope.
 Public(n) == \A s \in Sources : ~policy[n][s]
 \* The truth: the view may sync on n by n's own definitions and state, every
 \* source included, and it is neither truncated nor OnDemand nor still building after either.
@@ -156,7 +175,8 @@ Eligible(n) == Public(n) /\ gate[n] = "open"
 \* The truth for taking a version by path k: the view may sync on m, or this
 \* answers the full pull of m's own build, which a policy still forbids.
 MayTake(m, k) == Eligible(m) \/ (k = "full" /\ Public(m) /\ gate[m] = "building")
-\* What n's policy check computes (in the bug, reading too few sources).
+\* What n's policy and scope check computes (in the bugs, reading too few sources,
+\* or ignoring the scope).
 PublicChecked(n) == \A s \in CheckedSources : ~policy[n][s]
 \* Whether a gate in state g reads as open to the node's paths (in the bug,
 \* it does as soon as the build starts).
@@ -173,8 +193,11 @@ AdmitDecides(m, k) ==
   IF GateCheck = "SendOnly" THEN PublicChecked(m)
   ELSE Decides(m) \/ (k = "full" /\ PublicChecked(m) /\ gate[m] = "building")
 
-\* The starting policies: none, except on the last node's related source when Disagree is On.
-Policy0 == [n \in Nodes |-> [s \in Sources |-> Disagree = "On" /\ n = Last /\ s = "related"]]
+\* The starting policies: none, except on the last node's related source when
+\* Disagree is On; and every node's definition Single scope, except the last
+\* node's when Disagree is Scope.
+Policy0 == [n \in Nodes |-> [s \in Sources |->
+              n = Last /\ ((Disagree = "On" /\ s = "related") \/ (Disagree = "Scope" /\ s = "scope"))]]
 
 \* Every node starts holding nothing, subscribed exactly where its check passes.
 Init ==
@@ -279,8 +302,9 @@ Receive(x) ==
   /\ UNCHANGED <<policy, gate, closesLeft, written, subscribed, subOk, trans, badSend, lost, markerLost, actLeft>>
 
 \* A user on node n activates a new version of source s that adds a policy
-\* (p TRUE) or removes it (p FALSE). The commit that turns the check
-\* unsubscribes and logs once, or resubscribes.
+\* (p TRUE) or removes it (p FALSE); for s "scope", a new version of the view's
+\* own definition whose scope is not Single (p TRUE) or is Single (p FALSE).
+\* The commit that turns the check unsubscribes and logs once, or resubscribes.
 Activate(n, s, p) ==
   \* Bounded, and a change.
   /\ actLeft > 0 /\ policy[n][s] # p
