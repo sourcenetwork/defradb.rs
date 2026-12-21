@@ -42,6 +42,11 @@ pub enum DocumentError {
         reason: String,
     },
 
+    /// A stamp asked for by a caller who does not finalize the document in
+    /// the log this node holds.
+    #[error("the stamp of document {doc_id} by {author} is refused: its author does not finalize the document in the relationship log")]
+    NotFinalizer { doc_id: String, author: String },
+
     #[error(transparent)]
     NoAuthor(#[from] NoAuthor),
 

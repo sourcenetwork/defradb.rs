@@ -488,6 +488,7 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         | DbError::DocumentAcp(_)
         | DbError::EncryptedIndex(_)
         | DbError::DacPolicy(_)
+        | DbError::DocumentAccess(_)
         | DbError::NodeAcp(_)
         | DbError::Nac(_) => http_error_from_backend_message(message),
         DbError::CollectionNotFound(_)

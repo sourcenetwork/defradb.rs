@@ -52,7 +52,7 @@ pub(super) async fn peer() -> Peer {
 
 /// A node that stamps every document it finalizes when it receives blocks
 /// for one: its identity is key 9's.
-async fn authority() -> Peer {
+pub(super) async fn authority() -> Peer {
     let identity = identity::RawIdentity::from_bytes(crypto::KeyType::Secp256k1, &[9; 32]).unwrap();
     peer_on(
         node_with(

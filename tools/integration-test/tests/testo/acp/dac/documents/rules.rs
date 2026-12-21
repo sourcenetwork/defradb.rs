@@ -2,9 +2,12 @@
 
 use integration_test::test_case::TestCase;
 
-use super::common::{finalize, grant, judged, reads, start, write, Action, CLIENTS};
+use super::common::{
+    finalize, grant, judged, marked_history, reads, start, write, Action, CLIENTS,
+};
 use integration_test::actions::DeleteDoc;
 use integration_test::scenario::{Common, Text};
+use serde_json::json;
 
 fn run(actions: Vec<Action>) {
     TestCase {
@@ -16,14 +19,32 @@ fn run(actions: Vec<Action>) {
     .execute();
 }
 
+const NOT_FINALIZER: &str =
+    "is refused: its author does not finalize the document in the relationship log";
+
 #[test]
 #[mantra_macros::req_test("defra.acp.documents.finalize")]
 fn finalizing_without_standing_is_refused() {
     let mut actions = start(1, "draft");
-    actions.push(finalize(
-        3,
-        Some("its author may neither write nor finalize the document in what the block pins"),
-    ));
+    actions.push(finalize(3, Some(NOT_FINALIZER)));
+    run(actions);
+}
+
+/// A writer who is not a finalizer is refused too, and writes nothing: the
+/// note's history is its create and the writer's data alone.
+#[test]
+#[mantra_macros::req_test("defra.acp.documents.finalize")]
+fn a_writer_who_is_not_a_finalizer_is_refused_a_stamp() {
+    let mut actions = start(1, "draft");
+    actions.extend([
+        grant(1, "n", "writer", 2, Ok(false)),
+        write(2, "by two", None),
+        finalize(2, Some(NOT_FINALIZER)),
+        marked_history(1, json!([{ "void": false }, { "void": false }])),
+        grant(1, "n", "finalizer", 2, Ok(false)),
+        finalize(2, None),
+        reads(1, &["by two"]),
+    ]);
     run(actions);
 }
 

@@ -93,6 +93,8 @@ pub enum Error {
     #[error(transparent)]
     Relationship(Box<crate::RelationshipError>),
     #[error(transparent)]
+    DocumentAccess(Box<crate::access::documents::DocumentError>),
+    #[error(transparent)]
     Exchange(#[from] crate::access::exchange::ExchangeError),
     #[error(transparent)]
     NodeAcp(Box<crate::NodeAcpError>),
@@ -400,6 +402,15 @@ impl From<crate::RelationshipError> for Error {
         match error {
             crate::RelationshipError::Db(source) => *source,
             source => Self::Relationship(Box::new(source)),
+        }
+    }
+}
+
+impl From<crate::access::documents::DocumentError> for Error {
+    fn from(error: crate::access::documents::DocumentError) -> Self {
+        match error {
+            crate::access::documents::DocumentError::Db(source) => *source,
+            source => Self::DocumentAccess(Box::new(source)),
         }
     }
 }

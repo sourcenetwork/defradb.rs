@@ -10,6 +10,7 @@ mod dac_policy;
 mod definition_sync;
 mod documents;
 mod exchange;
+mod finalize;
 mod key_binding;
 mod nac_toggle_race;
 mod order;

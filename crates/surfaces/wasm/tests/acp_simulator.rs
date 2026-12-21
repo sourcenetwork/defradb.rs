@@ -512,29 +512,37 @@ async fn a_node_says_why_each_block_has_its_state() {
     assert_eq!(described["Operations"], 2, "{described}");
     sync(&o, &w, &policy, &doc).await;
 
-    // W writes, then "finalizes" as a writer: an empty block that is no stamp.
+    // W writes, then asks to finalize as a writer: refused, nothing written.
+    // W's next write is tentative.
     write(&w, &doc, "w1").await;
     let w1 = head(&w, &doc).await;
     push(&w, &o, &doc).await;
-    let finalized = value(w.finalize_document("Notes", &doc).await.unwrap())["CID"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let (_, on_w) = blocks(&w, &doc).await;
-    let empty = block(&on_w, &finalized);
-    assert_eq!(empty["state"], "valid", "{empty}");
-    assert_eq!(empty["stamp"], false, "{empty}");
-    assert_eq!(empty["hasData"], false, "{empty}");
-    assert_eq!(empty["finalizerInPin"], false, "{empty}");
+    let refused = w.finalize_document("Notes", &doc).await.unwrap_err();
     assert!(
-        empty["reason"]
+        refused.to_string().contains(&format!(
+            "the stamp of document {doc} by {} is refused: its author does not finalize the document in the relationship log",
+            did(&w)
+        )),
+        "{refused}"
+    );
+    assert_eq!(head(&w, &doc).await, w1, "nothing written");
+    write(&w, &doc, "w2").await;
+    let finalized = head(&w, &doc).await;
+    let (_, on_w) = blocks(&w, &doc).await;
+    let tentative = block(&on_w, &finalized);
+    assert_eq!(tentative["state"], "valid", "{tentative}");
+    assert_eq!(tentative["stamp"], false, "{tentative}");
+    assert_eq!(tentative["hasData"], true, "{tentative}");
+    assert_eq!(tentative["finalizerInPin"], false, "{tentative}");
+    assert!(
+        tentative["reason"]
             .as_str()
             .unwrap()
             .contains("It is not a stamp"),
-        "{empty}"
+        "{tentative}"
     );
 
-    // O stamps w1 and revokes W; W's empty block comes after.
+    // O stamps w1 and revokes W; W's w2 comes after.
     let (_, on_o) = blocks(&o, &doc).await;
     assert_eq!(block(&on_o, &w1)["state"], "valid");
     request(&o, "query { Notes { text } }").await;
@@ -572,7 +580,7 @@ async fn a_node_says_why_each_block_has_its_state() {
 
     // O grants W writer again and writes on top; W holds that block back
     // until the grant arrives. O's block is a stamp whose view accepts W as
-    // a writer again, so it vouches for the empty block beneath it.
+    // a writer again, so it vouches for w2 beneath it.
     o.add_dac_actor_relationship("Notes", &doc, "writer", &did(&w))
         .await
         .unwrap();
