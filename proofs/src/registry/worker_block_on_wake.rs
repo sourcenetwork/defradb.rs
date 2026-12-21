@@ -1,0 +1,31 @@
+use super::{Axis::*, Property, Tier::*};
+
+/// The crates this family's models cover.
+pub(super) const CRATES: &str = "workers";
+
+pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        // A thread blocked on a task keeps its own note that the task's bell
+        // rang, wipes it before each poll and has the bell write it before it
+        // hands over the park token, so a wake that lands while the poll
+        // runs, and whose token the poll's own park spends, still makes the
+        // thread poll again.
+        family: "Worker block on wake",
+        name: "PROP_BlockOnFinishes",
+        axis: Tla,
+        anchor: "crates/foundation/workers/src/completion.rs park_loop, Unpark, wake_by_ref",
+        model_ref: "MC_BlockOnWake_{Green,Red_TicketOnly,Red_WipeAfterPoll,Red_TicketBeforeNote}.cfg",
+        tiers: &[Behavioral],
+        bound_by: "crates/foundation/workers/src/completion.rs a_wake_taken_by_a_park_inside_the_poll_still_repolls",
+    },
+    Property {
+        // A thread that finished its poll says so only for a done task.
+        family: "Worker block on wake",
+        name: "INV_FinishedMeansDone",
+        axis: Tla,
+        anchor: "crates/foundation/workers/src/completion.rs park_loop, Unpark, wake_by_ref",
+        model_ref: "MC_BlockOnWake_Green.cfg",
+        tiers: &[Behavioral],
+        bound_by: "crates/foundation/workers/src/completion.rs a_result_sent_from_another_thread_reaches_a_blocked_waiter",
+    },
+];
