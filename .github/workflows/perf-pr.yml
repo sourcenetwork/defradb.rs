@@ -52,6 +52,7 @@ jobs:
       - id: decide
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const pr = context.payload.pull_request;
             // Only ci:full changes whether this runs: any other label, a ci:<job>
@@ -192,6 +193,17 @@ jobs:
           just perf-matrix
       - uses: dtolnay/rust-toolchain@stable
       - run: head/.github/scripts/install-linux-ci-deps.sh
+      - if: hashFiles('head/.github/actions/cargo-deps/action.yml') != ''
+        uses: ./head/.github/actions/cargo-deps
+        with:
+          # Key on the head lockfiles (with the prefix main's paths lack) so
+          # a head equal to main gets an exact restore; fetch the base graph
+          # too because each side builds in its own checkout.
+          lockfiles: |
+            head/Cargo.lock
+            head/tools/lenses/Cargo.lock
+            head/tools/integration-test/test-lenses/set_default/Cargo.lock
+          extra-manifests: base/Cargo.toml
       # Each side builds into its own target directory: cargo names a path
       # crate's artifacts by its path inside the workspace, so in one shared
       # directory a crate of one side is taken for the other's.
@@ -301,23 +313,47 @@ jobs:
       # A pull request from a fork runs with a read-only token whatever the
       # permissions above say, so the comment cannot be posted there; the
       # report still lands in the step summary and the artifact.
-      - name: Comment on the pull request
+      # The lookup and the update are safe to retry; the create is not, since
+      # a retried POST can post the benchmark twice.
+      - name: Find the pull request's benchmark comment
+        id: quick-comment
         if: github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@v9
+        with:
+          retries: 3
+          script: |
+            const marker = '<!-- defradb-perf-quick -->';
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const existing = (await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number }))
+              .find(c => c.body && c.body.includes(marker));
+            core.setOutput('issue_number', String(issue_number));
+            core.setOutput('comment_id', existing ? String(existing.id) : '');
+      - name: Update the benchmark comment
+        if: github.event.pull_request.head.repo.full_name == github.repository && steps.quick-comment.outcome == 'success' && steps.quick-comment.outputs.comment_id != ''
+        uses: actions/github-script@v9
+        env:
+          COMMENT_ID: ${{ steps.quick-comment.outputs.comment_id }}
+        with:
+          retries: 3
+          script: |
+            const body = require('fs').readFileSync('report.md', 'utf8');
+            const marker = '<!-- defradb-perf-quick -->';
+            const { owner, repo } = context.repo;
+            const payload = `${marker}\n${body}`;
+            await github.rest.issues.updateComment({ owner, repo, comment_id: Number(process.env.COMMENT_ID), body: payload });
+      - name: Create the benchmark comment
+        if: github.event.pull_request.head.repo.full_name == github.repository && steps.quick-comment.outcome == 'success' && steps.quick-comment.outputs.comment_id == ''
+        uses: actions/github-script@v9
+        env:
+          ISSUE_NUMBER: ${{ steps.quick-comment.outputs.issue_number }}
         with:
           script: |
             const body = require('fs').readFileSync('report.md', 'utf8');
             const marker = '<!-- defradb-perf-quick -->';
             const { owner, repo } = context.repo;
-            const issue_number = context.payload.pull_request.number;
-            const existing = (await github.rest.issues.listComments({ owner, repo, issue_number }))
-              .data.find(c => c.body && c.body.includes(marker));
             const payload = `${marker}\n${body}`;
-            if (existing) {
-              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body: payload });
-            } else {
-              await github.rest.issues.createComment({ owner, repo, issue_number, body: payload });
-            }
+            await github.rest.issues.createComment({ owner, repo, issue_number: Number(process.env.ISSUE_NUMBER), body: payload });
 
       - uses: actions/upload-artifact@v7
         if: always()

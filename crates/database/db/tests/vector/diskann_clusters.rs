@@ -19,7 +19,7 @@ async fn keys(index: &DiskAnn<MemoryNodeStore>) -> Vec<(NodeId, Option<u32>)> {
     let mut keys = Vec::new();
     index
         .store()
-        .iterate_aux(codec::GRAPH, b"", |key, _| {
+        .iterate_aux(codec::GRAPH, b"", &mut |key, _| {
             let cluster =
                 (key.len() == 12).then(|| u32::from_be_bytes(key[..4].try_into().unwrap()));
             keys.push((codec::graph_id(key)?, cluster));
@@ -37,7 +37,7 @@ async fn unclustered(index: &mut DiskAnn<MemoryNodeStore>) {
     for kind in [codec::GRAPH, codec::CODE] {
         index
             .store()
-            .iterate_aux(kind, b"", |key, value| {
+            .iterate_aux(kind, b"", &mut |key, value| {
                 entries.push((kind, key.to_vec(), value.to_vec()));
                 Ok(())
             })
