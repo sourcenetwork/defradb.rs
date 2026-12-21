@@ -72,7 +72,7 @@ Rust this stands for:
 - `crates/engine/storage/src/field_value.rs` and `crates/engine/storage/src/encoding/`:
   the `groupBy` value encoding (`encValue`, `readValue` here; `norm v` is what
   `decode_field_value` returns for the bytes `encode_field_value` writes for `v`);
-- `sha2::Sha256`, as `grouping.rs` calls it: the hash, as its 32 raw bytes. Not a CID:
+- `sha2::Sha256`, as `GroupingId::derive` calls it: the hash, as its 32 raw bytes. Not a CID:
   `generate_cid_from_bytes` puts a CID's four numbers before the digest, 36 bytes in all, and
   the view keys hold exactly 32 (`ViewStateKeys.Gid`).
 
