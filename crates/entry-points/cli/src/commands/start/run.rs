@@ -73,11 +73,13 @@ impl Node {
 
     /// Run the node until a signal, a crashed server or a purge stops it.
     /// A purge is [`RunOutcome::Purged`] only when the Vera node stopped and
-    /// the database closed; otherwise it is the error that stopped it.
+    /// the database closed; a teardown failure ends the run with that error
+    /// whether a purge asked for it or not.
     #[doc(hidden)]
     pub async fn run_until(mut self, signals: &mut Signals) -> Result<RunOutcome> {
         info!("DefraDB node started");
-        // The first teardown failure, kept so a purge wipes only after a clean stop.
+        // The first teardown failure, kept so a failed teardown ends the run
+        // and a purge wipes only after a clean stop.
         let mut teardown_failure: Option<String> = None;
         let scheme = if self.config.api.tls_enabled() {
             "https"
@@ -305,7 +307,8 @@ impl Node {
                 Ok(()) => info!("Embedded Vera node stopped"),
                 Err(e) => {
                     warn!("Embedded Vera node did not stop cleanly: {}", e);
-                    teardown_failure = Some(format!("the embedded Vera node did not stop: {e}"));
+                    teardown_failure
+                        .get_or_insert_with(|| format!("the embedded Vera node did not stop: {e}"));
                 }
             }
         }
