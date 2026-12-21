@@ -64,6 +64,33 @@ pub(super) async fn authority() -> Peer {
     )
 }
 
+/// [`authority`], publishing its events on `bus`.
+pub(super) async fn authority_announcing(bus: Arc<dyn events::Bus>) -> Peer {
+    let identity = identity::RawIdentity::from_bytes(crypto::KeyType::Secp256k1, &[9; 32]).unwrap();
+    peer_on(
+        super::relationships::node_announcing(
+            db::DbOptions::default()
+                .with_auto_finalize(true)
+                .with_node_identity(identity),
+            r#"type Users @policy(id: "{policy}", resource: "doc") { name: String }"#,
+            Some(bus),
+        )
+        .await,
+    )
+}
+
+/// [`peer`], publishing its events on `bus`.
+pub(super) async fn peer_announcing(bus: Arc<dyn events::Bus>) -> Peer {
+    peer_on(
+        super::relationships::node_announcing(
+            db::DbOptions::default(),
+            r#"type Users @policy(id: "{policy}", resource: "doc") { name: String }"#,
+            Some(bus),
+        )
+        .await,
+    )
+}
+
 fn peer_on(node: Node) -> Peer {
     let store = node.store.clone();
     let blockstore = Arc::new(DefraBlockstore::new(store, false));

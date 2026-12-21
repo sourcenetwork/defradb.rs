@@ -60,8 +60,21 @@ pub(super) async fn node_with(options: db::DbOptions) -> Node {
 /// [`node_with`] defining `sdl`, where `{policy}` stands for the policy's ID.
 /// The node's collection is the first `sdl` defines.
 pub(super) async fn node_defining(options: db::DbOptions, sdl: &str) -> Node {
+    node_announcing(options, sdl, None).await
+}
+
+/// [`node_defining`], publishing the node's events on `bus` when given.
+pub(super) async fn node_announcing(
+    options: db::DbOptions,
+    sdl: &str,
+    bus: Option<Arc<dyn events::Bus>>,
+) -> Node {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let db = Arc::new(DB::from_arc_with_options(store.clone(), options).unwrap());
+    let mut db = DB::from_arc_with_options(store.clone(), options).unwrap();
+    if let Some(bus) = bus {
+        db.set_event_bus(bus);
+    }
+    let db = Arc::new(db);
     let acp: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
         acp::PersistentZanzibarStore::from_store(store.clone()),
     )));

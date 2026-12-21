@@ -209,6 +209,25 @@ fn holds_operations(node: &str, count: u64) -> Actions {
     .into()
 }
 
+/// `node` holds `count` composite blocks of the note, void ones included,
+/// waiting until it does.
+fn holds_blocks(node: &str, count: u64) -> Actions {
+    Request {
+        request: Text::concat([
+            Text::from(r#"query { _commits(docID: ""#),
+            Text::reference("n"),
+            Text::from(r#"", showVoid: true, filter: {fieldName: {_eq: "_C"}}) { cid } }"#),
+        ]),
+        expected_data: json!({ "_commits": m::length(count) }),
+        common: Common {
+            eventually: eventually(),
+            ..as_on(node, OWNER)
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
 fn judged(node: &str) -> Actions {
     AwaitJudgements {
         common: on(node),
@@ -330,7 +349,7 @@ fn two_nodes_that_worked_apart_converge_on_relationships_and_documents() {
         write("db1", WRITER, "seen"),
         reads("db0", OWNER, &["seen"]),
         stamp("db0"),
-        reads("db1", OWNER, &["seen"]),
+        holds_blocks("db1", 3),
         holds_operations("db1", 4),
         DisconnectPeers {
             targets: vec!["db0".into()],
@@ -347,6 +366,32 @@ fn two_nodes_that_worked_apart_converge_on_relationships_and_documents() {
         judged("db0"),
         judged("db1"),
         reads("db0", OWNER, &["seen"]),
+        reads("db1", OWNER, &["seen"]),
+    ]);
+    run(actions);
+}
+
+/// A stamp is pushed to a replica as a write is: db1 holds it while
+/// connected, before anything else is written, and counts the writer's
+/// write as stamped.
+#[test]
+#[mantra_macros::req_test("defra.acp.documents.stamp_sent")]
+fn a_stamp_reaches_a_replica_without_a_later_write() {
+    let mut actions = vec![node("db0", 10), node("db1", 11)];
+    actions.extend(notes_on("db0"));
+    actions.extend(notes_on("db1"));
+    actions.extend([
+        add_note("db0", "draft"),
+        grant("db0", "writer", Some(WRITER), None),
+        grant("db0", "reader", None, Some("db1")),
+        connect("db1", "db0"),
+        replicate("db0", "db1"),
+        replicate("db1", "db0"),
+        reads("db1", WRITER, &["draft"]),
+        write("db1", WRITER, "seen"),
+        reads("db0", OWNER, &["seen"]),
+        stamp("db0"),
+        holds_blocks("db1", 3),
         reads("db1", OWNER, &["seen"]),
     ]);
     run(actions);
