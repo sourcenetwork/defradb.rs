@@ -126,6 +126,7 @@ serde = { version = "1.0", features = ["derive"] }
 # rewrites stored f64 bits (and so content-addressed docIDs). Go's
 # encoding/json is correctly rounded; parity requires this.
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 serde_bytes = "0.11"
 ciborium = "0.2"
 
@@ -605,9 +606,11 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package."clap_lex"]
 opt-level = "z"
-[profile.release.package."serde_yaml"]
+[profile.release.package."annotate-snippets"]
 opt-level = "z"
-[profile.release.package."unsafe-libyaml"]
+[profile.release.package."granit-parser"]
+opt-level = "z"
+[profile.release.package."serde-saphyr"]
 opt-level = "z"
 [profile.release.package."tracing-subscriber"]
 opt-level = "z"

@@ -55,7 +55,7 @@ async fn parent(file: &[u8], name: &str) -> (tempfile::TempDir, db::backup::Chai
     let path = directory.path().join(name);
     std::fs::write(&path, file).unwrap();
     let inputs = vec![path.clone()];
-    let chain = db::backup::read_chain(&inputs, None).await.unwrap();
+    let chain = db::backup::read_chain(&inputs, None, None).await.unwrap();
     (directory, chain)
 }
 
@@ -531,7 +531,7 @@ async fn compact(files: &[Vec<u8>]) -> Vec<u8> {
         }
     }
     let mut memory = Memory(Vec::new());
-    db::backup::compact(&paths, None, true, &mut memory)
+    db::backup::compact(&paths, None, true, &mut memory, None)
         .await
         .unwrap();
     memory.0
@@ -1174,7 +1174,7 @@ fn a_replaced_parent_path_cannot_change_the_checked_chain() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("parent.car");
         std::fs::write(&path, &original).unwrap();
-        let chain = db::backup::read_chain(std::slice::from_ref(&path), None)
+        let chain = db::backup::read_chain(std::slice::from_ref(&path), None, None)
             .await
             .unwrap();
 
@@ -1483,7 +1483,7 @@ fn a_compaction_refuses_a_file_whose_seal_does_not_verify() {
         let directory = tempfile::tempdir().unwrap();
         let good = directory.path().join("sealed.car");
         std::fs::write(&good, &sealed).unwrap();
-        let headers = db::backup::read_headers(std::slice::from_ref(&good), None)
+        let headers = db::backup::read_headers(std::slice::from_ref(&good), None, None)
             .await
             .expect("a sealed file reads");
         assert_eq!(headers.len(), 1);
@@ -1557,7 +1557,7 @@ async fn compact_refusal(file: Vec<u8>) -> String {
             Ok(())
         }
     }
-    match db::backup::compact(&[path], None, true, &mut Sink).await {
+    match db::backup::compact(&[path], None, true, &mut Sink, None).await {
         Ok(_) => panic!("a compact wrote a file the chain cannot hold"),
         Err(error) => error.to_string(),
     }
@@ -1579,16 +1579,16 @@ fn a_replaced_parent_is_refused_before_its_entries_replay() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("parent.car");
         std::fs::write(&path, &first).unwrap();
-        let headers = db::backup::read_headers(std::slice::from_ref(&path), None)
+        let headers = db::backup::read_headers(std::slice::from_ref(&path), None, None)
             .await
             .unwrap();
         let expected = headers[0].trailer;
         std::fs::write(&path, &replacement).unwrap();
-        let actual = db::backup::read_headers(std::slice::from_ref(&path), None)
+        let actual = db::backup::read_headers(std::slice::from_ref(&path), None, None)
             .await
             .unwrap()[0]
             .trailer;
-        let source = db::backup::file_sources(std::slice::from_ref(&path), &headers, None);
+        let source = db::backup::file_sources(std::slice::from_ref(&path), &headers, None, None);
         let mut docs = source[0].docs();
         let error = docs.next().await.unwrap_err().to_string();
         assert_eq!(
@@ -1605,7 +1605,7 @@ fn a_replaced_parent_is_refused_before_its_entries_replay() {
             }
         }
         let mut sink = Sink;
-        let error = db::backup::write_file(&path, Some(expected), None, &mut sink)
+        let error = db::backup::write_file(&path, Some(expected), None, &mut sink, None)
             .await
             .unwrap_err()
             .to_string();
@@ -1617,11 +1617,12 @@ fn a_replaced_parent_is_refused_before_its_entries_replay() {
         // A replacement sealed with a bad signature is refused on replay.
         let sealed = sealed_copy(&first, false);
         std::fs::write(&path, &sealed).unwrap();
-        let sealed_headers = db::backup::read_headers(std::slice::from_ref(&path), None)
+        let sealed_headers = db::backup::read_headers(std::slice::from_ref(&path), None, None)
             .await
             .unwrap();
         std::fs::write(&path, sealed_copy(&first, true)).unwrap();
-        let source = db::backup::file_sources(std::slice::from_ref(&path), &sealed_headers, None);
+        let source =
+            db::backup::file_sources(std::slice::from_ref(&path), &sealed_headers, None, None);
         let mut docs = source[0].docs();
         let error = docs.next().await.unwrap_err().to_string();
         assert!(
