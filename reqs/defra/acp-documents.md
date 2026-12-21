@@ -28,11 +28,17 @@ A delete of a document under a policy by anyone but the document's owner is refu
 
 When a writer's write permission is revoked, the data that writer wrote that no counting stamp vouches for stops counting, whether it was written before the revocation or after it from old state, and the document's state becomes the merge of the blocks that still count, its indexes following. Data a stamp vouched for stays. The node judges the documents of the policy again after the revocation commits, as owed work; until then it serves their previous state. A block whose data stops counting stays stored.
 
+# `defra.acp.documents.order`: A document's state does not depend on arrival order
+
+- **Parents:** ["defra.acp.documents"]
+
+A document's state is a function of the set of its blocks that count, whatever order its blocks and its policy's relationship operations arrived in, and whether the judgement a withdrawal owes ran before or after a block arrived. Two nodes holding the same blocks and operations, once every judgement owed has run, read the same document. In particular, a block that counts and was written at the same height as a block that does not, arriving after the node rebuilt the document from the blocks that count, is merged as if the block that does not count had never been held: a writer revoked by the owner writes w2 on w1 while an admin who saw the revocation writes e1 on w1, and every node reads e1, the node that took in the revocation before e1 included.
+
 # `defra.acp.documents.finalize`: Stamping a document
 
 - **Parents:** ["defra.acp.documents"]
 
-The caller stamps a document of a collection with a policy, in process with `finalize_document(collection, docID)` and over HTTP with `POST /api/v0/acp/document/collection/{name}/document/{docID}/finalize`, which answers `{"CID": <cid>}`, and with `defradb client acp document finalize -c <name> --docID <docID>`, which prints the same: an empty block on the document's heads, pinning the log's heads. It is a stamp when its author holds `finalize` (the owner always does) in a document whose create is final, and then every block beneath it whose author its pin accepts as a writer counts from then on. A caller who neither writes nor finalizes the document is refused with `block <cid> of document <docID> is refused: its author may neither write nor finalize the document in what the block pins`; a collection without a policy with `collection <name> has no document policy: only a document under one is finalized`.
+The caller stamps a document of a collection with a policy, in process with `finalize_document(collection, docID)` and over HTTP with `POST /api/v0/acp/document/collection/{name}/document/{docID}/finalize`, which answers `{"CID": <cid>}`, and with `defradb client acp document finalize -c <name> --docID <docID>`, which prints the same: an empty block on the document's heads, pinning the log's heads. It is a stamp when its author holds `finalize` (the owner always does) in a document whose create is final, and then every block beneath it whose author its pin accepts as a writer counts from then on. A caller who does not hold `finalize` on the document in the relationship log the node holds, a writer of it included, is refused and nothing is written, with `the stamp of document <docID> by <caller> is refused: its author does not finalize the document in the relationship log`, where `<caller>` is the identity the block would be written as; the decision is made in the transaction that would write the stamp, so a revocation that commits first refuses it; a collection without a policy with `collection <name> has no document policy: only a document under one is finalized`.
 
 # `defra.acp.documents.history`: History leaves out what does not count
 
@@ -44,7 +50,7 @@ The caller stamps a document of a collection with a policy, in process with `fin
 
 - **Parents:** ["defra.acp.documents"]
 
-A node started with `defradb start --acp-auto-finalize` (config `acp.auto_finalize`; `NodeBuilder::with_auto_finalize` when embedded) stamps, as its own identity and as `finalize` does, every document under a policy that it finalizes, whose create is final, whenever it receives a block with data or a delete for it. A received empty block is never stamped again, so two such nodes do not stamp each other's stamps. A stamp is written after the received block commits, as work the node owes.
+A node started with `defradb start --acp-auto-finalize` (config `acp.auto_finalize`; `NodeBuilder::with_auto_finalize` when embedded) stamps, as its own identity and as `finalize` does, every document under a policy that it finalizes, whose create is final, whenever it receives a block with data or a delete for it. A document it does not finalize, or whose create is tentative, it leaves alone: no block, no error, nothing logged. A received empty block is never stamped again, so two such nodes do not stamp each other's stamps. A stamp is written after the received block commits, as work the node owes.
 
 # `defra.acp.documents.events`: A verdict change is an ordinary update
 
