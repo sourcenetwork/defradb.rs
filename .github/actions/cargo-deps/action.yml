@@ -42,8 +42,9 @@ runs:
     # Jobs fetching the same lockfiles use the same key, so a lockfile bump
     # restores the newest older cache through restore-keys and fetches only
     # the delta. Only main saves (SAVE_CACHE), as with the other caches in
-    # ci.yml, and one job per platform saves. Sources only, no checkouts:
-    # cargo checks them out of git/db locally, offline.
+    # ci.yml, and one job per platform saves. git/checkouts is kept too: a git
+    # dependency's submodules (commonware's forge-std) live only in its
+    # checkout, and cargo cannot fetch them offline.
     #
     # This runs after Swatinem/rust-cache so the complete set wins over the
     # cleaned registry and git cache rust-cache restores. It saves before the
@@ -61,17 +62,18 @@ runs:
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           ~/.cargo/git/db
-        key: cargo-deps-v1-${{ runner.os }}-${{ hashFiles(inputs.lockfiles) }}
+          ~/.cargo/git/checkouts
+        key: cargo-deps-v2-${{ runner.os }}-${{ hashFiles(inputs.lockfiles) }}
         restore-keys: |
-          cargo-deps-v1-${{ runner.os }}-
+          cargo-deps-v2-${{ runner.os }}-
 
+    # Every tree is checked offline first, so a hit costs no network; a miss,
+    # a partial restore or anything the cache lacks fetches online.
     - name: Fetch Cargo dependencies
-      if: steps.restore.outputs.cache-hit != 'true' || inputs.extra-manifests != ''
       shell: bash
       env:
         CARGO_NET_OFFLINE: 'false'
         CARGO_NET_RETRY: '5'
-        CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
         LOCKFILES: ${{ inputs.lockfiles }}
         EXTRA_MANIFESTS: ${{ inputs.extra-manifests }}
       run: |
@@ -91,28 +93,24 @@ runs:
           done
           return 1
         }
-        if [ "$CACHE_HIT" != 'true' ]; then
-          # Root first, then the other workspaces this checkout has; one git
-          # db and one registry index serve them all.
-          while IFS= read -r lockfile; do
-            lockfile="${lockfile%$'\r'}"
-            [ -n "$lockfile" ] || continue
-            manifest="$(dirname "$lockfile")/Cargo.toml"
-            [ -f "$manifest" ] || continue
-            fetch cargo fetch --locked --manifest-path "$manifest"
-          done <<< "$LOCKFILES"
-        fi
+        # Root first, then the other workspaces this checkout has; one git
+        # db and one registry index serve them all. Extra manifests are not
+        # in the key: a base tree whose lockfile changed fetches its delta.
         while IFS= read -r manifest; do
           manifest="${manifest%$'\r'}"
           [ -n "$manifest" ] || continue
           [ -f "$manifest" ] || continue
-          # Stay offline while the extra tree needs nothing new; a base tree
-          # whose lockfile changed still fetches its delta online.
           if CARGO_NET_OFFLINE=true cargo fetch --locked --manifest-path "$manifest"; then
             continue
           fi
           fetch cargo fetch --locked --manifest-path "$manifest"
-        done <<< "$EXTRA_MANIFESTS"
+        done < <(
+          while IFS= read -r lockfile; do
+            lockfile="${lockfile%$'\r'}"
+            [ -n "$lockfile" ] && echo "$(dirname "$lockfile")/Cargo.toml"
+          done <<< "$LOCKFILES"
+          printf '%s\n' "$EXTRA_MANIFESTS"
+        )
 
     - name: Save Cargo dependency cache
       if: inputs.save == 'true' && steps.restore.outputs.cache-hit != 'true'
@@ -122,6 +120,7 @@ runs:
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           ~/.cargo/git/db
+          ~/.cargo/git/checkouts
         key: ${{ steps.restore.outputs.cache-primary-key }}
 
     - name: Build offline
