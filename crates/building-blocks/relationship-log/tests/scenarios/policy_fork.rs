@@ -1,9 +1,9 @@
 //! The instances of `alloy/policy_fork.als` that show a behaviour. The
 //! revisions in force come from the fork rule ([`Chain`]) over the revisions
 //! held, and a version is in the context only when the revision it commits
-//! to is in force. Each test evaluates one log twice: with the revisions a
-//! peer held before the winning side arrived (`K1` in the model), and with
-//! all of them. A version is named after the revision it commits to.
+//! to is in force. The PF examples compare the revisions a peer held before
+//! the winning side arrived (`K1` in the model) with all of them. A version
+//! is named after the revision it commits to.
 //!
 //! The model's relations have no objects; here they are relations of the one
 //! collection the operations touch, owned by the model's `Owner`.
@@ -136,4 +136,38 @@ fn pf6_refused_then_valid() {
             tuples: vec![tuple("C", "rel1", "User0"), tuple("C", "rel0", "User0")],
         },
     );
+}
+
+/// A bump withdraws a concurrent grant only while its target is in force.
+/// If the owner saw the grant, the tuple survives even that interval.
+#[test]
+fn fork_replay_of_a_delegated_grant() {
+    let rules = [("rel1", "rel0")];
+    let root = ("rev1", None, &rules[..]);
+    let loser = ("rev2", Some("rev1"), &rules[..]);
+    let winner = ("rev0", Some("rev1"), &rules[..]);
+    let target = tuple("C", "rel0", "Worker");
+    let base = [
+        grant("G0", "Owner", &[], tuple("C", "rel1", "Manager")),
+        grant("G1", "Manager", &["G0"], target.clone()),
+    ];
+    let initial = evaluate(&base, &settled("rev1", &[root]));
+    let winner_first = evaluate(&base, &settled("rev1", &[root, winner]));
+    assert_eq!(initial, winner_first);
+    assert!(initial.tuples.contains(&target));
+
+    for (parent, saw_grant) in [("G0", false), ("G1", true)] {
+        let mut ops = base.to_vec();
+        ops.push(bump("B", "Owner", &[parent], "C", "rev2"));
+        let bumped = evaluate(&ops, &settled("rev1", &[root, loser]));
+        let bump_then_winner = evaluate(&ops, &settled("rev1", &[root, loser, winner]));
+        let winner_then_bump = evaluate(&ops, &settled("rev1", &[root, winner, loser]));
+
+        assert_eq!(bumped.tuples.contains(&target), saw_grant);
+        assert!(bumped.finals.contains("B"));
+        assert_eq!(bump_then_winner, winner_then_bump);
+        assert_eq!(bump_then_winner.tuples, initial.tuples);
+        assert!(bump_then_winner.finals.contains("B"));
+        assert!(bump_then_winner.valid.contains("G1"));
+    }
 }
