@@ -40,6 +40,13 @@ A document's state is a function of the set of its blocks that count, whatever o
 
 The caller stamps a document of a collection with a policy, in process with `finalize_document(collection, docID)` and over HTTP with `POST /api/v0/acp/document/collection/{name}/document/{docID}/finalize`, which answers `{"CID": <cid>}`, and with `defradb client acp document finalize -c <name> --docID <docID>`, which prints the same: an empty block on the document's heads, pinning the log's heads. It is a stamp when its author holds `finalize` (the owner always does) in a document whose create is final, and then every block beneath it whose author its pin accepts as a writer counts from then on. A caller who does not hold `finalize` on the document in the relationship log the node holds, a writer of it included, is refused and nothing is written, with `the stamp of document <docID> by <caller> is refused: its author does not finalize the document in the relationship log`, where `<caller>` is the identity the block would be written as; the decision is made in the transaction that would write the stamp, so a revocation that commits first refuses it; a collection without a policy with `collection <name> has no document policy: only a document under one is finalized`.
 
+# `defra.acp.documents.stamp_sent`: A stamp travels as a write does
+
+- **Parents:** ["defra.acp.documents"]
+- **Scenarios:** ["access::finalize::a_stamp_is_announced_once_it_commits", "access::finalize::an_authoritys_stamp_is_announced_once_it_commits", "acp::dac::p2p::exchange::a_stamp_reaches_a_replica_without_a_later_write"]
+
+A stamp a node writes, by `finalize` or as a local authority, is announced once its transaction commits as an ordinary update naming the stamp, as a local write is. So it is pushed to the node's replicators and published to the collection's topic at once, and a connected peer holds it without waiting for a later write or an exchange of the policy. A refused stamp writes nothing and announces nothing.
+
 # `defra.acp.documents.history`: History leaves out what does not count
 
 - **Parents:** ["defra.acp.documents"]
