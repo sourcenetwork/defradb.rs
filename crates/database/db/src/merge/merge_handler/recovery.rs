@@ -1,16 +1,12 @@
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta};
 use defra_core::merge::RecoveredBlockMetadata;
-use storage::corekv::{Key, Store};
+use storage::corekv::Key;
 use storage::keys::systemstore::CollectionKey;
 
 use super::{DbMergeHandler, MergeError};
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     pub(super) async fn recover_metadata_from_block(
         &self,
         cid: &Cid,

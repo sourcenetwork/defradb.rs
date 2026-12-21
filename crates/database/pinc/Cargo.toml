@@ -15,55 +15,75 @@ bench = false
 [features]
 # The in-memory local link radio, for tests outside this crate.
 testing = []
+# The standalone pinc hub (`spawn_hub`, its stream carriers and member gate).
+hub = []
 
-# Native only: the endpoint runs on a nuclei UDP socket.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The transport-independent core: what the endpoint, a hub and the browser
+# carrier all share. Everything here builds on wasm32 too.
+[dependencies]
 p2p = { path = "../../database/p2p" }
 defra-core = { path = "../../foundation/defra-core" }
 crypto = { path = "../../foundation/crypto" }
 identity = { path = "../../building-blocks/identity" }
+pinc = { workspace = true }
+kovan = { workspace = true }
+regolith = { workspace = true }
+rapidhash = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+# `Instant` the core can read on either target: std's where there is one, the
+# browser's clock where there is not. A re-export of std on native.
+web-time = { workspace = true }
+# The identity algorithm of the hybrid pinc identity and of a local link's
+# proven peer.
+pinc-crypto = { workspace = true }
+# The hybrid identity's ML-DSA seed.
+sha2 = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+zeroize = "1"
+
+# Native only: the endpoint runs on a nuclei UDP socket.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 edge = { path = "../../foundation/edge" }
 workers = { path = "../../foundation/workers" }
 telemetry = { path = "../../building-blocks/telemetry" }
 # The hub's WebSocket carriers: the TLS acceptor and the socket types.
-net = { path = "../../building-blocks/net" }
-pinc = { workspace = true }
-# The identity algorithm of a local link's proven peer.
-pinc-crypto = "0.1.0"
+net = { path = "../../building-blocks/net", default-features = false }
 nuclei = { workspace = true }
 # Tells a session pinc carries through a relay from a direct one.
 pinc-core = { workspace = true }
-kovan = { workspace = true }
-regolith = { workspace = true }
-async-trait = { workspace = true }
-futures = { workspace = true }
-serde = { workspace = true }
 bytes = { workspace = true }
 cid = { workspace = true }
 multihash-codetable = { workspace = true }
-rapidhash = { workspace = true }
 hex = { workspace = true }
-sha2 = { workspace = true }
 # `Sec-WebSocket-Accept` for the hub's WebSocket carrier upgrade.
 sha1 = { workspace = true }
 base64 = { workspace = true }
 uuid = { workspace = true }
-tracing = { workspace = true }
-thiserror = { workspace = true }
 # The transport signs and verifies with the shared Ed25519 seed.
 ed25519-dalek = { workspace = true }
 # A local link's identity proof nonce.
 rand = { workspace = true }
-zeroize = "1"
 # The host's interface addresses, which a node bound to a wildcard lists.
 if-addrs = "0.15"
+
+[dev-dependencies]
+# `req_test` tags the requirements the core's tests check on either target.
+mantra-macros = "0.9"
+# Exercise the upstream signed-record encoder at its actual maximum size.
+pinc-connect = "0.1.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
-mantra-macros = "0.9"
 # What pinc reads a local link's address as.
 pinc-core = "0.1.0"
+
+# The core's unit tests in a browser: the same tests the native suite runs.
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
 
 [lints]
 workspace = true

@@ -6,7 +6,9 @@ use crate::error::{Error, Result};
 use crate::NormalValue;
 
 // Re-export CBOR encoding functions
-pub use crate::encoding_cbor::{cbor_to_normal_value, normal_value_to_cbor};
+pub use crate::encoding_cbor::{
+    cbor_to_normal_value, lossless_float_json_to_cbor, normal_value_to_cbor, register_json_to_cbor,
+};
 
 /// Format a DateTime to RFC3339 matching Go's time.RFC3339Nano behavior.
 ///
@@ -66,16 +68,24 @@ pub fn trim_rfc3339_trailing_zeros(s: &str) -> String {
     }
 }
 
-/// Convert a JSON value to a NormalValue.
-///
-/// Returns an error if a JSON number cannot be represented as i64 or f64.
+/// Infer a value without a field definition. Commit rows and encrypted
+/// equality queries use Float64 for numbers outside the signed integer range.
 pub fn json_to_normal_value(value: serde_json::Value) -> Result<NormalValue> {
+    infer_json_value(value, None)
+}
+
+pub(crate) fn infer_json_value(
+    value: serde_json::Value,
+    kind: Option<&schema::FieldKind>,
+) -> Result<NormalValue> {
     match value {
         serde_json::Value::Null => Ok(NormalValue::Null),
         serde_json::Value::Bool(b) => Ok(NormalValue::Bool(b)),
         serde_json::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 Ok(NormalValue::Int(i))
+            } else if n.is_u64() && kind.is_some_and(|kind| !kind.is_float()) {
+                Ok(NormalValue::Json(serde_json::Value::Number(n)))
             } else if let Some(f) = n.as_f64() {
                 Ok(NormalValue::Float64(f))
             } else {
@@ -112,14 +122,29 @@ pub fn json_to_normal_value(value: serde_json::Value) -> Result<NormalValue> {
                     }
                     Ok(NormalValue::IntArray(ints))
                 }
-                serde_json::Value::Number(_) => {
+                serde_json::Value::Number(first) => {
+                    let preserve_integers = match kind {
+                        None => false,
+                        Some(schema::FieldKind::ScalarArray(array)) => {
+                            !array.element_kind().is_float()
+                        }
+                        Some(_) => true,
+                    };
+                    if preserve_integers && first.is_u64() {
+                        return Ok(NormalValue::JsonArray(arr));
+                    }
                     let mut floats = Vec::with_capacity(arr.len());
                     for v in &arr {
-                        if let Some(f) = v.as_f64() {
-                            floats.push(f);
-                        } else {
+                        let Some(n) = v.as_number() else {
+                            return Ok(NormalValue::JsonArray(arr));
+                        };
+                        let Some(f) = n.as_f64() else {
+                            return Ok(NormalValue::JsonArray(arr));
+                        };
+                        if preserve_integers && rounded_integer(n, f).is_some() {
                             return Ok(NormalValue::JsonArray(arr));
                         }
+                        floats.push(f);
                     }
                     Ok(NormalValue::Float64Array(floats))
                 }
@@ -412,6 +437,235 @@ pub fn retype_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalVal
     }
 }
 
+/// Re-type a value read back from document storage against its declared field
+/// kind: [`retype_float32`] for every kind, plus the DateTime arrays.
+///
+/// The storage encoder writes times as untagged text, so a `[DateTime]` field's
+/// `TimeArray` or `NillableTimeElementArray` round-trips through storage as
+/// RFC3339 text and decodes back as `StringArray`,
+/// `NillableStringElementArray`, or (null first,
+/// all null, or empty) `JsonArray`. Restoring the declared variants keeps a
+/// read document in the schema's vocabulary, so a whole-document validation
+/// accepts it and its index entries are time keys, as a live write's are.
+///
+/// Conversion is all-or-nothing: a single element that is not RFC3339 leaves
+/// the value exactly as stored, so a malformed array stays visible to the
+/// validator instead of becoming valid.
+pub fn retype_stored_value(value: NormalValue, kind: &schema::FieldKind) -> NormalValue {
+    use schema::{FieldKind, ScalarArrayKind};
+    use serde_json::Value;
+
+    let nullable_elements = match kind {
+        FieldKind::ScalarArray(ScalarArrayKind::DateTimeArray) => false,
+        FieldKind::ScalarArray(ScalarArrayKind::NillableDateTimeArray) => true,
+        _ => return retype_float32(value, kind),
+    };
+
+    let parse = |s: &str| DateTime::parse_from_rfc3339(s).ok();
+    let retyped = match &value {
+        NormalValue::StringArray(items) => items
+            .iter()
+            .map(|s| parse(s))
+            .collect::<Option<Vec<_>>>()
+            .map(NormalValue::TimeArray),
+        NormalValue::NillableStringElementArray(items) if nullable_elements => items
+            .iter()
+            .map(|item| match item {
+                Some(s) => parse(s).map(Some),
+                None => Some(None),
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(NormalValue::NillableTimeElementArray),
+        NormalValue::JsonArray(items) if items.is_empty() => {
+            Some(NormalValue::TimeArray(Vec::new()))
+        }
+        NormalValue::JsonArray(items) if nullable_elements => items
+            .iter()
+            .map(|item| match item {
+                Value::String(s) => parse(s).map(Some),
+                Value::Null => Some(None),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(NormalValue::NillableTimeElementArray),
+        _ => None,
+    };
+    retyped.unwrap_or(value)
+}
+
+/// The deepest JSON container a value becomes once encoded.
+///
+/// A document serializes as `{"values": {field: {"crdt_type": …, "value": v}}}`:
+/// the document and its `values` map, then a wrapper per field, then the field's
+/// value. An array of documents adds its own container, and an element array is
+/// one of those. The walk keeps open documents on a stack, so a deeply nested
+/// native document is measured without recursing.
+pub fn normal_value_depth(value: &NormalValue) -> usize {
+    use defra_core::json_crdt;
+
+    enum Node<'a> {
+        Value(&'a NormalValue, usize, bool),
+        Document(&'a crate::Document, usize),
+    }
+
+    let mut deepest = 0;
+    let mut stack = vec![Node::Value(value, 0, false)];
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Value(value, above, nested) => match value {
+                NormalValue::Json(json) => {
+                    deepest = deepest.max(above + json_crdt::value_depth(json));
+                }
+                // At the root a byte string is a hex string; inside a
+                // serialized document it is an array of numbers.
+                NormalValue::Bytes(_) => {
+                    if nested {
+                        deepest = deepest.max(above + 1);
+                    }
+                }
+                // A nillable byte string has no conversion arm of its own, so
+                // Serde renders it as an array wherever it appears.
+                NormalValue::NillableBytes(Some(_)) => {
+                    deepest = deepest.max(above + 1);
+                }
+                // An index leaf serializes as a struct holding its path: a
+                // `Property` part is an externally tagged object, an `Index`
+                // one a bare string.
+                NormalValue::JsonLeaf(leaf) => {
+                    let tagged =
+                        leaf.path.0.iter().any(|part| {
+                            matches!(part, crate::json_path::JsonPathPart::Property(_))
+                        });
+                    deepest = deepest.max(above + 2 + usize::from(tagged));
+                }
+                NormalValue::JsonArray(items) => {
+                    deepest = deepest.max(above + json_crdt::array_depth(items));
+                }
+                NormalValue::Document(document) | NormalValue::NillableDocument(Some(document)) => {
+                    stack.push(Node::Document(document, above));
+                }
+                NormalValue::DocumentArray(documents)
+                | NormalValue::NillableDocumentArray(Some(documents)) => {
+                    deepest = deepest.max(above + 1);
+                    stack.extend(
+                        documents
+                            .iter()
+                            .map(|document| Node::Document(document, above + 1)),
+                    );
+                }
+                NormalValue::NillableDocumentElementArray(documents) => {
+                    deepest = deepest.max(above + 1);
+                    stack.extend(
+                        documents
+                            .iter()
+                            .flatten()
+                            .map(|document| Node::Document(document, above + 1)),
+                    );
+                }
+                // A scalar array is one JSON array; a null nillable array is
+                // nothing; an array of byte strings is an array of arrays.
+                NormalValue::BoolArray(_)
+                | NormalValue::IntArray(_)
+                | NormalValue::Float64Array(_)
+                | NormalValue::Float32Array(_)
+                | NormalValue::StringArray(_)
+                | NormalValue::TimeArray(_)
+                | NormalValue::NillableBoolElementArray(_)
+                | NormalValue::NillableIntElementArray(_)
+                | NormalValue::NillableFloat64ElementArray(_)
+                | NormalValue::NillableFloat32ElementArray(_)
+                | NormalValue::NillableStringElementArray(_)
+                | NormalValue::NillableTimeElementArray(_) => {
+                    deepest = deepest.max(above + 1);
+                }
+                NormalValue::BytesArray(bytes) => {
+                    deepest = deepest.max(above + if bytes.is_empty() { 1 } else { 2 });
+                }
+                NormalValue::NillableBytesArray(Some(bytes)) => {
+                    deepest = deepest.max(above + if bytes.is_empty() { 1 } else { 2 });
+                }
+                NormalValue::NillableBytesArray(None) => {}
+                NormalValue::NillableBytesElementArray(bytes) => {
+                    deepest = deepest
+                        .max(above + 1 + usize::from(bytes.iter().flatten().next().is_some()));
+                }
+                NormalValue::NillableBoolArray(values) => {
+                    deepest = deepest.max(above + usize::from(values.is_some()));
+                }
+                NormalValue::NillableIntArray(values) => {
+                    deepest = deepest.max(above + usize::from(values.is_some()));
+                }
+                NormalValue::NillableFloat64Array(values) => {
+                    deepest = deepest.max(above + usize::from(values.is_some()));
+                }
+                NormalValue::NillableFloat32Array(values) => {
+                    deepest = deepest.max(above + usize::from(values.is_some()));
+                }
+                NormalValue::NillableStringArray(values) => {
+                    deepest = deepest.max(above + usize::from(values.is_some()));
+                }
+                NormalValue::NillableTimeArray(values) => {
+                    deepest = deepest.max(above + usize::from(values.is_some()));
+                }
+                _ => {}
+            },
+            Node::Document(document, above) => {
+                // The document object and its `values` map.
+                deepest = deepest.max(above + 2);
+                for field in document.values().values() {
+                    // Every field serializes its wrapper, a nil or scalar
+                    // value included, so the wrapper alone is a container. A
+                    // custom CRDT names itself as an object in that wrapper.
+                    deepest = deepest.max(above + 3);
+                    if matches!(field.crdt_type(), schema::CType::Custom(_)) {
+                        deepest = deepest.max(above + 4);
+                    }
+                    stack.push(Node::Value(field.value(), above + 3, true));
+                }
+            }
+        }
+    }
+    deepest
+}
+
+/// Refuse an edit whose paths build more containers than the JSON CRDT
+/// admits. A path edit is stored, then copied by every write that carries it,
+/// so it is bounded where it is taken.
+pub fn check_edit_depths(op: &crate::FieldOp) -> Result<()> {
+    let crate::FieldOp::Paths(ops) = op else {
+        return Ok(());
+    };
+    // The depth the refusal names is the path's own, so the caller is told how
+    // deep the edit it sent was.
+    if let Some(depth) = ops
+        .iter()
+        .map(|op| defra_core::json_crdt::edit_depth(&op.path, &op.edit))
+        .find(|depth| *depth > defra_core::json_crdt::MAX_JSON_PATH_DEPTH)
+    {
+        return Err(Error::JsonDepthTooDeep {
+            depth,
+            limit: defra_core::json_crdt::MAX_JSON_PATH_DEPTH,
+        });
+    }
+    Ok(())
+}
+
+/// Refuse `value` when the containers it encodes are deeper than the JSON CRDT
+/// admits, so a write never stores what a read could not materialize.
+pub fn check_value_depth(value: &NormalValue) -> Result<()> {
+    if matches!(value, NormalValue::UnrenderableJson(_)) {
+        return Err(Error::StoredJsonTooDeep);
+    }
+    let depth = normal_value_depth(value);
+    if depth > defra_core::json_crdt::MAX_JSON_PATH_DEPTH {
+        return Err(Error::JsonDepthTooDeep {
+            depth,
+            limit: defra_core::json_crdt::MAX_JSON_PATH_DEPTH,
+        });
+    }
+    Ok(())
+}
+
 /// Convert a NormalValue to a JSON value.
 ///
 /// Returns an error if the value contains non-finite floats (NaN, Infinity),
@@ -427,6 +681,7 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<serde_json::Value> {
         NormalValue::Bytes(b) => Ok(bytes_to_json(b)),
         NormalValue::Time(t) => Ok(serde_json::Value::String(format_time_rfc3339_nano(t))),
         NormalValue::Json(v) => Ok(v.clone()),
+        NormalValue::UnrenderableJson(_) => Err(Error::StoredJsonTooDeep),
         NormalValue::IntArray(arr) => Ok(serde_json::Value::Array(
             arr.iter()
                 .map(|i| serde_json::Value::Number((*i).into()))
@@ -473,6 +728,21 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<serde_json::Value> {
             .collect::<Result<Vec<_>>>()
             .map(serde_json::Value::Array),
         NormalValue::JsonArray(arr) => Ok(serde_json::Value::Array(arr.clone())),
+        NormalValue::TimeArray(items) => Ok(serde_json::Value::Array(
+            items
+                .iter()
+                .map(|t| format_time_rfc3339_nano(t).into())
+                .collect(),
+        )),
+        NormalValue::NillableTimeElementArray(items) => Ok(serde_json::Value::Array(
+            items
+                .iter()
+                .map(|t| match t {
+                    Some(t) => format_time_rfc3339_nano(t).into(),
+                    None => serde_json::Value::Null,
+                })
+                .collect(),
+        )),
         // Nillable variants
         NormalValue::NillableBool(opt) => Ok(opt
             .map(serde_json::Value::Bool)
@@ -537,19 +807,85 @@ fn from_hex_digit(b: u8) -> Option<u8> {
     }
 }
 
-/// Convert a f64 to a JSON value, returning an error for non-finite values.
-///
-/// This matches Go's encoding/json behavior which rejects NaN and Infinity.
-fn float64_to_json(f: f64) -> Result<serde_json::Value> {
-    if !f.is_finite() {
-        return Err(Error::NonFiniteFloat(go_non_finite(f).to_owned()));
+const TWO_POW_63: u64 = 1_u64 << 63;
+
+/// The signed integer a JSON float materializes as, if any. `i64::MAX as f64`
+/// rounds up to 2^63, so the upper bound is exclusive. Preserve negative zero.
+pub(crate) fn json_i64_from_float(f: f64) -> Option<i64> {
+    const END: f64 = TWO_POW_63 as f64;
+    if (-END..END).contains(&f) && f.fract() == 0.0 && !(f == 0.0 && f.is_sign_negative()) {
+        Some(f as i64)
+    } else {
+        None
     }
-    // Match Go's json.Marshal behavior: float64 values that are whole numbers
-    // are serialized without a decimal point (e.g., float64(21.0) → "21").
-    if f.fract() == 0.0 && f >= i64::MIN as f64 && f <= i64::MAX as f64 {
-        return Ok(serde_json::Value::Number(serde_json::Number::from(
-            f as i64,
-        )));
+}
+
+/// Compare in i128: a cast back to i64 or u64 would saturate at the maximum
+/// and hide rounding to 2^63 or 2^64.
+pub(crate) fn rounded_integer(n: &serde_json::Number, f: f64) -> Option<i128> {
+    n.as_i128().filter(|&i| f as i128 != i)
+}
+
+/// The numeric identity shared by register encoding and unchanged-field
+/// checks. Never round an integer through f64.
+#[derive(PartialEq)]
+pub(crate) enum RegisterNumber {
+    Integer(i64),
+    Unsigned(u64),
+    Float(u64),
+}
+
+pub(crate) fn register_number(n: &serde_json::Number) -> Option<RegisterNumber> {
+    if let Some(i) = n.as_i64() {
+        return Some(RegisterNumber::Integer(i));
+    }
+    if let Some(u) = n.as_u64() {
+        return Some(RegisterNumber::Unsigned(u));
+    }
+    let f = n.as_f64()?;
+    // Every binary64 in [2^63, 2^64) is an exact unsigned integer.
+    const START: f64 = TWO_POW_63 as f64;
+    if (START..2.0 * START).contains(&f) {
+        return Some(RegisterNumber::Unsigned(f as u64));
+    }
+    Some(match json_i64_from_float(f) {
+        Some(i) => RegisterNumber::Integer(i),
+        None => RegisterNumber::Float(f.to_bits()),
+    })
+}
+
+/// Compare JSON register values without allocating CBOR trees or sorting
+/// object keys. A failed conversion must not equate two invalid numbers.
+pub fn same_register_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (register_number(x), register_number(y)) {
+            (Some(x), Some(y)) => x == y,
+            _ => x == y,
+        },
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(key, value)| y.get(key).is_some_and(|v| same_register_json(value, v)))
+        }
+        (Value::Array(x), Value::Array(y)) => same_register_json_array(x, y),
+        _ => a == b,
+    }
+}
+
+/// Compare array elements in register order, including nested numbers.
+pub fn same_register_json_array(a: &[serde_json::Value], b: &[serde_json::Value]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_register_json(x, y))
+}
+
+/// Convert an f64 to JSON, rejecting NaN and infinity in Go's error wording.
+/// The first float above the signed range, 2^63, is an unsigned integer.
+pub fn float64_to_json(f: f64) -> Result<serde_json::Value> {
+    if f == TWO_POW_63 as f64 {
+        return Ok(serde_json::Value::from(TWO_POW_63));
+    }
+    if let Some(i) = json_i64_from_float(f) {
+        return Ok(serde_json::Value::from(i));
     }
     serde_json::Number::from_f64(f)
         .map(serde_json::Value::Number)

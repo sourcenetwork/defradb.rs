@@ -12,15 +12,10 @@ use std::sync::Arc;
 use crate::error::Result;
 use crate::executor::GqlWarning;
 use crate::query_parse::{parse_query_with_limits, ExplainType};
-use crate::txn::TransactionRegistry;
 
 use super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Generate an explanation of the query plan.
     ///
     /// Used when queries include the @explain directive.
@@ -70,13 +65,14 @@ where
         variables: Option<&RapidHashMap<String, JsonValue>>,
         warnings: &mut Vec<GqlWarning>,
     ) -> Result<JsonValue> {
+        let fetcher = self.read_fetcher();
         self.explain_query_with_fetcher(
             query,
             caller_identity,
             explain_type,
             variables,
             warnings,
-            self.fetcher.as_ref(),
+            fetcher.as_ref(),
         )
         .await
     }

@@ -567,17 +567,19 @@ fn a_node_on_disk_keeps_its_compiled_queries_across_a_restart() {
     .execute();
 }
 
+/// Each restart closes the node, maybe with a compiled-query round still running on a blocking
+/// thread, and opens it again at once on the same store (#4109).
 #[test]
-#[mantra_macros::req_test("defra.node_options.compiled_queries.cache")]
-fn a_node_restarted_while_it_compiles_opens_its_store_at_once() {
+#[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
+fn a_node_reopened_on_its_store_at_once_finds_its_compiled_queries_free() {
     let mut actions: Vec<Actions> = vec![on_disk().into()];
-    actions.extend(documents("db"));
     actions.extend(readings("db"));
-    for _ in 0..3 {
-        actions.extend(requests("db"));
-        actions.push(compiling_request("db"));
-        actions.push(compiling_request("db"));
-        actions.push(Restart::default().into());
+    for _ in 0..20 {
+        actions.extend([
+            compiling_request("db"),
+            compiling_request("db"),
+            Restart::default().into(),
+        ]);
     }
     actions.push(compiling_request("db"));
     TestCase {

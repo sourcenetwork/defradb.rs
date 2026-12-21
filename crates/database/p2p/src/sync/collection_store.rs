@@ -16,6 +16,7 @@ use std::sync::Arc;
 use storage::corekv::{IterOptions, Key, Reader, RetryOptions, Store};
 use storage::keys::systemstore::P2PCollectionKey;
 use storage::stores::Systemstore;
+use storage::DynStore;
 
 /// Marker byte for collection subscription (matches Go's marker = byte(0xff))
 const COLLECTION_MARKER: u8 = 0xff;
@@ -39,24 +40,22 @@ pub trait P2PCollectionStorage: MaybeSendSync {
 }
 
 /// The subscribed set in the systemstore.
-pub struct P2PCollectionStore<S>
-where
-    S: Store,
-{
-    store: Arc<S>,
-    systemstore: Systemstore<S>,
+pub struct P2PCollectionStore {
+    store: DynStore,
+    systemstore: Systemstore,
     retry: RetryOptions,
 }
 
-impl<S> P2PCollectionStore<S>
-where
-    S: Store,
-{
+impl P2PCollectionStore {
     /// Create a new P2P collection store.
-    pub fn new(store: Arc<S>) -> Self {
+    pub fn new<S>(store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
+        let systemstore = Systemstore::new(Arc::clone(&store));
         Self {
-            systemstore: Systemstore::new(Arc::clone(&store)),
-            store,
+            systemstore,
+            store: DynStore::from_arc(store),
             retry: storage::corekv::engine_retry_options(storage::corekv::DEFAULT_MAX_TXN_RETRIES),
         }
     }
@@ -71,7 +70,7 @@ where
     /// Runs `change` as one engine transaction and returns how many
     /// collections it subscribed.
     async fn change(&self, change: SubscriptionChange) -> Result<usize> {
-        datastore::transact(&*self.store, self.retry, move |txn| {
+        datastore::transact(&self.store, self.retry, move |txn| {
             Box::pin(change.clone().apply(txn))
         })
         .await
@@ -123,10 +122,7 @@ impl SubscriptionChange {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> P2PCollectionStorage for P2PCollectionStore<S>
-where
-    S: Store + 'static,
-{
+impl P2PCollectionStorage for P2PCollectionStore {
     async fn add_collections(&self, collection_ids: &[String]) -> Result<usize> {
         if collection_ids.is_empty() {
             return Ok(0);
@@ -227,47 +223,55 @@ struct PooledCollectionStore {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl PooledCollectionStore {
-    /// Runs `call` on `inner` on the least-loaded worker.
-    async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
-    where
-        F: OnPoolCallback<T, Fut> + Send + 'static,
-        Fut: std::future::Future<Output = Result<T>> + 'static,
-        T: Send + 'static,
-    {
-        let inner = Arc::clone(&self.inner);
-        workers::run_on(Some(&self.pool), workers::Target::LeastLoaded, move || {
-            call(inner)
-        })
-        .await
-        .map_err(|error| Error::Storage(error.report("P2P collection subscription").to_string()))?
-    }
+fn pool_error(error: workers::Error) -> Error {
+    Error::Storage(error.report("P2P collection subscription").to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[async_trait]
 impl P2PCollectionStorage for PooledCollectionStore {
     async fn add_collections(&self, collection_ids: &[String]) -> Result<usize> {
-        let ids = collection_ids.to_vec();
-        self.on_pool(move |inner| async move { inner.add_collections(&ids).await })
-            .await
+        let (inner, ids) = (Arc::clone(&self.inner), collection_ids.to_vec());
+        workers::run_on(
+            Some(&self.pool),
+            workers::Target::LeastLoaded,
+            move || async move { inner.add_collections(&ids).await },
+        )
+        .await
+        .map_err(pool_error)?
     }
 
     async fn remove_collections(&self, collection_ids: &[String]) -> Result<()> {
-        let ids = collection_ids.to_vec();
-        self.on_pool(move |inner| async move { inner.remove_collections(&ids).await })
-            .await
+        let (inner, ids) = (Arc::clone(&self.inner), collection_ids.to_vec());
+        workers::run_on(
+            Some(&self.pool),
+            workers::Target::LeastLoaded,
+            move || async move { inner.remove_collections(&ids).await },
+        )
+        .await
+        .map_err(pool_error)?
     }
 
     async fn get_all_collections(&self) -> Result<Vec<String>> {
-        self.on_pool(|inner| async move { inner.get_all_collections().await })
-            .await
+        let inner = Arc::clone(&self.inner);
+        workers::run_on(
+            Some(&self.pool),
+            workers::Target::LeastLoaded,
+            move || async move { inner.get_all_collections().await },
+        )
+        .await
+        .map_err(pool_error)?
     }
 
     async fn is_subscribed(&self, collection_id: &str) -> Result<bool> {
-        let id = collection_id.to_owned();
-        self.on_pool(move |inner| async move { inner.is_subscribed(&id).await })
-            .await
+        let (inner, id) = (Arc::clone(&self.inner), collection_id.to_owned());
+        workers::run_on(
+            Some(&self.pool),
+            workers::Target::LeastLoaded,
+            move || async move { inner.is_subscribed(&id).await },
+        )
+        .await
+        .map_err(pool_error)?
     }
 }
 
@@ -320,23 +324,6 @@ impl P2PCollectionStorage for MemoryCollectionStorage {
     async fn is_subscribed(&self, collection_id: &str) -> Result<bool> {
         Ok(self.collections.contains_key(collection_id))
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-trait OnPoolCallback<T, Fut>: FnOnce(Arc<dyn P2PCollectionStorage>) -> Fut
-where
-    Fut: std::future::Future<Output = Result<T>> + 'static,
-    T: Send + 'static,
-{
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
-where
-    Fut: std::future::Future<Output = Result<T>> + 'static,
-    T: Send + 'static,
-    CallbackImplementation: FnOnce(Arc<dyn P2PCollectionStorage>) -> Fut + ?Sized,
-{
 }
 
 #[cfg(test)]

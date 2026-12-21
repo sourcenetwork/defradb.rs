@@ -7,8 +7,8 @@ use crate::error::{Error, Result};
 use crate::nac::delegation::{DelegationFacts, NacRelation};
 use crate::nac::permission::NodePermission;
 use crate::nac::policy::{
-    ADMIN_RELATION, COLLECTION_OWNER_RELATION, COLLECTION_RESOURCE_NAME, NODE_POLICY_ID,
-    NODE_RESOURCE_NAME,
+    ADMIN_RELATION, COLLECTION_OWNER_RELATION, COLLECTION_READER_RELATION,
+    COLLECTION_RESOURCE_NAME, NODE_POLICY_ID, NODE_RESOURCE_NAME,
 };
 use zanzibar::{Relationship, Subject, ZanzibarStore};
 
@@ -27,10 +27,7 @@ pub(super) enum ChangeSubject<'a> {
     Source,
 }
 
-impl<S> NodeACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NodeACP {
     /// The one authority gate for every node relationship change: direct
     /// admin and permission grants and source edges, added or deleted.
     /// Admins pass as before; anyone else passes only under the
@@ -124,12 +121,46 @@ where
         Ok(granted)
     }
 
-    /// Check `permissions` in order, in one call with one result cache and a
-    /// work budget per permission, up to and including the first the identity
-    /// does not hold or whose check fails: one outcome per permission
-    /// checked. NAC that is not enabled grants them all.
+    /// Check `permissions` in order on the node object, in one call with one
+    /// result cache and a work budget per permission, up to and including the
+    /// first the identity does not hold or whose check fails: one outcome per
+    /// permission checked. NAC that is not enabled grants them all.
     pub async fn check_in_order(
         &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> Vec<Result<bool>> {
+        self.check_resource_in_order(NODE_RESOURCE_NAME, NODE_OBJECT_ID, identity, permissions)
+            .await
+    }
+
+    /// Check collection-scoped `permissions` in order on `collection:<collection_id>`,
+    /// in one evaluation with one result cache and a work budget per permission.
+    ///
+    /// Each permission on the `collection` resource puts the fixed-target arrow
+    /// to `node#perm` first (`create_collection_resource`), so an identity
+    /// holding a node-wide grant short-circuits without reading any collection
+    /// relationship; otherwise the collection's own `owner` (and `reader` for
+    /// reads) decides. NAC that is not enabled grants them all.
+    pub async fn check_collection_in_order(
+        &self,
+        collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> Vec<Result<bool>> {
+        self.check_resource_in_order(
+            COLLECTION_RESOURCE_NAME,
+            collection_id,
+            identity,
+            permissions,
+        )
+        .await
+    }
+
+    async fn check_resource_in_order(
+        &self,
+        resource: &str,
+        object_id: &str,
         identity: &Did,
         permissions: &[NodePermission],
     ) -> Vec<Result<bool>> {
@@ -141,8 +172,8 @@ where
             .snapshot()
             .check_in_order(
                 NODE_POLICY_ID,
-                NODE_RESOURCE_NAME,
-                NODE_OBJECT_ID,
+                resource,
+                object_id,
                 permissions.iter().map(NodePermission::as_str),
                 identity,
             )
@@ -617,10 +648,7 @@ fn audit(identity: &Did, permission: NodePermission, granted: bool) {
 ///
 /// Model: `proofs/tla/CollectionOwnership.tla` (`INV_OwnerMatchesCreator`,
 /// `INV_AdminRevokeClearsOwner`).
-impl<S> NodeACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NodeACP {
     /// Record `owner` as the collection `object_id`'s `owner`, in the store
     /// this node access control is bound to. The collection's object is its
     /// stable collection ID.
@@ -692,5 +720,75 @@ where
             );
         }
         Ok(owned.len())
+    }
+
+    /// Whether `identity` holds the `owner` relation on collection `object_id`.
+    /// The wildcard never owns a collection.
+    pub async fn is_collection_owner(&self, object_id: &str, identity: &Did) -> Result<bool> {
+        if identity.is_wildcard() {
+            return Ok(false);
+        }
+        Ok(self
+            .store
+            .has_relationship(
+                NODE_POLICY_ID,
+                COLLECTION_RESOURCE_NAME,
+                object_id,
+                COLLECTION_OWNER_RELATION,
+                &Subject::Entity(identity.clone()),
+            )
+            .await?)
+    }
+
+    /// Write a collection `reader` tuple on the store this `NodeACP` is bound
+    /// to, assuming the caller has already authorized the change in the same
+    /// transaction. Returns `true` when newly added and `false` when it
+    /// already existed.
+    pub async fn store_collection_reader_in_write(
+        &self,
+        object_id: &str,
+        target: &Did,
+    ) -> Result<bool> {
+        let subject = Subject::Entity(target.clone());
+        let exists = self
+            .store
+            .has_relationship(
+                NODE_POLICY_ID,
+                COLLECTION_RESOURCE_NAME,
+                object_id,
+                COLLECTION_READER_RELATION,
+                &subject,
+            )
+            .await?;
+        if exists {
+            return Ok(false);
+        }
+
+        let rel = Relationship::new(
+            COLLECTION_RESOURCE_NAME,
+            object_id,
+            COLLECTION_READER_RELATION,
+            subject,
+        );
+        self.store.store_relationship(NODE_POLICY_ID, &rel).await?;
+        Ok(true)
+    }
+
+    /// Delete a collection `reader` tuple on the store this `NodeACP` is bound
+    /// to, assuming the caller has already authorized the change in the same
+    /// transaction. Returns `true` when the relationship was present and
+    /// removed.
+    pub async fn delete_collection_reader_in_write(
+        &self,
+        object_id: &str,
+        target: &Did,
+    ) -> Result<bool> {
+        let rel = Relationship::with_entity(
+            COLLECTION_RESOURCE_NAME,
+            object_id,
+            COLLECTION_READER_RELATION,
+            target.clone(),
+        );
+        Ok(self.store.delete_relationship(NODE_POLICY_ID, &rel).await?)
     }
 }

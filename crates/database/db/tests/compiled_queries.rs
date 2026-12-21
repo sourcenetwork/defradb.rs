@@ -30,16 +30,13 @@ const QUERIES: [&str; 4] = [
     "query { User(filter: {_and: [{age: {_gt: 2}}, {age: {_lt: 15}}]}, order: {name: ASC}) { name age } }",
 ];
 
-async fn seeded(docs: i64) -> (Arc<DB<RegolithStore>>, Vec<CollectionVersion>) {
+async fn seeded(docs: i64) -> (Arc<DB>, Vec<CollectionVersion>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store).await.unwrap());
     populate(db, docs).await
 }
 
-async fn populate(
-    db: Arc<DB<RegolithStore>>,
-    docs: i64,
-) -> (Arc<DB<RegolithStore>>, Vec<CollectionVersion>) {
+async fn populate(db: Arc<DB>, docs: i64) -> (Arc<DB>, Vec<CollectionVersion>) {
     let versions = db
         .add_collection(&RequestContext::ambient(), SDL)
         .await
@@ -61,17 +58,13 @@ async fn populate(
     (db, versions)
 }
 
-type Runner = QueryRunner<db::AutoCommitFetcher<RegolithStore>>;
+type Runner = QueryRunner;
 
-fn plain(db: &Arc<DB<RegolithStore>>, versions: &[CollectionVersion]) -> Runner {
+fn plain(db: &Arc<DB>, versions: &[CollectionVersion]) -> Runner {
     QueryRunner::new(db::AutoCommitFetcher::new(db.clone()), versions.to_vec())
 }
 
-fn compiled(
-    db: &Arc<DB<RegolithStore>>,
-    versions: &[CollectionVersion],
-    runtime: &Arc<SagaxRuntime>,
-) -> Runner {
+fn compiled(db: &Arc<DB>, versions: &[CollectionVersion], runtime: &Arc<SagaxRuntime>) -> Runner {
     plain(db, versions).with_sagax(runtime.clone())
 }
 
@@ -105,6 +98,14 @@ fn settle(runtime: &SagaxRuntime) {
         last = Some(jobs.jobs_run);
         idle && stable
     });
+}
+
+/// Waits for the jobs that count prepared shapes: each runs after its query returned.
+fn await_prepared(handle: &CompiledQueries, expected: u64) {
+    wait_until("the prepared shapes to be counted", || {
+        handle.stats().prepared >= expected
+    });
+    settle(handle.runtime());
 }
 
 fn release(handle: CompiledQueries) {
@@ -184,7 +185,7 @@ fn registering_in_one_call_or_one_at_a_time_gives_the_same_ids() {
 /// Fills a cache directory with compiled plans the way a node's first run would, with native
 /// code compiled at the first run so the test does not depend on the interpreter's timings.
 fn warm_cache(
-    db: &Arc<DB<RegolithStore>>,
+    db: &Arc<DB>,
     versions: &[CollectionVersion],
     dir: &Path,
     at_rest_key: Option<[u8; 32]>,
@@ -252,6 +253,7 @@ fn compiled_queries_start_registers_and_recovers() {
         }
     })
     .unwrap();
+    await_prepared(&handle, QUERIES.len() as u64 - recovered);
     let stats = handle.stats();
     assert_eq!(
         stats.prepared,
@@ -284,6 +286,7 @@ fn a_cache_under_another_key_is_ignored() {
         }
     })
     .unwrap();
+    await_prepared(&handle, QUERIES.len() as u64);
     let stats = handle.stats();
     assert_eq!(stats.loaded, 0);
     assert_eq!(
@@ -328,6 +331,28 @@ fn answered_counts_only_compiled_answers() {
         assert_eq!(runtime.stats().answered, 0);
         run(&runner, QUERIES[1]).await;
         assert_eq!(runtime.stats().answered, 1);
+    })
+    .unwrap();
+}
+
+#[test]
+fn document_id_filter_uses_the_point_lookup() {
+    workers::block_on(async {
+        let (db, versions) = seeded(2).await;
+        let runtime = Arc::new(SagaxRuntime::new(SagaxConfig::default()).unwrap());
+        let runner = compiled(&db, &versions, &runtime);
+        let data = run(&runner, "{ User(order: {age: ASC}) { _docID age } }").await;
+        let id = data["User"][0]["_docID"].as_str().unwrap();
+        let answered = runtime.stats().answered;
+        assert_eq!(answered, 1, "the initial scan uses compiled queries");
+
+        let response = run(
+            &runner,
+            &format!(r#"{{ User(filter: {{_docID: {{_eq: "{id}"}}}}) {{ age }} }}"#),
+        )
+        .await;
+        assert_eq!(response, serde_json::json!({"User": [{"age": 0}]}));
+        assert_eq!(runtime.stats().answered, answered);
     })
     .unwrap();
 }
@@ -427,8 +452,12 @@ fn restart_reads_back(shaped: &[&str]) {
                 "{collection} was prepared again, not found in the cache read back at start"
             );
         }
+        wait_until("the stored code to be loaded", || {
+            handle.stats().loaded >= shaped.len() as u64
+        });
         settle(handle.runtime());
         assert_eq!(handle.stats().loaded, shaped.len() as u64);
+        assert_eq!(handle.stats().prepared, 0);
         drop(runner);
         release(handle);
     })

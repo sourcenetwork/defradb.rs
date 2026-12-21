@@ -4,7 +4,6 @@ use document::NormalValue;
 use query::error::{QueryError, Result};
 use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::CHUNK_SOURCE_ID_FIELD;
-use storage::corekv::Store;
 use storage::index::{IndexIterator, RangeIterator};
 
 use datastore::NamespaceView;
@@ -31,10 +30,7 @@ pub(crate) struct Settled {
     pub(crate) held: RapidHashSet<String>,
 }
 
-impl<S> ChunkWrites<'_, S>
-where
-    S: Store + 'static,
-{
+impl ChunkWrites<'_> {
     pub(super) async fn open(&self, name: &str) -> Result<ChunkCollection> {
         ChunkCollection::open(self.txn, name).await
     }
@@ -42,10 +38,7 @@ where
 
 impl ChunkCollection {
     /// The chunk collection `name`, opened in `txn`.
-    pub(crate) async fn open<S>(txn: &DbTxn<S>, name: &str) -> Result<Self>
-    where
-        S: Store + 'static,
-    {
+    pub(crate) async fn open(txn: &DbTxn, name: &str) -> Result<Self> {
         let (collection, datastore, systemstore, index_manager) =
             get_collection_with_index_manager_query(txn, name).await?;
         Self::new(collection, datastore, systemstore, index_manager)
@@ -241,6 +234,7 @@ impl ChunkCollection {
     }
 
     /// The short IDs of `parent`'s chunks with `hash`; an encrypted one can have a copy per node.
+    #[cfg(feature = "p2p")]
     pub(crate) async fn chunks_with(&self, parent: &str, hash: &str) -> Result<Vec<u64>> {
         let entries = self.scan_of_hash(parent, hash).await?;
         short_ids(entries).await
@@ -252,6 +246,7 @@ impl ChunkCollection {
             .ok_or_else(|| QueryError::execution("chunk source index is not loaded"))
     }
 
+    #[cfg(feature = "p2p")]
     async fn scan_of_hash(&self, parent: &str, hash: &str) -> Result<RangeIterator> {
         self.scan(&[
             NormalValue::String(parent.to_string()),
@@ -260,6 +255,7 @@ impl ChunkCollection {
         .await
     }
 
+    #[cfg(feature = "p2p")]
     async fn scan(&self, prefix: &[NormalValue]) -> Result<RangeIterator> {
         self.index()?
             .scan_prefix(&self.datastore, prefix, false)

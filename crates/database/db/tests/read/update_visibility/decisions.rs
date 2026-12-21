@@ -143,17 +143,13 @@ impl DocumentACP for Decisions {
 /// commits and unregisters it, as one that lands while a page is being read.
 pub(super) struct DeletesMidPage {
     inner: Arc<dyn DocumentACP>,
-    db: Arc<db::DB<storage::RegolithStore>>,
+    db: Arc<db::DB>,
     doc: String,
     deleted: AtomicUsize,
 }
 
 impl DeletesMidPage {
-    pub(super) fn new(
-        inner: Arc<dyn DocumentACP>,
-        db: Arc<db::DB<storage::RegolithStore>>,
-        doc: String,
-    ) -> Self {
+    pub(super) fn new(inner: Arc<dyn DocumentACP>, db: Arc<db::DB>, doc: String) -> Self {
         Self {
             inner,
             db,

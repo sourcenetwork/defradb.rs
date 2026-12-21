@@ -5,6 +5,16 @@ use thiserror::Error;
 /// Result type alias for ACP operations
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// Typed cause for [`Error::PolicyYaml`].
+#[derive(Debug, Error)]
+pub enum PolicyYamlError {
+    #[error(transparent)]
+    Yaml(#[from] Box<serde_saphyr::Error>),
+
+    #[error(transparent)]
+    Value(#[from] serde_json::Error),
+}
+
 /// ACP-specific error types
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -45,7 +55,7 @@ pub enum Error {
     RemotePolicy(#[source] Box<dyn std::error::Error + Send + Sync>),
 
     #[error("invalid policy YAML: {0}")]
-    PolicyYaml(#[source] serde_yaml::Error),
+    PolicyYaml(#[source] PolicyYamlError),
 
     #[error("a different policy already exists under ID {0}")]
     PolicyAlreadyExists(String),
@@ -174,6 +184,16 @@ pub enum Error {
         window: crate::DelegationWindow,
     },
 
+    /// A write under a policy another deployment owns, made through this
+    /// node: its owner's home decides that policy, and the node submits
+    /// nothing to it. The registration of a guest's own document on the
+    /// owner's home is planned in gents-ai/gents#4249 (the step after the
+    /// live path); until then the change is made on the owner's home.
+    #[error(
+        "policy {policy} is owned by another deployment: {operation} is made on its owner's home"
+    )]
+    ForeignPolicy { policy: String, operation: String },
+
     /// An external provider could not be reached or did not answer in time.
     /// Nothing is known about what was asked; the same call may be made
     /// again.
@@ -221,6 +241,12 @@ pub enum Error {
     /// Storage operation failed (generic)
     #[error("storage error: {0}")]
     Storage(String),
+
+    #[error("view registration dispatch no longer owns its planned slot")]
+    ViewRegistrationDispatchClosed,
+
+    #[error("view registration dispatch storage error: {0}")]
+    ViewRegistrationDispatchStorage(#[source] storage::Error),
 
     /// Storage read operation failed
     #[error("storage read error: {operation} - {details}")]

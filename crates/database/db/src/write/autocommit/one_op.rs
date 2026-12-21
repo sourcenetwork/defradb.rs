@@ -58,13 +58,10 @@ where
     Box::new(value)
 }
 
-impl<S> AttemptWork<S> for CreateWork
-where
-    S: Store + 'static,
-{
+impl AttemptWork for CreateWork {
     fn run(
         &self,
-        mutator: Arc<BatchMutator<S>>,
+        mutator: Arc<BatchMutator>,
         _fetcher: Arc<dyn query::fetcher::DocFetcher>,
         _lost: Option<TransactionConflict>,
     ) -> MaybeBoxFuture<'static, Result<RetryAttemptValue>> {
@@ -84,13 +81,10 @@ where
     }
 }
 
-impl<S> AttemptWork<S> for UpdateWork
-where
-    S: Store + 'static,
-{
+impl AttemptWork for UpdateWork {
     fn run(
         &self,
-        mutator: Arc<BatchMutator<S>>,
+        mutator: Arc<BatchMutator>,
         fetcher: Arc<dyn query::fetcher::DocFetcher>,
         lost: Option<TransactionConflict>,
     ) -> MaybeBoxFuture<'static, Result<RetryAttemptValue>> {
@@ -156,13 +150,10 @@ where
     }
 }
 
-impl<S> AttemptWork<S> for DeleteWork
-where
-    S: Store + 'static,
-{
+impl AttemptWork for DeleteWork {
     fn run(
         &self,
-        mutator: Arc<BatchMutator<S>>,
+        mutator: Arc<BatchMutator>,
         _fetcher: Arc<dyn query::fetcher::DocFetcher>,
         _lost: Option<TransactionConflict>,
     ) -> MaybeBoxFuture<'static, Result<RetryAttemptValue>> {
@@ -181,10 +172,7 @@ where
     }
 }
 
-impl<S> AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitMutator {
     /// Sends writes to collections with `@chunk` fields through a batch of one.
     /// `guarded_collection` and the batch mutator refuse user writes to chunks.
     pub(super) fn chunk_route(&self, collection_name: &str) -> Result<Route> {
@@ -206,7 +194,7 @@ where
     pub(super) async fn in_batch<R, W>(&self, context: &RequestContext, work: W) -> Result<R>
     where
         R: Any,
-        W: AttemptWork<S> + Clone + 'static,
+        W: AttemptWork + Clone + 'static,
     {
         if self.prepared_inputs.is_some() {
             return self.batch_attempt(work).await;
@@ -248,7 +236,7 @@ where
     async fn batch_attempt<R, W>(&self, work: W) -> Result<R>
     where
         R: Any,
-        W: AttemptWork<S> + 'static,
+        W: AttemptWork + 'static,
     {
         let attempt = BatchRetryAttempt {
             db: self.db.clone(),

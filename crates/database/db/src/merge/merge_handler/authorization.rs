@@ -1,14 +1,9 @@
 use defra_core::block::Block;
 use defra_core::merge::{ExplicitReplayAuthorization, MergeBlock};
-use storage::corekv::Store;
 
 use super::{DbMergeHandler, MergeError};
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     pub(crate) async fn validate_explicit_replay_authorization(
         &self,
         authorization: Option<&ExplicitReplayAuthorization>,

@@ -12,7 +12,7 @@ use defra_core::merge::{BlockMetadata, MergeBlock, MergeHandler};
 use document::{DocID, Document, NormalValue};
 use storage::RegolithStore;
 
-type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+type Handler = DbMergeHandler;
 
 const RECORDS_SDL: &str =
     "type Records { author: String @immutable body: String kind: String @immutable }";
@@ -35,7 +35,7 @@ fn records_collection_id() -> &'static str {
     &ID
 }
 
-async fn make_handler() -> (Handler, Arc<DefraBlockstore<RegolithStore>>, Collection) {
+async fn make_handler() -> (Handler, Arc<DefraBlockstore>, Collection) {
     make_handler_with_flags(true).await
 }
 
@@ -43,7 +43,7 @@ async fn make_handler() -> (Handler, Arc<DefraBlockstore<RegolithStore>>, Collec
 /// ungoverned collection sees it: same version, no `@immutable` flags.
 async fn make_handler_with_flags(
     immutable_flags: bool,
-) -> (Handler, Arc<DefraBlockstore<RegolithStore>>, Collection) {
+) -> (Handler, Arc<DefraBlockstore>, Collection) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     let sdl = if immutable_flags {
@@ -77,7 +77,7 @@ fn record(collection: &Collection) -> Document {
     doc
 }
 
-async fn load(blockstore: &DefraBlockstore<RegolithStore>, cid: &cid::Cid) -> Block {
+async fn load(blockstore: &DefraBlockstore, cid: &cid::Cid) -> Block {
     Block::from_dag_cbor(&blockstore.get(cid).await.unwrap().unwrap()).unwrap()
 }
 
@@ -118,7 +118,7 @@ fn cbor(value: &str) -> serde_bytes::ByteBuf {
 /// Store a genesis composite linking `immutable`, returning the composite CID
 /// and bytes. `encryption` is the composite's doc-level encryption link.
 async fn put_genesis(
-    blockstore: &DefraBlockstore<RegolithStore>,
+    blockstore: &DefraBlockstore,
     immutable: ImmutableDeltaPayload,
     encryption: Option<cid::Cid>,
 ) -> (cid::Cid, bytes::Bytes) {

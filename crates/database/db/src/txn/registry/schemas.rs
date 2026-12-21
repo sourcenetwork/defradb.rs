@@ -3,10 +3,7 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// [`Self::set_migration_in_txn_as`] for `identity`, or for the identity
     /// acting in [`RequestContext::ambient`] when there is none.
     pub async fn set_migration_in_txn(
@@ -46,15 +43,13 @@ where
                 let lens_registrations = owned.lens_registrations();
                 let caches = owned.caches();
                 let txn = owned.alone()?;
-                db.check_node_access_in_txn(
-                    &request,
-                    txn.acpstore()?,
-                    acp::nac::NodePermission::MigrationSet,
-                )
-                .await?;
-
                 let outcome = db
-                    .set_migration_in_txn_with_store(txn, txn_lens_store.clone(), config.clone())
+                    .set_migration_in_txn_with_store(
+                        txn,
+                        &request,
+                        txn_lens_store.clone(),
+                        config.clone(),
+                    )
                     .await?;
                 let transform_id = outcome.transform_id.clone();
                 let config = outcome.config;
@@ -136,7 +131,7 @@ where
         if_exists: schema::IfExists,
     ) -> Result<Vec<schema::CollectionVersion>> {
         let to_error = Error::AddCollection;
-        let creator = DB::<S>::creator_of(context).map_err(to_error)?;
+        let creator = DB::creator_of(context).map_err(to_error)?;
         let db = self.db.clone();
         let request = context.clone();
         let sdl = sdl.to_owned();
@@ -188,7 +183,7 @@ where
                 let txn = owned.alone()?;
                 let mut finalized = Vec::new();
                 for collection in collections {
-                    let schema = db.create_collection_with_txn(txn, collection).await?;
+                    let schema = db.create_collection_with_txn(txn, collection, None).await?;
                     finalized.push(schema);
                 }
 

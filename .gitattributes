@@ -1,0 +1,6 @@
+# Store text as LF and let local Git settings control checkout endings.
+* text=auto
+
+# Windows batch scripts need CRLF on checkout.
+*.bat eol=crlf
+*.cmd eol=crlf

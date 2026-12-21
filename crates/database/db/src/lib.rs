@@ -1,3 +1,7 @@
+// Browser wasm32 is single-threaded and erases `Store` without `Send + Sync`,
+// so `Arc<DB>` and handles wrapping `DB` stay thread-local on wasm32.
+#![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+
 /// Database layer for DefraDB matching Go's internal/db/.
 ///
 /// This crate provides the high-level database API including:
@@ -66,6 +70,7 @@ pub mod merge;
 pub mod nac;
 pub mod owed;
 pub mod read;
+#[cfg(feature = "p2p")]
 pub mod receive_gate;
 pub(crate) mod remote_inputs;
 pub mod replication_filter;
@@ -76,7 +81,9 @@ pub(crate) mod view;
 pub mod write;
 pub use datastore::multistore::GenesisReadAccess;
 pub use datastore::NamespaceView as DocumentMutationView;
-pub use document_projection::{DocumentMutationContext, DocumentMutationProjector};
+pub use document_projection::{
+    DocumentMutationContext, DocumentMutationProjector, GenesisReceiver,
+};
 
 // Re-export commonly used types
 pub use crate::block::builder::{build_blocks_from_document, BlockResult};

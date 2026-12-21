@@ -17,15 +17,10 @@ use crate::error::Result;
 use crate::executor::GqlWarning;
 use crate::mapper::Select;
 use crate::query_parse::parse_query_with_limits;
-use crate::txn::TransactionRegistry;
 
 use super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Execute a GraphQL query and return JSON results.
     pub async fn execute_query(&self, query: &str) -> Result<JsonValue> {
         self.execute_query_with_identity_and_vars(query, None, None)
@@ -70,7 +65,7 @@ where
         }
         self.execute_query_internal_with_vars(
             query,
-            self.fetcher.as_ref(),
+            self.read_fetcher().as_ref(),
             caller_identity,
             variables,
         )
@@ -132,7 +127,7 @@ where
     )]
     pub(crate) async fn execute_selects_internal(
         &self,
-        selects: Vec<Select>,
+        selects: &[Select],
         fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
@@ -141,7 +136,7 @@ where
 
         for select in selects {
             let result = self
-                .execute_select_internal(&select, fetcher, caller_identity.clone(), warnings)
+                .execute_select_internal(select, fetcher, caller_identity.clone(), warnings)
                 .await?;
             let key = if select.is_cursor {
                 select

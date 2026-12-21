@@ -45,7 +45,9 @@
 \*      (DbTransactionRegistry::cleanup_stale_transactions with no idle
 \*      allowance). Regolith's close waits its whole timeout for a store
 \*      transaction still open, then fails;
-\*   6. stop the workers: the pool finishes what it admitted and stops;
+\*   6. stop the workers: the pool finishes what it admitted and stops, and
+\*      its blocking threads run the jobs handed to them and stop (Pool::stop,
+\*      PoolShared::all_stopped, Blocking::stopped);
 \*   7. close regolith (close_database);
 \*   8. flush telemetry, handing the exporter join to the network runtime, or
 \*      to a thread of its own when the runtime refuses it;
@@ -69,6 +71,14 @@
 \* closing. Once the call ended, the task's worker drops it: an aborted
 \* task checks its abort before it polls its job again, so it starts no
 \* other call.
+\* The compiled-query job task is one of the node's held tasks, on the pool.
+\* It hands each round of jobs to one of the pool's blocking threads
+\* (run_round in crates/database/db/src/compiled_queries/mod.rs). The round
+\* holds the compiled-query runtime, and through it the cache directory's
+\* lock, until it returns. Aborting the task ends the task at its next poll,
+\* not the round: the blocking thread runs it to its end. The node opened
+\* again on the same directory finds that lock free only if no round still
+\* runs when shutdown returns (#4109).
 \*
 \* What must never happen:
 \*   1. a task reads or writes storage after regolith closed
@@ -88,7 +98,10 @@
 \*   6. shutdown never finishes - LIVE_ShutdownTerminates;
 \*   7. a sweep P2P stopped waiting for is still running when regolith
 \*      closes, unless the pool's stop gave up on it and the close waited
-\*      for its storage call to end - INV_AbandonedSweepEndsBeforeClose.
+\*      for its storage call to end - INV_AbandonedSweepEndsBeforeClose;
+\*   8. shutdown returns while a compiled-query round still runs on a
+\*      blocking thread, holding the cache lock, unless the pool's stop
+\*      deadline gave up on it - INV_CacheFreeOnReturn.
 \*
 \* The Rust code each guard models:
 \*   RedriveInSet    crates/entry-points/defra-node/src/assemble.rs assemble: the
@@ -109,8 +122,8 @@
 \*                   neither a client that goes away nor a timeout ends the
 \*                   request's admission before its handler ends. Regression:
 \*                   a_transaction_committed_during_shutdown_is_refused_or_keeps_its_head_marker
-\*                   in crates/entry-points/defra-node/tests/commit_during_shutdown.rs, and
-\*                   crates/surfaces/http/tests/request_admission.rs;
+\*                   in crates/entry-points/defra-node/tests/integration/commit_during_shutdown.rs, and
+\*                   crates/surfaces/http/tests/integration/request_admission.rs;
 \*   CommitsAdmitted crates/entry-points/defra-node/src/lib.rs Node::as_request, through
 \*                   which Node::new_txn, TxnNode::commit, NodeCore::execute_as
 \*                   and the unsigned
@@ -126,7 +139,7 @@
 \*                   ends the registry's transactions after the node's drain
 \*                   and before close_database. Regression:
 \*                   a_transaction_left_open_by_a_refused_commit_does_not_stall_shutdown
-\*                   in crates/entry-points/defra-node/tests/commit_during_shutdown.rs;
+\*                   in crates/entry-points/defra-node/tests/integration/commit_during_shutdown.rs;
 \*   SweepsHeld      crates/surfaces/p2p-adapter/src/pinc_peer/shutdown.rs
 \*                   PincPeerShutdown::shutdown, which aborts and awaits each
 \*                   sweep it holds when P2P shuts down. PincPeer::start
@@ -138,7 +151,7 @@
 \*                   drop(start_orphan_sweep(..)), which left the sweep running
 \*                   on the pool until the workers stopped. Regression:
 \*                   shutdown_ends_a_sweep_held_in_a_merge_before_the_store_closes
-\*                   in crates/entry-points/defra-node/tests/pinc_sweep_shutdown.rs;
+\*                   in crates/entry-points/defra-node/tests/integration/pinc_sweep_shutdown.rs;
 \*   CloseWaitsForCalls crates/engine/storage/src/backends/regolith/store.rs
 \*                   RegolithStore::close, whose quiesce waits, up to the
 \*                   close timeout, for every transaction and commit still
@@ -152,6 +165,25 @@
 \*                   MC_NodeShutdown_Red_SweepCutsPostCommit.cfg; test
 \*                   an_abort_waits_for_a_durable_retry_commits_post_commit_work
 \*                   in crates/engine/storage/src/backends/regolith/post_commit.rs.
+\*   StopWaitsBlocking crates/foundation/workers/src/pool/mod.rs
+\*                   PoolShared::all_stopped and
+\*                   crates/foundation/workers/src/pool/blocking.rs
+\*                   Blocking::stopped: the pool's stop (Pool::stop, through
+\*                   Database::close) completes only once every blocking
+\*                   thread ran the jobs handed to it and stopped, or at its
+\*                   deadline. The wait runs on a thread of its own; when the
+\*                   OS will not start one, the same wait under the same
+\*                   deadline runs on the caller, which is never a worker
+\*                   here (a worker's own stop returns before this step), so
+\*                   the wait cannot deadlock and no job outlives the stop
+\*                   without the deadline passing. Each thread counts itself
+\*                   out even when a job's value, or an orphan it drains,
+\*                   unwinds while being dropped. RED
+\*                   MC_NodeShutdown_Red_BlockingJobOutlivesStop.cfg; tests
+\*                   stop_waits_for_a_running_blocking_job_to_drop_what_it_holds
+\*                   in crates/foundation/workers/src/pool/tests.rs and
+\*                   a_node_closed_and_reopened_two_hundred_times_never_finds_its_cache_locked
+\*                   in crates/entry-points/defra-node/tests/integration/compiled_queries.rs.
 
 EXTENDS Naturals  \* numbers, for comparing step positions
 
@@ -165,7 +197,8 @@ CONSTANTS
   EndsOpenTransactions, \* TRUE: shutdown ends transactions left open
   SweepsHeld,       \* TRUE: P2P's shutdown stops and awaits the sweep
   CloseWaitsForCalls, \* TRUE: regolith's close waits for a storage call still running
-  SweepFenced       \* TRUE: the sweep's abort waits for a commit's post-commit work
+  SweepFenced,      \* TRUE: the sweep's abort waits for a commit's post-commit work
+  StopWaitsBlocking \* TRUE: the pool's stop waits for its blocking threads' jobs
 
 Tasks == {"redrive", "service", "sweep"}  \* the three background tasks modeled
 
@@ -210,14 +243,17 @@ VARIABLES
   closeWaited,    \* TRUE once regolith's close waited out its timeout for one
   flush,          \* telemetry: "pending", "thread" (on its own thread) or "done"
   callerJoined,   \* TRUE if the shutdown caller ran the exporter join itself
-  poolGaveUp,     \* TRUE once the pool's stop deadline passed on a task in a call
+  poolGaveUp,     \* TRUE once the pool's stop deadline passed on a task in a call or a blocking job
   closeFailed,    \* TRUE once regolith's close timed out waiting for a call
   sweepWrite,     \* the sweep's one merge: "none" (not committed),
                   \* "committed" (durable, post-commit work still to run) or
                   \* "settled" (its post-commit work ran)
-  cut             \* TRUE once the sweep's abort ended it between the two
+  cut,            \* TRUE once the sweep's abort ended it between the two
+  round           \* the compiled-query round on a blocking thread: "none"
+                  \* (not started), "running" (holding the cache lock) or
+                  \* "done" (returned, the lock let go)
 
-writeVars == <<sweepWrite, cut>>                     \* the sweep's merge
+writeVars == <<sweepWrite, cut, round>> \* what outlives an abort: the sweep's merge, the round
 taskVars == <<status, inOp, writeVars>>                         \* the tasks
 reqVars == <<inflight, commits, admitting, overdue, markerLost>> \* requests
 endVars == <<storeOpen, txnOpen, closeWaited, flush, callerJoined, poolGaveUp,
@@ -244,6 +280,7 @@ TypeOK ==
   /\ closeFailed \in BOOLEAN                             \* a flag
   /\ sweepWrite \in {"none", "committed", "settled"}     \* a known merge state
   /\ cut \in BOOLEAN                                     \* a flag
+  /\ round \in {"none", "running", "done"}               \* a known round state
 
 Init ==
   /\ phase = "Running"                       \* the node is serving
@@ -265,6 +302,7 @@ Init ==
   /\ closeFailed = FALSE                     \* regolith has not closed
   /\ sweepWrite = "none"                     \* the sweep committed nothing yet
   /\ cut = FALSE                             \* nothing was cut
+  /\ round = "none"                          \* no round started yet
 
 \* ---- What tasks and requests do on their own ----
 
@@ -294,7 +332,7 @@ Finish(t) ==
   /\ status' = [status EXCEPT ![t] = "done"] \* it has ended
   /\ cut' = (cut \/ (t = "sweep" /\ sweepWrite = "committed")) \* cut between them
   /\ UNCHANGED <<phase, inOp, reqVars, p2pDown, deadlinePassed, endVars,
-                 sweepWrite>>
+                 sweepWrite, round>>
 
 \* The sweep's merge commits inside its storage call: durable from here. It
 \* may be aborted already; the abort lands at its next poll, after this.
@@ -303,8 +341,8 @@ SweepCommits ==
   /\ status["sweep"] # "done"               \* the sweep still runs
   /\ sweepWrite = "none"                    \* keep the instance small: one merge
   /\ sweepWrite' = "committed"              \* durable; post-commit work to run
-  /\ UNCHANGED <<phase, status, inOp, cut, reqVars, p2pDown, deadlinePassed,
-                 endVars>>
+  /\ UNCHANGED <<phase, status, inOp, cut, round, reqVars, p2pDown,
+                 deadlinePassed, endVars>>
 
 \* The committed merge's post-commit work runs (composite release, ACP
 \* registration, field-block finalization, events) on the sweep's polls.
@@ -312,8 +350,25 @@ SweepSettles ==
   /\ sweepWrite = "committed"               \* post-commit work is due
   /\ status["sweep"] # "done"               \* and the sweep still runs it
   /\ sweepWrite' = "settled"                \* it ran
-  /\ UNCHANGED <<phase, status, inOp, cut, reqVars, p2pDown, deadlinePassed,
-                 endVars>>
+  /\ UNCHANGED <<phase, status, inOp, cut, round, reqVars, p2pDown,
+                 deadlinePassed, endVars>>
+
+\* The compiled-query job task hands a round of jobs to a blocking thread,
+\* until shutdown aborts the task. The round holds the cache lock from here.
+StartRound ==
+  /\ Pos(phase) <= Pos("Abort")              \* the job task is not aborted yet
+  /\ round = "none"                          \* keep the instance small: one round
+  /\ round' = "running"                      \* a blocking thread runs it
+  /\ UNCHANGED <<phase, status, inOp, sweepWrite, cut, reqVars, p2pDown,
+                 deadlinePassed, endVars>>
+
+\* The round returns and drops the runtime it held, letting go of the cache
+\* lock. The task's abort does not end it early: only this does.
+EndRound ==
+  /\ round = "running"                       \* it was running
+  /\ round' = "done"                         \* it returned
+  /\ UNCHANGED <<phase, status, inOp, sweepWrite, cut, reqVars, p2pDown,
+                 deadlinePassed, endVars>>
 
 \* A request arrives while the node still admits them.
 Arrive ==
@@ -476,10 +531,13 @@ EndTxns ==
 \* The pool stops. A background task still on it is dropped with its worker,
 \* and that drop consults no commit fence: only P2P's abort waits for one, so
 \* a sweep the pool stops can end inside a commit's post-commit work. That is
-\* why the promise below is about the abort, not about every stop.
+\* why the promise below is about the abort, not about every stop. With
+\* StopWaitsBlocking the stop also waits until each blocking thread returned
+\* from its job, so a compiled-query round has let go of the cache lock.
 StopWorkers ==
   /\ phase = "StopWorkers"                   \* this step
   /\ \A t \in Tasks : Host(t) = "pool" => ~inOp[t] \* every worker reached a poll
+  /\ StopWaitsBlocking => round # "running"  \* MUTATION stop_waits_blocking: no wait
   /\ status' = [t \in Tasks |->              \* each task the pool hosts ends
                   IF Host(t) = "pool" THEN "done" ELSE status[t]]
   /\ inOp' = [t \in Tasks |->                \* and is out of storage
@@ -488,11 +546,13 @@ StopWorkers ==
   /\ UNCHANGED <<reqVars, p2pDown, deadlinePassed, endVars, writeVars>>
 
 \* The pool's stop deadline passes with a pool task still inside one storage
-\* call: that task keeps its worker, every other pool task ends, and the
-\* database goes on to close regolith.
+\* call, or, when the stop waits for them, a blocking thread still in its
+\* job: that task keeps its worker and that job its thread, every other pool
+\* task ends, and the database goes on to close regolith.
 StopWorkersTimesOut ==
   /\ phase = "StopWorkers"                   \* this step
-  /\ \E t \in Tasks : Host(t) = "pool" /\ inOp[t] \* a worker is still in a call
+  /\ \/ \E t \in Tasks : Host(t) = "pool" /\ inOp[t] \* a worker is still in a call
+     \/ StopWaitsBlocking /\ round = "running"      \* or a blocking thread in its job
   /\ status' = [t \in Tasks |->              \* each pool task out of storage ends
                   IF Host(t) = "pool" /\ ~inOp[t] THEN "done" ELSE status[t]]
   /\ poolGaveUp' = TRUE                      \* the pool gave up on the rest
@@ -573,6 +633,7 @@ DropRuntime ==
 Next ==
   \/ \E t \in Tasks : BeginOp(t) \/ EndOp(t) \/ Finish(t) \/ WorkerDrops(t) \* a task acts
   \/ SweepCommits \/ SweepSettles                         \* the sweep's merge
+  \/ StartRound \/ EndRound                               \* the compiled-query round
   \/ Arrive \/ Complete \/ ArriveCommit \/ CompleteCommit  \* requests, writes
   \/ BeginTxn                                             \* a transaction left open
   \/ ThreadFlush \/ DeadlinePasses \/ SweepStopTimesOut    \* time and threads
@@ -596,6 +657,7 @@ Spec ==
   /\ \A t \in Tasks : WF_vars(EndOp(t)) /\ WF_vars(Finish(t)) \* tasks move
   /\ \A t \in Tasks : WF_vars(WorkerDrops(t))
   /\ WF_vars(SweepSettles)                            \* post-commit work runs
+  /\ WF_vars(EndRound)                                \* a blocking job returns
   /\ WF_vars(DeadlinePasses) /\ WF_vars(ThreadFlush)  \* time and threads
 
 \* ---- What must hold ----
@@ -622,6 +684,11 @@ INV_AbandonedSweepEndsBeforeClose ==
 \* and that commit's post-commit work: a replay would find the block merged
 \* and never run that work again.
 INV_AbortNeverCutsPostCommit == ~cut
+
+\* When shutdown returns, no compiled-query round still holds the cache lock
+\* on a blocking thread, so the node opened again on the same directory finds
+\* it free; the one exception is a round the pool's stop deadline gave up on.
+INV_CacheFreeOnReturn == (phase = "Done" /\ round = "running") => poolGaveUp
 
 \* The shutdown caller never runs the exporter join itself.
 INV_CallerNeverJoinsExporter == ~callerJoined

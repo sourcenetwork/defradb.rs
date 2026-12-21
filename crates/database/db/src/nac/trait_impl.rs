@@ -1,20 +1,19 @@
 //! NacManagerApi trait implementation for NacManager.
 
 use acp::nac::{NacStatus, NodeDecision, NodePermission};
-use acp::ZanzibarStore;
 use async_trait::async_trait;
 use identity::Did;
 
 use crate::nac::error::Result;
 
-use super::{NacCaller, NacInfo, NacManager, NacManagerApi, NacRelationshipRequest};
+use super::{
+    NacCaller, NacCollectionLookup, NacCollectionRelationshipRequest, NacInfo, NacManager,
+    NacManagerApi, NacRelationshipRequest,
+};
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> NacManagerApi for NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NacManagerApi for NacManager {
     async fn initialize(&self, owner_identity: Option<&Did>) -> crate::Result<()> {
         Ok(NacManager::initialize(self, owner_identity).await?)
     }
@@ -40,6 +39,71 @@ where
         permissions: &[NodePermission],
     ) -> crate::Result<NodeDecision> {
         NacManager::decide(self, identity, permissions).await
+    }
+    async fn decide_collection(
+        &self,
+        collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<NodeDecision> {
+        NacManager::decide_collection(self, collection_id, identity, permissions).await
+    }
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    async fn decide_collection_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<NodeDecision> {
+        if !self.nac.supports_transactions() {
+            return NacManager::decide_collection(self, collection_id, identity, permissions).await;
+        }
+        let scoped = self.nac.scoped(std::sync::Arc::new(
+            acp::zanzibar::store::TransactionZanzibarStore::new(view),
+        ));
+        scoped
+            .load()
+            .await
+            .map_err(|error| super::error::Error::Acp(error.to_string()))?;
+        Ok(NodeDecision::from_outcomes(
+            permissions,
+            scoped
+                .check_collection_in_order(collection_id, identity, permissions)
+                .await,
+        )
+        .map_err(|error| super::error::Error::Acp(error.to_string()))?)
+    }
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    async fn decide_collection_bound_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+        require_active: bool,
+    ) -> crate::Result<Option<NodeDecision>> {
+        if !self.nac.supports_transactions() {
+            return Ok(None);
+        }
+        let scoped = self.nac.scoped(std::sync::Arc::new(
+            acp::zanzibar::store::TransactionZanzibarStore::new(view),
+        ));
+        scoped
+            .load()
+            .await
+            .map_err(|error| super::error::Error::Acp(error.to_string()))?;
+        if require_active && scoped.status().await != NacStatus::Enabled {
+            return Ok(None);
+        }
+        Ok(NodeDecision::from_outcomes(
+            permissions,
+            scoped
+                .check_collection_in_order(collection_id, identity, permissions)
+                .await,
+        )
+        .map(Some)
+        .map_err(|error| super::error::Error::Acp(error.to_string()))?)
     }
     async fn check_permissions_in_memory(
         &self,
@@ -99,6 +163,9 @@ where
         )
         .map(Some)
         .map_err(|error| super::error::Error::Acp(error.to_string()))?)
+    }
+    fn binds_transactions(&self) -> bool {
+        self.nac.supports_transactions()
     }
     fn edge_refresh_owed(&self) -> storage::corekv::OnCommit {
         self.refresh_edge_on_commit()
@@ -198,7 +265,7 @@ where
         if !self.transaction_store_bound || !self.nac.supports_transactions() {
             return Ok(None);
         }
-        let scoped = self.nac.scoped(std::sync::Arc::new(
+        let scoped = self.nac.scoped_transaction(std::sync::Arc::new(
             acp::zanzibar::store::TransactionZanzibarStore::new(view),
         ));
         scoped
@@ -232,7 +299,7 @@ where
         if !self.transaction_store_bound || !self.nac.supports_transactions() {
             return Ok(None);
         }
-        let scoped = self.nac.scoped(std::sync::Arc::new(
+        let scoped = self.nac.scoped_transaction(std::sync::Arc::new(
             acp::zanzibar::store::TransactionZanzibarStore::new(view),
         ));
         Ok(scoped
@@ -271,6 +338,30 @@ where
         request: &NacRelationshipRequest,
     ) -> crate::Result<bool> {
         Ok(NacManager::change_relationship_as(self, caller, request).await?)
+    }
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    async fn change_collection_relationship_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        caller: &NacCaller,
+        request: &NacCollectionRelationshipRequest,
+        collection_lookup: NacCollectionLookup,
+    ) -> crate::Result<Option<(bool, String)>> {
+        if !self.transaction_store_bound || !self.nac.supports_transactions() {
+            return Ok(None);
+        }
+        let scoped = self.scoped(std::sync::Arc::new(
+            acp::zanzibar::store::TransactionZanzibarStore::new(view),
+        ));
+        scoped
+            .nac
+            .load()
+            .await
+            .map_err(|error| super::error::Error::Acp(error.to_string()))?;
+        scoped
+            .decide_collection_relationship(caller, request, collection_lookup)
+            .await
+            .map(Some)
     }
     async fn purge(&self, requestor: &Did) -> crate::Result<()> {
         Ok(NacManager::purge(self, requestor).await?)

@@ -18,13 +18,13 @@ mod server_query;
 
 use clap::Args;
 
-use crate::config::Config;
+use crate::config::{Config, NetSetting};
 use crate::error::{Error, Result};
 use identity::Identity;
 use storage::backends::DurabilityMode;
 
-pub(crate) use node::regolith_options;
 pub use node::Node;
+pub(crate) use node::{embedding_api_key, regolith_options};
 pub use pool_args::{StartCommand, WorkerArgs};
 
 const DEV_MODE_BANNER: &str = r#"
@@ -224,7 +224,8 @@ pub struct StartArgs {
     #[arg(long)]
     pub max_schema_size: Option<u64>,
 
-    /// Max backup import body size in bytes (0 = unlimited, default: 100 MiB)
+    /// Max bytes a backup import may upload over HTTP, counted as it streams;
+    /// a larger upload is refused before it is read (0 = unlimited, default)
     #[arg(long)]
     pub max_backup_size: Option<u64>,
 
@@ -316,6 +317,15 @@ pub struct StartArgs {
     /// Default: 16.
     #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_CAR_SERVES")]
     pub p2p_max_active_car_serves: Option<usize>,
+
+    /// Max completion events handled at once by the P2P event dispatcher, and
+    /// peers asked at once by a document or branchable collection sync. A value
+    /// below 1 counts as 1 and one above 2^58 - 1 (2^26 - 1 on a 32-bit node)
+    /// as that limit. Replies to management requests
+    /// use the same slots, so a low value can hold one past its 30-second
+    /// timeout although the peer applied the request. Default: 16.
+    #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_COMPLETIONS")]
+    pub p2p_max_active_completions: Option<usize>,
 
     /// Seconds an unacknowledged pending-DAG entry lives before eviction; an
     /// acknowledged entry does not expire. Default: 300.
@@ -615,9 +625,11 @@ impl StartArgs {
         }
         if let Some(addr) = self.pinc_bind_addr {
             config.net.pinc_bind_addr = Some(addr);
+            config.net_setting_replaced(NetSetting::BindAddr);
         }
         if let Some(port) = self.pinc_bind_port {
             config.net.pinc_bind_port = Some(port);
+            config.net_setting_replaced(NetSetting::BindPort);
         }
         if let Some(addrs) = &self.pinc_public_addrs {
             config.net.pinc_public_addrs = addrs.clone();
@@ -637,6 +649,7 @@ impl StartArgs {
         }
         if let Some(ref peers) = self.pinc_allowed_peers {
             config.net.pinc_allowed_peers = peers.clone();
+            config.net_setting_replaced(NetSetting::Allowlist);
         }
         if let Some(max) = self.pinc_max_connections {
             config.net.pinc_max_connections = max;
@@ -712,6 +725,9 @@ impl StartArgs {
         }
         if let Some(max) = self.p2p_max_active_car_serves {
             config.net.p2p_max_active_car_serves = max;
+        }
+        if let Some(max) = self.p2p_max_active_completions {
+            config.net.p2p_max_active_completions = max;
         }
         if let Some(secs) = self.p2p_pending_dag_ttl_secs {
             config.net.p2p_pending_dag_ttl_secs = secs;
