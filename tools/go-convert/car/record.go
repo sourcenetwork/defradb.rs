@@ -120,6 +120,69 @@ func (l LensState) Encode() ([]byte, error) {
 		Field("lenses", lenses))
 }
 
+// CollectionSetRef is a version's place in a collection set: the set's ID and
+// this version's relative ID in it.
+type CollectionSetRef struct {
+	// ID is the set's ID.
+	ID string
+	// RelativeID is this version's place in the set.
+	RelativeID int
+}
+
+// The variants an uncarried field's target takes: one variant key each.
+const (
+	// TargetKind is a scalar or scalar-array field, by its numeric kind.
+	TargetKind = "kind"
+	// TargetCollection is a relation to another collection, by its ID.
+	TargetCollection = "collection"
+	// TargetRelative is a relation to a member of this collection's set, by
+	// its relative ID.
+	TargetRelative = "relative"
+	// TargetThis is a relation to this collection itself.
+	TargetThis = "this"
+)
+
+// Target is what an uncarried field holds.
+type Target struct {
+	// Variant is one of the Target constants, and picks the field that means
+	// anything.
+	Variant string
+	// Kind is the scalar's numeric kind, for TargetKind.
+	Kind uint8
+	// Collection is the related collection's ID, for TargetCollection.
+	Collection string
+	// Relative is the related member's relative ID, for TargetRelative.
+	Relative int
+	// Array says whether the relation holds many, for the three relations.
+	Array bool
+}
+
+// UncarriedField is a field a version holds that no definition block carries:
+// its kind, its CRDT code and the custom CRDT's name when the code names one.
+type UncarriedField struct {
+	// ID is the FieldID the version holds the field under, or empty when no
+	// patch numbered it.
+	ID string
+	Target Target
+	// Crdt is the CRDT's code, as a field block writes it.
+	Crdt uint8
+	// CustomCrdt is the custom CRDT's name beside its custom code, or empty.
+	CustomCrdt string
+}
+
+// RelationField is one relation field of a version, as no definition block
+// states it.
+type RelationField struct {
+	// Name is the field's name.
+	Name string
+	// RelationName is the relation both sides share.
+	RelationName string
+	// Primary says whether this side stores the related document's ID.
+	Primary bool
+	// Uncarried is the field's shape, when no block carries it.
+	Uncarried *UncarriedField
+}
+
 // VersionState is a collection version's state record.
 type VersionState struct {
 	CollectionID     string
@@ -128,6 +191,16 @@ type VersionState struct {
 	Indexes          []IndexDef
 	EncryptedIndexes []string
 	Branchable       bool
+	// CollectionSet is the version's place in a collection set, when it is in
+	// one.
+	CollectionSet *CollectionSetRef
+	// Relations are the version's relation fields, both sides of each relation
+	// with the fields no block carries.
+	Relations []RelationField
+	// FieldOrder is the order the version keeps its fields in, which a patch
+	// appends to rather than sorts, so neither the definition blocks nor the
+	// names state it.
+	FieldOrder []string
 }
 
 // Encode returns the record's DAG-CBOR bytes.
@@ -171,7 +244,107 @@ func (v VersionState) Encode() ([]byte, error) {
 	if v.Branchable {
 		record = record.Field("branchable", Bool(true))
 	}
+	// The set is written only when the version is in one, and the relations
+	// only when it has any: a version with neither is the bytes it was before
+	// these keys existed.
+	if set := v.CollectionSet; set != nil {
+		setID, err := cid.Parse(set.ID)
+		if err != nil {
+			return nil, fmt.Errorf("collection set ID %q: %w", set.ID, err)
+		}
+		record = record.Field("collectionSet", Struct{}.
+			Field("id", Cid(setID)).
+			Field("relativeId", integer(int64(set.RelativeID))))
+	}
+	if len(v.Relations) > 0 {
+		relations := make(Array, 0, len(v.Relations))
+		for _, relation := range v.Relations {
+			item, err := relation.item()
+			if err != nil {
+				return nil, fmt.Errorf("collection %s field %s: %w", v.VersionID, relation.Name, err)
+			}
+			relations = append(relations, item)
+		}
+		record = record.Field("relations", relations)
+	}
+	// The order is written with the relations and no other version: it is the
+	// record's statement of where the fields it names belong.
+	if len(v.FieldOrder) > 0 {
+		order := make(Array, 0, len(v.FieldOrder))
+		for _, name := range v.FieldOrder {
+			order = append(order, Text(name))
+		}
+		record = record.Field("fieldOrder", order)
+	}
 	return Encode(record)
+}
+
+// item is one relation field as the record writes it: its three names, and its
+// shape only when no definition block carries it.
+func (r RelationField) item() (Struct, error) {
+	fields := Struct{}.
+		Field("name", Text(r.Name)).
+		Field("relationName", Text(r.RelationName)).
+		Field("primary", Bool(r.Primary))
+	if r.Uncarried == nil {
+		return fields, nil
+	}
+	target, err := r.Uncarried.Target.item()
+	if err != nil {
+		return nil, err
+	}
+	uncarried := Struct{}.
+		Field("target", target).
+		Field("crdt", Uint(r.Uncarried.Crdt))
+	// The FieldID is written only when the version has one for the field: a
+	// patch numbers every field of the version it writes.
+	if r.Uncarried.ID != "" {
+		uncarried = uncarried.Field("id", Text(r.Uncarried.ID))
+	}
+	// The name is written only beside a custom code, as the reader takes its
+	// absence for a native CRDT.
+	if r.Uncarried.CustomCrdt != "" {
+		uncarried = uncarried.Field("customCrdt", Text(r.Uncarried.CustomCrdt))
+	}
+	return fields.Field("uncarried", uncarried), nil
+}
+
+// item is one target as the record writes it: a map whose one variant key says
+// which it is.
+func (t Target) item() (Struct, error) {
+	switch t.Variant {
+	case TargetKind:
+		return Struct{}.Field(TargetKind, Uint(t.Kind)), nil
+	case TargetCollection:
+		id, err := cid.Parse(t.Collection)
+		if err != nil {
+			return nil, fmt.Errorf("relation target %q: %w", t.Collection, err)
+		}
+		return Struct{}.Field(TargetCollection, Struct{}.
+			Field("id", Cid(id)).
+			Field("array", Bool(t.Array))), nil
+	case TargetRelative:
+		// A relative ID is a signed number: a member's place in a set may be
+		// negative, as a set's order is its members' names.
+		return Struct{}.Field(TargetRelative, Struct{}.
+			Field("relativeId", integer(int64(t.Relative))).
+			Field("array", Bool(t.Array))), nil
+	case TargetThis:
+		return Struct{}.Field(TargetThis, Struct{}.
+			Field("array", Bool(t.Array))), nil
+	default:
+		return nil, fmt.Errorf("relation target variant %q is none of %s, %s, %s, %s",
+			t.Variant, TargetKind, TargetCollection, TargetRelative, TargetThis)
+	}
+}
+
+// integer is a signed number as the record writes it: a positive one as a
+// plain integer, a negative one as -1-n, as DAG-CBOR writes them.
+func integer(n int64) Value {
+	if n < 0 {
+		return NegInt(uint64(-1 - n))
+	}
+	return Uint(uint64(n))
 }
 
 // isRecord reports whether the bytes name a record kind.

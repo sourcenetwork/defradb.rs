@@ -415,8 +415,8 @@ impl DbMergeView<'_> {
     }
 }
 
-fn decode(data: &[u8]) -> FieldValue {
-    ciborium::from_reader::<NormalValue, _>(data)
+fn decode(mut data: &[u8]) -> FieldValue {
+    ciborium::from_reader::<NormalValue, _>(&mut data)
         .map(FieldValue::Value)
         .unwrap_or(FieldValue::Undecodable)
 }

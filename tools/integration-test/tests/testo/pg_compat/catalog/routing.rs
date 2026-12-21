@@ -19,22 +19,30 @@ impl Action for DiscoveryNames {
         let [user, tables, columns, excluded, enums, schema, ordinary, quoted, arrays] = state
             .block_on(edge.spawn(run_session(edge.clone(), *self)))
             .unwrap();
-        assert_eq!(user, ["row-one"]);
-        assert_eq!(tables, ["tables"]);
-        assert_eq!(columns, ["id"]);
-        assert!(excluded.is_empty());
-        assert!(enums.is_empty());
-        assert_eq!(schema, ["public"]);
-        assert_eq!(ordinary, ["current_schema()"]);
-        assert_eq!(quoted, ["TABLE PG_CATALOG.users"]);
-        assert_eq!(arrays, ["16"]);
+        assert_eq!(user.column(), ["row-one"]);
+        assert_eq!(tables.column(), ["tables"]);
+        assert_eq!(columns.column(), ["id"]);
+        assert!(excluded.rows.is_empty());
+        assert!(enums.rows.is_empty());
+        assert_eq!(schema.column(), ["public"]);
+        assert_eq!(ordinary.column(), ["current_schema()"]);
+        assert_eq!(quoted.column(), ["TABLE PG_CATALOG.users"]);
+        let [row] = arrays.rows.as_slice() else {
+            panic!("expected one array bootstrap row, got {:?}", arrays.rows);
+        };
+        assert_eq!(row.len(), 2);
+        assert_eq!(row[0].as_deref(), Some("16"));
     }
 }
 
 impl Session for DiscoveryNames {
-    type Output = [Vec<String>; 9];
+    type Output = [super::super::QueryOutput; 9];
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         sql(&mut client, "CREATE TABLE tables (id TEXT)").await?;
         sql(&mut client, "INSERT INTO tables (id) VALUES ('row-one')").await?;
         let user = sql(&mut client, "SELECT id FROM tables").await?;
@@ -163,7 +171,11 @@ impl Action for PreparedWindows {
 impl Session for PreparedWindows {
     type Output = ();
 
-    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
         if matches!(self, Self::RelationName) {
             return numeric_relation(&mut client).await;
         }
@@ -233,7 +245,10 @@ async fn numeric_relation(client: &mut TcpStream) -> Result<(), WireError> {
                  JOIN pg_catalog.pg_attribute a \
                  ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
                  WHERE i.indrelid = $1::regclass AND i.indisprimary";
-    assert!(sql(client, &query.replace("$1", "'123'")).await?.is_empty());
+    assert!(sql(client, &query.replace("$1", "'123'"))
+        .await?
+        .rows
+        .is_empty());
     let literal = query.replace("$1", "'NaN'");
     send(client, b'Q', format!("{literal}\0").as_bytes()).await?;
     let expected = read_reply(client).await?;

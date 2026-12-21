@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
-use super::files::{inspect_file, summary};
+use super::files::{identities, inspect_printed, signer, summary};
 use crate::clients::{defradb_offline, CliRun, HttpRun};
 use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use testo::prelude::*;
 
 /// The `backup.inspect` op: `defradb backup inspect` of a backup the test
@@ -21,6 +21,18 @@ pub struct InspectBackup {
     /// backup another tool wrote (`tools/go-convert`'s fixtures).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_from: Option<String>,
+    /// The age identity file's text that opens an encrypted backup
+    /// (`defra.backup.car.encrypt.keys`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    /// The passphrase that opens an encrypted backup
+    /// (`defra.backup.car.encrypt.passphrase`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<String>,
+    /// Answer the seal's signer, the DID `sealed by:` names, as `sealedBy`;
+    /// for a file with no seal it is null (`defra.backup.car.seal.verify`).
+    #[serde(default)]
+    pub signer: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,7 +55,13 @@ impl Op for InspectBackup {
     }
 
     fn run(&self, state: &State) -> crate::Result<Value> {
-        inspect_file(&self.path(state)?)
+        let keys = identities(state, self.identity.as_deref(), self.passphrase.as_deref())?;
+        let printed = inspect_printed(&self.path(state)?, keys)?;
+        let mut summary = summary(&printed)?;
+        if self.signer {
+            summary["sealedBy"] = json!(signer(&printed));
+        }
+        Ok(summary)
     }
 }
 
@@ -81,10 +99,34 @@ impl CliRun for InspectBackup {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let path = action.path(state)?;
-            let file = path.to_string_lossy();
-            let printed = defradb_offline(&["backup", "inspect", file.as_ref()])
-                .map_err(Failure::operation)?;
-            summary(printed.as_str().unwrap_or_default())
+            let file = path.to_string_lossy().into_owned();
+            let mut args: Vec<String> = vec!["backup".into(), "inspect".into(), file];
+            let identity_file = action
+                .identity
+                .as_ref()
+                .map(|text| state.backups.key("identity.txt", text))
+                .transpose()?;
+            let identity_file = identity_file.map(|path| path.to_string_lossy().into_owned());
+            if let Some(identity_file) = &identity_file {
+                args.extend(["--identity".into(), identity_file.clone()]);
+            }
+            let passphrase = action
+                .passphrase
+                .as_ref()
+                .map(|text| state.backups.key("passphrase.txt", text))
+                .transpose()?;
+            let passphrase = passphrase.map(|path| path.to_string_lossy().into_owned());
+            if let Some(passphrase) = &passphrase {
+                args.extend(["--passphrase-file".into(), passphrase.clone()]);
+            }
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let printed = defradb_offline(&args).map_err(Failure::operation)?;
+            let printed = printed.as_str().unwrap_or_default();
+            let mut summary = summary(printed)?;
+            if action.signer {
+                summary["sealedBy"] = json!(signer(printed));
+            }
+            Ok(summary)
         });
     }
 }

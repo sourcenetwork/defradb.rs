@@ -1,14 +1,8 @@
 use serde_json::Value as JsonValue;
 
-use crate::txn::TransactionRegistry;
+use super::super::QueryRunner;
 
-use super::super::{DocFetcher, QueryRunner};
-
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Generate a group key from commit field values.
     /// Format matches Go DefraDB: `{index}_{value}_` for each field.
     pub(super) fn generate_commit_group_key(

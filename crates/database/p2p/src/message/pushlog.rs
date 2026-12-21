@@ -361,7 +361,7 @@ mod push_log_fixture_tests {
     fn push_log_request_matches_go_fxamacker_fixture() {
         let fixture = hex::decode(GO_PUSH_LOG_REQUEST_HEX).expect("valid fixture hex");
         let request: PushLogRequest =
-            ciborium::from_reader(fixture.as_slice()).expect("decode Go PushLog fixture");
+            ciborium::from_reader(&mut fixture.as_slice()).expect("decode Go PushLog fixture");
 
         assert_eq!(request.version, "/defradb/0.0.1");
         assert_eq!(request.message_id, "msg-go");

@@ -26,7 +26,7 @@ fn collection(name: &str, fields: &[&str]) -> CollectionVersion {
     CollectionVersion::new(name, "v1", format!("coll-{name}"), descriptions)
 }
 
-fn runner(max_join_rows: usize) -> QueryRunner<MockFetcher> {
+fn runner(max_join_rows: usize) -> QueryRunner {
     let fetcher = MockFetcher::new();
     let mut book = doc_from_json(r#"{"title":"One","authorKey":"a"}"#);
     book.set_id(DocID::new_v0_from_seed("book"));

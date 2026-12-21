@@ -17,7 +17,6 @@ use serde_json::Value as JsonValue;
 use crate::collection_provider::CollectionProvider;
 use crate::error::{QueryError, Result};
 use crate::mapper::{Requestable, Select};
-use crate::txn::TransactionRegistry;
 
 use super::commits_height::{extract_commits_height_range, HeightRangeExtraction};
 use super::{DocFetcher, QueryRunner};
@@ -39,11 +38,7 @@ use aggregate::is_commit_aggregate_only_selection;
 // preserves its original effective visibility to the `commits` module and all
 // descendants without exposing it outside that module tree.
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Execute a _commits system collection query.
     ///
     /// This handles queries to the special _commits collection which fetches
@@ -539,7 +534,7 @@ where
                                                     } else {
                                                         nested_obj.insert(
                                                             inner_output.to_string(),
-                                                            JsonValue::Array(vec![]),
+                                                            rendering::missing_nested(inner_name),
                                                         );
                                                     }
                                                 }
@@ -578,7 +573,10 @@ where
                                 obj.insert(output_name.to_string(), JsonValue::Null);
                             }
                         } else {
-                            obj.insert(output_name.to_string(), JsonValue::Array(vec![]));
+                            obj.insert(
+                                output_name.to_string(),
+                                rendering::missing_nested(field_name),
+                            );
                         }
                     }
                     Requestable::Similarity(_) => {
