@@ -148,6 +148,9 @@ EpochParts == {"graph", "metadata", "trained", "pending-rows"}
 \* Each RED omission turns off one family sweep without touching the other.
 ClearCorpus == TRUE
 ClearEpoch == TRUE
+\* A document that survives the purge keeps the vector build in place; the
+\* RED override retires the build anyway.
+KeepSurvivorEpoch == TRUE
 OmitCleanup == FALSE
 
 \* RED configs substitute one broken policy at a time.
@@ -202,6 +205,7 @@ TypeOK ==
   /\ deferred.progressed \in BOOLEAN
   /\ search.corpus \subseteq CorpusParts                  \* the modeled full-text keys
   /\ search.epoch \subseteq EpochParts                     \* the modeled vector keys
+  /\ search.survivor \in BOOLEAN                           \* a document survived the purge or not
 
 \* The truncate is about to start: every document is live and has an entry in
 \* every old index; no new index exists yet.
@@ -220,7 +224,8 @@ Init ==
                   rows |-> EarlyWork \cup OldWork, after |-> 0, created |-> FALSE,
                   plan |-> {}, attempted |-> {}, settled |-> {}, applied |-> FALSE,
                   skipped |-> FALSE, progressed |-> FALSE]
-  /\ search = [corpus |-> CorpusParts, epoch |-> EpochParts]
+  \* Either a document survives the purge or none does; both are explored.
+  /\ search \in {[corpus |-> CorpusParts, epoch |-> EpochParts, survivor |-> s] : s \in BOOLEAN}
 
 \* ---------------------------------------------------------------- truncate
 
@@ -263,8 +268,12 @@ CommitEffect ==
                    THEN entries \ IndexKeys(tSeen)             \* one prefix per index
                    ELSE {}                                     \* the whole collection prefix
   /\ otherLive' = (otherLive /\ Boundary = "Index")            \* `/d/` swept with it
+  \* The vector epoch is retired only when no document survived the purge
+  \* (VectorEpochStartPage::run returns Surviving otherwise).
   /\ search' = [corpus |-> IF ClearCorpus THEN {} ELSE search.corpus,
-                epoch |-> IF ClearEpoch THEN {} ELSE search.epoch]
+                epoch |-> IF ClearEpoch /\ (~search.survivor \/ ~KeepSurvivorEpoch)
+                            THEN {} ELSE search.epoch,
+                survivor |-> search.survivor]
   /\ tPc' = "records"                                         \* deferred work goes last
 
 Commit ==
@@ -459,9 +468,14 @@ INV_OtherCollectionIntact == otherLive
 INV_EmptyCorpus ==
   tPc \in {"records", "log", "done"} => search.corpus = {}
 
-\* At the same point, the live vector epoch has no old graph or pending rows.
+\* At the same point, with no surviving document, the live vector epoch has
+\* no old graph or pending rows.
 INV_EmptyVectorEpoch ==
-  tPc \in {"records", "log", "done"} => search.epoch = {}
+  tPc \in {"records", "log", "done"} /\ ~search.survivor => search.epoch = {}
+
+\* A document that survived the purge still has its whole vector build.
+INV_SurvivorVectorEpoch ==
+  search.survivor => search.epoch = EpochParts
 
 \* After the sweep, neither a position record nor a log row names a victim.
 INV_NoDeferredWorkForTruncatedDoc ==
