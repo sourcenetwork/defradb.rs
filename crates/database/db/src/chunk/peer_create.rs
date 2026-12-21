@@ -24,6 +24,13 @@ pub(crate) async fn create_is_stale<S>(
 where
     S: Store,
 {
+    // A parent under a policy judged by its log may count again with a text
+    // that uses the chunk, and no merge makes its chunks: every one is kept.
+    if crate::chunk::access::parent_collection(db, chunks_col.schema())?
+        .is_some_and(|parent| db.judged_policy(&parent).is_some())
+    {
+        return Ok(None);
+    }
     let (Some(NormalValue::String(parent_id)), Some(NormalValue::String(hash))) = (
         chunk.get(CHUNK_SOURCE_ID_FIELD),
         chunk.get(CHUNK_HASH_FIELD),
