@@ -319,6 +319,15 @@ impl crate::database::DB {
             validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;
             validate_index_fields(version)?;
+            // A version under a new ID is stored as given, so it binds its
+            // policy as a changed version does. Only a policy no version of
+            // its collection already carries is a new attachment.
+            let attached = old_versions.iter().any(|old| {
+                old.collection_id == version.collection_id && old.policy == version.policy
+            });
+            if !attached {
+                self.validate_policy_binding(txn, context, version).await?;
+            }
         }
         for patched in &changed {
             if patched.old_schema.is_generated()
@@ -433,6 +442,31 @@ impl crate::database::DB {
         Ok(Patched { stored })
     }
 
+    /// Whether `version` may bind the policy it names: its caller is the
+    /// policy's author or holds `add-dac-policy`, read in `txn`, and the
+    /// policy's resource can guard a collection. A version without a policy,
+    /// or a node without DAC policies, binds nothing to check.
+    async fn validate_policy_binding(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        version: &CollectionVersion,
+    ) -> Result<()> {
+        let (Some(_), Some(policy)) = (self.dac_policies(), version.policy.as_ref()) else {
+            return Ok(());
+        };
+        self.validate_policy_attachment_in_txn(context, txn.acpstore()?, &policy.id)
+            .await?;
+        self.validate_resource_interface(&policy.id, &policy.resource_name)
+            .await
+            .map_err(|error| {
+                Error::InvalidPatch(format!(
+                    "invalid access control policy binding for collection '{}': {error}",
+                    version.name
+                ))
+            })
+    }
+
     /// The checks on a changed version that need the database, read in `txn`.
     async fn validate_changed(
         &self,
@@ -463,24 +497,8 @@ impl crate::database::DB {
                     new_schema.name
                 )));
             }
-            if let (Some(_), Some(policy)) = (self.dac_policies(), new_schema.policy.as_ref()) {
-                self.validate_policy_attachment_in_txn(context, txn.acpstore()?, &policy.id)
-                    .await
-                    .map_err(|error| {
-                        Error::InvalidPatch(format!(
-                            "invalid access control policy binding for collection '{}': {error}",
-                            new_schema.name
-                        ))
-                    })?;
-                self.validate_resource_interface(&policy.id, &policy.resource_name)
-                    .await
-                    .map_err(|error| {
-                        Error::InvalidPatch(format!(
-                            "invalid access control policy binding for collection '{}': {error}",
-                            new_schema.name
-                        ))
-                    })?;
-            }
+            self.validate_policy_binding(txn, context, new_schema)
+                .await?;
         }
         Collection::validate_default_values(new_schema)?;
         // Matches Go's validateDematerializedViewHasNoData.

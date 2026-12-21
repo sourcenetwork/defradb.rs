@@ -97,6 +97,8 @@ struct ScopedHarness {
     registry: Arc<DbTransactionRegistry>,
     runner: Arc<QueryRunner>,
     rest: RestOperationsImpl,
+    /// The store the node's DAC policies are held in.
+    policy_store: Arc<PersistentZanzibarStore>,
 }
 
 async fn harness() -> ScopedHarness {
@@ -112,7 +114,7 @@ async fn harness() -> ScopedHarness {
 
     let dac: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(zstore.clone()));
     db.set_document_acp(dac.clone());
-    db.set_dac_policies(Arc::new(db::DacPolicies::local(zstore)));
+    db.set_dac_policies(Arc::new(db::DacPolicies::local(zstore.clone())));
 
     let registry = Arc::new(DbTransactionRegistry::new(db.clone()));
     let runner = Arc::new(
@@ -132,6 +134,7 @@ async fn harness() -> ScopedHarness {
         registry,
         runner,
         rest,
+        policy_store: zstore,
     }
 }
 
@@ -3063,6 +3066,131 @@ fn an_explicit_patch_rechecks_the_policy_attachment_grant_in_its_transaction() {
                 .is_none(),
             "the conflicted patch bound no policy"
         );
+    })
+    .unwrap();
+}
+
+/// A patch that copies a collection to a version under a new ID and binds a
+/// policy on the copy is a binding too: a caller holding only
+/// `patch-collection`, who did not add the policy, is refused, and the grant
+/// opens it.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn a_patch_adding_a_version_that_binds_a_policy_needs_the_attachment_grant() {
+    workers::block_on(async {
+        let h = harness().await;
+        let policy_id =
+            h.db.add_dac_policy_as(&acting(OWNER), POLICY_YAML)
+                .await
+                .unwrap();
+        let users =
+            h.db.add_collection(
+                &acting(OWNER),
+                r#"type Users @governed(root: "users-root") { name: String }"#,
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        h.grant_node(ALICE, NodePermission::CollectionPatch).await;
+
+        let block = schema::generate_collection_block_full(
+            None,
+            &[],
+            2,
+            &[users.version_id.parse().unwrap()],
+        )
+        .unwrap();
+        let txn = h.db.new_txn(false).await.unwrap();
+        txn.blockstore()
+            .unwrap()
+            .set(&block.cid.to_bytes(), &block.bytes)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        let patch = json!([
+            {"op": "copy", "from": "/Users", "path": "/NewUsers"},
+            {"op": "replace", "path": "/NewUsers/VersionID", "value": block.cid.to_string()},
+            {"op": "replace", "path": "/Users/IsActive", "value": false},
+            {"op": "add", "path": "/NewUsers/Policy",
+             "value": {"ID": policy_id, "ResourceName": "note"}},
+        ])
+        .to_string();
+        let refused =
+            h.db.patch_collection(&acting(ALICE), &patch, None)
+                .await
+                .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .starts_with("not authorized to attach policy"),
+            "{refused}"
+        );
+        assert!(
+            h.db.get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema()
+                .policy
+                .is_none(),
+            "the refused patch bound no policy"
+        );
+
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        h.db.patch_collection(&acting(ALICE), &patch, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            h.db.get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema()
+                .policy
+                .as_ref()
+                .map(|policy| policy.id.as_str()),
+            Some(policy_id.as_str()),
+            "the grant lets the added version bind the policy"
+        );
+    })
+    .unwrap();
+}
+
+/// A policy the node holds with no recorded author, as one added before
+/// authors were recorded, is attached only by a caller holding
+/// `add-dac-policy`.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn a_policy_with_no_recorded_author_needs_the_attachment_grant() {
+    workers::block_on(async {
+        let h = harness().await;
+        let policy_id =
+            h.db.add_dac_policy_as(&acting(OWNER), POLICY_YAML)
+                .await
+                .unwrap();
+        let mut held = h
+            .policy_store
+            .get_policy(&policy_id)
+            .await
+            .unwrap()
+            .unwrap();
+        held.author = None;
+        assert!(h.policy_store.replace_policy(&held).await.unwrap());
+        h.grant_node(ALICE, NodePermission::CollectionCreate).await;
+
+        let sdl = format!(
+            r#"type Orphaned @policy(id: "{policy_id}", resource: "note") {{ title: String }}"#
+        );
+        let refused = h.db.add_collection(&acting(ALICE), &sdl).await.unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .starts_with("not authorized to attach policy"),
+            "{refused}"
+        );
+
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        h.db.add_collection(&acting(ALICE), &sdl).await.unwrap();
+        assert!(h.db.get_collection("Orphaned").unwrap().is_some());
     })
     .unwrap();
 }

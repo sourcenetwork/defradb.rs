@@ -21,7 +21,9 @@
 \*   2. an old retained block is served as public while the active version is
 \*      bound - INV_OldBlockUsesActivePolicy;
 \*   3. the active version moves back to the policy-less version after the
-\*      binding - INV_BindingStaysActive.
+\*      binding - INV_BindingStaysActive;
+\*   4. a policy is bound by a caller who neither added it nor holds the
+\*      grant - INV_BoundByAuthorized.
 \*
 \* Rust: DB::store_new_version and DB::register_retained_documents_for_binding
 \* in crates/database/db/src/definition/patch/store.rs;
@@ -41,9 +43,11 @@ CONSTANTS
   UseActivePolicy,   \* TRUE: serving old blocks reads the active policy
   RefusePolicyRemoval, \* TRUE: an old policy-less version cannot be reactivated
   HasDocuments,      \* TRUE: retained documents must be registered
+  ChecksAttachment,  \* TRUE: binding needs the policy's author or the add-dac-policy grant
   MaxSteps           \* bounds the run
 
 VARIABLES
+  mayAttach,         \* the caller is the policy's author or holds add-dac-policy
   active,            \* the active version of the collection
   bound,             \* whether the policy has been bound
   registered,        \* whether all retained documents are registered
@@ -51,13 +55,14 @@ VARIABLES
   servedPolicy,      \* the policy the served old block carried
   steps              \* how many steps have run
 
-vars == <<active, bound, registered, served, servedPolicy, steps>>
+vars == <<mayAttach, active, bound, registered, served, servedPolicy, steps>>
 
 \* The policy an active version gives an old retained block.
 PolicyOf(version) == IF version = Bound THEN "bound" ELSE "none"
 
 \* Every variable has the kind of value it should.
 TypeOK ==
+  /\ mayAttach \in BOOLEAN
   /\ active \in {Old, Bound, NoActive}
   /\ bound \in BOOLEAN
   /\ registered \in BOOLEAN
@@ -68,6 +73,7 @@ TypeOK ==
 \* The collection starts policy-less with retained documents and no old block
 \* has been served.
 Init ==
+  /\ mayAttach \in BOOLEAN
   /\ active = Old
   /\ bound = FALSE
   /\ registered = FALSE
@@ -79,14 +85,18 @@ Init ==
 Step == steps < MaxSteps /\ steps' = steps + 1
 
 \* Binding is one transaction: it activates the bound version and, when
-\* RegisterOnBind is on, registers every retained document in that commit.
+\* RegisterOnBind is on, registers every retained document in that commit. The
+\* transaction reads the caller's right to attach the policy first, as it reads
+\* the grant it commits on (DB::validate_policy_binding), whether the version
+\* is a changed one or an added one under a new ID.
 Bind ==
   /\ Step
+  /\ ChecksAttachment => mayAttach
   /\ active = Old
   /\ active' = Bound
   /\ bound' = TRUE
   /\ registered' = IF HasDocuments THEN RegisterOnBind ELSE TRUE
-  /\ UNCHANGED <<served, servedPolicy>>
+  /\ UNCHANGED <<mayAttach, served, servedPolicy>>
 
 \* A peer asks for an old retained block after binding. Its serving policy is
 \* the active version policy when UseActivePolicy is on, else the stale old
@@ -96,7 +106,7 @@ ServeOldBlock ==
   /\ active = Bound
   /\ served' = TRUE
   /\ servedPolicy' = IF UseActivePolicy THEN PolicyOf(active) ELSE PolicyOf(Old)
-  /\ UNCHANGED <<active, bound, registered>>
+  /\ UNCHANGED <<mayAttach, active, bound, registered>>
 
 \* An empty bound collection can be deactivated. A collection with retained
 \* documents cannot, because that would discard its committed history.
@@ -105,7 +115,7 @@ DeactivateBound ==
   /\ active = Bound
   /\ ~HasDocuments
   /\ active' = NoActive
-  /\ UNCHANGED <<bound, registered, served, servedPolicy>>
+  /\ UNCHANGED <<mayAttach, bound, registered, served, servedPolicy>>
 
 \* An operator tries to reactivate the policy-less version after binding. The
 \* version switch refuses it when RefusePolicyRemoval is on; the RED run turns
@@ -116,13 +126,13 @@ ActivateOld ==
   /\ active /= Old
   /\ ~RefusePolicyRemoval
   /\ active' = Old
-  /\ UNCHANGED <<bound, registered, served, servedPolicy>>
+  /\ UNCHANGED <<mayAttach, bound, registered, served, servedPolicy>>
 
 \* A refused or unavailable switch leaves the collection unchanged while the
 \* run advances toward its step bound.
 Wait ==
   /\ Step
-  /\ UNCHANGED <<active, bound, registered, served, servedPolicy>>
+  /\ UNCHANGED <<mayAttach, active, bound, registered, served, servedPolicy>>
 
 \* A run that reached its step bound stops with a stuttering step, so a green
 \* run finishes without a deadlock.
@@ -137,6 +147,9 @@ Next ==
   \/ Done
 
 Spec == Init /\ [][Next]_vars
+
+\* A policy is bound only by its author or an identity holding the grant.
+INV_BoundByAuthorized == bound => mayAttach
 
 \* No bound version is active before every retained document is registered.
 INV_ActivationRegisters == active = Bound => registered

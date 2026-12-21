@@ -65,6 +65,11 @@ impl DacPolicies {
     /// holds, and stored once more. A write that overlaps another and loses
     /// its commit is met the same way: the conflict means another body is
     /// stored, and the held body is written again.
+    ///
+    /// The second write is the last: a policy's body is fixed once stored, so
+    /// the retry writes the bytes every other writer writes, and a conflict
+    /// it still meets is a commit conflict the caller sees, not another
+    /// body to adopt.
     pub(super) async fn keep(&self, policy: &mut Policy) -> Result<(), String> {
         let options = StorePolicyOptions::new()
             .with_validation()

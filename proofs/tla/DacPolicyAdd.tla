@@ -44,7 +44,8 @@
 \* reported with a later check's error than Go's; a policy stored or an ID
 \* handed back that ignores the counter or nonce the caller asked for; the
 \* author a node already holds being rewritten, a body with no author gaining
-\* one, or a competing writer's author being replaced by the loser's.
+\* one, a competing writer's author being replaced by the loser's, or a held
+\* policy dropped because a re-add of it failed.
 \*
 \* Code it models (crates/database/db/src/access/dac/mod.rs):
 \*   DB::add_dac_policy_as   the whole sequence, for every edge
@@ -62,7 +63,9 @@ EXTENDS Naturals, Sequences   \* Seq and indexing, for the checks in Go's order
 CONSTANTS
   Enforced,      \* which guards the database really runs (a subset of the seven)
   CreatorFirst,  \* the creator is checked before ACP, as the HTTP handler did
-  RewritesAuthor \* re-registration writes the caller's author over the held body (a bug when TRUE)
+  RewritesAuthor, \* re-registration writes the caller's author over the held body (a bug when TRUE)
+  IgnoresWinner, \* a lost write retries with its own body, not the held one (a bug when TRUE)
+  DropsCopy      \* a failed keep deletes the copy the node already holds (a bug when TRUE)
 
 \* Only the seven named guards can be enforced.
 ASSUME Enforced \subseteq {"nac", "acp", "creator", "data", "valid", "mirror", "seed"}
@@ -70,6 +73,9 @@ ASSUME Enforced \subseteq {"nac", "acp", "creator", "data", "valid", "mirror", "
 ASSUME CreatorFirst \in BOOLEAN
 \* The author-rewrite switch is a yes or a no.
 ASSUME RewritesAuthor \in BOOLEAN
+\* So are the retry and the held-copy switches.
+ASSUME IgnoresWinner \in BOOLEAN
+ASSUME DropsCopy \in BOOLEAN
 
 \* Who a stored body records as its author; "none" is an authorless body.
 Authors == {"none", "caller", "rival"}
@@ -166,7 +172,7 @@ Init ==
             /\ hasCreator = TRUE
             /\ hasData = TRUE
             /\ valid = TRUE
-            /\ seed = "none"
+            /\ seed \in {"none", "counter", "nonce"}
             /\ remote \in BOOLEAN
             /\ keepFails \in BOOLEAN
        ELSE /\ permitted \in BOOLEAN
@@ -227,14 +233,21 @@ Rival ==
                  keepFails, seed, reason, remoteCreated, copyAtStart,
                  heldAtStart, proposed, returned>>
 
-\* The retrying write runs again with the held body adopted.
+\* The retrying write runs again with the held body adopted. The bug a RED
+\* plants retries with the request's own body, over the winner's.
 Retry ==
   /\ step = "retry"
-  /\ proposed' = heldAuthor
+  /\ proposed' = IF IgnoresWinner THEN proposed ELSE heldAuthor
   /\ step' = "store"
   /\ UNCHANGED <<permitted, acpOn, hasCreator, hasData, valid, remote,
                  keepFails, seed, reason, remoteCreated, localCopy, heldAuthor,
                  copyAtStart, heldAtStart, rivalWrote, returned>>
+
+\* Whether the node holds the policy after a keep: a failed keep leaves a copy
+\* the node already held where it was, as `DacPolicies::keep` never deletes a
+\* held body; a successful one holds it. The bug a RED plants drops the held
+\* copy when the keep fails.
+KeptCopy == IF DropsCopy THEN ~keepFails ELSE localCopy \/ ~keepFails
 
 \* The store. Without ACP, let through, there is nowhere to store, and the
 \* request fails. With local ACP the node's store keeps the policy and the ID
@@ -254,14 +267,14 @@ Store ==
             /\ UNCHANGED <<remoteCreated, localCopy, heldAuthor, returned>>
      ELSE IF ~remote
        THEN /\ reason' = reason
-            /\ localCopy' = ~keepFails
+            /\ localCopy' = KeptCopy
             /\ heldAuthor' = IF keepFails THEN heldAuthor ELSE proposed
             /\ returned' = ~keepFails
             /\ UNCHANGED remoteCreated
      ELSE IF "mirror" \in Enforced
        THEN /\ reason' = reason
             /\ remoteCreated' = TRUE
-            /\ localCopy' = ~keepFails
+            /\ localCopy' = KeptCopy
             /\ heldAuthor' = IF keepFails THEN heldAuthor ELSE proposed
             /\ returned' = ~keepFails
      ELSE /\ reason' = reason
@@ -301,9 +314,14 @@ INV_NoPolicyWithoutAcp == Stored => acpOn
 \* collections and documents that name it can be checked.
 INV_ReturnedIsKeptLocally == returned => localCopy
 
-\* A policy is stored, and an ID handed back, only as the caller asked: a
-\* counter's by the local ACP, a nonce's by the remote one.
-INV_SeedHonoured == (Stored \/ returned) => SeedHonourable
+\* A policy this request stores, and an ID it hands back, are only as the
+\* caller asked: a counter's by the local ACP, a nonce's by the remote one. A
+\* policy the node held already was made by an earlier request.
+INV_SeedHonoured == ((Stored /\ ~copyAtStart) \/ returned) => SeedHonourable
+
+\* A copy the node holds, or a competing writer stored, is never lost: a
+\* failed keep, a retry and a re-add leave it.
+INV_CopyKept == (copyAtStart \/ rivalWrote) => localCopy
 
 \* A request that was not refused and got no ID back failed only because
 \* keeping the policy failed, which it reports: none fails silently.

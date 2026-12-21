@@ -272,7 +272,7 @@ impl DB {
         policy_id: &str,
     ) -> crate::Result<()> {
         if !self
-            .policy_attachment_needs_grant(context, policy_id)
+            .policy_attachment_needs_grant(context, policy_id, Lookup::Remote)
             .await?
         {
             return Ok(());
@@ -285,6 +285,11 @@ impl DB {
     /// [`Self::validate_policy_attachment`] read in the transaction `view`
     /// belongs to: the grant fallback is the transaction's own read, so a
     /// revocation that commits first aborts the attempt.
+    ///
+    /// It asks no remote ACP, which a transaction must not: a policy the node
+    /// holds no copy of is one only the remote ACP has, so it has no recorded
+    /// author and needs the grant. The early check has already kept the copy
+    /// of a policy the remote ACP has, so this answers as that check did.
     pub(crate) async fn validate_policy_attachment_in_txn(
         &self,
         context: &RequestContext,
@@ -292,7 +297,7 @@ impl DB {
         policy_id: &str,
     ) -> crate::Result<()> {
         if !self
-            .policy_attachment_needs_grant(context, policy_id)
+            .policy_attachment_needs_grant(context, policy_id, Lookup::Local)
             .await?
         {
             return Ok(());
@@ -309,11 +314,20 @@ impl DB {
         &self,
         context: &RequestContext,
         policy_id: &str,
+        lookup: Lookup,
     ) -> crate::Result<bool> {
         let Some(policies) = self.dac_policies() else {
             return Ok(false);
         };
-        let Some(policy) = policies.get(policy_id).await? else {
+        let policy = match lookup {
+            Lookup::Remote => policies.get(policy_id).await?,
+            Lookup::Local => match policies.get_local(policy_id).await? {
+                // A remote ACP may hold it, and then no author is recorded.
+                None => return Ok(policies.remote_policies().is_some()),
+                held => held,
+            },
+        };
+        let Some(policy) = policy else {
             return Ok(false);
         };
         let is_author = context
@@ -322,6 +336,15 @@ impl DB {
             .is_some_and(|caller| policy.author.as_deref() == Some(caller));
         Ok(!is_author)
     }
+}
+
+/// Where an attachment check looks a policy up.
+#[derive(Clone, Copy)]
+enum Lookup {
+    /// The local copy, then the remote ACP, whose copy is kept locally.
+    Remote,
+    /// The local copy alone.
+    Local,
 }
 
 /// Map a missing node grant for [`NodePermission::DacPolicyAdd`] to the
