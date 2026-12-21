@@ -151,4 +151,11 @@ mod tests {
         assert_eq!(sync.max_active_completions, defaults.max_active_completions);
         assert_eq!(sync.pending_dag_ttl, defaults.pending_dag_ttl);
     }
+
+    #[test]
+    fn the_configured_completion_capacity_reaches_the_sync_config() {
+        let mut config = Config::default();
+        config.net.p2p_max_active_completions = 7;
+        assert_eq!(Node::sync_config(&config).max_active_completions, 7);
+    }
 }

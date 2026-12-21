@@ -619,6 +619,29 @@ fn every_start_flag_has_a_check_or_explicit_runtime_exemption() {
 
 type LocalCallback = fn();
 
+/// The setting is read from `config.yaml` and from the flag, which wins.
+#[test]
+fn the_completion_capacity_is_read_from_the_file_and_the_flag() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.yaml"),
+        "net:\n  p2p_max_active_completions: 7\n",
+    )
+    .unwrap();
+    let rootdir = root.path().to_str().unwrap();
+    let flag = ["--p2p-max-active-completions", "5"];
+    for (flags, expected) in [(&flag[..0], 7), (&flag[..], 5)] {
+        let args = ["defradb", "--rootdir", rootdir, "start"];
+        let cli = Cli::try_parse_from(args.iter().chain(flags)).unwrap();
+        let mut config = Config::load(&cli).unwrap();
+        let Command::Start(start) = &cli.command else {
+            panic!("expected start command");
+        };
+        start.apply_to_config(&mut config).unwrap();
+        assert_eq!(config.net.p2p_max_active_completions, expected);
+    }
+}
+
 /// `defradb start --pinc-max-connections <n>` with `n` outside 1 to 65536
 /// exits before the node starts, with the config check's words, and writes
 /// nothing under its rootdir: the flag is checked once applied, as

@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use crate::client_type::network_edge;
+use crate::nodes::ProcessBinary;
 use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
@@ -14,7 +16,8 @@ use testo::prelude::*;
 /// under that name by an earlier `SyncCounters` (the result is the whole
 /// status, so `capture` takes `/<counter>`). With `eventually`, the status is
 /// read again until every bound holds or the timeout passes. The node is read directly,
-/// whichever client the test runs through; a Go node has no such status.
+/// whichever client the test runs through, and a Rust node in a process of its own
+/// (`NewNode.process`) over its HTTP route; a Go node has no such status.
 ///
 /// `slotPeer` names a capture holding a peer ID: then every slot in
 /// `pending_dag_fetch_slots.roots` must name that peer as its `peer`, and
@@ -53,16 +56,19 @@ impl Op for SyncCounters {
 
     fn run(&self, state: &State) -> crate::Result<Value> {
         let test_node = state.node(self.common.node())?;
-        let node = test_node
-            .embedded()
-            .ok_or_else(|| Failure::unsupported("SyncCounters on a Go node"))?;
-        let p2p = node
-            .p2p()
-            .ok_or_else(|| Failure::operation("the node has no P2P".to_owned()))?;
-        let read = || {
-            state
+        let p2p = match test_node.embedded() {
+            Some(node) => Some(
+                node.p2p()
+                    .ok_or_else(|| Failure::operation("the node has no P2P".to_owned()))?,
+            ),
+            None if test_node.spec.process == Some(ProcessBinary::Rust) => None,
+            None => return Err(Failure::unsupported("SyncCounters on a Go node")),
+        };
+        let read = || match &p2p {
+            Some(p2p) => state
                 .block_on(p2p.sync_status())
-                .map_err(|e| Failure::operation(e.to_string()))
+                .map_err(|e| Failure::operation(e.to_string())),
+            None => fetch_status(state, &state.url_on(self.common.node())?),
         };
         let Some(timing) = &self.common.eventually else {
             return self.check(state, read()?);
@@ -76,6 +82,24 @@ impl Op for SyncCounters {
                 outcome => return outcome,
             }
         }
+    }
+}
+
+/// The sync status the node at `base` serves over HTTP.
+fn fetch_status(state: &State, base: &str) -> crate::Result<Value> {
+    let url = format!("{base}/api/v0/p2p/sync/status");
+    let edge = network_edge();
+    let (status, body) = state
+        .block_on(edge.clone().spawn(async move {
+            let response = net::http::Client::new(edge).get(&url).send().await?;
+            let status = response.status();
+            Ok::<_, net::Error>((status, response.json::<Value>().await?))
+        }))
+        .expect("run on the network edge")
+        .map_err(|error| Failure::operation(error.to_string()))?;
+    match status.is_success() {
+        true => Ok(body),
+        false => Err(Failure::operation(format!("{status}: {body}"))),
     }
 }
 
