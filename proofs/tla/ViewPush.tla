@@ -88,6 +88,9 @@ CONSTANTS DropMovedOn
 \* the group, so the receiver drops the version; "Silent" (RED) with no reply,
 \* so the receiver's fetch times out and is retried at the edge for good.
 CONSTANTS OnIneligible
+\* PushCheck: TRUE (the design) pushes a commit only while the view is eligible
+\* on the pusher; FALSE (RED) pushes every commit, eligible or not.
+CONSTANTS PushCheck
 
 \* The switches hold sensible values.
 ASSUME /\ MovedOn \in {"Take", "Borrow", "Retry"}
@@ -95,6 +98,7 @@ ASSUME /\ MovedOn \in {"Take", "Borrow", "Retry"}
        /\ MaxV \in Nat /\ Budget \in Nat
        /\ OnBad \in {"Drop", "Retry", "Store"} /\ DropMovedOn \in BOOLEAN
        /\ OnIneligible \in {"Refuse", "Silent"}
+       /\ PushCheck \in BOOLEAN
 
 \* The versions the pusher can write.
 Versions == 1..MaxV
@@ -151,7 +155,8 @@ Init ==
 Commit ==
   /\ served < MaxV                                         \* versions remain
   /\ served' = served + 1                                  \* the new version is served
-  /\ net' = IF eligible THEN net \cup {served + 1} ELSE net \* and pushed, if eligible
+  /\ net' = IF eligible \/ ~PushCheck                     \* eligible (the bug: whatever)
+             THEN net \cup {served + 1} ELSE net            \* so it is pushed; else not
   /\ UNCHANGED <<hdrs, items, staged, recorded, fetching, admitted, eligible>> \* receiver untouched
 
 \* The view stops being eligible for sync on the pusher, for good here.
@@ -290,6 +295,10 @@ INV_HeaderStaged == \A v \in hdrs : v \in admitted \/ v \in staged
 
 \* No item of an invalid version is ever stored.
 INV_OnlyValid == \A it \in items : it[1] \notin BadVs
+
+\* A pusher on which the view is not eligible for sync never pushes: every
+\* push put on the network starts while the view is eligible there.
+PushOnlyEligible == [][(net' \ net # {}) => eligible]_vars
 
 \* A staged version does not stay staged: it is admitted, or dropped.
 PROP_StagedResolves ==
