@@ -9,7 +9,7 @@ repository.workspace = true
 description = "FFI bindings for DefraDB Rust implementation"
 
 [package.metadata.cargo-machete]
-ignored = ["cid", "serde_bytes", "serde_ipld_dagcbor", "serde_yaml", "sha2", "thiserror"]
+ignored = ["cid", "serde_bytes", "serde_ipld_dagcbor", "sha2", "thiserror"]
 
 [lib]
 bench = false
@@ -41,7 +41,6 @@ workers = { path = "../../foundation/workers" }
 serde.workspace = true
 serde_json.workspace = true
 ciborium.workspace = true
-serde_yaml = "0.9"
 serde_ipld_dagcbor.workspace = true
 serde_bytes.workspace = true
 

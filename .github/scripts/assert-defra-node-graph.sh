@@ -130,6 +130,13 @@ assert_absent cli matchers
 assert_absent defra-node mimalloc
 # sha2 0.11 uses built-in Rust hardware intrinsics; no external sha2-asm crate.
 assert_absent defra-node sha2-asm
+# YAML parsing uses pure-Rust serde-saphyr; deprecated serde_yaml and C unsafe-libyaml stay out.
+assert_absent defra-node serde_yaml
+assert_absent defra-node unsafe-libyaml
+assert_absent cli serde_yaml
+assert_absent cli unsafe-libyaml
+assert_absent ffi serde_yaml
+assert_absent ffi unsafe-libyaml
 
 # Lean local-ACP + native host. No Vera, no Wasmtime, no transport. Its TLS
 # stack runs on AWS-LC, which offers the hybrid key exchange.
@@ -209,11 +216,12 @@ VERA_DELEGATION_FORBIDDEN=(
   commonware-runtime commonware-glue commonware-consensus commonware-p2p commonware-storage
   vera-client vera-domain vera-permission acp-light-client keyring edge cosmrs reqwest
   ark-bls12-381 ark-ec ark-ff ark-serialize ark-poly jubjub borsh orbis-reporting imbl prost
+  serde_yaml unsafe-libyaml
 )
 for target in all x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
   assert_graph_free_of vera-delegation "$target" -- \
     "${VERA_DELEGATION_FORBIDDEN[@]}" \
-    vera-modules vera-identity alloy-sol-types alloy-primitives sourcenetwork-acp serde-saphyr
+    vera-modules vera-identity alloy-sol-types alloy-primitives sourcenetwork-acp
   assert_graph_free_of vera-delegation "$target" --features policy-cmd -- \
     "${VERA_DELEGATION_FORBIDDEN[@]}"
 done
@@ -225,7 +233,6 @@ assert_absent cli vera-identity
 assert_absent cli alloy-sol-types
 assert_absent cli alloy-primitives
 assert_absent cli sourcenetwork-acp
-assert_absent cli serde-saphyr
 assert_present cli vera-modules --features vera
 assert_present cli alloy-sol-types --features vera
 assert_present vera-delegation vera-modules --features policy-cmd

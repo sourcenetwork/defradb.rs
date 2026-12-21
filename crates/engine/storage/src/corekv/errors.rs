@@ -93,6 +93,10 @@ pub enum Error {
     #[error(transparent)]
     StoreBackup(std::sync::Arc<super::StoreBackupFailure>),
 
+    /// A piece store operation was refused or failed (`defra.piece.layout`).
+    #[error(transparent)]
+    Piece(std::sync::Arc<super::PieceFailure>),
+
     /// A projection's actual actor cannot administer its required source edge.
     #[error(
         "source projection requires an authorized actor; use an explicit owner-authorized repair"

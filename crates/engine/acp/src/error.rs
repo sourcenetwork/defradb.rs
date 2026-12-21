@@ -5,6 +5,16 @@ use thiserror::Error;
 /// Result type alias for ACP operations
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// Typed cause for [`Error::PolicyYaml`].
+#[derive(Debug, Error)]
+pub enum PolicyYamlError {
+    #[error(transparent)]
+    Yaml(#[from] Box<serde_saphyr::Error>),
+
+    #[error(transparent)]
+    Value(#[from] serde_json::Error),
+}
+
 /// ACP-specific error types
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -45,7 +55,7 @@ pub enum Error {
     RemotePolicy(#[source] Box<dyn std::error::Error + Send + Sync>),
 
     #[error("invalid policy YAML: {0}")]
-    PolicyYaml(#[source] serde_yaml::Error),
+    PolicyYaml(#[source] PolicyYamlError),
 
     #[error("a different policy already exists under ID {0}")]
     PolicyAlreadyExists(String),
