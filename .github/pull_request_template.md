@@ -2,6 +2,10 @@
 
 Resolves #
 
+## TLDR
+
+(*replace*) One or two sentences on what changes and why, for a reader skimming the list.
+
 ## Description
 
 (*replace*) Summarize the change, its motivation and context, and any new dependencies it needs.

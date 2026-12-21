@@ -488,13 +488,14 @@ reads describes the change.
 - Every PR resolves an issue (`Resolves #N`); a phase of a larger issue gets its own sub-issue first,
   linked from the parent, and its PR resolves that sub-issue.
 - Phased work is a stack: each phase branches off the one below and its PR targets that branch. Keep
-  the stack linear with cascading rebases from main, never a merge commit.
+  the stack merge-based, merging main into the bottom PR and each branch into the one above it, never
+  squashing, amending or force-pushing.
 - A PR that replaces another closes the old one in the same step, with a `Superseded by #N` comment.
 
 ### Running the tests
 
 - While developing, run the areas the change touches through one client, `DEFRA_CLIENT=in-process`;
-  lean PR CI runs testo only through that client, and the rest come from a label or the queue (the "On
+  PR CI runs testo only through that client, and the rest come from a label or the queue (the "On
   the pull request" section). *Common Commands* has the command lines.
 - If you pin `CARGO_TARGET_DIR`, give each tree you compare its own: test binaries share their names, so
   a shared dir runs the last build's code in both and a "fix" run silently tests the base.
@@ -505,11 +506,13 @@ Section 8 already requires the requirement, the tagged testo test, the RED confi
 numbers, and the "Before Committing" checks run locally. These are the rest of what a review catches;
 an item that could not be checked says so in the PR body.
 
-- Every new test fails with the fix reverted or its guard flipped, and checks the side effect, not only
-  a status. A test of user-facing behaviour asserts at the layer a user reaches (GraphQL, HTTP, CLI);
-  one proving a requirement only a crate can reach asserts in that crate (section 10).
-- An operation available inside an explicit transaction gives the same answer and the same errors as in
-  autocommit; an error is never turned into a `warn!`.
+- Every new test of changed behaviour fails with the fix reverted or its guard flipped, and checks the
+  side effect, not only a status. A test of existing behaviour asserts the returned value; there is no
+  fix to revert. A test of user-facing behaviour asserts at the layer a user reaches (GraphQL, HTTP,
+  CLI); one proving a requirement only a crate can reach asserts in that crate (section 10).
+- An operation available inside an explicit transaction gives the same answer and the same non-conflict
+  errors as in autocommit for the same data; conflicts follow section 8. An error is never turned into a
+  `warn!`.
 - A new auth or trust check covers every path that reaches the same decision and ships a denial test.
 - Where Go is the reference, an error's text and code match Go through every client a user reaches
   (in-process, rust-http, go-http, cli); full CI and the queue run those clients, and a `ci:testo-<client>`
@@ -523,11 +526,11 @@ an item that could not be checked says so in the PR body.
   `## Relevant issue(s)`: a short prose paragraph saying what the PR does, with no list of PRs or files.
 - "How has this been tested?" lists what was actually run and says plainly what was left to CI.
 - The body matches the final head: every name in it greps, every count is recounted, every behaviour
-  change is listed, and its base and stacking claims are true. After a rebase or a port, update the
-  parts that describe changed files or wiring.
-- After the final rebase, the "Before Committing" checks pass again and the diff adds none of section 8's
-  prohibited items (tokio, `std::sync`'s locks, `std::collections::HashMap`, inline trait bounds). A test
-  that needs an optional binary or environment variable skips cleanly without it.
+  change is listed, and its base and stacking claims are true. After a rebase, merge-up or port, update
+  the parts that describe changed files or wiring.
+- After the final rebase or merge-up, the "Before Committing" checks pass again and the diff adds none
+  of section 8's prohibited items (tokio, `std::sync`'s locks, `std::collections::HashMap`, inline trait
+  bounds). A test that needs an optional binary or environment variable skips cleanly without it.
 
 ### Readiness, stacks and CI
 
@@ -552,8 +555,9 @@ How a PR reaches main, stacks included, is "Getting a Change to Main"; these rul
 ## 10. Reviewing Pull Requests
 
 - Review by reading first. A suspected defect is settled with the smallest test that shows it, in a
-  worktree at the PR head: a failure is a blocking comment quoting the test and its output, a pass drops
-  the suspicion. CI runs the builds, clippy and the suites.
+  worktree at the PR head: a failure is a blocking comment quoting the test and its output. The test
+  runs the suspected trigger, such as a specific commit order; a pass drops the suspicion only when it
+  does, and a pass that misses the trigger settles nothing. CI runs the builds, clippy and the suites.
 - Draft PRs are not reviewed unless someone asks for that one.
 - Apply section 8 to the diff: a behaviour change missing its requirement, or its tagged test, gets a
   blocking comment naming what is missing, with the same exemptions, and the reviewer checks that an
