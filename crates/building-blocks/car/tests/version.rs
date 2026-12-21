@@ -979,3 +979,360 @@ fn a_state_record_is_checked_without_a_writer_as_the_writer_answers_it() {
         "the check names what to shrink"
     );
 }
+
+#[test]
+fn a_collection_set_and_a_versions_relations_round_trip_and_read_absent() {
+    use car::record::{CollectionSetRef, FieldTarget, RelationField, UncarriedField, VersionState};
+    use car::StateRecord;
+
+    let collection = record_cid(b"collection").expect("cid");
+    let version = record_cid(b"version").expect("cid");
+    let set = record_cid(b"set").expect("cid");
+    let related = record_cid(b"related").expect("cid");
+    let plain = VersionState::new(collection, version, true, Vec::new(), Vec::new(), None);
+    let bytes = StateRecord::Version(plain.clone())
+        .encode()
+        .expect("encode");
+    let Ipld::Map(map) = serde_ipld_dagcbor::from_slice::<Ipld>(&bytes).expect("ipld") else {
+        panic!("a state record is a map")
+    };
+    // A file written before the keys existed holds neither, and reads as a
+    // version with no set and no relation.
+    assert!(!map.contains_key("collectionSet"), "{map:?}");
+    assert!(!map.contains_key("relations"), "{map:?}");
+    match StateRecord::decode(&bytes, "version") {
+        Ok(StateRecord::Version(read)) => assert_eq!(read, plain),
+        other => panic!("expected the version back, got {other:?}"),
+    }
+
+    // A circular version's record: the set it belongs to, its relative ID,
+    // and both sides of a relation, one of which no field block carries.
+    let circular = plain
+        .with_collection_set(CollectionSetRef {
+            id: set,
+            relative_id: 1,
+        })
+        .with_field_order(vec![
+            "_docID".to_string(),
+            "host".to_string(),
+            "hosts".to_string(),
+            "walker".to_string(),
+        ])
+        .with_relations(vec![
+            RelationField {
+                name: "host".to_string(),
+                relation_name: "hosts".to_string(),
+                primary: false,
+                uncarried: Some(UncarriedField {
+                    id: String::new(),
+                    target: FieldTarget::Relative {
+                        relative_id: 0,
+                        array: false,
+                    },
+                    crdt: 0,
+                    custom_crdt: None,
+                }),
+            },
+            RelationField {
+                name: "hosts".to_string(),
+                relation_name: "hosts".to_string(),
+                primary: true,
+                uncarried: None,
+            },
+            RelationField {
+                name: "walker".to_string(),
+                relation_name: "walkies".to_string(),
+                primary: false,
+                uncarried: Some(UncarriedField {
+                    id: String::new(),
+                    target: FieldTarget::Collection {
+                        id: related,
+                        array: true,
+                    },
+                    crdt: 1,
+                    custom_crdt: None,
+                }),
+            },
+        ]);
+    let bytes = StateRecord::Version(circular.clone())
+        .encode()
+        .expect("encode");
+    let Ipld::Map(map) = serde_ipld_dagcbor::from_slice::<Ipld>(&bytes).expect("ipld") else {
+        panic!("a state record is a map")
+    };
+    let Some(Ipld::Map(read_set)) = map.get("collectionSet") else {
+        panic!("a member writes the set it belongs to: {map:?}")
+    };
+    assert_eq!(read_set.get("relativeId"), Some(&Ipld::Integer(1)));
+    assert_eq!(
+        read_set.get("id"),
+        Some(&Ipld::Bytes(set.to_bytes())),
+        "the set is a CID byte string, as every record names one"
+    );
+    let Some(Ipld::List(relations)) = map.get("relations") else {
+        panic!("a version with a relation writes them: {map:?}")
+    };
+    assert_eq!(relations.len(), 3);
+    let Some(Ipld::List(order)) = map.get("fieldOrder") else {
+        panic!("a version with relations states its field order: {map:?}")
+    };
+    assert_eq!(
+        order.first(),
+        Some(&Ipld::String("_docID".to_string())),
+        "the record states the order the source keeps its fields in"
+    );
+    match StateRecord::decode(&bytes, "version") {
+        Ok(StateRecord::Version(read)) => assert_eq!(read, circular),
+        other => panic!("expected the version back, got {other:?}"),
+    }
+
+    // The format has the set map or no key at all, so an explicit `null` is
+    // damage rather than a member with no set.
+    let Ipld::Map(mut map) = serde_ipld_dagcbor::from_slice::<Ipld>(&bytes).expect("ipld") else {
+        panic!("a state record is a map")
+    };
+    map.insert("collectionSet".to_string(), Ipld::Null);
+    let nulled = serde_ipld_dagcbor::to_vec(&Ipld::Map(map)).expect("bytes");
+    match StateRecord::decode(&nulled, "version") {
+        Err(Error::Cbor(_)) => {}
+        other => panic!("expected a null set to be refused, got {other:?}"),
+    }
+}
+
+/// The keys inside a relation's target and uncarried shape, at the wire: the
+/// format names them in lower camel case throughout (`defra.backup.car.format.state`),
+/// and `serde`'s container-level `rename_all` on an enum renames its *variants*
+/// only, not the fields of a struct variant. `tools/go-convert` writes these
+/// inner keys, so a name the two sides disagree on is a file one side writes
+/// and the other refuses.
+#[test]
+fn a_targets_and_uncarried_fields_inner_keys_are_lower_camel_case() {
+    use car::record::{FieldTarget, RelationField, UncarriedField, VersionState};
+    use car::StateRecord;
+
+    let collection = record_cid(b"collection").expect("cid");
+    let version = record_cid(b"version").expect("cid");
+    let related = record_cid(b"related").expect("cid");
+    let plain = VersionState::new(collection, version, true, Vec::new(), Vec::new(), None);
+    // One of each target variant, and a custom CRDT beside its code.
+    let version = plain.with_relations(vec![
+        RelationField {
+            name: "kind".to_string(),
+            relation_name: "a".to_string(),
+            primary: false,
+            uncarried: Some(UncarriedField {
+                id: String::new(),
+                target: FieldTarget::Kind(26),
+                crdt: 1,
+                custom_crdt: None,
+            }),
+        },
+        RelationField {
+            name: "collection".to_string(),
+            relation_name: "b".to_string(),
+            primary: false,
+            uncarried: Some(UncarriedField {
+                id: String::new(),
+                target: FieldTarget::Collection {
+                    id: related,
+                    array: true,
+                },
+                crdt: 0,
+                custom_crdt: None,
+            }),
+        },
+        RelationField {
+            name: "relative".to_string(),
+            relation_name: "c".to_string(),
+            primary: false,
+            uncarried: Some(UncarriedField {
+                id: "7".to_string(),
+                target: FieldTarget::Relative {
+                    relative_id: -2,
+                    array: false,
+                },
+                crdt: 0,
+                custom_crdt: None,
+            }),
+        },
+        RelationField {
+            name: "this".to_string(),
+            relation_name: "d".to_string(),
+            primary: false,
+            uncarried: Some(UncarriedField {
+                id: String::new(),
+                target: FieldTarget::This { array: false },
+                crdt: 8,
+                custom_crdt: Some("my_crdt".to_string()),
+            }),
+        },
+    ]);
+    let bytes = StateRecord::Version(version.clone())
+        .encode()
+        .expect("encode");
+    let Ipld::Map(map) = serde_ipld_dagcbor::from_slice::<Ipld>(&bytes).expect("ipld") else {
+        panic!("a state record is a map")
+    };
+    let Some(Ipld::List(relations)) = map.get("relations") else {
+        panic!("a version with a relation writes them: {map:?}")
+    };
+    let inner = |index: usize| -> &ipld_core::ipld::Ipld {
+        let Ipld::Map(field) = &relations[index] else {
+            panic!("a relation is a map: {:?}", relations[index])
+        };
+        let Some(Ipld::Map(uncarried)) = field.get("uncarried") else {
+            panic!("an uncarried field is a map: {field:?}")
+        };
+        &uncarried["target"]
+    };
+
+    // A scalar carries only its numeric kind.
+    assert_eq!(
+        inner(0),
+        &Ipld::Map([("kind".to_string(), Ipld::Integer(26))].into())
+    );
+    // A relation to another collection: its ID as bytes and whether it is an
+    // array, both lower camel case.
+    let Ipld::Map(collection) = inner(1) else {
+        panic!("a collection target is a map")
+    };
+    let Some(Ipld::Map(collection)) = collection.get("collection") else {
+        panic!("the variant key is `collection`: {collection:?}")
+    };
+    assert_eq!(collection.get("id"), Some(&Ipld::Bytes(related.to_bytes())));
+    assert_eq!(collection.get("array"), Some(&Ipld::Bool(true)));
+    assert_eq!(
+        collection.len(),
+        2,
+        "a target's inner map names only its own fields: {collection:?}"
+    );
+    // A relation to a set member: `relativeId`, not `relative_id`.
+    let Ipld::Map(relative) = inner(2) else {
+        panic!("a relative target is a map")
+    };
+    let Some(Ipld::Map(relative)) = relative.get("relative") else {
+        panic!("the variant key is `relative`: {relative:?}")
+    };
+    assert_eq!(
+        relative.get("relativeId"),
+        Some(&Ipld::Integer(-2)),
+        "the spec, the Lean model and `tools/go-convert` all name it `relativeId`: {relative:?}"
+    );
+    assert_eq!(relative.get("array"), Some(&Ipld::Bool(false)));
+    // A relation to the collection itself carries only its array bit.
+    assert_eq!(
+        inner(3),
+        &Ipld::Map(
+            [(
+                "this".to_string(),
+                Ipld::Map([("array".to_string(), Ipld::Bool(false))].into())
+            )]
+            .into()
+        )
+    );
+    // The custom CRDT's name sits beside its code, as `customCrdt`.
+    let Ipld::Map(field) = &relations[3] else {
+        panic!("a relation is a map")
+    };
+    let Some(Ipld::Map(uncarried)) = field.get("uncarried") else {
+        panic!("an uncarried field is a map: {field:?}")
+    };
+    assert_eq!(
+        uncarried.get("customCrdt"),
+        Some(&Ipld::String("my_crdt".to_string()))
+    );
+    assert_eq!(uncarried.get("crdt"), Some(&Ipld::Integer(8)));
+    // A field a patch numbered carries the ID the source describes it under.
+    let Ipld::Map(field) = &relations[2] else {
+        panic!("a relation is a map")
+    };
+    let Some(Ipld::Map(uncarried)) = field.get("uncarried") else {
+        panic!("an uncarried field is a map: {field:?}")
+    };
+    assert_eq!(uncarried.get("id"), Some(&Ipld::String("7".to_string())));
+
+    match StateRecord::decode(&bytes, "version") {
+        Ok(StateRecord::Version(read)) => assert_eq!(read, version),
+        other => panic!("expected the version back, got {other:?}"),
+    }
+}
+
+/// An explicit `null` under a key the format writes only for a value is damage,
+/// not an absent value: a file that holds `null` is one nobody wrote. This
+/// covers the keys inside a relation's shape, which a reader would otherwise
+/// take for "no name" and read the field's code as a native CRDT's.
+#[test]
+fn a_null_custom_crdt_or_field_id_is_refused() {
+    use car::record::{FieldTarget, RelationField, UncarriedField, VersionState};
+    use car::StateRecord;
+
+    let collection = record_cid(b"collection").expect("cid");
+    let version = record_cid(b"version").expect("cid");
+    let plain = VersionState::new(collection, version, true, Vec::new(), Vec::new(), None);
+    let one = plain.with_relations(vec![RelationField {
+        name: "host".to_string(),
+        relation_name: "hosts".to_string(),
+        primary: false,
+        uncarried: Some(UncarriedField {
+            id: "7".to_string(),
+            target: FieldTarget::Kind(1),
+            crdt: 8,
+            custom_crdt: Some("my_crdt".to_string()),
+        }),
+    }]);
+    let bytes = StateRecord::Version(one).encode().expect("encode");
+    let Ipld::Map(map) = serde_ipld_dagcbor::from_slice::<Ipld>(&bytes).expect("ipld") else {
+        panic!("a state record is a map")
+    };
+    let Ipld::List(relations) = map["relations"].clone() else {
+        panic!("a version with a relation writes them: {map:?}")
+    };
+    // Each key of the shape, one at a time: `customCrdt` and `id` beside the
+    // whole `uncarried` map, and `relations` and `fieldOrder` around it.
+    let Ipld::Map(relation) = relations[0].clone() else {
+        panic!("a relation is a map")
+    };
+    for (key, value) in [
+        ("customCrdt", Ipld::Null),
+        ("id", Ipld::Null),
+        ("target", Ipld::Null),
+        ("crdt", Ipld::Null),
+    ] {
+        let mut uncarried = match &relation["uncarried"] {
+            Ipld::Map(map) => map.clone(),
+            other => panic!("an uncarried field is a map: {other:?}"),
+        };
+        uncarried.insert(key.to_string(), value);
+        let mut relation = relation.clone();
+        relation.insert("uncarried".to_string(), Ipld::Map(uncarried));
+        let mut map = map.clone();
+        map.insert(
+            "relations".to_string(),
+            Ipld::List(vec![Ipld::Map(relation)]),
+        );
+        let nulled = serde_ipld_dagcbor::to_vec(&Ipld::Map(map)).expect("bytes");
+        match StateRecord::decode(&nulled, "version") {
+            Err(Error::Cbor(_)) => {}
+            other => panic!("expected a null {key} to be refused, got {other:?}"),
+        }
+    }
+    // The whole shape, and the two keys around it.
+    for key in ["uncarried", "relations", "fieldOrder"] {
+        let mut map = map.clone();
+        if key == "uncarried" {
+            let mut relation = relation.clone();
+            relation.insert(key.to_string(), Ipld::Null);
+            map.insert(
+                "relations".to_string(),
+                Ipld::List(vec![Ipld::Map(relation)]),
+            );
+        } else {
+            map.insert(key.to_string(), Ipld::Null);
+        }
+        let nulled = serde_ipld_dagcbor::to_vec(&Ipld::Map(map)).expect("bytes");
+        match StateRecord::decode(&nulled, "version") {
+            Err(Error::Cbor(_)) => {}
+            other => panic!("expected a null {key} to be refused, got {other:?}"),
+        }
+    }
+}

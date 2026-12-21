@@ -67,7 +67,7 @@ unsafe impl GlobalAlloc for CountingMiMalloc {
 #[global_allocator]
 static GLOBAL: CountingMiMalloc = CountingMiMalloc;
 
-type Runner = QueryRunner<db::LensedAutoCommitFetcher>;
+type Runner = QueryRunner;
 type AuditCase<'a> = (&'a str, &'a Runner, &'a Runner, &'a str);
 
 /// The configuration a node runs with, unless `SAGAX_BENCH_FORCE_NATIVE=1` forces machine code
@@ -226,12 +226,7 @@ fn canonicalize_unordered(val: &JsonValue) -> JsonValue {
 async fn setup_user_db(
     count: usize,
     indexed: bool,
-) -> (
-    Arc<DB>,
-    CollectionVersion,
-    QueryRunner<db::LensedAutoCommitFetcher>,
-    QueryRunner<db::LensedAutoCommitFetcher>,
-) {
+) -> (Arc<DB>, CollectionVersion, QueryRunner, QueryRunner) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store).await.unwrap());
     let sdl = if indexed { USER_INDEXED_SDL } else { USER_SDL };
@@ -264,14 +259,7 @@ async fn setup_user_db(
     (db, version, volcano, sagax)
 }
 
-async fn setup_wide_db(
-    count: usize,
-) -> (
-    Arc<DB>,
-    CollectionVersion,
-    QueryRunner<db::LensedAutoCommitFetcher>,
-    QueryRunner<db::LensedAutoCommitFetcher>,
-) {
+async fn setup_wide_db(count: usize) -> (Arc<DB>, CollectionVersion, QueryRunner, QueryRunner) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store).await.unwrap());
     let version = db
@@ -339,8 +327,8 @@ fn compute_stats(mut samples_ns: Vec<u128>) -> Stats {
 }
 
 fn verify_and_bench(
-    volcano: &QueryRunner<db::LensedAutoCommitFetcher>,
-    sagax: &QueryRunner<db::LensedAutoCommitFetcher>,
+    volcano: &QueryRunner,
+    sagax: &QueryRunner,
     gql: &str,
     ordered: bool,
     iters: usize,

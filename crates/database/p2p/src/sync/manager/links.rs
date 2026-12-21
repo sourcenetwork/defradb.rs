@@ -84,14 +84,11 @@ pub(crate) enum WalkEnd {
 /// know the frontier and must not take the DAG as complete
 /// ([`frontier_or_unknown`]). A storage conflict stays
 /// `Error::BlockstoreTxnConflict`.
-pub async fn find_all_missing_links<B>(
-    blockstore: &B,
+pub async fn find_all_missing_links(
+    blockstore: &dyn Blockstore,
     block_data: &[u8],
     diagnostics: &SyncDiagnostics,
-) -> Result<Vec<Cid>>
-where
-    B: Blockstore,
-{
+) -> Result<Vec<Cid>> {
     match walk_missing_links(blockstore, block_data, diagnostics, None).await? {
         WalkEnd::Frontier(missing) => Ok(missing),
         WalkEnd::Preempted => unreachable!("a walk without a deadline is never preempted"),
@@ -102,15 +99,12 @@ where
 /// `deadline`. A preempted walk keeps nothing: the next walk starts again
 /// from the root, so a caller passes a deadline only once it has made other
 /// progress, and the walk it repeats can never be its only work.
-pub(crate) async fn walk_missing_links<B>(
-    blockstore: &B,
+pub(crate) async fn walk_missing_links(
+    blockstore: &dyn Blockstore,
     block_data: &[u8],
     diagnostics: &SyncDiagnostics,
     deadline: Option<Instant>,
-) -> Result<WalkEnd>
-where
-    B: Blockstore,
-{
+) -> Result<WalkEnd> {
     let started = Instant::now();
     let mut visits = 0u64;
     let mut pages = 0u64;
@@ -124,16 +118,13 @@ where
     walk
 }
 
-async fn walk_pages<B>(
-    blockstore: &B,
+async fn walk_pages(
+    blockstore: &dyn Blockstore,
     block_data: &[u8],
     deadline: Option<Instant>,
     visits: &mut u64,
     pages: &mut u64,
-) -> Result<WalkEnd>
-where
-    B: Blockstore,
-{
+) -> Result<WalkEnd> {
     let mut missing = Vec::new();
     let mut visited = RapidHashSet::new();
     let mut queue: VecDeque<Bytes> = VecDeque::new();

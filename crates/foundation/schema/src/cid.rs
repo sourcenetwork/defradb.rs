@@ -497,6 +497,9 @@ fn field_to_delta_with_priority(
         .with_crdt(field.crdt_type.to_u8())
         .with_immutable(governed && field.immutable)
         .with_policy_relation(field.policy_relation.clone().filter(|_| governed));
+    if let Some(ref pieces) = field.pieces {
+        delta = delta.with_pieces(pieces.into());
+    }
     if let Some(name) = field.crdt_type.custom_name() {
         delta = delta.with_custom_crdt(name.as_str());
     }

@@ -546,6 +546,7 @@ fn cid_and_anchor_reads_are_checked_and_a_view_cache_read_is_refused() {
                 .await,
         );
         assert_refused(scoped.get_view_cache_items(7).await);
+        assert_refused(scoped.open_view_cache_stream(7).await);
 
         assert_eq!(
             fake.methods(),

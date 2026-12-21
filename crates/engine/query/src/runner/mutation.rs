@@ -14,10 +14,9 @@ use crate::mutator::DocMutator;
 use crate::plan::{AddNode, DeleteNode, UpdateNode, UpsertNode};
 use crate::planner::PlanNode;
 use crate::query_parse::{parse_mutations_with_limits, ParsedOperation};
-use crate::txn::TransactionRegistry;
 
 use super::plan_drive;
-use super::{DocFetcher, QueryRunner};
+use super::QueryRunner;
 
 pub(super) struct AuthorizedMutation {
     pub collection: Arc<schema::CollectionVersion>,
@@ -46,11 +45,7 @@ fn preserve_acp_input_error(action: &str, doc_id: &str, error: QueryError) -> Qu
     }
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry + 'static,
-{
+impl QueryRunner {
     pub(crate) async fn check_doc_access_for_read(
         &self,
         identity: &Identity,
@@ -217,6 +212,7 @@ where
         mutator: Arc<dyn DocMutator>,
         caller_identity: Option<Did>,
         fetcher_override: Option<Arc<dyn crate::fetcher::DocFetcher>>,
+        prepared: Option<&crate::prepared::PreparedMutations>,
     ) -> Result<JsonValue> {
         // What this request writes is created by its caller.
         let runner = self.for_caller(caller_identity.as_ref());
@@ -226,7 +222,7 @@ where
             mutator,
             caller_identity,
             fetcher_override,
-            None,
+            prepared,
         ))
         .await
     }
@@ -314,11 +310,13 @@ where
                     ),
                     None => None,
                 };
+                #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
                 let runner = Arc::new(self.scoped_runner(self.acp.clone()));
                 let mutations = Arc::new(mutations);
                 let caller_identity = caller_identity.clone();
                 let prepared = prepared.cloned();
                 let acp = self.acp.clone();
+                #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
                 let operation: crate::mutator::MutationBatchOperation =
                     Arc::new(move |batch_mutator, batch_fetcher| {
                         let runner = runner.clone();
@@ -411,13 +409,17 @@ where
             }
         }
 
-        let base = match fetcher_override.as_ref() {
-            Some(fetcher) => Arc::clone(fetcher),
-            None => self.read_fetcher(),
+        // A lent turn already decided the bypass in its own transaction.
+        // Its atomic operations have a memo but no preselected documents.
+        let direct;
+        let direct_runner = if fetcher_override.is_some() {
+            self
+        } else {
+            direct = self
+                .with_attempt_dac_bypass(self.read_fetcher().as_ref(), prepared)
+                .await?;
+            &direct
         };
-        let direct_runner = self
-            .with_attempt_dac_bypass(base.as_ref(), prepared)
-            .await?;
         let mut results = Map::new();
 
         for mutation in mutations {
@@ -431,7 +433,7 @@ where
                     prepared.and_then(|p| p.mutations.get(&mutation.output_name())),
                     prepared.map(|p| p.inputs.clone()),
                     &mut created_ids,
-                    false,
+                    fetcher_override.is_some() && prepared.is_some(),
                 )
                 .await?;
             // Use alias if provided, otherwise full mutation name (e.g., "add_Users")
@@ -1567,7 +1569,7 @@ mod tests {
     fn truncate_validation_runner(
         validator: Arc<CapturingTruncateValidator>,
         truncator: Arc<CapturingTruncator>,
-    ) -> QueryRunner<MockFetcher> {
+    ) -> QueryRunner {
         QueryRunner::new(
             MockFetcher::new(),
             vec![CollectionVersion::new(

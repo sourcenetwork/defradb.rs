@@ -2,7 +2,6 @@
 //! running in the test process.
 
 use std::ffi::{c_char, c_int, CStr};
-use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use kovan_map::HopscotchMap;
@@ -122,8 +121,10 @@ fn start_vera_node(directory: &std::path::Path) -> Result<HostedNode, StartError
         .as_secs();
     let start = HostedNode::start_serving(
         HostConfig {
+            transport: Default::default(),
             data_dir: directory.to_path_buf(),
             deployment: Deployment {
+                sealed_bulletin: false,
                 chain_id: DEPLOYMENT,
                 threshold: 1,
                 operator_keys: vec![OPERATOR.to_owned()],
@@ -132,12 +133,12 @@ fn start_vera_node(directory: &std::path::Path) -> Result<HostedNode, StartError
                 devices: Vec::new(),
             },
             device: HostDevice::Alone,
-            listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            listen: edge::testing::reserved_loopback(),
             dialable: None,
             start_deadline: Duration::from_secs(60),
             stop_deadline: Duration::from_secs(30),
         },
-        Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+        Some(edge::testing::reserved_loopback()),
         edge,
     );
     Ok(edge.block_on(start)??)
@@ -169,14 +170,27 @@ impl VeraHost {
         let path = cstr(&directory.path().join("node").to_string_lossy());
         let acp_type = cstr("vera");
         let rpc_address = cstr(&format!("http://{rpc}"));
-        let consensus_key = cstr(vera.consensus_key());
-        let deployment = cstr(&DEPLOYMENT.to_string());
+        // The hosted node is a home: its epoch-0 ML-DSA-65 committee is
+        // what a client of it trusts, not a consensus key.
+        let home = vera.home_trust_root().expect("the hosted node is a home");
+        let home_genesis = cstr(&hex::encode(home.genesis));
+        let home_epoch_length = cstr(&home.epoch_length.get().to_string());
+        let home_historical_key = cstr(&hex::encode(&home.historical_key));
+        let home_commitment = cstr(&hex::encode(home.activation_commitment));
+        let home_committee = cstr(&hex::encode(&home.committee));
+        let home_creator = cstr(&hex::encode(home.creator));
+        let deployment = cstr(&vera.chain_id().to_string());
         let node = node_with(NodeInitOptions {
             db_path: path.as_ptr(),
             document_acp_type: acp_type.as_ptr(),
             vera_rpc_address: rpc_address.as_ptr(),
-            vera_consensus_key: consensus_key.as_ptr(),
             vera_deployment_id: deployment.as_ptr(),
+            vera_home_genesis: home_genesis.as_ptr(),
+            vera_home_epoch_length: home_epoch_length.as_ptr(),
+            vera_home_historical_key: home_historical_key.as_ptr(),
+            vera_home_activation_commitment: home_commitment.as_ptr(),
+            vera_home_committee: home_committee.as_ptr(),
+            vera_home_creator: home_creator.as_ptr(),
             vera_signer_key: ACTOR_KEY.as_ptr(),
             vera_signer_key_len: ACTOR_KEY.len() as c_int,
             peer_keyring_get: Some(get),

@@ -99,41 +99,43 @@ impl Peer {
 #[test]
 #[mantra_macros::req_test("defra.acp.foreign_policy")]
 fn on_the_guests_node_only_whom_the_owners_home_grants_reads_the_owners_document() {
-    workers::block_on(async {
-        let directory = tempfile::tempdir().unwrap();
-        let shared = Shared::new(directory.path(), (9469, 9470), None).await;
-        let (a, b, doc) = (&shared.a, &shared.b, &shared.doc);
-        let (owner, guest) = (&shared.owner, &shared.guest);
-        let stranger = Actor::new(66);
+    super::on_large_stack(|| {
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let shared = Shared::new(directory.path(), (9469, 9470), None).await;
+            let (a, b, doc) = (&shared.a, &shared.b, &shared.doc);
+            let (owner, guest) = (&shared.owner, &shared.guest);
+            let stranger = Actor::new(66);
 
-        assert!(b.answer(&guest.did, DocumentPermission::Read, doc).await);
-        assert_eq!(b.visible_points(&guest.did, doc).await, 0);
-        let history = a.commits(&owner.did, doc).await;
-        assert!(!history.is_empty());
-        assert_eq!(b.commits(&guest.did, doc).await, history);
-        assert!(
-            b.denies_reading(&stranger.did, doc).await,
-            "an actor the owner's home does not grant reads nothing"
-        );
+            assert!(b.answer(&guest.did, DocumentPermission::Read, doc).await);
+            assert_eq!(b.visible_points(&guest.did, doc).await, 0);
+            let history = a.commits(&owner.did, doc).await;
+            assert!(!history.is_empty());
+            assert_eq!(b.commits(&guest.did, doc).await, history);
+            assert!(
+                b.denies_reading(&stranger.did, doc).await,
+                "an actor the owner's home does not grant reads nothing"
+            );
 
-        a.grant(doc, "reader", &stranger.did).await;
-        eventually(
-            "the owner's grant lets the actor read on both paths",
-            || async {
-                b.row(&stranger.did, doc).await.is_some()
-                    && b.commits(&stranger.did, doc).await == history
-            },
-        )
-        .await;
+            a.grant(doc, "reader", &stranger.did).await;
+            eventually(
+                "the owner's grant lets the actor read on both paths",
+                || async {
+                    b.row(&stranger.did, doc).await.is_some()
+                        && b.commits(&stranger.did, doc).await == history
+                },
+            )
+            .await;
 
-        a.revoke(doc, "reader", &guest.did).await;
-        a.revoke(doc, "writer", &guest.did).await;
-        eventually(
-            "the owner's revocation hides the document from the guest",
-            || async { b.denies_reading(&guest.did, doc).await },
-        )
-        .await;
-        shared.stop().await;
-    })
-    .unwrap();
+            a.revoke(doc, "reader", &guest.did).await;
+            a.revoke(doc, "writer", &guest.did).await;
+            eventually(
+                "the owner's revocation hides the document from the guest",
+                || async { b.denies_reading(&guest.did, doc).await },
+            )
+            .await;
+            shared.stop().await;
+        })
+        .unwrap()
+    });
 }

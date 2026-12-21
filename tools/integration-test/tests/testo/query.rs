@@ -38,12 +38,14 @@ mod commits {
     mod with_link_delta;
     mod with_nested_links;
     mod with_null_input;
+    mod with_status;
 }
 mod aggregate_introspection;
 mod bm25 {
     mod filtered_acp;
     mod filtered_candidates;
     mod filtered_cost;
+    mod relation_acp;
     mod relation_paths;
     mod simple;
 }
@@ -333,5 +335,6 @@ mod simple {
     mod with_version_cid_doc_ids;
     mod with_version_cid_long_history;
     mod with_version_cid_merged;
+    mod with_version_nested;
     mod with_version_order;
 }

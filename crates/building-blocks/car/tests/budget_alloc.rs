@@ -422,7 +422,7 @@ fn the_largest_records_the_budget_admits_decode_within_it() {
     let genesis = car::record_cid(b"genesis").expect("cid");
     let collection = car::record_cid(b"collection").expect("cid");
     let doc = |heads| {
-        car::DocRecord::new(genesis, collection, vec![head; heads])
+        car::DocRecord::new(genesis, collection, vec![head; heads], None)
             .encode()
             .expect("encodes")
     };
@@ -676,6 +676,86 @@ fn the_hold_counts_the_nodes_of_an_opaque_configs_maps() {
     assert!(
         live <= held + (16 << 10),
         "the reader keeps {live} bytes and its hold says {held}"
+    );
+}
+
+/// A collection version whose record carries `count` relations and a field
+/// order of `count` names, each name padded so its string is a heap
+/// allocation of its own.
+fn version_with_relations(count: usize) -> Vec<u8> {
+    let collection = car::record_cid(b"collection").expect("cid").to_bytes();
+    let version = car::record_cid(b"version").expect("cid").to_bytes();
+    let padded = "x".repeat(512);
+    let relations: Vec<Ipld> = (0..count)
+        .map(|i| {
+            Ipld::Map(BTreeMap::from([
+                ("name".to_string(), Ipld::String(format!("{i}_{padded}"))),
+                (
+                    "relationName".to_string(),
+                    Ipld::String(format!("rel_{i}_{padded}")),
+                ),
+                ("primary".to_string(), Ipld::Bool(i % 2 == 0)),
+                (
+                    "uncarried".to_string(),
+                    Ipld::Map(BTreeMap::from([
+                        ("id".to_string(), Ipld::String(format!("id_{i}_{padded}"))),
+                        (
+                            "target".to_string(),
+                            Ipld::Map(BTreeMap::from([(
+                                "this".to_string(),
+                                Ipld::Map(BTreeMap::from([(
+                                    "array".to_string(),
+                                    Ipld::Bool(false),
+                                )])),
+                            )])),
+                        ),
+                        ("crdt".to_string(), Ipld::Integer(0)),
+                        (
+                            "customCrdt".to_string(),
+                            Ipld::String(format!("crdt_{i}_{padded}")),
+                        ),
+                    ])),
+                ),
+            ]))
+        })
+        .collect();
+    let order: Vec<Ipld> = (0..count)
+        .map(|i| Ipld::String(format!("field_{i}_{padded}")))
+        .collect();
+    ipld_record(vec![
+        ("$dbk", Ipld::String("state".to_string())),
+        ("kind", Ipld::String("version".to_string())),
+        ("collectionId", Ipld::Bytes(collection)),
+        ("versionId", Ipld::Bytes(version)),
+        ("active", Ipld::Bool(true)),
+        ("indexes", Ipld::List(Vec::new())),
+        ("encryptedIndexes", Ipld::List(Vec::new())),
+        ("relations", Ipld::List(relations)),
+        ("fieldOrder", Ipld::List(order)),
+    ])
+}
+
+#[test]
+fn the_hold_counts_a_state_records_relations_and_field_order() {
+    let gate = gated();
+    // Two hundred relations with four padded names each and two hundred padded
+    // order names: several hundred kilobytes of strings the record keeps. A
+    // hold that counts neither vector would report about two hundred bytes.
+    const COUNT: usize = 200;
+    let bytes = version_with_relations(COUNT);
+    let record = Record::decode(&bytes, RecordKind::State).expect("record");
+    let (live, held) = first_record_hold(&gate, &one_record(&record));
+    assert!(
+        live <= held + (16 << 10),
+        "the reader keeps {live} bytes and its hold says {held}"
+    );
+    // And a hold that counts the slots but not the strings they point at stays
+    // within a few kilobytes of the slots alone, far under what the strings
+    // cost live.
+    let strings = COUNT * 6 * 512;
+    assert!(
+        live > strings / 2,
+        "the fixture's strings should be live, only {live} bytes are"
     );
 }
 

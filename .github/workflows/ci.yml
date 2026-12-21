@@ -18,7 +18,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
+  # A pull request and a manual run on its branch share a group, so a push
+  # cancels the manual run. The queue keeps its own, and runs on main are keyed
+  # by commit: a schedule and a manual run only share a group when they test
+  # the same commit, and cancel-in-progress is off on main, so neither cancels
+  # the other. The source repository keeps two forks' same-named branches apart,
+  # and a pull request whose head repository is gone (a deleted fork) uses its
+  # PR number.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || github.repository }}-${{ github.head_ref || github.ref_name }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' && github.ref != 'refs/heads/main' }}
 
 env:
@@ -56,15 +63,19 @@ env:
 # merge-queue run ejects the pull request before that retry, so merge-queue
 # runs take on-demand instances.
 jobs:
-  # A pull request run from this repository that starts runner-billed jobs (a
-  # ci: label, or a batch's branch) waits until a maintainer approves it in the
-  # ci-approval environment, as a fork's run waits for its approval. A single
-  # pull request runs only jobs on GitHub's hosted runners, so it starts at
-  # once. Main, the queue and forks never wait here.
+  # A pull request run that starts runner-billed jobs (a ci: label, or a
+  # batch's branch) waits until a maintainer approves it in the ci-approval
+  # environment, a fork's included: GitHub's own fork approval may already have
+  # been given for an earlier push, and a label added later starts RunsOn jobs
+  # running the fork's code. A single pull request runs only jobs on GitHub's
+  # hosted runners, so it starts at once, as does one below the top of its
+  # stack, which runs no suite whatever its labels (ci-scope's `lower`). Main
+  # and the queue never wait here.
   approval:
     name: Approve run
     if: >-
-      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event_name == 'pull_request' &&
+      (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size) &&
       (startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') ||
       contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:'))
     runs-on: ubuntu-latest
@@ -75,9 +86,12 @@ jobs:
   # The one approval covers every pull request workflow. CI (macOS), the quick
   # benchmark and the native consumer each ended waiting on it
   # (ci-approved.yml), so re-run the newest run of each that left that notice.
+  # A fork's run has a read-only token, so it re-runs nothing: a fork's other
+  # workflows each wait on the ci-approval environment themselves (ci-approved.yml).
   start-waiting:
     name: Start waiting workflows
     needs: approval
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -86,6 +100,7 @@ jobs:
     steps:
       - uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const sha = context.payload.pull_request.head.sha;
             const deadline = Date.now() + 10 * 60 * 1000;
@@ -103,7 +118,8 @@ jobs:
                 for (;;) {
                   const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...context.repo, run_id: run.id, filter: 'latest', per_page: 100 });
                   // ci-approved.yml's `check` job; its `gate` job (`Approve run`) runs only
-                  // for a single pull request, whose CI run starts no other workflow.
+                  // for a single pull request, whose CI run starts no other workflow, and
+                  // for a fork, whose CI run skips this job.
                   const gate = jobs.find((j) => j.name === 'Wait for CI approval / Check');
                   // The gate's check ends within seconds of the run starting; a skipped gate is a run that has none.
                   if (gate?.status === 'completed' && gate.conclusion !== 'skipped') {
@@ -134,7 +150,7 @@ jobs:
               }
               if (!found && unfinished) core.warning(`${workflow} run ${unfinished} did not finish; re-run it by hand`);
               if (!found) continue;
-              await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: found.id });
+              await github.rest.actions.reRunWorkflow({ ...context.repo, run_id: found.id, request: { retries: 0 } });
               core.info(`re-ran ${workflow} run ${found.id}`);
             }
 
@@ -152,6 +168,7 @@ jobs:
     steps:
       - uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const self = 'Stop at the first failure';
             // continue-on-error jobs: a failure there costs compile time, never the entry.
@@ -202,6 +219,9 @@ jobs:
       tree: ${{ steps.decide.outputs.tree }}
       heavy: ${{ steps.decide.outputs.heavy }}
       testo_clients: ${{ steps.decide.outputs.testo_clients }}
+      testo: ${{ steps.decide.outputs.testo }}
+      go: ${{ steps.decide.outputs.go }}
+      binaries: ${{ steps.decide.outputs.binaries }}
       testo_matrix: ${{ steps.decide.outputs.testo_matrix }}
       integration_matrix: ${{ steps.decide.outputs.integration_matrix }}
       io_variants: ${{ steps.decide.outputs.io_variants }}
@@ -215,17 +235,28 @@ jobs:
         env:
           COMPILER_CACHE: ${{ vars.COMPILER_CACHE }}
         with:
+          retries: 3
           script: |
             const pr = context.eventName === 'pull_request';
-            // A ci:<job> label on a pull request also runs that merge-queue job,
-            // and ci:full runs all of them. queue-failure-labels.yml adds the
-            // label of each job that ejected the pull request from the queue.
-            const labels = pr ? context.payload.pull_request.labels.map((l) => l.name) : [];
-            // A pull request runs only Merge gate's own review checks. The merge
-            // queue runs the suite for it, once per stack. A ci: label brings jobs
-            // back on the pull request. perf-pr.yml and native-consumer.yml repeat
-            // this predicate for their own suites.
-            const single = pr && !labels.some((l) => l.startsWith('ci:'));
+            // Only the top of a stack runs CI: a pull request below it is tested by
+            // the top's run, which holds its commits. Its labels count for nothing
+            // there, so a ci: label, or one queue-failure-labels.yml added, starts no
+            // suite on a lower pull request, whichever push or label event started it.
+            const stack = pr ? context.payload.pull_request.stack : null;
+            const lower = !!stack && stack.position < stack.size;
+            if (lower) core.info(`stack #${stack.number} pos ${stack.position}/${stack.size}: below the top, runs no suite`);
+            // A ci:<job> label on a pull request runs that merge-queue job alone, with
+            // only the builds it needs; ci:fast runs the fast checks on a single pull
+            // request; ci:full runs the whole suite, heavy jobs included.
+            // queue-failure-labels.yml adds the label of each job that ejected the
+            // pull request from the queue.
+            const labels = pr && !lower ? context.payload.pull_request.labels.map((l) => l.name) : [];
+            // A pull request runs Merge gate's own review checks and the cheap hosted
+            // checks every pull request gets, plus the jobs its ci:<job> labels name.
+            // The merge queue runs the suite for it, once per stack; ci:full brings it
+            // back on the pull request, at the top of its stack or in none. perf-pr.yml
+            // and native-consumer.yml repeat this predicate for their own suites.
+            const single = pr && (lower || !labels.includes('ci:full'));
             // The tree this run tests. A pull request run tests its head merged with
             // its base, which is not always the head's own tree.
             const tree = async (sha) => (await github.rest.git.getCommit({ ...context.repo, commit_sha: sha })).data.tree.sha;
@@ -311,55 +342,73 @@ jobs:
             core.setOutput('mirror', mirror ? String(mirror) : '');
             const heavy = !reused && (!pr || labels.includes('ci:full'));
             const want = (job) => heavy || labels.includes(`ci:${job}`);
-            // A labelled pull request runs its jobs wherever it sits in a stack. A
-            // single pull request, one in the middle of a stack included, runs no
-            // suite at all, so its position in the stack decides nothing.
+            // A pull request at the top of its stack, or in none, runs the suite for
+            // ci:full. A single pull request runs no suite, only the jobs its labels
+            // name; one below the top of a stack reads no labels at all.
             const full = !reused && !single;
             // Every gate below is a plain boolean, so a skipped job is a job the
-            // scope did not ask for, whenever it was skipped. `fast` is the cheap
-            // checks (lint, dependency checks, docs, OpenAPI); `full` is the tree
-            // jobs (unit tests, binaries, testo); `code_shape` the lint tools. A
-            // single pull request asks for none of them: only Merge gate's own
-            // checks, Format and scripts, and C API compatibility, which all
-            // compile nothing.
-            const fast = !reused && !single;
+            // scope did not ask for, whenever it was skipped. `fast` is the suite's
+            // quick checks (lint, dependency checks, docs, OpenAPI); `full` is the
+            // tree jobs (unit tests, binaries, testo), with `binaries`, `go` and
+            // `testo` set below for a labelled job too; `code_shape` the lint tools.
+            // A single pull request asks for none of them: besides Merge gate's own
+            // checks, Format and scripts, C API compatibility and the cheap CAR
+            // format check, it runs only the jobs its ci:<job> labels name. A pull
+            // request below the top of a stack reads no labels, so it runs those
+            // same checks and nothing else. `ci:fast` turns the fast checks on for
+            // a single pull request; its ci: label still waits for approval.
+            const fast = !reused && (!single || labels.includes('ci:fast'));
             const codeShape = !codeShapeReused && !single;
             core.setOutput('single', single ? 'true' : 'false');
             core.setOutput('fast', fast ? 'true' : 'false');
             core.setOutput('code_shape', codeShape ? 'true' : 'false');
             core.setOutput('full', full ? 'true' : 'false');
-            // A pull request that runs CI runs the fast checks (lint, dependency
-            // checks, docs, OpenAPI) and the tree jobs (unit tests, in-process
-            // testo); `ci:full` adds the heavy ones. The queue runs everything
-            // unless its tree already passed on the pull request.
+            // A batch runs the fast checks (lint, dependency checks, docs, OpenAPI)
+            // and the tree jobs (unit tests, in-process testo); `ci:full` runs those
+            // and the heavy ones. The queue runs everything unless its tree already
+            // passed on the pull request.
             // The `cache:kache` label runs this pull request's builds through kache
             // instead of sccache; the COMPILER_CACHE variable switches every run.
             core.setOutput('compiler_cache', labels.includes('cache:kache') ? 'kache' : (process.env.COMPILER_CACHE || 'sccache'));
             core.setOutput('heavy', heavy ? 'true' : 'false');
-            core.setOutput('run', JSON.stringify({
+            // Every pull request, including one below the top of its stack, checks
+            // the CAR backup sample on a hosted runner, so a stale sample fails the
+            // pull request rather than ejecting a queue group.
+            const run = {
               feature_checks: want('feature-checks'),
               feature_tests: want('feature-tests'),
               wasm: want('wasm'),
-              car_format: want('car-format'),
+              car_format: want('car-format') || pr,
               lean: want('lean'),
-              conformance: want('conformance'),
+              // The io variants are Conformance lanes, so their label runs Conformance.
+              conformance: want('conformance') || want('io-variants'),
               integration: want('integration'),
-            }));
+              go_convert: want('go-convert'),
+            };
+            core.setOutput('run', JSON.stringify(run));
 
             // A pull request runs testo through the in-process client, plain and
             // with every field indexed (the secondary-index multiplier), so a green
-            // pull request has run the scenarios; the queue runs every client. The
+            // pull request has run the scenarios; the queue runs every client. A
+            // single pull request labelled for a client runs that client alone. The
             // lanes a run does not ask for are named anyway: `include` must hold an
             // entry, and a job whose `if` is false never starts one.
             const indexedClient = 'in-process-secondary-index';
-            const testoClients = ['in-process', indexedClient, ...['rust-http', 'go-http', 'cli', 'legacy']
-              .filter((client) => want(`testo-${client}`))];
+            const extraClients = ['rust-http', 'go-http', 'cli', 'legacy'].filter((client) => want(`testo-${client}`));
+            const testo = full || extraClients.length > 0;
+            const testoClients = full || !testo ? ['in-process', indexedClient, ...extraClients] : extraClients;
             core.setOutput('testo_clients', testoClients.join(','));
             core.setOutput('testo_matrix', JSON.stringify({
               include: testoClients.map((client) => client === indexedClient
                 ? { client, defra_client: 'in-process', multipliers: 'secondary-index', shard: 1 }
                 : { client, defra_client: client, multipliers: '', shard: 1 }),
             }));
+            // The builds a labelled job needs when the suite itself does not run:
+            // testo and Integration take the Go binary; they and Conformance take
+            // the integration binaries.
+            core.setOutput('testo', testo ? 'true' : 'false');
+            core.setOutput('go', full || run.integration || run.go_convert || testo ? 'true' : 'false');
+            core.setOutput('binaries', full || run.conformance || run.integration || testo ? 'true' : 'false');
 
             const suites = [
               { suite: 'signed-docs', needs_go: false, multipliers: 'signed-docs' },
@@ -373,8 +422,11 @@ jobs:
             // go-compat is the suite that saves the integration cache.
             core.setOutput('integration_matrix', JSON.stringify({ include: suites }));
 
-            // The other nuclei io backends run in the merge queue and on main.
-            const ioVariants = [{ name: '', suffix: '', backend: '', recv: '' }];
+            // The other nuclei io backends run in the merge queue and on main. A
+            // pull request labelled ci:io-variants alone runs just those lanes. The
+            // default lane is named anyway when Conformance does not run: a matrix
+            // must hold an entry.
+            const ioVariants = want('conformance') || !want('io-variants') ? [{ name: '', suffix: '', backend: '', recv: '' }] : [];
             if (want('io-variants')) {
               ioVariants.push({ name: ' (epoll)', suffix: '-epoll', backend: 'epoll', recv: '' });
               ioVariants.push({ name: ' (no receive buffers)', suffix: '-no-recv-buffers', backend: '', recv: '0' });
@@ -427,7 +479,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2.2.0
         with:
           bun-version: 1.3.6
-      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts
+      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts ./.github/scripts/perf-pr.test.ts
       - run: python3 .github/scripts/test-ci-timings.py
       - run: python3 .github/scripts/test-kache-promote.py
       - run: cargo fmt --all -- --check
@@ -458,13 +510,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
+        with:
+          save: ${{ env.SAVE_CACHE == 'true' }}
       - run: cargo clippy --all --all-targets -- -D warnings
       - run: cargo clippy -p integration-test --features generator --bin gen_scenarios --tests -- -D warnings
       - name: Data path confinement
         env:
           CLIPPY_CONF_DIR: .github/clippy/data-path
         run: >-
-          cargo clippy --lib --no-deps
+          cargo clippy --lib --no-deps --features db/p2p
           -p storage -p datastore -p blockstore -p crdt -p defra-core -p query -p db
           -p acp -p zanzibar -p lens -p kms -p events
           -- -A clippy::all -D clippy::disallowed_methods
@@ -502,12 +557,20 @@ jobs:
               cargo clippy -p defra-node --features embedded-vera,p2p --all-targets -- -D warnings
               cargo clippy -p cli --features embedded-vera --all-targets -- -D warnings
               cargo clippy -p cli --features model-trace --all-targets -- -D warnings
+              cargo clippy -p vera-delegation --no-default-features --all-targets -- -D warnings
+              cargo test -p vera-delegation --no-default-features --lib
+              cargo test -p vera-delegation --features policy-cmd --lib
           - group: minimal
             commands: |
               cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings
+              cargo clippy -p defra-node --no-default-features --features native,http --all-targets -- -D warnings
               cargo clippy -p defra-node --no-default-features --features native,p2p --all-targets -- -D warnings
+              cargo clippy -p defra-pinc --lib -- -D warnings
+              cargo clippy -p defra-p2p-adapter --no-default-features --all-targets -- -D warnings
+              cargo clippy -p db --no-default-features --features native --all-targets -- -D warnings
+              cargo test -p db --no-default-features --features native --lib -- replace_late
+              cargo test -p db --no-default-features --features native,machine-code --test compiled_query_sharing
               cargo check -p p2p --no-default-features
-              cargo check -p db --no-default-features --features native
               cargo check -p defra-http --no-default-features --lib
           # The C API builds apart from the node, so it runs in a job of its own
           # rather than after the node's checks.
@@ -531,6 +594,7 @@ jobs:
         with:
           shared-key: feature
           save-if: ${{ env.SAVE_CACHE == 'true' && matrix.group == 'release' }}
+      - uses: ./.github/actions/cargo-deps
       - name: Run feature checks
         run: ${{ matrix.commands }}
 
@@ -546,6 +610,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
       - name: Check defra-node feature graph
         run: bash .github/scripts/assert-defra-node-graph.sh
 
@@ -568,6 +633,7 @@ jobs:
         with:
           shared-key: docs
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
       - name: Build docs with warnings denied
         env:
           RUSTDOCFLAGS: -D warnings
@@ -601,6 +667,7 @@ jobs:
         id: accept
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             let labels = [];
             if (context.eventName === 'pull_request') {
@@ -612,15 +679,32 @@ jobs:
               }
             }
             core.setOutput('accept', labels.includes('c-api:break') ? 'true' : 'false');
+      - name: Extract the base tree
+        # A scheduled or manual run has no base to compare against.
+        if: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          git fetch --depth=1 origin "$BASE"
+          mkdir -p "$RUNNER_TEMP/c-api-base"
+          git archive "$BASE" | tar -x -C "$RUNNER_TEMP/c-api-base"
+      - uses: ./.github/actions/cargo-deps
+        # Only the comparison step below runs cbindgen, and a scheduled or
+        # manual run has no base tree to generate the old header from.
+        if: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        with:
+          # cbindgen runs `cargo metadata --all-features` on the head tree and
+          # on the base tree; fetch the base tree's graph too when its lockfile
+          # differs from the head's.
+          extra-manifests: ${{ runner.temp }}/c-api-base/Cargo.toml
       - name: Check the C API against the base
         # A scheduled or manual run has no base to compare against.
         if: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           C_API_ACCEPT_BREAK: ${{ steps.accept.outputs.accept }}
-        run: |
-          git fetch --depth=1 origin "$BASE"
-          bash .github/scripts/check-c-api.sh "$BASE"
+          C_API_BASE_TREE: ${{ runner.temp }}/c-api-base
+        run: bash .github/scripts/check-c-api.sh "$BASE"
 
   # Mirrors `just check-openapi` and `just check-openapi-snapshot`: the served
   # HTTP document is generated from the current route table, and the Go document
@@ -637,6 +721,11 @@ jobs:
         with:
           shared-key: openapi
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
+        with:
+          # Hosted runners use GitHub's cache service, not RunsOn's S3 magic
+          # cache where lint-default saves; give them a cache of their own.
+          save: ${{ env.SAVE_CACHE == 'true' }}
       - name: Check the generated HTTP OpenAPI document
         run: bash .github/scripts/check-openapi.sh
       - name: Check the Go snapshot is Go's document at the pin
@@ -685,7 +774,7 @@ jobs:
   go-defradb:
     name: Go DefraDB binary
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.full == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.go == 'true' }}
     outputs:
       pin: ${{ steps.prepare.outputs.pin }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
@@ -748,10 +837,68 @@ jobs:
           path: target/go/defradb-action-gate
           retention-days: 1
 
+  # The Go converter's fixtures come from a real Go node at the pin, and the Go
+  # tests convert each archived store again and require the committed backup.
+  # Run here, before testo, so the Rust oracle tests read fixtures this run
+  # generated rather than the ones committed.
+  go-convert:
+    name: Go converter
+    needs: [ci-scope, go-defradb]
+    # `ci:go-convert` re-runs a queue failure of this job on its pull request
+    # (queue-failure-labels.yml adds it). It also runs whenever testo does,
+    # which needs its fixtures.
+    if: ${{ !cancelled() && !failure() && (fromJson(needs.ci-scope.outputs.run || '{}').go_convert == true || needs.ci-scope.outputs.testo == 'true') }}
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
+    timeout-minutes: 20
+    steps:
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          # tools/go-convert declares the pin's own `go 1.26.10`.
+          go-version: '1.26.10'
+      - name: Install zstd and jq
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd jq
+      # The migrated fixture's lens module is Rust built for wasm, so the
+      # fixtures the oracle reads are the ones this run generates.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: ./.github/actions/cargo-deps
+      - uses: ./.github/actions/compiler-cache
+        with:
+          cache: ${{ needs.ci-scope.outputs.compiler_cache }}
+          key: ${{ github.job }}-${{ strategy.job-index }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-defradb
+          path: target/go
+      # An artifact does not keep the executable bit.
+      - run: chmod +x target/go/defradb
+      - name: Build the converter and check it against its fixtures
+        working-directory: tools/go-convert
+        env:
+          DEFRA_GO_BINARY: ${{ github.workspace }}/target/go/defradb
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Generate the fixtures from the pinned node
+        working-directory: tools/go-convert
+        env:
+          DEFRA_GO_BINARY: ${{ github.workspace }}/target/go/defradb
+        run: ./fixtures.sh "$RUNNER_TEMP/fixtures"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: go-convert-fixtures
+          path: ${{ runner.temp }}/fixtures
+          retention-days: 1
+
   build-binaries:
     name: Build integration binaries
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.full == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.binaries == 'true' }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     steps:
       - uses: runs-on/action@v2
@@ -766,11 +913,15 @@ jobs:
         with:
           shared-key: integration-binaries
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
       - name: Build binaries
         run: |
           mkdir -p artifacts/ci
           cargo build -p cli --profile super-dev
           cp target/super-dev/defradb artifacts/ci/defradb
+          # The local import remote-ACP scenario launches a CLI built with Vera.
+          cargo build -p cli --profile super-dev --features vera
+          cp target/super-dev/defradb artifacts/ci/defradb-vera
       - uses: actions/upload-artifact@v7
         with:
           name: defra-ci-binaries
@@ -840,6 +991,7 @@ jobs:
         with:
           shared-key: integration-binaries
           save-if: false
+      - uses: ./.github/actions/cargo-deps
       - if: matrix.group == 'telemetry-cli'
         run: |
           cargo nextest run --cargo-profile super-dev -p telemetry --features otlp
@@ -847,18 +999,20 @@ jobs:
           cargo nextest run --cargo-profile super-dev -p cli --features embedded-vera --test embedded_vera --test embedded_vera_config --test vera_mode_signing
       - if: matrix.group == 'vera'
         run: |
-          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --test hosted_node --test node_placement
+          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --test hosted_node --test node_placement --test actor_keys --test embedded_node --test stopped_node_decisions
           cargo nextest run --cargo-profile super-dev -p defra-node --features embedded-vera,http --test embedded_vera
           # The create gate scenario runs on an in-process Vera node and needs no verad and no
           # CLI binary, so the nextest setup scripts are told not to build them.
           DEFRA_RUST_BINARY=/usr/bin/false DEFRA_VERA_BINARY=/usr/bin/false \
             cargo nextest run --cargo-profile super-dev -p integration-test --test vera -E 'test(/^create_gate::/)'
           cargo nextest run --cargo-profile super-dev -p defra-node --features embedded-vera,p2p --test embedded_vera_replication
-      # Ignored for its length: a node runs past its retained history for minutes.
+      # Long-running history and cold-restart checks.
       - if: matrix.group == 'vera' && github.event_name == 'schedule'
         run: |
           cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --run-ignored only \
             -E 'test(=host::pruned_tests::a_device_request_names_the_genesis_after_block_one_is_pruned)'
+          cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --test hosted_node --run-ignored only \
+            -E 'test(=a_cold_host_verifies_committee_history_before_its_first_device_change)'
       - if: matrix.group == 'vera'
         # A purge of `defradb start` resets the embedded Vera node too; the
         # testo test skips under a defradb built without the feature.
@@ -870,7 +1024,7 @@ jobs:
           DEFRA_CLIENT: rust-http
       - if: matrix.group == 'p2p'
         run: |
-          cargo nextest run --cargo-profile super-dev -p defra-node --features p2p
+          cargo nextest run --cargo-profile super-dev -p defra-node --features p2p,pinc-hub
 
   wasm-check:
     name: WASM Build Check
@@ -893,6 +1047,7 @@ jobs:
         with:
           shared-key: wasm
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
       - name: Isolate the WASM dependency graph
         run: sed -i '/"tools\/defra-harness"/d; /"tools\/integration-test"/d; /"tools\/ffi-test"/d; /"proofs"/d' Cargo.toml
       - name: Clippy (wasm32)
@@ -904,16 +1059,22 @@ jobs:
       - name: Check the backup codec builds without zstd (wasm32)
         run: cargo check -p car --target wasm32-unknown-unknown
       - name: Install wasm-pack
+        env:
+          # cargo-install tools are not in the dependency source cache.
+          CARGO_NET_OFFLINE: 'false'
         run: command -v wasm-pack >/dev/null 2>&1 || cargo install wasm-pack --locked
       - name: Build WASM
-        run: >-
-          CARGO_PROFILE_RELEASE_OPT_LEVEL=z
-          wasm-pack build crates/surfaces/wasm --release --target web --out-dir ../../../pkg/wasm
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: --cfg getrandom_backend="wasm_js" -C target-feature=+simd128 -C opt-level=z
+        run: wasm-pack build crates/surfaces/wasm --release --target web --out-dir ../../../pkg/wasm
       - uses: browser-actions/setup-firefox@0bc507ddf224827e3b1af68e014d5e42ab93e795 # v1
       - uses: browser-actions/setup-geckodriver@eb8b0670366f719ca31703766a8cb7e3ea2c56ed # v0.0.0
         with:
           geckodriver-version: '0.37.1'
       - name: Install lockfile-matched wasm-bindgen-cli
+        env:
+          CARGO_NET_OFFLINE: 'false'
         run: |
           VER="$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/[",]/,""); print $3; exit}' Cargo.lock)"
           test -n "$VER"
@@ -932,15 +1093,19 @@ jobs:
   # A backup file is a CAR a go-car reader must accept and a zstd reader must
   # decompress: the sample the crate writes is decompressed with `zstd -d` and
   # listed with go-car's `car`, and the block count must be the one the sample
-  # test asserts. Cheap on purpose: one test, one Go install, no node.
+  # test asserts. Cheap on purpose: one test, one Go install, no node, so every
+  # pull request runs it, a single one included.
   car-format:
     name: CAR format check
     needs: ci-scope
     if: ${{ !cancelled() && !failure() && fromJson(needs.ci-scope.outputs.run).car_format }}
     runs-on: ubuntu-latest
+    env:
+      GO_CAR_VERSION: v0.0.0-20251008063306-8a3d8c3186dd
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cargo-deps
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -948,10 +1113,36 @@ jobs:
         with:
           # The go-car command module declares `go 1.23.10`.
           go-version: '1.26'
+      - name: Restore go-car
+        id: go-car-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/bin/car
+          key: go-car-${{ runner.os }}-${{ env.GO_CAR_VERSION }}
       - name: Install zstd
         run: command -v zstd >/dev/null 2>&1 || sudo apt-get install -y zstd
       - name: Install go-car
-        run: go install github.com/ipld/go-car/cmd/car@v0.0.0-20251008063306-8a3d8c3186dd
+        if: steps.go-car-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # sum.golang.org is fetched on a miss; retry a transient fetch failure.
+          delays=(10 30)
+          for attempt in 0 1 2; do
+            if go install "github.com/ipld/go-car/cmd/car@${GO_CAR_VERSION}"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 2 ]; then
+              echo "::warning::go install go-car failed (attempt $((attempt + 1))/3); retrying in ${delays[$attempt]}s"
+              sleep "${delays[$attempt]}"
+            fi
+          done
+          exit 1
+      - name: Save go-car
+        if: env.SAVE_CACHE == 'true' && steps.go-car-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/go/bin/car
+          key: ${{ steps.go-car-cache.outputs.cache-primary-key }}
       - name: Write the sample backup
         env:
           CAR_SAMPLE_OUT: ${{ runner.temp }}/sample.car
@@ -1034,6 +1225,7 @@ jobs:
         with:
           shared-key: lean-conformance
           save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
       - name: Build Lean proofs
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1
         with:
@@ -1052,7 +1244,7 @@ jobs:
       # and rebuild the shared crates each time.
       - name: Check model bindings and Lean-to-Rust conformance
         run: |
-          cargo nextest run --no-fail-fast --run-ignored all \
+          cargo nextest run --no-fail-fast --run-ignored all --features db/p2p \
             -p query -p p2p -p db -p defra-http -p defra-node -p acp -p conformance \
             --lib --test storage_failure --test block --test merge --test projection_scope --test lean_conformance \
             -E '
@@ -1109,6 +1301,7 @@ jobs:
         with:
           shared-key: integration
           save-if: false
+      - uses: ./.github/actions/cargo-deps
       - uses: actions/download-artifact@v8
         with:
           name: defra-ci-binaries
@@ -1157,6 +1350,7 @@ jobs:
         with:
           shared-key: integration
           save-if: ${{ env.SAVE_CACHE == 'true' && matrix.suite == 'go-compat' }}
+      - uses: ./.github/actions/cargo-deps
       - uses: actions/download-artifact@v8
         with:
           name: defra-ci-binaries
@@ -1259,7 +1453,7 @@ jobs:
   testo-archive:
     name: Build testo archive
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.full == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.testo == 'true' }}
     timeout-minutes: 30
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     steps:
@@ -1278,6 +1472,7 @@ jobs:
         with:
           shared-key: integration
           save-if: false
+      - uses: ./.github/actions/cargo-deps
       - name: Archive the test binaries
         run: >-
           cargo nextest archive --cargo-profile super-dev -p integration-test
@@ -1291,8 +1486,8 @@ jobs:
 
   testo:
     name: ${{ matrix.client == 'legacy' && 'Legacy integration binaries' || format('Testo ({0})', matrix.client) }}
-    needs: [ci-scope, build-binaries, go-defradb, testo-archive]
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.full == 'true' }}
+    needs: [ci-scope, build-binaries, go-defradb, go-convert, testo-archive]
+    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.testo == 'true' }}
     runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
     timeout-minutes: 90
     strategy:
@@ -1303,6 +1498,7 @@ jobs:
       matrix: ${{ fromJson(needs.ci-scope.outputs.testo_matrix) }}
     env:
       DEFRA_RUST_BINARY: ${{ github.workspace }}/target/ci/defradb
+      DEFRA_VERA_BINARY: ${{ github.workspace }}/target/ci/defradb-vera
       DEFRA_MULTIPLIERS: ${{ matrix.multipliers || '' }}
       DEFRA_E2E_KEEP: '1'
       # A failing scenario shows its in-process nodes' P2P trace.
@@ -1327,6 +1523,7 @@ jobs:
       - uses: runs-on/action@v2
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cargo-deps
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -1341,6 +1538,11 @@ jobs:
         with:
           name: go-defradb
           path: target/go
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-convert-fixtures
+          path: ${{ runner.temp }}/convert-fixtures
+      - run: echo "DEFRA_CONVERT_FIXTURES=$RUNNER_TEMP/convert-fixtures" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v8
         if: matrix.client == 'go-http'
         with:
@@ -1358,7 +1560,7 @@ jobs:
           DEFRA_CLIENT_NAME: ${{ matrix.defra_client }}
           PIN: ${{ needs.go-defradb.outputs.pin }}
         run: |
-          chmod +x target/ci/defradb
+          chmod +x target/ci/defradb target/ci/defradb-vera
           DIR="$HOME/.cache/defra-harness/$PIN"
           mkdir -p "$DIR"
           install -m 755 target/go/defradb "$DIR/defradb"
@@ -1428,7 +1630,7 @@ jobs:
     needs: [ci-scope, testo-archive, testo]
     # Runs whenever testo should have, so a failed archive build, which skips
     # every shard, still shows up here as a failed summary.
-    if: always() && needs.ci-scope.outputs.full == 'true'
+    if: always() && needs.ci-scope.outputs.testo == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1459,14 +1661,18 @@ jobs:
           exit $status
 
       # A pull request from a fork runs with a read-only token, so the table
-      # stays in the step summary there.
-      - name: Comment on the pull request
+      # stays in the step summary there. The lookup and the update are safe to
+      # retry; the create re-looks for the marker before retrying, since a
+      # retried POST can post the table twice.
+      - name: Find the pull request's summary comment
+        id: summary-comment
         if: >-
           always() && hashFiles('testo-summary.md') != '' && (github.event_name == 'merge_group'
           || (github.event_name == 'pull_request'
           && github.event.pull_request.head.repo.full_name == github.repository))
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const table = require('fs').readFileSync('testo-summary.md', 'utf8');
             const marker = '<!-- defradb-testo-summary -->';
@@ -1481,13 +1687,64 @@ jobs:
             const sha = queue ? context.payload.merge_group.head_sha : context.payload.pull_request.head.sha;
             const source = queue ? 'the merge queue run' : 'this pull request run (${{ needs.ci-scope.outputs.testo_clients }}; the merge queue runs every client)';
             const body = `${marker}\n# Testo summary\n\nFrom [${source}](${run}) on \`${sha.slice(0, 9)}\`.\n\n${table}`;
-            const { owner, repo } = context.repo;
-            const existing = (await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number }))
+            require('fs').writeFileSync('testo-comment.md', body);
+            const existing = (await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number }))
               .find(c => c.body && c.body.includes(marker));
-            if (existing) {
-              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
-            } else {
-              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            core.setOutput('issue_number', String(issue_number));
+            core.setOutput('comment_id', existing ? String(existing.id) : '');
+      - name: Update the summary comment
+        if: always() && steps.summary-comment.outcome == 'success' && steps.summary-comment.outputs.comment_id != ''
+        uses: actions/github-script@v9
+        env:
+          COMMENT_ID: ${{ steps.summary-comment.outputs.comment_id }}
+        with:
+          retries: 3
+          script: |
+            const body = require('fs').readFileSync('testo-comment.md', 'utf8');
+            await github.rest.issues.updateComment({ ...context.repo, comment_id: Number(process.env.COMMENT_ID), body });
+      - name: Create the summary comment
+        if: always() && steps.summary-comment.outcome == 'success' && steps.summary-comment.outputs.comment_id == ''
+        uses: actions/github-script@v9
+        env:
+          ISSUE_NUMBER: ${{ steps.summary-comment.outputs.issue_number }}
+        with:
+          script: |
+            const body = require('fs').readFileSync('testo-comment.md', 'utf8');
+            const marker = '<!-- defradb-testo-summary -->';
+            const issue_number = Number(process.env.ISSUE_NUMBER);
+            const transient = (error) => error.status === undefined || error.status === 429 || error.status >= 500;
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            // Retries a read or an idempotent write on a transient error.
+            const retry = async (request) => {
+              for (let attempt = 0; ; attempt++) {
+                try {
+                  return await request();
+                } catch (error) {
+                  if (!transient(error) || attempt === 3) throw error;
+                  await sleep((attempt + 1) ** 2 * 1000);
+                }
+              }
+            };
+            const existing = () => retry(async () =>
+              (await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number }))
+                .find((c) => c.body && c.body.includes(marker)));
+            // A create POST is not idempotent: a 5xx after GitHub stored the
+            // comment would duplicate it on a plain retry. Back off first, then
+            // look the marker up (the POST may land during the backoff) and
+            // update the comment if it did, otherwise retry the POST.
+            for (let attempt = 0; ; attempt++) {
+              try {
+                await github.rest.issues.createComment({ ...context.repo, issue_number, body });
+                return;
+              } catch (error) {
+                if (!transient(error) || attempt === 3) throw error;
+                await sleep((attempt + 1) ** 2 * 1000);
+                const landed = await existing();
+                if (landed) {
+                  await retry(() => github.rest.issues.updateComment({ ...context.repo, comment_id: landed.id, body }));
+                  return;
+                }
+              }
             }
 
   # The one required check besides Validate title. A job passes when it
@@ -1508,6 +1765,7 @@ jobs:
       - lint
       - unit-tests
       - go-defradb
+      - go-convert
       - build-binaries
       - wizard
       - build
@@ -1538,6 +1796,7 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const decision = new Map();
             const reviews = await github.paginate(github.rest.pulls.listReviews, {
@@ -1569,6 +1828,7 @@ jobs:
         env:
           TOP: ${{ needs.ci-scope.outputs.mirror }}
         with:
+          retries: 3
           script: |
             const top = Number(process.env.TOP);
             const own = Number(context.payload.merge_group.head_ref.match(/\/pr-(\d+)-[0-9a-f]+$/)[1]);
@@ -1644,7 +1904,9 @@ jobs:
           FAST: ${{ needs.ci-scope.outputs.fast }}
           HEAVY: ${{ needs.ci-scope.outputs.heavy }}
           TREE: ${{ needs.ci-scope.outputs.tree }}
-          RUN_TESTO: ${{ needs.ci-scope.outputs.full }}
+          RUN_TESTO: ${{ needs.ci-scope.outputs.testo }}
+          RUN_GO: ${{ needs.ci-scope.outputs.go }}
+          RUN_BINARIES: ${{ needs.ci-scope.outputs.binaries }}
           RUN_CODE_SHAPE: ${{ needs.ci-scope.outputs.code_shape }}
           RUN_FORMAT: ${{ needs.ci-scope.outputs.single == 'true' || needs.ci-scope.outputs.fast == 'true' }}
           CHANGES_REQUESTED: ${{ steps.reviews.outputs.changes_requested }}
@@ -1657,6 +1919,7 @@ jobs:
           RUN_LEAN: ${{ fromJson(needs.ci-scope.outputs.run || '{}').lean }}
           RUN_CONFORMANCE: ${{ fromJson(needs.ci-scope.outputs.run || '{}').conformance }}
           RUN_INTEGRATION: ${{ fromJson(needs.ci-scope.outputs.run || '{}').integration }}
+          RUN_GO_CONVERT: ${{ fromJson(needs.ci-scope.outputs.run || '{}').go_convert }}
           CI_SCOPE: ${{ needs.ci-scope.result }}
           CODE_SHAPE: ${{ needs.code-shape.result }}
           FORMAT: ${{ needs.format.result }}
@@ -1669,6 +1932,7 @@ jobs:
           LINT: ${{ needs.lint.result }}
           UNIT_TESTS: ${{ needs.unit-tests.result }}
           GO_DEFRADB: ${{ needs.go-defradb.result }}
+          GO_CONVERT: ${{ needs.go-convert.result }}
           BUILD_BINARIES: ${{ needs.build-binaries.result }}
           WIZARD: ${{ needs.wizard.result }}
           BUILD: ${{ needs.build.result }}
@@ -1705,8 +1969,9 @@ jobs:
           check "OpenAPI snapshot" "$OPENAPI_SNAPSHOT" "$FAST"
           check "Lint" "$LINT" "$FAST"
           check "Unit tests" "$UNIT_TESTS" "$FULL"
-          check "Go DefraDB binary" "$GO_DEFRADB" "$FULL"
-          check "Build integration binaries" "$BUILD_BINARIES" "$FULL"
+          check "Go DefraDB binary" "$GO_DEFRADB" "$RUN_GO"
+          check "Go converter" "$GO_CONVERT" "$RUN_GO_CONVERT"
+          check "Build integration binaries" "$BUILD_BINARIES" "$RUN_BINARIES"
           check "Wizard" "$WIZARD" "$FULL"
           check "Build & Test" "$BUILD" "$FULL"
           check "Feature tests" "$FEATURE_TESTS" "$RUN_FEATURE_TESTS"
@@ -1730,7 +1995,7 @@ jobs:
           # A single pull request runs none of the suite, so the gate says so
           # rather than leaving the skipped checks unexplained.
           if [ "$failed" = 0 ] && [ "$SINGLE" = true ]; then
-            echo "::notice title=Single pull request::the suite runs in the merge queue, once for the stack carrying this pull request; add ci:full to run it here"
+            echo "::notice title=Single pull request::the suite runs in the merge queue, once for the stack carrying this pull request; add ci:full to the top of its stack, or here when it is in none, to run it"
           fi
           # The notice names the tree this run tested; a queue entry with that tree skips the heavy suite.
           if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ]; then

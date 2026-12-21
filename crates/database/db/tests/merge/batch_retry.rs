@@ -9,6 +9,7 @@ fn a_batch_retry_discards_uncommitted_wakes() {
             blocks: vec![block],
             retry_deks: vec![retry_decryption_keys()],
             prefetch_requested: vec![Arc::new(AtomicBool::new(false))],
+            restore: false,
         })
     }))
     .unwrap();

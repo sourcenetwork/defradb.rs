@@ -1,5 +1,5 @@
 //! The account's devices, changed while the active device runs: a laptop
-//! that starts as the deployment's only device on a port the system picks,
+//! that starts as the deployment's only device on a reserved loopback port,
 //! and a phone the host adds later, which catches up from the address the
 //! laptop reports without the laptop restarting. A device removed from the
 //! list is cut off; one the host listed while the laptop ran is still
@@ -9,14 +9,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use defra_node::vera_embedded::{
-    Device, DeviceKey, DeviceRefusal, Error as VeraError, HostError, SoloDeployment, Switching,
+    Device, DeviceKey, DeviceRefusal, Error as VeraError, HostError, Switching,
 };
 use defra_node::{EmbeddedVeraDevice, Error, Node};
 use vera::vera_rs::RpcTransport as _;
 
-use super::switching::{
-    bound, certify, device, eventually, identity, listing, until_settled, vera, NOBODY, PICKED,
-};
+use super::switching::{bound, certify, device, eventually, until_settled, vera, NOBODY};
 use super::{create_user, created, reads_doc, users, POLICY};
 
 /// How long a device the active one no longer lists is watched for a block.
@@ -39,25 +37,24 @@ fn refusal(result: defra_node::Result<()>) -> DeviceRefusal {
     }
 }
 
-/// The laptop, active and listing no device, on a port the system picks and
-/// reports.
-pub(super) async fn laptop(directory: &Path, deployment: &SoloDeployment, key: &DeviceKey) -> Node {
+/// The laptop, active and listing no device, on a reserved loopback port.
+pub(super) async fn laptop(directory: &Path, deployment: &[u8], key: &DeviceKey) -> Node {
     device(
         directory,
         42,
         EmbeddedVeraDevice::Active {
-            deployment: Box::new(deployment.clone()),
+            record: Some(deployment.to_vec()),
             switching: Some(Switching::new(key.clone(), Vec::new())),
         },
     )
     .await
 }
 
-/// The phone, a backup of the laptop at `laptop`, on a port the system picks
-/// and reports: [`bound`] says where it bound, for the laptop to list.
+/// The phone, a backup of the laptop at `laptop`, on a reserved loopback
+/// port and reports: [`bound`] says where it bound, for the laptop to list.
 pub(super) async fn phone(
     directory: &Path,
-    deployment: &SoloDeployment,
+    deployment: &[u8],
     key: &DeviceKey,
     laptop: Device,
 ) -> Node {
@@ -65,7 +62,7 @@ pub(super) async fn phone(
         directory,
         43,
         EmbeddedVeraDevice::Backup {
-            record: deployment.record().to_vec(),
+            record: deployment.to_vec(),
             active: laptop.address,
             switching: Some(Switching::new(key.clone(), vec![laptop])),
         },
@@ -107,10 +104,10 @@ fn a_backup_added_at_runtime_catches_up_and_a_removed_one_is_cut_off() {
             DeviceKey::generate().unwrap(),
             DeviceKey::generate().unwrap(),
         ];
-        let deployment = listing(&[&keys[0]]).deal(PICKED).expect("deployment");
+        let deployment = super::home::deal(&[(&keys[0], directories[0].path())]);
         let laptop = laptop(directories[0].path(), &deployment, &keys[0]).await;
         let address = bound(&laptop);
-        assert_ne!(address.port(), 0, "the port the system chose");
+        assert_ne!(address.port(), 0, "the node bound a port");
 
         // The phone's address is a placeholder until its node binds one: the
         // laptop takes it by key, and is told where it bound once it runs.
@@ -199,9 +196,10 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
             DeviceKey::generate().unwrap(),
             DeviceKey::generate().unwrap(),
         ];
-        let deployment = listing(&[&keys[0], &keys[1]])
-            .deal(PICKED)
-            .expect("deployment");
+        let deployment = super::home::deal(&[
+            (&keys[0], directories[0].path()),
+            (&keys[1], directories[1].path()),
+        ]);
         let laptop = laptop(directories[0].path(), &deployment, &keys[0]).await;
         let address = bound(&laptop);
         laptop
@@ -236,7 +234,7 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
         let change = until_settled(|| vera(&laptop).hand_over(&successor)).await;
         let certificate = certify(change);
         phone
-            .take_over_embedded_vera(deployment.keys().clone(), certificate.clone())
+            .take_over_embedded_vera(certificate.clone())
             .await
             .expect("the phone takes over");
         let discarded = vera(&laptop).follow(certificate).await.expect("follow");
@@ -254,7 +252,7 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
         let change = until_settled(|| vera(&phone).hand_over(&successor)).await;
         let certificate = certify(change);
         laptop
-            .take_over_embedded_vera(deployment.keys().clone(), certificate.clone())
+            .take_over_embedded_vera(certificate.clone())
             .await
             .expect("the laptop takes over again");
         vera(&phone).follow(certificate).await.expect("follow");
@@ -273,7 +271,7 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
         let change = until_settled(|| vera(&laptop).hand_over(&successor)).await;
         let certificate = certify(change);
         phone
-            .take_over_embedded_vera(deployment.keys().clone(), certificate.clone())
+            .take_over_embedded_vera(certificate.clone())
             .await
             .expect("the phone takes over again");
         vera(&laptop).follow(certificate).await.expect("follow");
@@ -285,20 +283,18 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
     .unwrap();
 }
 
-/// A device whose host holds the key material and passes no switching is a
-/// lone validator: a device listed at runtime is refused, and the node goes
-/// on finalizing.
+/// An active device that passes no switching is a lone validator: a device
+/// listed at runtime is refused, and the node goes on finalizing.
 #[test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
-fn a_host_held_lone_validator_refuses_devices_and_runs_on() {
+fn a_lone_active_device_refuses_devices_and_runs_on() {
     workers::block_on(async {
         let directory = tempfile::tempdir().unwrap();
-        let deployment = identity().deal(PICKED).expect("deployment");
         let alone = device(
             directory.path(),
             42,
             EmbeddedVeraDevice::Active {
-                deployment: Box::new(deployment),
+                record: None,
                 switching: None,
             },
         )

@@ -45,18 +45,15 @@ impl FieldQuery {
 ///
 /// * `store` - The datastore to write to
 /// * `artifacts` - Artifacts to store
-pub async fn store_artifacts<S>(store: &mut S, artifacts: &[Artifact]) -> crate::Result<()>
-where
-    S: Writer,
-{
+pub async fn store_artifacts(store: &mut dyn Writer, artifacts: &[Artifact]) -> crate::Result<()> {
     store_artifacts_se(store, artifacts)
         .await
         .map_err(crate::Error::SeArtifactStorage)
 }
-pub(crate) async fn store_artifacts_se<S>(store: &mut S, artifacts: &[Artifact]) -> Result<()>
-where
-    S: Writer,
-{
+pub(crate) async fn store_artifacts_se(
+    store: &mut dyn Writer,
+    artifacts: &[Artifact],
+) -> Result<()> {
     for artifact in artifacts {
         let key = DatastoreSE::new(
             &artifact.collection_id,
@@ -86,26 +83,20 @@ where
 /// # Returns
 ///
 /// Document IDs that match all queries.
-pub async fn fetch_doc_ids<S>(
-    store: &S,
+pub async fn fetch_doc_ids(
+    store: &dyn Reader,
     collection_id: &str,
     queries: &[FieldQuery],
-) -> crate::Result<Vec<String>>
-where
-    S: Reader,
-{
+) -> crate::Result<Vec<String>> {
     fetch_doc_ids_se(store, collection_id, queries)
         .await
         .map_err(crate::Error::SeArtifactStorage)
 }
-pub(crate) async fn fetch_doc_ids_se<S>(
-    store: &S,
+pub(crate) async fn fetch_doc_ids_se(
+    store: &dyn Reader,
     collection_id: &str,
     queries: &[FieldQuery],
-) -> Result<Vec<String>>
-where
-    S: Reader,
-{
+) -> Result<Vec<String>> {
     if queries.is_empty() {
         return Ok(Vec::new());
     }

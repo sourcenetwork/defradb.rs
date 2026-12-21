@@ -139,10 +139,7 @@ fn trace_admit(
     );
 }
 
-impl<B> SyncManager<B>
-where
-    B: Blockstore + 'static,
-{
+impl SyncManager {
     /// The handler holds its lane slot and the CID guard, so it never waits
     /// for room in the merge loop's channel: a full channel drops the report.
     fn emit_sync_error(&self, cid: &Cid, error: &Error) -> Result<()> {
@@ -378,6 +375,12 @@ where
 
         let announced_block_kind = announced_block_kind(&msg.block);
         let head_priority = announced_block_kind.priority();
+        // Refusing a reserved priority needs neither capacity bookkeeping
+        // nor a content hash. No bytes are accepted on this path.
+        if head_priority == Some(u64::MAX) {
+            tracing::debug!(claimed_cid = %cid, "Refused pushed head with reserved priority");
+            return Err(Error::UnadvanceablePriority);
+        }
         // An already owned head, one taking over its scope's slot, or one
         // that fits in the durable store alone need not compete for a new
         // resident slot. For other pushes at capacity, either the resident
@@ -418,14 +421,24 @@ where
         let retained = if cheap {
             false
         } else {
-            let evidence = if announced_block_kind == AnnouncedBlockKind::Descendant {
-                Ok(false)
-            } else {
+            let probe = self.awaits_block(cid, &msg.collection_id).await;
+            let evidence = if matches!(probe, Ok(false) | Err(Error::PendingDagLookupInconclusive))
+                && announced_block_kind != AnnouncedBlockKind::Descendant
+            {
                 self.has_quarantine_evidence(cid).await
+            } else {
+                Ok(false)
             };
-            match (self.awaits_block(cid, &msg.collection_id).await, evidence) {
+            match (probe, evidence) {
                 (Ok(true), _) => false,
                 (Ok(false) | Err(Error::PendingDagLookupInconclusive), Ok(true)) => true,
+                // Only this error reaches durable gossip deferral. A failed
+                // evidence read must not replace the inconclusive probe.
+                (Err(Error::PendingDagLookupInconclusive), _) => {
+                    self.diagnostics.record_pending_dag_lookup_inconclusive();
+                    tracing::debug!(%cid, collection_id = %msg.collection_id, "Deferring inconclusive pending DAG lookup");
+                    return Err(Error::PendingDagLookupInconclusive);
+                }
                 (Err(error), _) | (Ok(false), Err(error)) => return Err(error),
                 (Ok(false), Ok(false)) => {
                     self.diagnostics.record_pending_dag_capacity_shed();
@@ -489,8 +502,12 @@ where
             self.emit_sync_error(cid, &e)?;
             return Err(e);
         }
-        let walk =
-            find_all_missing_links(self.blockstore.as_ref(), &msg.block, &self.diagnostics).await;
+        let walk = find_all_missing_links(
+            self.blockstore.inner().as_ref(),
+            &msg.block,
+            &self.diagnostics,
+        )
+        .await;
         // A failed walk says nothing about the whole frontier: the root stays
         // eligible for a link it could not enumerate.
         let omitted_links = walk.is_err();
@@ -960,6 +977,7 @@ where
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -983,6 +1001,13 @@ pub(super) mod tests {
     pub(crate) struct BlockingPendingDagStore {
         inner: PendingDagStore,
         refused: Option<Cid>,
+        /// When true, the refused root's first registration fails and the
+        /// next passes through, modeling a transient storage failure.
+        fail_once: bool,
+        failed: AtomicBool,
+        /// When true, every registration waits for `register_release`,
+        /// whatever root it names.
+        block_all: bool,
         pub(crate) register_entered: Notify,
         pub(crate) register_release: Notify,
     }
@@ -992,14 +1017,36 @@ pub(super) mod tests {
             Self {
                 inner: PendingDagStore::new(store),
                 refused: None,
+                fail_once: false,
+                failed: AtomicBool::new(false),
+                block_all: false,
                 register_entered: Notify::new(),
                 register_release: Notify::new(),
+            }
+        }
+
+        /// Holds every registration until the test releases it, so a caller
+        /// can prove it returned without waiting for replay storage.
+        pub(crate) fn blocking_all(store: Arc<RegolithStore>) -> Self {
+            Self {
+                block_all: true,
+                ..Self::new(store)
             }
         }
 
         fn refusing(store: Arc<RegolithStore>, root: Cid) -> Self {
             Self {
                 refused: Some(root),
+                ..Self::new(store)
+            }
+        }
+
+        /// Holds and refuses the root's first registration, then lets later
+        /// registrations through.
+        pub(crate) fn refusing_once(store: Arc<RegolithStore>, root: Cid) -> Self {
+            Self {
+                refused: Some(root),
+                fail_once: true,
                 ..Self::new(store)
             }
         }
@@ -1013,12 +1060,21 @@ pub(super) mod tests {
             registration: Registration<'_>,
             view: &Arc<PersistedView>,
         ) -> Result<Admission> {
-            if self.refused.is_some_and(|root| root != registration.root) {
+            if self.refused.is_some_and(|root| root == registration.root)
+                && self.fail_once
+                && self.failed.load(Ordering::SeqCst)
+            {
+                return self.inner.register(registration, view).await;
+            }
+            if !self.block_all && self.refused.is_some_and(|root| root != registration.root) {
                 return self.inner.register(registration, view).await;
             }
             self.register_entered.notify_one();
             self.register_release.notified().await;
             if self.refused.is_some() {
+                if self.fail_once {
+                    self.failed.store(true, Ordering::SeqCst);
+                }
                 return Err(Error::Storage("registration refused".to_string()));
             }
             self.inner.register(registration, view).await
@@ -1178,6 +1234,72 @@ pub(super) mod tests {
         let bytes = block.to_dag_cbor().expect("encode composite block");
         let cid = block.generate_cid().expect("generate composite cid");
         (cid, bytes)
+    }
+
+    #[nuclei::test]
+    #[mantra_macros::req_test("defra.document.block_priority_reserved")]
+    async fn a_reserved_priority_head_is_refused_before_storage() {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let peer_state = Arc::new(PeerStateTracker::new());
+        let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+        let (root, bytes) = composite_with_priority(u64::MAX, "name");
+        let msg = make_broadcast("doc123", root, bytes, "collection1");
+
+        let result = manager
+            .process_pushlog(&msg, Some("peer-1"), true, None)
+            .await;
+
+        assert!(
+            matches!(result, Err(Error::UnadvanceablePriority)),
+            "{result:?}"
+        );
+        assert!(!manager.blockstore.has(&root).await.unwrap());
+        assert_eq!(manager.pending_dag_count(), 0);
+    }
+
+    #[nuclei::test]
+    #[mantra_macros::req_test("defra.document.block_priority_reserved")]
+    async fn a_reserved_head_does_not_evict_expired_pending_work() {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let peer_state = Arc::new(PeerStateTracker::new());
+        let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+        let (old, bytes) = composite_with_priority(1, "old");
+        manager
+            .process_pushlog(
+                &make_broadcast("doc123", old, bytes, "collection1"),
+                Some("peer-1"),
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        // Model an unacknowledged registration already past its TTL.
+        manager.pending_dags.update(|pending| {
+            let dag = pending.get_mut(&old).unwrap();
+            dag.is_recovery_registered = false;
+            dag.inserted_at =
+                web_time::Instant::now() - manager.pending_dag_ttl - Duration::from_secs(1);
+        });
+
+        let (reserved, bytes) = composite_with_priority(u64::MAX, "new");
+        let result = manager
+            .process_pushlog(
+                &make_broadcast("doc456", reserved, bytes, "collection1"),
+                Some("peer-2"),
+                false,
+                None,
+            )
+            .await;
+        assert!(matches!(result, Err(Error::UnadvanceablePriority)));
+        assert_eq!(manager.pending_dag_cids(), [old]);
+        assert_eq!(manager.diagnostics().snapshot().pending_dag_expired, 0);
+
+        // The same entry really is evicted by the next capacity check.
+        assert!(manager.can_process_pushlog(&reserved));
+        assert!(manager.pending_dag_cids().is_empty());
+        assert_eq!(manager.diagnostics().snapshot().pending_dag_expired, 1);
     }
 
     /// A head retires its scope's current head only when it links it as a

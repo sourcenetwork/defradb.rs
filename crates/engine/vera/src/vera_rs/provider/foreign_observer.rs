@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use acp_light_client::{AcpLightClient, SyncState};
-use vera_domain::ConsensusPublicKey;
 
 use super::super::genesis;
 use super::super::lineage::{Lineage, Revision};
@@ -25,7 +24,6 @@ pub(super) const ANCHOR_STRIDE: u64 = 4;
 pub(super) struct Observed {
     pub(super) light_client: Arc<AcpLightClient>,
     pub(super) lineage: Arc<Lineage>,
-    pub(super) trusted: ConsensusPublicKey,
     pub(super) genesis_id: [u8; 32],
     pub(super) served: Arc<AtomicU8>,
     pub(super) last_invalidation_height: Arc<AtomicU64>,
@@ -37,7 +35,7 @@ impl Observed {
         if self.served.load(Ordering::Acquire) != UNCHECKED {
             return;
         }
-        match genesis::read(self.light_client.proof_client(), &self.trusted).await {
+        match genesis::read(self.light_client.proof_client()).await {
             Ok(id) if id == self.genesis_id => mark_matching(&self.served),
             Ok(id) => {
                 tracing::warn!(

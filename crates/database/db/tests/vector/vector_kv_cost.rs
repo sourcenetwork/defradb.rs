@@ -24,7 +24,6 @@ use db::index::vector::store::Meta;
 use db::index::vector::store::Node;
 use db::index::vector::store::NodeId;
 use db::index::vector::store::VectorNodeStore;
-use defra_core::thread_bounds::MaybeSend;
 use defra_core::vector::Metric;
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
@@ -137,13 +136,14 @@ where
         self.inner.put_meta(meta).await
     }
 
-    async fn scan_nodes<F>(&self, limit: usize, mut visit: F) -> Result<bool>
-    where
-        F: db::index::vector::store::IterateNodesCallback + MaybeSend,
-    {
+    async fn scan_nodes(
+        &self,
+        limit: usize,
+        visit: &mut dyn db::index::vector::store::IterateNodesCallback,
+    ) -> Result<bool> {
         self.node_passes.fetch_add(1, Ordering::Relaxed);
         self.inner
-            .scan_nodes(limit, |node| {
+            .scan_nodes(limit, &mut |node| {
                 self.node_visits.fetch_add(1, Ordering::Relaxed);
                 visit(node)
             })
@@ -166,16 +166,17 @@ where
         self.inner.put_aux(kind, key, value).await
     }
 
-    async fn write_aux_from_nodes<F>(&mut self, kind: u8, mut encode: F) -> Result<u64>
-    where
-        F: db::index::vector::store::WriteAuxFromNodesCallback + MaybeSend,
-    {
+    async fn write_aux_from_nodes(
+        &mut self,
+        kind: u8,
+        encode: &mut dyn db::index::vector::store::WriteAuxFromNodesCallback,
+    ) -> Result<u64> {
         self.node_passes.fetch_add(1, Ordering::Relaxed);
         let visits = &self.node_visits;
         let writes = &self.writes;
         let max_bytes = &self.max_aux_write_bytes;
         self.inner
-            .write_aux_from_nodes(kind, |node| {
+            .write_aux_from_nodes(kind, &mut |node| {
                 visits.fetch_add(1, Ordering::Relaxed);
                 let output = encode(node)?;
                 writes.fetch_add(1, Ordering::Relaxed);
@@ -202,10 +203,10 @@ where
     ) -> db::index::error::Result<Option<bytes::Bytes>> {
         self.inner.pending_log_entry(position).await
     }
-    async fn iterate_pending_log<F>(&self, visit: F) -> db::index::error::Result<()>
-    where
-        F: db::index::vector::store::IteratePendingLogCallback + Send,
-    {
+    async fn iterate_pending_log(
+        &self,
+        visit: &mut dyn db::index::vector::store::IteratePendingLogCallback,
+    ) -> db::index::error::Result<()> {
         self.inner.iterate_pending_log(visit).await
     }
     async fn truncate_pending_log(
@@ -218,13 +219,15 @@ where
     async fn pending_log_tail(&self) -> db::index::error::Result<Option<u64>> {
         self.inner.pending_log_tail().await
     }
-    async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
-    where
-        F: db::index::vector::store::IterateAuxCallback + MaybeSend,
-    {
+    async fn iterate_aux(
+        &self,
+        kind: u8,
+        key_prefix: &[u8],
+        visit: &mut dyn db::index::vector::store::IterateAuxCallback,
+    ) -> Result<()> {
         let entries = &self.aux_entries_visited;
         self.inner
-            .iterate_aux(kind, key_prefix, |key, value| {
+            .iterate_aux(kind, key_prefix, &mut |key, value| {
                 entries.fetch_add(1, Ordering::Relaxed);
                 visit(key, value)
             })
