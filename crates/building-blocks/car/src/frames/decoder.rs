@@ -42,6 +42,8 @@ pub struct FrameReader {
     max_input: usize,
     started: bool,
     saw_frame: bool,
+    /// Whitespace was skipped before the file's first non-whitespace byte.
+    leading_whitespace: bool,
     at_seek_table: bool,
     table_taken: bool,
     /// The refusal that stopped the file, kept as its own message so every
@@ -66,6 +68,7 @@ impl FrameReader {
             max_input,
             started: false,
             saw_frame: false,
+            leading_whitespace: false,
             at_seek_table: false,
             table_taken: false,
             failed: None,
@@ -225,6 +228,34 @@ impl FrameReader {
                 return Ok(None);
             }
             if self.decoder.is_idle() {
+                if !self.saw_frame {
+                    let skip = self
+                        .pending()
+                        .iter()
+                        .take_while(|byte| byte.is_ascii_whitespace())
+                        .count();
+                    if skip > 0 {
+                        self.read += skip;
+                        self.leading_whitespace = true;
+                        if self.pending().is_empty() {
+                            return Ok(None);
+                        }
+                    }
+                    if self.leading_whitespace {
+                        if matches!(self.pending()[0], b'{' | b'[') {
+                            return Err(Error::JsonBackup);
+                        }
+                        // Whitespace precedes neither a backup frame nor JSON.
+                        return Err(Error::NotABackup);
+                    }
+                    if self
+                        .pending()
+                        .first()
+                        .is_some_and(|byte| matches!(byte, b'{' | b'['))
+                    {
+                        return Err(Error::JsonBackup);
+                    }
+                }
                 let pending = self.pending();
                 if pending.len() < 4 {
                     return Ok(None);
@@ -543,6 +574,34 @@ mod tests {
             .set_parameter(zstd_safe::CParameter::ChecksumFlag(true))
             .expect("checksum flag");
         compressor.compress(bytes).expect("compress")
+    }
+
+    #[test]
+    fn a_json_file_is_refused_as_a_json_backup() {
+        for bytes in [
+            br#"{"name":"Book"}"#.as_slice(),
+            b"  \n\t[{\"name\":\"Book\"}]".as_slice(),
+        ] {
+            let mut reader = FrameReader::new(1 << 10).expect("frame reader");
+            reader.feed(bytes).expect("feed");
+            assert!(
+                matches!(reader.next_frame(), Err(Error::JsonBackup)),
+                "expected a JSON backup refusal"
+            );
+            assert!(matches!(
+                reader.next_frame(),
+                Err(Error::AfterFailure(message)) if message.contains("defradb-convert")
+            ));
+        }
+
+        // Leading whitespace may arrive in its own chunks before the JSON does.
+        let mut reader = FrameReader::new(1 << 10).expect("frame reader");
+        reader.feed(b"  ").expect("feed");
+        assert!(matches!(reader.next_frame(), Ok(None)));
+        reader.feed(b"\t").expect("feed");
+        assert!(matches!(reader.next_frame(), Ok(None)));
+        reader.feed(b"\n{\"a\":1}").expect("feed");
+        assert!(matches!(reader.next_frame(), Err(Error::JsonBackup)));
     }
 
     #[test]

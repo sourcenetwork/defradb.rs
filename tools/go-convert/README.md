@@ -2,7 +2,10 @@
 
 A Go DefraDB node's collections and documents move to defradb.rs by converting
 its stopped store into a block backup, which `defradb client backup import`
-restores. One binary does it:
+restores. The `defradb-convert` binary ships in every release's
+`defradb_<version>_<platform>.tar.gz` archive beside `defradb`, built for the
+same four platforms (`linux_amd64`, `linux_arm64`, `darwin_amd64`,
+`darwin_arm64`). One binary does it:
 
 ```
 DEFRA_KEYRING_SECRET=<keyring password> defradb-convert <go-root> -o <file.car> [--include-keys]

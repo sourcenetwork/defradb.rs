@@ -405,7 +405,7 @@ fn an_import_refuses_a_json_backup() {
         collection("db1", LIBRARY),
         ImportBackup {
             import_content: r#"{"User":[{"name":"John"}]}"#.into(),
-            expected_error: Some("the file is not a DefraDB backup".into()),
+            expected_error: Some("the file is a JSON backup, which this version no longer imports: convert a Go DefraDB node's store with `defradb-convert <go-root> -o <file.car>` and import the backup it writes".into()),
             common: on("db1"),
             ..Default::default()
         }

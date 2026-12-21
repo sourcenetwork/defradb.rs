@@ -837,6 +837,13 @@ jobs:
         run: |
           go vet ./...
           go test ./...
+      - name: Cross-build the converter for every release platform
+        working-directory: tools/go-convert
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 \
+              go build -trimpath -o "$RUNNER_TEMP/defradb-convert-${target%/*}-${target#*/}" ./cmd/defradb-convert
+          done
       - name: Generate the fixtures from the pinned node
         working-directory: tools/go-convert
         env:

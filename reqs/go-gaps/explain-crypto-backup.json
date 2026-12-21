@@ -965,7 +965,7 @@
       "tools/integration-test/tests/testo/backup/car_import.rs::an_import_into_a_node_with_data_adds_and_a_second_changes_nothing"
     ],
     "evidence": "car_import.rs an_import_into_an_empty_node_gives_back_the_same_documents imports a block backup into a fresh node and reads every document under its exported _docID, values and head commit; an_import_into_a_node_with_data_adds_and_a_second_changes_nothing imports beside the node's own documents",
-    "note": "Diverges by design (#4114): Rust backups are CAR; migration from Go is by replication. The import reads a block backup (defra.backup.car.import) and keeps each document's ID and history, instead of re-creating Go's JSON documents; a JSON file is refused with `the file is not a DefraDB backup`."
+    "note": "Diverges by design (#4114): Rust backups are CAR; migration from Go is by converting the Go node's stopped store with `defradb-convert`. The import reads a block backup (defra.backup.car.import) and keeps each document's ID and history, instead of re-creating Go's JSON documents; a JSON file is refused with the conversion guidance naming `defradb-convert`."
   },
   {
     "id": "go.backup.import.relations",
@@ -974,7 +974,7 @@
       "tools/integration-test/tests/testo/backup/car_import.rs::an_import_into_an_empty_node_gives_back_the_same_documents"
     ],
     "evidence": "car_import.rs an_import_into_an_empty_node_gives_back_the_same_documents restores two collections with their document IDs unchanged",
-    "note": "Diverges by design (#4114): Rust backups are CAR; migration from Go is by replication. Documents keep their IDs, so relation fields need no _docID -> _docIDNew remapping and collection order in the file is the export's (defra.backup.car.format.order)."
+    "note": "Diverges by design (#4114): Rust backups are CAR; migration from Go is by converting the Go node's stopped store with `defradb-convert`. Documents keep their IDs, so relation fields need no _docID -> _docIDNew remapping and collection order in the file is the export's (defra.backup.car.format.order)."
   },
   {
     "id": "go.backup.import.errors",
@@ -985,7 +985,7 @@
       "tools/integration-test/tests/testo/backup/car_import.rs::an_import_refuses_a_collection_with_another_id",
       "tools/integration-test/tests/testo/backup/car_import.rs::an_import_refuses_a_json_backup"
     ],
-    "evidence": "ffi backup/tests.rs an_import_refuses_a_missing_file asserts 'failed to open file'; an_import_refuses_a_json_backup and car_import.rs an_import_refuses_a_json_backup assert 'the file is not a DefraDB backup' and that nothing is written; an_import_refuses_a_collection_with_another_id asserts 'collection User exists with a different collection ID'",
-    "note": "Diverges by design (#4114): Rust backups are CAR; migration from Go is by replication. Go's JSON errors (unknown collection or field, a document ID that exists) have no counterpart: a block backup carries its collections, and a document that exists is merged, not created again. The block backup's own refusals are defra.backup.car.import.*."
+    "evidence": "ffi backup/tests.rs an_import_refuses_a_missing_file asserts 'failed to open file'; an_import_refuses_a_json_backup and car_import.rs an_import_refuses_a_json_backup assert the JSON backup refusal naming `defradb-convert` and that nothing is written; an_import_refuses_a_collection_with_another_id asserts 'collection User exists with a different collection ID'",
+    "note": "Diverges by design (#4114): Rust backups are CAR; migration from Go is by converting the Go node's stopped store with `defradb-convert`. Go's JSON errors (unknown collection or field, a document ID that exists) have no counterpart: a block backup carries its collections, and a document that exists is merged, not created again. The block backup's own refusals are defra.backup.car.import.*"
   }
 ]

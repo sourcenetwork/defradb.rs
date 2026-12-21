@@ -4,7 +4,7 @@
 
 A backup is a file holding the blocks a node's documents are made of, not their values. Importing it into another node gives back the same documents: the same document IDs, the same commits and signatures, the same CRDT state, and the same answers to every query. It replaces the JSON backup, which recreated each document under a new ID and lost its history. This is a Rust-only format; Go's JSON backup is not read or written.
 
-These requirements describe the CAR backup that #3293 builds. `backup export` writes it (#4113) and `backup import` reads it (#4114). The JSON backup and its import are gone: a JSON backup, from an older version or from Go, is refused (`defra.backup.car.import.not_a_backup`), and a Go node's documents move to this node by replication, or by converting its stopped store into a block backup (`defra.backup.convert`), whose blocks and CIDs are the Go node's own.
+These requirements describe the CAR backup that #3293 builds. `backup export` writes it (#4113) and `backup import` reads it (#4114). The JSON backup and its import are gone: a JSON backup, from an older version or from Go, is refused (`defra.backup.car.import.not_a_backup`), and a Go node's collections and documents move to this node by converting its stopped store into a block backup (`defra.backup.convert`), whose blocks and CIDs are the Go node's own.
 
 # `defra.backup.car.access`: Who may export and import
 
@@ -259,7 +259,7 @@ A backup's encryption keys come before the blocks that decrypt with them (`defra
 
 - **Parents:** ["defra.backup.car.import"]
 
-A file that is not a backup, including a JSON backup from an older version or from Go, fails with `the file is not a DefraDB backup`, and nothing is written.
+A JSON backup, from an older version or from Go — a file whose first non-whitespace byte is `{` or `[` — fails with ``the file is a JSON backup, which this version no longer imports: convert a Go DefraDB node's store with `defradb-convert <go-root> -o <file.car>` and import the backup it writes``, and nothing is written. Any other file that is not a backup fails with `the file is not a DefraDB backup`, and nothing is written.
 
 # `defra.backup.car.import.size`: A node may cap the size of an import over HTTP
 
