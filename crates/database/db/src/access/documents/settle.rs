@@ -154,13 +154,19 @@ pub(crate) async fn settle(
             cid: incoming.cid.to_string(),
             reason,
         };
-        // Another block moved in or out of the refused set: the document's
-        // heads follow once its owed judgement runs, which this transaction,
-        // writing heads of its own, leaves to that work.
-        if judged
-            .refusals_changed
+        // Another block moved in or out of the refused set, or this one
+        // builds on a refused block, whose parents it does not supersede:
+        // the document's heads follow once its owed judgement runs, which
+        // this transaction, writing heads of its own, leaves to that work.
+        let on_refused = record
+            .parents
             .iter()
-            .any(|cid| *cid != incoming.cid)
+            .any(|parent| matches!(judged.outcome(parent), Some(Outcome::Refused(_))));
+        if on_refused
+            || judged
+                .refusals_changed
+                .iter()
+                .any(|cid| *cid != incoming.cid)
         {
             super::owed::owe_judgement(
                 systemstore,
