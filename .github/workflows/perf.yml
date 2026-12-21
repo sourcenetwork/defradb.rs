@@ -333,6 +333,9 @@ jobs:
           set -euo pipefail
           cargo build --release -p cli
           command -v wasm-pack >/dev/null 2>&1 || CARGO_NET_OFFLINE=false cargo install wasm-pack --locked
+          # wasm-pack falls back to `cargo install wasm-bindgen-cli` when its
+          # prebuilt download fails; that install is not in the dependency cache.
+          CARGO_NET_OFFLINE=false \
           CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='--cfg getrandom_backend="wasm_js" -C target-feature=+simd128 -C opt-level=z' \
             wasm-pack build crates/surfaces/wasm --release --target web --out-dir ../../../pkg/wasm
