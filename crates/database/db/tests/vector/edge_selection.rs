@@ -299,8 +299,9 @@ enum Slot {
 /// RobustPrune as the one-at-a-time walk documents it: nearest first; copies
 /// are never covered but their copy-group window keeps at most half the slots
 /// for the base's copies (rotating with the base id) and one representative
-/// for another vector's copies; a distinct candidate is covered by an edge
-/// kept before it only when strictly closer by `alpha`.
+/// for another vector's copies; a distinct candidate, a representative
+/// included, is covered by an edge kept before it only when strictly closer by
+/// `alpha`.
 fn robust_prune_one_at_a_time(
     alpha: f64,
     base_id: NodeId,
@@ -353,22 +354,26 @@ fn robust_prune_one_at_a_time(
                 continue;
             }
             let count = members.len();
-            let window = if is_base { copy_limit } else { 1 };
-            let first = if is_base {
-                members
+            for &member in &members {
+                slots[start + member] = Slot::Left;
+            }
+            if is_base {
+                let below = members
                     .iter()
                     .filter(|&&m| pool[start + m].1.id < base_id)
-                    .count()
-                    % count
-            } else {
-                (base_id.0 as usize) % count
-            };
-            for (pos, &member) in members.iter().enumerate() {
-                slots[start + member] = if (pos + count - first) % count < window {
-                    Slot::Selected
+                    .count();
+                let selected: Vec<usize> = if below == count {
+                    (count.saturating_sub(copy_limit)..count).collect()
                 } else {
-                    Slot::Left
+                    (0..copy_limit.min(count))
+                        .map(|i| (below + i) % count)
+                        .collect()
                 };
+                for pos in selected {
+                    slots[start + members[pos]] = Slot::Selected;
+                }
+            } else {
+                slots[start + members[(base_id.0 % count as u64) as usize]] = Slot::Distinct;
             }
         }
         start = end;
@@ -552,4 +557,47 @@ fn more_copies_than_r_leave_slots_and_rotate_across_bases() {
         ever_kept.extend(copies);
     }
     assert_eq!(ever_kept.len(), 30, "every copy is in some base's window");
+}
+
+/// A base whose id is above every copy still rotates: it takes the copies
+/// nearest below it, not the group's first members, so a copy group built in
+/// ascending id order gives its newest members in-edges.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn a_base_above_its_copies_takes_the_newest_ones() {
+    let mut base = vec![0.0f32; 12];
+    base[0] = 1.0;
+    let ranked: Vec<Candidate> = (1..=40u64)
+        .map(|id| Candidate {
+            distance: 0.0,
+            ..candidate(id, &base, &base)
+        })
+        .collect();
+
+    let kept = RobustPrune::new(1.2).select_ranked(NodeId(100), &ranked, 24);
+    assert_eq!(
+        kept.iter().map(|edge| edge.id.0).collect::<Vec<_>>(),
+        (29..=40).collect::<Vec<_>>(),
+        "the 12 copies nearest below the base's id"
+    );
+}
+
+/// A neighbour's copy group goes through the cover test as one candidate: a
+/// strongly covered group is dropped, and distinct neighbours keep its slots.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn a_covered_copy_group_of_another_vector_is_dropped() {
+    let base = [0.0f32, 0.0];
+    let mut candidates = vec![candidate(1, &[1.0, 0.0], &base)];
+    for (ids, x) in [((2, 3), 2.0f32), ((4, 5), 3.0), ((6, 7), 4.0)] {
+        candidates.push(candidate(ids.0, &[x, 0.0], &base));
+        candidates.push(candidate(ids.1, &[x, 0.0], &base));
+    }
+    candidates.push(candidate(8, &[0.0, 5.0], &base));
+
+    let kept = RobustPrune::new(1.2).select(Metric::Euclidean, &base, &candidates, 4);
+    assert_eq!(
+        kept.iter().map(|edge| edge.id).collect::<Vec<_>>(),
+        [NodeId(1), NodeId(8)]
+    );
 }

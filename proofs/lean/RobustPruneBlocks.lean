@@ -19,8 +19,9 @@ Candidates are also placed into copy-group slots before the walk: a slot is
 reachable without letting a large copy group fill every edge slot: copies are
 never covered by another edge, the base's copy group selects at most half of
 `max` slots (rounding up), rotating with the base id, and another vector's
-copy group selects one representative by rotation. A distinct candidate is
-covered only when an edge is `alpha` times *strictly* closer to it than the
+copy group puts forward one representative by rotation, which is `distinct`
+like a lone neighbour and so covered or kept by the same test, the rest of its
+group being `left`. A distinct candidate is covered only when an edge is `alpha` times *strictly* closer to it than the
 base is; with `≤`, a candidate exactly at the boundary (`alpha² · d == d(base,
 c) > 0`) is dropped, while with `<` it is kept.
 
@@ -47,8 +48,8 @@ The Rust loop over earlier edges stops measuring a candidate once an edge
 covers it (`distances` sizes the block call to the candidates still
 open), and stops altogether once every candidate of the block is covered; an
 answer that is already "covered" stays so, which is why the full `any` below
-is the same answer (`skipping_covered_eq_any`). Copies never enter that loop:
-their slot decides them separately.
+is the same answer (`skipping_covered_eq_any`). Copies of the base never enter
+that loop: their slot decides them separately.
 
 The strict cover test and the copy slots (the second half of this file). An
 edge covers a distinct candidate only if it is `alpha` times *strictly* closer
@@ -59,7 +60,9 @@ become unreachable (`loose_drops_a_copy_of_the_base`). With `slot = selected`,
 copies are kept up to `max` and up to the group's window (`selected_keeps_every_copy`);
 a copy group larger than `max` takes only `max.div_ceil 2` slots
 (`window_caps_a_copy_group`), rotating across base ids so each member is in some
-window (`window_rotates_over_every_member`). A distinct candidate on the strict
+window (`window_rotates_over_every_member`); a base above every member takes the
+last members, so a group grown in ascending id order keeps its newest members
+reachable (`top_window_takes_the_newest`). A distinct candidate on the strict
 boundary is kept (`strict_keeps_a_distinct_tie`), while a loose test drops it
 (`loose_drops_a_distinct_tie`).
 -/
@@ -326,6 +329,70 @@ theorem window_rotates_over_every_member :
 theorem window_covers_every_position :
     ((List.range 30).any (fun start =>
       inWindow 12 start 30 29)) = true := by
+  decide
+
+-- Where the base's window starts, given how many of the group's members have an
+-- id below the base's (`below`): at the first member above the base, wrapping
+-- around the group; a base above every member (`below = count`) takes the last
+-- `window` members rather than wrapping to the first.
+def windowStart (window count below : Nat) : Nat :=
+  if below = count then count - window else below
+
+-- Whichever of the group's `below` positions the base falls at, exactly
+-- `window` members are selected.
+theorem start_selects_a_full_window :
+    ((List.range 31).all (fun below =>
+      ((List.range 30).filter (fun pos =>
+        inWindow 12 (windowStart 12 30 below) 30 pos)).length = 12)) = true := by
+  decide
+
+-- A base above every member selects the newest one. A group grown in ascending
+-- id order, each member linked to the members before it, thus gives every
+-- member an in-edge from the next. Wrapping to the first members, as
+-- `windowStart` once did (`start = below % count = 0`), left the newest
+-- members of a group of more than `2 · window` without one
+-- (`wrapped_window_misses_the_newest`).
+theorem top_window_takes_the_newest (window count : Nat) (hw : 0 < window) (hc : 0 < count) :
+    inWindow window (windowStart window count count) count (count - 1) = true := by
+  unfold inWindow windowStart
+  simp only [if_true]
+  by_cases h : window ≤ count
+  · have e : count - 1 + count - (count - window) = count + (window - 1) := by omega
+    rw [e, Nat.add_mod_left, Nat.mod_eq_of_lt (by omega)]
+    simp only [decide_eq_true_eq]
+    omega
+  · have e : count - window = 0 := by omega
+    rw [e, Nat.sub_zero, Nat.add_comm (count - 1) count, Nat.add_mod_left]
+    rw [Nat.mod_eq_of_lt (by omega)]
+    simp only [decide_eq_true_eq]
+    omega
+
+theorem wrapped_window_misses_the_newest :
+    inWindow 12 0 30 29 = false := by
+  decide
+
+-- Another vector's copy group has one representative, chosen by rotation: it
+-- is the only member the cover test sees, the others are `left`.
+def representative (count rep pos : Nat) : Slot :=
+  if pos = rep % count then Slot.distinct else Slot.left
+
+theorem one_representative_per_group :
+    ((List.range 30).all (fun rep =>
+      ((List.range 30).filter (fun pos => representative 30 rep pos = Slot.distinct)).length
+        = 1)) = true := by
+  decide
+
+-- The cover test judges the representative as it would a lone neighbour. Edge
+-- `1` covers the group of `2` and `3` (ids stand for candidates, `2` is the
+-- representative): the group is dropped, where keeping the representative
+-- outright (`selected`) crowded out the edges after it.
+theorem a_covered_representative_is_dropped :
+    sequential (fun e c : Nat => e == 1 && c ≥ 2)
+      (fun c => if c = 1 then Slot.distinct else if c = 2 then Slot.distinct else Slot.left)
+      4 [1, 2, 3] = [1] ∧
+    sequential (fun e c : Nat => e == 1 && c ≥ 2)
+      (fun c => if c = 1 then Slot.distinct else if c = 2 then Slot.selected else Slot.left)
+      4 [1, 2, 3] = [1, 2] := by
   decide
 
 -- With a window smaller than the group, a copy outside the window is left

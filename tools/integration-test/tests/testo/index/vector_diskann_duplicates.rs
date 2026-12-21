@@ -53,13 +53,14 @@ impl Stream {
     }
 }
 
-/// Vectors scattered around a few centers, the shape of an embedding corpus.
-fn vectors() -> Vec<Vec<f64>> {
+/// `count` vectors scattered around a few centers, the shape of an embedding
+/// corpus.
+fn clustered(count: usize) -> Vec<Vec<f64>> {
     let mut stream = Stream(0x0D00_B1E5);
     let centers: Vec<Vec<f64>> = (0..CLUSTERS)
         .map(|_| (0..DIMENSIONS).map(|_| stream.component()).collect())
         .collect();
-    (0..UNIQUE)
+    (0..count)
         .map(|u| {
             centers[u % CLUSTERS]
                 .iter()
@@ -67,6 +68,10 @@ fn vectors() -> Vec<Vec<f64>> {
                 .collect()
         })
         .collect()
+}
+
+fn vectors() -> Vec<Vec<f64>> {
+    clustered(UNIQUE)
 }
 
 fn name(unique: usize, copy: usize) -> String {
@@ -283,4 +288,215 @@ fn every_copy_is_reachable_after_a_lossy_update_and_merge() {
         State::default(),
         &[ActionInstance::Sync(ReachableAfterMerge)],
     );
+}
+
+/// Copies of one fresh vector, as many as `R`, that arrive after the first
+/// build.
+const FRESH_COPIES: u64 = 24;
+/// The notes the first build holds: its training threshold.
+const FIRST_BUILD: u64 = 1_024;
+
+#[derive(Clone, Debug, Serialize)]
+struct FreshCopiesAfterMerge;
+
+impl testo::prelude::Action for FreshCopiesAfterMerge {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        state.block_on(check_fresh_copies_after_merge());
+    }
+}
+
+/// After the first build, `R` copies of one new vector arrive and the
+/// background merge links them in a single slice. The merge links every
+/// pending note before any back-edge lands, so the copies must be tied to one
+/// another by then: every neighbour is owed all of them and keeps one.
+async fn check_fresh_copies_after_merge() {
+    let database = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+    let context = RequestContext::ambient();
+    database.add_collection(&context, SDL).await.unwrap();
+    let collection = database.get_collection("Note").unwrap().unwrap();
+    let coll_id = collection.schema().resolved_root_id();
+    let desc = collection.schema().indexes[0].clone();
+    let index = VectorIndex::try_new(coll_id, desc.clone()).unwrap();
+    let stored: Vec<Vec<f32>> = clustered(FIRST_BUILD as usize)
+        .iter()
+        .map(|vector| vector.iter().map(|&x| x as f32).collect())
+        .collect();
+    let mut stream = Stream(0x9911);
+    let fresh: Vec<f32> = (0..DIMENSIONS).map(|_| stream.component() as f32).collect();
+
+    let txn = database.new_txn(false).await.unwrap();
+    {
+        let mut data = txn.datastore().unwrap();
+        for (at, vector) in stored.iter().enumerate() {
+            let values = [NormalValue::Float32Array(vector.clone())];
+            index.save(&mut data, at as u64 + 1, &values).await.unwrap();
+        }
+    }
+    txn.commit().await.unwrap();
+    database.rebuild_due_vector_indexes().await.unwrap();
+
+    let txn = database.new_txn(false).await.unwrap();
+    {
+        let mut data = txn.datastore().unwrap();
+        for c in 0..FRESH_COPIES {
+            let values = [NormalValue::Float32Array(fresh.clone())];
+            index
+                .save(&mut data, FIRST_BUILD + c + 1, &values)
+                .await
+                .unwrap();
+        }
+    }
+    txn.commit().await.unwrap();
+    database.rebuild_due_vector_indexes().await.unwrap();
+
+    let total = FIRST_BUILD + FRESH_COPIES;
+    let txn = database.new_txn(true).await.unwrap();
+    let mut data = txn.datastore().unwrap();
+    {
+        let store = KvNodeStore::new(&mut data, coll_id, desc.id, LIVE_EPOCH);
+        let trained = store
+            .get_aux(codec::TRAINED, b"")
+            .await
+            .unwrap()
+            .expect("the index trained");
+        let m = codec::decode_trained(&trained).unwrap().m as usize;
+        let graph = store
+            .get_aux(codec::GRAPH_STATE, b"")
+            .await
+            .unwrap()
+            .expect("the graph state is written");
+        let state = codec::decode_graph_state(&graph).unwrap();
+        assert_eq!(state.live, total, "every node is merged");
+        let mut edges = RapidHashMap::new();
+        store
+            .iterate_aux(codec::GRAPH, b"", &mut |key, value| {
+                let ids = codec::decode_record(value, m)?
+                    .neighbors
+                    .into_iter()
+                    .map(|(id, _)| id.0)
+                    .collect::<Vec<_>>();
+                edges.insert(codec::graph_id(key)?.0, ids);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let entry = state.entry.expect("the graph has an entry").0;
+        let mut seen = RapidHashSet::new();
+        seen.insert(entry);
+        let mut queue = VecDeque::from([entry]);
+        while let Some(id) = queue.pop_front() {
+            for &next in edges.get(&id).into_iter().flatten() {
+                if seen.insert(next) {
+                    queue.push_back(next);
+                }
+            }
+        }
+        let stranded: Vec<u64> = (FIRST_BUILD + 1..=total)
+            .filter(|id| !seen.contains(id))
+            .collect();
+        assert!(
+            stranded.is_empty(),
+            "{} of {FRESH_COPIES} copies cannot be reached from the entry point",
+            stranded.len()
+        );
+    }
+
+    let got: RapidHashSet<u64> = index
+        .search(&mut data, fresh.as_slice(), FRESH_COPIES as usize, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|neighbor| neighbor.id.0)
+        .collect();
+    let want: RapidHashSet<u64> = (FIRST_BUILD + 1..=total).collect();
+    assert_eq!(got, want, "a search returns every fresh copy");
+    drop(data);
+    txn.discard().unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn a_merged_group_of_r_copies_is_reachable_and_searchable() {
+    testo::action::execute::<State, FreshCopiesAfterMerge, FreshCopiesAfterMerge>(
+        State::default(),
+        &[ActionInstance::Sync(FreshCopiesAfterMerge)],
+    );
+}
+
+/// More copies than the slack limit (`R` plus its slack) of one vector.
+const GROUP: usize = 34;
+
+/// `GROUP` copies of the mean of a cluster corpus come first, so they hold the
+/// medoid and with it the entry point of the 1,024-note first build; distinct
+/// notes follow.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn a_search_finds_every_copy_of_a_group_past_the_slack_limit() {
+    let distinct = clustered(1_100 - GROUP);
+    let mean: Vec<f64> = (0..DIMENSIONS)
+        .map(|d| {
+            let sum: f64 = distinct.iter().map(|vector| vector[d]).sum();
+            (sum / distinct.len() as f64 * 1_000.0).round() / 1_000.0
+        })
+        .collect();
+    let notes: Vec<(String, &Vec<f64>)> = (0..GROUP)
+        .map(|c| (format!("mean{c}"), &mean))
+        .chain(
+            distinct
+                .iter()
+                .enumerate()
+                .map(|(u, vector)| (format!("distinct{u}"), vector)),
+        )
+        .collect();
+    let documents: Vec<String> = notes
+        .iter()
+        .map(|(name, vector)| format!("{{name: \"{name}\", vec: {vector:?}}}"))
+        .collect();
+    let added: Vec<Value> = notes
+        .iter()
+        .map(|(name, _)| json!({ "name": name }))
+        .collect();
+    let actions: Vec<Action> = vec![
+        AddCollection {
+            sdl: SDL.into(),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: format!(
+                "mutation {{ add_Note(input: [{}]) {{ name }} }}",
+                documents.join(", ")
+            )
+            .into(),
+            expected_data: json!({ "add_Note": added }),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: format!(
+                "query {{ Note(order: {{_alias: {{sim: DESC}}}}, limit: {GROUP}) {{ name
+                    sim: SIMILARITY(vec: {{vector: {mean:?}}}) }} }}"
+            )
+            .into(),
+            expected_data: json!({
+                "Note": m::unordered(json!((0..GROUP)
+                    .map(|c| json!({
+                        "name": format!("mean{c}"),
+                        "sim": m::similarity_score("COSINE", json!(mean), json!(mean))
+                    }))
+                    .collect::<Vec<_>>()))
+            }),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions,
+        client_types: Some(CLIENTS),
+        ..Default::default()
+    }
+    .execute();
 }

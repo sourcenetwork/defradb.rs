@@ -114,11 +114,17 @@ where
     /// out-edges RobustPrune keeps from what the walk expanded. Returns those
     /// out-edges, each of which owes `id` a back-edge.
     ///
+    /// `copies` are nodes already linked with this very `code` whose records
+    /// nothing points to yet, as the earlier copies of a merge slice are: no
+    /// walk can find them, so they join the candidates here and the copies
+    /// of one vector keep edges among themselves.
+    ///
     /// A node already in the graph keeps the cluster its record is keyed by,
     /// so it never has two records (`proofs/tla/DiskAnnClusterKeys.tla`
     /// `INV_OneRecord`); a new one joins a cluster near it.
     ///
     /// The first node of an empty graph becomes its entry, with no edges.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn link(
         &mut self,
         pq: &ProductQuantizer,
@@ -127,6 +133,7 @@ where
         id: NodeId,
         vector: &[f32],
         code: &[u8],
+        copies: &[NodeId],
     ) -> Result<Vec<(NodeId, Vec<u8>)>> {
         let m = pq.code_len();
         let linked = self.locate(m, id).await?.map(|located| located.cluster);
@@ -184,6 +191,7 @@ where
                 .into_iter()
                 .filter(|visit| visit.id != id)
                 .map(|visit| (visit.id, visit.code))
+                .chain(copies.iter().map(|&copy| (copy, code.to_vec())))
                 .collect(),
         );
         self.put_record(
@@ -211,7 +219,7 @@ where
         let pq = self.quantizer(trained).await?;
         let mut code = vec![0u8; pq.code_len()];
         pq.encode(vector, &mut code);
-        for (neighbor, _) in self.link(&pq, graph, sizes, id, vector, &code).await? {
+        for (neighbor, _) in self.link(&pq, graph, sizes, id, vector, &code, &[]).await? {
             self.add_back_edges(&pq, neighbor, vec![(id, code.clone())])
                 .await?;
         }

@@ -19,32 +19,35 @@ const BLOCK: usize = 6;
 /// metric, because that is the space `alpha` is defined in; under cosine the
 /// stored vectors are unit length, so the ordering is the metric's.
 ///
-/// An edge covers a distinct candidate only when it is *strictly* closer, by
-/// the factor `alpha`, than the base is. An exact copy of the base or of another
-/// candidate is never covered: copies of a vector are separate nodes, so
-/// dropping all of them together would strand every one of them; they keep
-/// their edges to one another instead.
+/// An edge covers a candidate only when it is *strictly* closer, by the factor
+/// `alpha`, than the base is. An exact copy of the base is never covered:
+/// copies of a vector are separate nodes, so dropping all of them together
+/// would strand every one of them; they keep their edges to one another
+/// instead.
 ///
 /// Copies of the base take at most half of the `max` slots, rounding up, and
 /// which copies they are rotates with the base's id around the copy group. A
 /// copy group of another vector contributes one representative, also chosen by
-/// rotation. A large group of identical vectors thus leaves slots for distinct
-/// neighbours and still spreads its in-edges over every copy rather than always
-/// over the lowest ids.
+/// rotation, which the cover test judges like any other neighbour. A large
+/// group of identical vectors thus leaves slots for distinct neighbours and
+/// still spreads its in-edges over every copy rather than always over the
+/// lowest ids.
 #[derive(Debug, Clone, Copy)]
 pub struct RobustPrune {
     alpha_squared: f64,
 }
 
-/// Whether a candidate is a copy of the base or of another candidate, and
-/// whether the base's rotated window of its copy group includes it.
+/// How a candidate is decided: by the cover test, or by the base's rotated
+/// window over its copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CopySlot {
-    /// A distinct vector, or the first of a group of distinct candidates.
+    /// Decided by the cover test: a distinct vector, or the representative of
+    /// a group of another vector's copies.
     Distinct,
-    /// A copy the base's window selects.
+    /// A copy of the base the window selects.
     Selected,
-    /// A copy the base's window leaves out.
+    /// A copy of the base the window leaves out, or a member of another
+    /// vector's group that is not its representative.
     Left,
 }
 
@@ -77,18 +80,21 @@ impl RobustPrune {
     }
 
     /// The copy group windows of `pool`, sorted by distance and id: for each
-    /// candidate, whether it is a distinct vector, a copy the window selects,
-    /// or a copy the window leaves out.
+    /// candidate, whether it is a distinct vector (or the representative of
+    /// a group of another vector's copies), a copy of the base the window
+    /// selects, or a copy the window leaves out.
     ///
     /// Candidates of one vector share their squared distance to the base, so
     /// they lie in one run of equal distances. Each run is partitioned by
     /// vector equality; a group of two or more, or of exact copies of the base,
     /// is a copy group. Copies of the base take up to `copy_limit` slots; a
-    /// group of copies of another vector contributes one representative, so
-    /// duplicates of a neighbour do not crowd out distinct neighbours.
+    /// group of copies of another vector contributes one representative, which
+    /// is covered or kept as a lone neighbour would be, so duplicates of a
+    /// neighbour do not crowd out distinct neighbours.
     ///
     /// For copies of the base the window starts at the first member after
-    /// `base_id` in id order; for another vector's copies it starts at
+    /// `base_id` in id order, or takes the last members when `base_id` is above
+    /// every member; for another vector's copies the representative is member
     /// `base_id` modulo the group size. Either way bases with different ids
     /// spread the edges they keep over the group instead of all choosing its
     /// first members.
@@ -137,22 +143,36 @@ impl RobustPrune {
                     continue;
                 }
                 let count = members.len();
-                let window = if is_base { copy_limit } else { 1 };
-                let start = if is_base {
-                    members
+                if is_base {
+                    let below = members
                         .iter()
                         .filter(|&&member| pool[run_start + member].1.id < base_id)
-                        .count()
-                        % count
-                } else {
-                    (base_id.0 as usize) % count
-                };
-                for (pos, &member) in members.iter().enumerate() {
-                    slots[run_start + member] = if (pos + count - start) % count < window {
-                        CopySlot::Selected
+                        .count();
+                    // A base above every member would wrap to the first
+                    // members, whichever its id: a group grown in ascending
+                    // id order would then give its newest members no in-edge.
+                    // It takes the last members instead.
+                    let start = if below == count {
+                        count.saturating_sub(copy_limit)
                     } else {
-                        CopySlot::Left
+                        below
                     };
+                    for (pos, &member) in members.iter().enumerate() {
+                        slots[run_start + member] = if (pos + count - start) % count < copy_limit {
+                            CopySlot::Selected
+                        } else {
+                            CopySlot::Left
+                        };
+                    }
+                } else {
+                    let representative = (base_id.0 % count as u64) as usize;
+                    for (pos, &member) in members.iter().enumerate() {
+                        slots[run_start + member] = if pos == representative {
+                            CopySlot::Distinct
+                        } else {
+                            CopySlot::Left
+                        };
+                    }
                 }
             }
             run_start = run_end;
@@ -178,9 +198,9 @@ impl RobustPrune {
         // earlier in its block: the same `any` as checking each in turn, so the
         // same edges are kept. A candidate an edge has covered is not measured
         // against the edges after it: its answer can no longer change. A copy
-        // is never covered by another edge: whether it is kept depends on its
-        // copy-group window, so a group of copies is never dropped together by
-        // an edge that covers its vector.
+        // of the base is never covered by another edge: whether it is kept
+        // depends on its copy-group window, so the group is never dropped
+        // together by an edge that covers its vector.
         let mut kept: Vec<Candidate> = Vec::with_capacity(max);
         let mut wide: Vec<Vec<f64>> = vec![Vec::new(); BLOCK];
         for (block_number, block) in pool.chunks(BLOCK).enumerate() {
@@ -193,19 +213,25 @@ impl RobustPrune {
                 wide.extend(candidate.vector.iter().map(|&x| f64::from(x)));
             }
             let mut covered = [false; BLOCK];
-            let mut open: [usize; BLOCK] = std::array::from_fn(|k| k);
-            let mut left = block.len();
+            // Only a distinct candidate is measured against the kept edges: a
+            // base copy is kept or left by its window, never covered.
+            let mut open = [0usize; BLOCK];
+            let mut left = 0;
+            for k in 0..block.len() {
+                if slots[first + k] == CopySlot::Distinct {
+                    open[left] = k;
+                    left += 1;
+                }
+            }
             for edge in &kept {
+                if left == 0 {
+                    break;
+                }
                 let distances = distances(&edge.vector, &wide, &open[..left]);
                 let mut still = 0;
                 for (slot, distance) in distances.into_iter().take(left).enumerate() {
                     let k = open[slot];
-                    if slots[first + k] != CopySlot::Distinct {
-                        // A copy is kept or left by its window and the copy
-                        // budget, never covered by another edge.
-                        open[still] = k;
-                        still += 1;
-                    } else if self.alpha_squared * distance < block[k].0 {
+                    if self.alpha_squared * distance < block[k].0 {
                         covered[k] = true;
                     } else {
                         open[still] = k;
@@ -213,9 +239,6 @@ impl RobustPrune {
                     }
                 }
                 left = still;
-                if left == 0 {
-                    break;
-                }
             }
             let before = kept.len();
             for (offset, (&(to_base, candidate), covered)) in block.iter().zip(covered).enumerate()
@@ -276,6 +299,8 @@ impl EdgeSelector for RobustPrune {
         candidates: &[Candidate],
         max: usize,
     ) -> Vec<Candidate> {
+        // No base id: `NodeId(0)` is below every candidate, so the window over
+        // the base's copies starts at the first of them.
         self.keep(
             NodeId(0),
             candidates
