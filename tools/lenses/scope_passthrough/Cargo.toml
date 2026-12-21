@@ -1,0 +1,11 @@
+[package]
+name = "scope-passthrough"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+lens_sdk.workspace = true
+
+[lints]
+workspace = true

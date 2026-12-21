@@ -7,8 +7,7 @@ edition.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-serde_json.workspace = true
-lens_sdk.workspace = true
+scope-passthrough = { path = "../scope_passthrough" }
 
 [lints]
 workspace = true
