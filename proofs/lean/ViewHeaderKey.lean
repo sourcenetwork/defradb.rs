@@ -34,8 +34,12 @@ What this does not promise: that the group is real. A well-shaped key can name a
 nobody has, and a 32-byte hash of nothing. Only a trusted signer could rule that out (#4055).
 
 Rust this stands for:
-- planned: `defra_core::view_block` (planned) `GroupHeader`'s receiver check, and
-  `db::view::grouping` (planned) `GroupShape`, which the view's definition gives;
+- `crates/foundation/defra-core/src/view_block/grouping.rs`: `GroupShape` (`GroupShape`),
+  `GroupShape::kind` (`GroupShape.tag`) and `GroupShape::check` (`keyFits`, with `host_slots`
+  for `isTuple`), which compares the kind as the whole `u64`;
+- `crates/foundation/defra-core/src/view_block/header.rs` `GroupHeader::admit`
+  (`admitHeader`): the re-encode check, then the kind and key. The view's definition gives the
+  shape once a view's scope is derived (#4698);
 - `crates/foundation/defra-core/src/block_encode.rs` `encode`: the writer the view blocks follow.
 
 RED witnesses: `red_bytes_check_alone` (with the exact-bytes check alone, a `groupBy` header
