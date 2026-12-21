@@ -188,15 +188,15 @@ impl DbMergeHandler {
         // Build the CollectionVersion by overlaying the delta onto the version
         // it supersedes, rather than by rebuilding from the delta alone.
         //
-        // A delta carries a name, and per field a name, kind and CRDT type; on
-        // an initial version it also carries the governance root and whether
-        // the history is branchable. It carries none of the rest — the policy,
-        // the indexes in all four of their flavours, the embeddings, the
-        // downsample configuration, the collection set, or whether the
-        // collection is embedded-only. Listing what to rescue gets one more
-        // entry wrong every time `CollectionVersion` grows a field, so start
-        // from everything the previous version held and overlay only what this
-        // block actually says.
+        // A delta carries a name, and per field a name, kind and CRDT type; it
+        // also carries the governance root and whether the history is
+        // branchable, which only the merge of an initial version reads. It
+        // carries none of the rest — the policy, the indexes in all four of
+        // their flavours, the embeddings, the downsample configuration, the
+        // collection set, or whether the collection is embedded-only. Listing
+        // what to rescue gets one more entry wrong every time
+        // `CollectionVersion` grows a field, so start from everything the
+        // previous version held and overlay only what this block actually says.
         //
         // Synced versions arrive inactive; a user activates one explicitly.
         let mut schema = match &previous {
@@ -221,10 +221,9 @@ impl DbMergeHandler {
         schema.is_placeholder = false;
         // Both are in the delta and in the identity, so a record rebuilt from
         // one that dropped them would describe a different collection from the
-        // one the block names. Being in the identity is also why a patch never
-        // restates them: changing either would change the collection ID, so a
-        // patch inherits them from the version it supersedes like everything
-        // else the overlay carries.
+        // one the block names. Being in the identity is also why a patch writes
+        // the same values as the version it supersedes: changing either would
+        // change the collection ID.
         if previous.is_none() {
             schema.is_branchable = payload.is_branchable;
             schema.governance_root.clone_from(&payload.governance_root);

@@ -35,7 +35,7 @@ Rust anchors:
   flag under the same gate, is modeled by `encodeGated`.
 * `crates/foundation/schema/src/cid.rs` `Commitments` and
   `generate_collection_cid_governed`: what an identity commits to, and the CID
-  over the delta. Modeled by `Delta` and `identity`.
+  over the delta. Modeled by `Delta` and `encode`.
 * `crates/foundation/defra-core/src/block_delta.rs`
   `CollectionDefinitionDeltaPayload` and `with_branchable`: the payload's
   `branchable` entry, skipped when false (`is_false`), and its `governance` and
