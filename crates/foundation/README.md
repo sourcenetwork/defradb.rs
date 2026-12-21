@@ -17,3 +17,4 @@ workspace may use it.
 | [cursor](cursor) | Opaque cursor token codec for GraphQL pagination |
 | [defra-version](defra-version) | Version metadata and Go compat tracking |
 | [prolly](prolly) | History-independent prolly tree: build, insert/remove, diff |
+| [pieces](pieces) | Content-defined pieces of a value and the piece list that names them, cut the way FastCDC does |

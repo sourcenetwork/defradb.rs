@@ -82,7 +82,7 @@ fn creating_a_vector_index_backfills_every_document() {
             let mut view = datastore.clone();
             let kv = KvNodeStore::new(&mut view, COLLECTION_SHORT_ID, index_id, 0);
             let mut ids = Vec::new();
-            kv.iterate_nodes(|node| {
+            kv.iterate_nodes(&mut |node| {
                 assert_eq!(
                     node.vector.len(),
                     DIMENSIONS as usize,
@@ -222,7 +222,7 @@ fn backfill_skips_documents_without_a_vector() {
             let mut view = datastore.clone();
             let kv = KvNodeStore::new(&mut view, COLLECTION_SHORT_ID, desc.id, 0);
             let mut ids = Vec::new();
-            kv.iterate_nodes(|node| {
+            kv.iterate_nodes(&mut |node| {
                 ids.push(node.id);
                 Ok(())
             })
@@ -277,7 +277,7 @@ fn merged_documents_are_indexed() {
             let mut view = datastore.clone();
             let kv = KvNodeStore::new(&mut view, COLLECTION_SHORT_ID, desc.id, 0);
             let mut ids = Vec::new();
-            kv.iterate_nodes(|node| {
+            kv.iterate_nodes(&mut |node| {
                 ids.push(node.id);
                 Ok(())
             })
@@ -421,7 +421,7 @@ where
 {
     let kv = KvNodeStore::new(view, COLLECTION_SHORT_ID, index_id, 0);
     let mut ids = Vec::new();
-    kv.iterate_nodes(|node| {
+    kv.iterate_nodes(&mut |node| {
         ids.push(node.id);
         Ok(())
     })

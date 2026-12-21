@@ -55,7 +55,7 @@ fn did(s: &str) -> Did {
 }
 
 async fn gate_allows(
-    acp: &ZanzibarDocumentACP<MemoryZanzibarStore>,
+    acp: &ZanzibarDocumentACP,
     policy_id: &str,
     who: &Did,
     resource: &str,
