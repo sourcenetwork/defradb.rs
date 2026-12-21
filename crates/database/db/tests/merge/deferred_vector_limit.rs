@@ -22,10 +22,10 @@ use storage::RegolithStore;
 const SDL: &str = "type User { name: String vector: [Float32!] @index(vector: {dimensions: 3, hnsw: {metric: COSINE}, maintenance: DEFERRED, deferred: {pendingLimit: 1}}) }";
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
-    handler: DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    mutator: AutoCommitMutator<RegolithStore>,
+    db: Arc<DB>,
+    blockstore: Arc<DefraBlockstore>,
+    handler: DbMergeHandler,
+    mutator: AutoCommitMutator,
 }
 
 impl Node {

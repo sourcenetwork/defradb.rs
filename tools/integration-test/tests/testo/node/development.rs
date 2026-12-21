@@ -118,36 +118,30 @@ fn a_node_is_not_in_development_mode_by_default() {
     run(integration_test::scenario_id!(), actions);
 }
 
+/// A development node exports its document and imports the file back: the
+/// document is there once, as before.
 #[test]
-#[mantra_macros::req_test("defra.node_options.development.backup")]
+#[mantra_macros::req_test("defra.backup.car.access")]
 fn a_development_node_exports_and_imports_a_backup() {
     let mut actions = node_with_a_document(DEVELOPMENT);
     actions.extend([
         ExportBackup {
             expected_data: json!({
-                "content": m::concat([
-                    json!(r#"{"User":[{"_docID":""#),
-                    m::r("doc0"),
-                    json!(r#"","_docIDNew":""#),
-                    m::r("doc0"),
-                    json!(r#"","name":"Shahzad"}]}"#),
-                ]),
+                "kind": "full",
+                "collections": "all",
+                "holds": [{ "name": "User", "documents": 1 }],
             }),
             ..Default::default()
         }
         .into(),
-        ImportBackup {
-            import_content: r#"{"User":[{"name":"John"}]}"#.into(),
-            ..Default::default()
-        }
-        .into(),
-        users_are(&["Shahzad", "John"]),
+        ImportBackup::default().into(),
+        users_are(&["Shahzad"]),
     ]);
     run(integration_test::scenario_id!(), actions);
 }
 
 #[test]
-#[mantra_macros::req_test("defra.node_options.development.backup")]
+#[mantra_macros::req_test("defra.backup.car.access")]
 fn a_node_out_of_development_mode_refuses_a_backup_export() {
     let mut actions = node_with_a_document(NOT_DEVELOPMENT);
     actions.push(
@@ -160,13 +154,15 @@ fn a_node_out_of_development_mode_refuses_a_backup_export() {
     run(integration_test::scenario_id!(), actions);
 }
 
+/// The refusal comes before the file is read: what the file holds does not
+/// matter.
 #[test]
-#[mantra_macros::req_test("defra.node_options.development.backup")]
+#[mantra_macros::req_test("defra.backup.car.access")]
 fn a_node_out_of_development_mode_refuses_a_backup_import() {
     let mut actions = node_with_a_document(NOT_DEVELOPMENT);
     actions.extend([
         ImportBackup {
-            import_content: r#"{"User":[{"name":"John"}]}"#.into(),
+            import_content: "any bytes".into(),
             expected_error: Some(BACKUP_REFUSED.into()),
             ..Default::default()
         }
@@ -176,12 +172,14 @@ fn a_node_out_of_development_mode_refuses_a_backup_import() {
     run(integration_test::scenario_id!(), actions);
 }
 
-/// A node out of development mode refuses a backup before it looks at node
-/// access control: a caller a development node would refuse with
-/// `not authorized` gets the development refusal instead.
+/// With node access control on, a backup export or import is the
+/// `backup-export` or `backup-import` permission's to allow, development mode
+/// or not (`defra.backup.car.access`): a node out of development mode
+/// refuses a caller without it as not authorized, and lets its owner export
+/// and import.
 #[test]
-#[mantra_macros::req_test("defra.node_options.development.backup")]
-fn a_node_out_of_development_mode_refuses_a_backup_before_node_access() {
+#[mantra_macros::req_test("defra.backup.car.access")]
+fn a_node_with_node_access_control_backs_up_by_permission_out_of_development_mode() {
     let mut actions = vec![
         NewNode {
             development: Some(false),
@@ -213,9 +211,11 @@ fn a_node_out_of_development_mode_refuses_a_backup_before_node_access() {
         }
         .into(),
     ];
-    actions.push(
+    actions.extend([
         ExportBackup {
-            expected_error: Some(BACKUP_REFUSED.into()),
+            expected_error: Some(
+                "not authorized to perform operation. Permission: backup-export".into(),
+            ),
             common: Common {
                 identity_seed: Some(2),
                 ..Default::default()
@@ -223,7 +223,39 @@ fn a_node_out_of_development_mode_refuses_a_backup_before_node_access() {
             ..Default::default()
         }
         .into(),
-    );
+        ExportBackup {
+            expected_data: json!({
+                "kind": "full",
+                "collections": "all",
+                "holds": [{ "name": "User", "documents": 1 }],
+            }),
+            common: Common {
+                identity_seed: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            expected_error: Some(
+                "not authorized to perform operation. Permission: backup-import".into(),
+            ),
+            common: Common {
+                identity_seed: Some(2),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            common: Common {
+                identity_seed: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    ]);
     run(integration_test::scenario_id!(), actions);
 }
 

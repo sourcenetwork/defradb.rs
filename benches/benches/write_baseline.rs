@@ -1,5 +1,7 @@
 //! Concurrent writes through the HTTP execution path, on a fresh on-disk store
-//! at Immediate durability for every sample. No network, signing or ACP.
+//! at Immediate durability for every sample, placed on a worker pool of its own
+//! and routed as a node routes them: each document's writes on its owner
+//! worker, one at a time. No network, signing or ACP.
 //!
 //! `cargo bench -p benches --bench write_baseline --profile release-fast`
 //! runs 1, 4, 16 and 64 writers, 256 requests each, three times. Override with
@@ -106,7 +108,7 @@ fn main() {
         serde_json::json!({
             "baseline_run": {
                 "revision": git(&["rev-parse", "HEAD"]),
-                "dirty": !git(&["status", "--porcelain"]).is_empty(),
+                "dirty": !git(&["--no-optional-locks", "status", "--porcelain"]).is_empty(),
                 "host": defra_perf::run_meta::host(),
                 "toolchain": defra_perf::run_meta::toolchain(),
                 "profile": std::env::var("DEFRA_BASELINE_PROFILE").unwrap_or_else(|_| "unspecified".into()),
@@ -129,7 +131,13 @@ fn main() {
             let mut values: Vec<Vec<f64>> = Vec::new();
             for repetition in 0..repetitions {
                 let sample = edge
-                    .block_on(workload::run(&edge, scenario, count, operations))
+                    .block_on(workload::run(
+                        &edge,
+                        workers::Config::default(),
+                        scenario,
+                        count,
+                        operations,
+                    ))
                     .unwrap();
                 let metrics = metrics(&sample);
                 if groups.is_empty() {
@@ -176,7 +184,7 @@ fn main() {
             }
         }
         let mut family = Family::new(
-            format!("Concurrent writes: {}", scenario.name()),
+            format!("Concurrent writes on the worker pool: {}", scenario.name()),
             format!("On-disk Immediate durability; {operations} requests per writer; {repetitions} fresh-store repetitions. HTTP execution without sockets, signing or ACP. Latencies include client-conflict and engine-exhausted requests. Storage conflicts exclude pre-commit query conflicts; client conflicts count requests returned with a transaction conflict. Engine retries count replay executions after a losing attempt; exhaustion is reported separately. Retired retry layers report zero by definition."),
         ).trust(if guard.passed { Trust::Clean } else { Trust::Contaminated });
         for group in groups {
@@ -197,7 +205,10 @@ fn main() {
         if workload::sync_query().is_some() {
             suffix.push_str("_sync_query");
         }
-        family.emit(&format!("write_baseline_{}{suffix}", scenario.name()));
+        family.emit(&format!(
+            "write_baseline_pooled_{}{suffix}",
+            scenario.name()
+        ));
     }
     server.shutdown().unwrap();
 }

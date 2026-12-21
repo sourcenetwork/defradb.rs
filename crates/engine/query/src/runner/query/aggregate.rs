@@ -14,7 +14,6 @@ use crate::mapper::{Requestable, Select};
 use crate::plan::aggregate::{Extreme, Extremum};
 use crate::planner::index_selection::estimate_select;
 use crate::planner::{Doc, Planner};
-use crate::txn::TransactionRegistry;
 
 use super::super::fetcher::FetcherWrapper;
 use super::super::plan;
@@ -50,11 +49,7 @@ fn distinct_group_count<'a>(
     .len() as i64
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Top-level aggregates compute a single value over all documents in a collection.
     /// Unlike regular collection queries that return an array, top-level aggregates
     /// return a single value (the computed aggregate).
@@ -165,34 +160,43 @@ where
                     }
                     crate::mapper::AggregateType::Sum => {
                         if let Some(idx) = field_index {
-                            let sum: f64 = filtered_docs
+                            // A whole `Float64` renders as an integer, so the
+                            // field's schema keeps its sum in floats.
+                            let float = target.is_some_and(|target| {
+                                crate::plan::aggregate::target_stores_floats(collection, target)
+                            });
+                            let mut total = crate::plan::aggregate::SumTotal::default();
+                            for number in filtered_docs
                                 .iter()
                                 .filter_map(|doc| doc.get(idx))
-                                .filter_map(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
-                                .sum();
-                            if sum == sum.floor() {
-                                JsonValue::Number((sum as i64).into())
-                            } else {
-                                JsonValue::Number(
-                                    serde_json::Number::from_f64(sum).unwrap_or_else(|| 0.into()),
-                                )
+                                .filter_map(JsonValue::as_number)
+                            {
+                                total.offer_as(number, float);
                             }
+                            total.to_integral_json()
                         } else {
                             JsonValue::Number(0.into())
                         }
                     }
                     crate::mapper::AggregateType::Average => {
                         if let Some(idx) = field_index {
-                            let values: Vec<f64> = filtered_docs
+                            // As AVG always accumulated: the rendered values
+                            // in `f64`, counting only numbers.
+                            let mut sum = 0.0;
+                            let mut values = 0usize;
+                            for value in filtered_docs
                                 .iter()
                                 .filter_map(|doc| doc.get(idx))
-                                .filter_map(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
-                                .collect();
-                            if values.is_empty() {
+                                .filter_map(JsonValue::as_f64)
+                            {
+                                sum += value;
+                                values += 1;
+                            }
+                            if values == 0 {
                                 // Go DefraDB returns 0 for AVG of empty set
                                 JsonValue::Number(0.into())
                             } else {
-                                let avg = values.iter().sum::<f64>() / values.len() as f64;
+                                let avg = sum / values as f64;
                                 JsonValue::Number(
                                     serde_json::Number::from_f64(avg).unwrap_or_else(|| 0.into()),
                                 )
@@ -353,6 +357,7 @@ where
             .with_read_validator(self.read_validator.clone())
             .with_retry_inputs(self.retry_inputs.clone())
             .with_chunk_cut_cache(self.chunk_cuts.clone())
+            .with_cutters(self.cutters.clone())
             .with_index_estimates(index_estimates);
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
@@ -391,18 +396,21 @@ where
             AggregateType::Sum => {
                 if let Some(fname) = field_name {
                     if let Some(field_idx) = mapping.first_index_of_name(fname) {
-                        let sum: f64 = docs
+                        let float = collections_map
+                            .get(&collection_name)
+                            .zip(target)
+                            .is_some_and(|(collection, target)| {
+                                crate::plan::aggregate::target_stores_floats(collection, target)
+                            });
+                        let mut total = crate::plan::aggregate::SumTotal::default();
+                        for number in docs
                             .iter()
                             .filter_map(|doc| doc.get(field_idx))
-                            .filter_map(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
-                            .sum();
-                        if sum == sum.floor() {
-                            JsonValue::Number((sum as i64).into())
-                        } else {
-                            JsonValue::Number(
-                                serde_json::Number::from_f64(sum).unwrap_or_else(|| 0.into()),
-                            )
+                            .filter_map(JsonValue::as_number)
+                        {
+                            total.offer_as(number, float);
                         }
+                        total.to_integral_json()
                     } else {
                         JsonValue::Number(0.into())
                     }
@@ -413,15 +421,20 @@ where
             AggregateType::Average => {
                 if let Some(fname) = field_name {
                     if let Some(field_idx) = mapping.first_index_of_name(fname) {
-                        let values: Vec<f64> = docs
+                        let mut sum = 0.0;
+                        let mut count = 0usize;
+                        for value in docs
                             .iter()
                             .filter_map(|doc| doc.get(field_idx))
-                            .filter_map(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
-                            .collect();
-                        if values.is_empty() {
+                            .filter_map(JsonValue::as_f64)
+                        {
+                            sum += value;
+                            count += 1;
+                        }
+                        if count == 0 {
                             JsonValue::Number(0.into())
                         } else {
-                            let avg = values.iter().sum::<f64>() / values.len() as f64;
+                            let avg = sum / count as f64;
                             JsonValue::Number(
                                 serde_json::Number::from_f64(avg).unwrap_or_else(|| 0.into()),
                             )

@@ -8,6 +8,22 @@ use crate::metadata::ParsedForeignKey;
 
 use super::{object_name_to_string, table_name_only, SqlStatement};
 
+fn cascade_action(
+    action: &Option<ReferentialAction>,
+    from_columns: usize,
+    to_columns: usize,
+) -> Result<bool, PgCompatError> {
+    let cascade = matches!(action, Some(ReferentialAction::Cascade));
+    // Metadata stores a single pair. Truncating a composite reference here
+    // would delete unrelated families sharing the first column.
+    if cascade && (from_columns != 1 || to_columns > 1) {
+        return Err(PgCompatError::UnsupportedSql(
+            "ON DELETE CASCADE requires a single-column foreign key".into(),
+        ));
+    }
+    Ok(cascade)
+}
+
 pub(super) fn translate_create_table(
     ct: &sqlparser::ast::CreateTable,
 ) -> Result<SqlStatement, PgCompatError> {
@@ -40,7 +56,7 @@ pub(super) fn translate_create_table(
                         .first()
                         .map(|c| c.value.clone())
                         .unwrap_or_else(|| "id".to_string());
-                    let cascade = matches!(on_delete, Some(ReferentialAction::Cascade));
+                    let cascade = cascade_action(on_delete, 1, referred_columns.len())?;
                     let constraint_name =
                         format!("{}_{}_{}_fk", table_name, col.name.value, to_table);
                     inline_fks.push(ParsedForeignKey {
@@ -80,7 +96,7 @@ pub(super) fn translate_create_table(
                         .first()
                         .map(|c| c.value.clone())
                         .unwrap_or_else(|| "id".to_string());
-                    let cascade = matches!(on_delete, Some(ReferentialAction::Cascade));
+                    let cascade = cascade_action(on_delete, columns.len(), referred_columns.len())?;
                     let constraint_name =
                         name.as_ref().map(|n| n.value.clone()).unwrap_or_else(|| {
                             format!("{}_{}_{}_fk", table_name, from_col.value, to_table)
@@ -156,7 +172,7 @@ pub(super) fn translate_alter_table(
                     .first()
                     .map(|c| c.value.clone())
                     .unwrap_or_else(|| "id".to_string());
-                let cascade = matches!(on_delete, Some(ReferentialAction::Cascade));
+                let cascade = cascade_action(on_delete, columns.len(), referred_columns.len())?;
                 let cname = constraint_name_opt
                     .as_ref()
                     .map(|n| n.value.clone())

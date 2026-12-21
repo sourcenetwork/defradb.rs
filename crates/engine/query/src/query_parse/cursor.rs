@@ -32,7 +32,12 @@ pub(super) fn parse_cursor_wrapper<'source>(
     // Flatten the wrapper selection set, expanding fragments transparently
     // (mirrors Go's gql.CollectFields, which never errors on fragments).
     let mut flattened = Vec::new();
-    collect_fields(&field.selection_set.items, fragments, &mut flattened)?;
+    collect_fields(
+        &field.selection_set.items,
+        fragments,
+        &mut flattened,
+        visiting,
+    )?;
 
     for child in flattened {
         if child.name == "_pageInfo" {
@@ -42,7 +47,7 @@ pub(super) fn parse_cursor_wrapper<'source>(
                 ));
             }
             page_info_seen = true;
-            page_info_fields = parse_page_info_selection(child, fragments)?;
+            page_info_fields = parse_page_info_selection(child, fragments, visiting)?;
         } else {
             inner_count += 1;
             if inner_field.is_none() {
@@ -151,10 +156,16 @@ fn extract_cursor_params(
 fn parse_page_info_selection<'source>(
     field: &Field<'source, String>,
     fragments: &FragmentMap<'_, 'source>,
+    visiting: &mut FragmentPath,
 ) -> Result<CursorPageInfoFields> {
     let mut fields = CursorPageInfoFields::default();
     let mut flattened = Vec::new();
-    collect_fields(&field.selection_set.items, fragments, &mut flattened)?;
+    collect_fields(
+        &field.selection_set.items,
+        fragments,
+        &mut flattened,
+        visiting,
+    )?;
     for child in flattened {
         // Output key: the field's canonical name (aliases are discarded, matching Go).
         match child.name.as_str() {
@@ -176,22 +187,35 @@ fn parse_page_info_selection<'source>(
 /// and `InlineFragment` selections (mirrors Go's `gql.CollectFields`).
 ///
 /// Unknown fragment names error (Go would fail resolution too); valid fragments expand.
+///
+/// `visiting` limits named spreads on the active expansion path. Document validation
+/// already rejects cycles; the local check keeps the walker safe when called on its own.
 fn collect_fields<'document, 'source>(
     selections: &'document [Selection<'source, String>],
     fragments: &FragmentMap<'document, 'source>,
     out: &mut Vec<&'document Field<'source, String>>,
+    visiting: &mut FragmentPath,
 ) -> Result<()> {
     for selection in selections {
         match selection {
             Selection::Field(child) => out.push(child),
             Selection::FragmentSpread(spread) => {
-                let frag = fragments.get(&spread.fragment_name).ok_or_else(|| {
-                    QueryError::parse(format!("Unknown fragment \"{}\".", spread.fragment_name))
-                })?;
-                collect_fields(&frag.selection_set.items, fragments, out)?;
+                let name = &spread.fragment_name;
+                let frag = fragments
+                    .get(name)
+                    .ok_or_else(|| QueryError::parse(format!("Unknown fragment \"{name}\".")))?;
+                visiting.check_nesting()?;
+                if !visiting.insert(name.clone()) {
+                    return Err(QueryError::parse(format!(
+                        "circular fragment reference detected: '{name}'"
+                    )));
+                }
+                let result = collect_fields(&frag.selection_set.items, fragments, out, visiting);
+                visiting.remove(name);
+                result?;
             }
             Selection::InlineFragment(inline) => {
-                collect_fields(&inline.selection_set.items, fragments, out)?;
+                collect_fields(&inline.selection_set.items, fragments, out, visiting)?;
             }
         }
     }
@@ -446,6 +470,42 @@ mod tests {
             err.contains("multiple _pageInfo"),
             "should reject duplicate _pageInfo: {err}"
         );
+    }
+
+    #[test]
+    fn cursor_fragment_nesting_uses_the_active_path() {
+        use std::fmt::Write as _;
+
+        let expected = "parse error: query nests fragments more than 32 deep; raise the node's \
+                        api.query_max_fragment_nesting (--query-max-fragment-nesting) to allow it";
+
+        for (body, ty, leaf) in [
+            (
+                "_cursor { ...F0 }",
+                "CursorQuery",
+                "User { name } _pageInfo { hasNext }",
+            ),
+            (
+                "_cursor { User { name } _pageInfo { ...F0 } }",
+                "PageInfo",
+                "hasNext",
+            ),
+        ] {
+            let mut defs = String::new();
+            for i in 0..31 {
+                writeln!(defs, "fragment F{i} on {ty} {{ ...F{} }}", i + 1).unwrap();
+            }
+            writeln!(defs, "fragment F31 on {ty} {{ {leaf} }}").unwrap();
+
+            let selects = parse(&format!("{{ {body} }}\n{defs}")).unwrap();
+            assert_eq!(
+                selects[0].cursor_page_info.has_next.as_deref(),
+                Some("hasNext")
+            );
+
+            let over = format!("{{ ...Outer }} fragment Outer on Query {{ {body} }}\n{defs}");
+            assert_eq!(parse(&over).unwrap_err().to_string(), expected);
+        }
     }
 
     #[test]

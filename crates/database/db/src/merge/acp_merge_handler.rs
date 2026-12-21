@@ -13,7 +13,6 @@ use defra_core::merge::{
 };
 use identity::Identity as _;
 use schema::CollectionVersion;
-use storage::corekv::Store;
 
 use crate::merge::merge_handler::hook::{
     CompositeFrame, CompositeMergeHook, CompositePostCommitAction,
@@ -219,7 +218,12 @@ impl AcpCompositeMergeHook {
     /// provider under strict access, if any.
     fn replicas_for(&self, collection: &CollectionVersion) -> Option<&Arc<ReplicaRegistration>> {
         let acp = self.document_acp()?;
-        if !self.strict() || acp.supports_transactions() || collection.policy.is_none() {
+        if !self.strict() || acp.supports_transactions() {
+            return None;
+        }
+        // A policy another deployment owns is registered on its owner's
+        // home only: this node registers nothing under it.
+        if acp.is_foreign_policy(&collection.policy.as_ref()?.id) {
             return None;
         }
         self.replicas
@@ -559,6 +563,9 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
         }
         let acp = self.document_acp()?.clone();
         let policy = collection.policy.as_ref()?;
+        if acp.is_foreign_policy(&policy.id) {
+            return None;
+        }
         if self.replicas_for(collection).is_some() {
             return Some(Box::new(SettleReplicaAction {
                 acp,
@@ -798,21 +805,13 @@ impl AcpCompositeMergeHook {
     }
 }
 
-pub struct AcpMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
-    inner: Arc<DbMergeHandler<S, B>>,
+pub struct AcpMergeHandler {
+    inner: Arc<DbMergeHandler>,
     hook: Arc<AcpCompositeMergeHook>,
 }
 
-impl<S, B> AcpMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
-    pub fn new(inner: Arc<DbMergeHandler<S, B>>) -> Self {
+impl AcpMergeHandler {
+    pub fn new(inner: Arc<DbMergeHandler>) -> Self {
         let local_identity = inner
             .db
             .node_identity()
@@ -828,11 +827,7 @@ where
         Self { inner, hook }
     }
 
-    pub fn with_document_acp(self, acp: Arc<dyn DocumentACP>) -> Self
-    where
-        S: 'static,
-        B: 'static,
-    {
+    pub fn with_document_acp(self, acp: Arc<dyn DocumentACP>) -> Self {
         self.set_document_acp(acp);
         self
     }
@@ -841,11 +836,7 @@ where
     /// external provider is gated by the registrations creates owe it, and
     /// changes parked on its refusals are re-driven when this node changes
     /// their document's relationships.
-    pub fn set_document_acp(&self, acp: Arc<dyn DocumentACP>)
-    where
-        S: 'static,
-        B: 'static,
-    {
+    pub fn set_document_acp(&self, acp: Arc<dyn DocumentACP>) {
         self.inner.db.set_document_acp(acp);
         if let Some(installed) = self.inner.db.document_acp() {
             self.hook.set_document_acp(installed.clone());
@@ -867,18 +858,14 @@ where
             .load(Ordering::Relaxed)
     }
 
-    pub fn inner(&self) -> &Arc<DbMergeHandler<S, B>> {
+    pub fn inner(&self) -> &Arc<DbMergeHandler> {
         &self.inner
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B> MergeHandler for AcpMergeHandler<S, B>
-where
-    S: Store + 'static,
-    B: blockstore::Blockstore + 'static,
-{
+impl MergeHandler for AcpMergeHandler {
     type Error = AcpMergeError;
 
     async fn validate_authorization(

@@ -14,6 +14,7 @@ mod snapshot;
 mod source;
 mod transaction;
 
+pub use source::TransactionNodeACP;
 pub use transaction::ScopeTry;
 
 use std::sync::Arc;
@@ -78,20 +79,14 @@ impl std::fmt::Display for NacStatus {
 ///
 /// Uses a local Zanzibar store to manage node-level permissions.
 /// Unlike DAC, NAC is always local (no Vera option).
-pub struct NodeACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
-    store: Arc<S>,
-    engine: PolicyCache<S>,
+pub struct NodeACP {
+    store: Arc<dyn ZanzibarStore>,
+    engine: PolicyCache,
     status: Atom<NacStatus>,
     owner: AtomOption<Did>,
 }
 
-impl<S> NodeACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NodeACP {
     pub async fn begin_scope(
         &self,
         readonly: bool,
@@ -116,7 +111,7 @@ where
     /// Create a new NodeACP with the given store.
     ///
     /// Starts in NotConfigured status. Call `enable()` to activate.
-    pub fn new(store: Arc<S>) -> Self {
+    pub fn new(store: Arc<dyn ZanzibarStore>) -> Self {
         Self {
             store: store.clone(),
             engine: PolicyCache::new(store),
@@ -127,16 +122,22 @@ where
 
     /// A NodeACP over `store` (a transaction or a scope) that shares this
     /// one's policy snapshot. Its state is unknown until [`load`](Self::load).
-    pub fn scoped<T>(&self, store: Arc<T>) -> NodeACP<T>
-    where
-        T: ZanzibarStore + ?Sized + 'static,
-    {
+    pub fn scoped(&self, store: Arc<dyn ZanzibarStore>) -> NodeACP {
         NodeACP {
             engine: self.engine.sharing(store.clone()),
             store,
             status: Atom::new(NacStatus::NotConfigured),
             owner: AtomOption::none(),
         }
+    }
+
+    /// A transaction-bound `NodeACP` over `store` that shares this one's
+    /// policy snapshot. Its state is unknown until [`TransactionNodeACP::load`].
+    pub fn scoped_transaction(
+        &self,
+        store: Arc<crate::zanzibar::store::TransactionZanzibarStore>,
+    ) -> TransactionNodeACP {
+        TransactionNodeACP::from_node_acp(self.scoped(store))
     }
 
     /// Load existing NAC state from the store.
@@ -283,10 +284,7 @@ pub trait NodeAcpOperations: MaybeSendSync {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> NodeAcpOperations for NodeACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NodeAcpOperations for NodeACP {
     async fn check_permission(&self, identity: &Did, permission: NodePermission) -> Result<bool> {
         NodeACP::check_permission(self, identity, permission).await
     }

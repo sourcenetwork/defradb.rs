@@ -17,7 +17,7 @@ Rust owner: `EmbeddedSigner::capture_config` (key type, local key, key check)
  for requests (including `Node::execute_request` in
  `crates/entry-points/defra-node/src/lib.rs`, `TxnNode::execute_request` in
  `crates/entry-points/defra-node/src/scope/txn_node.rs`, and `ScopedNode::execute_request` in
- `crates/entry-points/defra-node/src/scope/scoped_node.rs`, and a backup import's writes), and `Node::admit` in
+ `crates/entry-points/defra-node/src/scope/scoped_node.rs`), and `Node::admit` in
  `crates/entry-points/defra-node/src/ops/request.rs`, which every other
  context-taking entry of the node's core (`NodeCore::execute_as`,
  `NodeCore::import_backup`, and the rest through `Node::admitted_caller`)

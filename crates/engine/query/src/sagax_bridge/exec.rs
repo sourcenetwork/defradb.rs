@@ -9,13 +9,16 @@ use sagax::{
 use schema::CollectionVersion;
 use serde_json::{Map, Value as JsonValue};
 
-use super::lower::{DocIdMode, LoweredQuery, OutputField, OutputFieldKind, OutputKind};
+use super::lower::{
+    ColumnRender, DocIdMode, LoweredQuery, OutputField, OutputFieldKind, OutputKind,
+};
 use super::{with_thread_workspace, SagaxRuntime};
 use crate::error::{QueryError, Result};
 use crate::fetcher::{
     DocFetcher, RawDocEntry, RawDocStream, RAW_PAGE_MAX_BYTES, RAW_PAGE_MAX_DOCS,
 };
 use crate::mapper::AggregateType;
+use crate::plan::aggregate::SumOp;
 
 const WORK_BUDGET: usize = 1_000_000;
 
@@ -79,32 +82,35 @@ fn scalar_to_param(v: &ScalarValue) -> ParamValue<'_> {
 }
 
 #[inline]
-fn f64_to_defradb_json(f: f64, keep_float: bool, non_finite: &mut Option<f64>) -> JsonValue {
+fn f64_to_defradb_json(f: f64, render: ColumnRender, non_finite: &mut Option<f64>) -> JsonValue {
+    let f = match render {
+        ColumnRender::Projection { is_float32: true } => document::encoding::widen_f32(f as f32),
+        _ => f,
+    };
     if !f.is_finite() {
         non_finite.get_or_insert(f);
         return JsonValue::Null;
     }
-    if !keep_float
-        && f.fract() == 0.0
-        && !(f == 0.0 && f.is_sign_negative())
-        && f >= (i64::MIN as f64)
-        && f <= (i64::MAX as f64)
-    {
-        return JsonValue::Number((f as i64).into());
+    match render {
+        ColumnRender::Projection { .. } => {
+            document::encoding::float64_to_json(f).expect("finite float is a JSON number")
+        }
+        ColumnRender::Aggregate(AggregateType::Sum) => {
+            let has_float = f.fract() != 0.0 || (f == 0.0 && f.is_sign_negative());
+            SumOp::sum_to_json(f, has_float)
+        }
+        ColumnRender::Aggregate(_) => JsonValue::from(f),
     }
-    serde_json::Number::from_f64(f)
-        .map(JsonValue::Number)
-        .unwrap_or(JsonValue::Null)
 }
 
 #[inline]
-fn zero_for_null(null_zero_as_float: Option<bool>) -> JsonValue {
-    match null_zero_as_float {
-        Some(true) => serde_json::Number::from_f64(0.0)
+fn zero_for_null(render: ColumnRender) -> JsonValue {
+    match render {
+        ColumnRender::Aggregate(AggregateType::Average) => serde_json::Number::from_f64(0.0)
             .map(JsonValue::Number)
             .unwrap_or_else(|| JsonValue::Number(0.into())),
-        Some(false) => JsonValue::Number(0.into()),
-        None => JsonValue::Null,
+        ColumnRender::Aggregate(AggregateType::Sum) => JsonValue::Number(0.into()),
+        _ => JsonValue::Null,
     }
 }
 
@@ -176,25 +182,16 @@ impl<'a> JsonRowSink<'a> {
                     _ => JsonValue::Null,
                 }
             }
-            OutputFieldKind::Col {
-                is_float32,
-                null_zero_as_float,
-                ..
-            } => {
+            OutputFieldKind::Col { render, .. } => {
                 if !col.validity.is_valid(row_idx) {
-                    return zero_for_null(*null_zero_as_float);
+                    return zero_for_null(*render);
                 }
                 match &col.data {
-                    ColumnData::Null => zero_for_null(*null_zero_as_float),
+                    ColumnData::Null => zero_for_null(*render),
                     ColumnData::Bool(vals) => JsonValue::Bool(vals[row_idx] != 0),
                     ColumnData::Int64(vals) => JsonValue::Number(vals[row_idx].into()),
                     ColumnData::Float64(vals) => {
-                        let f = if *is_float32 {
-                            document::encoding::widen_f32(vals[row_idx] as f32)
-                        } else {
-                            vals[row_idx]
-                        };
-                        f64_to_defradb_json(f, *null_zero_as_float == Some(true), non_finite)
+                        f64_to_defradb_json(vals[row_idx], *render, non_finite)
                     }
                     ColumnData::Timestamp(vals) => JsonValue::Number(vals[row_idx].into()),
                     ColumnData::String(views) => {
@@ -237,21 +234,7 @@ impl<'a> JsonRowSink<'a> {
                 ScalarValue::String(s) => JsonValue::String(s.clone()),
                 _ => JsonValue::Null,
             },
-            OutputFieldKind::Col {
-                is_float32,
-                null_zero_as_float,
-                ..
-            } => {
-                if matches!(val, ScalarValue::Null) {
-                    return zero_for_null(*null_zero_as_float);
-                }
-                scalar_to_json(
-                    val,
-                    *is_float32,
-                    *null_zero_as_float == Some(true),
-                    non_finite,
-                )
-            }
+            OutputFieldKind::Col { render, .. } => scalar_to_json(val, *render, non_finite),
         }
     }
 
@@ -395,22 +378,14 @@ impl RowSink for JsonRowSink<'_> {
 
 fn scalar_to_json(
     val: &ScalarValue,
-    is_float32: bool,
-    keep_float: bool,
+    render: ColumnRender,
     non_finite: &mut Option<f64>,
 ) -> JsonValue {
     match val {
-        ScalarValue::Null => JsonValue::Null,
+        ScalarValue::Null => zero_for_null(render),
         ScalarValue::Bool(b) => JsonValue::Bool(*b),
         ScalarValue::Int64(i) | ScalarValue::Timestamp(i) => JsonValue::Number((*i).into()),
-        ScalarValue::Float64(f) => {
-            let v = if is_float32 {
-                document::encoding::widen_f32(*f as f32)
-            } else {
-                *f
-            };
-            f64_to_defradb_json(v, keep_float, non_finite)
-        }
+        ScalarValue::Float64(f) => f64_to_defradb_json(*f, render, non_finite),
         ScalarValue::String(s) => JsonValue::String(s.clone()),
         ScalarValue::Bytes(b) => document::encoding::bytes_to_json(b),
         _ => JsonValue::Null,
@@ -463,7 +438,7 @@ fn format_top_level_aggregate(
             }
             AggregateType::Count => JsonValue::Number((*f as i64).into()),
         },
-        other => scalar_to_json(other, false, false, non_finite),
+        other => scalar_to_json(other, ColumnRender::Aggregate(agg_type), non_finite),
     }
 }
 
@@ -803,4 +778,20 @@ pub(crate) async fn execute_lowered(
 
     stream.close().await?;
     result
+}
+
+#[cfg(test)]
+mod float_json_tests {
+    use super::{f64_to_defradb_json, ColumnRender};
+
+    #[test]
+    fn streaming_float64_boundary_is_an_exact_json_integer() {
+        let boundary = 1_u64 << 63;
+        let json = f64_to_defradb_json(
+            boundary as f64,
+            ColumnRender::Projection { is_float32: false },
+            &mut None,
+        );
+        assert_eq!(json.as_u64(), Some(boundary));
+    }
 }

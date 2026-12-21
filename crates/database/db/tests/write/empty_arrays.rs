@@ -105,7 +105,7 @@ fn an_empty_array_read_from_storage_is_valid_for_every_array_kind() {
 /// with `tags` set to `tags`.
 async fn immutable_tags_update(
     tags: NormalValue,
-) -> (AutoCommitMutator<RegolithStore>, document::DocID, Document) {
+) -> (AutoCommitMutator, document::DocID, Document) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     let post_sdl = "type Post { title: String tags: JSON @immutable }";
     let post = parsed(post_sdl);

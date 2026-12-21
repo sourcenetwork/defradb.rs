@@ -142,7 +142,7 @@ fn did(value: &str) -> Did {
     Did::new(value).unwrap()
 }
 
-fn gate(answer: DocumentRegistration) -> (Arc<Vera>, ExternalDocumentAcp<RegolithStore>) {
+fn gate(answer: DocumentRegistration) -> (Arc<Vera>, ExternalDocumentAcp) {
     let provider = Arc::new(Vera::answering(answer));
     let gate = ExternalDocumentAcp::new(
         provider.clone(),
@@ -153,7 +153,7 @@ fn gate(answer: DocumentRegistration) -> (Arc<Vera>, ExternalDocumentAcp<Regolit
 
 /// Record, in a committed transaction, that [`DOC`]'s first block states it
 /// has no owner.
-async fn record(gate: &ExternalDocumentAcp<RegolithStore>) {
+async fn record(gate: &ExternalDocumentAcp) {
     let txn = gate.begin(false).await.unwrap();
     let view = txn.acpstore();
     gate.record_unowned(&view, POLICY, RESOURCE, DOC)
@@ -163,13 +163,13 @@ async fn record(gate: &ExternalDocumentAcp<RegolithStore>) {
     txn.commit().await.unwrap();
 }
 
-async fn state(gate: &ExternalDocumentAcp<RegolithStore>) -> DocumentRegistration {
+async fn state(gate: &ExternalDocumentAcp) -> DocumentRegistration {
     gate.document_registration(POLICY, RESOURCE, DOC)
         .await
         .unwrap()
 }
 
-async fn reads(gate: &ExternalDocumentAcp<RegolithStore>) -> bool {
+async fn reads(gate: &ExternalDocumentAcp) -> bool {
     gate.check_doc_access(
         &Identity::Authenticated(did("did:key:stranger")),
         DocumentPermission::Read,

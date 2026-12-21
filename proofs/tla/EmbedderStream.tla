@@ -9,13 +9,17 @@
 \* it back by releasing the request, or by stopping.
 \*
 \* When the protocol's deadline passes or the connection closes, the endpoint
-\* fires the stream's cancel: the pumps on the endpoint thread reset the
-\* stream at once, without waiting for the handler. Then the endpoint aborts
-\* the handler task. That is a second, separate step: the handler stops only
-\* at its next await, so one busy in synchronous code runs on until it
-\* yields, and it keeps its room until it really stops. The edge task gets no
-\* deadline of its own, so only the protocol's deadline cuts a handler. When
-\* the node shuts down, the endpoint drops its serving tasks, and dropping one
+\* fires the stream's cancel and aborts the handler task. The pumps on the
+\* endpoint thread act in two steps without waiting for the handler: the
+\* receive pump stops the upload half with code 7, and only once that stop is
+\* sent does the send pump reset the reply half, so an opener that sees the
+\* reset has already seen the stop. An opener that finishes between the two
+\* steps meets the stop and fails; a reset before the stop would let the
+\* finish land before it. The handler stops only at its next await, so one
+\* busy in synchronous code runs on until it yields, and it keeps its room
+\* until it really stops. The edge task gets no deadline of its own, so only
+\* the protocol's deadline cuts a handler. When the node shuts down, the
+\* endpoint drops its serving tasks, and dropping one
 \* aborts its handler task rather than leaving it running alone. When the
 \* edge pool has stopped taking work, a handler task cannot start: the
 \* request was read, no handler runs, and the stream is reset at once.
@@ -36,7 +40,7 @@
 \* holds it; an opener's finish reads as delivered after the node cancelled
 \* the stream, its data never taken; a bridge queue grows without a bound; a
 \* stream is served with no handler task behind it; a handler is cut by
-\* anything but its own deadline, a closed connection or shutdown; a handler
+\* anything but its own deadline, a closed connection, shutdown or a closed edge scope; a handler
 \* never receives its cancel; or a handler runs forever.
 \*
 \* Code this models:
@@ -44,13 +48,15 @@
 \*     check), Node::admit (Busy), serve_protocol (Handoff: the lease moves
 \*     into the ProtocolRequest and the handler task is spawned on the edge
 \*     pool, wrapped in HandlerTask, its edge deadline off with
-\*     .within(Duration::MAX); Return; Deadline and Cut fire the stream's
-\*     cancel, then abort the handler task), HandlerTask (Shutdown: dropping
-\*     the serving future aborts the handler task);
+\*     .within(Duration::MAX); Return; at the deadline or on a closed
+\*     connection it fires the stream's cancel and aborts the handler task;
+\*     StopUpload and ResetReply are the pumps' steps), HandlerTask
+\*     (Shutdown: dropping the serving future aborts the handler task);
 \*   crates/foundation/edge/src/handle.rs Edge::spawn (SpawnRefused: an edge
 \*     that stopped taking work drops the future, so the bridged halves go);
 \*   crates/foundation/edge/src/task.rs Task::within (EdgeExpires: the edge's
-\*     own deadline, off for a handler task);
+\*     own deadline, off for a handler task, so a handler task can be cut by
+\*     the edge only once the edge has stopped);
 \*   crates/database/pinc/src/stream_protocols.rs StreamProtocols::get (the tag
 \*     check), ProtocolRequest::release (DropRequest: releasing it frees the room),
 \*     StreamHandler::handle (the handler; Spin and Yield are its synchronous work);
@@ -59,11 +65,13 @@
 \*     answers up to four ops and 256 KiB, and a receive pump gathers what
 \*     its stream holds into chunks of at most 64 KiB, four of them; it also
 \*     returns the StreamCancel),
-\*     StreamCancel::fire (Fire: the pumps reset the send side and stop the
-\*     receive side, code 7, at once), pump_send (BlockWrite: a write waits on
-\*     the opener's window; the cancel races a write in flight),
-\*     finish_outcome (OpenerFinish: only STOP_HANDLED, code 8, lets a
-\*     finish hold);
+\*     StreamCancel::fire (StopUpload then ResetReply: the pumps stop the
+\*     receive side, code 7, then reset the send side once that stop is
+\*     sent, so the opener sees the stop before the reset), pump_recv
+\*     (StopUpload: stopping its half sends the stopped signal), pump_send
+\*     (BlockWrite: a write waits on the opener's window; the cancel races
+\*     a write in flight; ResetReply only once stopped), finish_outcome
+\*     (OpenerFinish: only STOP_HANDLED, code 8, lets a finish hold);
 \*   crates/database/pinc/src/endpoint.rs Node::deny (Revoke: every session of
 \*     the peer ends within the call);
 \*   crates/database/pinc/src/command.rs Command::Shutdown (Shutdown: the
@@ -89,9 +97,10 @@ CONSTANTS
   BridgeMode,     \* "Bounded": the bridge queues at most BridgeCapacity items; "Unbounded": one more is accepted
   BridgeCapacity, \* how many items each bounded bridge direction may queue
   CancelMode,     \* "Delivered": the endpoint's abort reaches the handler task; "Never": the task keeps running
-  ResetMode,      \* "Endpoint": the pumps reset the stream when the cancel fires; "AfterYield": only once the handler task lets go of its halves
+  ResetMode,      \* "Endpoint": the send pump resets the reply half at its reset step; "AfterYield": only once the handler task lets go of its halves
+  CancelOrder,    \* "StopThenReset": the receive pump stops the upload half before the send pump resets the reply half; "ResetThenStop": the bug that resets the reply half first
   SpawnMode,      \* "Drop": a refused spawn drops the request and its halves; "Hold": the stream stays open with no handler
-  EdgeDeadlineMode, \* "Max": the handler task has no edge deadline; "Default": the edge's own deadline may cut it first
+  EdgeDeadlineMode, \* "Max": no edge deadline, cut only when the edge stops; "Default": the edge deadline may cut it; "AfterCancel": the old Max guard
   HandlerDropMode \* "Abort": dropping the serving task aborts its handler; "Detach": the handler task runs on alone
 
 VARIABLES
@@ -106,7 +115,7 @@ VARIABLES
   edgeOpen,       \* whether the edge pool still takes new tasks
   stop,           \* why the node stopped each stream's upload: none yet, handled, cancelled or refused
   fin,            \* each opener's finish: none yet, sent before any stop, ok or failed
-  handler,        \* each stream's handler task: none, running, returned, or stopped from outside
+  handler,        \* each stream's handler task: none, running, returned, stopped from outside, or cut when the edge's scope closes
   cancel,         \* the endpoint's abort of the handler task: none yet, sent, or seen by the handler
   queued          \* items waiting in one bridge direction for each stream
 
@@ -127,8 +136,9 @@ Room(p) == Cardinality(Held(p)) < Share
 \* A write in flight that the cancel does not race keeps stream s open.
 WriteHolds(s) == writing[s] /\ DropMode = "None"
 
-\* The stream stays open when the cancel fires: a write the cancel does not
-\* race holds it, or the reset waits for a handler busy in synchronous code.
+\* The stream stays open when the reply half would be reset: a write the
+\* cancel does not race holds it, or the reset waits for a handler busy in
+\* synchronous code.
 Lingers(s) == WriteHolds(s) \/ (ResetMode = "AfterYield" /\ spinning[s])
 
 \* What stream s becomes once its handler task let go of its halves: reset,
@@ -136,6 +146,15 @@ Lingers(s) == WriteHolds(s) \/ (ResetMode = "AfterYield" /\ spinning[s])
 Gone(s) == IF phase[s] \in {"serving", "lingering"}
              THEN IF WriteHolds(s) THEN "lingering" ELSE "reset"
              ELSE phase[s]
+
+\* Stream s is between its upload stop and its reply reset: only the opener's
+\* finish can act between those two steps.
+Halting(s) == phase[s] = "serving" /\ stop[s] = "cancelled"
+
+\* Some stream is between its upload stop and its reply reset. The model
+\* serializes that brief window: only the opener's finish and that stream's
+\* reset step advance while it is open, so other steps reorder around it.
+AnyHalting == \E s \in Streams : Halting(s)
 
 \* Nothing has happened yet: every connection open, no room taken.
 Init == /\ phase = [s \in Streams |-> "idle"]
@@ -360,51 +379,87 @@ Return(s) == /\ handler[s] = "running"
              /\ kept' = [kept EXCEPT ![s] = FALSE]
              \* the upload stops as handled, code 8, unless it was stopped already
              /\ stop' = [stop EXCEPT ![s] = IF stop[s] = "none" THEN "handled" ELSE stop[s]]
+             \* its bridge queue is gone
+             /\ queued' = [queued EXCEPT ![s] = 0]
              \* nothing else moves
-             /\ UNCHANGED <<writing, spinning, open, revoked, down, edgeOpen, fin, cancel, queued>>
+             /\ UNCHANGED <<writing, spinning, open, revoked, down, edgeOpen, fin, cancel>>
 
-\* StreamCancel::fire, then the abort: the pumps on the endpoint thread
-\* reset the stream at once, with code 7, and an abort is sent to the
-\* handler task. The handler keeps its request and room until it stops.
-\* The stream stays open only if a write the cancel does not race holds it,
-\* or in the old order, where the reset waited for a busy handler to yield.
-Fire(s) == /\ phase' = [phase EXCEPT ![s] = IF Lingers(s) THEN "lingering" ELSE "reset"]
-           \* a reset stream abandons any write in flight
-           /\ writing' = [writing EXCEPT ![s] = IF Lingers(s) THEN writing[s] ELSE FALSE]
-           \* the upload is cancelled
-           /\ stop' = [stop EXCEPT ![s] = IF stop[s] = "none" THEN "cancelled" ELSE stop[s]]
-           \* the abort is on its way to the handler task
-           /\ cancel' = [cancel EXCEPT ![s] = "sent"]
+\* When the endpoint fires a stream's cancel: the protocol's deadline passes
+\* while handlers have deadlines, or the stream's connection closes. The
+\* handler still runs when the cancel fires, and it fires once.
+CancelDue(s) == DeadlineMode = "Deadline" \/ ~open[PeerOf[s]]
 
-\* The protocol's deadline passes while the handler runs: the endpoint fires.
-Deadline(s) == /\ phase[s] = "serving"
-               \* only when handlers have deadlines
-               /\ DeadlineMode = "Deadline"
-               \* the endpoint still waits on the handler task
-               /\ handler[s] = "running"
-               \* one cancel per stream
-               /\ cancel[s] = "none"
-               \* the cancel fires
-               /\ Fire(s)
-               \* nothing else moves; the handler keeps its room
-               /\ UNCHANGED <<leased, kept, spinning, open, revoked, down, edgeOpen, fin, handler, queued>>
-
-\* The connection closed while the handler runs: the endpoint fires.
-Cut(s) == /\ phase[s] = "serving"
-          \* its connection is closed
-          /\ ~open[PeerOf[s]]
+\* The receive pump stops the upload half with code 7, and the abort is sent
+\* to the handler task. In the good order this comes first; in the bug the
+\* reply half was already reset. The handler keeps its request and room
+\* until it stops.
+StopUpload(s) ==
+    /\ \/ /\ CancelOrder = "StopThenReset"
+          \* the stream is being served
+          /\ phase[s] = "serving"
           \* the endpoint still waits on the handler task
           /\ handler[s] = "running"
           \* one cancel per stream
           /\ cancel[s] = "none"
-          \* the cancel fires
-          /\ Fire(s)
-          \* nothing else moves; the handler keeps its room
-          /\ UNCHANGED <<leased, kept, spinning, open, revoked, down, edgeOpen, fin, handler, queued>>
+          \* the upload has not stopped yet
+          /\ stop[s] = "none"
+          \* the deadline passed or the connection closed
+          /\ CancelDue(s)
+       \/ /\ CancelOrder = "ResetThenStop"
+          \* the reply half was reset first (the bug)
+          /\ phase[s] \in {"reset", "lingering"}
+          \* the upload has not stopped yet
+          /\ stop[s] = "none"
+          \* the cancel fired (sent or already seen by the handler)
+          /\ cancel[s] \in {"sent", "seen"}
+    \* the upload is stopped as cancelled
+    /\ stop' = [stop EXCEPT ![s] = "cancelled"]
+    \* the abort is on its way to the handler task unless it was sent already
+    /\ cancel' = [cancel EXCEPT ![s] =
+         IF cancel[s] = "none" THEN "sent" ELSE cancel[s]]
+    \* nothing else moves
+    /\ UNCHANGED <<phase, leased, kept, writing, spinning, open, revoked, down, edgeOpen, fin, handler, queued>>
+
+\* The send pump resets the reply half with code 7, once the upload stop is
+\* sent in the good order; the bug resets it first, letting an opener's
+\* finish act before the stop. The stream stays open only if a write the
+\* cancel does not race holds it, or in the old order, where the reset waited
+\* for a busy handler to yield.
+ResetReply(s) ==
+    /\ \/ /\ CancelOrder = "StopThenReset"
+          \* the stream is being served
+          /\ phase[s] = "serving"
+          \* the endpoint still waits on the handler task
+          /\ handler[s] = "running"
+          \* the upload was stopped by the cancel
+          /\ stop[s] = "cancelled"
+          \* the cancel fired
+          /\ cancel[s] = "sent"
+       \/ /\ CancelOrder = "ResetThenStop"
+          \* the stream is being served
+          /\ phase[s] = "serving"
+          \* the endpoint still waits on the handler task
+          /\ handler[s] = "running"
+          \* one cancel per stream
+          /\ cancel[s] = "none"
+          \* the upload has not stopped yet (the bug)
+          /\ stop[s] = "none"
+          \* the deadline passed or the connection closed
+          /\ CancelDue(s)
+    \* the reply half is reset, or the stream lingers where reset must wait
+    /\ phase' = [phase EXCEPT ![s] = IF Lingers(s) THEN "lingering" ELSE "reset"]
+    \* a reset stream abandons any write in flight
+    /\ writing' = [writing EXCEPT ![s] = IF Lingers(s) THEN writing[s] ELSE FALSE]
+    \* a reset stream's bridge queue is gone
+    /\ queued' = [queued EXCEPT ![s] = IF Lingers(s) THEN queued[s] ELSE 0]
+    \* the abort is on its way to the handler task
+    /\ cancel' = [cancel EXCEPT ![s] = "sent"]
+    \* nothing else moves
+    /\ UNCHANGED <<leased, kept, spinning, open, revoked, down, edgeOpen, stop, fin, handler>>
 
 \* The abort reaches the handler task at its next await: the task stops, and
 \* its request, room and stream halves go with it. A separate step from the
-\* fire: a handler busy in synchronous code is not stopped until it yields.
+\* cancel: a handler busy in synchronous code is not stopped until it yields.
 \* The bug never delivers it.
 HandlerStops(s) == /\ handler[s] = "running"
                    \* an abort was sent
@@ -425,21 +480,26 @@ HandlerStops(s) == /\ handler[s] = "running"
                    /\ phase' = [phase EXCEPT ![s] = Gone(s)]
                    \* a write the cancel races ends with it
                    /\ writing' = [writing EXCEPT ![s] = WriteHolds(s)]
+                   \* its bridge queue is gone
+                   /\ queued' = [queued EXCEPT ![s] = 0]
                    \* nothing else moves
-                   /\ UNCHANGED <<spinning, open, revoked, down, edgeOpen, stop, fin, queued>>
+                   /\ UNCHANGED <<spinning, open, revoked, down, edgeOpen, stop, fin>>
 
-\* The edge task's own deadline passes and the edge cuts the handler task
-\* between polls. The guard: the handler task's edge deadline is off, so
-\* it can come only after the endpoint has fired, never before the
-\* protocol's own deadline. The bug keeps the edge's default deadline, which
-\* may cut a handler whose protocol allows it longer.
+\* The edge stops and cuts a handler task between polls. The guard: with no
+\* edge deadline the edge can cut a handler only after it has stopped. The
+\* bug keeps the edge's default deadline, which can cut a handler whose
+\* protocol allows it longer.
 EdgeExpires(s) == /\ handler[s] = "running"
                   \* the handler is at an await
                   /\ ~spinning[s]
-                  \* the guard: with no edge deadline, only after the endpoint fired
-                  /\ (EdgeDeadlineMode = "Max" => cancel[s] # "none")
+                  \* the guard: with no edge deadline, only after the edge stopped;
+                  \* the red mode keeps the old guard and admits a cut after a
+                  \* protocol cancel while the edge still runs.
+                  /\ CASE EdgeDeadlineMode = "Max" -> ~edgeOpen
+                     [] EdgeDeadlineMode = "Default" -> TRUE
+                     [] OTHER -> cancel[s] # "none"
                   \* the task is cut
-                  /\ handler' = [handler EXCEPT ![s] = "stopped"]
+                  /\ handler' = [handler EXCEPT ![s] = "edge"]
                   \* its room is back
                   /\ leased' = [leased EXCEPT ![s] = FALSE]
                   \* and its request
@@ -448,10 +508,11 @@ EdgeExpires(s) == /\ handler[s] = "running"
                   /\ phase' = [phase EXCEPT ![s] = Gone(s)]
                   \* a write the cancel races ends with it
                   /\ writing' = [writing EXCEPT ![s] = WriteHolds(s)]
-                  \* the pumps reset the upload: cancelled
+                  \* the pumps stop the upload: cancelled
                   /\ stop' = [stop EXCEPT ![s] = IF stop[s] = "none" THEN "cancelled" ELSE stop[s]]
-                  \* nothing else moves; no abort was sent
-                  /\ UNCHANGED <<spinning, open, revoked, down, edgeOpen, fin, cancel, queued>>
+                  \* its bridge queue is gone; no abort was sent
+                  /\ queued' = [queued EXCEPT ![s] = 0]
+                  /\ UNCHANGED <<spinning, open, revoked, down, edgeOpen, fin, cancel>>
 
 \* The node revokes peer p: it is barred, and its connection closed.
 Revoke(p) == /\ ~revoked[p]
@@ -506,43 +567,53 @@ StopCode(why) == CASE why = "handled" -> IF FinishMode = "Handled" THEN 8 ELSE 7
 HoldCode == IF FinishMode = "Handled" THEN 8 ELSE 7
 
 \* The opener of an upload-only stream finishes it. A finish that goes out
-\* before any stop arrives is only sent; one that meets a stop holds only on
-\* the code a returned handler sends.
+\* before any stop arrives is only sent, unless the reply half was already
+\* reset while the upload was never stopped: then the finish lands before the
+\* stop and holds, the bug the good order avoids. One that meets a stop holds
+\* only on the code a returned handler sends.
 OpenerFinish(s) == /\ phase[s] # "idle"
                    \* it finishes once
                    /\ fin[s] = "none"
                    \* the outcome the pump reports
                    /\ fin' = [fin EXCEPT ![s] =
                         IF ~open[PeerOf[s]] THEN "failed"
-                        ELSE IF stop[s] = "none" THEN "sent"
+                        ELSE IF stop[s] = "none" THEN
+                             IF CancelOrder = "ResetThenStop" /\ phase[s] = "reset"
+                             THEN "ok" ELSE "sent"
                         ELSE IF StopCode(stop[s]) = HoldCode THEN "ok" ELSE "failed"]
                    \* nothing else moves
                    /\ UNCHANGED <<phase, leased, kept, writing, spinning, open, revoked, down, edgeOpen, stop, handler, cancel, queued>>
 
-\* Every step the system can take.
-Next == \/ \E s \in Streams : \/ Unknown(s) \/ Arrive(s) \/ Busy(s)
-                              \/ Handoff(s) \/ SpawnRefused(s)
-                              \/ HandlerQueues(s) \/ PumpDrains(s)
-                              \/ DropRequest(s) \/ BlockWrite(s) \/ Spin(s) \/ Yield(s)
-                              \/ ReadFails(s) \/ Return(s)
-                              \/ Deadline(s) \/ Cut(s) \/ HandlerStops(s) \/ EdgeExpires(s)
-                              \/ OpenerFinish(s)
-        \/ \E p \in Peers : Revoke(p)
-        \/ EdgeCloses
-        \/ Shutdown
+\* Every step the system can take. While a stream is between its upload stop
+\* and its reply reset, only that stream's opener's finish and its reset step
+\* advance; every other step reorders before the stop or after the reset.
+Next == IF AnyHalting
+        THEN \/ \E s \in Streams : /\ Halting(s) /\ OpenerFinish(s)
+             \/ \E s \in Streams : /\ Halting(s) /\ ResetReply(s)
+        ELSE \/ \E s \in Streams : \/ Unknown(s) \/ Arrive(s) \/ Busy(s)
+                                    \/ Handoff(s) \/ SpawnRefused(s)
+                                    \/ HandlerQueues(s) \/ PumpDrains(s)
+                                    \/ DropRequest(s) \/ BlockWrite(s) \/ Spin(s) \/ Yield(s)
+                                    \/ ReadFails(s) \/ Return(s)
+                                    \/ StopUpload(s) \/ ResetReply(s)
+                                    \/ HandlerStops(s) \/ EdgeExpires(s) \/ OpenerFinish(s)
+             \/ \E p \in Peers : Revoke(p)
+             \/ EdgeCloses
+             \/ Shutdown
 
 \* The handler's own exits are fair: a finishing handler finishes,
-\* synchronous work ends, a deadline fires, a closed connection is noticed,
-\* an abort sent is delivered. Dropping the request, the edge's own deadline,
-\* the edge closing, revocation and shutdown may never happen, so they get
-\* no fairness.
+\* synchronous work ends, a deadline or a closed connection eventually
+\* starts the cancel, its stop and reset steps run, and an abort sent is
+\* delivered. Dropping the request, the edge's own deadline, the edge
+\* closing, revocation and shutdown may never happen, so they get no
+\* fairness.
 Fairness == \A s \in Streams : /\ WF_vars(Return(s))
                                \* synchronous work eventually reaches an await
                                /\ WF_vars(Yield(s))
-                               \* a deadline that can fire eventually does
-                               /\ WF_vars(Deadline(s))
-                               \* a closed connection is eventually noticed
-                               /\ WF_vars(Cut(s))
+                               \* a deadline or closed connection starts the cancel
+                               /\ WF_vars(StopUpload(s))
+                               \* the reply half is reset after the stop
+                               /\ WF_vars(ResetReply(s))
                                \* an abort that can land eventually does
                                /\ WF_vars(HandlerStops(s))
                                \* a request that is read is eventually handed off
@@ -577,8 +648,8 @@ INV_TypeOK == /\ phase \in [Streams -> Phases]
               /\ stop \in [Streams -> {"none", "handled", "cancelled", "refused"}]
               \* each finish has an outcome, or none yet
               /\ fin \in [Streams -> {"none", "sent", "ok", "failed"}]
-              \* a handler task is absent, running, returned or stopped
-              /\ handler \in [Streams -> {"none", "running", "returned", "stopped"}]
+              \* a handler task is absent, running, returned, stopped from outside, or cut when the edge's scope closes
+              /\ handler \in [Streams -> {"none", "running", "returned", "stopped", "edge"}]
               \* an abort is unsent, on its way or seen
               /\ cancel \in [Streams -> {"none", "sent", "seen"}]
               \* each bridge direction holds a finite queue
@@ -601,9 +672,9 @@ INV_RevokedIsCut == \A p \in Peers : revoked[p] => ~open[p]
 \* Once the node is down, no stream is still being read or served.
 INV_ShutdownLeavesNone == down => \A s \in Streams : phase[s] \notin {"reading", "serving", "lingering"}
 
-\* No stream stays open once its cancel fired: the stream is reset at once,
-\* even when its last write is blocked on an opener that does not read, or
-\* its handler is busy in synchronous code.
+\* No stream lingers once its cancel fired: the reply half is reset even
+\* when its last write is blocked on an opener that does not read, or its
+\* handler is busy in synchronous code.
 INV_DeadlineResets == \A s \in Streams : phase[s] # "lingering"
 
 \* A finish holds only on a stream whose handler returned: one the node
@@ -616,18 +687,17 @@ INV_BridgeBounded == \A s \in Streams : queued[s] <= BridgeCapacity
 \* A stream being served has a running handler task behind it.
 INV_RequestNeedsHandler == \A s \in Streams : phase[s] = "serving" => handler[s] = "running"
 
-\* A handler is stopped from outside only after the endpoint fired its
-\* cancel, at its deadline, on a closed connection or at shutdown; no hidden
-\* edge deadline cuts it sooner.
-INV_NoHiddenCut == \A s \in Streams : handler[s] = "stopped" => cancel[s] # "none"
+\* An edge cut happens only once the edge stopped, never after a protocol
+\* deadline or connection cut while the edge is still running.
+INV_EdgeCutAtStop == \A s \in Streams : handler[s] = "edge" => ~edgeOpen
 
 \* Every stream that is served eventually ends or is reset.
 LIVE_HandlerEnds == \A s \in Streams : (phase[s] = "serving") ~> (phase[s] \in {"ended", "reset"})
 
 \* An abort sent to a handler task eventually reaches it and stops it.
-LIVE_CancelledHandlerStops == \A s \in Streams : cancel[s] = "sent" ~> handler[s] = "stopped"
+LIVE_CancelledHandlerStops == \A s \in Streams : cancel[s] = "sent" ~> handler[s] \in {"stopped", "edge"}
 
 \* Every handler task that starts eventually returns or is stopped, and
 \* gives back its room: none runs on after its serving task is gone.
-LIVE_HandlerStops == \A s \in Streams : handler[s] = "running" ~> handler[s] \in {"returned", "stopped"}
+LIVE_HandlerStops == \A s \in Streams : handler[s] = "running" ~> handler[s] \in {"returned", "stopped", "edge"}
 ====

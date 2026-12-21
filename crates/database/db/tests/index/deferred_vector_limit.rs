@@ -28,11 +28,10 @@ fn refusal(limit: u64) -> String {
     format!("deferred vector index pending limit reached. Index: User_vector_ASC, Limit: {limit}")
 }
 
-type Runner =
-    QueryRunner<LensedAutoCommitFetcher<RegolithStore>, DbTransactionRegistry<RegolithStore>>;
+type Runner = QueryRunner;
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     runner: Runner,
 }
 
@@ -141,7 +140,7 @@ impl Node {
         let pending = count_pending(&store).await.unwrap();
         let mut nodes = 0;
         store
-            .iterate_nodes(|_| {
+            .iterate_nodes(&mut |_| {
                 nodes += 1;
                 Ok(())
             })
@@ -354,7 +353,7 @@ fn concurrent_writers_overshoot_by_what_they_add_and_no_further() {
 fn admission_adds_no_conflict() {
     workers::block_on(async {
         let node = Node::new(100).await;
-        let conflicts = |db: &DB<RegolithStore>| {
+        let conflicts = |db: &DB| {
             db.store()
                 .transaction_stats_handle()
                 .expect("regolith reports its transaction statistics")

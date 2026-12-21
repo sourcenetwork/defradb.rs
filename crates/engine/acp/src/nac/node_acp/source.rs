@@ -1,7 +1,8 @@
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use identity::Did;
-use zanzibar::{Relationship, Subject, ZanzibarStore};
+use zanzibar::{Relationship, Subject};
 
 use super::operations::ChangeSubject;
 use super::{NacStatus, NodeACP, NODE_OBJECT_ID};
@@ -9,6 +10,7 @@ use crate::error::{Error, Result};
 use crate::nac::delegation::NacRelation;
 use crate::nac::permission::NodePermission;
 use crate::nac::policy::{NODE_POLICY_ID, NODE_RESOURCE_NAME};
+use crate::zanzibar::store::TransactionZanzibarStore;
 
 fn source_object(source: &str) -> Result<String> {
     if source.is_empty() || source.len() > 256 {
@@ -63,7 +65,25 @@ fn source_relationship(
     Ok(relation)
 }
 
-impl NodeACP<crate::zanzibar::store::TransactionZanzibarStore> {
+/// A [`NodeACP`] bound to a caller's [`TransactionZanzibarStore`], statically
+/// ensuring source-edge reads and writes only run inside a transaction.
+pub struct TransactionNodeACP(NodeACP);
+
+impl TransactionNodeACP {
+    /// Create a transaction-bound `NodeACP` over `store`.
+    pub fn new(store: Arc<TransactionZanzibarStore>) -> Self {
+        Self(NodeACP::new(store))
+    }
+
+    pub(super) fn from_node_acp(nac: NodeACP) -> Self {
+        Self(nac)
+    }
+
+    /// Load existing NAC state from the bound transaction store.
+    pub async fn load(&self) -> Result<()> {
+        self.0.load().await
+    }
+
     /// Inspect one source edge through a validated transaction-bound range.
     pub async fn source_permission_matches(
         &self,
@@ -75,6 +95,7 @@ impl NodeACP<crate::zanzibar::store::TransactionZanzibarStore> {
     ) -> Result<bool> {
         let relation = source_relationship(permission, parent_source, subject_kind, subject)?;
         let subjects = self
+            .0
             .store
             .get_relation_subjects(
                 NODE_POLICY_ID,
@@ -98,7 +119,7 @@ impl NodeACP<crate::zanzibar::store::TransactionZanzibarStore> {
         subject: &str,
         delete: bool,
     ) -> Result<bool> {
-        if self.status().await != NacStatus::Enabled {
+        if self.0.status().await != NacStatus::Enabled {
             return Err(Error::NotOwner {
                 operation: "change source permission".into(),
             });
@@ -110,15 +131,17 @@ impl NodeACP<crate::zanzibar::store::TransactionZanzibarStore> {
             Subject::EntitySet { .. } => ChangeSubject::Source,
             _ => ChangeSubject::Actor(&wildcard),
         };
-        self.authorize_change(
-            requestor,
-            NacRelation::Permission(permission),
-            subject,
-            delete,
-            "change source permission",
-        )
-        .await?;
+        self.0
+            .authorize_change(
+                requestor,
+                NacRelation::Permission(permission),
+                subject,
+                delete,
+                "change source permission",
+            )
+            .await?;
         let exists = self
+            .0
             .store
             .has_relationship(
                 NODE_POLICY_ID,
@@ -130,12 +153,14 @@ impl NodeACP<crate::zanzibar::store::TransactionZanzibarStore> {
             .await?;
         if delete {
             if exists {
-                self.store
+                self.0
+                    .store
                     .delete_relationship(NODE_POLICY_ID, &relation)
                     .await?;
             }
         } else if !exists {
-            self.store
+            self.0
+                .store
                 .store_relationship(NODE_POLICY_ID, &relation)
                 .await?;
         }

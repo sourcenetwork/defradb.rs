@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use datastore::{BasicTxn, NamespaceView};
 use prolly::Tree;
-use storage::corekv::Store;
 use storage::keys::sync_query::{sync_query_log, sync_query_member_key, sync_query_tree_id};
 use storage::stores::prolly_nodes::ProllyNodes;
 
@@ -19,10 +18,7 @@ use super::{Edit, Plan, TreePage, Work};
 
 /// Edits the tree outside any transaction: the nodes it writes wait in the
 /// page's own node store until the apply stages them with the roots.
-pub(crate) async fn prepare<S>(db: &DB<S>, mut plan: Plan) -> Result<Plan>
-where
-    S: Store + 'static,
-{
+pub(crate) async fn prepare(db: &DB, mut plan: Plan) -> Result<Plan> {
     let tree_id = sync_query_tree_id(plan.collection, plan.query);
     let mut nodes = ProllyNodes::new(Arc::clone(db.store()), db.options().retry_options());
     match &mut plan.work {

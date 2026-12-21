@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 use cid::Cid;
 use datastore::NamespaceView;
-use storage::corekv::{IterOptions, Key, KvPair, Store};
+use storage::corekv::{IterOptions, Key, KvPair};
 use storage::keys::doc_id_index::decode_doc_short_id_prefix;
 use storage::keys::headstore::{HeadstoreColPublishedKey, HeadstoreColSetKey, HeadstoreDocKey};
 use storage::keys::ToMergeIndexKey;
@@ -75,10 +75,7 @@ impl Phase {
     }
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Move every head set to its merged value, once.
     pub(crate) async fn maybe_migrate_head_sets(&self) -> Result<()> {
         {

@@ -31,7 +31,7 @@ use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::{CollectionSource, CollectionVersion};
 use serde_json::Value;
 use std::sync::Arc;
-use storage::corekv::{Key, OnCommit, Store};
+use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVersionKey};
 use tracing::instrument;
 pub(crate) use validate::operations as validate_operations;
@@ -46,10 +46,27 @@ pub(crate) struct PendingPatch {
     policy_bound: bool,
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
+    /// Only IDs whose last old version was deleted start a new lifetime.
+    /// Their old relations have already been cleared in this transaction.
+    pub(crate) async fn record_replacement_owners(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        replacement_ids: &[String],
+    ) -> Result<()> {
+        let Some(creator) = crate::access::nac::acting_did(context) else {
+            return Ok(());
+        };
+        if creator.is_wildcard() || self.node_did().as_ref() == Some(&creator) {
+            return Ok(());
+        }
+        self.record_collection_owners_in_txn(txn.acpstore()?, replacement_ids, &creator)
+            .await
+    }
+}
+
+impl crate::database::DB {
     /// Apply a JSON Patch to one or more collection schemas.
     ///
     /// The patch works on a map of every collection version keyed by version
@@ -76,14 +93,23 @@ where
         patch: &str,
         migration: Option<lens::LensConfig>,
     ) -> Result<()> {
-        let raw = validate::operations(patch)?;
+        let raw = match validate::operations(patch) {
+            Ok(raw) => raw,
+            Err(error) => {
+                self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
+                    .await?;
+                return Err(error);
+            }
+        };
         let inputs = PreparedInputMemo::default();
+        let mut roots = 0..0;
         loop {
             let db = Arc::clone(self);
             let context_for_attempt = context.clone();
             let raw_for_attempt = raw.clone();
             let migration_for_attempt = migration.clone();
             let inputs_for_attempt = inputs.clone();
+            let roots_for_attempt = roots.clone();
             match self
                 .transact_db_mut(move |txn| {
                     let (db, context, raw, migration, inputs) = (
@@ -93,13 +119,8 @@ where
                         migration_for_attempt.clone(),
                         inputs_for_attempt.clone(),
                     );
+                    let roots = roots_for_attempt.clone();
                     Box::pin(async move {
-                        db.check_node_access_in_txn(
-                            &context,
-                            txn.acpstore()?,
-                            acp::nac::NodePermission::CollectionPatch,
-                        )
-                        .await?;
                         // Each attempt registers its lenses afresh, so a
                         // retried attempt leaves no lens of the one before.
                         let lens_store = Arc::new(crate::txn::lenses::TxnLensStore::new(
@@ -111,7 +132,7 @@ where
                             &raw,
                             migration,
                             lens_store,
-                            Some(&inputs),
+                            Some((&inputs, roots)),
                         )
                         .await
                     })
@@ -127,6 +148,9 @@ where
                         })
                         .await?;
                 }
+                Err(Error::NeedsCollectionRoots(count)) => {
+                    roots = self.reserve_collection_roots(count).await?;
+                }
                 Err(error) => return Err(error),
                 Ok(patched) => {
                     self.after_patch(patched, None).await;
@@ -137,33 +161,49 @@ where
     }
 
     /// [`Self::patch_collection`]'s reads and writes, in `txn`, for the
-    /// already validated operations `raw`, made as `context`. The caller has
-    /// checked node access, commits `txn`, and then passes the result to
-    /// [`Self::after_patch`]. A migration's lens is registered in
-    /// `lens_store`, so `txn` sees it.
+    /// already validated operations `raw`, made as `context`. Checks
+    /// `patch-collection` on every collection the patch touches inside `txn`
+    /// before applying or writing anything. The caller commits `txn`, and then
+    /// passes the result to [`Self::after_patch`]. A migration's lens is
+    /// registered in `lens_store`, so `txn` sees it.
     pub(crate) async fn patch_collection_with_txn(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         context: &defra_core::RequestContext,
         raw: &[Value],
         migration: Option<lens::LensConfig>,
         lens_store: std::sync::Arc<dyn lens::TransformStore>,
-        inputs: Option<&PreparedInputMemo>,
+        inputs: Option<(&PreparedInputMemo, std::ops::Range<u64>)>,
     ) -> Result<Patched> {
         let old_versions = self.get_all_collection_versions_with_txn(txn).await?;
         let versions: RapidHashMap<String, CollectionVersion> = old_versions
             .iter()
             .map(|version| (version.version_id.clone(), version.clone()))
             .collect();
-        // Each operation is substituted, checked and applied against the
-        // versions the operations before it left, so it can name a field or
-        // collection an earlier operation added.
+        let known_collection_ids: RapidHashSet<&str> = old_versions
+            .iter()
+            .filter(|v| !v.is_placeholder && !v.collection_id.is_empty())
+            .map(|v| v.collection_id.as_str())
+            .collect();
+        // Each operation is substituted, authorized, checked and applied
+        // against the versions the operations before it left, so it can name a
+        // field or collection an earlier operation added.
         let mut patched = versions.clone();
         let mut ops = Vec::with_capacity(raw.len());
         let registered_names = {
             let systemstore = txn.systemstore()?;
             crate::collection::ops::registered_collection_names(&systemstore).await?
         };
+        let mut checked_collections: RapidHashSet<Option<String>> = RapidHashSet::default();
+        if raw.is_empty() {
+            self.check_node_access_in_txn(
+                context,
+                txn.acpstore()?,
+                acp::nac::NodePermission::CollectionPatch,
+            )
+            .await?;
+            checked_collections.insert(None);
+        }
         for raw_op in raw {
             // Collections resolve by their stored names, which an earlier
             // operation may have moved away; fields by the current state.
@@ -173,6 +213,23 @@ where
                 &patched,
                 &registered_names,
             )?;
+            // Authorize every collection touched by this operation (`path` and
+            // `from`, including read-only `test`/`copy`/`move`) before
+            // applying or validating it (`defra.acp.nac_collection_scope.batches`).
+            // Resolve against the evolving `patched` map so ops referencing a
+            // version added by an earlier op in the same patch resolve its
+            // collection ID instead of falling back to the node arm.
+            for target_cid in patch_op_collection_ids(&op, &patched, &known_collection_ids) {
+                if checked_collections.insert(target_cid.clone()) {
+                    self.check_collection_or_node_access_in_txn(
+                        context,
+                        txn.acpstore()?,
+                        target_cid.as_deref(),
+                        acp::nac::NodePermission::CollectionPatch,
+                    )
+                    .await?;
+                }
+            }
             let (raw_op, op) = (std::slice::from_ref(raw_op), std::slice::from_ref(&op));
             validate::check_operation(&raw_op[0], &op[0], &patched)?;
             patched = patch_slop::apply_patch(&Value::Array(op.to_vec()), &patched)
@@ -219,6 +276,26 @@ where
             .iter()
             .filter(|version| !present.contains(version.version_id.as_str()))
             .collect();
+
+        // Belt-and-suspenders: ensure every changed, removed, or added version's
+        // collection was authorized before validation or storage writes.
+        for cid in changed
+            .iter()
+            .map(|p| p.old_schema.collection_id.as_str())
+            .chain(removed.iter().map(|v| v.collection_id.as_str()))
+            .chain(added.iter().map(|v| v.collection_id.as_str()))
+        {
+            let target_cid = known_collection_ids.contains(cid).then(|| cid.to_owned());
+            if checked_collections.insert(target_cid.clone()) {
+                self.check_collection_or_node_access_in_txn(
+                    context,
+                    txn.acpstore()?,
+                    target_cid.as_deref(),
+                    acp::nac::NodePermission::CollectionPatch,
+                )
+                .await?;
+            }
+        }
 
         let names: Vec<&str> = changed
             .iter()
@@ -280,8 +357,7 @@ where
             .iter()
             .map(|version| version.version_id.clone())
             .collect();
-        let deleted = self
-            .delete_collection_versions_batch_with_txn(txn, version_ids)
+        self.delete_selected_versions(txn, context, version_ids, &old_versions, &added)
             .await?;
         // Collections are stored in the order the patch first names them, so
         // generated IDs are deterministic; a deactivated version releases its
@@ -306,7 +382,7 @@ where
                 &patched.old_schema,
                 &patched.new_schema,
             ) {
-                let Some(inputs) = inputs else {
+                let Some((inputs, _)) = &inputs else {
                     return Err(Error::InvalidPatch(
                         "a chunk embedding switch cannot run in an explicit transaction".into(),
                     ));
@@ -357,14 +433,34 @@ where
         }
         // A new version of an existing collection whose IDs name stored
         // blocks is stored as given, as Go does.
-        for version in &added {
+        let mut roots = inputs.map(|(_, ids)| crate::collection::CollectionRoots {
+            ids,
+            count: added.len(),
+        });
+        for mut version in added {
+            // Root IDs are not part of the patch JSON. A collection whose last
+            // version was removed needs a fresh root; other versions reuse
+            // their collection's persisted mapping.
+            version.root_id = self
+                .assign_collection_root(&txn.systemstore()?, &version.collection_id, roots.as_mut())
+                .await?;
+            if removed
+                .iter()
+                .any(|old| old.collection_id == version.collection_id)
+            {
+                let forbidden = self.forbidden_collection_ids.clone();
+                let id = version.collection_id.clone();
+                txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                    forbidden.remove(&id);
+                })))?;
+            }
             self.store_added_version(txn, version).await?;
         }
-        Ok(Patched { deleted, stored })
+        Ok(Patched { stored })
     }
 
     /// The checks on a changed version that need the database, read in `txn`.
-    async fn validate_changed(&self, txn: &DbTxn<S>, patched: &PendingPatch) -> Result<()> {
+    async fn validate_changed(&self, txn: &DbTxn, patched: &PendingPatch) -> Result<()> {
         let PendingPatch {
             old_schema,
             new_schema,
@@ -545,6 +641,53 @@ fn explicitly_bound(ops: &[Value]) -> RapidHashSet<&str> {
         .filter_map(|path| path.strip_prefix('/')?.strip_suffix("/Policy"))
         .filter(|version_id| !version_id.contains('/'))
         .collect()
+}
+
+/// The collections a substituted patch operation touches (`path` and `from`),
+/// mapped to each collection's stable ID, or `None` when an arm does not name
+/// a known collection (falling back to the node arm).
+fn patch_op_collection_ids(
+    op: &Value,
+    versions: &RapidHashMap<String, CollectionVersion>,
+    known_collection_ids: &RapidHashSet<&str>,
+) -> Vec<Option<String>> {
+    let mut targets = Vec::new();
+    let is_add = op.get("op").and_then(Value::as_str) == Some("add");
+    for member in ["path", "from"] {
+        let Some(pointer) = op.get(member).and_then(Value::as_str) else {
+            continue;
+        };
+        let first = pointer
+            .split('/')
+            .nth(1)
+            .unwrap_or_default()
+            .replace("~1", "/")
+            .replace("~0", "~");
+        let resolved = versions
+            .get(&first)
+            .filter(|v| !v.is_placeholder && !v.collection_id.is_empty())
+            .map(|v| v.collection_id.clone())
+            .or_else(|| {
+                // Adding a new version of an existing collection directly at
+                // `/<new_version_id>` carries its `CollectionID` in `value`.
+                if is_add && member == "path" && !pointer.trim_start_matches('/').contains('/') {
+                    let cid = op
+                        .get("value")
+                        .and_then(|v| v.get("CollectionID"))
+                        .and_then(Value::as_str)?;
+                    known_collection_ids.contains(cid).then(|| cid.to_owned())
+                } else {
+                    None
+                }
+            });
+        if !targets.contains(&resolved) {
+            targets.push(resolved);
+        }
+    }
+    if targets.is_empty() {
+        targets.push(None);
+    }
+    targets
 }
 
 /// The collections the substituted operations name, in the order they first

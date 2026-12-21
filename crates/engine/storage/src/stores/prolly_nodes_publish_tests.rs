@@ -246,7 +246,7 @@ impl crate::corekv::Store for FailFirstWrite {
     }
 }
 
-fn failing(regolith: &Arc<RegolithStore>, stall: bool) -> ProllyNodes<FailFirstWrite> {
+fn failing(regolith: &Arc<RegolithStore>, stall: bool) -> ProllyNodes {
     let store = Arc::new(FailFirstWrite {
         inner: Arc::clone(regolith),
         skip: AtomicUsize::new(0),
@@ -384,11 +384,16 @@ fn the_scheduler_reclaims_old_nodes_and_keeps_the_live_root() {
             let store = Arc::clone(&store);
             let committed = Arc::clone(&committed);
             move || async move {
-                let _ = run_schedule(store, Duration::from_millis(20), 1, &mut |page| {
-                    if page.deleted == 1 {
-                        committed.set();
-                    }
-                })
+                let _ = run_schedule(
+                    crate::DynStore::from_arc(store),
+                    Duration::from_millis(20),
+                    1,
+                    &mut |page| {
+                        if page.deleted == 1 {
+                            committed.set();
+                        }
+                    },
+                )
                 .await;
             }
         });

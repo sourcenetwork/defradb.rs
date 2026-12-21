@@ -2152,15 +2152,20 @@ theorem reuseOnPathIsLive (children : Nat → List Nat) (roots : List Nat)
 ## A sweep's page keeps every node the newest roots reach
 
 The story, in plain words. A sweep marks, from one snapshot, every node its
-roots named then (`ProllyNodes::mark`), and keeps those marks for all its
-pages. Roots published later can name nodes the marks lack. Before each
-page the sweep, and then the page's delete transaction, walks down from the
-roots it reads, stopping at marked nodes (`Marks::catch_up`, `mark_from` in
+roots named then (`ProllyNodes::mark`), and reuses those marks until it
+refreshes them: marks that outgrow their bound are replaced by a fresh
+snapshot mark (`Marks::is_full`, `MarkAgain`), so a node reached by an
+earlier root can be deleted in the same sweep. Roots published later can
+name nodes the marks lack. Before each page the sweep, and then the page's
+delete transaction, walks down from the roots it reads, stopping at marked
+nodes (`Marks::catch_up`, `mark_from` in
 `crates/engine/storage/src/stores/prolly_nodes/reclaim.rs`).
 A marked node's children are marked too, so nothing the walk skips below a
 marked node is unmarked. Every node the newest roots reach is then marked or
 found by the walk, and the page deletes neither kind. The found nodes join
-the marks, which stay closed under children for the next page.
+the marks, which stay closed under children for the next page. The theorems
+below hold for each page against the child-closed set its page uses, fresh
+after a refresh.
 -/
 
 -- The nodes the walk finds: a root the marks lack, or an unmarked child of

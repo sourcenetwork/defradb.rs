@@ -254,7 +254,136 @@ impl TransformStore for CollapsingNames {
     }
 }
 
-async fn seed_document_at(db: &Arc<DB<RegolithStore>>, version: &str, name: &str) {
+#[test]
+#[mantra_macros::req_test("defra.index.json.matches-scan")]
+fn format_upgrade_leaves_a_failed_unique_json_index_to_settlement() {
+    use super::super::owed::{owe_full_reindex, owe_reindex, owed_failure, record_failure};
+    use crate::definition::migration::format::{CURRENT_INDEX_FORMAT, INDEX_FORMAT_KEY};
+    use query::DocMutator;
+
+    workers::block_on(async {
+        let context = RequestContext::ambient();
+        for (format, sibling) in [
+            (5u32, ""),
+            (6, "extra: JSON @index"),
+            (7, "extra: JSON @index"),
+        ] {
+            let store = RegolithStore::in_memory().unwrap();
+            let mut raw = DB::new(store.clone()).unwrap();
+            raw.set_lens_store(Arc::new(CollapsingNames::default()));
+            let db = Arc::new(raw);
+            db.add_collection(
+                &context,
+                &format!("type Users {{ name: JSON @index(unique: true) {sibling} }}"),
+            )
+            .await
+            .unwrap();
+            let users = db.require_collection("Users").unwrap();
+            for name in ["first", "second"] {
+                let mut doc = Document::new(users.schema_arc());
+                doc.set("name", NormalValue::Json(serde_json::json!(name)))
+                    .unwrap();
+                crate::AutoCommitMutator::new(db.clone())
+                    .create("Users", doc)
+                    .await
+                    .unwrap();
+            }
+            db.patch_collection(
+                &context,
+                r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"note","Kind":"String"}}]"#,
+                Some(LensConfig::new(
+                    "",
+                    "",
+                    LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
+                )),
+            )
+            .await
+            .unwrap();
+            let id = users.collection_id();
+            let token = db.owed(id).await.unwrap().unwrap().token;
+            let txn = db.new_txn(false).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            let failure = owed_failure(&system, id).await.unwrap().unwrap();
+            if format == 6 {
+                // A covering schema debt would be discarded by settlement if
+                // its destination left the active history. Format debt cannot.
+                owe_reindex(&system, &db.collections, id, Some("inactive-version"))
+                    .await
+                    .unwrap();
+            } else if format == 7 {
+                // A previous scoped rebuild failed before the sibling needed
+                // new keys. Its retry must now rebuild both, not just `name`.
+                owe_full_reindex(
+                    &system,
+                    &db.collections,
+                    id,
+                    token,
+                    Some(vec![failure.0]),
+                    false,
+                )
+                .await
+                .unwrap();
+            }
+            let token = super::super::owed::read_owed(&system, id).await.unwrap().unwrap().token;
+            if format != 5 {
+                record_failure(
+                    &system,
+                    &db.collections,
+                    id,
+                    token,
+                    failure.0,
+                    failure.1.clone(),
+                )
+                .await
+                .unwrap();
+            }
+            system
+                .set(INDEX_FORMAT_KEY, &format.to_be_bytes())
+                .await
+                .unwrap();
+            drop(system);
+            txn.commit().await.unwrap();
+            drop(db);
+
+            // Run open's two rebuild stages separately with the same lens.
+            let mut db = DB::new(store).unwrap();
+            db.set_lens_store(Arc::new(CollapsingNames::default()));
+            db.load_collections().await.unwrap();
+            db.reload_lens_configs().await.unwrap();
+            db.migrate_index_format().await.unwrap();
+            assert_eq!(
+                db.stored_index_format().await.unwrap(),
+                Some(CURRENT_INDEX_FORMAT)
+            );
+            let owed = db.owed(id).await.unwrap().unwrap();
+            assert_ne!(owed.token, token);
+            assert!(owed.persists_migrations);
+            assert!(owed.failed());
+            if let Some(indexes) = owed.indexes {
+                assert!(users
+                    .get_indexes()
+                    .iter()
+                    .all(|index| indexes.contains(&index.id)));
+            }
+            assert_eq!(db.settle_owed_reindexes().await.unwrap().failed, 1);
+            let users = db.require_collection("Users").unwrap();
+            assert!(users.queryable_indexes().is_empty());
+            assert!(!users
+                .write_indexes()
+                .iter()
+                .any(|index| index.id == failure.0));
+            let txn = db.new_txn(true).await.unwrap();
+            assert_eq!(
+                owed_failure(&txn.systemstore().unwrap(), id).await.unwrap(),
+                Some(failure)
+            );
+            txn.discard().unwrap();
+        }
+    })
+    .unwrap();
+}
+
+async fn seed_document_at(db: &Arc<DB>, version: &str, name: &str) {
     let collection = db.require_collection("Users").unwrap();
     let manager = crate::index::IndexManager::from_collection(
         collection.resolved_root_id(),

@@ -233,6 +233,12 @@ pub struct BlockMetadata<'a> {
     /// Schema blocks are governed by node-level access control (NAC) rather than
     /// document-level ACP. Doc-level permission checks must be skipped for schema blocks.
     pub is_schema_block: bool,
+    /// Whether the block comes from a backup the node is restoring
+    /// (`defra.backup.car.import.local`): it stays on this node. The
+    /// replication filter does not judge it, no replica is registered for
+    /// it and no deferred merge is re-driven on its account. Its signature
+    /// is still verified.
+    pub is_restore: bool,
 }
 
 impl<'a> BlockMetadata<'a> {
@@ -254,6 +260,7 @@ impl<'a> BlockMetadata<'a> {
             verified_creator: None,
             is_recovery: false,
             is_schema_block: false,
+            is_restore: false,
         }
     }
 
@@ -273,6 +280,7 @@ impl<'a> BlockMetadata<'a> {
             verified_creator: None,
             is_recovery: false,
             is_schema_block: true,
+            is_restore: false,
         }
     }
 
@@ -292,6 +300,7 @@ impl<'a> BlockMetadata<'a> {
             verified_creator: None,
             is_recovery: true,
             is_schema_block: false,
+            is_restore: false,
         }
     }
 
@@ -315,6 +324,25 @@ impl<'a> BlockMetadata<'a> {
             verified_creator,
             is_recovery: true,
             is_schema_block: false,
+            is_restore: false,
+        }
+    }
+
+    /// Create metadata for a block a backup restore merges
+    /// (`defra.backup.car.import`): `doc_id` is empty for a collection's
+    /// block, and `creator` names the node that made the backup.
+    pub fn restore(doc_id: &'a str, collection_id: &'a str, creator: &'a str) -> Self {
+        Self {
+            is_restore: true,
+            ..Self::normal(doc_id, collection_id, creator, None, false)
+        }
+    }
+
+    /// Create metadata for a collection definition a backup restore merges.
+    pub fn schema_restore() -> Self {
+        Self {
+            is_restore: true,
+            ..Self::schema_sync()
         }
     }
 
@@ -354,7 +382,9 @@ impl<'a> BlockMetadata<'a> {
             return self.explicit_replay_authorizer_for(collection_id).is_some();
         }
 
-        self.is_explicit_replicator
+        // Compare the envelope's collection with the collection the caller
+        // resolved. This predicate does not look up schema versions.
+        self.is_explicit_replicator && self.collection_id == Some(collection_id)
     }
 
     /// Check if any metadata is missing.
@@ -541,6 +571,30 @@ mod tests {
         assert!(!RecoveredBlockMetadata::new("", "col1", "did:key:creator").is_complete());
         assert!(!RecoveredBlockMetadata::new("doc1", "", "did:key:creator").is_complete());
         assert!(!RecoveredBlockMetadata::new("doc1", "col1", "").is_complete());
+    }
+
+    /// The resolved collection can differ from the one named in the envelope.
+    #[test]
+    fn a_grant_does_not_cross_collections() {
+        let meta = BlockMetadata::normal("doc1", "A", "did:key:creator", None, true);
+        assert!(
+            meta.allows_explicit_replay_for("A"),
+            "the granted collection"
+        );
+        assert!(
+            !meta.allows_explicit_replay_for("B"),
+            "a grant for A does not authorise B"
+        );
+        // A metadata with no collection cannot be said to match any: a missing
+        // scope must deny, not accept everything.
+        let unscoped = BlockMetadata {
+            collection_id: None,
+            ..BlockMetadata::normal("doc1", "A", "did:key:creator", None, true)
+        };
+        assert!(
+            !unscoped.allows_explicit_replay_for("A"),
+            "a missing scope denies rather than matches everything"
+        );
     }
 
     #[test]

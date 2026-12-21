@@ -42,7 +42,7 @@ enum Path {
 }
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     acp: Arc<dyn DocumentACP>,
 }
 

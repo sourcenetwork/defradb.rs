@@ -29,7 +29,7 @@ const USERS_SDL: &str = "type Users { name: String age: Int }";
 /// One node with the `Users` collection.
 struct Node {
     store: Arc<RegolithStore>,
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
 }
 
 /// A committed write: the document and the composite block it made.
@@ -63,7 +63,7 @@ impl Node {
         self.db.require_collection(USERS).unwrap().schema().clone()
     }
 
-    fn mutator(&self) -> AutoCommitMutator<RegolithStore> {
+    fn mutator(&self) -> AutoCommitMutator {
         AutoCommitMutator::new(Arc::clone(&self.db))
     }
 

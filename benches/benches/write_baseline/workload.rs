@@ -4,12 +4,15 @@ use std::time::{Duration, Instant};
 use db::DB;
 use defra_http::{AppState, AppStateBuilder, ExtractIdentity};
 use query::mutator::DocMutator;
-use query::{QueryExecutor, QueryRequest, QueryRunner};
+use query::pooled::PooledExecutor;
+use query::{QueryRequest, QueryRunner};
 use schema::{IndexKind, IndexedFieldDescription, OrderedIndexDescription};
 use storage::corekv::Store;
 use storage::{RegolithStore, RegolithStoreOptions};
 use telemetry::ConflictMetricsSnapshot;
 
+#[path = "attempts.rs"]
+mod attempts;
 #[path = "projector.rs"]
 mod projector;
 #[cfg(test)]
@@ -178,20 +181,31 @@ pub struct Measurement {
 
 struct Fixture {
     state: Arc<AppState>,
+    attempts: Arc<attempts::Attempts>,
     store: Arc<RegolithStore>,
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     ids: Vec<String>,
     _directory: tempfile::TempDir,
 }
 
 impl Fixture {
-    async fn new(scenario: Scenario, edge: &edge::Edge) -> Self {
+    /// A fresh store and database on a worker pool of their own, started from
+    /// `workers` and wired as a node wires them.
+    async fn new(scenario: Scenario, edge: &edge::Edge, workers: workers::Config) -> Self {
+        let pool = storage::start_pool(workers, Some(edge.pool_monitor())).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            RegolithStore::open_with_options(directory.path(), RegolithStoreOptions::new())
+            RegolithStore::open_with_options(
+                directory.path(),
+                RegolithStoreOptions::new().placed_on(&pool),
+            )
+            .unwrap(),
+        );
+        let db = Arc::new(
+            DB::open_from_arc_with_options(store.clone(), db::DbOptions::new().with_pool(pool))
+                .await
                 .unwrap(),
         );
-        let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
         if projector::requested() {
             projector::install(&db);
         }
@@ -268,10 +282,12 @@ impl Fixture {
             Arc::new(db::write::autocommit::AutoCommitMutator::new(db.clone()))
                 as Arc<dyn DocMutator>,
         );
+        let attempts = Arc::new(attempts::Attempts::new(Arc::new(runner)));
+        let executor = PooledExecutor::wrap(attempts.clone(), db.pool());
         let mut ids = Vec::new();
         if !matches!(scenario, Scenario::Creates) {
             for index in 0..SHARED_DOCUMENTS {
-                let response = runner.execute(QueryRequest::new(format!(
+                let response = executor.execute(QueryRequest::new(format!(
                     r#"mutation {{ add_Sample(input: {{label: "seed-{index}", left: "initial", right: "initial", count: 0}}) {{ _docID }} }}"#
                 ))).await;
                 assert!(response.errors.is_empty(), "seed: {:?}", response.errors);
@@ -284,7 +300,8 @@ impl Fixture {
             }
         }
         Self {
-            state: Arc::new(AppStateBuilder::new(Arc::new(runner), edge.clone()).build()),
+            state: Arc::new(AppStateBuilder::new(executor, edge.clone()).build()),
+            attempts,
             store,
             db,
             ids,
@@ -295,14 +312,16 @@ impl Fixture {
 
 pub async fn run(
     edge: &edge::Edge,
+    workers: workers::Config,
     scenario: Scenario,
     writers: usize,
     operations: usize,
 ) -> Measurement {
     assert!(writers > 0 && operations > 0);
-    let fixture = Fixture::new(scenario, edge).await;
+    let fixture = Fixture::new(scenario, edge, workers).await;
     // A node drains deferred indexes on a database worker as their commits
-    // ask; this harness has none, so a loop on the edge stands in for it.
+    // ask, retrying a drain that fails; this loop stands in for it so that a
+    // failing drain fails the sample.
     let draining = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let drain_failures = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let drainer = vector_maintenance()
@@ -316,7 +335,14 @@ pub async fn run(
             );
             edge.spawn(async move {
                 while draining.load(std::sync::atomic::Ordering::Relaxed) {
-                    if db.drain_deferred_indexes().await.is_err() {
+                    let draining_db = db.clone();
+                    let drained = workers::run_on(
+                        db.pool(),
+                        workers::Target::LeastLoaded,
+                        move || async move { draining_db.drain_deferred_indexes().await },
+                    )
+                    .await;
+                    if !matches!(drained, Ok(Ok(()))) {
                         drain_failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                     edge_handle.sleep(Duration::from_millis(1)).await;
@@ -325,6 +351,7 @@ pub async fn run(
         });
     let stats = fixture.store.transaction_stats_handle().unwrap();
     let storage_before = stats.snapshot();
+    let attempts_before = fixture.attempts.snapshot();
     let retries_before = telemetry::conflict_metrics_snapshot();
     let start = Instant::now();
     let tasks: Vec<_> = (0..writers)
@@ -416,6 +443,15 @@ pub async fn run(
         }
         None => None,
     };
+    let attempts = fixture.attempts.snapshot().since(attempts_before);
+    assert_eq!(
+        attempts.off_pool, 0,
+        "every write's attempt must run on the pool"
+    );
+    assert!(
+        attempts.on_pool >= latencies.len() as u64,
+        "every request must reach an attempt"
+    );
     let measurement = Measurement {
         elapsed,
         latencies,
@@ -429,6 +465,6 @@ pub async fn run(
         sync_query_drain,
     };
     verify::check(&fixture, scenario, &successes).await;
-    fixture.store.close().await.unwrap();
+    fixture.db.close().await.unwrap();
     measurement
 }

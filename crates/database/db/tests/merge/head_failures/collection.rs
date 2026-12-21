@@ -14,7 +14,7 @@ struct CollectionBlock {
 
 /// A collection block of `Users` that links no document, over `heads`.
 async fn collection_block(
-    blocks: &DefraBlockstore<RegolithStore>,
+    blocks: &DefraBlockstore,
     priority: u64,
     heads: Vec<Cid>,
 ) -> CollectionBlock {

@@ -28,7 +28,7 @@ fn by_g() -> (Vec<IndexedFieldDescription>, IndexKind) {
     )
 }
 
-async fn open() -> Arc<DB<RegolithStore>> {
+async fn open() -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await
@@ -45,11 +45,7 @@ async fn open() -> Arc<DB<RegolithStore>> {
 /// A commit whose hook, as a writer's does, holds back the ordered events of
 /// every later commit: it sets `entered` once running and waits for
 /// `release`.
-async fn holding_commit(
-    db: &DB<RegolithStore>,
-    entered: &Arc<Event>,
-    release: &Arc<Event>,
-) -> db::DbTxn<RegolithStore> {
+async fn holding_commit(db: &DB, entered: &Arc<Event>, release: &Arc<Event>) -> db::DbTxn {
     let txn = db.new_txn(false).await.unwrap();
     txn.systemstore()
         .unwrap()
@@ -87,7 +83,7 @@ where
     }
 }
 
-async fn assert_used(db: &DB<RegolithStore>, name: &str) {
+async fn assert_used(db: &DB, name: &str) {
     let collection = db.require_collection("U").unwrap();
     let index = collection
         .get_index(name)

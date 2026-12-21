@@ -69,10 +69,7 @@ pub fn set_key(doc_short_id: u64) -> Vec<u8> {
 }
 
 /// The document's head set: one point read, never validated.
-pub async fn load<R>(reader: &R, doc_short_id: u64) -> crate::Result<Set>
-where
-    R: Reader + ?Sized,
-{
+pub async fn load(reader: &dyn Reader, doc_short_id: u64) -> crate::Result<Set> {
     read_set(reader, &set_key(doc_short_id))
         .await
         .map_err(crate::Error::from)
@@ -185,10 +182,10 @@ async fn was_published(
 /// The live heads of the documents `options` names, as head keys with their
 /// priority as the value: one document's set is one point read, and a prefix
 /// that names no single document walks the sets, one at a time.
-pub async fn iterator<R>(reader: &R, options: IterOptions) -> crate::Result<Box<dyn Iterator>>
-where
-    R: Reader + ?Sized,
-{
+pub async fn iterator(
+    reader: &dyn Reader,
+    options: IterOptions,
+) -> crate::Result<Box<dyn Iterator>> {
     let prefix = options
         .prefix()
         .filter(|prefix| prefix.starts_with(HEADS))

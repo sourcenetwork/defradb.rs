@@ -12,30 +12,37 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use acp::nac::NodePermission;
 use chrono::{DateTime, FixedOffset, Utc};
 use identity::Did;
 
 use crate::error::{QueryError, TransactionError};
 use crate::executor::{GqlWarning, QueryRequest, QueryResponse, QueryResponseError};
 use crate::mutator::DocMutator;
-use crate::prepared::{PreparedInputMemo, PreparedInputRequest};
+use crate::prepared::{PreparedInputMemo, PreparedInputRequest, PreparedMutations};
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::sagax_bridge::remembered::RememberedQuery;
-use crate::txn::{txn_job, TransactionRegistry, TxnJob, TxnTurn, WriteOutcome};
+use crate::txn::{txn_job, TransactionContext, TxnJob, TxnOutput, TxnTurn, WriteOutcome};
 
-use super::executor::{check_nac_permission, convert_variables, permission_for_operation};
+use super::executor::{check_nac_scoped, convert_variables};
+use super::nac_scope::{checks_for_operation, CheckScope, ScopedCheck};
 use super::remote_authority::remote_write_authority;
 use super::{DocFetcher, QueryRunner};
 
 /// How one run of a request on a transaction ended.
-pub(super) enum Turned {
+pub(crate) enum Turned {
     /// It answered.
     Done(QueryResponse),
     /// Its statement needs a remote input, and was undone: fetch the input
     /// and run the request again. The transaction's mutator comes along to
     /// fetch it with when the runner has none of its own.
     NeedsInput(PreparedInputRequest, Option<Arc<dyn DocMutator>>),
+}
+
+/// An engine-owned batch shares one input memo and time across all statements
+/// and attempts. A transaction turn instead owns the inputs for one statement.
+pub(super) enum TurnInputs<'request> {
+    Statement(PreparedInputMemo, Option<DateTime<FixedOffset>>),
+    Atomic(&'request PreparedMutations),
 }
 
 /// How a run of a request begins.
@@ -75,22 +82,42 @@ pub(super) async fn turn_node_permission(
     }
 }
 
-/// Node authorization for `permissions` as a lent turn decides it: through
-/// the verified check when the request requires transactional authority,
-/// otherwise as [`turn_node_permission`] does.
-async fn lent_node_permission(
+/// Node authorization for `permissions` on `scope` as a lent turn decides it:
+/// through the verified check when the request requires transactional
+/// authority, otherwise through the bound or ordinary transaction check.
+async fn lent_scoped_permission(
     fetcher: &dyn DocFetcher,
+    scope: &CheckScope,
     identity: &Did,
     permissions: &[acp::nac::NodePermission],
     require_authority: bool,
     require_bound: bool,
 ) -> crate::error::Result<Option<acp::nac::NodeDecision>> {
-    if require_authority {
-        fetcher
-            .check_verified_node_permissions(identity, permissions)
-            .await
-    } else {
-        turn_node_permission(fetcher, identity, permissions, require_bound).await
+    match scope {
+        CheckScope::Collection(collection_id) => {
+            if require_authority {
+                fetcher
+                    .check_verified_collection_permissions(collection_id, identity, permissions)
+                    .await
+            } else if require_bound {
+                fetcher
+                    .check_bound_collection_permissions(collection_id, identity, permissions, false)
+                    .await
+            } else {
+                fetcher
+                    .check_collection_permissions(collection_id, identity, permissions)
+                    .await
+            }
+        }
+        CheckScope::Node => {
+            if require_authority {
+                fetcher
+                    .check_verified_node_permissions(identity, permissions)
+                    .await
+            } else {
+                turn_node_permission(fetcher, identity, permissions, require_bound).await
+            }
+        }
     }
 }
 
@@ -122,11 +149,7 @@ fn request_error(error: &QueryError, invalid_request: bool) -> QueryResponse {
     )
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// The runner's deadline for one run, `None` for none.
     pub(super) fn deadline(&self) -> Option<Duration> {
         (self.query_timeout > 0).then(|| Duration::from_secs(self.query_timeout))
@@ -145,7 +168,7 @@ where
     ) -> crate::Result<QueryResponse>
     where
         Submit: DriveCallback<Fut>,
-        Fut: std::future::Future<Output = crate::Result<Turned>>,
+        Fut: std::future::Future<Output = crate::Result<TxnOutput>>,
     {
         let inputs = PreparedInputMemo::default();
         // One time for every attempt of this request, parsed here or not.
@@ -165,12 +188,21 @@ where
             let start = std::mem::replace(&mut start, Start::Text);
             let job = txn_job(move |turn| {
                 Box::pin(async move {
-                    runner
-                        .run_turn_with_delegation(turn, attempt, memo, start, None, request_time)
-                        .await
+                    TxnOutput::from_turned(
+                        runner
+                            .run_turn_with_delegation(
+                                turn,
+                                attempt,
+                                memo,
+                                start,
+                                None,
+                                request_time,
+                            )
+                            .await,
+                    )
                 })
             });
-            let (input, txn_mutator) = match submit(job).await? {
+            let (input, txn_mutator) = match submit(job).await?.into_turned() {
                 Turned::Done(response) => return Ok(response),
                 Turned::NeedsInput(input, txn_mutator) => (input, txn_mutator),
             };
@@ -270,18 +302,21 @@ where
         // on the transaction sees the active version (proofs/tla/VersionPin.tla).
         let turned = match self.pin_selected_version(turn, &request).await {
             Ok(pinned) => {
-                let turned = self
-                    .lent(
-                        turn,
-                        parsed,
-                        request,
-                        variables,
-                        inputs,
-                        delegation,
-                        request_time,
-                    )
-                    .await
-                    .unwrap_or_else(|error| Turned::Done(QueryResponse::error(error.to_string())));
+                let turned = match turn.context() {
+                    Ok(context) => {
+                        self.lent(
+                            context.as_ref(),
+                            parsed,
+                            request,
+                            variables,
+                            TurnInputs::Statement(inputs, request_time),
+                            delegation,
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error),
+                }
+                .unwrap_or_else(|error| Turned::Done(QueryResponse::error(error.to_string())));
                 match pinned.then(|| turn.pin_collection(None)) {
                     Some(Err(error)) => Turned::Done(QueryResponse::error(format!(
                         "failed to clear the selected collection version: {error}"
@@ -333,59 +368,95 @@ where
         Ok(true)
     }
 
-    /// The refusal node access control gives `actor` for `permission`, or
-    /// `None` when it lets the request through.
+    /// The refusal node access control gives `actor` for `checks`, or `None`
+    /// when every check lets the request through.
     pub(super) async fn refused_by_node_access(
         &self,
         fetcher: &dyn DocFetcher,
         actor: &Option<Did>,
-        permission: Option<NodePermission>,
+        checks: &[ScopedCheck],
         require_authority: bool,
         require_bound_nac: bool,
     ) -> Option<QueryResponse> {
-        // An operation that needs no permission is not checked.
-        let permission = permission?;
-        let nac_identity = actor.clone().unwrap_or_else(Did::wildcard);
-        // Go's order, decided in one evaluation, so a refused write names the
-        // first permission it lacks, as the same write outside a transaction
-        // does.
-        let nac_check = lent_node_permission(
-            fetcher,
-            &nac_identity,
-            &permission.go_order(),
-            require_authority,
-            require_bound_nac,
-        )
-        .await;
-        match nac_check {
-            // A refusal, read or write, is Go's error naming the first
-            // missing permission, as in autocommit.
-            Ok(Some(acp::nac::NodeDecision::Refused(denied))) => {
-                Some(super::executor::not_authorized(denied))
-            }
-            Ok(Some(acp::nac::NodeDecision::Granted)) => None,
-            Ok(None) if require_bound_nac || require_authority => Some(QueryResponse::error(
-                "transaction-bound node authorization is unavailable",
-            )),
-            Ok(None) => check_nac_permission(self, actor, permission).await,
-            Err(error) => Some(QueryResponse::error(error.to_string())),
+        if checks.is_empty() {
+            return None;
         }
+        let nac_identity = actor.clone().unwrap_or_else(Did::wildcard);
+        // Go's order, decided in one evaluation per scoped check, so a refused
+        // write names the first permission it lacks, as the same write outside
+        // a transaction does.
+        for check in checks {
+            let nac_check = lent_scoped_permission(
+                fetcher,
+                &check.scope,
+                &nac_identity,
+                &check.permission.go_order(),
+                require_authority,
+                require_bound_nac,
+            )
+            .await;
+            match nac_check {
+                // A refusal, read or write, is Go's error naming the first
+                // missing permission, as in autocommit.
+                Ok(Some(acp::nac::NodeDecision::Refused(denied))) => {
+                    return Some(super::executor::not_authorized(denied));
+                }
+                Ok(Some(acp::nac::NodeDecision::Granted)) => {}
+                Ok(None) if require_bound_nac || require_authority => {
+                    return Some(QueryResponse::error(
+                        "transaction-bound node authorization is unavailable",
+                    ));
+                }
+                Ok(None) => {
+                    if let Some(refusal) = check_nac_scoped(self, actor, check).await {
+                        return Some(refusal);
+                    }
+                }
+                Err(error) => return Some(QueryResponse::error(error.to_string())),
+            }
+        }
+        None
+    }
+
+    /// Whether the actor `fetcher` decides for holds `get-collection`
+    /// node-wide, which allows every collection: a backstop could then refuse
+    /// nothing the node arm permits, so none is installed. Decided in the
+    /// fetcher's own transaction.
+    pub(super) async fn holds_node_wide_get_collection(
+        &self,
+        fetcher: &dyn DocFetcher,
+        actor: &Option<Did>,
+        require_bound_nac: bool,
+    ) -> bool {
+        matches!(
+            turn_node_permission(
+                fetcher,
+                &actor.clone().unwrap_or_else(Did::wildcard),
+                &[acp::nac::NodePermission::CollectionGet],
+                require_bound_nac,
+            )
+            .await,
+            Ok(Some(acp::nac::NodeDecision::Granted))
+        )
     }
 
     /// The part of a run that holds the transaction: every handle it makes
     /// is dropped when it returns.
-    #[allow(clippy::too_many_arguments)]
-    async fn lent(
+    pub(super) async fn lent(
         &self,
-        turn: &mut dyn TxnTurn,
+        txn_ctx: &dyn TransactionContext,
         parsed: ParsedOperation,
         request: QueryRequest,
         variables: Option<rapidhash::RapidHashMap<String, serde_json::Value>>,
-        inputs: PreparedInputMemo,
+        inputs: TurnInputs<'_>,
         delegation: Option<DelegatedAuthority>,
-        request_time: Option<DateTime<FixedOffset>>,
     ) -> crate::Result<Turned> {
-        let txn_ctx = turn.context()?;
+        let (inputs, request_time, prepared) = match inputs {
+            TurnInputs::Statement(inputs, time) => (inputs, time, None),
+            TurnInputs::Atomic(batch) => {
+                (batch.inputs.clone(), Some(batch.request_time), Some(batch))
+            }
+        };
         let require_authority = request.context.transactional_authority_required();
         if require_authority
             && matches!(&parsed, ParsedOperation::Export(plan) if plan.is_mutation())
@@ -427,17 +498,48 @@ where
             None => (request_actor(&request), None),
         };
         let fetcher = txn_ctx.doc_fetcher();
-        if let Some(refusal) = self
-            .refused_by_node_access(
-                fetcher.as_ref(),
-                &nac_actor,
-                permission_for_operation(&parsed),
-                require_authority,
-                require_bound_nac,
-            )
-            .await
-        {
-            return Ok(Turned::Done(refusal));
+        let mut backstop = None;
+        if require_authority || require_bound_nac || fetcher.nac_enabled() {
+            let walked = match checks_for_operation(&parsed, txn_provider.as_ref()).await {
+                Ok(walked) => walked,
+                // A collection the provider could not be asked about fails the
+                // request with the provider's error, never as a refusal.
+                Err(error) => {
+                    return Ok(Turned::Done(QueryResponse::error(
+                        QueryResponseError::from_query_error(error),
+                    )))
+                }
+            };
+            if let Some(refusal) = self
+                .refused_by_node_access(
+                    fetcher.as_ref(),
+                    &nac_actor,
+                    walked.checks(),
+                    require_authority,
+                    require_bound_nac,
+                )
+                .await
+            {
+                return Ok(Turned::Done(refusal));
+            }
+            // The walk's decided set, unless this turn requires a verified
+            // authority (decided on the node alone) or the caller holds a
+            // node-wide `get-collection`, which allows every collection. The
+            // probe runs only when the walk left a set to enforce.
+            if !require_authority {
+                backstop = self.installable_backstop(&walked);
+                if backstop.is_some()
+                    && self
+                        .holds_node_wide_get_collection(
+                            fetcher.as_ref(),
+                            &nac_actor,
+                            require_bound_nac,
+                        )
+                        .await
+                {
+                    backstop = None;
+                }
+            }
         }
 
         let bound_acp = if require_authority {
@@ -522,6 +624,19 @@ where
             },
         };
         let this = bypassed.as_ref().unwrap_or(self);
+        // The walk's decided set, installed on this turn's runner and on the
+        // fetcher its reads go through: a document, index, full-text or
+        // estimate read of a collection the walk did not decide is refused
+        // instead of reaching storage; view cache reads are exempt.
+        let guarded;
+        let this = match backstop {
+            Some(decided) => {
+                guarded = this.clone().with_backstop(decided);
+                &guarded
+            }
+            None => this,
+        };
+        let read_fetcher = this.guard(fetcher.clone());
 
         let identity = request.identity.clone();
         let mut warnings: Vec<GqlWarning> = Vec::new();
@@ -533,6 +648,9 @@ where
             };
         let mut scoped_runner = this.scoped_runner(scoped_acp);
         scoped_runner.collection_provider = txn_provider.clone();
+        if prepared.is_some() {
+            scoped_runner.retry_inputs = Some(inputs.clone());
+        }
         if !txn_ctx.is_readonly() {
             scoped_runner.committed_collection_provider = Some(self.collection_provider.clone());
         }
@@ -570,7 +688,7 @@ where
                         .execute_export_mutations(
                             &plan,
                             super::export::ExportWrite {
-                                fetcher: txn_ctx.doc_fetcher(),
+                                fetcher: read_fetcher.clone(),
                                 mutator,
                                 inputs: inputs.clone(),
                                 identity,
@@ -587,7 +705,7 @@ where
                         .execute_export_query(
                             plan,
                             &request,
-                            txn_ctx.doc_fetcher().as_ref(),
+                            read_fetcher.clone(),
                             identity,
                             &mut warnings,
                         )
@@ -603,7 +721,6 @@ where
                             select.exhaustive = true;
                         }
                     }
-                    let fetcher = txn_ctx.doc_fetcher();
                     if let Some(explain_type) = explain {
                         scoped_runner
                             .explain_query_with_fetcher(
@@ -612,14 +729,14 @@ where
                                 explain_type,
                                 variables.as_ref(),
                                 &mut warnings,
-                                fetcher.as_ref(),
+                                read_fetcher.as_ref(),
                             )
                             .await
                     } else {
                         let result = scoped_runner
                             .execute_selects_internal(
                                 &selects,
-                                fetcher.as_ref(),
+                                read_fetcher.as_ref(),
                                 identity,
                                 &mut warnings,
                             )
@@ -635,7 +752,7 @@ where
                                     &selects,
                                     exhaustive,
                                     txn_provider.as_ref(),
-                                    fetcher.as_ref(),
+                                    read_fetcher.as_ref(),
                                 )
                                 .await;
                         }
@@ -665,7 +782,7 @@ where
                                     identity,
                                     explain_type,
                                     Some(mutator),
-                                    Some(txn_ctx.doc_fetcher()),
+                                    Some(read_fetcher.clone()),
                                 )
                                 .await
                         } else {
@@ -697,7 +814,8 @@ where
                                 mutations,
                                 attempt,
                                 identity,
-                                Some(txn_ctx.doc_fetcher()),
+                                Some(read_fetcher.clone()),
+                                prepared,
                             )
                             .await
                     }
@@ -780,16 +898,16 @@ fn with_commit_outcome(
     }
 }
 
-pub(super) trait DriveCallback<Fut>: Fn(TxnJob<Turned>) -> Fut
+pub(super) trait DriveCallback<Fut>: Fn(TxnJob<TxnOutput>) -> Fut
 where
-    Fut: std::future::Future<Output = crate::Result<Turned>>,
+    Fut: std::future::Future<Output = crate::Result<TxnOutput>>,
 {
 }
 
 impl<CallbackImplementation, Fut> DriveCallback<Fut> for CallbackImplementation
 where
-    Fut: std::future::Future<Output = crate::Result<Turned>>,
-    CallbackImplementation: Fn(TxnJob<Turned>) -> Fut + ?Sized,
+    Fut: std::future::Future<Output = crate::Result<TxnOutput>>,
+    CallbackImplementation: Fn(TxnJob<TxnOutput>) -> Fut + ?Sized,
 {
 }
 

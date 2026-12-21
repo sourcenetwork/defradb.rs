@@ -3,17 +3,13 @@
 use bytes::Bytes;
 use document::Document;
 use query::runner::FetchByIdsResult;
-use storage::corekv::Store;
 use tracing::{debug, trace};
 
 use crate::collection::loader::get_collection_with_lazy_load_query;
 
 use super::LensedDocFetcher;
 
-impl<S> LensedDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedDocFetcher {
     /// Every live document, read for a decision on `deciding_on` when it is
     /// given (see `Collection::get_all_with_datastore_deciding_on`).
     pub(super) async fn get_all_impl(
@@ -251,7 +247,7 @@ where
     }
 
     /// Migrate the documents a by-ID read found, and report the IDs it did not.
-    async fn finish_by_ids(
+    pub(super) async fn finish_by_ids(
         &self,
         collection_name: &str,
         collection: &crate::collection::Collection,

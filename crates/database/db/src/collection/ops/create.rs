@@ -1,11 +1,14 @@
 use super::*;
+use crate::collection::CollectionRoots;
 use rapidhash::HashMapExt;
 use storage::corekv::OnCommit;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+pub(super) struct NewCollections {
+    pub(super) schemas: Vec<CollectionVersion>,
+    pub(super) roots: Option<CollectionRoots>,
+}
+
+impl crate::database::DB {
     /// Create a collection within an existing transaction.
     ///
     /// This method validates the collection schema, assigns a unique short ID,
@@ -25,11 +28,12 @@ where
     ///
     /// - `InvalidCollectionName` if the collection name is invalid
     /// - `CollectionAlreadyExists` if a collection with this name already exists
-    #[instrument(skip(self, txn, schema), fields(collection = %schema.name), name = "db.create_collection")]
+    #[instrument(skip(self, txn, schema, roots), fields(collection = %schema.name), name = "db.create_collection")]
     pub(crate) async fn create_collection_with_txn(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         mut schema: CollectionVersion,
+        roots: Option<&mut CollectionRoots>,
     ) -> Result<CollectionVersion> {
         // Validate collection name
         let collection_name = CollectionName::new(&schema.name)?;
@@ -116,10 +120,9 @@ where
         )
         .await?;
 
-        // Assign sequential short ID (matches Go's monotonic counter)
-        let short_id =
-            crate::collection::ensure_persisted_collection_short_id(&systemstore, collection_id)
-                .await?;
+        let short_id = self
+            .assign_collection_root(&systemstore, collection_id, roots)
+            .await?;
         schema.root_id = short_id;
 
         // Re-assign index IDs from the persistent sequence so they start at 1.
@@ -149,6 +152,18 @@ where
 
         // 1. Store full schema at /collection/id/{version_id}
         let collection_key = CollectionKey::new(version_id.as_str());
+        if let Some(existing) =
+            crate::definition::loader::get_collection_by_version_id(&systemstore, version_id)
+                .await?
+                .filter(|existing| {
+                    existing.is_placeholder && existing.collection_id != *collection_id
+                })
+        {
+            systemstore
+                .delete(&CollectionVersionKey::new(&existing.collection_id, version_id).bytes())
+                .await
+                .map_err(Error::from)?;
+        }
         let data = serde_json::to_vec(&schema).map_err(|e| {
             Error::collection_schema_json(
                 format!("failed to serialize schema for collection '{}'", name),
@@ -272,7 +287,7 @@ where
 
         // Add to transaction's cache
         txn.cache_collection(Collection::new(schema.clone(), txn.crdts().clone()));
-        txn.mark_collection_created(collection_id.clone());
+        txn.mark_collection_created(&schema);
 
         tracing::info!(
             collection_name = %name,
@@ -309,7 +324,7 @@ where
     /// (`commit_synced_lens`).
     async fn require_view_transforms(
         &self,
-        txn: &crate::txn::DbTxn<S>,
+        txn: &crate::txn::DbTxn,
         schemas: &[CollectionVersion],
     ) -> Result<()> {
         let transforms = schemas
@@ -356,28 +371,33 @@ where
     /// commits, and then lifts any forbidden collection IDs.
     pub(crate) async fn stage_new_collections(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &defra_core::RequestContext,
         schemas: Vec<CollectionVersion>,
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
         creator: Option<identity::Did>,
     ) -> Result<Vec<CollectionVersion>> {
         let existing = self.get_all_collection_versions_with_txn(txn).await?;
-        self.stage_beside(txn, context, schemas, &existing, document_acp, creator)
+        let new = NewCollections {
+            schemas,
+            roots: None,
+        };
+        self.stage_beside(txn, context, new, &existing, document_acp, creator)
             .await
     }
 
     /// [`Self::stage_new_collections`], given the `existing` collections `txn`
     /// sees.
-    pub(crate) async fn stage_beside(
+    pub(super) async fn stage_beside(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &defra_core::RequestContext,
-        schemas: Vec<CollectionVersion>,
+        new: NewCollections,
         existing: &[CollectionVersion],
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
         creator: Option<identity::Did>,
     ) -> Result<Vec<CollectionVersion>> {
+        let NewCollections { schemas, mut roots } = new;
         schema::definition_validation::validate_new_collections_with_existing(&schemas, existing)
             .map_err(Error::SchemaValidation)?;
         self.require_view_transforms(txn, &schemas).await?;
@@ -394,7 +414,9 @@ where
         let mut finalized_schemas = Vec::with_capacity(schemas.len());
 
         for schema in schemas {
-            let finalized = self.create_collection_with_txn(txn, schema).await?;
+            let finalized = self
+                .create_collection_with_txn(txn, schema, roots.as_mut())
+                .await?;
             finalized_schemas.push(finalized);
         }
 
@@ -513,7 +535,10 @@ mod tests {
                 .remove(0);
 
             let txn = db.new_txn(false).await.unwrap();
-            let created = db.create_collection_with_txn(&txn, schema).await.unwrap();
+            let created = db
+                .create_collection_with_txn(&txn, schema, None)
+                .await
+                .unwrap();
             let id = &created.collection_id;
             assert!(db.schema_heads.get(id).is_none());
             txn.discard().unwrap();

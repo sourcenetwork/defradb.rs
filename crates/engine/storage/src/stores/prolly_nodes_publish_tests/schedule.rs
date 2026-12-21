@@ -141,12 +141,17 @@ fn a_failed_page_runs_again_from_the_same_place() {
         let schedule = workers::spawn_background(None, "prolly-reclaim", {
             let (pages, swept) = (Arc::clone(&pages), Arc::clone(&swept));
             move || async move {
-                let _ = run_schedule(store, Duration::from_millis(20), 1, &mut |page| {
-                    pages.push(page.next_start.clone());
-                    if page.next_start.is_none() {
-                        swept.set();
-                    }
-                })
+                let _ = run_schedule(
+                    crate::DynStore::from_arc(store),
+                    Duration::from_millis(20),
+                    1,
+                    &mut |page| {
+                        pages.push(page.next_start.clone());
+                        if page.next_start.is_none() {
+                            swept.set();
+                        }
+                    },
+                )
                 .await;
             }
         });
@@ -192,12 +197,17 @@ fn the_scheduler_marks_again_for_each_sweep() {
             let (store, first, deleted) =
                 (Arc::clone(&store), Arc::clone(&first), Arc::clone(&deleted));
             move || async move {
-                let _ = run_schedule(store, Duration::from_millis(20), 1, &mut |page| {
-                    first.set();
-                    if page.deleted > 0 {
-                        deleted.set();
-                    }
-                })
+                let _ = run_schedule(
+                    crate::DynStore::from_arc(store),
+                    Duration::from_millis(20),
+                    1,
+                    &mut |page| {
+                        first.set();
+                        if page.deleted > 0 {
+                            deleted.set();
+                        }
+                    },
+                )
                 .await;
             }
         });

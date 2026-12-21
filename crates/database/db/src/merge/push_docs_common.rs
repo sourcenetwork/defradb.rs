@@ -6,16 +6,12 @@ use cid::Cid;
 use storage::corekv::{IterOptions, Reader};
 use storage::keys::headstore::{HeadstoreDocKey, HeadstorePriorityKey};
 
-pub async fn load_push_dag_blocks<R, E>(
-    block_reader: &R,
-    enc_reader: &E,
+pub async fn load_push_dag_blocks(
+    block_reader: &dyn Reader,
+    enc_reader: &dyn Reader,
     root_cid: Cid,
     root_data: Bytes,
-) -> Vec<(Cid, Bytes)>
-where
-    R: Reader + ?Sized,
-    E: Reader + ?Sized,
-{
+) -> Vec<(Cid, Bytes)> {
     let mut ordered = Vec::new();
     let mut visited = RapidHashSet::new();
     let mut stack = vec![(root_cid, root_data, false)];
@@ -69,15 +65,11 @@ where
     ordered
 }
 
-pub async fn load_latest_composite_head_cids<R, B>(
-    head_reader: &R,
-    block_reader: &B,
+pub async fn load_latest_composite_head_cids(
+    head_reader: &dyn Reader,
+    block_reader: &dyn Reader,
     doc_short_id: u64,
-) -> Vec<Cid>
-where
-    R: Reader + ?Sized,
-    B: Reader + ?Sized,
-{
+) -> Vec<Cid> {
     let mut cids = Vec::new();
 
     // The composite head keyspace is the authoritative current frontier. A
@@ -162,13 +154,11 @@ where
     cids
 }
 
-pub(crate) async fn load_collection_head_cids<R>(
-    head_reader: &R,
+#[cfg(feature = "p2p")]
+pub(crate) async fn load_collection_head_cids(
+    head_reader: &dyn Reader,
     collection_short_id: u32,
-) -> Result<Vec<Cid>, String>
-where
-    R: Reader + ?Sized,
-{
+) -> Result<Vec<Cid>, String> {
     let found = crate::block::heads::live_collection_heads(head_reader, collection_short_id)
         .await
         .map_err(|error| {
@@ -178,13 +168,11 @@ where
     Ok(found.live)
 }
 
-pub(crate) async fn resolve_collection_id_for_doc<S>(
-    db: &crate::DB<S>,
+#[cfg(feature = "p2p")]
+pub(crate) async fn resolve_collection_id_for_doc(
+    db: &crate::DB,
     doc_id: &str,
-) -> Result<Option<String>, String>
-where
-    S: storage::corekv::Store,
-{
+) -> Result<Option<String>, String> {
     let txn = db
         .new_txn(true)
         .await
@@ -212,18 +200,15 @@ where
     Ok(None)
 }
 
-pub async fn complete_document_retry_if_current<S>(
-    db: &crate::DB<S>,
+pub async fn complete_document_retry_if_current(
+    db: &crate::DB,
     peer_id: &str,
     doc_id: &str,
     collection_id: &str,
     doc_short_id: u64,
     attempted_heads: &[Cid],
     marker_generation: u64,
-) -> crate::Result<()>
-where
-    S: storage::corekv::Store,
-{
+) -> crate::Result<()> {
     let peerstore = db.peerstore();
     let txn = db
         .new_txn(true)
@@ -258,16 +243,14 @@ where
         })?)
 }
 
-pub(crate) async fn complete_document_retry_if_absent<S>(
-    db: &crate::DB<S>,
+#[cfg(feature = "p2p")]
+pub(crate) async fn complete_document_retry_if_absent(
+    db: &crate::DB,
     peer_id: &str,
     doc_id: &str,
     collection_id: &str,
     marker_generation: u64,
-) -> Result<(), String>
-where
-    S: storage::corekv::Store,
-{
+) -> Result<(), String> {
     let peerstore = db.peerstore();
     let txn = db
         .new_txn(true)
@@ -298,16 +281,14 @@ where
         })
 }
 
-pub(crate) async fn complete_collection_retry_if_current<S>(
-    db: &crate::DB<S>,
+#[cfg(feature = "p2p")]
+pub(crate) async fn complete_collection_retry_if_current(
+    db: &crate::DB,
     peer_id: &str,
     collection_id: &str,
     attempted_heads: &[Cid],
     marker_generation: u64,
-) -> Result<(), String>
-where
-    S: storage::corekv::Store,
-{
+) -> Result<(), String> {
     let peerstore = db.peerstore();
     let txn = db
         .new_txn(true)
