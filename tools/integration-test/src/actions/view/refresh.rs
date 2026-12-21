@@ -11,6 +11,8 @@ use testo::prelude::*;
 pub struct RefreshViews {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection_name: Option<String>,
+    #[serde(default)]
+    pub get_inactive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn: Option<usize>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -36,7 +38,7 @@ impl Op for RefreshViews {
 
     fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
-        let selector = db_selector(self.collection_name.clone());
+        let selector = db_selector(self.collection_name.clone(), self.get_inactive);
         let (node, scope) = (
             state.node_on(self.common.node())?,
             state.scope_as(self.txn, identity),
@@ -56,9 +58,10 @@ impl Action for RefreshViews {
     }
 }
 
-fn db_selector(name: Option<String>) -> schema::CollectionSelector {
+fn db_selector(name: Option<String>, get_inactive: bool) -> schema::CollectionSelector {
     schema::CollectionSelector {
         names: name.map(|name| vec![name]),
+        get_inactive,
         ..Default::default()
     }
 }
@@ -71,7 +74,7 @@ impl HttpRun for RefreshViews {
                 name: action.collection_name.clone(),
                 collection_id: None,
                 version_id: None,
-                get_inactive: false,
+                get_inactive: action.get_inactive,
             };
             let txn = state.txn_id(action.txn);
             state
@@ -91,6 +94,9 @@ impl CliRun for RefreshViews {
             let mut args = vec!["view", "refresh"];
             if let Some(name) = &action.collection_name {
                 args.extend(["--collection-name", name.as_str()]);
+            }
+            if action.get_inactive {
+                args.push("--get-inactive");
             }
             state
                 .defra_client_as_harness(action.common.node(), action.txn, identity, &args)

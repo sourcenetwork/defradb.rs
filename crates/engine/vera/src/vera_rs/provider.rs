@@ -48,6 +48,7 @@ use super::worker::NativeWorker;
 mod assignments;
 #[cfg(test)]
 mod audience_tests;
+mod bound_registration;
 mod create_policy;
 mod exact_relationship;
 mod foreign;
@@ -87,6 +88,7 @@ pub struct VeraRsProvider {
     /// Where the provider stands with the deployment's terms.
     follower: Arc<Follower>,
     worker_did: String,
+    view_journal_id: acp::ViewJournalId,
     actor_did: String,
     deployment: u64,
     /// The deployment's genesis identity: configured, given by the hosted
@@ -732,6 +734,7 @@ impl VeraRsProvider {
         admission::actor_key(signer.as_ref())?;
         let actor_did = did_spelling::defra(signer.did()).into_owned();
         let worker_did = worker.did().to_owned();
+        let view_journal_id = worker.journal_id();
         let deployment = worker.deployment_id();
         let mut worker = worker;
         if worker.has_staged_key() {
@@ -813,6 +816,7 @@ impl VeraRsProvider {
             worker,
             follower,
             worker_did,
+            view_journal_id,
             actor_did,
             deployment,
             genesis_id,
@@ -842,6 +846,21 @@ impl VeraRsProvider {
             .spawn_blocking(move || worker.stage_hybrid_signing(genesis, expected_generation))
             .await
             .map_err(|error| ProviderError::Unavailable(error.to_string()))?
+    }
+
+    async fn read_worker_binding(
+        &self,
+        signer: &[u8; 48],
+    ) -> crate::Result<acp_light_client::RecordResponse> {
+        let key = command_key_record_key(signer);
+        verified(self.light_client.header_chain(), || async {
+            self.light_client
+                .read_current_record(ModuleId::Vera, &key)
+                .await
+                .map_err(ProofReadError::from)
+        })
+        .await
+        .map_err(|error| ProviderError::Unavailable(error.to_string()))
     }
 
     /// Whether the provider may decide and send now, and the term last
@@ -1056,6 +1075,58 @@ impl VeraProvider for VeraRsProvider {
         self.stage_worker_key(0).await
     }
 
+    async fn hybrid_worker_enrolled(&self) -> crate::Result<bool> {
+        let epoch = self.admitted().await?;
+        let genesis = *self.genesis_id.get().ok_or_else(|| {
+            ProviderError::Config("hybrid signing requires an authenticated Vera genesis".into())
+        })?;
+        let signer = *nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
+            .await
+            .map_err(|error| ProviderError::Unavailable(error.to_string()))?
+            .public_key();
+        let unavailable =
+            |error: String| ProviderError::Unavailable(format!("Vera worker binding: {error}"));
+        let head = self.client.holder_finalized_head(self.deployment).await?;
+        let holder = self
+            .trust
+            .verified(&head)
+            .await
+            .map_err(|error| unavailable(error.to_string()))?;
+        if holder.term != epoch {
+            return Err(unavailable(
+                "the holder's finalized head is from a different term".into(),
+            ));
+        }
+        edge::compat(
+            self.light_client
+                .wait_for_height(holder.height, self.sync_timeout),
+        )
+        .await
+        .map_err(|error| unavailable(error.to_string()))?;
+        let response = self.read_worker_binding(&signer).await?;
+        let revision = self
+            .trust
+            .finalized_block(&response.revision)
+            .map_err(|error| unavailable(error.to_string()))?;
+        check_worker_binding_revision(
+            (holder.height, holder.term, holder.id()),
+            (revision.height, revision.term, revision.id()),
+        )?;
+        let enrolled = if let Some(record) = response.record.value {
+            let binding = CommandKeyRecord::decode(&record)
+                .map_err(|error| unavailable(error.to_string()))?;
+            let worker = nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
+                .await
+                .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
+            worker.verify_first_hybrid_binding(genesis, &binding)?;
+            true
+        } else {
+            false
+        };
+        self.follower.still(epoch, &ReadScope::Unscoped)?;
+        Ok(enrolled)
+    }
+
     async fn stage_hybrid_worker_rotation(
         &self,
         expected_generation: std::num::NonZeroU64,
@@ -1077,15 +1148,7 @@ impl VeraProvider for VeraRsProvider {
             .spawn_blocking(move || worker.verify_staged_rotation(&change_for_keyring))
             .await
             .map_err(|error| ProviderError::Unavailable(error.to_string()))??;
-        let key = command_key_record_key(&change.signer);
-        let response = verified(self.light_client.header_chain(), || async {
-            self.light_client
-                .read_current_record(ModuleId::Vera, &key)
-                .await
-                .map_err(ProofReadError::from)
-        })
-        .await
-        .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
+        let response = self.read_worker_binding(&change.signer).await?;
         let record = response
             .record
             .value
@@ -1364,6 +1427,63 @@ impl VeraProvider for VeraRsProvider {
             "vera.rs register_objects send_tx completed"
         );
         Ok(())
+    }
+
+    async fn register_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+    ) -> crate::Result<Option<acp::VeraRegistrationReceipt>> {
+        let calldata = if let [object] = objects {
+            let command = policy_cmd::typed(&crate::PolicyCommand {
+                policy_id: object.policy_id,
+                resource: object.resource,
+                object_id: object.object_id,
+                action: crate::PolicyAction::register(object.relationships),
+            })?;
+            policy_cmd::calldata(token, object.policy_id, &command)?
+        } else {
+            registration_list::calldata(token, objects)?
+        };
+        let confirmed = self.confirm_fresh_tx(calldata).await?;
+        Ok(Some(acp::VeraRegistrationReceipt {
+            deployment: self.deployment,
+            submission: confirmed.receipt.tx_hash.0,
+            revision: confirmed.revision,
+            execution_block: Some(confirmed.block_hash.0),
+            sequence: confirmed.sequence,
+        }))
+    }
+
+    fn binds_view_registrations(&self) -> bool {
+        true
+    }
+
+    fn view_journal_id(&self) -> Option<acp::ViewJournalId> {
+        Some(self.view_journal_id)
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+        permit: acp::ViewRegistrationPermit,
+    ) -> (crate::Result<()>, Option<acp::ViewRegistrationHandoff>) {
+        self.send_bound_registration(token, objects, permit).await
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        id: acp::AppAttemptId,
+    ) -> crate::Result<acp::ViewRegistrationLookup> {
+        self.bound_registration_outcome(id).await
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        handoff: acp::ViewRegistrationHandoff,
+    ) -> crate::Result<()> {
+        self.acknowledge_bound_registration(handoff).await
     }
 
     async fn archive_object(

@@ -108,7 +108,7 @@ impl Deployed {
                         devices: Vec::new(),
                     },
                     device: defra_node::EmbeddedVeraDevice::Alone,
-                    listen: "127.0.0.1:0".parse().expect("address"),
+                    listen: edge::testing::reserved_loopback(),
                     dialable: None,
                     start_deadline: Duration::from_secs(60),
                     stop_deadline: Duration::from_secs(30),
@@ -120,7 +120,7 @@ impl Deployed {
                 });
             async move { builder.build().await.map(|node| (node, http)) }
         };
-        let (node, http) = start(serve_rpc.then(|| ([127, 0, 0, 1], 0).into()))
+        let (node, http) = start(serve_rpc.then(edge::testing::reserved_loopback))
             .await
             .expect("node");
         let rpc = node.embedded_vera_rpc_addr();

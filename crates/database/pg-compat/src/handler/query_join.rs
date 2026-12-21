@@ -358,6 +358,10 @@ struct JoinWalker<'docs> {
 
 type Projected<'docs> = (&'docs str, Option<&'docs Value>);
 
+trait VisitJoinedRow<'docs>: FnMut(&JoinWalker<'docs>) -> PgWireResult<()> {}
+
+impl<'docs, F> VisitJoinedRow<'docs> for F where F: FnMut(&JoinWalker<'docs>) -> PgWireResult<()> {}
+
 impl<'docs> JoinWalker<'docs> {
     #[cfg(test)]
     fn new(plan: &'docs JoinPlan, docs: &'docs [Vec<Value>]) -> Self {
@@ -487,8 +491,11 @@ impl<'docs> JoinWalker<'docs> {
         &mut self,
         mut skip: usize,
         mut take: usize,
-        mut visit: impl FnMut(&Self) -> PgWireResult<()>,
-    ) -> PgWireResult<()> {
+        mut visit: F,
+    ) -> PgWireResult<()>
+    where
+        F: VisitJoinedRow<'docs>,
+    {
         while take != 0 && self.advance().await? {
             if skip != 0 {
                 skip -= 1;
@@ -555,8 +562,8 @@ impl JoinRowEncoder {
     fn value(&mut self, value: Option<&Value>, field: &FieldInfo) -> PgWireResult<()> {
         match value {
             None | Some(Value::Null) => self.text(None),
-            Some(Value::String(s)) => self.text(Some(s)),
-            Some(Value::Bool(b)) => self.scalar(b, field),
+            Some(Value::String(s)) if *field.datatype() != Type::JSONB => self.text(Some(s)),
+            Some(Value::Bool(b)) if *field.datatype() != Type::JSONB => self.scalar(b, field),
             Some(Value::Number(n)) if *field.datatype() == Type::INT8 => {
                 self.scalar(n.as_i64().unwrap_or(0), field)
             }
@@ -711,6 +718,31 @@ mod walk_tests {
         assert_eq!(rows, [[Some(name.clone()), Some(name), None, Some(tags)]]);
         assert!(
             matches!(run(bytes - 1), Err(PgWireError::UserError(info)) if info.code == "54000")
+        );
+    }
+
+    #[test]
+    fn grouped_json_strings_charge_escaped_bytes_and_preserve_sql_null() {
+        let plan = plan(
+            "SELECT e.tags FROM Accounts a LEFT JOIN Entries e ON a.id = e.owner GROUP BY e.tags",
+        );
+        let escaped = "\u{1}".repeat(1024);
+        let docs = [
+            vec![json!({"id": 1}), json!({"id": 2})],
+            vec![json!({"owner": 1, "tags": escaped})],
+        ];
+        let run = |budget| {
+            let group = GroupedJoin::bind(&plan, &tests::collections()).unwrap();
+            encode_grouped_join_rows(group, &mut JoinWalker::new(&plan, &docs), budget)
+                .now_or_never()
+                .unwrap()
+        };
+        assert_eq!(
+            tests::decode(run(Budget::DEFAULT).unwrap(), &[("tags", Type::JSONB)]),
+            [[Some(json!(escaped).to_string())], [None]]
+        );
+        assert!(
+            matches!(run(Budget(4096)), Err(PgWireError::UserError(info)) if info.code == "54000")
         );
     }
 

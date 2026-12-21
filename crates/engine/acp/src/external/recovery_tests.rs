@@ -44,6 +44,7 @@ fn owned(object: &str) -> RecoveryFact {
 /// documents and relations it is told to refuse.
 #[derive(Default)]
 struct Provider {
+    view_evidence_test: bool,
     refused_documents: RapidHashSet<String>,
     unanswered_documents: RapidHashSet<String>,
     refuses_grants: AtomicBool,
@@ -53,6 +54,31 @@ struct Provider {
 
 #[async_trait]
 impl DocumentACP for Provider {
+    async fn register_view_objects(
+        &self,
+        actor: &Did,
+        objects: &[AcpObject<'_>],
+    ) -> crate::ViewRegistrationAnswer {
+        if self.view_evidence_test {
+            return crate::ViewRegistrationAnswer {
+                result: Err(crate::RegistrationFailure::new(
+                    0,
+                    Error::PermissionDenied("first item refused".into()),
+                )
+                .into()),
+                created: vec![2],
+                unattributed: vec![1],
+                receipts: Vec::new(),
+            };
+        }
+        crate::ViewRegistrationAnswer {
+            result: self.register_objects(actor, objects).await,
+            created: Vec::new(),
+            unattributed: (0..objects.len()).collect(),
+            receipts: Vec::new(),
+        }
+    }
+
     async fn register_doc_object(
         &self,
         _: &Did,
@@ -750,6 +776,30 @@ fn a_list_that_fails_part_way_keeps_the_registrations_before_the_failure() {
         assert!(unrestored.is_empty(), "{unrestored:?}");
     })
     .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_uncovered_takeover_recovery")]
+fn view_registration_recovery_uses_item_evidence_instead_of_the_failure_index() {
+    workers::block_on(async {
+        let (_, gate) = gate_over(Provider {
+            view_evidence_test: true,
+            ..Provider::default()
+        });
+        let objects =
+            ["bae-1", "bae-2", "bae-3"].map(|object| AcpObject::new(POLICY, USERS, object));
+        let answer = gate.register_view_objects(&did(OWNER), &objects).await;
+        assert!(answer.result.is_err());
+
+        let (effects, unrestored, _) = pass(&gate, &Deployment::empty()).await;
+        assert_eq!(effects.len(), 1, "{effects:?}");
+        assert!(is_registration(&effects[0], "bae-3"));
+        assert_eq!(
+            unrestored,
+            ["policy/users/bae-2: the provider never answered its registration"],
+        );
+    })
+    .unwrap();
 }
 
 #[test]
