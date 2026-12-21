@@ -13,6 +13,7 @@ mod one_to_one {
 }
 mod simple {
     mod downsample_background;
+    mod lens_scope;
     mod materialized;
     mod refresh_atomic;
     mod simple;

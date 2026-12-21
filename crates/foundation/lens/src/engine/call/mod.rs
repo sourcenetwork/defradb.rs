@@ -15,6 +15,7 @@
 //! reference-counted, so a removed lens lives until the calls on it end).
 
 mod channel;
+mod declare;
 mod guest;
 mod host;
 mod stage;
@@ -32,6 +33,7 @@ use crate::{Error, Result};
 use channel::ByteReceiver;
 use guest::Guest;
 
+pub(crate) use declare::declare;
 pub(in crate::engine) use host::linker;
 #[cfg(test)]
 pub(in crate::engine) use host::linkers_built;
