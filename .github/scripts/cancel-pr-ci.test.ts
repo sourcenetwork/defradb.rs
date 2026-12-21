@@ -39,7 +39,7 @@ function api(
   finished: number[],
   cancelled: number[],
   failWith?: ErrorSpec,
-  queuedAt: string | null = null,
+  inQueue = false,
 ) {
   const status = new Map(runs.map((run) => [run.id, run.status]));
   let queries = 0;
@@ -74,14 +74,7 @@ function api(
         },
       },
     },
-    graphql: async () => ({
-      repository: {
-        pullRequest: {
-          isInMergeQueue: queuedAt !== null,
-          mergeQueueEntry: queuedAt !== null ? { enqueuedAt: queuedAt } : null,
-        },
-      },
-    }),
+    graphql: async () => ({ repository: { pullRequest: { isInMergeQueue: inQueue } } }),
     paginate: async (list: (options: unknown) => Promise<{ data: { workflow_runs: unknown[] } }>, options: unknown) =>
       (await list(options)).data.workflow_runs,
   };
@@ -91,13 +84,13 @@ async function cancel(
   action: string,
   pr: Pr,
   runs: Run[],
-  opts: { finished?: number[]; failWith?: ErrorSpec; reason?: string; queuedAt?: string | null; runId?: number } = {},
+  opts: { finished?: number[]; failWith?: ErrorSpec; reason?: string; inQueue?: boolean; runId?: number } = {},
 ) {
   const cancelled: number[] = [];
   const logs: string[] = [];
   await runCancel(
     { eventName: "pull_request_target", payload: { action, pull_request: pr, reason: opts.reason }, repo: { owner: "o", repo: "r" }, runId: opts.runId ?? 99 },
-    api(runs, opts.finished ?? [], cancelled, opts.failWith, opts.queuedAt ?? null),
+    api(runs, opts.finished ?? [], cancelled, opts.failWith, opts.inQueue ?? false),
     { info: (line: string) => logs.push(line) },
   );
   return { cancelled, logs };
@@ -175,7 +168,7 @@ test("dequeued keeps the live run of a re-enqueue that started in the same secon
       run(50, {}),
       run(80, { status: "queued", head_branch: "gh-readonly-queue/main/pr-42-fff000", created_at: eventAt }),
     ],
-    { queuedAt: eventAt },
+    { inQueue: true },
   );
   expect(cancelled).toEqual([50]);
 });
