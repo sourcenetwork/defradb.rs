@@ -554,7 +554,7 @@ How a PR reaches main, stacks included, is "Getting a Change to Main"; these rul
   gets a full review again before the stack is queued. After a merge-up a `ci:`-labelled run at the stack
   top waits for `ci-approval` again; lower entries start no suite and wait for none. Every stack member
   still needs its own run started so its `Validate title` and `Merge gate` report; `Build & Test` skips on
-  lower members, and full CI runs only on the top or in the queue.
+  lower members, and full CI runs only on a `ci:full`-labelled top or in the queue.
 - A failed queue run can name the lowest entry while the failure is in the combined tree: read the top
   entry's run before blaming a PR.
 - Keep CI on a PR to what answers a question: a `ci:full` or `ci:<job>` label on the top of a stack (or an
@@ -583,11 +583,12 @@ How a PR reaches main, stacks included, is "Getting a Change to Main"; these rul
 - A `ci:<job>` label on the top of a stack (or an unstacked PR) runs one queue job on the PR for a
   question the default PR checks cannot answer (see the "On the pull request" section). A PR below the
   top of a stack ignores its `ci:` labels: they start no suite and no `ci-approval` wait, so put `ci:`
-  labels on the top; `c-api:break` is honoured on any PR. Adding a label cancels the run in progress and
-  starts a new one, which waits for `ci-approval` again. Check the labels first:
-  `.github/workflows/queue-failure-labels.yml` adds the label of a job that failed in the merge queue,
-  but a label added with `GITHUB_TOKEN` starts no workflow, so it does not mean that job has run on the
-  PR.
+  labels on the top; `c-api:break` is honoured on any PR. Adding or removing a label cancels the CI run
+  in progress and starts a new one, whose `approval` job waits for `ci-approval` only when the PR is the
+  top of its stack (or unstacked) and carries a `ci:` label (or is a `fredcarle/chore/batch-` branch).
+  Check the labels first: `.github/workflows/queue-failure-labels.yml` adds the label of a job that
+  failed in the merge queue, but a label added with `GITHUB_TOKEN` starts no workflow, so it does not
+  mean that job has run on the PR.
 - Every review comment starts with a prefix naming its type: `todo:` (blocking: the change must be
   made before merge), `question:` (needs an answer), `suggestion:` (non-blocking; accept it or say why
   not), `nitpick:` (minor; can be ignored) or `thought:` (context or an idea; no action needed).
@@ -862,9 +863,10 @@ each PR still merges on its own.
   stack's second PR (`invalid_merge_commit`) whenever anything was queued ahead.
 - A failed run ejects the stack. Find the PR that broke it by testing prefixes
   of the stack locally, or by taking the PRs above a PR out of the stack so that
-  PR is the top, then putting a `ci:<job>` label on it. Fix it in that PR with a
-  new commit and merge it up the stack, or take the PR out of the stack (it
-  stays open), and queue it again.
+  PR is the top, then putting a `ci:<job>` label on it (or `ci:full` when the
+  failed job has no label: Code shape, Unit tests, Wizard and in-process Testo
+  run only under `ci:full`). Fix it in that PR with a new commit and merge it up
+  the stack, or take the PR out of the stack (it stays open), and queue it again.
 - A queued PR's branch can't be pushed: dequeue the stack first. A PR from a
   fork can't be stacked; it goes through the queue on its own.
 
