@@ -85,6 +85,8 @@ fn default_start_args() -> StartArgs {
         query_max_join_rows: None,
         #[cfg(feature = "postgres")]
         pg_address: None,
+        #[cfg(feature = "postgres")]
+        pg_join_memory_bytes: None,
         acp_request_timeout: None,
         acp_receipt_timeout: None,
         embedding_url: None,
@@ -101,6 +103,49 @@ fn test_apply_to_config_invalid_store_returns_error() {
 
     let result = args.apply_to_config(&mut config);
     assert!(matches!(result, Err(Error::InvalidDatastore(s)) if s == "postgres"));
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn pg_join_memory_flag_preserves_an_explicit_zero() {
+    // Parse in a child so no parallel test can see the environment override.
+    if std::env::var_os("DEFRA_TEST_PG_JOIN_MEMORY").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "start_tests::pg_join_memory_flag_preserves_an_explicit_zero",
+            ])
+            .env("DEFRA_TEST_PG_JOIN_MEMORY", "1")
+            .env("DEFRA_PG_JOIN_MEMORY_BYTES", "3333")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{stderr}"
+        );
+        return;
+    }
+
+    let mut config = Config::default();
+    config.api.pg_join_memory_bytes = 8192;
+    default_start_args().apply_to_config(&mut config).unwrap();
+    assert_eq!(config.api.pg_join_memory_bytes, 8192);
+    for (flags, expected) in [(&[][..], 3333), (&["--pg-join-memory-bytes", "0"][..], 0)] {
+        let Command::Start(args) = Cli::try_parse_from(
+            ["defradb", "start"]
+                .into_iter()
+                .chain(flags.iter().copied()),
+        )
+        .unwrap()
+        .command
+        else {
+            panic!("expected start");
+        };
+        args.apply_to_config(&mut config).unwrap();
+        assert_eq!(config.api.pg_join_memory_bytes, expected);
+    }
 }
 
 #[test]
@@ -270,6 +315,8 @@ fn test_apply_to_config_all_flags() {
         query_max_join_rows: Some(5000),
         #[cfg(feature = "postgres")]
         pg_address: Some("127.0.0.1:5433".to_string()),
+        #[cfg(feature = "postgres")]
+        pg_join_memory_bytes: Some(4096),
         acp_request_timeout: Some(10),
         acp_receipt_timeout: Some(90),
         embedding_url: Some("http://localhost:11434/v1".to_string()),
@@ -351,6 +398,8 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.query_max_join_rows, 5000);
     #[cfg(feature = "postgres")]
     assert_eq!(config.api.pg_address, "127.0.0.1:5433");
+    #[cfg(feature = "postgres")]
+    assert_eq!(config.api.pg_join_memory_bytes, 4096);
     assert_eq!(config.acp.request_timeout, 10);
     assert_eq!(config.acp.receipt_timeout, 90);
     assert_eq!(
@@ -498,6 +547,8 @@ const HTTP_START_FLAGS: &[&str] = &[
     "transaction-cleanup-interval",
     #[cfg(feature = "postgres")]
     "pg-address",
+    #[cfg(feature = "postgres")]
+    "pg-join-memory-bytes",
 ];
 
 // Consumed by start/server_query.rs and the HTTP query limits.

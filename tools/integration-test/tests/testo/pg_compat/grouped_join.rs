@@ -179,6 +179,13 @@ impl super::Session for BoundPages {
 }
 
 fn names_and_pages(state: &mut State) {
+    let described = [
+        "WITH c AS (SELECT 1 AS one) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+        "SELECT COUNT(*) AS N FROM Teams t JOIN Scores s ON t.team = s.team",
+        r#"SELECT COUNT(*) AS "N" FROM Teams t JOIN Scores s ON t.team = s.team"#,
+        "SELECT COUNT(*) AS N FROM Teams",
+        r#"SELECT COUNT(*) AS "N" FROM Teams"#,
+    ];
     let mut results = run(
         state,
         &TEAMS,
@@ -200,12 +207,8 @@ fn names_and_pages(state: &mut State) {
             "SELECT t.team AS JoinLabel, COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.team GROUP BY joinLABEL",
             r#"SELECT t.team AS "JoinLabel", COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.team GROUP BY "JoinLabel""#,
             "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT (0)",
-            "WITH c AS (SELECT 1 AS one) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
-        ],
-        [
-            "WITH c AS (SELECT 1 AS one) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
-            "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team LIMIT $1::bigint) OFFSET CAST($2 AS integer)",
-        ],
+        ].into_iter().chain(described),
+        described,
     );
     let mut next = || {
         let mut result = results.next().unwrap().unwrap();
@@ -234,11 +237,16 @@ fn names_and_pages(state: &mut State) {
         );
     }
     assert!(next().rows.is_empty());
-    let with_cte = next();
-    assert_eq!(with_cte.fields, plain.fields);
-    assert_eq!(with_cte.rows, plain.rows);
-    assert_eq!(next().fields, plain.fields);
-    assert_eq!(next().fields, plain.fields);
+    for describe in [false, true] {
+        let with_cte = next();
+        assert_eq!(with_cte.fields, plain.fields);
+        if !describe {
+            assert_eq!(with_cte.rows, plain.rows);
+        }
+        for (query, label) in described[1..].iter().zip(["n", "N", "N", "N"]) {
+            assert_eq!(next().fields[0].0, label, "{query}, describe={describe}");
+        }
+    }
     let edge = edge::testing::edge();
     state
         .block_on(edge.spawn(super::run_session(edge.clone(), BoundPages)))
@@ -636,6 +644,12 @@ fn refusals(state: &mut State) {
          "0A000", "set operation requires SELECT"),
         ("SELECT COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.bogus",
          "42703", "column \"s.bogus\" does not exist"),
+        ("WITH c AS (UPDATE Teams SET team = 'x' RETURNING team) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: WITH with JOIN"),
+        ("WITH Teams AS (SELECT team FROM Scores) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: WITH with JOIN"),
+        ("WITH Scores AS (SELECT team FROM Teams) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: WITH with JOIN"),
         ("SELECT t.points FROM Teams t JOIN Scores s ON t.bogus = s.team",
          "42703", "column \"t.bogus\" does not exist"),
         ("SELECT COUNT(*) FROM Teams t JOIN Scores s ON team = team",
