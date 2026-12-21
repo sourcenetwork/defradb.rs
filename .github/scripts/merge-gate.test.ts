@@ -362,6 +362,7 @@ test("only a successful gate stamped for the exact tree permits a skip", async (
   const reused = await scope("merge_group", notes);
   expect(reused.full).toBe("false");
   expect(reused.code_shape).toBe("false");
+  expect(JSON.parse(reused.run).car_format).toBe(false);
   expect(gateRun(reused, { CODE_SHAPE: "skipped" }).exitCode).toBe(0);
   expect(gateRun(reused, { CODE_SHAPE: "cancelled" }).exitCode).toBe(1);
   expect(gateRun(reused, { CODE_SHAPE: "failure" }).exitCode).toBe(1);
@@ -382,6 +383,7 @@ test("a stack entry below the highest built entry runs nothing and mirrors it", 
   const outputs = await scope("merge_group", [], { stack });
   expect(outputs.mirror).toBe("3");
   for (const name of ["full", "fast", "code_shape", "heavy"]) expect(outputs[name]).toBe("false");
+  expect(JSON.parse(outputs.run).car_format).toBe(false);
   const run = gateRun(outputs);
   expect(run.exitCode).toBe(0);
   expect(run.stdout.toString()).not.toContain("passed::tree");
