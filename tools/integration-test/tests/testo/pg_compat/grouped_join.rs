@@ -181,6 +181,9 @@ impl super::Session for BoundPages {
 fn names_and_pages(state: &mut State) {
     let described = [
         "WITH c AS (SELECT 1 AS one) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+        "WITH c AS (VALUES (1)) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+        "WITH c AS ((SELECT 1)) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+        "WITH c AS (SELECT 1 UNION SELECT 2) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
         "SELECT COUNT(*) AS N FROM Teams t JOIN Scores s ON t.team = s.team",
         r#"SELECT COUNT(*) AS "N" FROM Teams t JOIN Scores s ON t.team = s.team"#,
         "SELECT COUNT(*) AS N FROM Teams",
@@ -237,13 +240,19 @@ fn names_and_pages(state: &mut State) {
         );
     }
     assert!(next().rows.is_empty());
+    let (ctes, aliases) = described.split_at(4);
     for describe in [false, true] {
-        let with_cte = next();
-        assert_eq!(with_cte.fields, plain.fields);
-        if !describe {
-            assert_eq!(with_cte.rows, plain.rows);
+        for query in ctes {
+            let with_cte = next();
+            assert_eq!(
+                with_cte.fields, plain.fields,
+                "{query}, describe={describe}"
+            );
+            if !describe {
+                assert_eq!(with_cte.rows, plain.rows, "{query}");
+            }
         }
-        for (query, label) in described[1..].iter().zip(["n", "N", "N", "N"]) {
+        for (query, label) in aliases.iter().zip(["n", "N", "N", "N"]) {
             assert_eq!(next().fields[0].0, label, "{query}, describe={describe}");
         }
     }
