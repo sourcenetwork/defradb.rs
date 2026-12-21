@@ -16,9 +16,7 @@ use crate::fetcher::CollectionProvider;
 use crate::mutator::{DocMutator, MutationBatchOperation};
 use crate::prepared::PreparedMutations;
 use crate::query_parse::ParsedOperation;
-use crate::txn::{
-    AcpRegistrationProjection, TransactionContext, TransactionHandle, TransactionRegistry,
-};
+use crate::txn::{AcpRegistrationProjection, TransactionContext, TransactionHandle};
 
 use super::executor::convert_variables;
 use super::turn::{TurnInputs, Turned};
@@ -80,11 +78,7 @@ fn authorize(context: &RequestContext) -> Result<()> {
     Ok(())
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(super) async fn run_atomic_batch(
         &self,
@@ -154,12 +148,8 @@ where
     }
 }
 
-struct Attempt<F, R>
-where
-    F: DocFetcher,
-    R: TransactionRegistry,
-{
-    runner: Arc<QueryRunner<F, R>>,
+struct Attempt {
+    runner: Arc<QueryRunner>,
     identity: Option<Did>,
     prepared: Arc<PreparedMutations>,
     mutator: Arc<dyn DocMutator>,
@@ -168,11 +158,7 @@ where
     failed: OnceCell<QueryResponseError>,
 }
 
-impl<F, R> TransactionContext for Attempt<F, R>
-where
-    F: DocFetcher,
-    R: TransactionRegistry,
-{
+impl TransactionContext for Attempt {
     fn id(&self) -> &str {
         "implicit batch"
     }
@@ -198,11 +184,7 @@ where
     }
 }
 
-impl<F, R> Attempt<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl Attempt {
     async fn statement(&self, mut request: QueryRequest) -> Result<QueryResponse> {
         authorize(&request.context)?;
         request.context = self.runner.context().into_owned();
@@ -255,11 +237,7 @@ fn no_handle() -> QueryError {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<F, R> QueryExecutor for Attempt<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryExecutor for Attempt {
     async fn execute(&self, request: QueryRequest) -> QueryResponse {
         if let Some(error) = self.failed.get() {
             return QueryResponse::error(error.clone());

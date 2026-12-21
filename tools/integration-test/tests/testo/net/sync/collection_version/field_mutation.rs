@@ -229,3 +229,161 @@ fn a_synced_renamed_field_replaces_the_old_field_definition() {
     }
     .execute();
 }
+
+/// When a synced patch numbers an unnumbered self-reference field, the
+/// merged field keeps the relation the previous version gave it: the patch's
+/// definition block states no kind and no relation, so without the
+/// predecessor resolved by name the field becomes `Scalar(None)` with no
+/// relation name and `primary: false`.
+#[test]
+#[mantra_macros::req_test("defra.net.sync.collection_version_field_kind")]
+fn a_synced_patch_keeps_an_unnumbered_self_references_shape() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        without_db: true,
+        actions: vec![
+            NewNode {
+                network: true,
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            NewNode {
+                network: true,
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: r#"
+                    type Person {
+                        name: String
+                        friend: Person
+                        friends: [Person]
+                    }
+                "#.into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: r#"
+                    type Person {
+                        name: String
+                        friend: Person
+                        friends: [Person]
+                    }
+                "#.into(),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                collection_name: Some("Person".into()),
+                filtered: true,
+                common: Common {
+                    capture: captures([("version0", "/collections/0/VersionID")]),
+                    ..on("db0")
+                },
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                collection_name: Some("Person".into()),
+                filtered: true,
+                expected_data: json!({
+                    "collections": [m::object(json!({
+                        "Fields": m::all(json!([
+                            m::first_where("Name", "friend", m::object(json!({
+                                "FieldID": "",
+                                "Kind": { "RelativeID": "", "Array": false },
+                                "RelationName": "person_person",
+                                "IsPrimary": true,
+                            }))),
+                            m::first_where("Name", "friends", m::object(json!({
+                                "FieldID": "",
+                                "Kind": { "RelativeID": "", "Array": true },
+                                "RelationName": "person_person",
+                                "IsPrimary": false,
+                            }))),
+                        ])),
+                    }))],
+                }),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            PatchCollection {
+                patch: r#"
+                    [
+                        { "op": "add", "path": "/Person/Fields/-", "value": {"Name": "note", "Kind": "String"} }
+                    ]
+                "#
+                .into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                collection_name: Some("Person".into()),
+                filtered: true,
+                common: Common {
+                    capture: captures([("version1", "/collections/0/VersionID")]),
+                    ..on("db0")
+                },
+                ..Default::default()
+            }
+            .into(),
+            ConnectPeers {
+                target: "db1".into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            SyncCollectionVersions {
+                version_ids: vec![Text::reference("version0"), Text::reference("version1")],
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            SetActiveCollectionVersion {
+                version_id: Text::reference("version1"),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                collection_name: Some("Person".into()),
+                filtered: true,
+                expected_data: json!({
+                    "collections": [m::object(json!({
+                        "Name": "Person",
+                        "VersionID": m::r("version1"),
+                        "Fields": m::all(json!([
+                            m::first_where("Name", "friend", m::object(json!({
+                                "FieldID": m::cid(),
+                                "Kind": { "RelativeID": "", "Array": false },
+                                "Typ": 0,
+                                "RelationName": "person_person",
+                                "IsPrimary": true,
+                            }))),
+                            m::first_where("Name", "friends", m::object(json!({
+                                "FieldID": "",
+                                "Kind": { "RelativeID": "", "Array": true },
+                                "Typ": 0,
+                                "RelationName": "person_person",
+                                "IsPrimary": false,
+                            }))),
+                        ])),
+                    }))],
+                }),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}

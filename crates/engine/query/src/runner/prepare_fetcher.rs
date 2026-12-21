@@ -167,4 +167,11 @@ impl DocFetcher for PreparationFetcher<'_> {
             "key preparation does not resolve relations",
         ))
     }
+
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> Result<Option<Box<dyn crate::fetcher::ViewCacheStream>>> {
+        self.base.open_view_cache_stream(collection_id).await
+    }
 }

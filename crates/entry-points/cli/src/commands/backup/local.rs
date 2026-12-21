@@ -24,13 +24,17 @@ use crate::error::{Error, Result};
 /// What a store a running node holds answers an open with.
 const LOCKED: &str = "database directory is already locked for read-write access";
 
-/// Restores the backup at `file` into the store `config` names, as the
-/// identity `identity` names (the ambient one when it is `None`).
+/// Restores the backups at `files` into the store `config` names, in order, as
+/// the identity `identity` names (the ambient one when it is `None`), and with
+/// the keys `key_identity` and `passphrase_file` name for an encrypted file
+/// (`defra.backup.car.encrypt`).
 pub(crate) async fn import(
     config: &Config,
     edge: &edge::Edge,
-    file: &Path,
+    files: &[std::path::PathBuf],
     identity: Option<&str>,
+    key_identity: Option<&Path>,
+    passphrase_file: Option<&Path>,
 ) -> Result<()> {
     if config.datastore.store == DatastoreType::Memory {
         return Err(Error::LocalImportNeedsDisk);
@@ -55,8 +59,6 @@ pub(crate) async fn import(
         }
         None => None,
     };
-    // A missing file starts no import: the store is not opened for it.
-    let backup = open_backup(file).await?;
     let node_identity = stored_node_identity(config)?;
 
     let pool = storage::start_pool(config.workers.pool_config()?, Some(edge.pool_monitor()))
@@ -69,14 +71,61 @@ pub(crate) async fn import(
         }
     };
 
-    let outcome = restore_as(&database, config, &pool, &caller, &backup, file).await;
+    // The store, and so node access control, decides before a file or a key
+    // file is read (`defra.backup.car.import.local_file`,
+    // `defra.backup.car.access`): a caller without `backup-import` never has a
+    // path it names read, and a missing file is reported only once the import
+    // would have read it.
+    let mut outcome = check_may_import(&database, config, &pool, &caller).await;
+    // Then the file's keys, still before a byte of the backup is read
+    // (`defra.backup.car.encrypt`).
+    let identities = match outcome {
+        Ok(()) => {
+            match db::backup::identities_for(key_identity.map(Path::to_path_buf), passphrase_file) {
+                Ok(identities) => identities,
+                Err(error) => {
+                    outcome = Err(Error::LocalImport(error));
+                    None
+                }
+            }
+        }
+        Err(_) => None,
+    };
+    // A chain may mix encryption (`defra.backup.car.encrypt`): its files are
+    // read with the key any member names, a lone file with the strict refusal
+    // of a key it does not need.
+    let chain = files.len() > 1;
+    for file in files {
+        if outcome.is_err() {
+            break;
+        }
+        let backup = match open_backup(file).await {
+            Ok(backup) => backup,
+            Err(error) => {
+                outcome = Err(error);
+                break;
+            }
+        };
+        outcome = restore_as(
+            &database,
+            &caller,
+            &backup,
+            file,
+            identities.as_ref(),
+            chain,
+        )
+        .await;
+        if outcome.is_err() {
+            break;
+        }
+        println!("Backup imported from: {}", file.display());
+    }
     let closed = database.close().await.map_err(Error::LocalImport);
     if let Err(error) = &closed {
         tracing::error!(%error, "the store did not close cleanly");
     }
     outcome?;
     closed?;
-    println!("Backup imported from: {}", file.display());
     Ok(())
 }
 
@@ -128,16 +177,23 @@ async fn open(
     Ok(Arc::new(database))
 }
 
-/// `database`'s document ACP and NAC as the node's config decides them, then
-/// the file `backup` restored as the identity `did` names, if any.
+/// The file `backup` restored as the identity `did` names, if any: document
+/// ACP and NAC were set, and the caller decided, before it was opened.
 async fn restore_as(
     database: &Arc<db::DB>,
-    config: &Config,
-    pool: &workers::Pool,
     did: &Option<identity::Did>,
     backup: &nuclei::fs::File,
     file: &Path,
+    identities: Option<&db::backup::Identities>,
+    chain: bool,
 ) -> Result<()> {
+    let context = RequestContext::default().with_identity(did.as_ref().map(ToString::to_string));
+    restore(&context, database, backup, file, identities, chain).await
+}
+
+/// `database`'s document ACP as `config` decides it, before NAC, which decides
+/// with it.
+fn set_document_acp(database: &Arc<db::DB>, config: &Config) {
     if config.acp.document_type == AcpDocumentType::Local {
         let zanzibar: Arc<dyn acp::ZanzibarStore> = Arc::new(
             acp::PersistentZanzibarStore::from_store(database.store().clone()),
@@ -145,9 +201,17 @@ async fn restore_as(
         database.set_dac_policies(Arc::new(db::DacPolicies::local(Arc::clone(&zanzibar))));
         database.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(zanzibar)));
     }
+}
 
-    // The node's NAC, loaded whatever the flags, as `defradb start` loads it:
-    // a store a previous run enabled NAC on keeps it enforced.
+/// `database`'s node access control, loaded whatever the flags, as `defradb
+/// start` loads it: a store a previous run enabled NAC on keeps it enforced.
+/// `None` when the store never enabled it, which decides nothing.
+async fn node_access(
+    database: &Arc<db::DB>,
+    config: &Config,
+    pool: &workers::Pool,
+    did: &Option<identity::Did>,
+) -> Result<Option<Arc<dyn db::NacManagerApi>>> {
     let enable = config.acp.node_enabled_at_start();
     let mut nac_config =
         db::NacConfig::new().with_max_txn_retries(config.datastore.max_txn_retries);
@@ -176,14 +240,31 @@ async fn restore_as(
     .await
     .map_err(|error| nac_failure(error.to_string()))?
     .map_err(|error| nac_failure(error.to_string()))?;
-    if enable || initializing != acp::NacStatus::NotConfigured {
-        database.set_nac_manager(manager);
+    let active = enable || initializing != acp::NacStatus::NotConfigured;
+    if active {
+        database.set_nac_manager(Arc::clone(&manager));
     }
+    check_import_writes_allowed(database, &initializing, did).await?;
+    Ok(active.then_some(manager))
+}
+
+/// Refuses an import whose own writes would be refused part way, decided
+/// before the import starts (`defra.backup.car.import.local_file`): with node
+/// access control deciding and neither the store nor the caller holding an
+/// identity, the writes run as no one; and on a store that holds no node
+/// identity they run as the caller, so a caller that may import but may not
+/// make the writes a file needs would be refused after its definitions were
+/// merged. `initializing` is the NAC status the store settled on.
+async fn check_import_writes_allowed(
+    database: &Arc<db::DB>,
+    initializing: &acp::NacStatus,
+    did: &Option<identity::Did>,
+) -> Result<()> {
     // The import's own writes run as the node, or, on a store that holds no
     // node identity, as the caller. With node access control deciding and
     // neither, they would run as no one and be refused part way, after what
     // came before them was written: refused here, before the import starts.
-    if initializing == acp::NacStatus::Enabled && database.node_did().is_none() && did.is_none() {
+    if *initializing == acp::NacStatus::Enabled && database.node_did().is_none() && did.is_none() {
         return Err(Error::LocalImportNeedsIdentity);
     }
     let caller = RequestContext::default().with_identity(did.as_ref().map(ToString::to_string));
@@ -220,8 +301,7 @@ async fn restore_as(
             .await
             .map_err(Error::LocalImport)?;
     }
-
-    restore(&caller, database, backup, file).await
+    Ok(())
 }
 
 fn nac_failure(reason: String) -> Error {
@@ -245,6 +325,32 @@ fn stored_node_identity(config: &Config) -> Result<Option<Arc<identity::RawIdent
     }
 }
 
+/// Whether the identity `did` may import into `database`: the same decision an
+/// import's first byte makes, taken before this command opens a file
+/// (`defra.backup.car.import.local_file`).
+async fn check_may_import(
+    database: &Arc<db::DB>,
+    config: &Config,
+    pool: &workers::Pool,
+    did: &Option<identity::Did>,
+) -> Result<()> {
+    set_document_acp(database, config);
+    // Node access control is loaded whatever the flags, as `defradb start`
+    // loads it, and the permission is decided next: the caller's
+    // `backup-import` with it, and development mode without it, both before any
+    // key file is opened (`defra.backup.car.access`).
+    let _ = node_access(database, config, pool, did).await?;
+    let context = RequestContext::default().with_identity(did.as_ref().map(ToString::to_string));
+    db::backup::may(
+        &context,
+        database,
+        acp::nac::NodePermission::BackupImport,
+        db::DevelopmentOperation::BackupImport,
+    )
+    .await
+    .map_err(Error::LocalImport)
+}
+
 /// The store a node holds is the refusal it is; any other open failure keeps
 /// its own text.
 fn store_refusal(path: &Path, error: storage::Error) -> Error {
@@ -263,28 +369,70 @@ async fn restore(
     database: &Arc<db::DB>,
     backup: &nuclei::fs::File,
     file: &Path,
+    identities: Option<&db::backup::Identities>,
+    chain: bool,
 ) -> Result<()> {
+    let (read, head) = backup
+        .read_at_owned(Vec::with_capacity(db::backup::AGE_MAGIC.len()), 0)
+        .await;
+    read.map_err(|error| super::open_error(file, error))?;
+    let head = &head[..head.len().min(db::backup::AGE_MAGIC.len())];
+    let reading = match chain {
+        true => db::backup::choose_chain(head, identities.cloned()),
+        false => db::backup::choose(head, identities.cloned()),
+    }?;
+    // An encrypted file's key is accepted before the import turn is taken:
+    // opening the decryptor unwraps the file's header, so a readable identity
+    // that does not open the file is refused before anything is written to
+    // the store (`defra.backup.car.encrypt`).
+    let mut decrypted = match reading {
+        db::backup::Reading::Plaintext => None,
+        db::backup::Reading::Encrypted(identities) => {
+            let mut plain = db::backup::decrypt(database.pool(), file.to_path_buf(), identities);
+            plain.open().await.map_err(Error::LocalImport)?;
+            Some(plain)
+        }
+    };
     let mut upload = db::backup::import_backup_as(context, database)
         .await
         .map_err(Error::LocalImport)?;
-    let mut offset = 0u64;
-    loop {
-        let piece = match read_chunk(backup, &mut offset, file).await {
-            Ok(piece) => piece,
-            Err(error) => {
-                upload.abort().await;
-                return Err(error);
+    match &mut decrypted {
+        None => {
+            let mut offset = 0u64;
+            loop {
+                let piece = match read_chunk(backup, &mut offset, file).await {
+                    Ok(piece) => piece,
+                    Err(error) => {
+                        upload.abort().await;
+                        return Err(error);
+                    }
+                };
+                let Some(piece) = piece else {
+                    break;
+                };
+                if let Err(error) = upload.push(Bytes::from(piece)).await {
+                    upload.abort().await;
+                    return Err(Error::LocalImport(error));
+                }
             }
-        };
-        let Some(piece) = piece else {
-            break;
-        };
-        if let Err(error) = upload.push(Bytes::from(piece)).await {
-            upload.abort().await;
-            return Err(Error::LocalImport(error));
         }
+        Some(plain) => loop {
+            let next = match plain.next().await {
+                Ok(next) => next,
+                Err(error) => {
+                    upload.abort().await;
+                    return Err(Error::LocalImport(error));
+                }
+            };
+            let Some(piece) = next else { break };
+            if let Err(error) = upload.push(Bytes::from(piece)).await {
+                upload.abort().await;
+                return Err(Error::LocalImport(error));
+            }
+        },
     }
-    upload.finish().await.map_err(Error::LocalImport)
+    upload.finish().await.map_err(Error::LocalImport)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -339,7 +487,10 @@ mod tests {
                     .await
                     .unwrap();
 
-                let refusal = restore_as(&database, &config, &pool, &None, &backup, &path)
+                check_may_import(&database, &config, &pool, &None)
+                    .await
+                    .expect("a development store may import");
+                let refusal = restore_as(&database, &None, &backup, &path, None, false)
                     .await
                     .expect_err("accepted a malformed backup");
                 assert_eq!(refusal.to_string(), "the file is not a DefraDB backup");
@@ -387,7 +538,9 @@ mod tests {
         let refusal = workers::block_on(import(
             &config,
             &edge::testing::edge(),
-            Path::new("x"),
+            &[std::path::PathBuf::from("x")],
+            None,
+            None,
             None,
         ))
         .expect("the import runs on this thread")
@@ -407,7 +560,9 @@ mod tests {
         let refusal = workers::block_on(import(
             &config("vera"),
             &edge::testing::edge(),
-            Path::new("x"),
+            &[std::path::PathBuf::from("x")],
+            None,
+            None,
             None,
         ))
         .expect("the import runs on this thread")
@@ -426,7 +581,9 @@ mod tests {
         let refusal = workers::block_on(import(
             &config("vera-embedded"),
             &edge::testing::edge(),
-            Path::new("x"),
+            &[std::path::PathBuf::from("x")],
+            None,
+            None,
             None,
         ))
         .expect("the import runs on this thread")

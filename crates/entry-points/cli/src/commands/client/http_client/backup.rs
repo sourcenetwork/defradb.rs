@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures::future::{select, Either};
 use futures::stream::{self, Stream};
+use futures::StreamExt as _;
 use serde::Serialize;
 
 use super::{Answer, HttpClient};
@@ -77,20 +78,69 @@ impl HttpClient {
         file: &Path,
         collections: &[String],
         include_keys: bool,
+        parents: &[PathBuf],
+        cipher: Option<&db::backup::Cipher>,
+        identities: Option<&db::backup::Identities>,
     ) -> Result<()> {
         let url = format!("{}/api/v0/backup/export", self.base_url);
-        let body = serde_json::to_string(&ExportRequest {
+        let request = ExportRequest {
             collections,
             include_keys,
-        })?;
-        let answer = self
-            .send_with_retries_on(&self.streaming, "POST", &url, Some(&body), 0, false, false)
-            .await?;
+        };
+        let answer = match parents.is_empty() {
+            true => {
+                let body = serde_json::to_string(&request)?;
+                self.send_with_retries_on(
+                    &self.streaming,
+                    "POST",
+                    &url,
+                    Some(&body),
+                    0,
+                    false,
+                    false,
+                )
+                .await?
+            }
+            false => {
+                // The chain's headers, then its entries, as the node reads
+                // them (`defra.backup.car.incremental`), spooled and sent a
+                // piece at a time: the chain is never held whole.
+                let spool = chain_body(&request, parents, identities).await?;
+                let length = spool
+                    .file()
+                    .metadata()
+                    .await
+                    .map_err(|source| {
+                        Error::CheckFailed(format!(
+                            "failed to read the chain body's spool: {source}"
+                        ))
+                    })?
+                    .len();
+                let sent = self
+                    .add_auth_header(self.streaming.post(&url))
+                    .header("Content-Type", CHAIN_CONTENT_TYPE)
+                    .header("Content-Length", length.to_string())
+                    .body_stream(pieces(spool.into_file(), "chain body's spool".to_owned()))
+                    .send()
+                    .await
+                    .map_err(|error| Self::send_error(false, error))?;
+                Answer {
+                    response: sent,
+                    commits: false,
+                }
+            }
+        };
         if !answer.status().is_success() {
             return Err(Self::extract_error(answer).await);
         }
         let temp = temp_path(file);
-        let written = write_body(answer.response, &temp).await;
+        // The node streams plaintext and the file is encrypted where it is
+        // written (`defra.backup.car.encrypt`): the response body is
+        // encrypted as it arrives, so the plaintext never reaches the disk.
+        let written = match cipher {
+            Some(cipher) => write_encrypted(answer.response, &temp, cipher).await,
+            None => write_body(answer.response, &temp).await,
+        };
         let renamed = match written {
             Ok(()) => nuclei::fs::rename(&temp, file)
                 .await
@@ -115,14 +165,41 @@ impl HttpClient {
     /// takes nothing for two minutes: a server that stops reading the file
     /// is stuck, and TCP keepalive would not notice. An import is sent once:
     /// it is never retried, since the file is not held to send again.
-    pub async fn backup_import(&self, file: &Path) -> Result<()> {
-        self.backup_import_within(file, Duration::from_secs(IMPORT_IDLE_SECS))
-            .await
+    pub async fn backup_import(
+        &self,
+        file: &Path,
+        identities: Option<db::backup::Identities>,
+        chain: bool,
+    ) -> Result<()> {
+        // What the file is decides how it is sent, before its first section is
+        // read (`defra.backup.car.encrypt`). A file of a chain may mix
+        // encryption with its siblings, so a chain member is read with the
+        // key they need; a lone file with a key it does not need is refused.
+        let head = head(file).await?;
+        let reading = match chain {
+            true => db::backup::choose_chain(&head, identities),
+            false => db::backup::choose(&head, identities),
+        }?;
+        match reading {
+            db::backup::Reading::Plaintext => {
+                self.upload(file, Duration::from_secs(IMPORT_IDLE_SECS))
+                    .await
+            }
+            db::backup::Reading::Encrypted(identities) => {
+                // The node takes a plaintext file and never sees a key: the
+                // file is decrypted here as its plaintext is sent, never
+                // written to the disk. Its length is read first, a pass of its
+                // own, since the import declares it for a `max_backup_size`
+                // node.
+                self.upload_decrypted(file, identities, Duration::from_secs(IMPORT_IDLE_SECS))
+                    .await
+            }
+        }
     }
 
-    /// [`Self::backup_import`], given up after `idle` without progress.
-    async fn backup_import_within(&self, file: &Path, idle: Duration) -> Result<()> {
-        let url = format!("{}/api/v0/backup/import", self.base_url);
+    /// Uploads the plaintext backup at `file`, given up after `idle` without
+    /// progress.
+    async fn upload(&self, file: &Path, idle: Duration) -> Result<()> {
         let open = |source| Error::OpenFile {
             path: file.to_path_buf(),
             source,
@@ -131,17 +208,50 @@ impl HttpClient {
             .await
             .map_err(open)?;
         let length = handle.metadata().await.map_err(open)?.len();
+        let body = pieces(handle, file.display().to_string());
+        self.send_import(file, length, body, idle).await
+    }
+
+    /// Uploads the plaintext of the encrypted backup at `file`, decrypted as
+    /// it is sent, given up after `idle` without progress
+    /// (`defra.backup.car.encrypt`): the node takes a plaintext file and never
+    /// sees a key, and no plaintext of the backup is written to the disk.
+    async fn upload_decrypted(
+        &self,
+        file: &Path,
+        identities: db::backup::Identities,
+        idle: Duration,
+    ) -> Result<()> {
+        // The import declares its plaintext length, which a `max_backup_size`
+        // node bounds it by. The decryption runs once: age learns the length
+        // from the file's last chunk, and the same reader then sends the whole
+        // plaintext, so a passphrase is derived once and the ciphertext walked
+        // once.
+        let mut plain = db::backup::decrypt(None, file.to_path_buf(), identities);
+        let length = plain.length().await?;
+        let body = decrypted_pieces(plain);
+        self.send_import(file, length, body, idle).await
+    }
+
+    /// Sends the import of `file`'s `body`, `length` plaintext bytes, given up
+    /// after `idle` without progress.
+    async fn send_import<S>(&self, file: &Path, length: u64, body: S, idle: Duration) -> Result<()>
+    where
+        S: Stream<Item = std::io::Result<Bytes>> + Send + 'static,
+    {
+        let url = format!("{}/api/v0/backup/import", self.base_url);
         if self.verbose {
             eprintln!(">>> POST {url}");
             eprintln!(">>> Body: {} ({length} bytes)", file.display());
         }
 
         let progress = Arc::new(Progress::new());
+        let progress_body = progress.clone();
         let request = self
             .add_auth_header(self.streaming.post(&url))
             .header("Content-Type", "application/vnd.ipld.car+zstd")
             .header("Content-Length", length.to_string())
-            .body_stream(pieces(handle, file.to_path_buf(), progress.clone()));
+            .body_stream(body.inspect(move |_| progress_body.moved()));
         let sent = match select(pin!(request.send()), pin!(progress.stalled(idle))).await {
             Either::Left((sent, _)) => sent,
             Either::Right(((), _)) => {
@@ -198,19 +308,16 @@ impl Progress {
     }
 }
 
-/// `file` a piece at a time, as the request body asks for the next one;
-/// each ask is a move of `progress`.
+/// `file`, which `name` names, a piece at a time, as the request body asks for
+/// the next one.
 fn pieces(
     file: nuclei::Handle<std::fs::File>,
-    path: PathBuf,
-    progress: Arc<Progress>,
+    name: String,
 ) -> impl Stream<Item = std::io::Result<Bytes>> + Send + 'static {
     stream::unfold(Some((file, 0u64)), move |state| {
-        let progress = progress.clone();
-        let path = path.clone();
+        let name = name.clone();
         async move {
             let (file, offset) = state?;
-            progress.moved();
             let (read, piece) = file
                 .read_at_owned(Vec::with_capacity(IMPORT_CHUNK), offset)
                 .await;
@@ -220,7 +327,7 @@ fn pieces(
                 Err(error) => Some((
                     Err(std::io::Error::new(
                         error.kind(),
-                        format!("failed to read file {}: {error}", path.display()),
+                        format!("failed to read {name}: {error}"),
                     )),
                     None,
                 )),
@@ -229,11 +336,115 @@ fn pieces(
     })
 }
 
+/// The content type of a chain's export request body
+/// (`defra.backup.car.incremental`).
+const CHAIN_CONTENT_TYPE: &str = "application/vnd.defradb.backup-chain";
+
+/// Spools an incremental export's request body: its request frame and the
+/// parent chain's headers, then each parent's entries, on disk so a large
+/// chain is never held whole. The spool is removed once it is dropped.
+async fn chain_body(
+    request: &ExportRequest<'_>,
+    parents: &[PathBuf],
+    identifiers: Option<&db::backup::Identities>,
+) -> Result<db::backup::ChainSpool> {
+    let corrupt = |error: db::Error| Error::CheckFailedDb(error);
+    let mut spool = db::backup::ChainSpool::temp().await.map_err(corrupt)?;
+    // Open each file once: its checked header and the entries framed below
+    // come from the same handle, so replacing a path after the check cannot
+    // send a different parent (`defra.backup.car.incremental.parent`).
+    let chain = db::backup::read_chain(parents, identifiers, None)
+        .await
+        .map_err(corrupt)?;
+    let chain_request = db::backup::ChainRequest {
+        request: serde_json::to_value(request)?,
+        parents: chain
+            .headers
+            .iter()
+            .map(db::backup::ParentHeader::from)
+            .collect(),
+    };
+    db::backup::write_request(&mut spool, &serde_json::to_vec(&chain_request)?)
+        .await
+        .map_err(corrupt)?;
+    // Each file's entries are sent apart, so a document's state is the last
+    // entry for it along them (`defra.backup.car.incremental.contents`).
+    for source in &chain.sources {
+        db::backup::write_source(source.as_ref(), &mut spool)
+            .await
+            .map_err(corrupt)?;
+    }
+    // The body's end: a body that stops before it is cut short, and refused.
+    db::backup::write_end(&mut spool).await.map_err(corrupt)?;
+    Ok(spool)
+}
+
 /// `<file>.temp`.
 fn temp_path(file: &Path) -> PathBuf {
     let mut temp = file.as_os_str().to_owned();
     temp.push(".temp");
     PathBuf::from(temp)
+}
+
+/// The first bytes of the file at `path`, enough to tell an age file from a
+/// plaintext backup.
+async fn head(path: &Path) -> Result<Vec<u8>> {
+    let open = |source| Error::OpenFile {
+        path: path.to_path_buf(),
+        source,
+    };
+    let file = nuclei::Handle::<std::fs::File>::open(path)
+        .await
+        .map_err(open)?;
+    let (read, piece) = file
+        .read_at_owned(Vec::with_capacity(db::backup::AGE_MAGIC.len()), 0)
+        .await;
+    read.map_err(open)?;
+    Ok(piece[..piece.len().min(db::backup::AGE_MAGIC.len())].to_vec())
+}
+
+/// The plaintext pieces of the encrypted backup `plain` opens, decrypted on
+/// the blocking pool as the body asks for them (`defra.backup.car.encrypt`).
+fn decrypted_pieces(
+    plain: db::backup::Decrypted,
+) -> impl Stream<Item = std::io::Result<Bytes>> + Send + 'static {
+    stream::unfold(plain, |mut plain| async move {
+        match plain.next().await {
+            Ok(Some(piece)) => Some((Ok(Bytes::from(piece)), plain)),
+            Ok(None) => None,
+            Err(error) => Some((Err(std::io::Error::other(error.to_string())), plain)),
+        }
+    })
+}
+
+/// Writes the body of `response` to `path`, encrypted to `cipher` as it
+/// arrives: the plaintext is never written to the disk.
+async fn write_encrypted(
+    mut response: net::http::Response,
+    path: &Path,
+    cipher: &db::backup::Cipher,
+) -> Result<()> {
+    let create = |source| Error::CreateFile {
+        path: path.to_path_buf(),
+        source,
+    };
+    let file = nuclei::Handle::<std::fs::File>::create(path)
+        .await
+        .map_err(create)?;
+    let mut encrypted = db::backup::encrypt(None, cipher).await?;
+    let mut offset = 0u64;
+    while let Some(chunk) = response.chunk().await? {
+        let ciphertext = encrypted.write(chunk.to_vec()).await?;
+        file.write_all_at(&ciphertext, offset)
+            .await
+            .map_err(create)?;
+        offset += ciphertext.len() as u64;
+    }
+    let ciphertext = encrypted.finish().await?;
+    file.write_all_at(&ciphertext, offset)
+        .await
+        .map_err(create)?;
+    file.sync_all().await.map_err(create)
 }
 
 /// Writes the body of `response` to `path` as it arrives.
@@ -389,7 +600,7 @@ mod tests {
         let len = 2 * IMPORT_CHUNK + 5;
         let (_dir, file) = backup_file(len);
 
-        client.backup_import(&file).await.unwrap();
+        client.backup_import(&file, None, false).await.unwrap();
         assert_eq!(declared.load(Ordering::SeqCst), len);
         assert_eq!(received.load(Ordering::SeqCst), len);
     }
@@ -402,7 +613,7 @@ mod tests {
         let client = client(&base_url, Duration::from_secs(30));
         let (_dir, file) = backup_file(16);
 
-        assert!(client.backup_import(&file).await.is_err());
+        assert!(client.backup_import(&file, None, false).await.is_err());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 
@@ -414,9 +625,7 @@ mod tests {
         let client = client(&base_url, Duration::from_secs(30));
         let (_dir, file) = backup_file(16);
 
-        let outcome = client
-            .backup_import_within(&file, Duration::from_millis(200))
-            .await;
+        let outcome = client.upload(&file, Duration::from_millis(200)).await;
         assert!(
             matches!(outcome, Err(Error::ImportStalled { .. })),
             "{outcome:?}"
@@ -455,7 +664,10 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("backup.car");
-        client.backup_export(&file, &[], false).await.unwrap();
+        client
+            .backup_export(&file, &[], false, &[], None, None)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"first second");
     }
 
@@ -537,7 +749,10 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("backup.car");
-        assert!(client.backup_export(&file, &[], false).await.is_err());
+        assert!(client
+            .backup_export(&file, &[], false, &[], None, None)
+            .await
+            .is_err());
         assert!(!file.exists());
         assert!(!temp_path(&file).exists());
     }
@@ -551,7 +766,10 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("backup.car");
-        assert!(client.backup_export(&file, &[], false).await.is_err());
+        assert!(client
+            .backup_export(&file, &[], false, &[], None, None)
+            .await
+            .is_err());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         assert!(!file.exists());
     }

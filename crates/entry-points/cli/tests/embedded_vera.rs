@@ -51,6 +51,7 @@ impl RunningNode {
     /// P2P.
     async fn start_with(root: &Path, name: &str, network: &[&str]) -> Self {
         let (log, output) = common::NodeLog::create(root.join(format!("node-{name}.log")));
+        let vera_listen = edge::testing::reserved_loopback().to_string();
         let child = Command::new(env!("CARGO_BIN_EXE_defradb"))
             .arg("--rootdir")
             .arg(root)
@@ -63,6 +64,8 @@ impl RunningNode {
                 "vera-embedded",
                 "--vera-deployment-id",
                 "9407",
+                "--vera-embedded-listen",
+                vera_listen.as_str(),
             ])
             .env("DEFRA_KEYRING_SECRET", "embedded-vera-test-secret")
             .env("RUST_LOG", "info")
