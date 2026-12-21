@@ -53,6 +53,9 @@ pub(super) fn translate_aggregate(
         let mut agg = parse_aggregate_function(expr)?.ok_or_else(|| {
             PgCompatError::UnsupportedSql(format!("unsupported SELECT expression: {expr}"))
         })?;
+        if agg.distinct && agg.func != AggFunc::Count {
+            return Err(unsupported_distinct());
+        }
         if let Some(a) = alias {
             agg.alias = a;
         } else if agg.alias.is_empty() {
@@ -121,6 +124,9 @@ pub(super) fn translate_group_by(
             parse_aggregate_function(expr)?
         };
         if let Some(mut agg) = aggregate {
+            if agg.distinct || agg.constant == Some(ConstantArgument::Distinct) {
+                return Err(unsupported_distinct());
+            }
             if let Some(a) = alias {
                 agg.alias = a;
             } else if agg.alias.is_empty() {
@@ -174,6 +180,11 @@ fn parse_aggregate_function(expr: &Expr) -> Result<Option<AggregateExpr>, PgComp
     let Some((kind, func)) = aggregate_function(expr) else {
         return Ok(None);
     };
+    if has_function_modifiers(func) {
+        return Err(PgCompatError::UnsupportedSql(
+            "aggregates do not support function modifiers".into(),
+        ));
+    }
     let invalid_args = || {
         PgCompatError::UnsupportedSql("aggregates require one column argument or COUNT(*)".into())
     };
@@ -225,6 +236,12 @@ fn aggregate_constant(expr: &Expr, distinct: bool) -> Option<ConstantArgument> {
         (_, true) => ConstantArgument::Distinct,
         (_, false) => ConstantArgument::NonNull,
     })
+}
+
+fn unsupported_distinct() -> PgCompatError {
+    PgCompatError::UnsupportedSql(
+        "DISTINCT is only supported for ungrouped COUNT aggregates".into(),
+    )
 }
 
 pub(super) fn aggregate_expr(
