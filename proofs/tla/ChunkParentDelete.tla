@@ -41,11 +41,13 @@
 \* that arrives after the article's delete (Hidden off).
 \*
 \* Code it models:
-\*   crates/database/db/src/chunk/sync/mod.rs      ChunkWrites::delete_all (a parent delete's chunks go)
-\*   crates/database/db/src/chunk/rebuild.rs       remove_all (the merge of a parent delete removes the parent's chunks)
-\*   crates/database/db/src/merge/merge_handler/composite_persist.rs  DbMergeHandler::persist_merged_document (where the merge removes them)
-\*   crates/database/db/src/write/doc.rs           DbDocMutator (the local delete calls the hook)
-\*   crates/database/db/src/write/autocommit/batch.rs  BatchMutator::delete_as (the same on a batch delete)
+\*   crates/database/db/src/chunk/sync/remove.rs       purge (the block-free removal of one chunk's state)
+\*   crates/database/db/src/chunk/sync/mod.rs         ChunkWrites::delete_all, ChunkWrites::delete_field (a parent delete's chunks go)
+\*   crates/database/db/src/chunk/rebuild.rs          remove_all, remove_all_of (the merge of a parent delete removes the parent's chunks)
+\*   crates/database/db/src/merge/merge_handler/composite_persist.rs  DbMergeHandler::persist_merged_document, DbMergeHandler::handle_deletion (where the merge removes them)
+\*   crates/database/db/src/chunk/peer_create.rs      parent_deleted (a late chunk of a deleted parent stays hidden)
+\*   crates/database/db/src/write/doc.rs              DbDocMutator (the local delete calls the hook)
+\*   crates/database/db/src/write/autocommit/batch.rs BatchMutator::delete_as (the same on a batch delete)
 \* Numbers and finite sets are all this model needs.
 EXTENDS Naturals, FiniteSets
 

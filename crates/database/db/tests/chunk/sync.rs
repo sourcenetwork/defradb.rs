@@ -274,15 +274,11 @@ fn deleting_the_parent_deletes_every_chunk_of_its_text() {
 
         let deleted = mutator.delete("Article", &created.doc_id).await.unwrap();
 
-        let mut gone: Vec<String> = deleted
-            .derived
-            .iter()
-            .map(|w| w.doc_id.to_string())
-            .collect();
-        gone.sort();
-        assert_eq!(gone, live);
-        for write in &deleted.derived {
-            assert!(!mutator.exists(CHUNKS, &write.doc_id).await.unwrap());
+        // The parent's delete block is the only block: no chunk delete is written.
+        assert!(deleted.derived.is_empty());
+        for doc_id in &live {
+            let doc_id = DocID::from_string(doc_id).unwrap();
+            assert!(!mutator.exists(CHUNKS, &doc_id).await.unwrap());
         }
     })
     .unwrap()

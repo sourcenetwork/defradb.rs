@@ -7,7 +7,7 @@ mod write;
 
 pub(crate) use lookup::Stored;
 pub(crate) use prefetch::embedding_requests;
-pub(crate) use remove::{remove, remove_superseded};
+pub(crate) use remove::{purge, remove, remove_superseded};
 pub(crate) use write::chunk_document;
 
 use std::sync::Arc;
@@ -298,37 +298,31 @@ impl ChunkWrites<'_> {
         Ok(written)
     }
 
-    /// Deletes all chunk documents of `parent_doc_id`.
+    /// Removes all chunk documents of `parent_doc_id` from this node's state,
+    /// writing no chunk block: the parent's delete block is the only one
+    /// replicated (`defra.chunk.replicate.delete.parent_only`).
     pub(crate) async fn delete_all(
         &self,
         parent: &CollectionVersion,
         parent_doc_id: &str,
-    ) -> Result<Vec<DerivedWrite>> {
-        let mut written = Vec::new();
+    ) -> Result<()> {
         for chunked in &parent.chunked_fields {
             let owner = ChunkOwner {
                 collection: &parent.name,
                 field: &chunked.field_name,
                 doc_id: parent_doc_id,
             };
-            self.delete_field(&owner, &chunked.collection(&parent.name), &mut written)
+            self.delete_field(&owner, &chunked.collection(&parent.name))
                 .await
                 .map_err(|error| owner.name_in(error))?;
         }
-        Ok(written)
+        Ok(())
     }
 
-    async fn delete_field(
-        &self,
-        owner: &ChunkOwner<'_>,
-        chunk_collection: &str,
-        written: &mut Vec<DerivedWrite>,
-    ) -> Result<()> {
+    async fn delete_field(&self, owner: &ChunkOwner<'_>, chunk_collection: &str) -> Result<()> {
         let target = self.open(chunk_collection).await?;
         for doc_short_id in target.chunks_of(owner.doc_id).await? {
-            if let Some(write) = self.delete(&target, doc_short_id).await? {
-                written.push(write);
-            }
+            purge(&target, doc_short_id).await?;
         }
         Ok(())
     }

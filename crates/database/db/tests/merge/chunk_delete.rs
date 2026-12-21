@@ -195,11 +195,13 @@ fn a_chunk_delete_that_arrives_before_its_parents_merges_after_it() {
             .await
             .unwrap();
 
-        // The local delete already took the chunk with its parent.
-        let MergeOutcome::Skipped { reason, .. } = &retried else {
+        // The local delete already took the chunk with its parent, so there is
+        // nothing here to delete and the delete is dropped for good.
+        let MergeOutcome::Skipped { reason, terminal } = &retried else {
             panic!("expected the chunk to be gone already, got {retried:?}");
         };
-        assert!(MergeOutcome::skip_reason_is_applied(reason), "{reason}");
+        assert!(terminal, "{retried:?}");
+        assert_eq!(reason, "the chunk is not stored here");
         assert!(!chunk_is_stored(&peer, &chunk_id).await);
     })
     .unwrap()
@@ -289,7 +291,7 @@ fn a_chunk_delete_waits_for_a_parent_merged_without_a_value() {
 }
 
 #[test]
-fn a_parent_delete_and_its_chunk_deletes_merge_on_a_peer() {
+fn a_parent_delete_removes_its_chunks_on_a_peer() {
     workers::block_on(async {
         let author = node_with_policy(false).await;
         let peer = node_with_policy(false).await;
@@ -326,13 +328,8 @@ fn a_parent_delete_and_its_chunk_deletes_merge_on_a_peer() {
         assert_eq!(shown(&peer).await.len(), created.derived.len());
 
         let deleted = mutator.delete("Article", &created.doc_id).await.unwrap();
-        assert_eq!(deleted.derived.len(), created.derived.len());
-        for chunk in &deleted.derived {
-            let early = merge_outcome(&author, &peer, &chunk.commit_cid, &chunk.doc_id.to_string())
-                .await
-                .unwrap();
-            assert_waits(&early, "the chunk's parent is live and uses it");
-        }
+        // The parent's delete block is the only one: no chunk delete is written.
+        assert!(deleted.derived.is_empty());
         let parent_deleted = merge_outcome_in(
             &author,
             &peer,
@@ -343,19 +340,11 @@ fn a_parent_delete_and_its_chunk_deletes_merge_on_a_peer() {
         .await
         .unwrap();
         assert!(parent_deleted.is_merged(), "{parent_deleted:?}");
-        // The parent's delete takes its chunks with it, and wrote the same
-        // unsigned chunk deletes the author did.
-        for chunk in &deleted.derived {
-            let chunk_id = chunk.doc_id.to_string();
-            assert!(!chunk_is_stored(&peer, &chunk_id).await);
-            let retried = merge_outcome(&author, &peer, &chunk.commit_cid, &chunk_id)
-                .await
-                .unwrap();
-            assert!(
-                matches!(&retried, MergeOutcome::Skipped { reason, .. } if MergeOutcome::skip_reason_is_applied(reason)),
-                "{retried:?}"
-            );
+        // The parent's delete takes every chunk with it, writing no chunk block.
+        for chunk in &created.derived {
+            assert!(!chunk_is_stored(&peer, &chunk.doc_id.to_string()).await);
         }
+        assert!(shown(&peer).await.is_empty());
     })
     .unwrap()
 }

@@ -939,15 +939,14 @@ impl DocMutator for BatchMutator {
             context,
         )
         .await?;
-        let derived = {
+        {
             let txn = self.shared_txn()?;
             self.chunk_writes(&txn, context)
                 .delete_all(collection.schema(), &canonical_doc_id.to_string())
-                .await?
-        };
+                .await?;
+        }
 
         let mut result = DeleteResult::with_commit(canonical_doc_id, existed, doc_cid, doc_block);
-        result.derived = derived;
         if let Some((col_cid, col_bytes)) = col_block_data {
             result.broadcast_cid = Some(col_cid);
             result.broadcast_block = Some(col_bytes);

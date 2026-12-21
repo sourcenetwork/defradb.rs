@@ -11,6 +11,25 @@ use crate::database::DB;
 use crate::error::{Error, Result};
 use crate::index::IndexManager;
 
+/// Whether the parent of `chunk` is deleted here, so the chunk shows nothing
+/// and is never made a document (`defra.chunk.replicate.delete.late_chunk`).
+pub(crate) async fn parent_deleted(
+    db: &DB,
+    datastore: &NamespaceView,
+    systemstore: &NamespaceView,
+    chunks_col: &Collection,
+    chunk: &Document,
+) -> Result<bool> {
+    let (Some(NormalValue::String(parent_id)), Some(NormalValue::String(hash))) = (
+        chunk.get(CHUNK_SOURCE_ID_FIELD),
+        chunk.get(CHUNK_HASH_FIELD),
+    ) else {
+        return Ok(false);
+    };
+    let state = parent_state(db, datastore, systemstore, chunks_col, parent_id, hash).await?;
+    Ok(state == ParentState::Deleted)
+}
+
 /// Why a peer's new, unencrypted chunk is dropped, or `None` when it is stored.
 // A merge makes any dropped chunk a later text needs, so dropping loses nothing.
 pub(crate) async fn create_is_stale(
