@@ -5295,6 +5295,7 @@ dependencies = [
  "futures",
  "graphql-parser",
  "hex",
+ "http",
  "identity",
  "keyring 0.5.0",
  "kovan",

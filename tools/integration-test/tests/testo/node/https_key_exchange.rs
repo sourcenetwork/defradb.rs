@@ -2,7 +2,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use futures::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use integration_test::test_case::State;
 use net::tls::{provider, TlsAcceptor, TlsConnector};
 use nuclei::net::TcpStream;
@@ -111,53 +111,156 @@ async fn check_https_key_exchange(edge: edge::Edge) {
         .unwrap();
 }
 
+#[derive(Clone, Debug, Serialize)]
+enum OutboundKeyExchange {
+    PincWss,
+    Grpc,
+    DirectDialer,
+}
+
+impl Action for OutboundKeyExchange {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        let check = self.clone();
+        let task = edge.clone();
+        state
+            .block_on(task.spawn(async move {
+                timeout(Duration::from_secs(10), check.run(edge))
+                    .await
+                    .expect("outbound key exchange timed out")
+            }))
+            .unwrap();
+    }
+}
+
+impl OutboundKeyExchange {
+    async fn run(self, edge: edge::Edge) {
+        match self {
+            Self::PincWss => check_pinc_wss().await,
+            Self::Grpc => check_grpc(edge).await,
+            Self::DirectDialer => check_direct_dialer().await,
+        }
+    }
+}
+
+fn run_outbound(check: OutboundKeyExchange) {
+    testo::action::execute::<State, OutboundKeyExchange, OutboundKeyExchange>(
+        State::default(),
+        &[ActionInstance::Sync(check)],
+    );
+}
+
 #[test]
 #[mantra_macros::req_test("defra.http.outbound_hybrid_key_exchange")]
 fn pinc_wss_client_config_prefers_hybrid_key_exchange() {
-    let edge = edge::testing::edge();
-    edge.block_on(async {
-        let root = tempfile::tempdir().unwrap();
-        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-        let ca_path = root.path().join("ca.pem");
-        std::fs::write(&ca_path, cert.cert.pem()).unwrap();
+    run_outbound(OutboundKeyExchange::PincWss);
+}
 
-        let config = net::tls::client_config_with(Some(&ca_path)).await.unwrap();
-        let listener = nuclei::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.get_ref().local_addr().unwrap();
-        let server_config = tls13_server_config(&cert);
+#[test]
+#[mantra_macros::req_test("defra.http.outbound_hybrid_key_exchange")]
+fn grpc_channel_prefers_hybrid_key_exchange() {
+    run_outbound(OutboundKeyExchange::Grpc);
+}
 
-        let serve = async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let stream = TlsAcceptor::from(Arc::new(server_config))
-                .accept(socket)
-                .await
-                .unwrap();
-            stream
-                .get_ref()
-                .1
-                .negotiated_key_exchange_group()
-                .unwrap()
-                .name()
-        };
-        let dial = async move {
-            let socket = TcpStream::connect(address).await.unwrap();
-            let stream = TlsConnector::from(config)
-                .connect(ServerName::from(address.ip()), socket)
-                .await
-                .unwrap();
-            stream
-                .get_ref()
-                .1
-                .negotiated_key_exchange_group()
-                .unwrap()
-                .name()
-        };
+#[test]
+#[mantra_macros::req_test("defra.http.outbound_hybrid_key_exchange")]
+fn direct_dialer_offers_hybrid_key_exchange_first() {
+    run_outbound(OutboundKeyExchange::DirectDialer);
+}
 
-        let (server_group, client_group) = futures::join!(serve, dial);
-        assert_eq!(server_group, NamedGroup::X25519MLKEM768);
-        assert_eq!(client_group, NamedGroup::X25519MLKEM768);
-    })
-    .unwrap();
+async fn check_pinc_wss() {
+    let root = tempfile::tempdir().unwrap();
+    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let ca_path = root.path().join("ca.pem");
+    std::fs::write(&ca_path, cert.cert.pem()).unwrap();
+
+    let config = net::tls::client_config_with(Some(&ca_path)).await.unwrap();
+    let listener = nuclei::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.get_ref().local_addr().unwrap();
+    let server_config = tls13_server_config(&cert);
+
+    let serve = async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let stream = TlsAcceptor::from(Arc::new(server_config))
+            .accept(socket)
+            .await
+            .unwrap();
+        stream
+            .get_ref()
+            .1
+            .negotiated_key_exchange_group()
+            .unwrap()
+            .name()
+    };
+    let dial = async move {
+        let socket = TcpStream::connect(address).await.unwrap();
+        let stream = TlsConnector::from(config)
+            .connect(ServerName::from(address.ip()), socket)
+            .await
+            .unwrap();
+        stream
+            .get_ref()
+            .1
+            .negotiated_key_exchange_group()
+            .unwrap()
+            .name()
+    };
+
+    let (server_group, client_group) = futures::join!(serve, dial);
+    assert_eq!(server_group, NamedGroup::X25519MLKEM768);
+    assert_eq!(client_group, NamedGroup::X25519MLKEM768);
+}
+
+async fn check_grpc(edge: edge::Edge) {
+    let listener = nuclei::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.get_ref().local_addr().unwrap();
+    let endpoint =
+        net::grpc::Endpoint::from_shared(format!("https://localhost:{}", address.port()), edge)
+            .unwrap();
+    let dial = async move {
+        endpoint
+            .connect_timeout(Duration::from_secs(5))
+            .connect::<String>()
+            .await
+            .map(drop)
+    };
+
+    let (first, _dialed) = futures::join!(first_offered_group(listener), dial);
+    assert_eq!(first, Some(NamedGroup::X25519MLKEM768));
+}
+
+async fn check_direct_dialer() {
+    let listener = nuclei::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.get_ref().local_addr().unwrap();
+    let uri: http::Uri = format!("https://127.0.0.1:{}/", address.port())
+        .parse()
+        .unwrap();
+    let dial = async move { net::connect(&uri).await.map(drop) };
+
+    let (first, _dialed) = futures::join!(first_offered_group(listener), dial);
+    assert_eq!(first, Some(NamedGroup::X25519MLKEM768));
+}
+
+/// The group a client's ClientHello lists first, read before any certificate
+/// is sent, so the check does not depend on which roots the client trusts.
+async fn first_offered_group(listener: nuclei::net::TcpListener) -> Option<NamedGroup> {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut acceptor = rustls::server::Acceptor::default();
+    let mut buf = [0u8; 4096];
+    let accepted = loop {
+        let read = socket.read(&mut buf).await.unwrap();
+        assert_ne!(read, 0, "client closed before its ClientHello");
+        acceptor.read_tls(&mut &buf[..read]).unwrap();
+        if let Some(accepted) = acceptor.accept().map_err(|(error, _)| error).unwrap() {
+            break accepted;
+        }
+    };
+    accepted
+        .client_hello()
+        .named_groups()
+        .and_then(|groups| groups.first().copied())
 }
 
 async fn assert_exchange(
@@ -271,6 +374,7 @@ async fn assert_reqwest_client_exchange(
     let url = format!("https://{address}/health-check");
     let response = edge::compat(async move {
         let client = reqwest::Client::builder()
+            .no_proxy()
             .add_root_certificate(reqwest::Certificate::from_der(der.as_ref()).unwrap())
             .build()
             .unwrap();

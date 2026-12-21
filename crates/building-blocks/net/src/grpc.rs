@@ -245,6 +245,14 @@ mod tests {
 
     use super::{Channel, Endpoint};
 
+    struct Release(Arc<Event>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.set();
+        }
+    }
+
     #[test]
     fn grpc_client_prefers_hybrid_key_exchange() {
         let edge = edge::testing::edge();
@@ -263,6 +271,7 @@ mod tests {
             let address = listener.get_ref().local_addr().unwrap();
             let release = Arc::new(Event::new());
             let server_release = Arc::clone(&release);
+            let release = Release(release);
             let server = edge.spawn(async move {
                 let (socket, _) = listener.accept().await.unwrap();
                 let stream = TlsAcceptor::from(Arc::new(config))
@@ -294,7 +303,7 @@ mod tests {
                 .await
                 .unwrap();
 
-            release.set();
+            drop(release);
             assert_eq!(server.await.unwrap(), NamedGroup::X25519MLKEM768);
         })
         .unwrap();
