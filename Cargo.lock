@@ -3252,6 +3252,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "workers",
+ "zstd 0.14.3",
 ]
 
 [[package]]
@@ -5313,7 +5314,6 @@ dependencies = [
  "rustls",
  "schema",
  "serde",
- "serde-saphyr",
  "serde_ipld_dagcbor",
  "serde_json",
  "serial_test",
