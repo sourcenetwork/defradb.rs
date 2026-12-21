@@ -194,4 +194,10 @@ registry! {
     WaitForPeersEvents => [v("peer.events.start").all(&["start"]).implied(&[("start", "true")]), v("peer.awaitDisconnected").all(&["disconnected"]), v("peer.awaitReplicatorCompleted").all(&["replicatorCompleted"]), v("peer.awaitTopics")],
     WaitForSESync => [v("peer.awaitSESync")],
     WaitForSync => [v("peer.awaitMerge").all(&["docID", "blockCID"]), v("peer.awaitUpdateFields").all(&["updatedFields"]).implied(&[("updatedFields", "true")]), v("peer.awaitUpdates").all(&["docIDs"]), v("peer.awaitUpdate")],
+    AddViewToSync => [v("viewSync.addView")],
+    ExpectViewPushRefused => [v("viewSync.expectPushRefused")],
+    ExpectViewStatus => [v("viewSync.awaitStatus")],
+    ReceiveView => [v("viewSync.receiveView")],
+    SyncView => [v("viewSync.syncView")],
+    WaitForViewBuild => [v("viewSync.awaitBuild")],
 }
