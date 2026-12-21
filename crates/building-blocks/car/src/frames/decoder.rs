@@ -232,7 +232,7 @@ impl FrameReader {
                     let skip = self
                         .pending()
                         .iter()
-                        .take_while(|byte| byte.is_ascii_whitespace())
+                        .take_while(|byte| matches!(**byte, b' ' | b'\t' | b'\n' | b'\r'))
                         .count();
                     if skip > 0 {
                         self.read += skip;
@@ -602,6 +602,29 @@ mod tests {
         assert!(matches!(reader.next_frame(), Ok(None)));
         reader.feed(b"\n{\"a\":1}").expect("feed");
         assert!(matches!(reader.next_frame(), Err(Error::JsonBackup)));
+
+        // Whitespace followed by anything else is not a backup: it is no
+        // backup's first byte, and no JSON's either.
+        let mut reader = FrameReader::new(1 << 10).expect("frame reader");
+        reader.feed(b"  abc").expect("feed");
+        assert!(matches!(reader.next_frame(), Err(Error::NotABackup)));
+        let mut reader = FrameReader::new(1 << 10).expect("frame reader");
+        reader.feed(b"  ").expect("feed");
+        assert!(matches!(reader.next_frame(), Ok(None)));
+        reader.feed(b"abc").expect("feed");
+        assert!(matches!(reader.next_frame(), Err(Error::NotABackup)));
+
+        // A form feed is not JSON whitespace (RFC 8259): it starts no JSON.
+        let mut reader = FrameReader::new(1 << 10).expect("frame reader");
+        reader.feed(b"\x0c{\"a\":1}").expect("feed");
+        assert!(matches!(reader.next_frame(), Err(Error::NotABackup)));
+
+        // A valid frame does not start with whitespace either.
+        let mut reader = FrameReader::new(1 << 10).expect("frame reader");
+        let mut prefixed = b" ".to_vec();
+        prefixed.extend_from_slice(&frame(b"content"));
+        reader.feed(&prefixed).expect("feed");
+        assert!(matches!(reader.next_frame(), Err(Error::NotABackup)));
     }
 
     #[test]

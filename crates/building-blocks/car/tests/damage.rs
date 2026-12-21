@@ -727,7 +727,12 @@ fn a_zstd_car_whose_first_section_is_too_short_for_a_cid_is_not_a_backup() {
 fn a_file_shorter_than_a_frame_header_is_not_a_backup() {
     // A file of one to three bytes never reaches a frame's magic, and saying
     // "truncated" would claim it was a backup cut short.
-    for file in [b"abc".as_slice(), b" ".as_slice()] {
+    for file in [
+        b"abc".as_slice(),
+        b" ".as_slice(),
+        b"  abc".as_slice(),
+        b"\x0c{\"a\":1}".as_slice(),
+    ] {
         match read_all(file) {
             Err(Error::NotABackup) => {}
             other => panic!("{} bytes: expected not-a-backup, got {other:?}", file.len()),
