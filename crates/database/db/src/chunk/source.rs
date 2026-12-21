@@ -82,21 +82,3 @@ pub(crate) fn set_source(doc: &mut Document, source: &Cid) -> Result<()> {
     .map_err(|error| Error::Other(format!("chunk document: {error}")))
 }
 
-/// The memo entry through which a backup import hands a chunk its `sourceCID`.
-pub(crate) fn imported_source_request(
-    chunks_col: u32,
-    parent: &str,
-    hash: &str,
-) -> query::prepared::PreparedInputRequest {
-    query::prepared::PreparedInputRequest::new(
-        query::prepared::PreparedInputKind::Allocation,
-        [
-            b"chunk-source-v1".as_slice(),
-            &chunks_col.to_be_bytes(),
-            parent.as_bytes(),
-            b"/",
-            hash.as_bytes(),
-        ]
-        .concat(),
-    )
-}

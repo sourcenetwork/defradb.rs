@@ -411,6 +411,14 @@ fn an_import_refuses_a_json_backup() {
         }
         .into(),
         query("db1", "query { User { name } }", json!({ "User": [] })),
+        ImportBackup {
+            import_content: "not a DefraDB backup".into(),
+            expected_error: Some("the file is not a DefraDB backup".into()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        query("db1", "query { User { name } }", json!({ "User": [] })),
     ]);
 }
 
