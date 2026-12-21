@@ -153,6 +153,19 @@ where
         crate::document::holds_in_whole(&self.evaluator(), &self.valid, object, actor, permission)
     }
 
+    /// Whether `actor` holds `permission` on `object` in the view `pin` is
+    /// the causal past of, as intake decides a block's standing: the
+    /// standing a block pinning `pin` was admitted with.
+    pub fn holds_in_pin(
+        &self,
+        pin: &[D::OpId],
+        object: &D::Object,
+        actor: &D::Actor,
+        permission: &str,
+    ) -> Result<bool> {
+        crate::document::holds_in_pin(&self.evaluator(), pin, object, actor, permission)
+    }
+
     /// Whether some create of `object` is final.
     pub fn create_final(&self, object: &D::Object) -> bool {
         self.log

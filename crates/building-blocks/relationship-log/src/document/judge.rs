@@ -338,3 +338,26 @@ where
     let mut standing = whole_standing(&judged, &all, whole);
     standing.holds(actor, object, permission)
 }
+
+/// Whether `actor` holds `permission` on `object` in the view `pin` is the
+/// causal past of, as intake decides a block's standing there.
+pub(crate) fn holds_in_pin<D>(
+    evaluator: &Evaluator<'_, D>,
+    pin: &[D::OpId],
+    object: &D::Object,
+    actor: &D::Actor,
+    permission: &str,
+) -> Result<bool>
+where
+    D: Domain,
+{
+    let judged = evaluator.judged();
+    let members = evaluator.members(pin)?;
+    let mut view = View::new(&judged, evaluator.intake(), &members);
+    let mut standing = Standing {
+        judged: &judged,
+        view: &members,
+        set: |at| view.valid(at),
+    };
+    standing.holds(actor, object, permission)
+}

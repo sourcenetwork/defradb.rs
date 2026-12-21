@@ -176,3 +176,48 @@ fn a_block_waits_for_what_it_pins_and_its_parents() {
         &Outcome::Waiting(Wait::Block("Gone".to_owned()))
     );
 }
+
+/// `holds_in_pin` gives the standing a block was admitted with: in DT9's
+/// log, `U1` finalizes in the view `G1` pins and not in the one `R0` pins,
+/// and writes in the view `B0` pins, whatever the whole log says.
+#[test]
+fn standing_in_a_pin_is_the_standing_judging_reads() {
+    let first = Rules {
+        manages: vec![("finalizer", "writer")],
+        writers: vec!["writer"],
+    };
+    let second = Rules {
+        manages: vec![("finalizer", "writer")],
+        writers: vec![],
+    };
+    let ctx = context(&first, &second, false);
+    let ops = [
+        create("C0", DO, &[], DOC, COLLECTION),
+        grant("G0", DO, &["C0"], tuple(DOC, "writer", "U1")),
+        bump("B0", "U0", &["G0"], COLLECTION, VERSION_2),
+        grant("G1", DO, &["B0"], tuple(DOC, "finalizer", "U1")),
+        revoke("R0", DO, &["G1"], tuple(DOC, "finalizer", "U1")),
+        bump("B1", CO, &[], COLLECTION, VERSION_2),
+    ];
+    let state = relationship_log::LogState::new(
+        relationship_log::Log::new(ops.to_vec()).expect("log"),
+        ctx,
+    )
+    .expect("state");
+    let holds = |pin: &[&str], permission: &str| {
+        let pin: Vec<String> = pin.iter().map(|op| (*op).to_owned()).collect();
+        state
+            .holds_in_pin(&pin, &DOC.to_owned(), &"U1".to_owned(), permission)
+            .expect("standing")
+    };
+    assert!(holds(&["G1"], relationship_log::FINALIZE));
+    assert!(!holds(&["R0"], relationship_log::FINALIZE));
+    assert!(holds(&["B0"], relationship_log::WRITE));
+    assert!(!state
+        .holds_permission(
+            &DOC.to_owned(),
+            &"U1".to_owned(),
+            relationship_log::FINALIZE
+        )
+        .expect("standing"));
+}

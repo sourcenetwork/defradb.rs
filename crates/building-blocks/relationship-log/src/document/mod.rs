@@ -28,4 +28,4 @@ mod judge;
 mod standing;
 
 pub use block::{DocBlock, Document, DocumentJudgement, Outcome, Refusal, Verdict, Wait};
-pub(crate) use judge::{holds_in_whole, judge};
+pub(crate) use judge::{holds_in_pin, holds_in_whole, judge};
