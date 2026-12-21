@@ -11,7 +11,7 @@
 //! collection's true top ten, computed here by an exact cosine scan over the
 //! vectors the test loaded.
 
-use integration_test::actions::{AddCollection, Request};
+use integration_test::actions::{AddCollection, NewNode, Request};
 use integration_test::m;
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -129,6 +129,10 @@ fn loaded(first: usize, vectors: &[Vec<f64>]) -> String {
     format!("[{docs}]")
 }
 
+fn no_warning() -> Value {
+    m::any_of(json!([null, {}]))
+}
+
 fn similarity_query(probe: &[f64]) -> String {
     let vector = probe
         .iter()
@@ -150,6 +154,13 @@ fn similarity_query(probe: &[f64]) -> String {
 fn a_diskann_index_ranks_its_nearest_documents_beside_a_pending_backlog() {
     let (vectors, probes) = corpus();
     let mut actions = vec![
+        NewNode {
+            // Keep the backlog pending from the load through the last probe:
+            // the periodic vector sweep is the only thing that merges it.
+            vector_index_sweep_ms: Some(0),
+            ..Default::default()
+        }
+        .into(),
         AddCollection {
             sdl: format!(
                 "type Item {{ title: String embedding: [Float32!] @index(vector: {{dimensions: {DIMENSIONS}, diskann: {{metric: COSINE}}}}) }}"
@@ -174,10 +185,11 @@ fn a_diskann_index_ranks_its_nearest_documents_beside_a_pending_backlog() {
             .into(),
         );
     }
-    // The probes only test the backlog while it is still pending: the sweep
-    // merges every 60 s. An execute explain counts the pending log entries the
-    // search scanned from the store, so the first probe must read at least the
-    // 1976 pending documents, which a merged index would not.
+    // The probes only test the backlog while it is still pending: the node's
+    // vector sweep is disabled, so nothing merges the pending inserts. An
+    // execute explain counts the pending log entries the search scanned from
+    // the store, so the first probe must read at least the 1976 pending
+    // documents, which a merged index would not.
     let first_vector = probes[0]
         .iter()
         .map(|x| x.to_string())
@@ -192,6 +204,7 @@ fn a_diskann_index_ranks_its_nearest_documents_beside_a_pending_backlog() {
             expected_data: json!(m::explain_scan(json!({
                 "indexFetches": m::at_least((DOCUMENTS - 1024) as u64),
             }))),
+            expected_extensions: no_warning(),
             ..Default::default()
         }
         .into(),
@@ -211,6 +224,7 @@ fn a_diskann_index_ranks_its_nearest_documents_beside_a_pending_backlog() {
             Request {
                 request: similarity_query(probe).into(),
                 expected_data: json!({ "Item": expected }),
+                expected_extensions: no_warning(),
                 ..Default::default()
             }
             .into(),

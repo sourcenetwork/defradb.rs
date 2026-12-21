@@ -103,6 +103,7 @@ async fn recall(
 /// missed neighbours are pending documents. Re-ranking `LSearch` of them
 /// measures 0.575-0.605 across these seeds; `2 * LSearch` gives 0.82-0.89.
 #[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.backlog-recall")]
 fn a_pending_backlog_reranks_deeper_for_recall() {
     workers::block_on(async {
         for seed in SEEDS {
@@ -121,6 +122,7 @@ fn a_pending_backlog_reranks_deeper_for_recall() {
 /// shape a user's index actually has. `LSearch` of re-ranking measures
 /// 0.895-0.95 across these seeds; twice that reaches 1.000.
 #[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.backlog-recall")]
 fn the_default_l_search_holds_its_recall_behind_a_backlog() {
     workers::block_on(async {
         let l_search = DiskAnnParams::default().l_search;
@@ -178,6 +180,7 @@ fn an_updated_document_is_returned_once() {
 /// scans by code distance. The re-rank depth counts admitted documents, not
 /// scanned ones.
 #[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.backlog-recall")]
 fn a_selective_filter_behind_a_backlog_finds_its_nearest() {
     workers::block_on(async {
         let (vectors, _, mut index) = trained_with_a_backlog(0x4318, 60).await;

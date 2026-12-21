@@ -445,11 +445,14 @@ where
         self.pending_candidates(&pq, &table, graph.generation, &mut candidates)
             .await?;
         // The walk and the pending codes share one pool ranked by coarse code
-        // distance. While anything is pending, re-rank twice `LSearch` full
-        // vectors rather than `LSearch`: a coarse ranking over a large pending
-        // set puts true neighbours past the first `LSearch` codes, so the
-        // deeper re-rank holds recall near the merged figure at the cost of up
-        // to `LSearch` extra vector reads per query. A merged index pays none.
+        // distance. While anything is pending, re-rank twice `LSearch` live
+        // admitted candidates rather than `LSearch`: a coarse ranking over a
+        // large pending set puts true neighbours past the first `LSearch` codes,
+        // so the deeper re-rank holds recall near the merged figure at the cost
+        // of up to `LSearch` extra successful re-ranks of live admitted
+        // candidates per query. Refused, duplicate and deleted candidates may
+        // be read and then skipped without filling a slot, so the bound is on
+        // successful re-ranks, not all vector reads. A merged index pays none.
         let depth = if candidates.len() > walked {
             l.saturating_mul(2)
         } else {
