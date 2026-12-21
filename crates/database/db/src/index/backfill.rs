@@ -23,6 +23,8 @@ use storage::corekv::{Key, Store};
 use storage::keys::systemstore::ActionProgressKey;
 
 use crate::collection::Collection;
+#[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+use crate::database::action::index_action_executions;
 use crate::database::action::{action_executions, ActionExecutionLease};
 use crate::database::spawn::spawn_task;
 use crate::definition::lens::build_collection_history;
@@ -223,6 +225,129 @@ impl DB {
                 }
             }
         });
+    }
+
+    /// Resume and await the unfinished index backfills of `collection_id`.
+    /// Built indexes have no action record and are never touched. A backfill
+    /// already running in this process is awaited, not restarted.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+    pub(crate) async fn await_index_backfills(&self, collection_id: &str) -> Result<()> {
+        let mut pending = Vec::new();
+        {
+            let txn = self.new_txn(true).await?;
+            {
+                let systemstore = txn.systemstore()?;
+                for (_, execution) in index_action_executions(&systemstore, collection_id).await? {
+                    if execution.status != ActionStatus::IN_PROGRESS {
+                        continue;
+                    }
+                    let progress = systemstore
+                        .get(
+                            &ActionProgressKey::new(
+                                &execution.collection_id,
+                                execution.action,
+                                &execution.subject,
+                            )
+                            .bytes(),
+                        )
+                        .await
+                        .map_err(Error::from)?
+                        .and_then(|value| decode_progress(&value));
+                    pending.push((execution, progress));
+                }
+            }
+            txn.discard()?;
+        }
+        for (execution, progress) in pending {
+            let Some(index_id) = execution.subject.parse::<u32>().ok() else {
+                continue;
+            };
+            let index = self
+                .find_collection_by_id(collection_id)?
+                .and_then(|collection| {
+                    let index = collection
+                        .schema()
+                        .indexes
+                        .iter()
+                        .find(|index| index.id == index_id)
+                        .cloned()?;
+                    Some((collection.name().to_string(), index))
+                });
+            let Some((collection_name, index)) = index else {
+                self.clear_action(collection_id, Action::BACKFILL_INDEX, &execution.subject)
+                    .await?;
+                continue;
+            };
+            let (fence, last) = match progress {
+                Some(progress) => progress,
+                None => (self.reserve_doc_short_id_fence().await?, 0),
+            };
+            let lease =
+                match self.resume_action(collection_id, Action::BACKFILL_INDEX, &execution.subject)
+                {
+                    Ok(lease) => Some(lease),
+                    Err(Error::ActionInProgress { .. }) => {
+                        self.wait_for_action(
+                            collection_id,
+                            Action::BACKFILL_INDEX,
+                            &execution.subject,
+                        )
+                        .await;
+                        if self.is_closed() {
+                            return Err(Error::DatabaseClosed);
+                        }
+                        None
+                    }
+                    Err(error) => return Err(error),
+                };
+            if let Some(lease) = lease {
+                let plan = BackfillPlan::new(&collection_name, collection_id, &index, fence, last);
+                self.backfill_index(lease, plan).await?;
+                if self.is_closed() {
+                    return Err(Error::DatabaseClosed);
+                }
+            }
+            self.check_backfill_settled(collection_id, &collection_name, &index.name, index_id)
+                .await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+    async fn check_backfill_settled(
+        &self,
+        collection_id: &str,
+        collection_name: &str,
+        index_name: &str,
+        index_id: u32,
+    ) -> Result<()> {
+        let txn = self.new_txn(true).await?;
+        let execution = {
+            let systemstore = txn.systemstore()?;
+            index_action_executions(&systemstore, collection_id)
+                .await?
+                .remove(&index_id)
+        };
+        txn.discard()?;
+        match execution {
+            Some(execution) if execution.status == ActionStatus::ERRORED => {
+                Err(crate::backup::BackupError::IndexNotBuilt(Box::new((
+                    index_name.to_string(),
+                    collection_name.to_string(),
+                    execution.reason,
+                )))
+                .into())
+            }
+            Some(execution) if execution.status == ActionStatus::IN_PROGRESS => {
+                Err(crate::backup::BackupError::IndexNotBuilt(Box::new((
+                    index_name.to_string(),
+                    collection_name.to_string(),
+                    "the backfill did not finish".to_string(),
+                )))
+                .into())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Resume every backfill a restart interrupted, one after another, and

@@ -1,7 +1,9 @@
 //! Definitions are content-addressed, so a change to how a definition encodes
 //! changes every collection ID that peers already share. These SDLs, between
 //! them every native CRDT type, relation kind and field flag, keep the IDs
-//! they had before custom CRDT types existed (aee81b327).
+//! they had before custom CRDT types existed (aee81b327). `Registers` holds
+//! the only `Blob` field, and a `Blob` field's identity carries its `@pieces`
+//! sizes, pinned here from the sizes every `Blob` field has.
 
 use defra_node::Node;
 
@@ -31,8 +33,8 @@ const SCHEMAS: &[(&str, &str)] = &[
 const GOLDEN: &[(&str, &str, &str)] = &[
     (
         "Registers",
-        "bafyreiagwesl72o2reiuzc3l5nx2fy4nr4ui44ift5aztouvqnqyrluha4",
-        "bafyreiagwesl72o2reiuzc3l5nx2fy4nr4ui44ift5aztouvqnqyrluha4",
+        "bafyreif2hqpsiu63r36xf6kznwnqoqpcwxywpew534qvh6toh222cyvoq4",
+        "bafyreif2hqpsiu63r36xf6kznwnqoqpcwxywpew534qvh6toh222cyvoq4",
     ),
     (
         "Counters",

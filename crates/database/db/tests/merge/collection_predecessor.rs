@@ -95,12 +95,13 @@ fn a_patch_waits_for_the_full_predecessor_instead_of_rebuilding_it() {
             .set(&key, &full_definition)
             .await
             .unwrap();
-        let placeholder_root_id = db::collection::ensure_persisted_collection_short_id(
-            &txn.systemstore().unwrap(),
-            schema::ORPHAN_COLLECTION_ID,
-        )
-        .await
-        .unwrap();
+        let placeholder_root_id = db
+            .ensure_persisted_collection_short_id(
+                &txn.systemstore().unwrap(),
+                schema::ORPHAN_COLLECTION_ID,
+            )
+            .await
+            .unwrap();
         let stale_index =
             CollectionVersionKey::new(schema::ORPHAN_COLLECTION_ID, cid.to_string()).bytes();
         txn.systemstore()

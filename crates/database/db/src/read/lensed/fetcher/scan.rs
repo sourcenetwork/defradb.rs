@@ -81,6 +81,32 @@ impl LensedDocFetcher {
         .await
     }
 
+    pub(super) async fn index_candidate_short_ids_impl(
+        &self,
+        collection_name: &str,
+        params: &query::planner::index_selection::IndexScanParams,
+    ) -> query::error::Result<Option<Vec<u64>>> {
+        let (collection, datastore, systemstore) =
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
+        let index_manager = IndexManager::from_indexes(
+            collection.resolved_root_id(),
+            collection.schema(),
+            collection.write_indexes(),
+            collection.crdts(),
+        )
+        .map_err(|e| query::error::QueryError::execution(format!("index manager error: {e}")))?;
+        crate::read::index_entries::scan_candidate_short_ids(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            Some(&self.lens_store),
+            &collection,
+            &params.index_name,
+            &params.scan_type,
+        )
+        .await
+    }
+
     pub(super) async fn index_entries_outside_impl(
         &self,
         collection_name: &str,

@@ -152,7 +152,7 @@ async fn live_ids(store: &RegolithStore, index: &VectorIndex) -> Vec<NodeId> {
     let mut read = txn(store).await;
     let kv = KvNodeStore::new(&mut read, COLLECTION, index.description().id, 0);
     let mut ids = Vec::new();
-    kv.iterate_nodes(|node| {
+    kv.iterate_nodes(&mut |node| {
         ids.push(node.id);
         Ok(())
     })
@@ -636,7 +636,7 @@ fn dropping_a_trained_ivfflat_index_removes_every_key() {
             "a centroid must go"
         );
         let mut list_entries = 0;
-        kv.iterate_aux(ivf::LIST, b"", |_, _| {
+        kv.iterate_aux(ivf::LIST, b"", &mut |_, _| {
             list_entries += 1;
             Ok(())
         })

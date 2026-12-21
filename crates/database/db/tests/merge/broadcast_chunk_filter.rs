@@ -22,7 +22,7 @@ const FAILURE_CHANNEL_CAPACITY: usize = 64;
 /// The generation the recorder gives every marker it registers.
 pub(super) const MARKER_GENERATION: u64 = 1;
 
-type Mutator = BroadcastMutator<DefraBlockstore, ConnectedPeerTransport>;
+type Mutator = BroadcastMutator;
 
 pub(super) struct Node {
     pub(super) db: Arc<DB>,
