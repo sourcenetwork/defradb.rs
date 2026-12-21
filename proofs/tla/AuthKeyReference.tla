@@ -15,7 +15,7 @@
 \*
 \* Rust: identity/src/token/mod.rs from_token_with_resolver; token/decoding.rs
 \* parse_header; key_resolver.rs ConfiguredKeys::resolve, key_reference;
-\* defra-core/src/signing/identity_store.rs configured_public_keys.
+\* defra-core/src/signing/identity_store.rs find_configured_public_key.
 \*
 \* `Mode` keeps every guard in "Green"; each other value plants one defect:
 \*  - "Unknown" accepts a reference no configured identity has;
@@ -90,7 +90,8 @@ KeyRefToken(signer, kid, keyType, alg, version, omitted) ==
 
 LegacyToken(signer, subject, issuer) ==
   [format |-> "legacy",
-   version |-> 1,
+   \* A legacy header carries no `ver` field at all; 0 stands for that absence.
+   version |-> 0,
    alg |-> ExpectedAlg(KeyType(subject)),
    key_type |-> KeyType(subject),
    kid |-> RefUnknown,
@@ -108,6 +109,8 @@ Tokens == {
   KeyRefToken(KeyEd, RefEd, "ML-DSA-65", "ML-DSA-65", 2, TRUE),
   KeyRefToken(KeyA, RefA, "ML-DSA-65", "ML-DSA-65", 2, FALSE),
   KeyRefToken(KeyA, RefA, "ML-DSA-65", "ML-DSA-65", 3, TRUE),
+  \* `ver: 1` is no wire form either: legacy tokens omit `ver`.
+  KeyRefToken(KeyA, RefA, "ML-DSA-65", "ML-DSA-65", 1, TRUE),
   KeyRefToken(KeyA, RefA, "ML-DSA-65", "EdDSA", 2, TRUE),
   LegacyToken(KeyA, KeyA, DidA),
   LegacyToken(KeyA, KeyA, DidB),

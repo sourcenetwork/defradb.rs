@@ -33,7 +33,8 @@ inductive IdentityKeyType where
 
 -- The fields a token carries after protected-header and claim encoding.
 structure EncodedToken where
-  version : Nat
+  -- The header's `ver`; `none` when the header carries no `ver` field.
+  version : Option Nat
   kid : Option Nat
   sub : Option (List Nat)
   iss : Option String
@@ -41,10 +42,10 @@ structure EncodedToken where
   deriving DecidableEq, Repr
 
 -- Format version 2 is the compact key-reference format.
-def compactVersion : Nat := 2
+def compactVersion : Option Nat := some 2
 
--- The full-key format is the legacy version 1 representation.
-def legacyVersion : Nat := 1
+-- The full-key format writes no `ver` field at all, as `encode_raw` does.
+def legacyVersion : Option Nat := none
 
 -- An ML-DSA-65 token stores the key reference in `kid` and leaves the two
 -- full-key identity claims empty.
@@ -85,7 +86,7 @@ def identityClaimBytes (token : EncodedToken) : Nat :=
 theorem ml_dsa_uses_compact_claims (publicKey : List Nat) (reference : Nat)
     (issuer : String) :
     let token := encodedToken .mlDsa65 publicKey reference issuer
-    token.version = 2 ∧ token.kid = some reference ∧ token.sub = none ∧
+    token.version = some 2 ∧ token.kid = some reference ∧ token.sub = none ∧
       token.iss = none := by
   -- Unfold the ML-DSA-65 branch and the compact claim shape.
   simp [encodedToken, compactToken, compactVersion]
@@ -103,7 +104,7 @@ theorem other_key_types_keep_full_key_claims (keyType : IdentityKeyType)
     (publicKey : List Nat) (reference : Nat) (issuer : String)
     (notMlDsa : keyType ≠ .mlDsa65) :
     let token := encodedToken keyType publicKey reference issuer
-    token.version = 1 ∧ token.kid = none ∧ token.sub = some publicKey ∧
+    token.version = none ∧ token.kid = none ∧ token.sub = some publicKey ∧
       token.iss = some issuer := by
   -- The non-ML-DSA branch is the unchanged full-key token.
   simp [encodedToken, fullKeyToken, legacyVersion, notMlDsa]
@@ -160,10 +161,14 @@ theorem accepted_resolved_key_is_bound (reference : Nat)
   simp [acceptResolved] at accepted
   exact accepted
 
--- Promise: an unknown key reference resolves to no key.
+-- Promise: a reference no configured entry carries resolves to no key.
 theorem unknown_reference_refused (configured : List (Nat × ResolvedKey))
-    (reference : Nat) (missing : resolveKey configured reference = none) :
-    resolveKey configured reference = none := missing
+    (reference : Nat) (unconfigured : ∀ pair ∈ configured, pair.1 ≠ reference) :
+    resolveKey configured reference = none := by
+  -- `find?` finds nothing when no entry's reference matches.
+  simp only [resolveKey, Option.map_eq_none', List.find?_eq_none]
+  intro pair member
+  simpa using unconfigured pair member
 
 -- Promise: a configured key resolves to itself and is accepted when its type
 -- matches the claim and its computed reference matches `kid`.

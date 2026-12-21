@@ -47,8 +47,7 @@ pub use identity::TokenIdentity;
 const KEY_REFERENCE_VERSION: u64 = 2;
 
 pub(crate) fn uses_key_reference(token: &str) -> bool {
-    parse_header(token)
-        .is_ok_and(|header| header.version.is_some() || header.key_reference.is_some())
+    decoding::header_names_key_reference(token)
 }
 
 /// The representation a bearer token uses for its signing key.
@@ -347,6 +346,8 @@ where
                 reason: "resolved key type does not match key_type claim".to_string(),
             });
         }
+        // A resolver is a trait any caller can implement; the key it returns is
+        // bound to the signed kid here rather than trusted.
         if crate::key_reference(resolved.key_type, &resolved.public_key) != key_reference {
             return Err(Error::TokenDecoding(
                 "resolved key does not match key reference".to_string(),

@@ -85,7 +85,7 @@ fn verify_signature(
         .map_err(|e| Error::TokenDecoding(format!("verification error: {}", e)))
 }
 
-pub(super) fn parse_header(token: &str) -> Result<TokenHeader> {
+fn header_json(token: &str) -> Result<serde_json::Value> {
     let header_part = token
         .split('.')
         .next()
@@ -95,8 +95,21 @@ pub(super) fn parse_header(token: &str) -> Result<TokenHeader> {
         .decode(header_part)
         .map_err(|e| Error::TokenDecoding(format!("invalid header base64: {}", e)))?;
 
-    let header: serde_json::Value = serde_json::from_slice(&header_bytes)
-        .map_err(|e| Error::TokenDecoding(format!("invalid header JSON: {}", e)))?;
+    serde_json::from_slice(&header_bytes)
+        .map_err(|e| Error::TokenDecoding(format!("invalid header JSON: {}", e)))
+}
+
+/// Whether the header names a `ver` or `kid`, whatever their values.
+pub(super) fn header_names_key_reference(token: &str) -> bool {
+    header_json(token).is_ok_and(|header| {
+        ["ver", "kid"]
+            .iter()
+            .any(|name| header.get(name).is_some_and(|value| !value.is_null()))
+    })
+}
+
+pub(super) fn parse_header(token: &str) -> Result<TokenHeader> {
+    let header = header_json(token)?;
 
     let alg = header["alg"]
         .as_str()

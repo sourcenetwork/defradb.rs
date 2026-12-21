@@ -19,7 +19,7 @@ The Rust source the model follows is:
   key type and public key; the configured-key resolver returns only a key
   whose public bytes produce that reference.
 - `crates/foundation/defra-core/src/signing/identity_store.rs`
-  `configured_public_keys`: the process-wide configured signing identities
+  `find_configured_public_key`: the process-wide configured signing identities
   are the default resolver.
 
 The TLA+ model walks the receiver check by check: header version and

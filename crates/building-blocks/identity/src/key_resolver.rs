@@ -52,28 +52,17 @@ pub(crate) fn is_key_reference(key_reference: &str) -> bool {
 pub struct ConfiguredKeys;
 
 impl KeyResolver for ConfiguredKeys {
+    /// Only ML-DSA-65 identities are candidates, since only their tokens
+    /// carry a key reference, and each candidate is hashed in place.
     fn resolve(&self, key_reference: &str) -> Option<ResolvedKey> {
-        defra_core::signing::configured_public_keys()
-            .into_iter()
-            .find_map(|(key_type, public_key)| {
-                let key_type = identity_key_type(key_type)?;
-                (crate::key_reference(key_type, &public_key) == key_reference).then_some(
-                    ResolvedKey {
-                        key_type,
-                        public_key,
-                    },
-                )
-            })
-    }
-}
-
-fn identity_key_type(key_type: SigningKeyType) -> Option<IdentityKeyType> {
-    match key_type {
-        SigningKeyType::Ed25519 => Some(IdentityKeyType::Ed25519),
-        SigningKeyType::Secp256k1 => Some(IdentityKeyType::Secp256k1),
-        SigningKeyType::Secp256r1 => Some(IdentityKeyType::Secp256r1),
-        SigningKeyType::BlsAugV1 => Some(IdentityKeyType::Bls12381),
-        SigningKeyType::MlDsa65 => Some(IdentityKeyType::MlDsa65),
-        _ => None,
+        let (_, public_key) =
+            defra_core::signing::find_configured_public_key(|key_type, public_key| {
+                key_type == SigningKeyType::MlDsa65
+                    && crate::key_reference(IdentityKeyType::MlDsa65, public_key) == key_reference
+            })?;
+        Some(ResolvedKey {
+            key_type: IdentityKeyType::MlDsa65,
+            public_key,
+        })
     }
 }
