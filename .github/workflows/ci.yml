@@ -22,8 +22,10 @@ concurrency:
   # cancels the manual run. The queue keeps its own, and runs on main are keyed
   # by commit: a schedule and a manual run only share a group when they test
   # the same commit, and cancel-in-progress is off on main, so neither cancels
-  # the other. The source repository keeps two forks' same-named branches apart.
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
+  # the other. The source repository keeps two forks' same-named branches apart,
+  # and a pull request whose head repository is gone (a deleted fork) uses its
+  # PR number.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || github.repository }}-${{ github.head_ref || github.ref_name }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' && github.ref != 'refs/heads/main' }}
 
 env:
@@ -1684,20 +1686,21 @@ jobs:
               (await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number }))
                 .find((c) => c.body && c.body.includes(marker)));
             // A create POST is not idempotent: a 5xx after GitHub stored the
-            // comment would duplicate it on a plain retry. Look the marker up
-            // before retrying, and update the comment if the first POST landed.
+            // comment would duplicate it on a plain retry. Back off first, then
+            // look the marker up (the POST may land during the backoff) and
+            // update the comment if it did, otherwise retry the POST.
             for (let attempt = 0; ; attempt++) {
               try {
                 await github.rest.issues.createComment({ ...context.repo, issue_number, body });
                 return;
               } catch (error) {
                 if (!transient(error) || attempt === 3) throw error;
+                await sleep((attempt + 1) ** 2 * 1000);
                 const landed = await existing();
                 if (landed) {
                   await retry(() => github.rest.issues.updateComment({ ...context.repo, comment_id: landed.id, body }));
                   return;
                 }
-                await sleep((attempt + 1) ** 2 * 1000);
               }
             }
 

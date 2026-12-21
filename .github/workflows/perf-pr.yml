@@ -314,8 +314,8 @@ jobs:
             const marker = '<!-- defradb-perf-quick -->';
             const { owner, repo } = context.repo;
             const issue_number = context.payload.pull_request.number;
-            const existing = (await github.rest.issues.listComments({ owner, repo, issue_number }))
-              .data.find(c => c.body && c.body.includes(marker));
+            const existing = (await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number }))
+              .find(c => c.body && c.body.includes(marker));
             core.setOutput('issue_number', String(issue_number));
             core.setOutput('comment_id', existing ? String(existing.id) : '');
       - name: Update the benchmark comment

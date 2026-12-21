@@ -109,12 +109,12 @@ def workflow_group(workflow, event, jobs, single_pr_ci, branch="", car_on_pr=Tru
     # labelled nor a single pull request.
     if BATCH.match(branch or ""):
         return "CI / batch"
-    # A ci: label brought jobs back. Before the rollout, a label naming a job ran
-    # the fast checks and the tree jobs, one of which always names a lane here.
-    # Since then a ci:<job> label runs only that job, so a lane turns up here only
-    # when the label named a testo or integration job. CAR format check runs on
-    # every pull request only from CAR_ON_PR; before that its presence alone still
-    # means a ci:car-format label. ci:fast names no lane; it is handled below.
+    # An optional job ran only when a label named it, before the rollout and
+    # after it: a ci:<job> label for a wasm, lean, conformance, feature, testo
+    # or integration job is what lands here. The fast checks and the in-process
+    # lane are not in OPTIONAL_CI. CAR format check runs on every pull request
+    # only from CAR_ON_PR; before that its presence alone still means a
+    # ci:car-format label. ci:fast names no lane; it is handled below.
     if any(name.startswith(OPTIONAL_CI) and (name != "CAR format check" or not car_on_pr) for name in jobs):
         return "CI / labelled PR"
     if not single_pr_ci:
