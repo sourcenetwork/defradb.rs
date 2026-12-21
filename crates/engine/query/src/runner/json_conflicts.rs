@@ -2,15 +2,10 @@ use super::QueryRunner;
 use crate::error::{QueryError, Result};
 use crate::fetcher::{DocFetcher, JsonConflictOptions};
 use crate::mapper::{Requestable, Select};
-use crate::txn::TransactionRegistry;
 use identity::Did;
 use serde_json::{json, Map, Value};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// `_jsonConflicts(collection, docID, field)`: the edits each path of a
     /// Json field's winner beat, for a document the caller can read.
     pub(crate) async fn execute_json_conflicts_query(

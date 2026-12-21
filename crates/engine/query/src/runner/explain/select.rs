@@ -8,16 +8,11 @@ use crate::planner::index_selection::{
 };
 use crate::planner::Planner;
 use crate::query_parse::ExplainType;
-use crate::txn::TransactionRegistry;
 
 use super::super::plan;
-use super::super::{DocFetcher, QueryRunner};
+use super::super::QueryRunner;
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Generate an explanation of a single Select operation.
     pub(crate) async fn explain_select(
         &self,

@@ -533,6 +533,15 @@ pub struct NetConfig {
     /// Default: 16.
     #[serde(default = "default_max_active_car_serves")]
     pub p2p_max_active_car_serves: usize,
+    /// Max completion events (fetch completions, replies, peer lifecycle)
+    /// handled at once by the event dispatcher, and peers asked at once by a
+    /// document or branchable collection sync. A value below 1 counts as 1 and
+    /// one above 2^58 - 1 (2^26 - 1 on a 32-bit node) as that limit.
+    /// Replies to management requests
+    /// use the same slots, so a low value can hold one past its 30-second
+    /// timeout although the peer applied the request. Default: 16.
+    #[serde(default = "default_max_active_completions")]
+    pub p2p_max_active_completions: usize,
     /// Seconds an unacknowledged pending-DAG entry lives before eviction; an
     /// acknowledged entry does not expire. Default: 300.
     #[serde(default = "default_pending_dag_ttl_secs")]
@@ -577,6 +586,9 @@ fn default_max_concurrent_dag_fetches() -> usize {
 fn default_max_active_car_serves() -> usize {
     p2p::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES
 }
+fn default_max_active_completions() -> usize {
+    p2p::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS
+}
 fn default_pending_dag_ttl_secs() -> u64 {
     p2p::sync::PENDING_DAG_TTL.as_secs()
 }
@@ -607,6 +619,7 @@ impl Default for NetConfig {
             p2p_max_pending_dags: default_max_pending_dags(),
             p2p_max_concurrent_dag_fetches: default_max_concurrent_dag_fetches(),
             p2p_max_active_car_serves: default_max_active_car_serves(),
+            p2p_max_active_completions: default_max_active_completions(),
             p2p_pending_dag_ttl_secs: default_pending_dag_ttl_secs(),
             p2p_rebroadcast_on_merge: false,
             p2p_push_queue_capacity: default_push_queue_capacity(),

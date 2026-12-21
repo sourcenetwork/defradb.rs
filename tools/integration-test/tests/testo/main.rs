@@ -7,6 +7,7 @@
 
 mod acp;
 mod backup;
+mod blob;
 mod chunk;
 mod collection;
 mod collection_link_recovery;

@@ -358,6 +358,14 @@ pub enum QueryError {
     #[error("fulltext index for field '{field}' is not ready on collection '{collection}'")]
     FullTextIndexNotReady { field: String, collection: String },
 
+    /// A materialized view's cached row could not be decoded.
+    #[error("materialized view '{view}' cache row {position} could not be decoded: {message}")]
+    CorruptViewCacheRow {
+        view: String,
+        position: u64,
+        message: String,
+    },
+
     #[cfg(target_arch = "wasm32")]
     #[error("fulltext search error: {0}")]
     FullTextAnalyzerUnavailable(storage::corekv::Error),
@@ -512,7 +520,8 @@ impl QueryError {
             | Self::AcpRegistrationFailed { .. }
             | Self::AcpCheckFailed { .. }
             | Self::CommitAccessCheckFailed(_)
-            | Self::AcpRegistrationCheckFailed { .. } => false,
+            | Self::AcpRegistrationCheckFailed { .. }
+            | Self::CorruptViewCacheRow { .. } => false,
         }
     }
 
