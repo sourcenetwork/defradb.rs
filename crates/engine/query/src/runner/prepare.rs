@@ -352,7 +352,10 @@ impl QueryRunner {
                     .chunk_embedding_requests(&mutation.collection_name, &docs)
                     .await?
                     .into_iter()
-                    .filter(|request| seen.insert(request.clone()))
+                    // Prepared again, the request keeps the answers it holds.
+                    .filter(|request| {
+                        prepared.inputs.get(request).is_none() && seen.insert(request.clone())
+                    })
                     .collect();
                 if !chunk_requests.is_empty() {
                     let answers = mutator
