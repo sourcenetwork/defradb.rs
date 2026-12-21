@@ -536,7 +536,10 @@ pub struct NetConfig {
     /// Max completion events (fetch completions, replies, peer lifecycle)
     /// handled at once by the event dispatcher, and peers asked at once by a
     /// document or branchable collection sync. A value below 1 counts as 1 and
-    /// one above 2^58 - 1 (2^26 - 1 on a 32-bit node) as that limit. Default: 16.
+    /// one above 2^58 - 1 (2^26 - 1 on a 32-bit node) as that limit.
+    /// Replies to management requests
+    /// use the same slots, so a low value can hold one past its 30-second
+    /// timeout although the peer applied the request. Default: 16.
     #[serde(default = "default_max_active_completions")]
     pub p2p_max_active_completions: usize,
     /// Seconds an unacknowledged pending-DAG entry lives before eviction; an

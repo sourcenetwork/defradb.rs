@@ -2873,6 +2873,7 @@ fn remote_key_arrival_wakes_a_parked_encrypted_merge() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.p2p.completion_lane")]
 fn sync_tuning_max_active_completions_reaches_node_dispatch_status() {
     edge::testing::edge()
         .block_on(async {

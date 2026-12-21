@@ -166,6 +166,7 @@ async fn peer_connection_changes_are_published() {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.p2p.completion_lane")]
 async fn max_active_completions_reaches_the_started_peer() {
     for (configured, expected) in [
         (p2p::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS, 16),
@@ -367,7 +368,18 @@ async fn assert_sync_asks_within_the_limit(kind: SyncKind) {
         };
         waiting.answer(second).await;
 
-        drop(sync);
+        match kind {
+            // Nobody has the document, so the sync would ask again until it
+            // gives up: end it here.
+            SyncKind::Documents => drop(sync),
+            SyncKind::Branchable => {
+                p2p::rt::time::timeout(Duration::from_secs(10), sync.join())
+                    .await
+                    .expect("the sync did not end once both peers had replied")
+                    .expect("sync task")
+                    .expect("both peers answered, so the sync succeeds");
+            }
+        }
         peer.shutdown.shutdown().await;
         left.shutdown().await;
         right.shutdown().await;

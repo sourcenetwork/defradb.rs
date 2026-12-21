@@ -321,7 +321,9 @@ pub struct StartArgs {
     /// Max completion events handled at once by the P2P event dispatcher, and
     /// peers asked at once by a document or branchable collection sync. A value
     /// below 1 counts as 1 and one above 2^58 - 1 (2^26 - 1 on a 32-bit node)
-    /// as that limit. Default: 16.
+    /// as that limit. Replies to management requests
+    /// use the same slots, so a low value can hold one past its 30-second
+    /// timeout although the peer applied the request. Default: 16.
     #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_COMPLETIONS")]
     pub p2p_max_active_completions: Option<usize>,
 

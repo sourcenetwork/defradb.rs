@@ -64,18 +64,24 @@ impl Op for SyncCounters {
             None if test_node.spec.process == Some(ProcessBinary::Rust) => None,
             None => return Err(Failure::unsupported("SyncCounters on a Go node")),
         };
+        let timeout = Duration::from_millis(
+            self.common
+                .eventually
+                .as_ref()
+                .and_then(|timing| timing.timeout_millis)
+                .unwrap_or(EVENTUALLY_TIMEOUT_MILLIS),
+        );
+        let deadline = Instant::now() + timeout;
         let read = || match &p2p {
             Some(p2p) => state
                 .block_on(p2p.sync_status())
                 .map_err(|e| Failure::operation(e.to_string())),
-            None => fetch_status(state, &state.url_on(self.common.node())?),
+            None => fetch_status(state, &state.url_on(self.common.node())?, deadline),
         };
         let Some(timing) = &self.common.eventually else {
             return self.check(state, read()?);
         };
-        let timeout = timing.timeout_millis.unwrap_or(EVENTUALLY_TIMEOUT_MILLIS);
         let interval = Duration::from_millis(timing.interval_millis.unwrap_or(100));
-        let deadline = Instant::now() + Duration::from_millis(timeout);
         loop {
             match self.check(state, read()?) {
                 Err(_) if Instant::now() < deadline => std::thread::sleep(interval),
@@ -85,13 +91,17 @@ impl Op for SyncCounters {
     }
 }
 
-/// The sync status the node at `base` serves over HTTP.
-fn fetch_status(state: &State, base: &str) -> crate::Result<Value> {
+/// The sync status the node at `base` serves over HTTP, read by `deadline`.
+fn fetch_status(state: &State, base: &str, deadline: Instant) -> crate::Result<Value> {
     let url = format!("{base}/api/v0/p2p/sync/status");
     let edge = network_edge();
     let (status, body) = state
         .block_on(edge.clone().spawn(async move {
-            let response = net::http::Client::new(edge).get(&url).send().await?;
+            let response = net::http::Client::new(edge)
+                .get(&url)
+                .timeout(deadline.saturating_duration_since(Instant::now()))
+                .send()
+                .await?;
             let status = response.status();
             Ok::<_, net::Error>((status, response.json::<Value>().await?))
         }))
@@ -103,7 +113,8 @@ fn fetch_status(state: &State, base: &str) -> crate::Result<Value> {
     }
 }
 
-/// How long an `eventually` read waits for its bounds to hold by default.
+/// How long an `eventually` read waits for its bounds to hold by default, and
+/// a single read over HTTP for its answer.
 const EVENTUALLY_TIMEOUT_MILLIS: u64 = 20_000;
 
 impl SyncCounters {
