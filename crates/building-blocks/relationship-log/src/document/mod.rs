@@ -6,7 +6,9 @@
 //! its author is neither a writer nor (in a document whose create is final)
 //! a finalizer in its own pinned view, or when it deletes and its author is
 //! not the document's owner. It waits while a pinned operation or a parent
-//! is not held. Otherwise it is stored, and is valid or void:
+//! is not held; a refused parent is held, as a refused operation is, so a
+//! block on it is judged on its own merits. Otherwise it is stored, and is
+//! valid or void:
 //!
 //! - a **stamp** is a block whose author is a finalizer in its pinned view,
 //!   in a document whose create is final. It stands on that view alone, and

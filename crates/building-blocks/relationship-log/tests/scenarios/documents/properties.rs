@@ -254,14 +254,21 @@ fn agree(
         .filter(|(_, o)| matches!(o, Outcome::Stored(_)))
         .map(|(id, _)| id.clone())
         .collect();
+    // A refused block is held for what builds on it, as a refused operation is.
+    let held: BTreeSet<String> = judged
+        .blocks
+        .iter()
+        .filter(|(_, o)| matches!(o, Outcome::Stored(_) | Outcome::Refused(_)))
+        .map(|(id, _)| id.clone())
+        .collect();
     for b in blocks {
-        let parents_stored = b.parents.iter().all(|p| stored.contains(p));
+        let parents_held = b.parents.iter().all(|p| held.contains(p));
         match judged.blocks.get(&b.id).expect("judged") {
             Outcome::Waiting(_) => {
-                assert!(!parents_stored, "{} waits with its parents stored", b.id)
+                assert!(!parents_held, "{} waits with its parents held", b.id)
             }
             Outcome::Refused(_) => {
-                assert!(parents_stored);
+                assert!(parents_held);
                 assert!(!spec.intake(b), "{} refused, spec admits it", b.id);
             }
             Outcome::Stored(verdict) => {
@@ -480,8 +487,8 @@ proptest! {
 }
 
 /// The generated cases reach what the properties are about: every kind of
-/// outcome, data that stands only because a stamp vouches for it, cut
-/// stamps, and tentative documents with blocks.
+/// outcome, blocks judged on a refused parent, data that stands only because
+/// a stamp vouches for it, cut stamps, and tentative documents with blocks.
 #[test]
 fn the_cases_cover_every_behaviour() {
     let mut seen = std::collections::BTreeMap::<&str, usize>::new();
@@ -512,6 +519,12 @@ fn the_cases_cover_every_behaviour() {
                 Outcome::Stored(_) => "void",
             };
             *seen.entry(kind).or_default() += 1;
+            let on_refused = b.parents.iter().any(|p| {
+                matches!(judged.blocks.get(p), Some(Outcome::Refused(_)))
+            });
+            if on_refused && kind != "waiting" {
+                *seen.entry("judged on a refused block").or_default() += 1;
+            }
             if !stored.contains(&b.id) {
                 continue;
             }
@@ -532,8 +545,10 @@ fn the_cases_cover_every_behaviour() {
             }
         }
     }
+    // Every operation is held here, so nothing waits: a refused parent is
+    // held, and waiting is shown by the instances.
     for kind in [
-        "waiting",
+        "judged on a refused block",
         "refused",
         "valid by another",
         "valid by the owner",

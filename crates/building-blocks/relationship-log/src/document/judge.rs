@@ -50,6 +50,10 @@ where
     let mut outcomes: BTreeMap<D::BlockId, Outcome<D>> = BTreeMap::new();
     let mut held: Vec<Stored<'_, D>> = Vec::new();
     let mut position: BTreeMap<&D::BlockId, usize> = BTreeMap::new();
+    // A refused block is held for what builds on it, as a refused operation
+    // is: a block on it is judged on its own merits, and sees through it to
+    // what lies beneath. It is never valid and vouches for nothing.
+    let mut refused: BTreeMap<&D::BlockId, (BitSet, BTreeSet<&D::BlockId>)> = BTreeMap::new();
 
     for id in causal_order(&blocks) {
         let block = blocks[id];
@@ -60,26 +64,43 @@ where
             );
             continue;
         }
-        if let Some(parent) = block.parents.iter().find(|p| !position.contains_key(p)) {
+        if let Some(parent) = block
+            .parents
+            .iter()
+            .find(|p| !position.contains_key(p) && !refused.contains_key(p))
+        {
             outcomes.insert(id.clone(), Outcome::Waiting(Wait::Block(parent.clone())));
             continue;
         }
         let members = evaluator.members(&block.pin)?;
-        let shrinks = block
-            .parents
-            .iter()
-            .find(|parent| !held[position[parent]].members.is_subset(&members));
-        if let Some(parent) = shrinks {
-            outcomes.insert(
-                id.clone(),
-                Outcome::Refused(Refusal::PinShrinks {
-                    parent: parent.clone(),
-                }),
-            );
-            continue;
+        let mut beneath = BTreeSet::new();
+        for parent in &block.parents {
+            let below = match position.get(parent) {
+                Some(&at) => &held[at].beneath,
+                None => &refused[parent].1,
+            };
+            beneath.insert(parent);
+            beneath.extend(below.iter().copied());
         }
-        if block.delete && owner.as_ref() != Some(&block.author) {
-            outcomes.insert(id.clone(), Outcome::Refused(Refusal::DeleteByOther));
+        let shrinks = block.parents.iter().find(|parent| {
+            let pinned = match position.get(parent) {
+                Some(&at) => &held[at].members,
+                None => &refused[parent].0,
+            };
+            !pinned.is_subset(&members)
+        });
+        let refusal = if let Some(parent) = shrinks {
+            Some(Refusal::PinShrinks {
+                parent: parent.clone(),
+            })
+        } else if block.delete && owner.as_ref() != Some(&block.author) {
+            Some(Refusal::DeleteByOther)
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            outcomes.insert(id.clone(), Outcome::Refused(refusal));
+            refused.insert(id, (members, beneath));
             continue;
         }
         let (writer, finalizer) = {
@@ -96,13 +117,8 @@ where
         };
         if !(writer || (final_create && finalizer)) {
             outcomes.insert(id.clone(), Outcome::Refused(Refusal::NoStanding));
+            refused.insert(id, (members, beneath));
             continue;
-        }
-        let mut beneath = BTreeSet::new();
-        for parent in &block.parents {
-            let stored = &held[position[parent]];
-            beneath.insert(&stored.block.id);
-            beneath.extend(stored.beneath.iter().copied());
         }
         position.insert(id, held.len());
         held.push(Stored {

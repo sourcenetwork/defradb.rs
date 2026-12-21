@@ -177,6 +177,35 @@ fn a_block_waits_for_what_it_pins_and_its_parents() {
     );
 }
 
+/// A refused block is held for what builds on it, as a refused operation
+/// is: the owner's block on a stranger's refused block is judged on its own
+/// merits and counts, a stranger's block on it is refused in turn rather
+/// than left waiting, and nothing vouches for the refused block.
+#[test]
+fn a_block_on_a_refused_block_is_judged_on_its_own_merits() {
+    let ctx = context(&Rules::default(), &Rules::default(), false);
+    let ops = [create("C0", DO, &[], DOC, COLLECTION)];
+    let judged = judge(
+        &ops,
+        &ctx,
+        &[
+            block("Blk0", DO, &[], &["C0"]),
+            block("Stranger", "U1", &["Blk0"], &["C0"]),
+            block("Owner", DO, &["Stranger"], &["C0"]),
+            block("Again", "U1", &["Stranger"], &["C0"]),
+        ],
+    );
+    assert_eq!(
+        outcome(&judged, "Stranger"),
+        &Outcome::Refused(relationship_log::Refusal::NoStanding)
+    );
+    assert_eq!(outcome(&judged, "Owner"), &stored(true, true));
+    assert_eq!(
+        outcome(&judged, "Again"),
+        &Outcome::Refused(relationship_log::Refusal::NoStanding)
+    );
+}
+
 /// `holds_in_pin` gives the standing a block was admitted with: in DT9's
 /// log, `U1` finalizes in the view `G1` pins and not in the one `R0` pins,
 /// and writes in the view `B0` pins, whatever the whole log says.
