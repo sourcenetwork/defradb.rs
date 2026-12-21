@@ -351,3 +351,77 @@ fn two_nodes_that_worked_apart_converge_on_relationships_and_documents() {
     ]);
     run(actions);
 }
+
+/// An editor besides the writer.
+const EDITOR: u64 = 3;
+
+fn sync_note(node: &str) -> Actions {
+    SyncDocs {
+        collection: "Notes".into(),
+        doc_ids: vec![Text::reference("n")],
+        concurrency: 1,
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn disconnect(from: &str, to: &str) -> Actions {
+    DisconnectPeers {
+        targets: vec![to.into()],
+        common: on(from),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// The revision scenario's order, on db1: the writer, cut off, writes w2 on
+/// w1 while the owner revokes it and an editor who saw the revocation writes
+/// e1 on w1 on db2. db1 takes in the revocation first and judges it (w1 and
+/// w2 stop counting: db1 reads the draft), and only then e1, at w2's height.
+/// db1 reads e1, as db0 and db2 do.
+#[test]
+#[mantra_macros::req_test("defra.acp.documents.order")]
+fn a_node_that_judged_a_revocation_before_a_concurrent_write_reads_what_its_peers_read() {
+    let mut actions = vec![node("db0", 10), node("db1", 11), node("db2", 12)];
+    for name in ["db0", "db1", "db2"] {
+        actions.extend(notes_on(name));
+    }
+    actions.extend([
+        add_note("db0", "draft"),
+        grant("db0", "writer", Some(WRITER), None),
+        grant("db0", "writer", Some(EDITOR), None),
+        grant("db0", "reader", None, Some("db0")),
+        grant("db0", "reader", None, Some("db1")),
+        grant("db0", "reader", None, Some("db2")),
+        connect("db1", "db0"),
+        replicate("db0", "db1"),
+        replicate("db1", "db0"),
+        reads("db1", WRITER, &["draft"]),
+        write("db1", WRITER, "w1"),
+        reads("db0", OWNER, &["w1"]),
+        disconnect("db1", "db0"),
+        revoke("db0", "writer", WRITER),
+        judged("db0"),
+        reads("db0", OWNER, &["draft"]),
+        connect("db2", "db0"),
+        sync_note("db2"),
+        holds_operations("db2", 7),
+        judged("db2"),
+        reads("db2", OWNER, &["draft"]),
+        disconnect("db2", "db0"),
+        write("db2", EDITOR, "e1"),
+        write("db1", WRITER, "w2"),
+        reads("db1", WRITER, &["w2"]),
+        connect("db1", "db0"),
+        holds_operations("db1", 7),
+        judged("db1"),
+        reads("db1", OWNER, &["draft"]),
+        connect("db1", "db2"),
+        sync_note("db1"),
+        judged("db1"),
+        reads("db1", OWNER, &["e1"]),
+        reads("db2", OWNER, &["e1"]),
+    ]);
+    run(actions);
+}
