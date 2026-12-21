@@ -16,5 +16,5 @@ pub(super) const PROPERTIES: &[Property] = &[Property {
     anchor: "crates/foundation/schema/src/cid.rs build_collection_delta, generate_collection_cid_governed, Commitments; crates/foundation/defra-core/src/block_delta.rs CollectionDefinitionDeltaPayload, with_branchable, is_false; crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta_merge, uncarried_commitments",
     model_ref: "BranchableDefinitionIdentity (lake build)",
     tiers: &[Boundary],
-    bound_by: "crates/engine/query/src/sdl_parse/identity_tests.rs an_ungoverned_identity_commits_to_branchability_alone, ungoverned_identities_are_pinned, a_governance_root_changes_the_collection_id; crates/entry-points/defra-node/tests/definition_cids.rs native_definitions_keep_their_ids",
+    bound_by: "crates/engine/query/src/sdl_parse/identity_tests.rs an_ungoverned_identity_commits_to_branchability_alone, ungoverned_identities_are_pinned, a_governance_root_changes_the_collection_id; crates/entry-points/defra-node/tests/integration/definition_cids.rs native_definitions_keep_their_ids",
 }];
