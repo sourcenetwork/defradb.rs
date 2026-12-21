@@ -74,9 +74,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     Property {
         // Leaf sets live with the member trees a node keeps, so they stay
         // bounded, and a split still closes once the writer stops, because
-        // each later version replaces the head a maintainer waits on.
+        // each later version replaces the heads a maintainer waits on.
         family: "View convergence",
-        name: "INV_SetsBounded / PROP_SplitCloses / ListsHeldHead: a writer keeps the sets of its head and the head's parent only (every version under PreserveHistory), a maintainer lists only the head it holds, and the split closes once writes stop, except on a node missing headers",
+        name: "INV_SetsBounded / PROP_SplitCloses / ListsHeldHead: a writer's sweep keeps the sets of its head and the head's parent only (every version under PreserveHistory), a maintainer lists only heads it holds, and the split closes once writes stop, except on a node missing headers when the view is not PreserveHistory",
         axis: Tla,
         anchor: "crates/database/db/src/merge/merge_handler/field_ops.rs",
         model_ref: "MC_ViewLeafSetRetention_{Green,Green_CurrentOnly,Green_Preserve,Red_History,Red_ListUnapplied,Red_StaleAnswer,Red_MissingHeaders}.cfg",

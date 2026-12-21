@@ -26,7 +26,7 @@ Each is a DAG-CBOR map, and each carries its sender's peer ID, its public key an
 over the message's bytes written with the signature empty, under the keys `SenderID`, `Pubkey`
 and `Signature` that `PushLogRequest` and `DocSyncRequest` use (`Signer`): the receiver knows
 which peer sent it. Unlike theirs, the signature is required: a view message without one is
-refused. That is not the
+refused (`defra.view.sync.messages_signed`). That is not the
 version's attestation, which stage 2 leaves out: the versions a message carries are unsigned
 (#4055).
 
