@@ -255,13 +255,14 @@ impl FieldCrdt for LwwField {
     }
 }
 
-/// A non-empty CBOR array whose items are all 32- or 64-bit floats, read
-/// straight into a `Vec<f64>`: the layout of an embedding (a `Float32` field
-/// stores each value in the narrowest width that holds it exactly, so most
-/// items are 5 bytes). The generic path builds a `ciborium::Value` per item,
-/// then a `Vec<Option<f64>>`, then this; the result is the same `Float64Array`.
-/// Anything else (half floats, nulls, integers, trailing bytes) is left to the
-/// generic path.
+/// A non-empty CBOR array whose items are all half-, single- or double-precision
+/// floats, read straight into a `Vec<f64>`: the layout of an embedding (a
+/// `Float32` field stores each value in the narrowest width that holds it
+/// exactly, so `0.0`, `-0.0`, `0.5`, `1.0` and `2.0` are 3-byte binary16 items
+/// and most others are 5-byte binary32 items). The generic path builds a
+/// `ciborium::Value` per item, then a `Vec<Option<f64>>`, then this; the result
+/// is the same `Float64Array`. Anything else (nulls, integers, trailing bytes)
+/// is left to the generic path.
 fn decode_f64_array(bytes: &[u8]) -> Option<Vec<f64>> {
     let (&head, mut rest) = bytes.split_first()?;
     if head >> 5 != 4 {
@@ -286,15 +287,20 @@ fn decode_f64_array(bytes: &[u8]) -> Option<Vec<f64>> {
         }
         _ => return None,
     };
-    // Every item is at least five bytes, so a length the bytes cannot hold is
+    // Every item is at least three bytes, so a length the bytes cannot hold is
     // refused before anything is allocated for it.
-    if len == 0 || rest.len() / 5 < len {
+    if len == 0 || rest.len() / 3 < len {
         return None;
     }
     let mut floats = Vec::with_capacity(len);
     for _ in 0..len {
         let (&tag, tail) = rest.split_first()?;
         match tag {
+            0xf9 => {
+                let (bits, tail) = tail.split_at_checked(2)?;
+                floats.push(f64::from(half::f16::from_be_bytes(bits.try_into().ok()?)));
+                rest = tail;
+            }
             0xfa => {
                 let (bits, tail) = tail.split_at_checked(4)?;
                 floats.push(f64::from(f32::from_be_bytes(bits.try_into().ok()?)));
@@ -357,21 +363,57 @@ mod f64_array_fast_path_tests {
     }
 
     #[test]
+    fn half_float_arrays_take_the_fast_path() {
+        let values = [0.0_f32, -0.0, 0.5, 1.0, 2.0, -1.5, 0.1];
+        let mut bytes = vec![0x80 | values.len() as u8];
+        for value in values {
+            let bits = half::f16::from_f32(value).to_be_bytes();
+            bytes.push(0xf9);
+            bytes.extend_from_slice(&bits);
+        }
+        // `0.1` is not binary16-exact: half widening matches the generic path.
+        let fast = decode_f64_array(&bytes).expect("half-float array takes the fast path");
+        assert_eq!(
+            generic(&bytes),
+            Some(document::NormalValue::Float64Array(fast))
+        );
+    }
+
+    #[test]
+    fn a_stored_float32_vector_with_zeroes_takes_the_fast_path() {
+        let value =
+            document::encoding::normal_value_to_cbor(&document::NormalValue::Float32Array(vec![
+                0.1, 0.0, 0.0,
+            ]))
+            .unwrap();
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&value, &mut bytes).unwrap();
+        // The zeroes are binary16 and the decimal is binary32.
+        assert_eq!(
+            bytes,
+            vec![0x83, 0xfa, 0x3d, 0xcc, 0xcc, 0xcd, 0xf9, 0x00, 0x00, 0xf9, 0x00, 0x00]
+        );
+        let fast = decode_f64_array(&bytes).expect("mixed half-float array takes the fast path");
+        assert_eq!(fast, vec![f64::from(0.1_f32), 0.0, 0.0]);
+        assert_eq!(
+            generic(&bytes),
+            Some(document::NormalValue::Float64Array(fast))
+        );
+    }
+
+    #[test]
     fn anything_else_is_left_to_the_generic_decoder() {
-        // null item, integer item, half-float item, empty array, trailing byte,
-        // and a header promising more items than there are bytes.
+        // null item, integer item, empty array, trailing byte, and a header
+        // promising more items than there are bytes.
         let with_null = [vec![0x82, 0xfa], 1.5f32.to_be_bytes().to_vec(), vec![0xf6]].concat();
         let with_int = [vec![0x82, 0xfa], 1.5f32.to_be_bytes().to_vec(), vec![0x02]].concat();
-        let with_half = vec![0x81, 0xf9, 0x3c, 0x00];
         let empty = vec![0x80];
         let mut trailing = mixed_width_array(3);
         trailing.push(0);
         let mut truncated = mixed_width_array(3);
         truncated[0] = 0x84;
-        let huge = vec![0x9a, 0xff, 0xff, 0xff, 0xff, 0xfa, 0, 0, 0, 0];
-        for bytes in [
-            &with_null, &with_int, &with_half, &empty, &trailing, &truncated, &huge,
-        ] {
+        let huge = vec![0x9a, 0xff, 0xff, 0xff, 0xff, 0xf9, 0, 0];
+        for bytes in [&with_null, &with_int, &empty, &trailing, &truncated, &huge] {
             assert_eq!(decode_f64_array(bytes), None);
         }
     }

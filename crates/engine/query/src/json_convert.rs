@@ -245,6 +245,21 @@ fn nillable_float32_element_array_to_json(arr: &[Option<f32>]) -> Result<JsonVal
     Ok(JsonValue::Array(values?))
 }
 
+/// A `NillableFloat32ElementArray` at the values it stores, preserving null
+/// elements; see [`float32_array_exact_to_json`].
+pub(crate) fn nillable_float32_element_array_exact_to_json(
+    arr: &[Option<f32>],
+) -> Result<JsonValue> {
+    let values: Result<Vec<_>> = arr
+        .iter()
+        .map(|opt| match opt {
+            Some(f) => float64_to_json(f64::from(*f)),
+            None => Ok(JsonValue::Null),
+        })
+        .collect();
+    Ok(JsonValue::Array(values?))
+}
+
 fn bytes_to_json(b: &[u8]) -> Result<JsonValue> {
     Ok(document::encoding::bytes_to_json(b))
 }
@@ -304,6 +319,40 @@ mod tests {
     #[test]
     fn test_float32_to_json_preserves_negative_zero() {
         assert_eq!(float32_to_json(-0.0).unwrap().to_string(), "-0.0");
+    }
+
+    #[test]
+    fn float32_array_exact_to_json_reads_stored_float32_values() {
+        assert_eq!(
+            float32_array_exact_to_json(&[0.1, 0.0]).unwrap(),
+            serde_json::json!([0.100_000_001_490_116_12, 0])
+        );
+        assert_eq!(
+            normal_value_to_json(&NormalValue::Float32Array(vec![0.1, 0.0])).unwrap(),
+            serde_json::json!([0.1, 0])
+        );
+        assert_eq!(
+            float32_array_exact_to_json(&[f32::NAN])
+                .unwrap_err()
+                .to_string(),
+            "json: unsupported value: NaN"
+        );
+    }
+
+    #[test]
+    fn nillable_float32_element_array_exact_keeps_null_and_stored_values() {
+        assert_eq!(
+            nillable_float32_element_array_exact_to_json(&[None, Some(0.1)]).unwrap(),
+            serde_json::json!([null, 0.100_000_001_490_116_12])
+        );
+        assert_eq!(
+            normal_value_to_json(&NormalValue::NillableFloat32ElementArray(vec![
+                None,
+                Some(0.1)
+            ]))
+            .unwrap(),
+            serde_json::json!([null, 0.1])
+        );
     }
 
     #[test]

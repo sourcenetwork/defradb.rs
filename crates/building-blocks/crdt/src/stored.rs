@@ -285,15 +285,11 @@ impl<'a> StoredParts<'a> {
     /// [`materialize`](Self::materialize), decoding only the fields `keep`
     /// accepts. The fields it leaves are counted on the document
     /// ([`Document::unread_fields`]) when they would have read as a value.
-    pub fn materialize_where<C, R>(
-        &self,
-        collection: C,
-        crdts: &R,
-        keep: impl Fn(&str) -> bool,
-    ) -> Option<Document>
+    pub fn materialize_where<C, R, K>(&self, collection: C, crdts: &R, keep: K) -> Option<Document>
     where
         C: Into<Arc<CollectionVersion>>,
         R: PartCrdts + ?Sized,
+        K: Fn(&str) -> bool,
     {
         let mut unread = 0;
         let mut doc = materialize(
