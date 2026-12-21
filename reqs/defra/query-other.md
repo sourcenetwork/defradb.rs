@@ -652,11 +652,13 @@ With PostgreSQL enabled, `defradb start --pg-join-memory-bytes <bytes>` override
 
 An unused `WITH` definition made up of read-only `SELECT` and `VALUES` queries does not change the join result. Parenthesized queries and set operations over those read-only bodies are also allowed. Other parsed bodies, including `INSERT`, `UPDATE`, `SELECT INTO` and `TABLE public.Teams`, fail during statement and portal `Describe` and `Execute` with `42601`, `unsupported SQL: WITH with JOIN`. This rule applies inside parentheses, nested `WITH` definitions, subqueries and both sides of a set operation. Referencing a CTE on either side of a join produces the same error, even if a collection has the same name.
 
-`WHERE` conditions on separate tables may be combined with `AND`. A filter on the nullable side of a `LEFT JOIN` must exclude unmatched rows. See `defra.pg_compat.joins` for the errors on extra `FROM` inputs, invalid `ON` conditions, unsupported predicates, `SELECT DISTINCT` and ordering or fetching from a parenthesized join.
+`WHERE` conditions on separate tables may be combined with `AND`. Each filter uses its own input's column types. Comparing an integer column with `'bad'` fails during both `Describe` and execution (`42601`, `unsupported SQL: invalid integer: bad`), even with `LIMIT 0`. A filter on the nullable side of a `LEFT JOIN` must exclude unmatched rows. See `defra.pg_compat.joins` for the errors on extra `FROM` inputs, invalid `ON` conditions, unsupported predicates, `SELECT DISTINCT` and ordering or fetching from a parenthesized join.
 
 Other unsupported forms fail with `42601`, `unsupported SQL: ` followed by `only simple table references in JOIN` (including a table call such as `Teams(1)`), `<clause> with JOIN` (`ORDER BY`, `HAVING`, `GROUP BY ALL`, `FETCH`, `SELECT INTO`, `QUALIFY`, `TABLESAMPLE`, `alias column list`) or `unsupported JOIN aggregate: <expression>` (including `COUNT(ALL *)`, `FILTER` or `OVER`).
 
 A join result with more than 32,767 columns after wildcard expansion fails at binding with `54011`, `too many columns in JOIN result`. The working memory limit includes generated fetch requests, input rows, the current grouping key alongside retained groups, and encoded rows. Fetching a join input stops at the first row that would exceed the remaining budget, even when the output has a `LIMIT`.
+
+Each input's `WHERE` filter, including escaped values, must fit with its request, the rows collected for it and any rows already held. Filters for separate inputs need not fit simultaneously. This is a limit on charged bytes, not a guarantee about allocator usage.
 
 The generated request and the rows collected for it must fit together. Bounded join inputs stream a collection scan rather than materializing secondary-index results, even for an indexed filter. Document ID point reads remain available. Without `ORDER BY`, results need not follow index order.
 

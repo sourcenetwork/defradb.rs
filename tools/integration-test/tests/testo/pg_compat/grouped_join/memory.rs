@@ -120,6 +120,28 @@ impl Session for Memory {
         )
         .await?;
 
+        // Each value costs 72 KiB after escaping. The wire distinguishes
+        // per-request charging from a combined charge, not buffer lifetimes.
+        let quoted = "\"".repeat(36 * 1024);
+        let join = "SELECT l.label, r.label FROM Labels l JOIN Labels r ON l.bucket = r.bucket";
+        let query = format!(
+            "{join} WHERE l.label IN ('{quoted}', '{padding}0') \
+             AND r.label IN ('{quoted}', '{padding}1')"
+        );
+        assert_eq!(
+            sql(&mut client, &query).await?.rows,
+            [[Some(format!("{padding}0")), Some(format!("{padding}1"))]]
+        );
+        for side in ["l", "r"] {
+            let query = format!("{join} WHERE {side}.label IN ('{quoted}', '{quoted}')");
+            assert_error(
+                sql(&mut client, &query).await,
+                &query,
+                "54000",
+                "JOIN working memory limit exceeded",
+            );
+        }
+
         // The same fetched documents and index fit for a single row or group.
         // The full 24 x 24 product exceeds the budget in either encoder.
         for query in [
