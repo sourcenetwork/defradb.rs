@@ -9,6 +9,31 @@ import Std -- Use Lean's list sum, minimum and maximum as independent answers.
 
 namespace PgGroupedJoin -- Keep the receipt model separate from other proofs.
 
+-- bridge/join.rs validate_with must check the whole unused query before ignoring it.
+inductive Cte where -- Keep only the parts that affect whether a query can be skipped.
+  | read -- A plain SELECT or VALUES.
+  | blocked -- A write, SELECT INTO or unsupported TABLE.
+  | wrapped (inner : Cte) -- Parentheses preserve the entire query.
+  | both (left right : Cte) -- Set operands, or a nested query and its enclosing query.
+
+def Cte.accepts : Cte → Bool -- Check each body as it is visited.
+  | .read => true -- No effect would be lost.
+  | .blocked => false -- Stop at the first refusal.
+  | .wrapped q => q.accepts -- Look through the parentheses.
+  | .both a b => a.accepts && b.accepts -- Neither side may hide a write.
+
+def Cte.leaves : Cte → List Bool -- List the verdicts without any wrappers.
+  | .read => [true] -- One read.
+  | .blocked => [false] -- One refusal.
+  | .wrapped q => q.leaves -- No new leaves.
+  | .both a b => a.leaves ++ b.leaves -- Preserve every body on both sides.
+
+-- This model assumes traversal reaches every nested body. The listener test
+-- join_binding_agrees_on_describe_and_execute checks the Rust visitor's descent.
+-- Given that traversal, acceptance means every leaf is allowed.
+theorem cte_exact (q : Cte) : q.accepts = q.leaves.all id := by
+  induction q <;> simp_all [Cte.accepts, Cte.leaves] -- Joining lists checks both halves.
+
 -- BoundJoin::bind in handler/query_join/bind.rs checks equality before orienting ON.
 inductive Kind where -- Distinguish scalar families that have different operators.
   | number | json | plain (id : Nat) -- Plain types can compare only with themselves.
