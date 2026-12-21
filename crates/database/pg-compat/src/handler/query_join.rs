@@ -105,8 +105,8 @@ impl DefraQueryHandler {
         let mut docs: Vec<Vec<Value>> = Vec::with_capacity(plan.tables.len());
         let mut slice = WorkSlice::default();
         for (idx, (table, mut predicates)) in plan.tables.iter().zip(filters).enumerate() {
-            // Release the query and its temporary predicate before charging
-            // retained documents to the next phase of this statement.
+            // Temporary predicates only overlap request construction. The
+            // request itself stays live while the engine collects rows.
             let response = {
                 let mut scratch = Budget(budget.0);
                 if idx != 0 {
@@ -149,13 +149,25 @@ impl DefraQueryHandler {
                 let fields = build_field_list(plan, idx, group);
                 scratch.debit(fields.capacity())?;
                 let graphql = join_request(table, &predicates, &fields, scratch)?;
+                drop(fields);
+                drop(predicates);
+                let result_bytes = budget.0.saturating_sub(graphql.capacity());
                 debug!(%graphql, "JOIN: querying table");
                 #[cfg(test)]
                 self.join_reads
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                self.execute_graphql(graphql, txn_id, caller).await?
+                let mut request = Self::session_request(query::QueryRequest::new(graphql), caller);
+                request.context = request.context.with_result_memory_bytes(result_bytes);
+                Self::execute_request_on(self.executor.as_ref(), request, txn_id).await?
             };
             if response.has_errors() {
+                if response
+                    .errors
+                    .iter()
+                    .any(|error| error.code() == Some(query::limits::RESULT_MEMORY_EXCEEDED))
+                {
+                    return Err(Budget::exceeded());
+                }
                 let message = super::format_errors(&response.errors);
                 return Err(pg_error("XX000", format!("JOIN input {table}: {message}")));
             }
@@ -174,6 +186,7 @@ impl DefraQueryHandler {
                 budget = Budget(self.join_memory_bytes);
                 continue;
             }
+            // Charge the final post-processed rows to subsequent join phases.
             budget.debit(rows.capacity() * size_of::<Value>())?;
             for row in &rows {
                 slice.step().await;

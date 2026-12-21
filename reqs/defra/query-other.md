@@ -654,7 +654,11 @@ An unused `WITH` definition made up of read-only `SELECT` and `VALUES` queries d
 
 Other unsupported forms fail with `42601`, `unsupported SQL: ` followed by `only simple table references in JOIN` (including a table call such as `Teams(1)`), `<clause> with JOIN` (`ORDER BY`, `HAVING`, `GROUP BY ALL`, `FETCH`, `SELECT INTO`, `QUALIFY`, `TABLESAMPLE`, `alias column list`) or `unsupported JOIN aggregate: <expression>` (including `COUNT(ALL *)`, `FILTER` or `OVER`).
 
-A join result with more than 32,767 columns after wildcard expansion fails at binding with `54011`, `too many columns in JOIN result`. The working memory limit includes generated fetch requests, the current grouping key alongside retained groups, and encoded rows. Repeating a `GROUP BY` column counts each occurrence in the key even though the column is fetched once. Repeated output columns keep their select order, including nulls for unmatched `LEFT JOIN` rows. A null `LIMIT` or `OFFSET` is equivalent to omitting that bound. Unquoted aliases compare case-insensitively; quoted aliases preserve case.
+A join result with more than 32,767 columns after wildcard expansion fails at binding with `54011`, `too many columns in JOIN result`. The working memory limit includes generated fetch requests, input rows, the current grouping key alongside retained groups, and encoded rows. Fetching a join input stops at the first row that would exceed the remaining budget, even when the output has a `LIMIT`.
+
+The generated request and the rows collected for it must fit together. Bounded join inputs stream a collection scan rather than materializing secondary-index results, even for an indexed filter. Document ID point reads remain available. Without `ORDER BY`, results need not follow index order.
+
+Repeating a `GROUP BY` column counts each occurrence in the key even though the column is fetched once. Repeated output columns keep their select order, including nulls for unmatched `LEFT JOIN` rows. A null `LIMIT` or `OFFSET` is equivalent to omitting that bound. Unquoted aliases compare case-insensitively; quoted aliases preserve case.
 
 JOIN output labels fold unquoted aliases to lowercase: `COUNT(*) AS N` returns `n`, while `COUNT(*) AS "N"` returns `N`. Single-table aggregates preserve the spelling `N` in both cases. Quote the alias for a consistent mixed-case label across these query shapes.
 
