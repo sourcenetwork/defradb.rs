@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 
 /// The field list of the query that fills `view`'s cache, from its stored
 /// source `query` (a Select JSON).
-pub(crate) fn cache_selection(view: &CollectionVersion, query: &Value) -> Result<String> {
+pub fn cache_selection(view: &CollectionVersion, query: &Value) -> Result<String> {
     let inner = relation_selections(query)?;
     let fields: Vec<String> = view
         .fields
@@ -38,7 +38,7 @@ fn relation_selections(query: &Value) -> Result<RapidHashMap<&str, String>> {
     let source_fields = query
         .get("Fields")
         .and_then(Value::as_array)
-        .ok_or_else(|| Error::Other("view QuerySource.Query missing 'Fields' array".to_string()))?;
+        .ok_or(Error::MissingSourceFields)?;
     let mut selections = RapidHashMap::new();
     for field in source_fields {
         let Some(inner) = field.get("Fields").and_then(Value::as_array) else {

@@ -77,6 +77,7 @@ crates/
 │   ├── replication-filter/ # Query-filter-backed replication matcher
 │   ├── pinc/               # The pinc transport: endpoint, hubs, topics, stream protocols
 │   ├── p2p/                # P2P sync engine: coordinator, replication, KMS topics
+│   ├── views/              # Views: builds, generations and stored output
 │   ├── kms/                # DEK generation, wrapping, and distribution under NAC/DAC
 │   └── pg-compat/          # Postgres wire protocol compatibility
 ├── engine/

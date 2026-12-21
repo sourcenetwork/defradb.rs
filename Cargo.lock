@@ -3090,6 +3090,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "views",
  "web-time",
  "workers",
  "zanzibar",
@@ -11412,6 +11413,22 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "views"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "datastore",
+ "lens",
+ "query",
+ "rapidhash",
+ "schema",
+ "serde_json",
+ "storage",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "wait-timeout"

@@ -1,0 +1,28 @@
+[package]
+name = "views"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Views: their builds, generations and stored output"
+
+[lib]
+bench = false
+
+[dependencies]
+datastore = { path = "../../engine/datastore" }
+lens = { path = "../../foundation/lens", default-features = false }
+query = { path = "../../engine/query" }
+schema = { path = "../../foundation/schema" }
+storage = { path = "../../engine/storage" }
+
+async-trait.workspace = true
+bytes.workspace = true
+rapidhash.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

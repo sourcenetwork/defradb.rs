@@ -823,3 +823,12 @@ impl From<crate::merge::MergeError> for Error {
 #[cfg(test)]
 #[path = "../../tests/error/query_boundary.rs"]
 mod query_boundary_tests;
+
+impl From<views::Error> for Error {
+    fn from(error: views::Error) -> Self {
+        match error {
+            views::Error::Datastore(source) => Self::Datastore(source),
+            other => Self::Other(other.to_string()),
+        }
+    }
+}
