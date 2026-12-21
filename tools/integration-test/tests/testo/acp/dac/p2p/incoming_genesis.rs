@@ -4,7 +4,7 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
-    BlocksAbsent, DeleteDACActorRelationship, GenesisReadAccessSpec, NewNode, Request, UpdateDoc,
+    DeleteDACActorRelationship, GenesisReadAccessSpec, NewNode, Request, UpdateDoc,
     WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
@@ -42,6 +42,33 @@ resources:
     - actor
 "#;
 
+const WRITER_POLICY: &str = r#"
+name: test
+description: a policy with reader and writer relations
+resources:
+- name: users
+  permissions:
+  - name: read
+    expr: reader
+  - name: update
+    expr: writer
+  - name: delete
+    expr: writer
+  relations:
+  - name: reader
+    types:
+    - actor
+  - name: writer
+    types:
+    - actor
+  - name: admin
+    manages:
+    - reader
+    - writer
+    types:
+    - actor
+"#;
+
 fn on(node: &str) -> Common {
     Common {
         node: Some(node.into()),
@@ -56,10 +83,8 @@ fn as_seed(node: &str, seed: Option<u64>) -> Common {
     }
 }
 
-/// db0 signs, replicates to db1, and its owner adds one document `doc`
-/// carrying `fields`; the case ends once db1 merged it. db1's host opts
-/// `Users` in with `access`.
-fn replicated(access: Option<Box<GenesisReadAccessSpec>>, fields: Value) -> Vec<Actions> {
+/// Two signing nodes with matching `policy` and a `Users` collection on each.
+fn pair(access: Option<Box<GenesisReadAccessSpec>>, policy_yaml: &str) -> Vec<Actions> {
     let mut actions: Vec<Actions> = vec![
         NewNode {
             node_identity_seed: Some(0),
@@ -83,7 +108,7 @@ fn replicated(access: Option<Box<GenesisReadAccessSpec>>, fields: Value) -> Vec<
     for (node, policy) in [("db0", "policy0"), ("db1", "policy1")] {
         actions.extend([
             AddDACPolicy {
-                policy: POLICY.into(),
+                policy: policy_yaml.into(),
                 expected_data: json!({ "policyID": m::nonempty_string() }),
                 common: Common {
                     capture: captures([(policy, "/policyID")]),
@@ -112,6 +137,14 @@ fn replicated(access: Option<Box<GenesisReadAccessSpec>>, fields: Value) -> Vec<
             .into(),
         ]);
     }
+    actions
+}
+
+/// db0 signs, replicates to db1, and its owner adds one document `doc`
+/// carrying `fields`; the case ends once db1 merged it. db1's host opts
+/// `Users` in with `access`.
+fn replicated(access: Option<Box<GenesisReadAccessSpec>>, fields: Value) -> Vec<Actions> {
+    let mut actions = pair(access, POLICY);
     actions.extend([
         AddReplicator {
             target: "db1".into(),
@@ -265,6 +298,81 @@ fn a_replica_checks_updates_against_its_owner_policy() {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn a_replica_refuses_a_replicated_non_owner_update() {
+    let mut actions = pair(None, WRITER_POLICY);
+    actions.extend([
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Alice" })),
+            common: Common {
+                capture: captures([("doc", "/docID")]),
+                ..as_seed("db0", Some(OWNER))
+            },
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("doc")),
+            common: Common {
+                capture: captures([("head0", "/cid")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDACActorRelationship {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            relation: "writer".into(),
+            target_identity_seed: Some(FOREIGN),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db0", Some(OWNER)),
+            ..Default::default()
+        }
+        .into(),
+        UpdateDoc {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            doc_map: json!({ "name": "Mallory" }),
+            common: as_seed("db0", Some(FOREIGN)),
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("doc")),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddReplicator {
+            target: "db1".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        WaitForPeersEvents {
+            replicator_completed: Some("db1".into()),
+            millis: Some(30_000),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("doc")),
+            cid: Some(Text::reference("head0")),
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        reads(Some(OWNER), json!([{ "name": "Alice" }])),
+        reads(Some(FOREIGN), json!([])),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
 fn an_unsigned_replica_is_refused_on_a_local_acp_node() {
     let actions: Vec<Actions> = vec![
         NewNode {
@@ -342,10 +450,7 @@ fn an_unsigned_replica_is_refused_on_a_local_acp_node() {
         .into(),
         WaitForSync {
             doc_id: Some(Text::reference("unsigned")),
-            common: Common {
-                capture: captures([("unsignedHead", "/cid")]),
-                ..on("db0")
-            },
+            common: on("db0"),
             ..Default::default()
         }
         .into(),
@@ -362,15 +467,15 @@ fn an_unsigned_replica_is_refused_on_a_local_acp_node() {
             ..Default::default()
         }
         .into(),
-        BlocksAbsent {
-            cids: vec![Text::reference("unsignedHead")],
-            common: on("db1"),
-            ..Default::default()
-        }
-        .into(),
+        reads(Some(OWNER), json!([])),
+        reads(None, json!([])),
         Request {
-            request: Text::from("query { Users { name } }"),
-            expected_data: json!({ "Users": [] }),
+            request: Text::concat([
+                "query { _commits(docID: \"".into(),
+                Text::reference("unsigned"),
+                "\") { cid } }".into(),
+            ]),
+            expected_data: json!({ "_commits": m::length(0) }),
             common: as_seed("db1", Some(OWNER)),
             ..Default::default()
         }

@@ -463,6 +463,7 @@ fn a_local_provider_registers_a_replica_without_opting_it_in() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
 fn a_signing_local_provider_registers_the_signer_of_a_create_without_a_creator() {
     workers::block_on(async {
         let receiver = local_receiver(None).await;
@@ -621,7 +622,7 @@ fn a_local_provider_keeps_a_restored_owner_instead_of_registering_the_genesis_si
 
         assert_eq!(
             receiver
-                .receive_restore(&source, &doc, &genesis, &signer.did)
+                .receive_restore(&source, &doc, &genesis, signer.did.as_str())
                 .await,
             MergeOutcome::Merged
         );
