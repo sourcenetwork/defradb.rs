@@ -111,6 +111,9 @@ pub struct CompositeMergeState {
     /// A counter operation on another version was translated onto the active
     /// representation. Its value must be stored there, not migrated again.
     pub(crate) active_result: bool,
+    /// The block is refused and kept apart: its record, its verdict and the
+    /// document rebuilt without it commit, and it is no head.
+    pub(crate) kept_apart: bool,
 }
 
 impl CompositeMergeState {
@@ -803,6 +806,10 @@ where
         };
 
         match process_result {
+            Ok(Some(outcome)) if state.kept_apart => {
+                txn.force_commit().await?;
+                Ok(outcome)
+            }
             Ok(Some(outcome)) => {
                 txn.force_discard()?;
                 let applied_skip = matches!(

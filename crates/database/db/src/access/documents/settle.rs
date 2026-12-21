@@ -2,7 +2,8 @@
 //! the same steps on write and on merge. Its record is kept, the whole
 //! document judged, and the document rebuilt from its valid blocks unless
 //! the block simply added itself to them and no stored block's data is left
-//! out of them.
+//! out of them. A peer's block refused for its author's standing is kept
+//! apart; any other refusal fails the write or the merge.
 
 use cid::Cid;
 use defra_core::block::Block;
@@ -73,18 +74,28 @@ async fn uncounted_data(
     Ok(false)
 }
 
+/// What settling a block did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Settled {
+    /// The document was rebuilt from its valid blocks.
+    pub(crate) rebuilt: bool,
+    /// A peer's block refused for its author's standing in what it pins,
+    /// kept apart: no head, never counting, judged again with its document.
+    /// The text the merge skips it with.
+    pub(crate) kept_apart: Option<String>,
+}
+
 impl<S> DB<S>
 where
     S: Store,
 {
     /// Keep the record of `incoming`, judge its document, and make the
-    /// document's state the merge of its valid blocks; whether it was
-    /// rebuilt from them.
+    /// document's state the merge of its valid blocks.
     pub(crate) async fn settle_block(
         &self,
         systemstore: &datastore::NamespaceView,
         incoming: Incoming<'_>,
-    ) -> Result<bool> {
+    ) -> Result<Settled> {
         settle(
             systemstore,
             incoming,
@@ -102,7 +113,7 @@ pub(crate) async fn settle(
     incoming: Incoming<'_>,
     requests: Option<&crate::owed::Requests>,
     release: Option<&Release>,
-) -> Result<bool> {
+) -> Result<Settled> {
     {
         let stores = Stores::of(systemstore);
         let record = BlockRecord::of(
@@ -143,7 +154,33 @@ pub(crate) async fn settle(
             cid: incoming.cid.to_string(),
             reason,
         };
+        // Another block moved in or out of the refused set: the document's
+        // heads follow once its owed judgement runs, which this transaction,
+        // writing heads of its own, leaves to that work.
+        if judged
+            .refusals_changed
+            .iter()
+            .any(|cid| *cid != incoming.cid)
+        {
+            super::owed::owe_judgement(
+                systemstore,
+                incoming.policy_id,
+                incoming.doc_id,
+                requests,
+            )
+            .await?;
+        }
+        let mut kept_apart = None;
         match judged.outcome(&incoming.cid) {
+            // Only standing depends on the records, which a fork can change:
+            // the block is kept apart and judged again with its document.
+            Some(Outcome::Refused(refusal @ Refusal::NoStanding)) if !incoming.local => {
+                super::apart::keep(systemstore, incoming.doc_short_id, &incoming.cid).await?;
+                kept_apart = Some(format!(
+                    "{}; it is kept apart and judged again when the policy's records change",
+                    refused(reason(refusal))
+                ));
+            }
             Some(Outcome::Refused(refusal)) => return Err(refused(reason(refusal))),
             Some(Outcome::Waiting(_)) if incoming.local => {
                 return Err(refused(
@@ -198,6 +235,9 @@ pub(crate) async fn settle(
                 .await?;
             }
         }
-        Ok(rebuilt)
+        Ok(Settled {
+            rebuilt,
+            kept_apart,
+        })
     }
 }

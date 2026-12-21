@@ -26,6 +26,10 @@ pub(crate) struct DocumentJudged {
     /// which wait for it to count and for their signer to write it) may now
     /// be judged.
     pub(crate) released: bool,
+    /// The blocks judged before that became refused, or stopped being
+    /// refused: the document's heads follow them once its owed judgement
+    /// runs.
+    pub(crate) refusals_changed: Vec<Cid>,
 }
 
 impl DocumentJudged {
@@ -76,6 +80,7 @@ pub(crate) async fn records(
 const VALID: &[u8] = b"v";
 const VOID: &[u8] = b"x";
 const WAITING: &[u8] = b"w";
+const REFUSED: &[u8] = b"r";
 
 fn verdict_bytes(outcome: &Outcome<AcpDomain>) -> Vec<u8> {
     match outcome {
@@ -86,8 +91,14 @@ fn verdict_bytes(outcome: &Outcome<AcpDomain>) -> Vec<u8> {
             }
             bytes
         }
-        Outcome::Waiting(_) | Outcome::Refused(_) => WAITING.to_vec(),
+        Outcome::Waiting(_) => WAITING.to_vec(),
+        Outcome::Refused(_) => REFUSED.to_vec(),
     }
+}
+
+/// Whether a kept verdict says the block is refused, kept apart.
+pub(crate) fn refused(verdict: &[u8]) -> bool {
+    verdict.starts_with(REFUSED)
 }
 
 /// The blocks of `doc_id` kept as valid.
@@ -194,11 +205,15 @@ pub(crate) async fn judge_document(
     let (judgement, _, _) = judgement_of(stores, policy_id, doc_id).await?;
     let before = valid_blocks(stores, policy_id, doc_id).await?;
     let mut left_waiting = false;
+    let mut refusals_changed = Vec::new();
     for (cid, outcome) in &judgement.blocks {
         let wanted = verdict_bytes(outcome);
         let had = kept(stores, policy_id, doc_id, cid).await?;
         if had.as_deref() != Some(wanted.as_slice()) {
             left_waiting |= had.as_deref().is_some_and(|had| had.starts_with(WAITING));
+            if had.as_deref().is_some_and(|had| refused(had) != refused(&wanted)) {
+                refusals_changed.push(*cid);
+            }
             stores
                 .systemstore
                 .set(&keys::verdict(policy_id, doc_id, cid), &wanted)
@@ -216,6 +231,7 @@ pub(crate) async fn judge_document(
         before,
         after,
         released,
+        refusals_changed,
     })
 }
 

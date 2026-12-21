@@ -79,7 +79,11 @@ where
                 }
             }
             self.handle_deletion(datastore, context, collection).await?;
-            if !collection.schema().chunked_fields.is_empty() {
+            // Under a policy judged by its log the delete may stop counting,
+            // so the chunks stay, hidden while the parent does not exist.
+            if !collection.schema().chunked_fields.is_empty()
+                && self.db.judged_policy(collection).is_none()
+            {
                 let removed = crate::chunk::rebuild::remove_all(
                     &self.db,
                     datastore,

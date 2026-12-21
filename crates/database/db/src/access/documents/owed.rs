@@ -234,6 +234,7 @@ async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<DocumentError>>
                 continue;
             };
             let judged = judge_document(&stores, &policy.id, &doc_id).await?;
+            super::apart::align(&stores, &policy.id, &doc_id, doc, &judged).await?;
             release_on_commit(&systemstore, plan.release.as_ref(), &judged, &doc_id).await?;
             if judged.changed() || super::rebuild::waiting(&systemstore, &doc_id).await? {
                 let outcome = rebuild(

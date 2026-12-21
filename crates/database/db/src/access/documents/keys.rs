@@ -46,3 +46,13 @@ pub(crate) fn key_wait(doc_id: &str) -> Vec<u8> {
 pub(crate) fn void(doc_id: &str, cid: &cid::Cid) -> Vec<u8> {
     format!("/acp/void/{doc_id}/{cid}").into_bytes()
 }
+
+/// `/acp/apart/<doc short ID>/`: the refused blocks of a document kept
+/// apart, no heads of it, sent to peers with it.
+pub(crate) fn apart_blocks(doc_short_id: u64) -> Vec<u8> {
+    format!("/acp/apart/{doc_short_id:020}/").into_bytes()
+}
+
+pub(super) fn apart(doc_short_id: u64, cid: &cid::Cid) -> Vec<u8> {
+    format!("/acp/apart/{doc_short_id:020}/{cid}").into_bytes()
+}

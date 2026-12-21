@@ -232,6 +232,25 @@ where
             }
         }
 
+        // A refused block kept apart is no head of its document, but goes to
+        // peers with it, as a void block does.
+        let judged = self
+            .db
+            .find_collection_by_root_id(doc_ref.collection_short_id)
+            .is_some_and(|collection| self.db.judged_policy(&collection).is_some());
+        if judged {
+            let apart = crate::access::documents::apart::kept_apart(&systemstore, doc_short_id)
+                .await
+                .map_err(|e| {
+                    p2p::error::Error::HeadProvider(format!("kept-apart lookup failed: {e}"))
+                })?;
+            for cid in apart {
+                if !cids.contains(&cid) {
+                    cids.push(cid);
+                }
+            }
+        }
+
         Ok(cids)
     }
 

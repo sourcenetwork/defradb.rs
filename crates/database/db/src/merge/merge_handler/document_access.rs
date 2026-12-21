@@ -1,7 +1,9 @@
 //! A replicated composite of a document under a document policy, judged with
 //! its document as a local write is (`access::documents`): refused when it
-//! is unsigned, attested by another node, or refused by the rules; stored
-//! otherwise, its document's state then made the merge of its valid blocks.
+//! is unsigned, attested by another node, or refused by the rules for a
+//! reason no record can change; kept apart, committed with no head, when its
+//! author lacks standing in what it pins; stored otherwise, its document's
+//! state then made the merge of its valid blocks.
 
 use super::composite::{CompositeMergeContext, CompositeMergeState};
 use super::*;
@@ -88,6 +90,13 @@ where
             )
             .await;
         match settled {
+            Ok(crate::access::documents::Settled {
+                kept_apart: Some(reason),
+                ..
+            }) => {
+                state.kept_apart = true;
+                Ok(Some(MergeOutcome::terminal_skip(reason)))
+            }
             Ok(_) => {
                 if self.db.options().auto_finalize
                     && crate::access::documents::auto_stamp::wants_stamp(context.block)

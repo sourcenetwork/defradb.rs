@@ -7,9 +7,12 @@
 //! through the same function, and again as owed work when the log withdraws
 //! something. When the set of valid blocks changes, the document's state is
 //! rebuilt by replaying its valid blocks, its indexes following the
-//! difference. A refused block is never stored.
+//! difference. A peer's block refused for its author's standing in what it
+//! pins is kept apart (`apart`), since the records can change that; any
+//! other refused block is never stored.
 
 mod announce;
+pub(crate) mod apart;
 pub(crate) mod auto_stamp;
 mod error;
 mod explain;
@@ -27,5 +30,5 @@ mod write;
 pub use error::DocumentError;
 pub use explain::{Awaited, BlockExplained, DocumentExplained};
 pub(crate) use judge::is_void;
-pub(crate) use settle::Incoming;
+pub(crate) use settle::{Incoming, Settled};
 pub(crate) use wait::{missing, Missing};
