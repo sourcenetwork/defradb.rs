@@ -30,4 +30,8 @@ pub struct PolicyRevisionInfo {
     pub owner: String,
     #[serde(rename = "State")]
     pub state: RevisionState,
+    /// Another held revision follows the one this follows: the owner forked
+    /// the policy here, and the fork rule settled which side is in force.
+    #[serde(rename = "Forked", default, skip_serializing_if = "std::ops::Not::not")]
+    pub forked: bool,
 }

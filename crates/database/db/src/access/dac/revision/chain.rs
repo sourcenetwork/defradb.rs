@@ -46,6 +46,10 @@ impl PolicyChain {
                 follows: revision.body.follows.map(|f| f.to_string()),
                 owner: revision.body.owner.clone(),
                 state: self.state(cid),
+                forked: revision
+                    .body
+                    .follows
+                    .is_some_and(|follows| self.chain.forks().contains_key(&follows)),
             })
             .collect();
         infos.sort_by_key(|info| {
