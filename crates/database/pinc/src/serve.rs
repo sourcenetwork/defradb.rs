@@ -20,7 +20,7 @@ use super::endpoint::{Node, REPLY_DEADLINE};
 use super::inbound_budget::{InboundLease, PeerShare};
 use super::protocol_stream::{bridge, HANDLER_SEND_AHEAD};
 use super::services::{self, Service};
-use super::stream_protocols::{InboundStream, ProtocolRequest, Registered};
+use super::stream_protocols::{InboundStream, ProtocolRequest, ProtocolStreamLease, Registered};
 use super::token::PincResponseToken;
 use super::wire;
 
@@ -50,7 +50,7 @@ where
             let server = Rc::clone(&self);
             let share = Arc::clone(&share);
             let conn = connection.clone();
-            let spawned = self.spawn(async move {
+            let spawned = self.spawn_inline(async move {
                 server.serve_stream(conn, serial, &share, send, recv).await;
             });
             if spawned.is_none() {
@@ -109,6 +109,22 @@ where
                 return;
             }
         };
+        let stream_lease = match (defra, embedder) {
+            (None, Some(registered)) => match registered.acquire_stream(&peer_id) {
+                Some(lease) => Some(lease),
+                None => {
+                    debug!(
+                        %peer_id,
+                        tag = %String::from_utf8_lossy(&tag),
+                        "stream protocol per-peer stream limit reached"
+                    );
+                    recv.stop(RESET_BUSY).await;
+                    send.reset(RESET_BUSY).await;
+                    return;
+                }
+            },
+            _ => None,
+        };
         let Some((payload, lease)) = self.admit(&peer_id, share, service, &mut recv).await else {
             return;
         };
@@ -133,6 +149,7 @@ where
                     recv,
                     payload,
                     lease,
+                    stream_lease,
                 )
                 .await;
             }
@@ -491,6 +508,7 @@ async fn serve_protocol<H>(
     recv: RecvStream<H>,
     request: Vec<u8>,
     lease: InboundLease,
+    stream_lease: Option<ProtocolStreamLease>,
 ) where
     H: Hosted,
 {
@@ -498,7 +516,7 @@ async fn serve_protocol<H>(
     let (send, recv, pump_send, pump_recv, cancel) = bridge(send, recv, HANDLER_SEND_AHEAD);
     let mut stream = InboundStream {
         peer: peer.clone(),
-        request: ProtocolRequest::new(request, lease),
+        request: ProtocolRequest::new(request, lease, stream_lease),
         deadline: Instant::now() + deadline,
         send,
         recv,

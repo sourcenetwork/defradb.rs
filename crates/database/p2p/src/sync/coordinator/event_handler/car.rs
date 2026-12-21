@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::message::CarFetchRequest;
 use crate::sync::car::{
     collect_exact_blocks, collect_missing_region, decode_car, decode_car_oversized,
-    encode_car_response, CarCollectOutcome,
+    encode_car_response, CarCollectOutcome, MAX_PRESENT_CIDS,
 };
 use crate::sync::coordinator::SyncCoordinator;
 use crate::transport::{DynResponseToken, P2PTransport, PeerId};
@@ -67,6 +67,7 @@ impl SyncCoordinator {
             recursive = request.recursive,
             max_depth = ?request.max_depth,
             have_count = request.have_cids.len(),
+            present_count = request.present_cids.len(),
             requested_count = request.wanted_cids.len(),
             has_token = token.is_some(),
             "CAR handler: collecting blocks"
@@ -77,15 +78,24 @@ impl SyncCoordinator {
                 self.manager.blockstore().inner().as_ref(),
                 &response_roots,
                 &request.have_cids,
+                &request.present_cids,
                 request.max_depth,
             )
             .await?
         } else {
-            collect_exact_blocks(
-                self.manager.blockstore().inner().as_ref(),
-                &request.wanted_cids,
-            )
-            .await?
+            let present: rapidhash::RapidHashSet<Cid> = request
+                .present_cids
+                .iter()
+                .take(MAX_PRESENT_CIDS)
+                .copied()
+                .collect();
+            let wanted: Vec<Cid> = request
+                .wanted_cids
+                .iter()
+                .copied()
+                .filter(|cid| !present.contains(cid))
+                .collect();
+            collect_exact_blocks(self.manager.blockstore().inner().as_ref(), &wanted).await?
         };
         let truncated = collected.truncated();
         let collected_count = collected.blocks.len();

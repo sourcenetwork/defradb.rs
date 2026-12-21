@@ -200,7 +200,7 @@ impl crate::database::DB {
     /// activates no chunk collection of its own, and is refused as
     /// `ensure_admin_changeable` refuses, but an import restores the node the
     /// backup was taken from, chunk collections and all.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     pub(crate) async fn stage_restored_collection_version(
         &self,
         txn: &DbTxn,
@@ -858,7 +858,7 @@ impl DeleteCatalog for DbTxn {
 
     fn stage(&self, id: &str, removed_name: Option<&str>, head: Option<(cid::Cid, u64)>) {
         if let Some(name) = removed_name {
-            self.uncache_collection(name);
+            self.forget_collection(name, id);
         }
         if let Some((cid, height)) = head {
             self.stage_schema_head(id, cid, height);

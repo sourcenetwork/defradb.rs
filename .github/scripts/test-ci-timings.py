@@ -19,13 +19,16 @@ STACK = {**GATE, "Lint (default)": {}, "Dependency checks": {}, "Docs": {}}
 WASM = {**GATE, "Testo (in-process)": {}, "WASM Build Check": {}}
 FULL = {**GATE, "Testo (in-process)": {}, "Testo (go-http)": {}, "Testo (rust-http)": {},
         "Legacy integration binaries": {}}
-# A single pull request after it: no testo and no lint, nothing that compiles.
-SINGLE = {**GATE, "Format and scripts": {}}
+# A single pull request after it: no testo and no lint; the CAR sample is its
+# only build.
+SINGLE = {**GATE, "Format and scripts": {}, "CAR format check": {}}
+# A CAR-format label before the rollout: the only run that named no other job.
+CAR = {**GATE, "CAR format check": {}}
 
 
 class Grouping(unittest.TestCase):
-    def group(self, jobs, single_pr_ci, event="pull_request", branch="fredcarle/feat/a-change"):
-        return timings.workflow_group("ci.yml", event, jobs, single_pr_ci, branch)
+    def group(self, jobs, single_pr_ci, event="pull_request", branch="fredcarle/feat/a-change", car_on_pr=True):
+        return timings.workflow_group("ci.yml", event, jobs, single_pr_ci, branch, car_on_pr)
 
     def test_ordinary_runs_before_the_rollout_keep_their_old_group(self):
         # The in-process lane was every ordinary run's, so it says nothing about a
@@ -34,10 +37,24 @@ class Grouping(unittest.TestCase):
         self.assertEqual(self.group(STACK, False), "CI / stack")
         self.assertEqual(self.group(WASM, False), "CI / labelled PR")
         self.assertEqual(self.group(FULL, False), "CI / full PR")
+        # Before CAR format check ran on every pull request, seeing it alone
+        # still meant a ci:car-format label.
+        self.assertEqual(self.group(CAR, False, car_on_pr=False), "CI / labelled PR")
 
     def test_a_single_pull_request_is_its_own_group(self):
         self.assertEqual(self.group(SINGLE, True), "CI / single PR")
         self.assertEqual(self.group({**SINGLE, "Testo (in-process)": {}}, True), "CI / labelled PR")
+
+    def test_a_ci_fast_label_is_labelled_though_it_names_no_lane(self):
+        # ci:fast runs only the fast checks: no testo and no optional job.
+        fast = {**SINGLE, "Lint (default)": {}, "Dependency checks": {}, "Docs": {}, "OpenAPI snapshot": {}}
+        self.assertEqual(self.group(fast, True), "CI / labelled PR")
+
+    def test_a_car_format_label_stays_labelled_until_car_runs_on_every_pull_request(self):
+        # Between the single-PR rollout and CAR-on-every-PR, ci:car-format was
+        # the only job such a run named, so CAR format check alone is labelled.
+        self.assertEqual(self.group(CAR, True, car_on_pr=False), "CI / labelled PR")
+        self.assertEqual(self.group(CAR, True), "CI / single PR")
 
     def test_an_unlabelled_batch_is_not_a_labelled_pull_request(self):
         # A batch's branch runs the in-process lane without any ci: label.
