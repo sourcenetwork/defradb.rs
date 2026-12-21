@@ -131,7 +131,7 @@ async fn node_serving(
     actor: EmbeddedVeraActor,
     policies: Vec<EmbeddedVeraPolicy>,
 ) -> (Node, std::net::SocketAddr) {
-    let node = starting(directory, actor, policies, Some(([127, 0, 0, 1], 0).into()))
+    let node = starting(directory, actor, policies, Some(edge::testing::reserved_loopback()))
         .await
         .expect("hosted node");
     let rpc = node.embedded_vera_rpc_addr().expect("bound RPC listener");
@@ -179,7 +179,7 @@ async fn starting_with(
                 devices: Vec::new(),
             },
             device: defra_node::EmbeddedVeraDevice::Alone,
-            listen: "127.0.0.1:0".parse().expect("address"),
+            listen: edge::testing::reserved_loopback(),
             dialable: None,
             start_deadline: Duration::from_secs(60),
             stop_deadline: Duration::from_secs(30),
@@ -558,7 +558,7 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
                     devices: Vec::new(),
                 },
                 device: defra_node::EmbeddedVeraDevice::Alone,
-                listen: "127.0.0.1:0".parse().expect("address"),
+                listen: edge::testing::reserved_loopback(),
                 dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),

@@ -27,7 +27,8 @@ pub(in crate::host) async fn stopped_hybrid_holder(
         switching: Some(Switching::new(creator.clone(), Vec::new())),
     };
     settings.transport.device = Some(creator_seed.clone());
-    let host = HostedNode::start_serving(settings, Some("127.0.0.1:0".parse().unwrap()), edge)
+    let host =
+        HostedNode::start_serving(settings, Some(edge::testing::reserved_loopback()), edge)
         .await
         .expect("active host");
 
