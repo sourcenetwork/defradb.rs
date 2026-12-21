@@ -179,7 +179,7 @@ jobs:
     # Full normal-release compilation is retained on a cache miss.
     timeout-minutes: 90
     env:
-      VERA_RUNTIME_REVISION: ${{ inputs.vera_revision || 'f846dbf510b4aac91f045c45c87619f3b9af6969' }}
+      VERA_RUNTIME_REVISION: ${{ inputs.vera_revision || 'cec1b85dfd0d59013c15975f42cbc41c8fcaadf0' }}
       PROFILE: ${{ matrix.profile }}
     steps:
       # Routes actions/cache and rust-cache to RunsOn's S3 cache.
@@ -212,6 +212,14 @@ jobs:
           cache-targets: true
           cache-workspace-crates: true
           workspaces: . -> .native/consumer-cache/defra-target
+      - uses: ./.github/actions/cargo-deps
+        with:
+          # The key includes the pinned vera.rs lockfile, so main saves its own;
+          # the two profiles of the nightly share one key.
+          save: ${{ github.ref == 'refs/heads/main' && matrix.profile == 'release' }}
+          lockfiles: |
+            Cargo.lock
+            .native/vera/Cargo.lock
       - name: Restore pinned Vera release runtime
         id: runtime
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

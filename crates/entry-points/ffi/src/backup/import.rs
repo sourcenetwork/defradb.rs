@@ -97,6 +97,7 @@ pub unsafe fn backup_import_with(
                 }
                 db::backup::Reading::Encrypted(identities) => {
                     let mut plain = db::backup::decrypt(
+                        database.pool(),
                         std::path::PathBuf::from(&filepath),
                         identities,
                     );
