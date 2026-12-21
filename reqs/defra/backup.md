@@ -259,7 +259,7 @@ A backup's encryption keys come before the blocks that decrypt with them (`defra
 
 - **Parents:** ["defra.backup.car.import"]
 
-A JSON backup, from an older version or from Go — a file whose first non-whitespace byte is `{` or `[` — fails with ``the file is a JSON backup, which this version no longer imports: convert a Go DefraDB node's store with `defradb-convert <go-root> -o <file.car>` and import the backup it writes``, and nothing is written. Any other file that is not a backup fails with `the file is not a DefraDB backup`, and nothing is written.
+A JSON backup, from an older version or from Go — a file whose first non-whitespace byte is `{` or `[` — fails with ``the file is a JSON backup, which this version no longer imports: convert a Go DefraDB node's store with `defradb-convert <go-root> -o <file.car>` and import the backup it writes``, and no backup content is written: no collection, document or backup record is stored. Any other file that is not a backup fails with `the file is not a DefraDB backup`, and no backup content is written.
 
 # `defra.backup.car.import.size`: A node may cap the size of an import over HTTP
 
