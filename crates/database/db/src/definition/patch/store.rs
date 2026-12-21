@@ -2,10 +2,7 @@ use super::*;
 use std::sync::Arc;
 use storage::corekv::{OnAbort, OnCommit};
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Create and store a new schema version from a validated patched schema.
     ///
     /// Handles unique index creation, CID generation, placeholder/pending
@@ -14,7 +11,7 @@ where
     /// passes the result to [`Self::after_version_stored`].
     pub(crate) async fn store_new_version(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         mut new_schema: CollectionVersion,
         old_schema: &CollectionVersion,
         context: &defra_core::RequestContext,
@@ -460,6 +457,9 @@ where
             // 3. Update /collection/name/{name} - only point to new version if it's active.
             // If new version is inactive, keep name pointing to old version (which stays active).
             if new_schema.is_active {
+                // The source of the patch can be an inactive sibling. The
+                // name handoff retires the collection's current claim.
+                crate::database::action::retire_active_refresh(&systemstore, collection_id).await?;
                 systemstore
                     .set(&name_key.bytes(), new_version_id.as_bytes())
                     .await
@@ -627,7 +627,7 @@ where
     /// policy before its retained documents are registered.
     async fn register_retained_documents_for_binding(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         old_schema: &CollectionVersion,
         new_schema: &CollectionVersion,
         context: &defra_core::RequestContext,
@@ -728,7 +728,7 @@ where
     async fn create_cross_collection_one_to_one_indexes(
         &self,
         context: &defra_core::RequestContext,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         just_patched: &CollectionVersion,
     ) -> Result<()> {
         // Candidates are the other active versions as this transaction sees

@@ -1,7 +1,8 @@
 pub(crate) mod aggregate;
+mod catalog;
 mod ddl;
 pub(crate) mod dml;
-mod expr;
+pub(crate) mod expr;
 pub(crate) mod join;
 mod params;
 pub(crate) mod set_ops;
@@ -17,10 +18,14 @@ use sqlparser::parser::Parser;
 use crate::error::PgCompatError;
 use crate::metadata::ParsedForeignKey;
 
-pub use params::{
-    count_params, escape_graphql_string, extract_table_from_sql, is_select_or_returning,
-    is_system_catalog_query, is_transaction_control, substitute_params,
+#[cfg(test)]
+pub use catalog::catalog_query;
+pub use catalog::{
+    catalog_classification, catalog_shape, is_system_catalog_query, CatalogPlan, CatalogQuery,
+    CatalogStatement, Cell,
 };
+pub use params::{count_params, is_abort_transaction, is_transaction_control, substitute_params};
+pub(crate) use params::{extract_table_from_set_expr, statement_table};
 
 /// Map of field name → scalar kind, used for schema-aware type coercion.
 pub type FieldTypeMap = RapidHashMap<String, ScalarKind>;
@@ -30,7 +35,46 @@ pub type FieldTypeMap = RapidHashMap<String, ScalarKind>;
 pub enum MutationKind {
     Insert,
     Update,
-    Delete,
+    Delete {
+        selector: DeleteSelector,
+        returning: bool,
+    },
+}
+
+/// Discovery and deletion bind exactly the same selection.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeleteSelector {
+    All,
+    DocId(String),
+    Filter(serde_json::Value),
+}
+
+impl DeleteSelector {
+    pub(crate) fn operation(
+        &self,
+        operation: &str,
+        table: &str,
+        name: &str,
+        fields: &str,
+    ) -> String {
+        match self {
+            Self::All => format!("{operation} {{ {name} {{ {fields} }} }}"),
+            Self::DocId(_) => {
+                format!("{operation}($ids: [ID!]) {{ {name}(docID: $ids) {{ {fields} }} }}")
+            }
+            Self::Filter(_) => format!(
+                "{operation}($filter: {table}FilterArg) {{ {name}(filter: $filter) {{ {fields} }} }}"
+            ),
+        }
+    }
+
+    pub(crate) fn variables(&self) -> Option<serde_json::Value> {
+        match self {
+            Self::All => None,
+            Self::DocId(id) => Some(serde_json::json!({"ids": [id]})),
+            Self::Filter(filter) => Some(serde_json::json!({"filter": filter})),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,21 +87,43 @@ pub enum AggFunc {
     Max,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstantArgument {
+    /// A non-NULL constant literal argument, counting like `COUNT(*)`.
+    NonNull,
+    /// A NULL argument, whose result is always zero.
+    Null,
+    /// A `DISTINCT` non-NULL constant, which is one for any non-empty input.
+    Distinct,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AggregateExpr {
     pub func: AggFunc,
     pub field: Option<String>,
     pub alias: String,
     pub distinct: bool,
+    pub constant: Option<ConstantArgument>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct JoinClause {
-    pub table_name: String,
-    pub join_type: JoinType,
-    pub left_table: Option<String>,
-    pub left_col: String,
-    pub right_col: String,
+/// A grouped predicate bound to a projected aggregate at SQL translation.
+#[derive(Debug, PartialEq)]
+#[non_exhaustive]
+pub enum HavingPredicate {
+    Compare(AggFunc, HavingOp, f64),
+    And(Box<(Self, Self)>),
+    Or(Box<(Self, Self)>),
+}
+
+#[derive(Debug, PartialEq)]
+#[non_exhaustive]
+pub enum HavingOp {
+    Eq,
+    Ne,
+    Gt,
+    Ge,
+    Lt,
+    Le,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,6 +151,7 @@ pub enum SqlStatement {
         table_name: String,
         mutation_name: String,
         kind: MutationKind,
+        returning: Option<String>,
     },
     Begin,
     Commit,
@@ -109,14 +176,11 @@ pub enum SqlStatement {
     SyntheticQuery {
         columns: Vec<(String, String)>,
     },
-    /// INSERT ... ON CONFLICT DO UPDATE — check-then-insert-or-update.
+    /// INSERT ... ON CONFLICT — one ordered set of rows.
     Upsert {
-        insert_graphql: String,
-        update_graphql: String,
-        check_graphql: String,
         table_name: String,
-        insert_mutation_name: String,
-        update_mutation_name: String,
+        rows: Vec<UpsertRow>,
+        returning: Option<String>,
     },
     /// Aggregate query (COUNT, SUM, AVG, MIN, MAX) without GROUP BY.
     Aggregate {
@@ -131,20 +195,10 @@ pub enum SqlStatement {
         aggregates: Vec<AggregateExpr>,
         non_agg_columns: Vec<String>,
         filter: Option<String>,
-        having_filter: Option<String>,
+        having_filter: Option<HavingPredicate>,
     },
     /// JOIN query — multiple tables joined in memory.
-    Join {
-        primary_table: String,
-        joins: Vec<JoinClause>,
-        filter: Option<String>,
-        order: Option<String>,
-        limit: Option<String>,
-        offset: Option<String>,
-        all_select_columns: Vec<(String, String, String)>,
-        group_columns: Vec<String>,
-        group_aggregates: Vec<AggregateExpr>,
-    },
+    Join(join::JoinPlan),
     /// SELECT DISTINCT — wraps another statement and deduplicates.
     Distinct {
         inner: Box<SqlStatement>,
@@ -168,6 +222,17 @@ pub enum SqlStatement {
     },
 }
 
+/// One row of an `INSERT ... ON CONFLICT`: the statements the handler runs for
+/// it, in order, as the single-row path builds them today.
+#[derive(Debug, PartialEq)]
+pub struct UpsertRow {
+    /// A NULL component makes the key distinct without a lookup.
+    pub check_graphql: Option<String>,
+    pub insert_graphql: String,
+    /// `None` for `DO NOTHING`.
+    pub update_graphql: Option<String>,
+}
+
 /// Parse a SQL string and translate it to a structured statement (no type coercion).
 #[cfg(test)]
 pub fn sql_to_graphql(sql: &str) -> crate::Result<SqlStatement> {
@@ -178,20 +243,34 @@ pub fn sql_to_graphql(sql: &str) -> crate::Result<SqlStatement> {
 ///
 /// When `field_types` is provided, numeric values targeting String fields
 /// are quoted as GraphQL strings instead of bare numbers.
+#[cfg(test)]
 pub fn sql_to_graphql_typed(
     sql: &str,
     field_types: Option<&FieldTypeMap>,
 ) -> crate::Result<SqlStatement> {
-    let dialect = PostgreSqlDialect {};
-    let statements =
-        Parser::parse_sql(&dialect, sql).map_err(|e| PgCompatError::SqlParse(e.to_string()))?;
+    let statement =
+        parse_statement(sql)?.ok_or_else(|| PgCompatError::SqlParse("empty query".into()))?;
+    translate_statement(&statement, field_types)
+}
 
-    if statements.is_empty() {
-        return Err(PgCompatError::SqlParse("empty query".into()));
+pub(crate) fn parse_statement(sql: &str) -> crate::Result<Option<Statement>> {
+    if is_abort_transaction(sql) {
+        return Ok(Some(Statement::Rollback {
+            chain: false,
+            savepoint: None,
+        }));
     }
+    Parser::parse_sql(&PostgreSqlDialect {}, sql)
+        .map(|statements| statements.into_iter().next())
+        .map_err(|e| PgCompatError::SqlParse(e.to_string()))
+}
 
-    match &statements[0] {
-        Statement::Query(query) => dml::translate_query(query),
+pub(crate) fn translate_statement(
+    statement: &Statement,
+    field_types: Option<&FieldTypeMap>,
+) -> crate::Result<SqlStatement> {
+    match statement {
+        Statement::Query(query) => dml::translate_query(query, field_types),
         Statement::Insert(insert) => dml::translate_insert(insert, field_types),
         Statement::Update {
             table,
@@ -206,7 +285,7 @@ pub fn sql_to_graphql_typed(
             returning.as_deref(),
             field_types,
         ),
-        Statement::Delete(delete) => dml::translate_delete(delete),
+        Statement::Delete(delete) => dml::translate_delete(delete, field_types),
         Statement::StartTransaction { .. } => Ok(SqlStatement::Begin),
         Statement::Commit { .. } => Ok(SqlStatement::Commit),
         Statement::Rollback { .. } => Ok(SqlStatement::Rollback),

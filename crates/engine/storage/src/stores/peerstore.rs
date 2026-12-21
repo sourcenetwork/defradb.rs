@@ -123,11 +123,8 @@ async fn scope_markers_left(
 }
 
 /// Peerstore provides storage for peer and replication metadata
-pub struct Peerstore<S>
-where
-    S: Store,
-{
-    store: NamespacedStore<S>,
+pub struct Peerstore {
+    store: NamespacedStore,
     retry_schedule: super::RetrySchedule,
     retry: RetryOptions,
     /// The pool [`run`](Self::run) runs calls on (`peerstore_placed.rs`).
@@ -747,10 +744,7 @@ impl RetryAttemptFn for UpdateReplicatorAttempt {
     }
 }
 
-impl<S> Peerstore<S>
-where
-    S: Store,
-{
+impl Peerstore {
     /// Every peerstore transaction runs here: one engine transaction, its
     /// re-runs counted in the push-marker retry layer.
     async fn transact_conflicts<T>(&self, attempt: crate::corekv::RetryAttempt) -> Result<T>
@@ -768,7 +762,10 @@ where
     }
 
     /// Create a new Peerstore
-    pub fn new(store: Arc<S>) -> Self {
+    pub fn new<S>(store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
             store: NamespacedStore::new(store, Namespace::Peerstore),
             retry_schedule: super::RetrySchedule::default(),
@@ -1902,16 +1899,19 @@ where
     }
 }
 
-impl<S> crate::corekv::private::Sealed for Peerstore<S> where S: Store {}
+impl crate::corekv::private::Sealed for Peerstore {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> Store for Peerstore<S>
-where
-    S: Store,
-{
+impl Store for Peerstore {
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
+    }
+
+    /// Forwards the limit the wrapped store enforces, so a caller never takes a
+    /// value the backend refuses.
+    fn max_value_size(&self) -> Option<usize> {
+        self.store.max_value_size()
     }
 
     async fn allocate(&self, key: &[u8], count: u64) -> Result<std::ops::Range<u64>> {

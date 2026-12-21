@@ -1,9 +1,6 @@
 use super::*;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Get a collection by name, returning an error if not found.
     pub fn require_collection(&self, name: &str) -> Result<Collection> {
         self.get_collection(name)?

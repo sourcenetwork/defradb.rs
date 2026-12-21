@@ -1,33 +1,23 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use storage::corekv::Store;
 
 use crate::DB;
 
 /// Query-layer adapter for collection truncate mutations.
-pub struct DbCollectionTruncator<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+pub struct DbCollectionTruncator {
+    db: Arc<DB>,
 }
 
-impl<S> DbCollectionTruncator<S>
-where
-    S: Store,
-{
-    pub fn new_arc(db: Arc<DB<S>>) -> Arc<Self> {
+impl DbCollectionTruncator {
+    pub fn new_arc(db: Arc<DB>) -> Arc<Self> {
         Arc::new(Self { db })
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> query::CollectionTruncator for DbCollectionTruncator<S>
-where
-    S: Store + 'static,
-{
+impl query::CollectionTruncator for DbCollectionTruncator {
     async fn truncate(
         &self,
         collection_name: &str,

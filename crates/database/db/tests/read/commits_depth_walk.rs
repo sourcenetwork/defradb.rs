@@ -64,8 +64,8 @@ impl History {
     /// `walk`, plus how many point reads of block keys the walk made.
     fn walk_counted(&self, top: Cid, depth: u64) -> (Vec<Cid>, usize) {
         workers::block_on(async {
-            let db =
-                Arc::new(DB::new(CountingStore::new(RegolithStore::in_memory().unwrap())).unwrap());
+            let store = Arc::new(CountingStore::new(RegolithStore::in_memory().unwrap()));
+            let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
             let doc_id =
                 DocID::new_v0(defra_core::block::generate_cid_from_bytes(b"owner").unwrap())
                     .to_string();
@@ -85,7 +85,7 @@ impl History {
             }
             txn.commit().await.unwrap();
 
-            db.store().take_point_keys();
+            store.take_point_keys();
             let read = db.new_txn(true).await.unwrap();
             let rows = CommitsFetcher::new(Arc::new(read))
                 .fetch_commits(&CommitsQueryOptions {
@@ -97,8 +97,7 @@ impl History {
                 .unwrap();
             let block_keys: Vec<Vec<u8>> =
                 self.blocks.iter().map(|(cid, _)| cid.to_bytes()).collect();
-            let block_reads = db
-                .store()
+            let block_reads = store
                 .take_point_keys()
                 .iter()
                 .filter(|key| block_keys.iter().any(|block| key.ends_with(block)))

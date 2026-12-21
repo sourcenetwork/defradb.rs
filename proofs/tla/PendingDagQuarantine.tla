@@ -11,9 +11,9 @@
 \* crates/database/p2p/src/sync/replication/handlers.rs (Ok(MergeOutcome::Rejected)
 \* -> quarantine_pending_dag, handle_block_received and process_merge_batch) and
 \* crates/database/p2p/src/sync/manager/process/pending_dag.rs
-\* (quarantine_pending_dag's write-quarantine-record-BEFORE-delete-live-record
-\* ordering, and the is_quarantined skip in resync_persisted_pending_dags_inner
-\* that keeps a quarantined root out of re-registration).
+\* (quarantine_pending_dag), and crates/database/p2p/src/sync/pending_store/store.rs
+\* (quarantine commits the move from live row to evidence atomically;
+\* sweep retires legacy leftovers rather than re-registering them).
 \*
 \* THE MECHANISM: a registered pending-DAG root is re-driven by a sweep
 \* (retry clock, resync, peer reconnect - the trigger is irrelevant here).
@@ -28,8 +28,8 @@
 \* One knob, three settings - each isolates one way to get the disposition
 \* wrong:
 \*   QuarantineMode = "Quarantine"          - Rejected -> durable quarantine
-\*                     record, root never re-driven again; a transient
-\*                     failure leaves the root registered (retried). [GREEN]
+\*                     record, with no automatic re-drive; a transient failure
+\*                     leaves the root registered (retried). [GREEN]
 \*                   = "RetryForever"        - today's bug: Rejected is
 \*                     treated as a retryable skip, so the doomed root is
 \*                     swept forever. [RED 1]
@@ -43,12 +43,13 @@
 \* determined outcome matters. "Registered" collapses PendingDagRestart's
 \* in-memory/durable distinction (that durability question is already
 \* fenced there); here every registered root is assumed durable and this
-\* model owns only the terminal-vs-retryable disposition. One optional
-\* transient failure per sound doc, before it succeeds, is enough to give
-\* QuarantineTransient something to bite without needing an unbounded retry
-\* ladder. attempts is a saturating counter (capped at MaxAttempts) rather
-\* than an unbounded one: RetryForever's bug is "sweeps forever, never
-\* disposes" - saturating keeps the state space finite while the
+\* model owns only the terminal-vs-retryable disposition of one admitted
+\* obligation; PendingDagQuarantineRetention.tla models later pushes and
+\* removal of evidence. One optional transient failure per sound doc,
+\* before it succeeds, is enough to exercise QuarantineTransient without
+\* needing an unbounded retry ladder. attempts is a saturating counter
+\* capped at MaxAttempts: the RetryForever bug keeps sweeping without
+\* disposing. Saturation keeps the state space finite while the
 \* never-disposes behavior still shows up as an infinite sweep loop under
 \* fairness (LIVE_PoisonQuiesces never closes).
 \* Public merge and replay boundaries own DB errors. Their original bodies
@@ -172,11 +173,10 @@ INV_NoSilentDrop == \A d \in Docs : status[d] \in {"registered", "quarantined", 
 \* on its transient failure never merges - <>[] never closes.
 LIVE_SoundEventuallyMerged == <>[](\A s \in SoundDocs : status[s] = "merged")
 
-\* Liveness (GREEN, under FairSpec): every poison doc eventually quarantines
-\* and stays quarantined - the #1128 fix's headline promise: a
-\* deterministically failing merge is disposed of, not retried indefinitely.
-\* Violated by RetryForever (RED 1): SweepPoisonReject stays enabled and
-\* keeps firing (attempts saturated at MaxAttempts closes the state space)
-\* without status ever reaching "quarantined" - the loop IS the bug.
+\* Liveness (GREEN, under FairSpec): every poison doc eventually quarantines.
+\* Its original obligation is disposed of and is not automatically retried.
+\* Evidence removal and later re-pushes are outside this model, so the
+\* disposition stays put here. RetryForever (RED 1) keeps sweeping without
+\* reaching "quarantined"; saturating attempts closes the state space.
 LIVE_PoisonQuiesces == <>[](\A p \in PoisonDocs : status[p] = "quarantined")
 ====

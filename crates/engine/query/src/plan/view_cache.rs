@@ -33,10 +33,23 @@ pub fn unmarshal_view_item(bytes: &[u8], mapping: &DocumentMapping) -> Result<Do
 
     let mut doc = Doc::new(mapping.next_index());
 
-    // Restore values at correct indexes using render key names
+    // Restore every mapped field by its name, including fields the query uses
+    // only for filtering or ordering and never renders.
+    for (name, indexes) in mapping.indexes_by_name_iter() {
+        if let Some(value) = obj.get(name) {
+            for &index in indexes {
+                doc.set(index, value.clone());
+            }
+        }
+    }
+
+    // Restore values at correct indexes using render key names when the row
+    // did not carry the underlying field name.
     for rk in &mapping.render_keys {
-        if let Some(value) = obj.get(&rk.key) {
-            doc.set(rk.index, value.clone());
+        if doc.get(rk.index).is_none() {
+            if let Some(value) = obj.get(&rk.key) {
+                doc.set(rk.index, value.clone());
+            }
         }
     }
 
@@ -90,5 +103,36 @@ mod tests {
 
         assert_eq!(doc.get(0), Some(&json!("bae-456")));
         assert_eq!(doc.get(1), Some(&json!(null)));
+    }
+
+    #[test]
+    fn test_unmarshal_restores_order_only_field_without_rendering_it() {
+        let mut mapping = DocumentMapping::new();
+        mapping.add(0, "_docID");
+        mapping.add(1, "name");
+        mapping.add(2, "score");
+        mapping.add_render_key(1, "name");
+
+        let doc = unmarshal_view_item(br#"{"name":"Alice","score":7}"#, &mapping).unwrap();
+
+        assert_eq!(doc.get(1), Some(&json!("Alice")));
+        assert_eq!(doc.get(2), Some(&json!(7)));
+        assert_eq!(mapping.render_doc_to_json(&doc), json!({"name": "Alice"}));
+    }
+
+    #[test]
+    fn test_unmarshal_restores_aliased_selection() {
+        let mut mapping = DocumentMapping::new();
+        mapping.add(0, "_docID");
+        mapping.add(1, "name");
+        mapping.add_render_key(1, "userName");
+
+        let doc = unmarshal_view_item(br#"{"name":"Alice"}"#, &mapping).unwrap();
+
+        assert_eq!(doc.get(1), Some(&json!("Alice")));
+        assert_eq!(
+            mapping.render_doc_to_json(&doc),
+            json!({"userName": "Alice"})
+        );
     }
 }

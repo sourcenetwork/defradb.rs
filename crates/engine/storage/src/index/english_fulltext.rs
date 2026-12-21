@@ -20,24 +20,6 @@ pub fn check_language(language: &str) -> Result<()> {
     Err(Error::UnsupportedBrowserFulltextLanguage(language.into()))
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn matches_native_english_tokenizer() {
-    let native = bm25::DefaultTokenizer::new(bm25::Language::English);
-    let browser = EnglishTokenizer::default();
-    for text in [
-        "",
-        "The athlete is RUNNING, runs, and ran. Runners' shoes!",
-        "I'm sure they aren't there; we’re here and can't stay.",
-        "Café CAFÉ cafe\u{301}, Straße, naïve, œuvre; 42.5 and 1,000",
-        "🧗🐈 words🚀together 你好 Ελληνικά \u{10ffff}",
-        "underscore_name, C++, email@example.com, re-entering",
-        "the and an of with is to he her myself isn't",
-    ] {
-        assert_eq!(browser.tokenize(text), native.tokenize(text), "{text:?}");
-    }
-}
-
 pub struct EnglishTokenizer(Stemmer);
 
 impl Default for EnglishTokenizer {

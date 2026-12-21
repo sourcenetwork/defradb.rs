@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use datastore::NamespaceView;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 
 use super::updates::{log, row_prefix, stored_head};
 use crate::error::{Error, Result};
@@ -24,10 +24,7 @@ const SLICE: u64 = 1024;
 /// Every slice starts at the oldest row still kept, so a crash or a concurrent
 /// truncate leaves the dropped rows a prefix, and a slice run twice changes
 /// nothing.
-pub(crate) async fn drop_rows<S>(db: &Arc<crate::database::DB<S>>, collection: u32) -> Result<()>
-where
-    S: Store + 'static,
-{
+pub(crate) async fn drop_rows(db: &Arc<crate::database::DB>, collection: u32) -> Result<()> {
     let through = db
         .transact_db(move |txn| {
             Box::pin(async move { stored_head(&txn.systemstore()?, collection).await })

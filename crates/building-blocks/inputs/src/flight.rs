@@ -54,6 +54,10 @@ impl<V, E> Flight<V, E> {
         }
     }
 
+    pub(crate) fn event(&self) -> &Event {
+        &self.done
+    }
+
     pub(crate) async fn settled(&self) {
         self.done.wait().await;
     }

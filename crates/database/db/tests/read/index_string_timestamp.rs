@@ -22,7 +22,7 @@ const STAMPS: [&str; 3] = [
     "2026-09-30T12:00:00Z",
 ];
 
-async fn seeded_db() -> Arc<DB<RegolithStore>> {
+async fn seeded_db() -> Arc<DB> {
     let sdl = r#"type Stamps {
         owner: String @index(name: "Stamps_owner_ASC")
         created_at: String @index(name: "Stamps_created_at_ASC")
@@ -57,7 +57,7 @@ async fn seeded_db() -> Arc<DB<RegolithStore>> {
     db
 }
 
-async fn stamps_matching(db: &Arc<DB<RegolithStore>>, filter: &str) -> Vec<String> {
+async fn stamps_matching(db: &Arc<DB>, filter: &str) -> Vec<String> {
     let runner = query::QueryRunner::with_provider(
         LensedAutoCommitFetcher::new(db.clone()),
         db::DbCollectionProvider::new_arc(db.clone()),

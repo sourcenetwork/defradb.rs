@@ -8,14 +8,10 @@ mod error;
 pub use error::EncryptedIndexError;
 
 use defra_core::RequestContext;
-use storage::corekv::Store;
 
 use crate::{DbTransactionRegistry, Result};
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// Go's `NewEncryptedIndex`: an equality encrypted index on `field` of
     /// `collection`.
     pub async fn add_encrypted_index_as(

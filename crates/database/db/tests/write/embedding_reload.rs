@@ -8,7 +8,7 @@ use std::sync::Arc;
 use storage::RegolithStore;
 
 struct Fixture {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     collection: CollectionVersion,
     _server: HttpServer,
 }

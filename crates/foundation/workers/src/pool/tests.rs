@@ -275,7 +275,11 @@ fn a_panic_fails_its_own_task_and_the_worker_goes_on() {
     let pool = Pool::start(small(1)).unwrap();
     let failed = pool.submit_and_wait(Target::Worker(0), || async { panic!("boom") });
     assert!(
-        matches!(failed, Err(Error::Panicked { ref message, .. }) if message == "boom"),
+        matches!(
+            failed,
+            Err(Error::Panicked { task, ref message })
+                if message == "boom" && task.ends_with("pool/tests.rs")
+        ),
         "{failed:?}"
     );
     assert_eq!(
@@ -511,6 +515,47 @@ fn a_blocking_jobs_panicking_destructor_does_not_hold_the_stop() {
         block_on(pool.stop()).unwrap(),
         Ok(()),
         "the blocking thread's exit was lost to a panicking destructor"
+    );
+}
+
+/// A caller that stops waiting for room in the blocking queue (its task was
+/// stopped, its timeout passed) handed the pool no job, so the pool's stop
+/// waits for nothing of its: it completes as soon as the queued jobs ran.
+#[test]
+#[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
+fn a_submitter_that_stopped_waiting_for_room_does_not_hold_the_stop() {
+    let pool = Pool::start(Config {
+        blocking_queue: 1,
+        shutdown_deadline: Duration::from_secs(5),
+        ..small(1)
+    })
+    .unwrap();
+    let running = Arc::new(Event::new());
+    let release = Arc::new(Event::new());
+    let gate = (Arc::clone(&running), Arc::clone(&release));
+    let first = block_on(pool.spawn_blocking(move || {
+        let (running, release) = gate;
+        running.set();
+        block_on(release.wait()).unwrap();
+    }))
+    .unwrap()
+    .unwrap();
+    block_on(running.wait()).unwrap();
+    let second = block_on(pool.spawn_blocking(|| ())).unwrap().unwrap();
+    {
+        let mut third = std::pin::pin!(pool.spawn_blocking(|| ()));
+        assert!(
+            poll_once(third.as_mut()).is_pending(),
+            "the queue is full, so the third job waits for room"
+        );
+    }
+    release.set();
+    assert_eq!(first.wait(), Ok(()));
+    assert_eq!(second.wait(), Ok(()));
+    assert_eq!(
+        block_on(pool.stop()).unwrap(),
+        Ok(()),
+        "the stop waited for a submitter that had already gone"
     );
 }
 
@@ -855,5 +900,85 @@ fn a_submission_that_may_not_wait_is_refused_while_its_worker_is_full() {
         Ok(3),
         "a refused submission leaves nothing behind"
     );
+    pool.shutdown_blocking().unwrap();
+}
+
+#[test]
+fn unnamed_submissions_attribute_panics_to_the_caller_file() {
+    let pool = Pool::start(small(1)).unwrap();
+    let here = file!();
+    let assert_caller = |label: &str, result: crate::Result<()>| match result {
+        Err(Error::Panicked { task, message }) => {
+            assert_eq!(message, label);
+            assert_eq!(
+                task, here,
+                "{label} reported {task} instead of caller {here}"
+            );
+        }
+        other => panic!("{label}: expected panic, got {other:?}"),
+    };
+
+    let via_submit = block_on(async {
+        pool.submit(Target::Worker(0), || async { panic!("submit") })
+            .await
+            .unwrap()
+            .await
+    })
+    .unwrap();
+    assert_caller("submit", via_submit);
+
+    let via_submit_with = block_on(async {
+        pool.submit_with(Target::Worker(0), Submit::default(), || async {
+            panic!("submit_with")
+        })
+        .await
+        .unwrap()
+        .await
+    })
+    .unwrap();
+    assert_caller("submit_with", via_submit_with);
+
+    let via_try_submit_with = pool
+        .try_submit_with(Target::Worker(0), Submit::default(), || async {
+            panic!("try_submit_with")
+        })
+        .unwrap()
+        .wait();
+    assert_caller("try_submit_with", via_try_submit_with);
+
+    let via_submit_and_wait =
+        pool.submit_and_wait(Target::Worker(0), || async { panic!("submit_and_wait") });
+    assert_caller("submit_and_wait", via_submit_and_wait);
+
+    let via_submit_now =
+        super::detached::submit_now(&pool, Target::Worker(0), Submit::default(), || async {
+            panic!("submit_now")
+        })
+        .unwrap()
+        .wait();
+    assert_caller("submit_now", via_submit_now);
+
+    let explicit = pool
+        .try_submit_with(
+            Target::Worker(0),
+            Submit {
+                name: Some("explicit-task"),
+                bytes: None,
+            },
+            || async { panic!("named") },
+        )
+        .unwrap()
+        .wait();
+    assert!(
+        matches!(
+            explicit,
+            Err(Error::Panicked {
+                task: "explicit-task",
+                ..
+            })
+        ),
+        "{explicit:?}"
+    );
+
     pool.shutdown_blocking().unwrap();
 }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use defra_core::RequestContext;
 use identity::Did;
 use query::txn::{txn_job, TransactionHandle, TransactionRegistry};
-use storage::corekv::{OnCommit, Store};
+use storage::corekv::OnCommit;
 
 use super::DbAcpOps;
 use crate::{Error, Result};
@@ -23,10 +23,7 @@ pub(crate) struct Transfer<'a> {
     pub(crate) new_owner: &'a str,
 }
 
-impl<S> DbAcpOps<S>
-where
-    S: Store + 'static,
-{
+impl DbAcpOps {
     pub(super) async fn transfer_in_txn(
         &self,
         transaction_context: &RequestContext,

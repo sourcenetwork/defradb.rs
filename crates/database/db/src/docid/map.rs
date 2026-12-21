@@ -32,24 +32,24 @@ struct ReservedRange {
 /// The sequence stores the end of the latest reserved range. A crash, or two
 /// callers reserving at once where only one reservation is installed, can leave
 /// gaps, but every returned ID remains unique across restarts and DB instances.
-pub struct DocShortIdAllocator<S>
-where
-    S: Store,
-{
-    systemstore: Systemstore<S>,
+pub struct DocShortIdAllocator {
+    systemstore: Systemstore,
     range: Atom<ReservedRange>,
     reservation_size: u64,
 }
 
-impl<S> DocShortIdAllocator<S>
-where
-    S: Store,
-{
-    pub(crate) fn new(store: Arc<S>) -> Self {
+impl DocShortIdAllocator {
+    pub(crate) fn new<S>(store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
         Self::with_reservation_size(store, DOC_SHORT_ID_RESERVATION_SIZE)
     }
 
-    pub fn with_reservation_size(store: Arc<S>, reservation_size: u64) -> Self {
+    pub fn with_reservation_size<S>(store: Arc<S>, reservation_size: u64) -> Self
+    where
+        S: Store + 'static,
+    {
         assert!(reservation_size > 0, "reservation size must be non-zero");
         Self {
             systemstore: Systemstore::new(store),

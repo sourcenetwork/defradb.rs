@@ -76,7 +76,7 @@ impl Shared {
         tuple(&self.doc_id, "reader", subject)
     }
 
-    async fn begin(&self) -> (db::DbTxn<RegolithStore>, OwedChanges) {
+    async fn begin(&self) -> (db::DbTxn, OwedChanges) {
         let txn = self.node.db.new_txn(false).await.unwrap();
         let changes = self
             .gate

@@ -1,11 +1,9 @@
 //! The chunks a document sync of a parent sends with it.
 
 use document::{DocID, NormalValue};
-use storage::corekv::Store;
 
 use crate::chunk::hash::distinct;
 use crate::chunk::owner::ChunkOwner;
-use crate::chunk::split::split;
 use crate::chunk::sync::ChunkCollection;
 use crate::database::DB;
 use crate::error::Result;
@@ -13,14 +11,7 @@ use crate::txn::DbTxn;
 
 /// The DocIDs of the current chunks of `doc_id` a peer can't make: with
 /// vectors, encrypted, or of a protected parent, whose writer signs them.
-pub(crate) async fn current_chunk_ids<S>(
-    db: &DB<S>,
-    txn: &DbTxn<S>,
-    doc_id: &str,
-) -> Result<Vec<String>>
-where
-    S: Store + 'static,
-{
+pub(crate) async fn current_chunk_ids(db: &DB, txn: &DbTxn, doc_id: &str) -> Result<Vec<String>> {
     let systemstore = txn.systemstore()?;
     let Some(doc_ref) = crate::docid::map::get_doc_ref(&systemstore, doc_id).await? else {
         return Ok(Vec::new());
@@ -61,8 +52,8 @@ where
         {
             continue;
         }
-        let config = crate::chunk::chunk_config(parent.name(), chunked)?;
-        let chunks = split(text, &config);
+        let cutter = crate::chunk::chunk_cutter(parent.name(), chunked, db.options().cutters())?;
+        let chunks = cutter.cut(text);
         for chunk in distinct(&chunks) {
             let short_ids = target
                 .chunks_with(doc_id, &chunk.hash)
@@ -85,14 +76,11 @@ where
     Ok(ids)
 }
 
-async fn encrypts<S>(
-    txn: &DbTxn<S>,
+async fn encrypts(
+    txn: &DbTxn,
     parent: storage::keys::doc_id_index::DocRef,
     field: &str,
-) -> Result<bool>
-where
-    S: Store + 'static,
-{
+) -> Result<bool> {
     crate::block::builder::encrypts_field(&txn.blockstore()?, &txn.headstore()?, parent, field)
         .await
         .map_err(crate::error::Error::Other)

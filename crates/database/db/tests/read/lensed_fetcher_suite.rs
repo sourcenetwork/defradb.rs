@@ -14,7 +14,7 @@ fn test_doc_to_lens_doc_conversion() {
     doc.set("name", Value::String("Alice".to_string())).unwrap();
     doc.set("age", Value::Number(30.into())).unwrap();
 
-    let lens_doc = LensedDocFetcher::<storage::RegolithStore>::doc_to_lens_doc(&doc).unwrap();
+    let lens_doc = LensedDocFetcher::doc_to_lens_doc(&doc).unwrap();
 
     assert_eq!(
         lens_doc.get("name").unwrap(),
@@ -100,12 +100,10 @@ fn a_projected_read_by_id_reads_each_identity_and_version_once() {
         use crate::common::counting_store::CountingStore;
         use query::fetcher::DocFetcher;
         use query::mutator::DocMutator;
-        let db = Arc::new(
-            db::DB::new(CountingStore::new(
-                storage::RegolithStore::in_memory().unwrap(),
-            ))
-            .unwrap(),
-        );
+        let store = Arc::new(CountingStore::new(
+            storage::RegolithStore::in_memory().unwrap(),
+        ));
+        let db = Arc::new(db::DB::from_arc(Arc::clone(&store)).unwrap());
         db.add_collection(
             &defra_core::RequestContext::ambient(),
             "type Probe { left: Int right: Int }",
@@ -132,13 +130,13 @@ fn a_projected_read_by_id_reads_each_identity_and_version_once() {
         let fetcher = LensedDocFetcher::new(db.clone(), txn, db.lens_store().clone());
         let fields: rapidhash::RapidHashSet<String> = ["left".to_string()].into_iter().collect();
 
-        db.store().take_point_keys();
+        store.take_point_keys();
         let result = fetcher
             .get_by_ids_projected("Probe", &ids, &fields)
             .await
             .unwrap()
             .expect("documents at the current version read projected");
-        let keys = db.store().take_point_keys();
+        let keys = store.take_point_keys();
 
         assert_eq!(result.found_count(), 3);
         let mut reads: RapidHashMap<Vec<u8>, usize> = RapidHashMap::default();

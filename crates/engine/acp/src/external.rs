@@ -13,6 +13,8 @@
 //! serves: document access, access decisions, and the authority to change a
 //! document's relationships. The owner is spared, as the provider names it.
 //! Named permission checks use the same gates; relationship listings are not served here.
+
+#![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 //!
 //! A transaction stages its relationship changes through the gate
 //! ([`DocumentACP::transaction_outbox`]), and the gate submits what is owed
@@ -155,12 +157,9 @@ fn unsettled_relationship() -> Error {
 
 /// An external (non-transactional) provider gated by the owed registrations
 /// recorded in `store`.
-pub struct ExternalDocumentAcp<S>
-where
-    S: Store,
-{
+pub struct ExternalDocumentAcp {
     provider: Arc<dyn DocumentACP>,
-    store: NamespacedStore<S>,
+    store: NamespacedStore,
     /// Held by the one pass that submits owed changes: a second pass waits,
     /// so no change is submitted by two at once.
     settling: Arc<regolith::sync::Mutex<()>>,
@@ -204,12 +203,12 @@ fn storage_error(error: storage::corekv::Error) -> Error {
     Error::Storage(error.to_string())
 }
 
-impl<S> ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl ExternalDocumentAcp {
     /// Gate `provider` with the registrations owed in `store`'s ACP namespace.
-    pub fn new(provider: Arc<dyn DocumentACP>, store: Arc<S>) -> Self {
+    pub fn new<S>(provider: Arc<dyn DocumentACP>, store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
             root: Arc::clone(&provider),
             provider,
@@ -332,10 +331,11 @@ where
 
     /// The relationship changes owed to the provider, through the transaction
     /// whose ACP namespace `view` is and whose count `staged` is.
-    pub fn owed_changes(&self, view: &datastore::NamespaceView, staged: StagedCount) -> OwedChanges
-    where
-        S: 'static,
-    {
+    pub fn owed_changes(
+        &self,
+        view: &datastore::NamespaceView,
+        staged: StagedCount,
+    ) -> OwedChanges {
         OwedChanges::new(view, Arc::new(self.store.clone()), staged)
     }
 
@@ -726,10 +726,7 @@ where
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocumentACP for ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl DocumentACP for ExternalDocumentAcp {
     fn unregistered_documents_are_public(&self) -> bool {
         self.provider.unregistered_documents_are_public()
     }
@@ -765,7 +762,7 @@ where
         let provider = self.provider.bind_request(context)?;
         Some(Arc::new(Self {
             provider,
-            store: NamespacedStore::new(Arc::clone(self.store.inner()), self.store.namespace()),
+            store: self.store.clone(),
             settling: Arc::clone(&self.settling),
             changed: Arc::clone(&self.changed),
             wake: Arc::clone(&self.wake),
@@ -1001,46 +998,73 @@ where
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
     ) -> Result<()> {
-        let owner = self.provider.canonical_actor(identity);
-        let facts: Vec<RecoveryFact> = objects
-            .iter()
-            .map(|object| {
-                RecoveryFact::registered(
-                    object.policy_id,
-                    object.resource,
-                    object.object_id,
-                    owner.clone(),
-                )
-            })
-            .collect();
-        self.recovery_prepare(&facts)
+        self.register_batch_with_recovery(identity, objects, registration::RegistrationMode::Legacy)
             .await
-            .map_err(|error| crate::RegistrationFailure::new(0, error))?;
-        let sent = self.provider.register_objects(identity, objects).await;
-        // The objects before a failure are registered. After a refusal the
-        // rest are not: the one refused, and the ones after it that were not
-        // tried. A provider that could not be reached may have taken the
-        // one it stopped at and every one after it, so their intents stay.
-        let (registered, answered) = match &sent {
-            Ok(()) => (facts.len(), facts.len()),
-            Err(Error::Registration(failure)) => {
-                let answered = if matches!(failure.error, Error::ProviderUnavailable(_)) {
-                    failure.index
-                } else {
-                    facts.len()
-                };
-                (failure.index, answered)
-            }
-            Err(Error::ProviderUnavailable(_)) => (0, 0),
-            Err(_) => (0, facts.len()),
-        };
-        let answers: Vec<(&RecoveryFact, bool)> = facts[..answered.min(facts.len())]
-            .iter()
-            .enumerate()
-            .map(|(index, fact)| (fact, index < registered))
-            .collect();
-        self.recovery_answered(&answers).await;
-        sent
+            .0
+            .result
+    }
+
+    async fn register_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[crate::AcpObject<'_>],
+    ) -> crate::ViewRegistrationAnswer {
+        self.register_batch_with_recovery(identity, objects, registration::RegistrationMode::View)
+            .await
+            .0
+    }
+
+    fn view_registration_batch_limit(&self) -> Option<std::num::NonZeroUsize> {
+        self.provider.view_registration_batch_limit()
+    }
+
+    fn view_journal_id(&self) -> Option<crate::ViewJournalId> {
+        self.provider.view_journal_id()
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[crate::AcpObject<'_>],
+        attempts: &[crate::ViewRegistrationAttempt],
+        dispatch: &dyn crate::ViewRegistrationDispatch,
+    ) -> (
+        crate::ViewRegistrationAnswer,
+        Vec<crate::ViewRegistrationHandoff>,
+    ) {
+        self.register_batch_with_recovery(
+            identity,
+            objects,
+            registration::RegistrationMode::Bound(attempts, dispatch),
+        )
+        .await
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        id: crate::AppAttemptId,
+    ) -> Result<crate::ViewRegistrationLookup> {
+        self.provider.view_registration_outcome(id).await
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        handoff: crate::ViewRegistrationHandoff,
+    ) -> Result<()> {
+        self.provider.acknowledge_view_registration(handoff).await
+    }
+
+    async fn undo_attributed_view_registration(
+        &self,
+        actor: &Did,
+        object: crate::AcpObject<'_>,
+    ) -> Result<()> {
+        self.recorded(
+            RecoveryFact::unregistered(object.policy_id, object.resource, object.object_id),
+            self.provider
+                .undo_attributed_view_registration(actor, object),
+        )
+        .await
     }
 
     async fn register_doc_object(

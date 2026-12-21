@@ -31,11 +31,11 @@ use http::HttpServer;
 
 const FIELDS: [&str; 4] = ["a", "b", "c", "d"];
 
-async fn database() -> Arc<DB<RegolithStore>> {
+async fn database() -> Arc<DB> {
     database_on(Arc::new(RegolithStore::in_memory().unwrap())).await
 }
 
-async fn database_on(store: Arc<RegolithStore>) -> Arc<DB<RegolithStore>> {
+async fn database_on(store: Arc<RegolithStore>) -> Arc<DB> {
     let db = Arc::new(DB::from_arc(store).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), &things_sdl())
         .await
@@ -64,10 +64,7 @@ fn collection_id() -> String {
 }
 
 /// A merge handler over one store, as a node has.
-async fn handler() -> (
-    DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
-    Arc<DefraBlockstore<RegolithStore>>,
-) {
+async fn handler() -> (DbMergeHandler, Arc<DefraBlockstore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = database_on(Arc::clone(&store)).await;
     let blockstore = Arc::new(DefraBlockstore::new(store, false));
@@ -121,7 +118,7 @@ impl kms::KmsService for CountingKms {
 /// A composite linking one encrypted field block per field, each under its
 /// own key, stored in `blockstore`. Returns the composite and the keys.
 async fn encrypted_composite(
-    blockstore: &DefraBlockstore<RegolithStore>,
+    blockstore: &DefraBlockstore,
 ) -> (cid::Cid, Vec<u8>, Vec<(cid::Cid, [u8; 32])>) {
     let mut links = Vec::new();
     let mut keys = Vec::new();
@@ -382,7 +379,7 @@ fn embedding_server() -> (HttpServer, Arc<AtomicUsize>, Arc<AtomicUsize>) {
     (server, requests, texts)
 }
 
-async fn embedded_database(url: &str) -> Arc<DB<RegolithStore>> {
+async fn embedded_database(url: &str) -> Arc<DB> {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     let sdl = format!(
         r#"type Texts {{
