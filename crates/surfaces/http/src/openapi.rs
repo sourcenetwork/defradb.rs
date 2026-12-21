@@ -282,14 +282,9 @@ fn documented_path(row: &Route) -> String {
     }
 }
 
-/// The method the document lists for a row. The GraphQL websocket is
-/// registered with `any()`, which OpenAPI cannot express; it is documented as
-/// `get`, the method a websocket upgrade arrives as.
+/// The method the document lists for a row.
 fn documented_method(row: &Route) -> String {
-    match &row.method {
-        Some(method) => method.as_str().to_ascii_lowercase(),
-        None => "get".to_string(),
-    }
+    row.method.as_str().to_ascii_lowercase()
 }
 
 fn operation(row: &Route, path: &str, method: &str) -> Value {
@@ -855,13 +850,9 @@ mod response_and_security_tests {
     /// The operation this server generates for `method path`, or `None` when
     /// Go's document supplies it and the row is carried verbatim.
     fn generated(method: &str, path: &str) -> Option<Value> {
-        let row = crate::route_table::ROUTES.iter().find(|row| {
-            row.path == path
-                && row
-                    .method
-                    .as_ref()
-                    .is_none_or(|own| own.as_str().eq_ignore_ascii_case(method))
-        })?;
+        let row = crate::route_table::ROUTES
+            .iter()
+            .find(|row| row.path == path && row.method.as_str().eq_ignore_ascii_case(method))?;
         Some(operation(row, path, method))
     }
 
