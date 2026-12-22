@@ -149,7 +149,7 @@ test("a single pull request runs the cheap checks and none of the suite", async 
   for (const name of ["fast", "code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
   const run = JSON.parse(outputs.run);
   expect(run.car_format).toBe(true);
-  for (const name of ["feature_checks", "feature_tests", "wasm", "lean", "conformance", "integration", "go_convert"]) {
+  for (const name of ["unit_tests", "feature_checks", "feature_tests", "wasm", "lean", "conformance", "integration", "go_convert"]) {
     expect(run[name]).toBe(false);
   }
   const gate = gateRun(outputs);
@@ -183,7 +183,7 @@ test("ci:fast runs the fast checks on a single pull request", async () => {
   for (const name of ["code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
   const run = JSON.parse(outputs.run);
   expect(run.car_format).toBe(true);
-  for (const name of ["feature_checks", "feature_tests", "wasm", "lean", "conformance", "integration", "go_convert"]) {
+  for (const name of ["unit_tests", "feature_checks", "feature_tests", "wasm", "lean", "conformance", "integration", "go_convert"]) {
     expect(run[name]).toBe(false);
   }
   const gate = gateRun(outputs);
