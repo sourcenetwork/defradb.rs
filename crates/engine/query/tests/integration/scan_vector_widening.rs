@@ -382,6 +382,9 @@ struct LaggingReadCheck {
     visible: &'static [&'static str],
     /// Set by the test once the scan has finished its first pull.
     release: Arc<regolith::sync::Event>,
+    /// Set by the first check to arrive, so the test knows the scan's first
+    /// pull has queued work and can release it without guessing at a delay.
+    entered: Arc<regolith::sync::Event>,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -394,6 +397,7 @@ impl query::access_hooks::ReadValidator for LaggingReadCheck {
     async fn may_read(&self, request: &query::access_hooks::ReadRequest<'_>) -> Result<bool> {
         // The check suspends until the test says the pull is over. This is the
         // wait a remote ACP does, without its network.
+        self.entered.set();
         self.release.wait().await;
         Ok(self.visible.contains(&request.doc_id))
     }
@@ -441,6 +445,7 @@ fn a_lagging_read_check_neither_duplicates_nor_drops_a_page_row() {
     let (ids, fetcher) = workers::block_on_timeout(
         async {
             let release = Arc::new(regolith::sync::Event::new());
+            let entered = Arc::new(regolith::sync::Event::new());
             let fetcher = Arc::new(WideningFetcher {
                 indexed: 16,
                 ..WideningFetcher::default()
@@ -449,6 +454,7 @@ fn a_lagging_read_check_neither_duplicates_nor_drops_a_page_row() {
                 Arc::new(LaggingReadCheck {
                     // The nearest two are hidden; the next two fill the page.
                     visible: &["bae-3", "bae-4"],
+                    entered: entered.clone(),
                     release: release.clone(),
                 });
             let accepted = query::planner::vector_routing::AcceptedRows::new();
@@ -479,10 +485,9 @@ fn a_lagging_read_check_neither_duplicates_nor_drops_a_page_row() {
                     (has_row, node.value().doc_id().map(str::to_owned))
                 },
                 async {
-                    workers::delay(Duration::from_millis(20))
-                        .unwrap()
-                        .await
-                        .unwrap();
+                    // Every check parks in `may_read`; once the first has, the
+                    // pull that queued it is over and the test lets them go.
+                    entered.wait().await;
                     release.set();
                 }
             )
@@ -602,6 +607,7 @@ fn a_full_page_stops_the_widened_batch_before_its_tail() {
             let validator: Arc<dyn query::access_hooks::ReadValidator> =
                 Arc::new(LaggingReadCheck {
                     visible: &["bae-5", "bae-6", "bae-7", "bae-8"],
+                    entered: Arc::new(regolith::sync::Event::new()),
                     release,
                 });
             let accepted = query::planner::vector_routing::AcceptedRows::new();
@@ -673,6 +679,8 @@ impl InFlight {
 /// collection row, recording how many it holds at once.
 struct HoldingCheck {
     release: Arc<regolith::sync::Event>,
+    /// Set once a second collection row is parked beside an earlier one.
+    parked: Arc<regolith::sync::Event>,
     in_flight: Arc<InFlight>,
     routed_rows: usize,
 }
@@ -693,6 +701,9 @@ impl query::access_hooks::ReadValidator for HoldingCheck {
             return Ok(true);
         }
         self.in_flight.enter();
+        if self.in_flight.active.load(Ordering::SeqCst) > 1 {
+            self.parked.set();
+        }
         self.release.wait().await;
         self.in_flight.leave();
         Ok(true)
@@ -709,6 +720,7 @@ fn a_fallback_scan_keeps_checks_in_flight() {
     let (in_flight, fetcher) = workers::block_on_timeout(
         async {
             let release = Arc::new(regolith::sync::Event::new());
+            let parked = Arc::new(regolith::sync::Event::new());
             let in_flight = Arc::new(InFlight::new());
             // The index holds four of the five rows the page wants.
             let fetcher = Arc::new(WideningFetcher {
@@ -717,6 +729,7 @@ fn a_fallback_scan_keeps_checks_in_flight() {
             });
             let validator: Arc<dyn query::access_hooks::ReadValidator> = Arc::new(HoldingCheck {
                 release: release.clone(),
+                parked: parked.clone(),
                 in_flight: in_flight.clone(),
                 routed_rows: 4,
             });
@@ -739,7 +752,10 @@ fn a_fallback_scan_keeps_checks_in_flight() {
 
             node.init().await.unwrap();
 
-            // Let the collection rows park, then let them all go.
+            // The collection rows park. The test lets them go once the check has
+            // seen a second one parked beside the first, which is the pipelining
+            // under test; a filter pinned to one check in flight never gets
+            // there, and the deadline reports the hang.
             let (rows, ()) = futures::join!(
                 async {
                     let mut rows = 0;
@@ -750,10 +766,7 @@ fn a_fallback_scan_keeps_checks_in_flight() {
                     rows
                 },
                 async {
-                    workers::delay(Duration::from_millis(20))
-                        .unwrap()
-                        .await
-                        .unwrap();
+                    parked.wait().await;
                     release.set();
                 }
             );
@@ -764,7 +777,7 @@ fn a_fallback_scan_keeps_checks_in_flight() {
         },
         Duration::from_secs(30),
     )
-    .expect("a fallback must not hang the scan");
+    .expect("a fallback must keep a second check in flight, or the scan hangs");
 
     let (rows, fallbacks) = fetcher;
     assert_eq!(

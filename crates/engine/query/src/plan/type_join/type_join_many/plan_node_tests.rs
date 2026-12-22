@@ -23,6 +23,7 @@ struct MockPlanNode {
     parent_drains: usize,
     drain_log: Option<Arc<SegQueue<String>>>,
     fail_next: bool,
+    hang_next: bool,
 }
 
 impl MockPlanNode {
@@ -35,6 +36,7 @@ impl MockPlanNode {
             parent_drains: 0,
             drain_log: None,
             fail_next: false,
+            hang_next: false,
         }
     }
 
@@ -57,6 +59,19 @@ impl MockPlanNode {
     ) -> Self {
         Self {
             fail_next: true,
+            ..Self::logging_drain(docs, mapping, drain_log)
+        }
+    }
+
+    /// A parent whose first pull never resolves, as a read waiting on a remote
+    /// check does until its query is cancelled.
+    fn hanging_drain(
+        docs: Vec<Doc>,
+        mapping: DocumentMapping,
+        drain_log: Arc<SegQueue<String>>,
+    ) -> Self {
+        Self {
+            hang_next: true,
             ..Self::logging_drain(docs, mapping, drain_log)
         }
     }
@@ -205,6 +220,9 @@ impl PlanNode for MockPlanNode {
     }
 
     async fn next(&mut self) -> Result<bool> {
+        if self.hang_next {
+            std::future::pending::<()>().await;
+        }
         if self.fail_next {
             return Err(crate::error::QueryError::execution(
                 "the parent read failed",
@@ -667,6 +685,33 @@ fn a_failed_parent_drain_closes_the_parent_and_clears_the_marker() {
             logged(&log),
             ["set:true", "init:true", "close", "set:false"],
             "the parent is closed and the marker cleared on the error path"
+        );
+    })
+    .unwrap()
+}
+
+/// A drain whose future is dropped mid-await (a query timeout) still takes the
+/// marker down, so a plan that outlives the future does not keep its scan in
+/// drain mode.
+#[test]
+fn a_cancelled_parent_drain_clears_the_marker() {
+    workers::block_on(async {
+        let log = Arc::new(SegQueue::new());
+        let parent_plan: Box<dyn PlanNode> = Box::new(MockPlanNode::hanging_drain(
+            vec![make_parent_doc("user-1")],
+            make_parent_mapping(),
+            log.clone(),
+        ));
+        let mut join = indexed_join(parent_plan);
+
+        // The first poll parks in the parent's pull; dropping the future is the
+        // cancellation.
+        assert!(futures::FutureExt::now_or_never(join.init()).is_none());
+
+        assert_eq!(
+            logged(&log),
+            ["set:true", "init:true", "set:false"],
+            "the marker is cleared though the drain never finished"
         );
     })
     .unwrap()

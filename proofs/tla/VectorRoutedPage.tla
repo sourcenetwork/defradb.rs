@@ -39,7 +39,7 @@
 \*
 \* Rust: crates/engine/query/src/plan/scan.rs ScanNode::next,
 \* ScanNode::open_vector_stream, ScanNode::open_vector_fallback_scan,
-\* ScanNode::page_is_short and MAX_VECTOR_CANDIDATES;
+\* ScanNode::page_is_short, ScanNode::routed_page_is_full and MAX_VECTOR_CANDIDATES;
 \* crates/engine/query/src/plan/permission_filter.rs
 \* PermissionFilterNode::next, PermissionFilterNode::may_pull,
 \* PermissionFilterNode::yield_allowed; crates/engine/query/src/planner/
@@ -52,7 +52,7 @@ CONSTANT Offset \* How many readable rows the page skips first.
 CONSTANT Width \* How many read checks may be in flight at once (`MAX_IN_FLIGHT_PERMISSION_CHECKS`, 16 in Rust; small here).
 CONSTANT IndexSize \* How many documents carry a vector, so how many the index holds; `IndexSize <= N`, the rest are outside it.
 CONSTANT MaxBudget \* The widest search the scan pays for (`MAX_VECTOR_CANDIDATES` in Rust; small here). Asking wider ends the routed phase.
-CONSTANT Fault \* Which guard to break: "none", "countEmitted", "noDedup", "noPullRule", "deliverHidden", "finishEarly" or "noWiden".
+CONSTANT Fault \* Which guard to break: "none", "countEmitted", "noDedup", "noPullRule", "deliverHidden", "finishEarly", "noWiden" or "noPageStop".
 
 VARIABLES
   phase, \* "route" while reading the index, "fallback" while reading the collection, "done".
@@ -145,9 +145,13 @@ HasRoom ==
   /\ MayPull \* Only while one more row can still fill the page.
 
 \* The filter pulls the next-nearest index candidate and queues its check. Only
-\* a candidate the index was asked for.
+\* a candidate the index was asked for, and only while the page is short: once
+\* the rows that cleared the checks fill it, `ScanNode::next` stops the stream
+\* (`routed_page_is_full`) instead of pulling the rest of the batch. The
+\* "noPageStop" fault pulls on.
 PullRoute ==
   /\ phase = "route" \* Only while reading the index.
+  /\ (Fault = "noPageStop" \/ PageShort) \* Not once the page is full.
   /\ pulled < Available(budget) \* Only a candidate the index returned.
   /\ HasRoom
   /\ pending' = Append(pending, pulled + 1) \* Hand the next-nearest rank over.
@@ -305,6 +309,13 @@ PageRowsEmitted ==
 \* still in flight.
 NoNeedlessFallback ==
   phase = "fallback" => Cardinality(readable \cap Returnable) < Page
+
+\* PROMISE: once the readable rows fill the page the routed scan pulls no more
+\* candidates. A later candidate is farther than the page's rows, so its read
+\* check would be work (and a trace in explain) for nothing. The "noPageStop"
+\* fault drains the batch's tail anyway.
+NoPullPastFullPage ==
+  [][(phase = "route" /\ ~PageShort) => pulled' = pulled]_vars
 
 \* PROMISE: the scan always finishes. With every check eventually answering and
 \* the index and collection finite, the page is reached rather than waited on.
