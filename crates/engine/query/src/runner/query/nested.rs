@@ -91,6 +91,9 @@ impl QueryRunner {
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
         }
+        if self.view_sources {
+            planner = planner.with_view_sources();
+        }
         let plan_result = planner.plan_with_index_info(select)?;
         profile.plan_build_elapsed = plan_build_start.elapsed();
         warnings.extend(plan_result.warnings);

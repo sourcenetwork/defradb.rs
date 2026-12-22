@@ -50,8 +50,12 @@ Rust this stands for:
   `Builder`: the member tree, built and edited (`ProllyTree.lean`);
 - `crates/database/db/src/block/builder/mod.rs` `field_heads`: the per-field heads the leaf
   hashes;
-- planned: the leaf hash and the member tree writer, module `db::view::member_tree`
-  (planned), with `leaf_hash`, and the drain's read-field skip (planned
+- `crates/foundation/defra-core/src/view_block/leaf.rs` `ReadHeads::encode` (`enc`, each
+  read field's heads sorted by their binary bytes) and `ReadHeads::leaf_hash` (`leafHash`),
+  `member_entry` (`leaf`); `crates/database/views/src/single/member.rs` `MemberTree::build`:
+  the member tree a build writes (`memberRoot`); `crates/database/db/src/view/member_heads.rs`
+  `StoreHeads`: the read heads, from the document's head set;
+- planned: the delete block in the leaf map, and the drain's read-field skip (planned
   `read_field_skip`), which compares leaf hashes.
 -/
 namespace ViewMemberLeaf

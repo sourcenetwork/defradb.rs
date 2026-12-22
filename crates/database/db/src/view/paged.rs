@@ -8,6 +8,9 @@ use std::sync::Arc;
 use schema::CollectionVersion;
 use storage::corekv::{OnCommit, Store};
 use views::generation::{self, Generation};
+use views::single::{single_pages, write_single_page, SourceGroup};
+
+use super::output::BuildOutput;
 
 use crate::database::action::ActionExecutionLease;
 use crate::error::{Error, Result};
@@ -98,7 +101,13 @@ impl crate::database::DB {
     /// build's generation, a page per transaction. A page whose build was
     /// abandoned fails with why.
     async fn fill_generation(self: &Arc<Self>, build: &Build) -> Result<()> {
-        let rows = Arc::new(self.view_rows(&build.view).await?);
+        match self.view_output(&build.view).await? {
+            BuildOutput::Rows(rows) => self.fill_rows(build, Arc::new(rows)).await,
+            BuildOutput::Groups(groups) => self.fill_groups(build, Arc::new(groups)).await,
+        }
+    }
+
+    async fn fill_rows(self: &Arc<Self>, build: &Build, rows: Arc<Vec<Vec<u8>>>) -> Result<()> {
         for page in generation::pages(&rows) {
             let rows = rows.clone();
             let build = build.clone();
@@ -125,28 +134,63 @@ impl crate::database::DB {
         Ok(())
     }
 
-    async fn view_rows(&self, view: &CollectionVersion) -> Result<Vec<Vec<u8>>> {
+    /// A Single view's pages: each writes its groups' rows and view blocks.
+    async fn fill_groups(
+        self: &Arc<Self>,
+        build: &Build,
+        groups: Arc<Vec<SourceGroup>>,
+    ) -> Result<()> {
+        let mut first = 0u64;
+        for page in single_pages(&groups) {
+            let rows: usize = groups[page.clone()]
+                .iter()
+                .map(|group| group.rows.len())
+                .sum();
+            let groups = groups.clone();
+            let build = build.clone();
+            self.transact_db_with_txn(move |txn| {
+                let groups = groups.clone();
+                let build = build.clone();
+                let page = page.clone();
+                Box::pin(async move {
+                    write_single_page(
+                        &txn.headstore()?,
+                        &txn.datastore()?,
+                        build.view.root_id,
+                        &build.view.name,
+                        build.generation,
+                        first,
+                        &groups[page],
+                    )
+                    .await?;
+                    Ok::<_, Error>(())
+                })
+            })
+            .await?;
+            first += rows as u64;
+        }
+        Ok(())
+    }
+
+    async fn view_output(&self, view: &CollectionVersion) -> Result<BuildOutput> {
         let txn = Arc::new(self.new_txn(true).await?);
-        let rows = async {
+        let output = async {
             let collections = self.get_all_collection_versions_with_txn(&txn).await?;
             let registered = super::ops::registered_version_ids(&txn).await?;
-            let fetcher = crate::read::doc::DbDocFetcher::lent(&txn);
-            Ok::<_, Error>(
-                views::run_view_query(
-                    fetcher,
-                    view,
-                    &collections,
-                    &registered,
-                    self.lens_store().clone(),
-                )
-                .await?,
+            self.build_output(
+                &txn,
+                view,
+                &collections,
+                &registered,
+                self.lens_store().clone(),
             )
+            .await
         }
         .await;
         if let Some(txn) = Arc::into_inner(txn) {
             let _ = txn.discard();
         }
-        rows
+        output
     }
 
     /// Ends a failed build, so the view keeps serving what it served. A
