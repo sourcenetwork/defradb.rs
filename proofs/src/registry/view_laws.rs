@@ -16,7 +16,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View laws (#3647 stage 1)",
         name: "beats_trans / beats_total / choose_same_members / string_order_differs",
         axis: Lean,
-        anchor: "crates/building-blocks/crdt/src/field/lww.rs LwwField; crates/engine/storage/src/backends/regolith/merge/head_set.rs fold",
+        anchor: "crates/database/views/src/single/winner.rs choose_head; crates/building-blocks/crdt/src/field/lww.rs LwwField; crates/engine/storage/src/backends/regolith/merge/head_set.rs fold",
         model_ref: "ViewHeadChoice (lake build)",
         tiers: &[Boundary],
         bound_by: "",
