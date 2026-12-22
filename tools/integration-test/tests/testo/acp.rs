@@ -85,6 +85,7 @@ mod dac {
         mod fork;
         mod incoming_genesis;
         mod public_update;
+        mod regrant;
         mod replicator;
         mod subscribe;
         mod subscribe_denied_doc;
