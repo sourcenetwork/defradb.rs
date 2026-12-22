@@ -193,6 +193,16 @@ fn query_one_to_many_with_max_alias_in_filter_matches_number_and_skips_empty_rel
                 ..Default::default()
             }
             .into(),
+            Request {
+                request: "query { Author(filter: {_alias: {maxRating: {_in: 5}}}) { maxRating: MAX(published: {field: rating}) } }".into(),
+                expected_error: Some("_in requires array".into()),
+                ..Default::default()
+            }.into(),
+            Request {
+                request: "query { Author(filter: {_alias: {maxRating: {_and: []}}}) { maxRating: MAX(published: {field: rating}) } }".into(),
+                expected_error: Some("logical operator not allowed in aggregate alias condition".into()),
+                ..Default::default()
+            }.into(),
             AddDoc {
                 collection: "Author".into(),
                 doc_map: Some(json!({ "name": "Match" })),

@@ -6,7 +6,7 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use schema::{CollectionVersion, FieldKind, ScalarKind};
 use serde_json::Value as JsonValue;
 
-use crate::error::Result;
+use crate::error::{QueryError, Result};
 use crate::mapper::{AggregateTarget, AggregateType, Requestable, Select};
 use crate::plan::aggregate::{Extreme, Extremum, SumTotal};
 
@@ -474,6 +474,11 @@ impl QueryRunner {
                         .any(|k| aggregate_output_names.contains(k.as_str()));
 
                     if needs_post_filter {
+                        for (alias, condition) in alias_obj {
+                            if aggregate_output_names.contains(alias.as_str()) {
+                                validate_alias_condition(condition)?;
+                            }
+                        }
                         let mut filter_error = None;
                         results.retain(|result| {
                             if filter_error.is_some() {
@@ -840,6 +845,28 @@ mod float32_tests {
 }
 
 /// Whether `value` satisfies every operator condition in `condition`.
+fn validate_alias_condition(condition: &JsonValue) -> Result<()> {
+    use crate::mapper::FilterOp;
+
+    let Some(conditions) = condition.as_object() else {
+        return Ok(());
+    };
+    for (name, operand) in conditions {
+        match FilterOp::parse(name) {
+            Some(FilterOp::In | FilterOp::Nin) if !operand.is_array() => {
+                return Err(QueryError::invalid_filter(format!("{name} requires array")));
+            }
+            Some(op) if op.is_logical() => {
+                return Err(QueryError::invalid_filter(
+                    "logical operator not allowed in aggregate alias condition",
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn evaluate_alias_condition(value: &JsonValue, condition: &JsonValue) -> Result<bool> {
     let Some(conditions) = condition.as_object() else {
         return Ok(true);

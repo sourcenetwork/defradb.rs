@@ -466,7 +466,7 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 
 `averageRating: AVG(published: {field: rating})` (and MIN, MAX, SUM) returns the per-author aggregate (AVG 4.7 for 4.9 and 4.5; MIN 4.5; MAX 4.9; SUM 9.4), and the alias can filter authors (`filter: {_alias: {totalRating: {_gt: 5}}}`) or order them (`order: {_alias: {totalRating: DESC}}`).
 
-A flat `_alias` filter on a relation aggregate uses the general alias evaluator's operators. `_in` uses exact numeric equality; null matches null. `_nin` includes null when null is absent from its array. Non-array membership operands fail with `_in requires array` or `_nin requires array`. Comparing a numeric aggregate to a string through `_gt` fails with `unexpected type. Property: condition`.
+A flat `_alias` filter on a relation aggregate uses the general alias evaluator's operators. `_in` uses exact numeric equality; null matches null. `_nin` includes null when null is absent from its array. Non-array membership operands fail with `_in requires array` or `_nin requires array`. Logical operators (`_and`, `_or`, `_not`) fail with `logical operator not allowed in aggregate alias condition`. Both checks apply even when there are no rows. Comparing a numeric aggregate to a string through `_gt` fails with `unexpected type. Property: condition`.
 
 # `go.query.one_to_many.aggregate.sum-ordered-paging`: SUM with order, limit, offset and parent filters
 
