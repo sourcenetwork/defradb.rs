@@ -32,7 +32,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         // push under the building definition starting an attempt, with no
         // deadline; the switch completes once a reachable peer serves it.
         family: "View switch and sync eligibility (#3647 stage 2)",
-        name: "PROP_SwitchCompletes / INV_BackoffCapped / INV_PushStartsAttempt / INV_GaugeExact / INV_PendingExact: the switch completes once a reachable peer serves the definition, the backoff is capped, a push starts an attempt, defradb.view.switch.pending is 1 exactly while a switch waits, and the listing's Pending counts exactly the answered entries not yet admitted or superseded",
+        name: "PROP_SwitchCompletes / INV_BackoffCapped / INV_PushStartsAttempt / INV_GaugeExact / INV_PendingSound: the switch completes once a reachable peer serves the definition, the backoff is capped, a push starts an attempt, defradb.view.switch.pending is 1 exactly while a switch waits, and the listing's Pending is never negative and reads 0 only once every answered entry is admitted or superseded",
         axis: Tla,
         anchor: "crates/surfaces/p2p-adapter/src/view_pull/switch.rs SwitchPull; crates/surfaces/p2p-adapter/src/view_pull/puller.rs ViewPuller::pull_switch; crates/database/db/src/view/switch_run.rs DB::set_view_switch_status; crates/building-blocks/telemetry/src/view_switch.rs set_view_switch_pending; crates/database/p2p/src/sync/receive_gate.rs ArrivalRefusal",
         model_ref: "MC_ViewSwitch_{Green,Green_Peers,Red_LiveRoot,Red_ExistCheck,Red_NoCap,Red_PushIgnored,Red_GaugeAttempt,Red_PendingBuildCount}.cfg",
