@@ -1,0 +1,211 @@
+//! An index created while `lBuild` defaulted to 100 keeps running with 100.
+//!
+//! Such an index was stored without a DiskANN block when it was created
+//! through the index API, so the store holds no `lBuild` for it: everywhere an
+//! index that exists is compared or restored, it has to read as 100, never as
+//! the default a new index gets (64). No API writes that store any more, so
+//! each test rewrites the stored collection the way the old binary left it.
+
+use std::sync::Arc;
+
+use db::{DbOptions, DB};
+use defra_core::RequestContext;
+use schema::{
+    DiskAnnParams, DistanceMetric, IfExists, IndexKind, IndexedFieldDescription, VectorAlgorithm,
+    VectorIndexDescription,
+};
+use storage::corekv::Key;
+use storage::keys::systemstore::CollectionKey;
+use storage::RegolithStore;
+
+use super::backup_export::{export, node_in};
+
+/// An `Item` collection whose DiskANN index asks for `diskann`.
+fn sdl(diskann: &str) -> String {
+    format!(
+        "type Item {{ embedding: [Float32!] @index(vector: {{dimensions: 4, diskann: {{metric: COSINE{diskann}}}}}) }}"
+    )
+}
+
+fn embedding() -> Vec<IndexedFieldDescription> {
+    vec![IndexedFieldDescription {
+        name: "embedding".into(),
+        descending: false,
+    }]
+}
+
+fn diskann_kind(diskann: Option<DiskAnnParams>) -> IndexKind {
+    IndexKind::Vector(VectorIndexDescription {
+        diskann,
+        ..VectorIndexDescription::with_defaults(VectorAlgorithm::DiskAnn, DistanceMetric::Cosine, 4)
+    })
+}
+
+/// The `lBuild` each of `database`'s `Item` indexes stored, `None` for an
+/// index that stored no DiskANN block.
+fn stored_l_builds(database: &DB) -> Vec<Option<u32>> {
+    let collection = database.require_collection("Item").unwrap();
+    let mut indexes = collection.get_indexes().to_vec();
+    indexes.sort_by(|a, b| a.name.cmp(&b.name));
+    indexes
+        .iter()
+        .map(|index| match &index.kind {
+            Some(IndexKind::Vector(vector)) => vector.diskann.map(|params| params.l_build),
+            other => panic!("not a vector index: {other:?}"),
+        })
+        .collect()
+}
+
+fn without_diskann(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.remove("DISKANN");
+            map.values_mut().for_each(without_diskann);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(without_diskann),
+        _ => {}
+    }
+}
+
+/// A node holding `Item` with one DiskANN index stored without a DiskANN
+/// block, as the index API left it while `lBuild` defaulted to 100.
+async fn legacy_node() -> (Arc<RegolithStore>, Arc<DB>) {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let options = || DbOptions::new().with_development(true);
+    let first = Arc::new(
+        DB::open_from_arc_with_options(store.clone(), options())
+            .await
+            .unwrap(),
+    );
+    let version = first
+        .add_collection(&RequestContext::ambient(), &sdl(", lBuild: 100"))
+        .await
+        .unwrap()
+        .remove(0);
+    let key = CollectionKey::new(version.version_id.as_str()).bytes();
+    let txn = first.new_txn(false).await.unwrap();
+    let systemstore = txn.systemstore().unwrap();
+    let stored = systemstore.get(&key).await.unwrap().unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+    without_diskann(&mut json);
+    systemstore
+        .set(&key, &serde_json::to_vec(&json).unwrap())
+        .await
+        .unwrap();
+    drop(systemstore);
+    txn.commit().await.unwrap();
+    drop(first);
+
+    let database = Arc::new(
+        DB::open_from_arc_with_options(store.clone(), options())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(stored_l_builds(&database), [None], "the index is legacy");
+    (store, database)
+}
+
+/// Adding `sdl` over the collection `database` holds with `KeepSame`.
+async fn kept(database: &Arc<DB>, sdl: &str) -> bool {
+    database
+        .add_collection_with(&RequestContext::ambient(), sdl, IfExists::KeepSame)
+        .await
+        .is_ok()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_new_index_with_the_default_is_not_a_copy_of_a_legacy_index() {
+    workers::block_on(async {
+        let (_store, database) = legacy_node().await;
+        // The legacy index runs with 100; this one runs with 64.
+        database
+            .create_index("Item", Some("fresh"), embedding(), diskann_kind(None))
+            .await
+            .unwrap();
+        assert_eq!(stored_l_builds(&database), [None, Some(64)]);
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn an_index_spelling_out_a_legacy_indexes_l_build_is_a_copy() {
+    workers::block_on(async {
+        let (_store, database) = legacy_node().await;
+        let legacy = DiskAnnParams {
+            l_build: DiskAnnParams::LEGACY_L_BUILD,
+            ..DiskAnnParams::default()
+        };
+        let error = database
+            .create_index(
+                "Item",
+                Some("again"),
+                embedding(),
+                diskann_kind(Some(legacy)),
+            )
+            .await
+            .expect_err("the index runs the same as the legacy one");
+        assert!(
+            error
+                .to_string()
+                .starts_with("index with the same definition already exists"),
+            "{error}"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn keep_same_reads_a_legacy_index_as_100() {
+    workers::block_on(async {
+        let (_store, database) = legacy_node().await;
+        assert!(kept(&database, &sdl(", lBuild: 100")).await);
+        // An SDL that omits `lBuild` names the collection that was created
+        // while omitting it meant 100.
+        assert!(kept(&database, &sdl("")).await);
+        assert!(!kept(&database, &sdl(", lBuild: 128")).await);
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn keep_same_does_not_read_a_stored_64_as_100() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let database = Arc::new(DB::from_arc(store).unwrap());
+        database
+            .add_collection(&RequestContext::ambient(), &sdl(""))
+            .await
+            .unwrap();
+        assert_eq!(stored_l_builds(&database), [Some(64)]);
+        assert!(kept(&database, &sdl("")).await);
+        assert!(kept(&database, &sdl(", lBuild: 64")).await);
+        assert!(!kept(&database, &sdl(", lBuild: 100")).await);
+        assert!(!kept(&database, &sdl(", lBuild: 128")).await);
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_backup_restores_a_legacy_index_with_100() {
+    workers::block_on(async {
+        let (_store, source) = legacy_node().await;
+        let file = export(&source, false).await.unwrap();
+
+        let (_, target, _) = node_in(
+            "type Other { x: Int }",
+            DbOptions::new().with_development(true),
+        )
+        .await;
+        let mut upload = db::backup::import_backup(&target).await.unwrap();
+        upload.push(file).await.unwrap();
+        upload.finish().await.unwrap();
+
+        assert_eq!(stored_l_builds(&target), [Some(100)]);
+    })
+    .unwrap()
+}

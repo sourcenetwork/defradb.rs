@@ -2,7 +2,10 @@
 
 use std::borrow::Borrow;
 
-use crate::{CollectionVersion, FieldKind, IndexDescription};
+use crate::{
+    CollectionVersion, DiskAnnParams, FieldKind, IndexDescription, IndexKind,
+    VectorIndexDescription,
+};
 
 /// What adding a collection does when an active collection of the same name
 /// already exists.
@@ -22,18 +25,36 @@ pub enum IfExists {
 /// IDs are left out because a collection keeps its ID across patches, while
 /// an SDL describing its current fields parses to a fresh one. Relations are
 /// compared by the name of the collection they point to.
+///
+/// A DiskANN index is compared by the `lBuild` it runs with, and an SDL that
+/// omits `lBuild` parses to the current default (64). A collection created
+/// while the default was 100 stored 100, which the omitting SDL still names,
+/// so a stored 100 also matches an SDL that says 64. The one case this
+/// cannot tell apart is an SDL that spells out `lBuild: 64` against a stored
+/// 100: it is kept as the same. An SDL that says `lBuild: 100` against a
+/// stored 64 is different.
 pub fn same_definition(
     new: &CollectionVersion,
     new_pool: &[CollectionVersion],
     existing: &CollectionVersion,
     existing_pool: &[CollectionVersion],
 ) -> bool {
-    shape(new, new_pool) == shape(existing, existing_pool)
+    let new = shape(new, new_pool, VectorIndexDescription::with_diskann_stored);
+    let existing = shape(
+        existing,
+        existing_pool,
+        VectorIndexDescription::with_diskann_resolved,
+    );
+    new == existing || new == with_legacy_l_build_as_default(existing)
 }
 
-/// `version` with what its store or its history assigns cleared, and every
-/// list in name order.
-fn shape(version: &CollectionVersion, pool: &[CollectionVersion]) -> CollectionVersion {
+/// `version` with what its store or its history assigns cleared, every list
+/// in name order, and each vector index's DiskANN block set by `diskann`.
+fn shape(
+    version: &CollectionVersion,
+    pool: &[CollectionVersion],
+    diskann: fn(VectorIndexDescription) -> VectorIndexDescription,
+) -> CollectionVersion {
     // Compare in the form the store keeps, so what storing drops or fills in
     // does not count as a difference.
     let mut shaped = serde_json::to_value(version)
@@ -46,9 +67,16 @@ fn shape(version: &CollectionVersion, pool: &[CollectionVersion]) -> CollectionV
     shaped.fields.sort_by(|a, b| a.name.cmp(&b.name));
     shaped.indexes = std::mem::take(&mut shaped.indexes)
         .into_iter()
-        .map(|index| IndexDescription {
-            id: 0,
-            ..index.normalized()
+        .map(|index| {
+            let index = index.normalized();
+            IndexDescription {
+                id: 0,
+                kind: index.kind.clone().map(|kind| match kind {
+                    IndexKind::Vector(vector) => IndexKind::Vector(diskann(vector)),
+                    other => other,
+                }),
+                ..index
+            }
         })
         .collect();
     shaped.indexes.sort_by(|a, b| a.name.cmp(&b.name));
@@ -73,6 +101,22 @@ fn shape(version: &CollectionVersion, pool: &[CollectionVersion]) -> CollectionV
     shaped.is_placeholder = false;
     shaped.root_id = 0;
     shaped
+}
+
+/// `version` with each DiskANN index's legacy default `lBuild` read as the
+/// current default.
+fn with_legacy_l_build_as_default(mut version: CollectionVersion) -> CollectionVersion {
+    for index in &mut version.indexes {
+        let Some(IndexKind::Vector(vector)) = &mut index.kind else {
+            continue;
+        };
+        if let Some(diskann) = &mut vector.diskann {
+            if diskann.l_build == DiskAnnParams::LEGACY_L_BUILD {
+                diskann.l_build = DiskAnnParams::default().l_build;
+            }
+        }
+    }
+    version
 }
 
 /// A relation kind as the name of the collection it points to.

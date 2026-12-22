@@ -51,6 +51,12 @@
             { path: "crates/database/db/tests/definition/", source: "content", pattern: "*/document_parts.rs" },
             { path: "crates/database/db/tests/index/", source: "content", pattern: "*/legacy_json.rs" },
             { path: "crates/database/db/tests/index/legacy_json/", source: "content", pattern: "*.rs" },
+            // Testo cannot write a store from before a default changed, so a
+            // test rewrites the stored collection the way the old binary left
+            // it; KeepSame is an embedder's call that no testo client makes.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_stored_l_build.rs" },
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/if_missing.rs" },
+            { path: "crates/database/db/tests/database/", source: "content", pattern: "*/legacy_diskann_l_build.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
             // BLS is refused by three verifiers no integration client speaks:

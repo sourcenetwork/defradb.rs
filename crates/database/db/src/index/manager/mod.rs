@@ -548,6 +548,13 @@ impl IndexManager {
             }
         }
 
+        // Stored with every DiskANN parameter, as the SDL stores them, so a
+        // later change of a default does not change this index.
+        let kind = match kind {
+            IndexKind::Vector(vector) => IndexKind::Vector(vector.with_diskann_stored()),
+            other => other,
+        };
+
         let index_id = self.next_index_id(datastore).await?;
 
         let desc = IndexDescription {

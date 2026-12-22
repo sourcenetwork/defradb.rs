@@ -16,4 +16,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        // A DiskANN index that exists keeps the `lBuild` it was built with: one
+        // stored without a DiskANN block runs with 100 and is read, compared
+        // and restored as 100, while a new index stores its number (64 unless
+        // it asks for another), so a later change of the default moves nothing.
+        family: "Vector index defaults",
+        name: "resolve_keeps_running / resolve_idempotent / create_then_resolve / unstored_runs_legacy / kept_100_refuses_stored_64: reading an existing DiskANN index's lBuild down changes nothing it runs with, a created index's stored number is never moved by a later read, an index that stored nothing runs with 100, and KeepSame refuses an SDL that says 100 against a stored 64",
+        axis: Lean,
+        anchor: "crates/foundation/schema/src/index.rs VectorIndexDescription::diskann_params, with_diskann_resolved",
+        model_ref: "DiskAnnLBuild (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];

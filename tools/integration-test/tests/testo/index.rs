@@ -93,5 +93,6 @@ mod update_unique_composite;
 mod vector_deferred;
 mod vector_deferred_pending;
 mod vector_diskann_backlog_recall;
+mod vector_diskann_default_l_build;
 mod vector_fallback_warning;
 mod vector_filter_scope;

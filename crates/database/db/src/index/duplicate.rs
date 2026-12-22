@@ -43,7 +43,7 @@ pub(crate) fn refuse_duplicate_index(
                 && IndexDescription::clone(index)
                     .normalized()
                     .kind
-                    .map(normalized_kind)
+                    .map(existing_kind)
                     == Some(kind.clone())
                 && !is_hidden_relation_index(version, index)
         })
@@ -64,9 +64,19 @@ pub(crate) fn refuse_duplicate_index(
     }
 }
 
+/// An index that exists, as it runs: a DiskANN index stored without a block
+/// runs with the `lBuild` it was built with, not today's default.
+fn existing_kind(kind: IndexKind) -> IndexKind {
+    match kind {
+        IndexKind::Vector(vector) => IndexKind::Vector(vector.normalized().with_diskann_resolved()),
+        other => other,
+    }
+}
+
+/// An index being created, as it will be stored.
 fn normalized_kind(kind: IndexKind) -> IndexKind {
     match kind {
-        IndexKind::Vector(vector) => IndexKind::Vector(vector.normalized()),
+        IndexKind::Vector(vector) => IndexKind::Vector(vector.normalized().with_diskann_stored()),
         ordered @ IndexKind::Ordered(_) => ordered,
         fulltext @ IndexKind::FullText(_) => fulltext,
     }

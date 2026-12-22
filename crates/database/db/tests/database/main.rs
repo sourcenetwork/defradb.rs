@@ -17,6 +17,7 @@ mod backup_incremental;
 mod client_block;
 mod db;
 mod encryption;
+mod legacy_diskann_l_build;
 mod storage_stats;
 
 mod projection_context;

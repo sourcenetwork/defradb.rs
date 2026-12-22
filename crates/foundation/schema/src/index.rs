@@ -699,7 +699,16 @@ pub struct DiskAnnParams {
     /// Maximum out-degree of a node.
     #[serde(rename = "R", default = "default_diskann_r")]
     pub r: u32,
-    /// Candidate-list size while inserting.
+    /// Candidate-list size while inserting. New indexes default to 64; an
+    /// index that stored no DiskANN block runs with
+    /// [`DiskAnnParams::LEGACY_L_BUILD`].
+    ///
+    /// 64 was measured on a 1,000,000-record load (193,778 distinct vectors,
+    /// each repeated five or six times) on the #4371 build with the RobustPrune
+    /// duplicate-cover fix (`<=` to `<`, not on main): the merge's backlog
+    /// drained 32-36 % sooner with the same recall as 100. Unfiltered p50
+    /// search latency was 6-13 % higher (one run at 100, two at 64; the noise
+    /// was not separated).
     #[serde(rename = "LBuild", default = "default_diskann_l_build")]
     pub l_build: u32,
     /// Candidate-list size while searching.
@@ -743,7 +752,7 @@ fn default_diskann_r() -> u32 {
 }
 
 fn default_diskann_l_build() -> u32 {
-    100
+    64
 }
 
 fn default_diskann_l_search() -> u32 {
@@ -756,6 +765,21 @@ fn default_diskann_alpha_percent() -> u32 {
 
 fn default_diskann_sample_bytes() -> u64 {
     128 << 20
+}
+
+impl DiskAnnParams {
+    /// The `lBuild` an index runs with when it stored no DiskANN block, as it
+    /// did while that was the default. Such an index keeps it.
+    pub const LEGACY_L_BUILD: u32 = 100;
+
+    /// What an index that stored no DiskANN block runs with: today's defaults
+    /// but the `lBuild` it was built with.
+    pub fn unstored() -> Self {
+        Self {
+            l_build: Self::LEGACY_L_BUILD,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for DiskAnnParams {
@@ -1026,6 +1050,34 @@ impl Default for IvfFlatParams {
 }
 
 impl VectorIndexDescription {
+    /// The DiskANN parameters the index runs with: those it stored, or, for an
+    /// index created without a DiskANN block, [`DiskAnnParams::unstored`].
+    pub fn diskann_params(&self) -> DiskAnnParams {
+        self.diskann.unwrap_or_else(DiskAnnParams::unstored)
+    }
+
+    /// This description with the DiskANN block a new index stores: the
+    /// parameters it asked for, or the defaults when it asked for none, so a
+    /// later change of a default never changes an index that exists. An index
+    /// that exists is read with [`Self::with_diskann_resolved`] instead.
+    pub fn with_diskann_stored(mut self) -> Self {
+        if self.algorithm == VectorAlgorithm::DiskAnn {
+            self.diskann = Some(self.diskann.unwrap_or_default());
+        }
+        self
+    }
+
+    /// This description with the DiskANN block it runs with: the one it
+    /// stored, or, for an index created without a block,
+    /// [`DiskAnnParams::unstored`]. Used wherever an index that exists is
+    /// read back, compared or restored, so it keeps what it was built with.
+    pub fn with_diskann_resolved(mut self) -> Self {
+        if self.algorithm == VectorAlgorithm::DiskAnn {
+            self.diskann = Some(self.diskann_params());
+        }
+        self
+    }
+
     /// A description carrying the chosen algorithm's default parameters.
     ///
     /// The per-algorithm block belongs to exactly one algorithm, so filling it

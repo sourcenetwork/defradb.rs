@@ -233,6 +233,12 @@ impl DB {
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
     ) -> Result<IndexDescription> {
+        // A backup of an index created without a DiskANN block names none; it
+        // is restored with the `lBuild` it ran with, not today's default.
+        let kind = match kind {
+            IndexKind::Vector(vector) => IndexKind::Vector(vector.with_diskann_resolved()),
+            other => other,
+        };
         let (index, lease, plan) = self
             .define_index_inner(Some(context), collection_name, name, fields, kind, true)
             .await?;

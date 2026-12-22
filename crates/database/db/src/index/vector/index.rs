@@ -146,7 +146,7 @@ impl VectorIndex {
         if vector.algorithm == VectorAlgorithm::IvfFlat {
             IvfFlat::try_new(super::store::MemoryNodeStore::new(), metric, ivfflat, 0)?;
         }
-        let diskann = DiskAnnParams::from(vector.diskann.unwrap_or_default());
+        let diskann = DiskAnnParams::from(vector.diskann_params());
         if vector.algorithm == VectorAlgorithm::DiskAnn {
             if vector.dimensions != 0 {
                 diskann.validate_dimensions(vector.dimensions as usize)?;
@@ -235,6 +235,11 @@ impl VectorIndex {
 
     pub fn vector_description(&self) -> &VectorIndexDescription {
         &self.vector
+    }
+
+    /// The DiskANN parameters the index runs with.
+    pub fn diskann_params(&self) -> DiskAnnParams {
+        self.diskann
     }
 
     /// The `k` nearest documents to `query`, nearest first.

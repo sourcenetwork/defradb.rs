@@ -135,6 +135,39 @@ fn the_default_still_refuses_an_existing_collection() {
     .unwrap()
 }
 
+/// A collection created while `lBuild` defaulted to 100 stored 100 in its
+/// SDL-defined index; its SDL, which omits `lBuild`, still names it.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
+fn a_diskann_collection_is_the_same_as_its_sdl_that_omits_l_build() {
+    workers::block_on(async {
+        let db = new_db();
+        let ctx = RequestContext::default();
+        let with = |diskann: &str| {
+            format!(
+                "type Item {{ embedding: [Float32!] @index(vector: {{dimensions: 4, diskann: {{metric: COSINE{diskann}}}}}) }}"
+            )
+        };
+        let created = db
+            .add_collection(&ctx, &with(", lBuild: 100"))
+            .await
+            .unwrap();
+        let kept = db
+            .add_collection_with(&ctx, &with(""), IfExists::KeepSame)
+            .await
+            .unwrap();
+        assert_eq!(kept[0].version_id, created[0].version_id);
+
+        // Only `lBuild`'s two defaults compare as one: another parameter is a
+        // different definition.
+        assert!(db
+            .add_collection_with(&ctx, &with(", R: 32"), IfExists::KeepSame)
+            .await
+            .is_err());
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_patched_collection_is_the_same_as_its_current_sdl() {
     workers::block_on(async {
