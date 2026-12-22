@@ -44,7 +44,7 @@ use crate::mem::Limits;
 use crate::node::RELAYS;
 use crate::platform::{HostInstant, Platform, System, ns_to_ms};
 use crate::protocol::{Protocol, Registered};
-use crate::role::{Role, RoleSpec};
+use crate::role::RoleSpec;
 use crate::start::{PortMapping, build, interfaces};
 
 mod discovery;
@@ -461,8 +461,9 @@ impl<K: KeyStore, D: Discovery, A: Admission, C: Carriers<Pf>, Q: RoleSpec<K>, P
         if relays.len() > RELAYS {
             return Err(Error::config("at most four relays"));
         }
+        let role_active = role.is_active();
         let wall = platform.wall_ns();
-        if <Q::Built as Role>::ON && wall == 0 {
+        if role_active && wall == 0 {
             return Err(Error::config("the relay role needs the platform's wall clock"));
         }
         let mut identity = identity.ok_or(Error::config("the system has no randomness for a node identity"))?;
@@ -483,13 +484,13 @@ impl<K: KeyStore, D: Discovery, A: Admission, C: Carriers<Pf>, Q: RoleSpec<K>, P
             relays: relays.clone(),
             hub,
             connected_topics,
-            relaying: <Q::Built as Role>::ON,
+            relaying: role_active,
             connect_timeout: u64::try_from(connect_timeout.as_nanos()).unwrap_or(u64::MAX),
             port_mapping,
         };
         let core = build(cfg, T0, ns_to_ms(wall))?;
         // The relay's clock is the wall clock; the endpoint's counts the same time from its own first instant.
-        let origin = if <Q::Built as Role>::ON { wall } else { 0 };
+        let origin = if role_active { wall } else { 0 };
         let role = role.build(core.identity(), local, crate::drive::role_clock(origin, T0))?;
         Ok((
             Parts {

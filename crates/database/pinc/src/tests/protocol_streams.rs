@@ -11,8 +11,8 @@ use async_trait::async_trait;
 use super::{connect, loopback, run, seed, TestNode, IO_TIMEOUT};
 use crate::protocol_stream::RECV_GATHER;
 use crate::{
-    InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol, APP_CODE_MIN,
-    RESET_CANCELLED,
+    InboundStream, PincEndpointConfig, Priority, StreamHandler, StreamProtocol, APP_CODE_MAX,
+    APP_CODE_MIN, MAX_STREAMS_PER_CONNECTION, RESET_CANCELLED,
 };
 use p2p::rt::mpsc;
 use p2p::transport::P2PTransport;
@@ -27,12 +27,17 @@ const FLOOD: usize = 40 * 1024 * 1024;
 const IN_FLIGHT: usize = 4 * 1024 * 1024;
 
 fn protocol(tag: &'static [u8], deadline: Duration) -> StreamProtocol {
-    StreamProtocol {
-        tag,
-        priority: Priority::Sync,
-        max_message: 1024,
-        deadline,
-    }
+    StreamProtocol::new(tag, Priority::Sync, 1024, deadline)
+}
+
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.registration")]
+fn the_named_connection_stream_limit_is_the_one_applied() {
+    assert_eq!(MAX_STREAMS_PER_CONNECTION, 100);
+    assert_eq!(
+        crate::endpoint::limits(1).streams,
+        MAX_STREAMS_PER_CONNECTION
+    );
 }
 
 async fn serving(protocol: StreamProtocol, handler: Arc<dyn StreamHandler>) -> TestNode {
@@ -302,6 +307,73 @@ impl StreamHandler for StopUpload {
         if stream.recv.stop(self.code).await.is_ok() {
             let _ = self.stopped.send(()).await;
         }
+    }
+}
+
+/// Tries reserved and unencodable codes on both halves, reports each
+/// refusal, then echoes its request and finishes: a refused code leaves the
+/// halves usable. A second stop after a successful one is a no-op.
+struct Refused {
+    refusals: mpsc::Sender<Vec<String>>,
+}
+
+#[async_trait]
+impl StreamHandler for Refused {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        let mut refusals = Vec::new();
+        for result in [
+            stream.send.reset(RESET_CANCELLED).await,
+            stream.recv.stop(RESET_CANCELLED).await,
+            stream.send.reset(APP_CODE_MAX + 1).await,
+            stream.recv.stop(u64::MAX).await,
+        ] {
+            refusals.push(match result {
+                Err(error) => error.to_string(),
+                Ok(()) => "accepted".to_string(),
+            });
+        }
+        let _ = self.refusals.send(refusals).await;
+        if stream.send.write_all(b"echo").await.is_ok() {
+            let _ = stream.send.finish().await;
+        }
+    }
+}
+
+/// Writes past the stream window to an opener that does not read, then
+/// resets with its code while that write is in flight, and reports how
+/// both resets went: the second one is a no-op.
+struct ResetMidWrite {
+    code: u64,
+    reset: mpsc::Sender<(bool, bool)>,
+}
+
+#[async_trait]
+impl StreamHandler for ResetMidWrite {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        for _ in 0..12 {
+            if stream.send.write_vec(vec![0; 128 * 1024]).await.is_err() {
+                return;
+            }
+        }
+        let first = p2p::rt::time::timeout(Duration::from_secs(1), stream.send.reset(self.code))
+            .await
+            .is_ok_and(|reset| reset.is_ok());
+        let again = stream.send.reset(self.code).await.is_ok();
+        let _ = self.reset.send((first, again)).await;
+    }
+}
+
+struct Hang {
+    served: mpsc::Sender<()>,
+}
+
+#[async_trait]
+impl StreamHandler for Hang {
+    async fn handle(&self, stream: &mut InboundStream) {
+        stream.request.release();
+        let _ = self.served.send(()).await;
         std::future::pending::<()>().await;
     }
 }
@@ -360,14 +432,160 @@ fn a_handler_stops_an_upload_with_its_application_code() {
             .await
             .expect("the handler never stopped its upload")
             .expect("the handler stopped before it reported");
-        let error = p2p::rt::time::timeout(IO_TIMEOUT, send.write_all(b"more"))
-            .await
-            .expect("the stopped upload waited forever")
-            .expect_err("a stopped upload accepted more bytes");
+        // The stop is on the wire, not yet seen by the opener: a write may
+        // still land locally before it arrives.
+        let error = p2p::rt::time::timeout(IO_TIMEOUT, async {
+            loop {
+                if let Err(error) = send.write_all(b"more").await {
+                    break error;
+                }
+                p2p::rt::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the stopped upload kept taking bytes");
         assert!(
             matches!(error, crate::Error::StreamReset { code: actual, .. } if actual == code),
             "{error:?}"
         );
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
+#[test]
+fn reserved_and_unencodable_codes_are_refused_and_leave_the_stream_usable() {
+    run(async {
+        let tag: &'static [u8] = b"/test/refused/1";
+        let deadline = Duration::from_secs(5);
+        let (refusals, mut heard) = mpsc::channel(1);
+        let server = serving(
+            protocol(tag, deadline),
+            Arc::new(Refused { refusals }) as Arc<dyn StreamHandler>,
+        )
+        .await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let (_send, mut recv) = opener
+            .transport
+            .open_stream(&server.id, addrs, &protocol(tag, deadline), b"go".to_vec())
+            .await
+            .unwrap();
+        let refusals = p2p::rt::time::timeout(IO_TIMEOUT, heard.recv())
+            .await
+            .expect("the handler never reported")
+            .expect("the handler went before it reported");
+        let max = APP_CODE_MAX;
+        assert_eq!(
+            refusals,
+            vec![
+                format!("stream code 7 is reserved; application codes start at {APP_CODE_MIN}"),
+                format!("stream code 7 is reserved; application codes start at {APP_CODE_MIN}"),
+                format!(
+                    "stream code {} is too large; application codes end at {max}",
+                    max + 1
+                ),
+                format!(
+                    "stream code {} is too large; application codes end at {max}",
+                    u64::MAX
+                ),
+            ]
+        );
+        let reply = p2p::rt::time::timeout(IO_TIMEOUT, recv.read_to_end(64))
+            .await
+            .expect("the reply never ended")
+            .expect("a refused code reached the opener");
+        assert_eq!(reply, b"echo");
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
+#[test]
+fn a_reset_abandons_a_write_blocked_on_the_stream_window() {
+    run(async {
+        let code = APP_CODE_MIN + 1;
+        let tag: &'static [u8] = b"/test/reset-mid-write/1";
+        let deadline = Duration::from_secs(5);
+        let (reset, mut heard) = mpsc::channel(1);
+        let server = serving(
+            protocol(tag, deadline),
+            Arc::new(ResetMidWrite { code, reset }) as Arc<dyn StreamHandler>,
+        )
+        .await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let (_send, mut recv) = opener
+            .transport
+            .open_stream(&server.id, addrs, &protocol(tag, deadline), b"go".to_vec())
+            .await
+            .unwrap();
+        let (first, again) = p2p::rt::time::timeout(IO_TIMEOUT, heard.recv())
+            .await
+            .expect("the handler never reported")
+            .expect("the handler went before it reported");
+        assert!(first, "the reset waited on the blocked write");
+        assert!(again, "a second reset after a successful one failed");
+        let error = drain(&mut recv)
+            .await
+            .expect("a reset stream read as clean");
+        assert!(
+            matches!(error, crate::Error::StreamReset { code: actual, .. } if actual == code),
+            "{error:?}"
+        );
+        opener.shutdown().await;
+        server.shutdown().await;
+    });
+}
+
+#[test]
+fn a_protocol_limit_resets_excess_streams_busy_before_the_handler() {
+    run(async {
+        let tag: &'static [u8] = b"/test/limited/1";
+        let deadline = Duration::from_secs(5);
+        let limited = protocol(tag, deadline).with_max_streams_per_peer(2);
+        let (served, mut starts) = mpsc::channel(4);
+        let server = serving(limited, Arc::new(Hang { served }) as Arc<dyn StreamHandler>).await;
+        let opener = TestNode::spawn().await;
+        let addrs = server.transport.listen_addresses().await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let (send, recv) = opener
+                .transport
+                .open_stream(&server.id, addrs.clone(), &limited, b"go".to_vec())
+                .await
+                .unwrap();
+            held.push((send, recv));
+            p2p::rt::time::timeout(IO_TIMEOUT, starts.recv())
+                .await
+                .expect("an admitted stream did not reach its handler")
+                .expect("the handler did not report its start");
+        }
+        let excess = opener
+            .transport
+            .open_stream(&server.id, addrs, &limited, b"go".to_vec())
+            .await;
+        let error = match excess {
+            Err(error) => error,
+            Ok((mut send, mut recv)) => match send.write_all(b"more").await {
+                Err(error) => error,
+                Ok(()) => recv
+                    .read(&mut [0; 1])
+                    .await
+                    .expect_err("the excess stream stayed open"),
+            },
+        };
+        assert!(
+            matches!(error, crate::Error::StreamReset { code, .. } if code == crate::RESET_BUSY),
+            "{error:?}"
+        );
+        assert!(
+            p2p::rt::time::timeout(Duration::from_millis(100), starts.recv())
+                .await
+                .is_err(),
+            "the excess stream reached the handler"
+        );
+        drop(held);
         opener.shutdown().await;
         server.shutdown().await;
     });

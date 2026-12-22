@@ -296,6 +296,14 @@ pub trait VeraProvider: MaybeSendSync {
         ))
     }
 
+    /// Whether the active branch certifies this worker's held first-generation key.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn hybrid_worker_enrolled(&self) -> crate::Result<bool> {
+        Err(ProviderError::Unsupported(
+            "hybrid Vera worker enrollment status".into(),
+        ))
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     async fn stage_hybrid_worker_rotation(
         &self,
@@ -621,6 +629,64 @@ pub trait VeraProvider: MaybeSendSync {
         let _ = (bearer_token, objects);
         Err(ProviderError::Unsupported(
             "this provider registers one object per request".into(),
+        ))
+    }
+
+    /// Register a view batch and return fresh, attributable creation evidence.
+    /// Older providers still execute the same registration without attribution.
+    async fn register_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+    ) -> crate::Result<Option<acp::VeraRegistrationReceipt>> {
+        if let [object] = objects {
+            self.register_object(
+                token,
+                object.policy_id,
+                object.resource,
+                object.object_id,
+                object.relationships,
+            )
+            .await?;
+        } else {
+            self.register_objects(token, objects).await?;
+        }
+        Ok(None)
+    }
+
+    fn binds_view_registrations(&self) -> bool {
+        false
+    }
+
+    fn view_journal_id(&self) -> Option<acp::ViewJournalId> {
+        None
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        _token: &str,
+        _objects: &[acp::AcpObject<'_>],
+        _permit: acp::ViewRegistrationPermit,
+    ) -> (crate::Result<()>, Option<acp::ViewRegistrationHandoff>) {
+        (
+            Err(ProviderError::Unsupported("bound view registration".into())),
+            None,
+        )
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        _id: acp::AppAttemptId,
+    ) -> crate::Result<acp::ViewRegistrationLookup> {
+        Ok(acp::ViewRegistrationLookup::Pending)
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        _handoff: acp::ViewRegistrationHandoff,
+    ) -> crate::Result<()> {
+        Err(ProviderError::Unsupported(
+            "bound view registration handoff".into(),
         ))
     }
 

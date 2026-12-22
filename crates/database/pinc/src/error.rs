@@ -75,11 +75,16 @@ pub enum Error {
     },
     #[error("stream code {code} is reserved; application codes start at {min}")]
     ReservedStreamCode { code: u64, min: u64 },
+    #[error("stream code {code} is too large; application codes end at {max}")]
+    StreamCodeTooLarge { code: u64, max: u64 },
     #[error("connection closed")]
     ConnectionClosed {
         #[source]
         source: Option<pinc::Error>,
     },
+    /// The stream ended before a requested number of bytes arrived.
+    #[error("unexpected end of stream after {received} of {expected} bytes")]
+    UnexpectedEof { expected: usize, received: usize },
     #[error("transport error: {0}")]
     Stream(#[source] pinc::Error),
     #[error("failed to generate a peer key: {0}")]

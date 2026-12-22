@@ -51,6 +51,7 @@ pub struct DefraQueryHandler {
     parser: Arc<DefraQueryParser>,
     schema_manager: Option<Arc<dyn SchemaManager>>,
     ddl_metadata: Atom<DdlMetadata>,
+    pub(super) join_memory_bytes: usize,
     #[cfg(test)]
     join_visits: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -70,6 +71,7 @@ impl DefraQueryHandler {
             parser,
             schema_manager,
             ddl_metadata: Atom::new(DdlMetadata::default()),
+            join_memory_bytes: crate::DEFAULT_JOIN_MEMORY_BYTES,
             #[cfg(test)]
             join_visits: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -77,9 +79,18 @@ impl DefraQueryHandler {
         }
     }
 
+    fn check_session<C>(&self, client: &mut C) -> PgWireResult<()>
+    where
+        C: ClientInfo,
+    {
+        // A FATAL expiry ends the session and abandons its transaction
+        // before either Describe or Execute can inspect the snapshot.
+        auth::ensure_session_live(client).inspect_err(|_| self.abandon_open_txn(client))
+    }
+
     async fn execute_graphql(
         &self,
-        graphql: &str,
+        graphql: impl Into<String>,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<query::QueryResponse> {
@@ -93,7 +104,8 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<query::QueryResponse> {
-        Self::execute_request_on(executor, QueryRequest::new(graphql), txn_id, caller).await
+        let request = Self::session_request(QueryRequest::new(graphql), caller);
+        Self::execute_request_on(executor, request, txn_id).await
     }
 
     async fn execute_request(
@@ -102,15 +114,11 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<query::QueryResponse> {
-        Self::execute_request_on(self.executor.as_ref(), request, txn_id, caller).await
+        let request = Self::session_request(request, caller);
+        Self::execute_request_on(self.executor.as_ref(), request, txn_id).await
     }
 
-    async fn execute_request_on(
-        executor: &dyn QueryExecutor,
-        mut request: QueryRequest,
-        txn_id: Option<&str>,
-        caller: Option<&Caller>,
-    ) -> PgWireResult<query::QueryResponse> {
+    fn session_request(mut request: QueryRequest, caller: Option<&Caller>) -> QueryRequest {
         if let Some(caller) = caller {
             // The statement acts as the session's caller, and only before its
             // login token's exp: the runner refuses it at dispatch after that.
@@ -118,6 +126,14 @@ impl DefraQueryHandler {
                 .with_identity(Some(caller.did.clone()))
                 .with_context(session_context(Some(caller)));
         }
+        request
+    }
+
+    async fn execute_request_on(
+        executor: &dyn QueryExecutor,
+        request: QueryRequest,
+        txn_id: Option<&str>,
+    ) -> PgWireResult<query::QueryResponse> {
         match txn_id {
             Some(id) => {
                 let handle: TransactionHandle = id
@@ -364,6 +380,18 @@ fn execution_tag(kind: &MutationKind, row_count: usize) -> Response {
         MutationKind::Delete { .. } => Tag::new("DELETE").with_rows(row_count),
     };
     Response::Execution(tag)
+}
+
+fn translation_error(err: crate::error::PgCompatError) -> PgWireError {
+    let code = match err {
+        crate::error::PgCompatError::DuplicateAlias(_) => "42712",
+        crate::error::PgCompatError::MissingFromEntry(_)
+        | crate::error::PgCompatError::MissingRelation(_) => "42P01",
+        crate::error::PgCompatError::AmbiguousColumn(_) => "42702",
+        crate::error::PgCompatError::UnsupportedSetOperand => "0A000",
+        _ => "42601",
+    };
+    pg_error(code, err.to_string())
 }
 
 fn pg_error(code: &str, message: String) -> PgWireError {

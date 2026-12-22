@@ -210,6 +210,36 @@ fn a_request_and_its_reply_round_trip_without_connecting_first() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.read_exact")]
+fn read_exact_fills_across_chunks_and_rejects_a_short_stream() {
+    let chunks = protocol("/test/chunks/1", Handler::Chunks);
+    let short = protocol("/test/short/1", Handler::Short);
+    TestCase::from_actions(vec![
+        serving("db0", vec![chunks.clone(), short.clone()]),
+        serving("db1", Vec::new()),
+        OpenStream {
+            read: ReadMode::Exact(64 * 1024 + 1),
+            expected_data: json!({
+                "reply": {
+                    "length": 64 * 1024 + 1,
+                    "first": b'a',
+                    "last": b'a',
+                }
+            }),
+            ..open("db1", "db0", chunks)
+        }
+        .into(),
+        OpenStream {
+            read: ReadMode::Exact(8),
+            expected_error: Some("unexpected end of stream after 4 of 8 bytes".into()),
+            ..open("db1", "db0", short)
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.stream_protocols.round_trip")]
 fn a_handler_answers_from_its_nodes_database() {
     let query = protocol("/test/query/1", Handler::Query);
@@ -436,7 +466,34 @@ fn a_handler_ends_a_stream_with_an_application_code() {
                 read: ReadMode::All,
                 ..open("db1", "db0", reject)
             },
-            "stream reset by the peer with code 17",
+            &format!(
+                "stream reset by the peer with code {}",
+                defra_pinc::APP_CODE_MIN + 1
+            ),
+        ),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.stream_limit")]
+fn a_peer_cannot_open_more_streams_than_the_protocol_allows() {
+    let limited = ProtocolSpec {
+        max_streams_per_peer: Some(2),
+        deadline_millis: Some(60_000),
+        ..protocol("/test/limited/1", Handler::Stuck)
+    };
+    TestCase::from_actions(vec![
+        serving("db0", vec![limited.clone()]),
+        serving("db1", Vec::new()),
+        kept("db1", "db0", limited.clone(), "first"),
+        kept("db1", "db0", limited.clone(), "second"),
+        fails(
+            OpenStream {
+                read: ReadMode::UntilStopped,
+                ..open("db1", "db0", limited)
+            },
+            "stream reset by the peer with code 4",
         ),
     ])
     .execute();

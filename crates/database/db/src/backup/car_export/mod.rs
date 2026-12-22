@@ -7,12 +7,18 @@
 //! ([`BackupStream`]). Every refusal comes before the first byte.
 
 mod blocks;
+mod chain;
+mod compact;
 mod dag;
+mod diff;
 mod docs;
 mod document;
+mod emit;
+pub(crate) mod file_chain;
 mod pages;
 mod run;
 mod scope;
+mod spool;
 mod state;
 mod stream;
 mod unordered;
@@ -21,12 +27,21 @@ use std::sync::Arc;
 
 use defra_core::RequestContext;
 
+pub(crate) use chain::normalized;
+pub use chain::{ChainDocs, ChainEntry, ChainHeader, ChainInput, ChainSource};
+pub use compact::compact;
+pub use emit::Emit;
+pub use file_chain::{file_sources, read_chain, read_headers};
+pub use spool::{
+    write_end, write_file, write_request, write_source, ChainRequest, ChainSpool, ParentHeader,
+    SpoolSource,
+};
 pub use stream::BackupStream;
 
 use crate::DB;
 
 /// What an export covers.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ExportOptions {
     /// The collections to export, each with its chunk collections; every
     /// collection when empty.
@@ -34,6 +49,16 @@ pub struct ExportOptions {
     /// Write the encryption blocks of encrypted documents, plaintext keys
     /// included. Without it, an export that reaches one is refused.
     pub include_keys: bool,
+    /// The parent chain, when this is an incremental backup
+    /// (`defra.backup.car.incremental`): its headers and the entries of every
+    /// file, a later file's entry winning. `None` writes a full backup.
+    pub parent: Option<ChainInput>,
+    /// Walk every document's history links-first instead of by key, as a
+    /// history whose links break the key order already does: a test drives the
+    /// shape a node's own writes never make, to check the incremental's filter
+    /// on it (`defra.backup.car.incremental.contents`).
+    #[cfg(any(test, feature = "testing"))]
+    pub force_unordered: bool,
 }
 
 /// [`export_backup_as`] in [`RequestContext::ambient`].
