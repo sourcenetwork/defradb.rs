@@ -535,7 +535,9 @@ impl DocFetcher for DbDocFetcher {
             query::error::QueryError::execution(format!("failed to get headstore: {}", e))
         })?;
 
-        views::read_cache_items(&headstore, &datastore, collection_id).await
+        views::read_cache_items(&headstore, &datastore, collection_id)
+            .await
+            .map_err(Into::into)
     }
 
     async fn open_view_cache_stream(
