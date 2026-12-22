@@ -1,0 +1,63 @@
+//! The relation work a query does on its rows after its plan: relation
+//! aggregates, cleaning fields only a filter read, and nested `limit` and
+//! `offset`. A view's source query needs the same work done inside the
+//! view's plan, before its rows are renamed or fed to a lens.
+
+use std::sync::Arc;
+
+use rapidhash::RapidHashMap;
+use schema::CollectionVersion;
+use serde_json::Value as JsonValue;
+
+use crate::error::Result;
+use crate::mapper::Select;
+
+use super::super::QueryRunner;
+use super::relation_aggregate::{float32_relation_targets, Float32Sum};
+
+/// What a select needs to finish its rows, computed once per query.
+pub(crate) struct RelationRowFinish {
+    select: Select,
+    aggregate_internal_keys: RapidHashMap<String, (String, String)>,
+    float32_targets: RapidHashMap<String, Float32Sum>,
+}
+
+impl RelationRowFinish {
+    /// Finishes rows of `select` over `collection`, read through a plan whose
+    /// aggregate joins render under `aggregate_internal_keys`.
+    pub(crate) fn new(
+        select: Select,
+        aggregate_internal_keys: RapidHashMap<String, (String, String)>,
+        collection: &CollectionVersion,
+        collections: &RapidHashMap<String, Arc<CollectionVersion>>,
+    ) -> Self {
+        let float32_targets = float32_relation_targets(&select, collection, collections);
+        Self {
+            select,
+            aggregate_internal_keys,
+            float32_targets,
+        }
+    }
+
+    /// Whether rows of the select need any finishing at all.
+    pub(crate) fn needed(select: &Select) -> bool {
+        select.fields.iter().any(|field| {
+            matches!(
+                field,
+                crate::mapper::Requestable::Aggregate(_) | crate::mapper::Requestable::Select(_)
+            )
+        })
+    }
+
+    /// The rows, finished as the query runner finishes a query's rows.
+    pub(crate) fn finish(&self, rows: Vec<JsonValue>) -> Result<Vec<JsonValue>> {
+        let rows = QueryRunner::compute_relation_aggregates(
+            rows,
+            &self.select,
+            &self.aggregate_internal_keys,
+            &self.float32_targets,
+        )?;
+        let rows = QueryRunner::clean_filter_only_relation_fields(rows, &self.select);
+        Ok(QueryRunner::apply_relation_limits(rows, &self.select))
+    }
+}

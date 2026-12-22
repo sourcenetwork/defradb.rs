@@ -67,8 +67,11 @@ impl Planner {
         let source_fields_json = crate::select_decode::fields_of(&query_source.query);
 
         // Build the source plan
-        let source_plan_result = self.plan_with_index_info(&source_select)?;
+        let mut source_plan_result = self.plan_with_index_info(&source_select)?;
         let source_mapping = source_plan_result.plan.document_map().clone();
+        let keys = std::mem::take(&mut source_plan_result.aggregate_internal_keys);
+        source_plan_result.plan =
+            self.finish_view_rows(source_plan_result.plan, source_select, keys);
 
         // Build the target (view) mapping
         let mut target_mapping = self.build_mapping(select, collection)?;

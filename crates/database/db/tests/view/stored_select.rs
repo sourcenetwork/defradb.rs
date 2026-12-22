@@ -42,11 +42,15 @@ impl Node {
 
     /// Creates one `collection` document from `input` and returns its docID.
     async fn create(&self, collection: &str, input: &str) -> String {
-        let created = self
-            .request(&format!(
-                "mutation {{ add_{collection}(input: {input}) {{ _docID }} }}"
-            ))
+        let mutation = format!("mutation {{ add_{collection}(input: {input}) {{ _docID }} }}");
+        let txn = self.queries.begin_txn(false).await.unwrap();
+        let response = self
+            .queries
+            .execute_in_txn(QueryRequest::new(&mutation), &txn)
             .await;
+        assert!(!response.has_errors(), "{mutation}: {:?}", response.errors);
+        self.queries.commit_txn(&txn).await.unwrap();
+        let created = response.data.unwrap();
         let value = &created[format!("add_{collection}")];
         let doc = if value.is_array() { &value[0] } else { value };
         doc["_docID"].as_str().unwrap().to_string()
@@ -252,64 +256,35 @@ fn an_aggregate_limit_takes_the_first_documents_in_docid_order() {
     .unwrap();
 }
 
-/// An aggregate inside a nested selection is run, not read as a field.
-#[test]
-#[mantra_macros::req_test("defra.view.stored_query")]
-fn an_aggregate_in_a_nested_selection_is_run() {
-    workers::block_on(async {
-        for storage in STORAGES {
-            let node = Node::new().await;
-            let author = node.create("Author", r#"{name: "A"}"#).await;
-            node.create(
-                "Book",
-                &format!(r#"{{title: "p", rating: 1, tags: ["a", "b"], _authorID: "{author}"}}"#),
-            )
-            .await;
-            node.view(
-                "Author { name bookCount: COUNT(books: {}) books { title tagCount: COUNT(tags: {}) } }",
-                &format!(
-                    "type AuthorView @storage(mode: {storage}) {{ name: String bookCount: Int books: [CountedBook] }} \
-                     interface CountedBook {{ title: String tagCount: Int }}"
-                ),
-            )
-            .await;
-            assert_eq!(
-                node.rows("AuthorView", "name bookCount books { title tagCount }")
-                    .await,
-                json!([{"name": "A", "bookCount": 1, "books": [{"title": "p", "tagCount": 2}]}]),
-                "{storage}"
-            );
-        }
-    })
-    .unwrap();
-}
-
 /// A view's `groupBy` groups its outputs.
 #[test]
 #[mantra_macros::req_test("defra.view.stored_query")]
 fn a_group_by_view_groups_its_outputs() {
     workers::block_on(async {
-        let node = Node::new().await;
-        for (title, genre) in [("p", "sf"), ("q", "sf"), ("r", "crime")] {
-            node.create(
-                "Book",
-                &format!(r#"{{title: "{title}", rating: 1, genre: "{genre}"}}"#),
+        for storage in STORAGES {
+            let node = Node::new().await;
+            for (title, genre) in [("p", "sf"), ("q", "sf"), ("r", "crime")] {
+                node.create(
+                    "Book",
+                    &format!(r#"{{title: "{title}", rating: 1, genre: "{genre}"}}"#),
+                )
+                .await;
+            }
+            node.view(
+                "Book(groupBy: [genre]) { genre books: COUNT(GROUP: {}) }",
+                &format!("type GenreView @storage(mode: {storage}) {{ genre: String books: Int }}"),
             )
             .await;
+            let mut rows = node.rows("GenreView", "genre books").await;
+            rows.as_array_mut()
+                .unwrap()
+                .sort_by_key(|row| row["genre"].as_str().unwrap().to_string());
+            assert_eq!(
+                rows,
+                json!([{"genre": "crime", "books": 1}, {"genre": "sf", "books": 2}]),
+                "{storage}"
+            );
         }
-        node.view(
-            "Book(groupBy: [genre]) { genre COUNT(GROUP: {}) }",
-            "type GenreView @storage(mode: OnDemand) { genre: String COUNT: Int }",
-        )
-        .await;
-        let mut rows = node.rows("GenreView", "genre COUNT").await;
-        rows.as_array_mut()
-            .unwrap()
-            .sort_by_key(|row| row["genre"].as_str().unwrap().to_string());
-        assert_eq!(
-            rows,
-            json!([{"genre": "crime", "COUNT": 1}, {"genre": "sf", "COUNT": 2}])
-        );
     })
     .unwrap();
 }

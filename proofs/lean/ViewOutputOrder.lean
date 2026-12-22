@@ -60,7 +60,11 @@ stops at a limit only when its index delivers that full order: an index
 orders a list only when it covers every sort key
 (`crates/engine/query/src/planner/index_selection/conditions.rs`,
 `can_be_ordered_by_index`), and none of the user's indexes covers the docID
-key after them. `crates/engine/query/src/plan/lens_node.rs`
+key after them. A nested `limit` and `offset`, and an aggregate target's, are
+applied to the sorted list (`page`) by
+`crates/engine/query/src/plan/view_rows.rs` (`ViewRowsNode`), through the
+query runner's `apply_relation_limits` and `compute_relation_aggregates`.
+`crates/engine/query/src/plan/lens_node.rs`
 (`LensNode`) already reads its source plan's documents in the order that plan
 gives them. The model assumes the existing field comparison is a total
 preorder, as `compare_values` intends.
