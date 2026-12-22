@@ -116,7 +116,7 @@ pub struct PincP2PAdapter {
     tracked_documents: Arc<HopscotchMap<String, (), RandomState>>,
     nac_checker: Option<Arc<dyn db::NodeAccessChecker>>,
     network: p2p::network::Network,
-    replicator_change_gate: Option<Arc<dyn crate::ReplicatorChangeGate>>,
+    view_puller: Option<Arc<crate::view_pull::ViewPuller>>,
 }
 
 impl PincP2PAdapter {
@@ -266,24 +266,14 @@ impl PincP2PAdapter {
             tracked_documents,
             nac_checker: Some(nac_checker),
             network,
-            replicator_change_gate: None,
+            view_puller: None,
         }
     }
 
-    /// Hold each replicator add and removal at `gate` between its durable
-    /// write and its live apply.
-    pub fn with_replicator_change_gate(
-        mut self,
-        gate: Arc<dyn crate::ReplicatorChangeGate>,
-    ) -> Self {
-        self.replicator_change_gate = Some(gate);
+    /// Pulls views named by `SyncDocuments` with `puller`.
+    pub fn with_view_puller(mut self, puller: Arc<crate::view_pull::ViewPuller>) -> Self {
+        self.view_puller = Some(puller);
         self
-    }
-
-    async fn pass_replicator_change_gate(&self, change: crate::ReplicatorChange) {
-        if let Some(gate) = &self.replicator_change_gate {
-            gate.between_disk_and_live(change).await;
-        }
     }
 
     pub fn with_replicator_push_options(mut self, options: ReplicatorPushOptions) -> Self {
@@ -536,7 +526,7 @@ impl P2POperations for PincP2PAdapter {
                 .as_ref()
                 .map(|checker| db::bound_node_access_checker(Arc::clone(checker), context.clone())),
             network: self.network.clone(),
-            replicator_change_gate: self.replicator_change_gate.clone(),
+            view_puller: self.view_puller.clone(),
         }))
     }
 
@@ -1305,6 +1295,24 @@ impl P2POperations for PincP2PAdapter {
     ) -> P2PResult<()> {
         self.check_nac(acp::nac::NodePermission::P2pSyncDocuments)
             .await?;
+        if let Some(puller) = self.view_puller.as_ref() {
+            if let Some(view) = puller.view(collection_name).await? {
+                let peers = p2p::P2PTransport::connected_peers(&self.transport)
+                    .await
+                    .map_err(|error| {
+                        P2PError::transport(format!("failed to get connected peers: {error}"))
+                    })?;
+                return puller
+                    .sync(
+                        &view,
+                        collection_name,
+                        &doc_ids,
+                        peers,
+                        timeout.unwrap_or(crate::doc_sync::DEFAULT_DOC_SYNC_TIMEOUT),
+                    )
+                    .await;
+            }
+        }
         let pusher = self
             .doc_pusher
             .as_ref()

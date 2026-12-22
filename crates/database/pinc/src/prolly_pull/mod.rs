@@ -119,11 +119,42 @@ pub trait TreeSource: Send + Sync + 'static {
     )>;
 }
 
-/// The nodes of one offered tree, by hash.
+/// The nodes of one offered tree, by hash, and any other blocks its pull
+/// serves by CID.
 #[async_trait]
 pub trait NodeSource: Send {
     /// The encoding of the node under `hash`, if the offered tree holds it.
     async fn node(&mut self, hash: &Hash) -> Result<Option<Vec<u8>>>;
+
+    /// The block `cid` names, for a CID that names no node: none unless the
+    /// pull's use serves blocks beside its tree.
+    async fn block(&mut self, _cid: &Cid) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// The page answering a request for `cids`: those it holds, from the
+    /// front of the list and in its order, while they fit `budget` bytes (the
+    /// first one always does). A source that reads its nodes elsewhere reads
+    /// a page at once.
+    async fn page(&mut self, cids: &[Cid], budget: usize) -> Result<Vec<(Cid, Vec<u8>)>> {
+        let mut page = Vec::new();
+        let mut bytes = 0;
+        for cid in cids {
+            let found = match node_hash(cid) {
+                Some(hash) => self.node(&hash).await?,
+                None => self.block(cid).await?,
+            };
+            let Some(found) = found else {
+                break;
+            };
+            if !page.is_empty() && bytes + found.len() > budget {
+                break;
+            }
+            bytes += found.len();
+            page.push((*cid, found));
+        }
+        Ok(page)
+    }
 }
 
 /// The CID naming the node whose encoding hashes to `hash`.

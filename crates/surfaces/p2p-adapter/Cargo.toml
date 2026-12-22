@@ -36,10 +36,12 @@ events = { path = "../../foundation/events", optional = true }
 kms = { path = "../../database/kms", optional = true }
 lens = { path = "../../foundation/lens", default-features = false, optional = true }
 p2p = { path = "../../database/p2p", default-features = false, optional = true }
+prolly = { path = "../../foundation/prolly", optional = true }
 query = { path = "../../engine/query", optional = true }
 replication-filter = { path = "../../database/replication-filter", optional = true }
 schema = { path = "../../foundation/schema", optional = true }
 storage = { path = "../../engine/storage", optional = true }
+views = { path = "../../database/views", optional = true }
 
 bytes = { workspace = true, optional = true }
 chrono = { version = "0.4", features = ["serde"], optional = true }
@@ -92,6 +94,7 @@ pinc = [
     "dep:kovan-map",
     "dep:kovan-queue",
     "dep:lens",
+    "dep:prolly",
     "dep:query",
     "dep:rapidhash",
     "dep:regolith",
@@ -102,6 +105,7 @@ pinc = [
     "dep:sha2",
     "dep:storage",
     "dep:tracing",
+    "dep:views",
     "dep:web-time",
 ]
 
