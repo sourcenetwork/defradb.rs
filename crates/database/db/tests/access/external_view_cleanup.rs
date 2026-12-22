@@ -8,7 +8,7 @@ use acp::DocumentACP;
 use async_trait::async_trait;
 use bytes::Bytes;
 use db::{CollectionSelector, DbTransactionRegistry, DB};
-use defra_core::{ActionStatus, RequestContext};
+use defra_core::RequestContext;
 use regolith::sync::{Event, SegQueue};
 use schema::{CollectionVersion, QuerySource};
 use storage::corekv::{
