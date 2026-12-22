@@ -375,6 +375,9 @@ jobs:
             // the CAR backup sample on a hosted runner, so a stale sample fails the
             // pull request rather than ejecting a queue group.
             const run = {
+              // Unit tests are a tree job, so the suite runs them; ci:unit-test
+              // runs them alone on a single pull request.
+              unit_tests: full || want('unit-test'),
               feature_checks: want('feature-checks'),
               feature_tests: want('feature-tests'),
               wasm: want('wasm'),
@@ -763,7 +766,7 @@ jobs:
   unit-tests:
     name: Unit tests
     needs: ci-scope
-    if: ${{ !cancelled() && !failure() && needs.ci-scope.outputs.full == 'true' }}
+    if: ${{ !cancelled() && !failure() && fromJson(needs.ci-scope.outputs.run).unit_tests }}
     uses: ./.github/workflows/unit-tests.yml
     with:
       os: linux
@@ -1920,6 +1923,7 @@ jobs:
           CHANGES_REQUESTED: ${{ steps.reviews.outputs.changes_requested }}
           MIRROR: ${{ needs.ci-scope.outputs.mirror }}
           MIRRORED: ${{ steps.mirror.outcome }}
+          RUN_UNIT_TESTS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').unit_tests }}
           RUN_FEATURE_CHECKS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_checks }}
           RUN_FEATURE_TESTS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_tests }}
           RUN_WASM: ${{ fromJson(needs.ci-scope.outputs.run || '{}').wasm }}
@@ -1976,7 +1980,7 @@ jobs:
           check "C API compatibility" "$C_API" true
           check "OpenAPI snapshot" "$OPENAPI_SNAPSHOT" "$FAST"
           check "Lint" "$LINT" "$FAST"
-          check "Unit tests" "$UNIT_TESTS" "$FULL"
+          check "Unit tests" "$UNIT_TESTS" "$RUN_UNIT_TESTS"
           check "Go DefraDB binary" "$GO_DEFRADB" "$RUN_GO"
           check "Go converter" "$GO_CONVERT" "$RUN_GO_CONVERT"
           check "Build integration binaries" "$BUILD_BINARIES" "$RUN_BINARIES"

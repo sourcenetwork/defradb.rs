@@ -37,6 +37,7 @@ jobs:
             // labels the bot added before it moved to every pull request must
             // not keep forcing approval once a pull request run passes it.
             const rules = [
+              [/^Unit tests \//, 'ci:unit-test'],
               [/^Feature checks /, 'ci:feature-checks'],
               [/^Feature tests( |$)/, 'ci:feature-tests'],
               [/^WASM Build Check$/, 'ci:wasm'],
