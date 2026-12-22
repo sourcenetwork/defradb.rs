@@ -1,6 +1,5 @@
-use integration_test::actions::{
-    AddCollection, AddDoc, AddView, DeleteCollection, RefreshViews, Request, Truncate,
-};
+use integration_test::actions::{AddCollection, AddDoc, AddView, RefreshViews, Request, Truncate};
+use integration_test::failing_view_build;
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
@@ -21,27 +20,23 @@ fn failed_refresh_preserves_previous_rows() {
                 ..Default::default()
             }
             .into(),
+            failing_view_build::add_lens("value").into(),
             AddView {
                 query: "ReceiptSource { value }".into(),
                 sdl: "type ReceiptView @storage(mode: Materialized) { value: Int }".into(),
+                transform_cid: failing_view_build::transform(),
                 ..Default::default()
             }
             .into(),
-            Truncate {
+            AddDoc {
                 collection: "ReceiptSource".into(),
-                ..Default::default()
-            }
-            .into(),
-            DeleteCollection {
-                names: vec!["ReceiptSource".into()],
+                doc_map: Some(json!({})),
                 ..Default::default()
             }
             .into(),
             RefreshViews {
                 collection_name: Some("ReceiptView".into()),
-                expected_error: Some(
-                    "failed to execute view query: collection not found: ReceiptSource".into(),
-                ),
+                expected_error: Some(failing_view_build::BUILD_ERROR.into()),
                 ..Default::default()
             }
             .into(),
