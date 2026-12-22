@@ -100,7 +100,7 @@ Each `--public-addr` (`<ip>:<port>`, repeatable) is listed first in the printed 
 # `defra.cli.hub.relay`: A relaying hub's members reach each other by peer id
 
 - **Parents:** ["defra.cli.hub"]
-- **Scenarios:** ["net::pinc_relay::members_of_a_relaying_hub_connect_by_peer_id_alone", "net::pinc_relay::members_of_a_hub_that_does_not_relay_cannot_connect_by_peer_id_alone", "tests::relay::members_of_a_relaying_hub_reach_each_other_by_id_alone", "endpoint::route_path_tests::a_path_through_a_relay_reports_relay_and_no_address"]
+- **Scenarios:** ["tests::hub_members::a_stopped_relay_releases_its_listen_address", "net::pinc_relay::members_of_a_relaying_hub_connect_by_peer_id_alone", "net::pinc_relay::members_of_a_hub_that_does_not_relay_cannot_connect_by_peer_id_alone", "tests::relay::members_of_a_relaying_hub_reach_each_other_by_id_alone", "endpoint::route_path_tests::a_path_through_a_relay_reports_relay_and_no_address"]
 
 Two nodes naming a hub that runs the relay role connect by peer id alone, with no address of each other: `ConnectPeers` naming only the peer id succeeds and `ActivePeers` lists the peer. The relay carries the session until a direct path works; while it does, the peer's connection details report path `relay` and no remote address, and `direct` with the peer's address once a direct path took over. Through a hub without the role the same connect fails. Without carriers the relay runs over UDP only, and a node whose UDP is blocked is not reached through it; a hub serving `--ws` carriers reaches it over WebSocket (`defra.cli.hub.ws`), and one serving `--tcp` carriers over a plain TCP stream (`defra.cli.hub.tcp`).
 
@@ -182,6 +182,8 @@ A `--member` that is not a peer id fails the start, exit code 1, before an addre
 `defradb --url <endpoint> client ...` accepts both `http://127.0.0.1:9185` and `127.0.0.1:9185`. A URL with a scheme is used as the client endpoint; a bare socket address gets `http://` unless TLS is configured, when it gets `https://`. Commands that bind an address, such as `defradb --url http://127.0.0.1:9185 start`, still require a socket address and refuse the URL with `invalid API address 'http://127.0.0.1:9185': invalid socket address syntax`.
 
 Only `http` and `https` schemes are accepted, including when the input names a scheme without `//`. Any other scheme fails before authentication or networking with `unsupported URL scheme '<scheme>': expected http or https`. A scheme without a host is refused as an invalid URL. An endpoint containing a query or fragment fails before authentication with `query and fragment are not allowed in the endpoint`. Bare host names with numeric ports and bracketed IPv6 addresses remain supported. This URL support covers `--url` and its `DEFRA_API_ADDRESS` environment form on client commands; `api.address` in config.yaml remains a socket address.
+
+The client signs and sends the same normalized URL. Before loading an identity, it refuses non-loopback HTTP with `identity requires HTTPS outside loopback`. Anonymous HTTP remains available. Embedded credentials fail with `endpoint credentials are not allowed` without echoing them.
 
 # `defra.cli.identity.vera_delegation`: `--identity` acts on a vera.rs node under the identity's own Vera delegation
 

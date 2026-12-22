@@ -4,6 +4,7 @@ use document::Document;
 use query::update_parts::Run;
 use rapidhash::RapidHashSet;
 
+use crate::collection::value::same_register_field;
 use crate::collection::Collection;
 
 /// The fields the update decides on: those this run writes, plus those the caller compared.
@@ -35,13 +36,13 @@ pub(super) fn unchanged(
     let values_match = match compared {
         Some(fields) => fields
             .iter()
-            .all(|field| expected.get(field) == current.get(field)),
+            .all(|field| same_register_field(expected, current, field)),
         None => {
             expected.values().len() == current.values().len()
                 && expected
                     .values()
-                    .iter()
-                    .all(|(name, value)| current.get(name) == Some(value.value()))
+                    .keys()
+                    .all(|name| same_register_field(expected, current, name))
         }
     };
     values_match && expected.id() == current.id() && expected.is_deleted() == current.is_deleted()

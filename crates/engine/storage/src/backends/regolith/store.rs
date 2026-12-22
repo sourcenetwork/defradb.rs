@@ -207,6 +207,39 @@ impl RegolithStore {
         &self.inner.path
     }
 
+    /// An integer property of the engine (`regolith.num-files-at-level0`,
+    /// `regolith.num-snapshots`, ...), `None` for a name it does not know:
+    /// what a benchmark or an operator reads to see compaction keep up.
+    pub fn int_property(&self, name: &str) -> Option<u64> {
+        self.inner.db.db().get_int_property(name)
+    }
+
+    /// Writes the memtable out and compacts every level, folding each key's
+    /// merge operands: how a benchmark or a test gives the engine the shape
+    /// a long-running node's has without writing its volume.
+    ///
+    /// The compaction is a job, and its ticket is completed on the I/O queue
+    /// the caller is bound to, not on the thread that ran the job: a task
+    /// inside `workers::block_on` never polls that queue, so awaiting the
+    /// ticket there waits forever. On a pool worker the worker polls its own
+    /// queues between tasks and the ticket is awaited; anywhere else this
+    /// drives a queue of its own, as every off-worker store call does.
+    /// `compact_range` flushes the active memtable's range itself, so no
+    /// separate blocking flush is needed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn compact(&self) -> Result<()> {
+        self.ensure_open()?;
+        let db = Arc::clone(&self.inner.db);
+        if workers::on_worker() {
+            return db.db().compact_range(None, None).await.map_err(Error::from);
+        }
+        let mut queue = self.inner.io.own_queue(&db);
+        let ticket = db.db().compact_range(None, None);
+        let outcome = super::worker_io::drive(&mut queue, ticket).await;
+        self.inner.io.keep_queue(queue);
+        outcome.map_err(Error::from)
+    }
+
     /// Copy the persistent store into a directory that does not yet exist.
     /// Run this administrative operation off database workers. A failed
     /// checkpoint may leave an incomplete directory.
@@ -247,6 +280,24 @@ impl RegolithStore {
             })
     }
 
+    /// The engine, for a store backup to copy from.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn engine_handle(&self) -> Arc<OptimisticTransactionDb> {
+        Arc::clone(&self.inner.db)
+    }
+
+    /// The environment the store's files live in.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn files_env(&self) -> Arc<dyn regolith::Env> {
+        self.inner.options.files_env()
+    }
+
+    /// The pool the store was placed on, if any.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn pool(&self) -> Option<&workers::Pool> {
+        self.inner.options.pool.as_ref()
+    }
+
     /// The engine, for tests that reach under the adapter.
     #[cfg(test)]
     pub(super) fn engine(&self) -> &OptimisticTransactionDb {
@@ -259,7 +310,8 @@ impl RegolithStore {
         &self.inner.db
     }
 
-    fn ensure_open(&self) -> Result<()> {
+    /// Refuses once the store is closing.
+    pub(super) fn ensure_open(&self) -> Result<()> {
         if self.inner.slots.is_closing() {
             return Err(Error::DBClosed);
         }
@@ -274,6 +326,10 @@ impl crate::corekv::private::Sealed for RegolithStore {}
 impl Store for RegolithStore {
     fn crdts(&self) -> &crdt::Crdts {
         self.inner.options.crdts()
+    }
+
+    fn max_value_size(&self) -> Option<usize> {
+        Some(self.inner.options.engine.get_max_value_size())
     }
 
     async fn allocate(&self, key: &[u8], count: u64) -> Result<std::ops::Range<u64>> {

@@ -6,16 +6,11 @@ use std::sync::Arc;
 use crate::error::{QueryError, Result};
 use crate::mapper::{Mutation, Select};
 use crate::query_parse::ExplainType;
-use crate::txn::TransactionRegistry;
 
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     pub(crate) async fn execute_mutation_explain_on(
         &self,
         mutation_str: &str,
@@ -141,11 +136,13 @@ where
             ),
             None => None,
         };
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let runner = Arc::new(self.scoped_runner(self.acp.clone()));
         let mutations = Arc::new(mutations.to_vec());
         let prepared = prepared.cloned();
         let caller_identity = caller_identity.clone();
         let acp = self.acp.clone();
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let operation: crate::mutator::MutationBatchOperation =
             Arc::new(move |batch_mutator, batch_fetcher| {
                 let runner = runner.clone();

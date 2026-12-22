@@ -41,6 +41,9 @@ fn unsupported_schemes_are_refused_before_authentication() {
         "http://127.0.0.1:9#fragment",
         "127.0.0.1:9?x=1",
         "[::1]:9#fragment",
+        "http://192.0.2.1:9185",
+        "http://localhost.example:9185",
+        "https://user:private-value@localhost:9185",
     ] {
         let root = tempfile::tempdir().unwrap();
         // An invalid identity would fail first if endpoint validation ran too late.
@@ -61,6 +64,16 @@ fn unsupported_schemes_are_refused_before_authentication() {
         assert!(!output.status.success());
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains("invalid URL"), "{endpoint}: {error}");
+        if endpoint.contains("private-value") {
+            assert!(error.contains("endpoint credentials are not allowed"));
+            assert!(!error.contains("private-value"));
+        }
+        if endpoint.contains("192.0.2.1") || endpoint.contains("localhost.example") {
+            assert!(
+                error.contains("identity requires HTTPS outside loopback"),
+                "{error}"
+            );
+        }
         if let Some((scheme, rest)) = endpoint.split_once("://") {
             if !rest.is_empty() && !matches!(scheme, "http" | "https") {
                 assert!(

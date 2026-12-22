@@ -47,6 +47,19 @@ theorem suffix_is_refused (scheme : Scheme) (hasHost : Bool) :
   -- Either authority result is refused once the suffix is present.
   simp [acceptsBase]
 
+-- A remote client can authenticate only over HTTPS, never with URL credentials.
+def permitted (scheme : Scheme) (host suffix credentials localHost signed : Bool) : Bool :=
+  -- Apply the transport decision only after validating the base URL.
+  acceptsBase scheme host suffix && !credentials &&
+    (!signed || localHost || match scheme with | .https => true | _ => false)
+
+-- A remote signed request that passes all guards must have a clean HTTPS authority.
+theorem remote_signed (scheme : Scheme) (host suffix credentials : Bool)
+    (accepted : permitted scheme host suffix credentials false true = true) :
+    scheme = .https ∧ host = true ∧ suffix = false ∧ credentials = false := by
+  -- Only the HTTPS branch with each authority guard satisfied remains.
+  cases scheme <;> simp_all [permitted, acceptsBase, accepts, and_assoc]
+
 -- Adding the suffix guard preserves every previously valid plain base.
 theorem plain_base_is_preserved (scheme : Scheme) (hasHost : Bool) :
     acceptsBase scheme hasHost false = accepts scheme hasHost := by

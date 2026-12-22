@@ -33,9 +33,45 @@ impl<'a> Frame<'a> {
         }
     }
 
-    fn values<'k>(&self, key: &'k [u8]) -> Option<&'k [u8]> {
+    pub(crate) fn values<'k>(&self, key: &'k [u8]) -> Option<&'k [u8]> {
         key.strip_prefix(self.prefix)?
             .strip_suffix(self.suffix.as_slice())
+    }
+
+    // A longer document ID may end in the same separator and ID bytes.
+    // Only the boundary after the last indexed field identifies the suffix.
+    fn owns_legacy_key(&self, key: &[u8], desc: &schema::IndexDescription) -> bool {
+        let Some(mut rest) = key.strip_prefix(self.prefix) else {
+            return false;
+        };
+        for field in &desc.fields {
+            let Ok((after, _)) = storage::field_value::decode_field_value(
+                rest,
+                field.descending,
+                &schema::FieldKind::blob(),
+            ) else {
+                return false;
+            };
+            rest = after;
+        }
+        rest == self.suffix
+    }
+
+    /// Whole-key records can name foreign entries. Never hide, carry or
+    /// delete those. A values-only record already uses this frame throughout.
+    pub(crate) fn recorded(
+        &self,
+        bytes: Option<&[u8]>,
+        desc: &schema::IndexDescription,
+    ) -> Result<Vec<Vec<u8>>> {
+        let Some(bytes) = bytes else {
+            return Ok(Vec::new());
+        };
+        let mut keys = decode_record(self, bytes)?;
+        if !bytes.starts_with(&VALUES) {
+            keys.retain(|key| self.owns_legacy_key(key, desc));
+        }
+        Ok(keys)
     }
 
     fn key(&self, values: &[u8]) -> Vec<u8> {

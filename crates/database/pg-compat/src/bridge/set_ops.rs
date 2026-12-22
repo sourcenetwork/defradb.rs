@@ -51,7 +51,27 @@ pub(super) fn translate_set_operation(
     }
 }
 
-fn wrap_in_query(set_expr: &SetExpr, _parent: &sqlparser::ast::Query) -> sqlparser::ast::Query {
+/// Describe and Execute must reject the same unsupported operands before
+/// returning a header or reading either side.
+pub(crate) fn operands(
+    left: &sqlparser::ast::Query,
+    right: &sqlparser::ast::Query,
+) -> crate::Result<(String, String)> {
+    if super::join::involves_join(&left.body) || super::join::involves_join(&right.body) {
+        return Err(PgCompatError::UnsupportedSetOperand);
+    }
+    let left = super::dml::translate_query(left, None)?;
+    let right = super::dml::translate_query(right, None)?;
+    match (left, right) {
+        (SqlStatement::Query(left), SqlStatement::Query(right)) => Ok((left, right)),
+        _ => Err(PgCompatError::UnsupportedSetOperand),
+    }
+}
+
+pub(super) fn wrap_in_query(
+    set_expr: &SetExpr,
+    _parent: &sqlparser::ast::Query,
+) -> sqlparser::ast::Query {
     sqlparser::ast::Query {
         with: None,
         body: Box::new(set_expr.clone()),

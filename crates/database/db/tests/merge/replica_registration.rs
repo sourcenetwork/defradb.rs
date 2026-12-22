@@ -390,10 +390,7 @@ impl db::DocumentMutationProjector for OptIn {
         _policy: &str,
         _resource: &str,
     ) -> Option<db::GenesisReadAccess> {
-        (collection == "Users").then_some(match self.0 {
-            db::GenesisReadAccess::AddressedBy(field) => db::GenesisReadAccess::AddressedBy(field),
-            db::GenesisReadAccess::Public => db::GenesisReadAccess::Public,
-        })
+        (collection == "Users").then(|| self.0.clone())
     }
 
     async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> db::Result<()> {
@@ -468,7 +465,10 @@ fn a_local_provider_leaves_a_replica_it_was_not_opted_into_unregistered() {
 #[test]
 fn a_local_provider_registers_an_opted_in_genesis_signer() {
     workers::block_on(async {
-        let receiver = local_receiver(Some(db::GenesisReadAccess::AddressedBy("addressee"))).await;
+        let receiver = local_receiver(Some(db::GenesisReadAccess::AddressedBy(
+            "addressee".to_owned(),
+        )))
+        .await;
         let source = Source::open().await;
         let creator = key();
 
@@ -503,7 +503,7 @@ fn a_local_provider_registers_an_opted_in_genesis_signer() {
 fn a_local_provider_registers_nobody_for_a_no_owner_genesis_and_reads_it_publicly() {
     workers::block_on(async {
         for access in [
-            db::GenesisReadAccess::AddressedBy("addressee"),
+            db::GenesisReadAccess::AddressedBy("addressee".to_owned()),
             db::GenesisReadAccess::Public,
         ] {
             let receiver = local_receiver(Some(access)).await;

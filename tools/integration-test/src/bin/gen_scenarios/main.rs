@@ -42,6 +42,9 @@ const HAND_PORTED: &[&str] = &[
     "tests/integration/collection/refresh/list_actions_test.go",
     "tests/integration/collection/truncate/list_actions_test.go",
     "tests/integration/collection_version/similarity_test.go",
+    // A patch that adds a `Blob` field is refused here without `@pieces`,
+    // where Go accepts it, so the three cases run their own assertions.
+    "tests/integration/collection_version/updates/add/field/kind/blob_test.go",
     // The peer-leave wait is maintained until the generator can emit it.
     "tests/integration/net/simple/peer/subscribe/document/with_add_remove_test.go",
 ];

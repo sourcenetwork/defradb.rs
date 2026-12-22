@@ -158,8 +158,11 @@ impl ClientArgs {
         url_override: Option<String>,
         edge: edge::Edge,
     ) -> Result<()> {
-        let url = get_url(&config, url_override);
-        http_client::validate_endpoint(&url)?;
+        let endpoint = http_client::client_endpoint(
+            &get_url(&config, url_override),
+            self.identity.is_some() || self.identity_name.is_some(),
+        )?;
+        let url = endpoint.as_str().trim_end_matches('/').to_owned();
 
         let identity_key_bytes = if let Some(ref identity_hex) = self.identity {
             Some(decode_identity_hex(identity_hex)?)
