@@ -40,8 +40,8 @@
 \* refresh starts a switch; the backoff grows past its cap; a push under the
 \* building definition lands in a backoff without ending it; the gauge
 \* defradb.view.switch.pending says something other than "a switch waits";
-\* the listing's Pending says something other than how many answered
-\* entries the build still waits on.
+\* the listing's Pending is negative, or reads 0 while an answered entry is
+\* still missing from the build.
 \* Once no switch is pending, the served definition is the last activated.
 \* And if, after the user stops, a reachable peer serves the active
 \* definition, the switch eventually completes.
@@ -624,16 +624,31 @@ AnswerCount == Cardinality({x \in Groups : sv[x] > 0})
 SettledIn(g) == {x \in Groups : sv[x] > 0 /\ gv[x][g] >= sv[x]}
 \* The snapshot entries generation g still waits on.
 UnsettledIn(g) == {x \in Groups : sv[x] > 0 /\ gv[x][g] < sv[x]}
-\* n: the snapshot entries settled; under the bug, every entry the build holds,
-\* pushed groups the snapshot never named included.
+\* n: the most the code can show, every snapshot entry settled; under the
+\* bug, every entry the build holds, pushed groups the snapshot never named
+\* included. The code counts only the entries the current attempt admitted
+\* or superseded, so after an attempt that failed partway it shows less than
+\* this (the walk skips what the earlier attempt settled): its n is anywhere
+\* from 0 up to this one, never above it.
 ShownDone(g) == IF PendingRule = "Settled" THEN Cardinality(SettledIn(g))
                 ELSE Cardinality({x \in Groups : gv[x][g] > 0})
 \* Pending as the listing shows it: N less n.
 ShownPending(g) == AnswerCount - ShownDone(g)
 
-\* While a pull holds an answer, Pending is exactly the number of snapshot
-\* entries the build still waits on: never negative, never ahead of the switch.
-INV_PendingExact == (ans /\ pgen # 0) => ShownPending(pgen) = Cardinality(UnsettledIn(pgen))
+\* While a pull holds an answer, Pending can be trusted the way the code
+\* promises, for any n from 0 up to ShownDone: n never counts an entry the
+\* build still waits on, so Pending is never negative, and it reads 0 only
+\* once the build holds every answered entry, when the switch can complete.
+\* It may read more than the entries still missing (the code's count after a
+\* failed attempt); exact counting would cost an extra read per page, and
+\* the user chose not to pay it.
+INV_PendingSound == (ans /\ pgen # 0) =>
+                      \* n counts only entries the build has settled ...
+                      /\ ShownDone(pgen) <= Cardinality(SettledIn(pgen))
+                      \* ... so Pending never goes below zero ...
+                      /\ ShownPending(pgen) >= 0
+                      \* ... and zero means every answered entry is in the build.
+                      /\ (ShownPending(pgen) = 0 => UnsettledIn(pgen) = {})
 
 \* The backoff never grows past its cap.
 INV_BackoffCapped == delay <= Cap
@@ -645,7 +660,7 @@ INV_PushStartsAttempt == ~pushIgnored
 Safety == /\ INV_ServingCovered /\ INV_AbandonedNeverServes /\ INV_NoWriteAbandoned
           /\ INV_DeadGenEmpty /\ INV_SweepSafe /\ INV_OnlyActivationStarts /\ INV_BuildingIsActive
           /\ INV_ServesLast /\ INV_GaugeExact /\ INV_BackoffCapped /\ INV_PushStartsAttempt
-          /\ INV_PendingExact
+          /\ INV_PendingSound
 
 \* ---------------------------------------------------------------------------
 \* What must eventually hold.
