@@ -1,25 +1,23 @@
-use std::{
-    sync::{Arc, OnceLock},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use db::block::compaction::{Checkpoint, CheckpointStore, CheckpointVerifier};
-use defra_pinc::{InboundStream, Priority, StreamHandler, StreamProtocol, StreamRegistration};
+use defra_pinc::{
+    InboundStream, PincTransport, Priority, StreamHandler, StreamProtocol, StreamRegistration,
+};
+use regolith::sync::OnceCell;
 use serde::{Deserialize, Serialize};
 
-use crate::P2PErrorExt as _;
-use defra_pinc::PincTransport;
 use p2p::{
     access::{AccessMode, ReplicatorRegistry},
     P2PTransport,
 };
 
-const PROTOCOL: StreamProtocol = StreamProtocol {
-    tag: b"/defradb/collection-watermark/1",
-    priority: Priority::Sync,
-    max_message: 4096,
-    deadline: Duration::from_secs(15),
-};
+const PROTOCOL: StreamProtocol = StreamProtocol::new(
+    b"/defradb/collection-watermark/1",
+    Priority::Sync,
+    4096,
+    Duration::from_secs(15),
+);
 const MAX_REPLY: usize = p2p::sync::car::CAR_MAX_CHECKPOINT_BYTES + 256;
 
 pub(crate) type Verifier = Arc<dyn CheckpointVerifier + Send + Sync>;
@@ -33,7 +31,7 @@ struct Request {
 pub(crate) struct Watermarks {
     db: Arc<db::DB>,
     verifier: Verifier,
-    access: OnceLock<(AccessMode, Arc<ReplicatorRegistry>)>,
+    access: OnceCell<(AccessMode, Arc<ReplicatorRegistry>)>,
 }
 
 impl Watermarks {
@@ -41,7 +39,7 @@ impl Watermarks {
         Self {
             db,
             verifier,
-            access: OnceLock::new(),
+            access: OnceCell::new(),
         }
     }
 

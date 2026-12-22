@@ -775,6 +775,8 @@ impl DbMergeHandler {
         let JudgedLinks {
             blocks,
             bytes,
+            // Coverage was checked against this transaction's system store.
+            checkpoints: _,
             unjudged: mut unprocessed,
             missing_fields,
         } = self

@@ -1,10 +1,7 @@
 use acp::DocumentPermission;
-use commonware_codec::DecodeExt;
 use db::block::compaction::{checkpoint_digest, CheckpointStore, SliceLimits};
 use defra_node::checkpoint::{VeraCheckpointAuthority, VeraCheckpointVerifier};
-use vera::checkpoint::{
-    BlsSigner, CheckpointPublisher, ConsensusPublicKey, ProofClient, VeraClient,
-};
+use vera::checkpoint::{BlsSigner, CheckpointPublisher, ProofClient, VeraClient};
 
 use super::{actor::Actor, peer::Peer, wait::eventually};
 
@@ -80,9 +77,13 @@ async fn protected_checkpoint_recovery_follows_vera_revocations_without_changing
     let slice = db.inspect_compaction_slice(cut, &[], limits).await.unwrap();
     let rpc = format!("http://{}", source.rpc.unwrap());
     let trusted = source.node.embedded_vera_trust().unwrap();
-    let key = trusted.consensus_key.trim_start_matches("0x");
-    let trust = ConsensusPublicKey::decode(hex::decode(key).unwrap()).unwrap();
-    let proof_client = ProofClient::new(&rpc, key).unwrap();
+    let trust = trusted.home.schedule().unwrap();
+    let transport = source
+        .node
+        .embedded_vera()
+        .unwrap()
+        .transport(std::time::Duration::from_secs(30));
+    let proof_client = ProofClient::with_transition(std::sync::Arc::new(transport), trust.clone());
     let client = VeraClient::new(&rpc);
     let signer = BlsSigner::random(trusted.chain_id).unwrap();
     client

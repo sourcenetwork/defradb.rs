@@ -13,6 +13,7 @@ bench = false
 
 [dependencies]
 # Internal dependencies
+defra-core = { path = "../../foundation/defra-core" }
 storage = { path = "../../engine/storage" }
 workers = { path = "../../foundation/workers" }
 

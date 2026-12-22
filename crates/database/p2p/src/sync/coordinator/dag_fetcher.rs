@@ -33,7 +33,7 @@ use crate::message::HeldCids;
 use crate::sync::arbitration::AttemptSample;
 use crate::sync::car::{extract_links, CAR_MAX_BLOCKS, MAX_HAVE_CIDS, MAX_PRESENT_CIDS};
 use crate::sync::manager::links::{
-    extract_ipld_links, find_all_missing_links, frontier_or_unknown, walk_missing_links, WalkEnd,
+    extract_ipld_links, frontier_or_unknown, walk_missing_links, WalkEnd,
 };
 use crate::sync::manager::SyncEvent;
 use crate::sync::manager::{FetchCompletion, SyncDiagnostics};

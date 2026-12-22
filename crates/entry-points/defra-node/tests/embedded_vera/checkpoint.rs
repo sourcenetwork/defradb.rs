@@ -4,7 +4,6 @@ use std::sync::{
 };
 
 use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
-use commonware_codec::DecodeExt;
 use db::block::compaction::{
     checkpoint_digest, history_root, CheckpointStore, CollectionTombstoneWatermark, SliceLimits,
 };
@@ -12,9 +11,7 @@ use defra_node::{
     checkpoint::{VeraCheckpointAuthority, VeraCheckpointVerifier},
     EmbeddedVeraActor,
 };
-use vera::checkpoint::{
-    BlsSigner, CheckpointPublisher, ConsensusPublicKey, ProofClient, VeraClient,
-};
+use vera::checkpoint::{BlsSigner, CheckpointPublisher, ProofClient, VeraClient};
 
 #[test]
 fn checkpoint_publication_returns_verified_evidence_on_retry() {
@@ -29,11 +26,20 @@ async fn check_publication_retry() {
         Vec::new(),
     )
     .await;
-    let rpc = format!("http://{addr}");
-    let key = node.embedded_vera().unwrap().consensus_key();
-    let trust =
-        ConsensusPublicKey::decode(hex::decode(key.trim_start_matches("0x")).unwrap()).unwrap();
-    let proof_client = ProofClient::new(&rpc, key).unwrap();
+    let node = edge::testing::edge()
+        .spawn_pinned(move || edge::compat(publish_and_verify(node, format!("http://{addr}"))))
+        .await
+        .unwrap();
+    node.shutdown().await.unwrap();
+}
+
+async fn publish_and_verify(node: defra_node::Node, rpc: String) -> defra_node::Node {
+    let trust = node.embedded_vera_trust().unwrap().home.schedule().unwrap();
+    let transport = node
+        .embedded_vera()
+        .unwrap()
+        .transport(std::time::Duration::from_secs(30));
+    let proof_client = ProofClient::with_transition(Arc::new(transport), trust.clone());
     let client = VeraClient::new(&rpc);
     let signer = BlsSigner::random(9403).unwrap();
     client
@@ -173,5 +179,5 @@ async fn check_publication_retry() {
     );
 
     proxy_task.abort();
-    node.shutdown().await.unwrap();
+    node
 }
