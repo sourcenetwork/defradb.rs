@@ -211,7 +211,10 @@ pub(crate) async fn judge_document(
         let had = kept(stores, policy_id, doc_id, cid).await?;
         if had.as_deref() != Some(wanted.as_slice()) {
             left_waiting |= had.as_deref().is_some_and(|had| had.starts_with(WAITING));
-            if had.as_deref().is_some_and(|had| refused(had) != refused(&wanted)) {
+            if had
+                .as_deref()
+                .is_some_and(|had| refused(had) != refused(&wanted))
+            {
                 refusals_changed.push(*cid);
             }
             stores

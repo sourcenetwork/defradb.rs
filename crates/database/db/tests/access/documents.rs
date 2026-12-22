@@ -270,7 +270,10 @@ impl Peer {
     /// The parents of the block `cid`, as the node stores it.
     pub(super) async fn parents_of(&self, cid: &Cid) -> Vec<Cid> {
         let bytes = self.blockstore.get(cid).await.unwrap().unwrap();
-        Block::from_dag_cbor(&bytes).unwrap().heads.unwrap_or_default()
+        Block::from_dag_cbor(&bytes)
+            .unwrap()
+            .heads
+            .unwrap_or_default()
     }
 
     /// The heads of the field `field` of `doc_id`.
@@ -395,7 +398,10 @@ fn a_received_block_is_judged_as_a_written_one_and_follows_the_log() {
             peer.merge(&stranger, &stranger_bytes, &doc, 3).await,
             MergeOutcome::Skipped { terminal: true, .. }
         ));
-        assert_eq!(peer.state(&doc, &stranger).await.as_deref(), Some("refused"));
+        assert_eq!(
+            peer.state(&doc, &stranger).await.as_deref(),
+            Some("refused")
+        );
         let (by_admin, admin_bytes) = peer.block(2, "by admin", 2, &[first], Some(&[g])).await;
         let merged = peer.merge(&by_admin, &admin_bytes, &doc, 2).await;
         assert!(merged.is_merged(), "{merged:?}");

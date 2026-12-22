@@ -13,7 +13,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-
 use cid::Cid;
 use defra_core::block::Block;
 use relationship_log::Outcome;
@@ -80,11 +79,7 @@ async fn load(blockstore: &datastore::NamespaceView, cid: &Cid) -> Result<Option
 }
 
 /// The document's held composites and their field blocks.
-async fn held(
-    stores: &Stores,
-    policy_id: &str,
-    doc_id: &str,
-) -> Result<BTreeMap<Cid, Held>> {
+async fn held(stores: &Stores, policy_id: &str, doc_id: &str) -> Result<BTreeMap<Cid, Held>> {
     let mut held = BTreeMap::new();
     for (cid, _) in records(stores, policy_id, doc_id).await? {
         let Some(composite) = load(&stores.blockstore, &cid).await? else {
@@ -116,7 +111,10 @@ impl Dag {
     fn insert(&mut self, cid: Cid, block: &Block, counted: bool) {
         self.blocks.insert(
             cid,
-            (block.delta.priority(), block.heads.clone().unwrap_or_default()),
+            (
+                block.delta.priority(),
+                block.heads.clone().unwrap_or_default(),
+            ),
         );
         if counted {
             self.counted.insert(cid);

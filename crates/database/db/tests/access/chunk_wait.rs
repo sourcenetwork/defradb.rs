@@ -521,9 +521,10 @@ fn no_chunk_is_deleted_under_a_policy_so_a_revoked_replacement_gives_its_chunk_b
             .derived
             .iter()
             .find(|chunk| {
-                chunk.document.as_ref().is_some_and(|doc| {
-                    doc.get("text") == Some(&NormalValue::String(SECOND.into()))
-                })
+                chunk
+                    .document
+                    .as_ref()
+                    .is_some_and(|doc| doc.get("text") == Some(&NormalValue::String(SECOND.into())))
             })
             .unwrap()
             .doc_id

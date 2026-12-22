@@ -519,9 +519,10 @@ fn the_cases_cover_every_behaviour() {
                 Outcome::Stored(_) => "void",
             };
             *seen.entry(kind).or_default() += 1;
-            let on_refused = b.parents.iter().any(|p| {
-                matches!(judged.blocks.get(p), Some(Outcome::Refused(_)))
-            });
+            let on_refused = b
+                .parents
+                .iter()
+                .any(|p| matches!(judged.blocks.get(p), Some(Outcome::Refused(_))));
             if on_refused && kind != "waiting" {
                 *seen.entry("judged on a refused block").or_default() += 1;
             }

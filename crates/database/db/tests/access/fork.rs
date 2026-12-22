@@ -581,10 +581,7 @@ fn a_write_refused_after_it_counted_is_set_apart_and_the_owner_stamps_on() {
         node.db.drain_document_judgements().await.unwrap();
         assert_eq!(peer.heads(&fork.doc).await, vec![write]);
         let written = peer.field_block(&write, "name").await;
-        assert!(peer
-            .field_heads(&fork.doc, "name")
-            .await
-            .contains(&written));
+        assert!(peer.field_heads(&fork.doc, "name").await.contains(&written));
 
         peer.handler
             .take_in_policy_bundle(fork.viewers_revision.clone())
@@ -611,7 +608,10 @@ fn a_write_refused_after_it_counted_is_set_apart_and_the_owner_stamps_on() {
             .unwrap();
         assert_eq!(peer.parents_of(&stamp).await, vec![fork.first]);
         assert_eq!(peer.heads(&fork.doc).await, vec![stamp]);
-        assert_eq!(peer.state(&fork.doc, &stamp).await.as_deref(), Some("valid"));
+        assert_eq!(
+            peer.state(&fork.doc, &stamp).await.as_deref(),
+            Some("valid")
+        );
         assert_eq!(
             peer.state(&fork.doc, &write).await.as_deref(),
             Some("refused")

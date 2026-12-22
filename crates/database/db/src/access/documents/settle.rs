@@ -168,13 +168,8 @@ pub(crate) async fn settle(
                 .iter()
                 .any(|cid| *cid != incoming.cid)
         {
-            super::owed::owe_judgement(
-                systemstore,
-                incoming.policy_id,
-                incoming.doc_id,
-                requests,
-            )
-            .await?;
+            super::owed::owe_judgement(systemstore, incoming.policy_id, incoming.doc_id, requests)
+                .await?;
         }
         let mut kept_apart = None;
         match judged.outcome(&incoming.cid) {
