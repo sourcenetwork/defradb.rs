@@ -35,29 +35,17 @@ impl crate::database::DB {
 
     /// Splits `targets`, read in `txn` when their builds start, into the
     /// views this node maintains and those it is a view-only peer for
-    /// (`defra.view.sync.view_only.role`). A view this node added (`added`
-    /// names those of an `AddView`), or has served a rebuild of, stays
-    /// maintained when it lacks a source, so its build fails as it did.
+    /// (`defra.view.sync.view_only.role`).
     pub(crate) async fn split_by_role(
         &self,
         txn: &LentTxn,
         targets: Vec<CollectionVersion>,
-        added: &[String],
     ) -> Result<(Vec<CollectionVersion>, Vec<CollectionVersion>)> {
         let held = self.held_collections(txn).await?;
-        let headstore = txn.headstore()?;
         let mut maintained = Vec::with_capacity(targets.len());
         let mut view_only = Vec::new();
         for view in targets {
-            let role = match view_role(&view, &held)? {
-                ViewRole::Maintains => ViewRole::Maintains,
-                ViewRole::ViewOnly if added.contains(&view.collection_id) => ViewRole::Maintains,
-                ViewRole::ViewOnly => {
-                    let record = views::generation::read_record(&headstore, view.root_id).await?;
-                    views::generation::role_without_sources(&record)
-                }
-            };
-            match role {
+            match view_role(&view, &held)? {
                 ViewRole::Maintains => maintained.push(view),
                 ViewRole::ViewOnly => view_only.push(view),
             }

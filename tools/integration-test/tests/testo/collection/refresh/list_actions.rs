@@ -8,7 +8,7 @@ use integration_test::actions::{
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
-use integration_test::{m, ClientType};
+use integration_test::{failing_view_build, m, ClientType};
 use serde_json::json;
 use testo::prelude::IntoAsync;
 
@@ -508,6 +508,9 @@ fn refresh_collection_list_action_lists_uncompleted_refresh() {
     .execute();
 }
 
+/// Go fails the build by removing `Users`; a node lacking a view's source now
+/// switches instead (`defra.view.sync.admission.maintained_refusal`), so the
+/// build fails through the view's lens.
 #[test]
 #[mantra_macros::req_test("go.collection.refresh_actions")]
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions")]
@@ -519,39 +522,41 @@ fn refresh_collection_list_action_records_error_against_refresh_action() {
                 sdl: r#"
                     type Users {
                         name: String
+                        age: Int
                     }
-                "#.into(),
+                "#
+                .into(),
                 ..Default::default()
             }
             .into(),
+            failing_view_build::add_lens("age").into(),
             AddView {
                 query: r#"
                     Users {
                         name
+                        age
                     }
-                "#.into(),
+                "#
+                .into(),
                 sdl: r#"
                     type UserView @storage(mode: Materialized) {
                         name: String
+                        age: Int
                     }
-                "#.into(),
+                "#
+                .into(),
+                transform_cid: failing_view_build::transform(),
                 ..Default::default()
             }
             .into(),
-            PatchCollection {
-                patch: r#"
-					[
-						{
-							"op": "remove",
-							"path": "/Users"
-						}
-					]
-				"#.into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({"name": "uncounted"})),
                 ..Default::default()
             }
             .into(),
             RefreshViews {
-                expected_error: Some("collection not found".into()),
+                expected_error: Some(failing_view_build::BUILD_ERROR.into()),
                 ..Default::default()
             }
             .into(),
@@ -561,7 +566,7 @@ fn refresh_collection_list_action_records_error_against_refresh_action() {
                         m::object(json!({
                             "Subject": m::cid(),
                             "Action": 2,
-                            "CollectionID": "bafyreiex5xc3do2a42ymbt7tscfx7ifsdmgwkty6dbnfnktyiplqgeap4q",
+                            "CollectionID": m::cid(),
                             "Status": 2,
                         })),
                     ],
