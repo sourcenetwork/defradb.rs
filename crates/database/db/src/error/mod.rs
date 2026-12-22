@@ -833,6 +833,7 @@ impl From<views::Error> for Error {
         match error {
             views::Error::Datastore(source) => Self::Datastore(source),
             views::Error::Storage(source) => Self::Storage(source),
+            views::Error::LensScope(source) => Self::ViewLensScope(source),
             other => Self::Other(other.to_string()),
         }
     }

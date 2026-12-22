@@ -7,7 +7,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View laws (#3647 stage 1)",
         name: "net_any_all / net_first_fn / net_other_fn / rows_cover / combine_collection_iff / coarsen_union",
         axis: Lean,
-        anchor: "crates/engine/query/src/plan/lens_node.rs LensNode; crates/engine/query/src/plan/groupby/node.rs generate_key; crates/foundation/lens/src/shared_state.rs net_shared_state, pipeline_scope",
+        anchor: "crates/engine/query/src/plan/lens_node.rs LensNode; crates/engine/query/src/plan/groupby/node.rs generate_key; crates/foundation/lens/src/shared_state.rs net_shared_state, pipeline_scope; crates/database/views/src/grouping/query_shape.rs QueryShape::scope; crates/database/views/src/grouping/mod.rs combine, scope_of",
         model_ref: "ViewInputScope (lake build)",
         tiers: &[Boundary],
         bound_by: "",

@@ -38,6 +38,14 @@ pub enum Error {
         /// What replaced the build.
         reason: AbandonReason,
     },
+    /// A view's lens declares a scope this node refuses
+    /// (`defra.view.grouping.invalid_shared_state`,
+    /// `defra.view.grouping.missing_group`), or could not be read.
+    #[error(transparent)]
+    LensScope(lens::Error),
+    /// A collection with no query was taken for a view.
+    #[error("collection {0} is not a view")]
+    NotAView(String),
     /// A refresh selected an inactive version of a view.
     #[error(
         "refreshing inactive collection version {0} is not supported: the view cache is \
