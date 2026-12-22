@@ -1,12 +1,13 @@
 //! A node holding a view's definition and none of its sources is a view-only
 //! peer for it: activating the view starts a switch, listed with what it
-//! waits on, never a rebuild; the view answers queries from what it stores
+//! waits on while no connected peer serves the definition, never a rebuild; the view answers queries from what it stores
 //! and its type resolves; once the node holds the source, the next refresh
 //! rebuilds it from the node's own documents.
 
 use integration_test::actions::{
-    AddCollection, AddDoc, AddView, ConnectPeers, GetCollections, NewNode, ReceiveView,
-    RefreshViews, Request, ViewBuildStatus, WaitForViewBuild,
+    AddCollection, AddDoc, AddView, ConnectPeers, DisconnectPeers, GetCollections, NewNode,
+    ReceiveView, RefreshViews, Request, SetActiveCollectionVersion, ViewBuildStatus,
+    WaitForViewBuild,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -100,10 +101,23 @@ fn a_view_only_peer_switches_and_rebuilds_once_it_holds_the_source() {
             ReceiveView {
                 from: "db0".into(),
                 view: "UserView".into(),
+                inactive: true,
                 common: Common {
                     capture: captures([("cid", "/versionID")]),
                     ..on("db1")
                 },
+                ..Default::default()
+            }
+            .into(),
+            DisconnectPeers {
+                targets: vec!["db0".into()],
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            SetActiveCollectionVersion {
+                version_id: Text::reference("cid"),
+                common: on("db1"),
                 ..Default::default()
             }
             .into(),

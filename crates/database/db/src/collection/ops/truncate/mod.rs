@@ -119,6 +119,9 @@ impl crate::database::DB {
             }
         };
         self.complete_action(action).await?;
+        if collection.schema().query.is_some() {
+            self.settle_view_switches().await;
+        }
         tracing::info!(
             collection_id,
             short_id = collection.resolved_root_id(),

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cid::Cid;
-use db::{LocalTree, PulledView};
+use db::{LocalTree, PulledView, RunningSwitch};
 use defra_core::view_block::GroupHeader;
 use defra_pinc::prolly_pull::{Pull, PullWalk};
 use defra_pinc::{MessageSigner, PincTransport};
@@ -47,6 +47,20 @@ pub struct PeerPull {
     pub complete: bool,
     /// How many versions became heads.
     pub admitted: usize,
+    /// The entry count the peer's answer carried.
+    pub count: u64,
+    /// How many of the answer's entries that differed from this node's
+    /// tree were admitted or superseded.
+    pub settled: u64,
+    /// The first block of the answer refused as invalid, if one was.
+    pub invalid: Option<Cid>,
+}
+
+/// Where one pull goes on this node: a definition it serves or builds, or
+/// the generation a switch fills.
+enum PullInto<'pull> {
+    View(&'pull PulledView),
+    Switch(&'pull RunningSwitch),
 }
 
 /// Pulls views from peers over pinc.
@@ -124,16 +138,39 @@ impl ViewPuller {
     /// One pull of `view` from `peer`, into the generations of the
     /// definition it answers with, if this node serves or builds it.
     pub async fn pull_from(&self, peer: &PeerId, view: &PulledView) -> P2PResult<PeerPull> {
-        let definition = view
-            .serving
-            .as_ref()
-            .or(view.building.as_ref())
-            .and_then(|definition| Cid::try_from(definition.as_str()).ok());
+        Box::pin(self.pull(peer, PullInto::View(view))).await
+    }
+
+    /// One attempt of `switch`'s full pull from `peer`
+    /// (`defra.view.sync.view_only.switch`): only an answer for the
+    /// definition it switches to is taken, compared with the switch's own
+    /// generation, and the switch's status counts the answer's entries as
+    /// they are admitted (`defra.view.sync.view_only.switch_status`).
+    pub async fn pull_switch(&self, peer: &PeerId, switch: &RunningSwitch) -> P2PResult<PeerPull> {
+        Box::pin(self.pull(peer, PullInto::Switch(switch))).await
+    }
+
+    async fn pull(&self, peer: &PeerId, into: PullInto<'_>) -> P2PResult<PeerPull> {
+        let (view, collection, definition, shape) = match &into {
+            PullInto::View(view) => (
+                view.view,
+                view.collection_id.clone(),
+                view.serving.as_ref().or(view.building.as_ref()),
+                view.shape.clone(),
+            ),
+            PullInto::Switch(switch) => (
+                switch.view,
+                switch.collection_id.clone(),
+                Some(&switch.definition),
+                switch.shape.clone(),
+            ),
+        };
+        let definition = definition.and_then(|definition| Cid::try_from(definition.as_str()).ok());
         let Some(definition) = definition else {
             return Ok(PeerPull::default());
         };
         let request = ViewPullRequest::new(ViewRef {
-            collection: view.collection_id.clone(),
+            collection,
             definition,
         });
         let (answer, pull) = Pull::open::<ViewPullExchange>(
@@ -149,23 +186,36 @@ impl ViewPuller {
             pull.finish().await?;
             return Ok(PeerPull::default());
         };
-        let Some(local) = self.local(view.view, served.view).await? else {
+        let local = match &into {
+            PullInto::View(_) => self.local(view, served.view).await?,
+            PullInto::Switch(switch) if served.view == definition => {
+                self.switch_local((*switch).clone()).await?
+            }
+            PullInto::Switch(_) => None,
+        };
+        let Some(local) = local else {
             pull.finish().await?;
             return Ok(PeerPull::default());
         };
         let LocalTree { tree, nodes, .. } = local;
         let walk = pull.walk(&nodes, &tree, WALK_FRONTIER).await?;
+        let switch = match into {
+            PullInto::Switch(switch) => Some(switch),
+            PullInto::View(_) => None,
+        };
         let mut run = Run {
             puller: self,
             peer,
-            view: view.view,
+            view,
             definition: served.view,
             walk,
-            assembly: Assembly::new(served.view, view.shape.clone()),
+            assembly: Assembly::new(served.view, shape),
+            switch,
             result: PeerPull {
                 served: true,
                 complete: true,
-                admitted: 0,
+                count: served.count,
+                ..PeerPull::default()
             },
         };
         Box::pin(run.walk()).await?;
@@ -179,8 +229,58 @@ impl ViewPuller {
         for (cid, refusal) in assembly.finish() {
             tracing::warn!(%peer, %cid, reason = %refusal, "view block refused");
             result.complete = false;
+            result.invalid.get_or_insert(cid);
         }
         Ok(result)
+    }
+
+    async fn switch_local(&self, switch: RunningSwitch) -> P2PResult<Option<LocalTree>> {
+        let db = Arc::clone(&self.db);
+        self.on_worker(Target::LeastLoaded, move || async move {
+            db.view_switch_local(&switch).await
+        })
+        .await
+    }
+
+    /// Lists `switch` with `reason` and `pending`.
+    pub(crate) async fn set_switch_status(
+        &self,
+        switch: RunningSwitch,
+        reason: String,
+        pending: u64,
+    ) -> P2PResult<()> {
+        let db = Arc::clone(&self.db);
+        let target = admission_target(switch.view);
+        self.on_worker(target, move || async move {
+            db.set_view_switch_status(switch, reason, pending).await
+        })
+        .await
+    }
+
+    /// The switch that runs for the view `view`, if one does.
+    pub(crate) async fn running_switch(&self, view: u32) -> P2PResult<Option<RunningSwitch>> {
+        let db = Arc::clone(&self.db);
+        self.on_worker(Target::LeastLoaded, move || async move {
+            db.running_view_switch(view).await
+        })
+        .await
+    }
+
+    /// Completes `switch`; `false` when it no longer runs.
+    pub(crate) async fn complete_switch(&self, switch: RunningSwitch) -> P2PResult<bool> {
+        let db = Arc::clone(&self.db);
+        let target = admission_target(switch.view);
+        self.on_worker(target, move || async move {
+            db.complete_view_switch(switch).await
+        })
+        .await
+    }
+
+    /// The peers this node is connected to.
+    pub(crate) async fn connected_peers(&self) -> P2PResult<Vec<PeerId>> {
+        p2p::P2PTransport::connected_peers(&self.transport)
+            .await
+            .map_err(|error| P2PError::transport(format!("failed to get connected peers: {error}")))
     }
 
     async fn local(&self, view: u32, definition: Cid) -> P2PResult<Option<LocalTree>> {
@@ -203,6 +303,11 @@ impl ViewPuller {
     }
 }
 
+/// The worker a view's admissions and switch transactions run on.
+fn admission_target(view: u32) -> Target {
+    Target::Key(u64::from(view).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+}
+
 /// One pull's walk, from its first page of differences to its last.
 struct Run<'pull> {
     puller: &'pull ViewPuller,
@@ -211,6 +316,7 @@ struct Run<'pull> {
     definition: Cid,
     walk: PullWalk<'pull, MemStore>,
     assembly: Assembly,
+    switch: Option<&'pull RunningSwitch>,
     result: PeerPull,
 }
 
@@ -314,7 +420,7 @@ impl Run<'_> {
         }
         let db = Arc::clone(&self.puller.db);
         let (view, definition) = (self.view, self.definition.to_string());
-        let target = Target::Key(u64::from(self.view).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let target = admission_target(self.view);
         let fetched = Arc::new(fetched);
         let outcomes = self
             .puller
@@ -325,10 +431,21 @@ impl Run<'_> {
             .await?;
         for outcome in outcomes {
             match outcome {
-                Admitted::New => self.result.admitted += 1,
-                Admitted::Superseded => {}
+                Admitted::New => {
+                    self.result.admitted += 1;
+                    self.result.settled += 1;
+                }
+                Admitted::Superseded => self.result.settled += 1,
                 Admitted::NoGeneration => self.result.complete = false,
             }
+        }
+        if let Some(switch) = self.switch {
+            let PeerPull { count, settled, .. } = self.result;
+            let settled = settled.min(count);
+            let reason = views::switch_status::pulling(&switch.definition, settled, count);
+            self.puller
+                .set_switch_status(switch.clone(), reason, count - settled)
+                .await?;
         }
         Ok(())
     }

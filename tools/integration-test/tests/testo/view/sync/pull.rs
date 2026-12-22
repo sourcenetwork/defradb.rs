@@ -5,9 +5,9 @@
 //! definition of the view pulls nothing.
 //!
 //! The view-only peer here first held `Users` (empty) and maintained the
-//! view, so it serves a generation of the definition; it then drops `Users`,
-//! and its refresh is a switch, which leaves that generation served while
-//! nothing completes the switch yet (#4708).
+//! view; it then drops `Users`, and its refresh is a switch, a full pull from
+//! the producer, which returns once complete. The producer then writes
+//! more, which only a pull brings across.
 
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddView, ConnectPeers, DeleteCollection, DeleteDoc,
@@ -158,8 +158,11 @@ fn producer_and_view_only_peer() -> Vec<Action> {
         }
         .into(),
         refresh("db1"),
-        build("db1", ViewBuildStatus::InProgress),
-        served("db1", &[]),
+        build("db1", ViewBuildStatus::NotListed),
+        served("db1", &["Fred", "John"]),
+        user("db0", "Zed"),
+        refresh("db0"),
+        served("db0", &["Fred", "John", "Zed"]),
     ]
 }
 
@@ -186,12 +189,12 @@ fn run(actions: Vec<Action>) {
 fn sync_documents_brings_the_views_output_to_a_view_only_peer() {
     let mut actions = producer_and_view_only_peer();
     actions.extend([
-        served("db1", &[]),
-        sync("db1"),
         served("db1", &["Fred", "John"]),
-        served("db0", &["Fred", "John"]),
         sync("db1"),
-        served("db1", &["Fred", "John"]),
+        served("db1", &["Fred", "John", "Zed"]),
+        served("db0", &["Fred", "John", "Zed"]),
+        sync("db1"),
+        served("db1", &["Fred", "John", "Zed"]),
     ]);
     run(actions);
 }
@@ -212,7 +215,7 @@ fn a_pull_never_drops_a_group_the_peer_has_no_entry_for() {
         refresh("db0"),
         Request {
             request: "query { UserView(order: {name: ASC}) { name } }".into(),
-            expected_data: json!({"UserView": [{"name": "Fred"}]}),
+            expected_data: json!({"UserView": [{"name": "Fred"}, {"name": "Zed"}]}),
             common: Common {
                 eventually: Some(Eventually {
                     timeout_millis: Some(15_000),
@@ -224,7 +227,7 @@ fn a_pull_never_drops_a_group_the_peer_has_no_entry_for() {
         }
         .into(),
         sync("db1"),
-        served("db1", &["Fred", "John"]),
+        served("db1", &["Fred", "John", "Zed"]),
     ]);
     run(actions);
 }
