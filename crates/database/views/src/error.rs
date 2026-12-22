@@ -108,6 +108,9 @@ pub enum Error {
          rebuilt from the active schema, so it would not hold the requested version"
     )]
     InactiveRefresh(String),
+    /// A block a pull fetched was refused (`defra.view.sync.admission.invalid`).
+    #[error(transparent)]
+    Refused(Box<crate::sync::Refusal>),
 }
 
 /// Why a build was abandoned before it completed.
