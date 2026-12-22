@@ -513,16 +513,19 @@ fn a_view_selected_before_an_in_place_query_change_cannot_claim_the_new_generati
         db.refresh_views(crate::CollectionSelector::all()).await.unwrap();
         assert!(db.list_actions().await.unwrap().is_empty());
         let txn = db.new_txn(true).await.unwrap();
-        let rows = views::read_cache_items(
+        let mut stream = views::CacheStream::open(
             &txn.headstore().unwrap(),
             &txn.datastore().unwrap(),
             selected.root_id,
         )
         .await
         .unwrap();
-        let rows: Vec<serde_json::Value> = rows
+        let page = stream.next_page(usize::MAX, usize::MAX).await.unwrap();
+        assert!(page.exhausted);
+        let rows: Vec<serde_json::Value> = page
+            .items
             .iter()
-            .map(|row| serde_json::from_slice(row).unwrap())
+            .map(|item| serde_json::from_slice(&item.bytes).unwrap())
             .collect();
         assert_eq!(rows, vec![serde_json::json!({"value": 11})]);
     })
