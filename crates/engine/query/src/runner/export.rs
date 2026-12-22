@@ -66,13 +66,7 @@ impl QueryRunner {
                     )
                     .await
                 {
-                    let message = refusal
-                        .errors
-                        .into_iter()
-                        .next()
-                        .map(|error| error.message)
-                        .unwrap_or_else(|| "not authorized to perform operation".to_owned());
-                    return Err(QueryError::permission_denied(message));
+                    return Err(super::turn::refused(refusal));
                 }
                 // The step's own decided set guards the reads it makes: the
                 // request-level walk decides only its unconditional roots, so
@@ -162,13 +156,7 @@ impl QueryRunner {
                     )
                     .await
                 {
-                    let message = refusal
-                        .errors
-                        .into_iter()
-                        .next()
-                        .map(|error| error.message)
-                        .unwrap_or_else(|| "not authorized to perform operation".to_owned());
-                    return Err(QueryError::permission_denied(message));
+                    return Err(super::turn::refused(refusal));
                 }
                 // The step's own decided set guards the reads it makes; the
                 // request-level walk decides only its unconditional roots.
@@ -269,6 +257,7 @@ impl QueryRunner {
                 if let Some(version) = selected {
                     mutator.pin_collection((*version).clone())?;
                 }
+                fetcher.require_node_acp(&runner.context()).await?;
                 mutator.set_document_acp(runner.acp.clone());
                 // This batch's reads, behind the walk's backstop.
                 let fetcher = runner.guard(fetcher);
@@ -314,7 +303,9 @@ impl QueryRunner {
         let response = QueryExecutor::execute(self, request).await;
         if let Some(error) = response.errors.into_iter().next() {
             // An invalid request stays one, as on the direct path.
-            return Err(if error.is_invalid_request() {
+            return Err(if error.made_from_access_refusal() {
+                QueryError::AccessRefused(error.message)
+            } else if error.is_invalid_request() {
                 QueryError::InvalidArgument(error.message)
             } else {
                 QueryError::execution(error.message)

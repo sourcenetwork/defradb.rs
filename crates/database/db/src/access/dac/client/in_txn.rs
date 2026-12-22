@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use defra_core::RequestContext;
 use query::prepared::PreparedInputMemo;
-use query::txn::{txn_job, TransactionHandle, TransactionRegistry};
+use query::txn::{txn_job, TransactionContext, TransactionHandle, TransactionRegistry};
 
 use super::write::RelationshipAuthorityRequest;
 use super::{
@@ -50,10 +50,15 @@ impl DocumentRelationships {
         let write =
             Arc::new(self.write(provider, identity, relationship, delete, NodeAdmin::Refused)?);
         let database = Arc::clone(self.registry.db());
+        let context = context.clone();
         database
             .transact_with_context(move |ctx| {
                 let write = Arc::clone(&write);
-                Box::pin(async move { Ok(write.run(&ctx, None, None).await?.reported(delete)) })
+                let context = context.clone();
+                Box::pin(async move {
+                    ctx.doc_fetcher().require_node_acp(&context).await?;
+                    Ok(write.run(&ctx, None, None).await?.reported(delete))
+                })
             })
             .await
     }
@@ -86,6 +91,11 @@ impl DocumentRelationships {
             .txn()
             .ok_or_else(|| query::QueryError::execution("an explicit transaction is required"))?;
         let handle = TransactionHandle::new(txn.to_string());
+        // The turn acts as the actor, so it is refused as the actor's own is.
+        let transaction_context = &match actor_context.node_acp_required() {
+            true => transaction_context.clone().with_node_acp_required(),
+            false => transaction_context.clone(),
+        };
         // One bound provider decides this change and stages the authority
         // prepared for it between turns, so a remote one takes only its own
         // answer.

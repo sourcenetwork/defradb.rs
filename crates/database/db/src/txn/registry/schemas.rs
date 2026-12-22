@@ -133,6 +133,7 @@ impl DbTransactionRegistry {
         if_exists: schema::IfExists,
     ) -> Result<Vec<schema::CollectionVersion>> {
         let to_error = Error::AddCollection;
+        self.db.require_node_acp(context).await?;
         let creator = DB::creator_of(context).map_err(to_error)?;
         let db = self.db.clone();
         let request = context.clone();

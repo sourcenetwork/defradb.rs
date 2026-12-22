@@ -46,7 +46,8 @@ fn denied(reason: &str) -> Error {
 
 impl NodeCore<'_> {
     /// The caller `context` authenticates, as a reader of owed entries.
-    fn owed_reader(&self, context: &RequestContext) -> Result<Reader> {
+    async fn owed_reader(&self, context: &RequestContext) -> Result<Reader> {
+        self.node.database().require_node_acp(context).await?;
         if !context.authorization_valid_now() {
             return Err(denied("request authorization is invalid"));
         }
@@ -77,7 +78,7 @@ impl NodeCore<'_> {
         context: &RequestContext,
         actor: &str,
     ) -> Result<Vec<acp::OwedEntry>> {
-        let reader = self.owed_reader(context)?;
+        let reader = self.owed_reader(context).await?;
         let actor = Did::new(actor).map_err(Error::InvalidIdentityDid)?;
         let acp = self.node.ops().document_acp;
         if !reader.reads(acp.as_ref(), &actor) {
@@ -111,7 +112,7 @@ impl NodeCore<'_> {
         context: &RequestContext,
         actor: &str,
     ) -> Result<Vec<acp::OwedEntry>> {
-        let reader = self.owed_reader(context)?;
+        let reader = self.owed_reader(context).await?;
         let actor = Did::new(actor).map_err(Error::InvalidIdentityDid)?;
         let acp = self.node.ops().document_acp;
         if !reader.reads(acp.as_ref(), &actor) {
@@ -199,7 +200,7 @@ impl NodeCore<'_> {
         txn: TxnId,
         deadline: Duration,
     ) -> Result<acp::OwedWait> {
-        let reader = self.owed_reader(context)?;
+        let reader = self.owed_reader(context).await?;
         let acp = self.node.ops().document_acp;
         run_on_pool!(self.node.acp_pool(), async move {
             // An actor's wait is for its own entries: another's neither
@@ -276,7 +277,7 @@ impl NodeCore<'_> {
         entry: &acp::OwedRef,
         credential: SignerCredential,
     ) -> Result<acp::OwedOutcome> {
-        let reader = self.owed_reader(context)?;
+        let reader = self.owed_reader(context).await?;
         let caller = context.identity().unwrap_or_default().to_owned();
         let acp = self.node.ops().document_acp;
         let entry = entry.clone();
@@ -328,7 +329,7 @@ impl NodeCore<'_> {
         context: &RequestContext,
         seq: u64,
     ) -> Result<()> {
-        let actor = match self.owed_reader(context)? {
+        let actor = match self.owed_reader(context).await? {
             Reader::Actor(actor) => actor,
             // The node abandons what it staged itself, like any actor.
             Reader::Node => {

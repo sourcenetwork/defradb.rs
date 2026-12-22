@@ -156,6 +156,16 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
     ) -> crate::Result<NodeDecision> {
         self.decide(identity, permissions).await
     }
+    /// [`Self::decide_collection`] while NAC is enabled, `None` while it is
+    /// off or was never set up, as [`Self::decide_while_enabled`].
+    async fn decide_collection_while_enabled(
+        &self,
+        _collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<Option<NodeDecision>> {
+        self.decide_while_enabled(identity, permissions).await
+    }
     /// [`Self::decide_collection`] through the given transaction, in one
     /// evaluation: the default provider cannot bind it and answers from its
     /// own store.
@@ -328,6 +338,7 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
     /// [`Error::PermissionDenied`].
     async fn explain_subject(
         &self,
+        _caller: &NacCaller,
         _requestor: &Did,
         _subject: &Did,
     ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
@@ -644,30 +655,49 @@ impl NacManager {
         if permissions.is_empty() {
             return Ok(NodeDecision::Granted);
         }
+        Ok(self
+            .decide_collection_while_enabled(collection_id, identity, permissions)
+            .await?
+            .unwrap_or(NodeDecision::Granted))
+    }
+
+    /// [`Self::decide_collection`] while NAC is enabled, `None` while it is
+    /// not: each answer comes from the one snapshot, or scope, whose status it
+    /// read.
+    pub async fn decide_collection_while_enabled(
+        &self,
+        collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<Option<NodeDecision>> {
         // Node arm first: if the in-memory edge snapshot grants every
         // requested permission on the node object, the collection check's
         // first union arm short-circuits to yes without touching storage.
         if let Some(grants) = self.edge.current() {
-            let outcomes = grants.check_all(identity, permissions).await;
+            let Some(outcomes) = grants.check_all_while_enabled(identity, permissions).await else {
+                return Ok(None);
+            };
             if outcomes.len() == permissions.len()
                 && outcomes.iter().all(|outcome| matches!(outcome, Ok(true)))
             {
-                return Ok(NodeDecision::Granted);
+                return Ok(Some(NodeDecision::Granted));
             }
         }
+        let decide = |outcomes: Option<Vec<acp::Result<bool>>>| {
+            outcomes
+                .map(|outcomes| NodeDecision::from_outcomes(permissions, checked(outcomes)))
+                .transpose()
+        };
         let scope = self
             .nac
             .begin_scope(true)
             .await
             .map_err(|error| Error::Acp(error.to_string()))?;
         let Some(scope) = scope else {
-            return NodeDecision::from_outcomes(
-                permissions,
-                checked(
-                    self.nac
-                        .check_collection_in_order(collection_id, identity, permissions)
-                        .await,
-                ),
+            return decide(
+                self.nac
+                    .check_collection_in_order_while_enabled(collection_id, identity, permissions)
+                    .await,
             );
         };
         let scoped = self.scoped(scope.store());
@@ -676,14 +706,11 @@ impl NacManager {
             .load()
             .await
             .map_err(|error| Error::Acp(error.to_string()))?;
-        let decided = NodeDecision::from_outcomes(
-            permissions,
-            checked(
-                scoped
-                    .nac
-                    .check_collection_in_order(collection_id, identity, permissions)
-                    .await,
-            ),
+        let decided = decide(
+            scoped
+                .nac
+                .check_collection_in_order_while_enabled(collection_id, identity, permissions)
+                .await,
         );
         drop(scoped);
         scope
@@ -929,6 +956,7 @@ impl NacManager {
     /// Every way `subject` holds each node permission, read in one snapshot.
     pub async fn explain_subject(
         &self,
+        caller: &NacCaller,
         requestor: &Did,
         subject: &Did,
     ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
@@ -948,6 +976,7 @@ impl NacManager {
                 .load()
                 .await
                 .map_err(|error| Error::Acp(error.to_string()))?;
+            caller.served_while(scoped.nac.status().await)?;
             let result = scoped
                 .nac
                 .explain_subject(requestor, subject)
@@ -960,6 +989,7 @@ impl NacManager {
                 .map_err(|error| Error::Acp(error.to_string()))?;
             return Ok(result);
         }
+        caller.served_while(self.nac.status().await)?;
         Ok(self
             .nac
             .explain_subject(requestor, subject)

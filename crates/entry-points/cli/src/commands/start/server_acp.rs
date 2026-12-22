@@ -556,6 +556,7 @@ mod nac_tests {
                 .disable_as(&db::NacCaller {
                     identity: Some(owner.clone()),
                     node: None,
+                    ..Default::default()
                 })
                 .await
                 .unwrap();

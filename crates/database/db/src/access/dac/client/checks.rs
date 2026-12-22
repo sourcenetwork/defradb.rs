@@ -3,6 +3,7 @@
 //! run them.
 
 use acp::nac::NodePermission;
+use defra_core::RequestContext;
 use identity::Did;
 use query::DocFetcher;
 
@@ -88,6 +89,7 @@ impl DocumentRelationships {
     /// given, and that the relation is not the owner.
     pub(super) async fn requestor(
         &self,
+        context: &RequestContext,
         change: ChangeKind,
         identity: &str,
         collection: &str,
@@ -98,8 +100,16 @@ impl DocumentRelationships {
             true => None,
             false => Some(Did::new(identity).map_err(DocAcpError::InvalidIdentityDid)?),
         };
+        // A request that requires node access control keeps saying so, or
+        // these checks would allow everyone once it went off.
+        let acting = match context.node_acp_required() {
+            true => context
+                .clone()
+                .with_identity(did.as_ref().map(Did::to_string)),
+            false => crate::access::nac::ambient_as(did.as_ref()),
+        };
         database
-            .check_node_access(did.as_ref(), change.permission())
+            .check_node_access_as(&acting, change.permission())
             .await?;
         if database.dac_policies().is_none() {
             return Err(crate::DacPolicyError::AcpNotAvailable.into());
@@ -111,7 +121,7 @@ impl DocumentRelationships {
             .map(|col| col.collection_id().to_owned());
         database
             .check_collection_or_node_access_as(
-                &crate::access::nac::ambient_as(did.as_ref()),
+                &acting,
                 target_cid.as_deref(),
                 NodePermission::CollectionGet,
             )

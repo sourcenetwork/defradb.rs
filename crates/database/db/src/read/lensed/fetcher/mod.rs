@@ -234,6 +234,23 @@ impl DocFetcher for LensedDocFetcher {
             .map_err(query::error::QueryError::from)
     }
 
+    async fn require_node_acp(
+        &self,
+        context: &defra_core::RequestContext,
+    ) -> query::error::Result<()> {
+        if !context.node_acp_required() {
+            return Ok(());
+        }
+        let view = self
+            .shared_txn()?
+            .acpstore()
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        self.db
+            .require_node_acp_in_txn(context, view)
+            .await
+            .map_err(crate::error::node_acp_refusal)
+    }
+
     async fn check_verified_node_permissions(
         &self,
         identity: &identity::Did,

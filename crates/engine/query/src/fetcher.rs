@@ -282,6 +282,19 @@ pub trait DocFetcher: MaybeSendSync {
         Err(acp::Error::UnsupportedAdministrativeRelationship.into())
     }
 
+    /// Refuse a request that requires node access control while it is off in
+    /// this fetcher's transaction
+    /// ([`defra_core::RequestContext::with_node_acp_required`]). A fetcher that
+    /// cannot tell refuses every such request.
+    async fn require_node_acp(&self, context: &defra_core::RequestContext) -> Result<()> {
+        match context.node_acp_required() {
+            true => Err(crate::error::QueryError::access_refused(
+                defra_core::P2P_MANAGEMENT_REFUSED,
+            )),
+            false => Ok(()),
+        }
+    }
+
     /// An active NAC must decide `permissions`, in order and in one
     /// evaluation, in this fetcher's transaction. None means that an
     /// enforcing provider cannot bind to that transaction.

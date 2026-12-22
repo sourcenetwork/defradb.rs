@@ -123,6 +123,7 @@ fn source_permission_job_for(
             let result = async {
                 let ctx = turn.context()?;
                 let fetcher = ctx.doc_fetcher();
+                fetcher.require_node_acp(&actor_context).await?;
                 let unchanged = caller.trusted()
                     && fetcher
                         .source_node_permission_matches(

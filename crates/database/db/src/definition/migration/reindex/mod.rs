@@ -168,7 +168,7 @@ impl DB {
             acp::nac::NodePermission::CollectionPatch,
         )
         .await?;
-        let auth = self.collection_txn_auth(context, acp::nac::NodePermission::CollectionPatch);
+        let auth = self.collection_txn_auth(context, acp::nac::NodePermission::CollectionPatch)?;
         self.reindex_in_pages(collection_name, None, true, None, true, false, auth)
             .await
     }

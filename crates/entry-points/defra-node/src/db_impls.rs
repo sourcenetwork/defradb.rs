@@ -34,8 +34,13 @@ impl DbBlockOps {
         }
     }
 
-    pub(crate) async fn verified_signer_did(&self, cid: &str) -> Result<String> {
-        db::block::verify::verified_block_signer_did(
+    pub(crate) async fn verified_signer_did(
+        &self,
+        context: &RequestContext,
+        cid: &str,
+    ) -> Result<String> {
+        db::block::verify::verified_block_signer_did_as(
+            context,
             &self.database,
             self.document_acp.as_ref(),
             cid,

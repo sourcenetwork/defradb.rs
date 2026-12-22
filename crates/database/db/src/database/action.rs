@@ -914,10 +914,13 @@ impl crate::database::DB {
         &self,
         context: &defra_core::RequestContext,
     ) -> Result<Vec<ActionExecution>> {
-        self.check_node_access_as(context, acp::nac::NodePermission::ActionList)
-            .await?;
-
         let txn = self.new_txn(true).await?;
+        self.check_node_access_in_txn(
+            context,
+            txn.acpstore()?,
+            acp::nac::NodePermission::ActionList,
+        )
+        .await?;
         let systemstore = txn.systemstore()?;
         let executions = action_executions(&systemstore).await?;
         drop(systemstore);
@@ -939,14 +942,14 @@ impl crate::database::DB {
         context: &defra_core::RequestContext,
         collection_id: &str,
     ) -> Result<RapidHashMap<u32, ActionExecution>> {
-        self.check_collection_or_node_access_as(
+        let txn = self.new_txn(true).await?;
+        self.check_collection_or_node_access_in_txn(
             context,
+            txn.acpstore()?,
             (!collection_id.is_empty()).then_some(collection_id),
             acp::nac::NodePermission::IndexList,
         )
         .await?;
-
-        let txn = self.new_txn(true).await?;
         let systemstore = txn.systemstore()?;
         let executions = index_listing_executions(&systemstore, collection_id).await?;
         drop(systemstore);

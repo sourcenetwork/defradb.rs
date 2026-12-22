@@ -291,7 +291,9 @@ impl NacManager {
         caller: &NacCaller,
         request: &NacRelationshipRequest,
     ) -> crate::Result<bool> {
-        if self.nac.status().await == NacStatus::NotConfigured {
+        let status = self.nac.status().await;
+        caller.served_while(status)?;
+        if status == NacStatus::NotConfigured {
             return Err(Error::NotConfigured.into());
         }
         let change = request.change;
@@ -350,6 +352,7 @@ impl NacManager {
         collection_lookup: NacCollectionLookup,
     ) -> crate::Result<(bool, String)> {
         let status = self.nac.status().await;
+        caller.served_while(status)?;
         if status == NacStatus::NotConfigured {
             return Err(Error::NotConfigured.into());
         }

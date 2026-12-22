@@ -86,6 +86,7 @@ impl DbAcpOps {
                 let result = async {
                     let ctx = turn.context()?;
                     let fetcher = ctx.doc_fetcher();
+                    fetcher.require_node_acp(&authorization).await?;
                     // A transfer deletes one owner tuple and adds another.
                     if nac_configured && node_did.as_ref() != Some(&actor) {
                         match fetcher

@@ -91,6 +91,7 @@ impl NodeCore<'_> {
         collection: &str,
         doc_id: &str,
     ) -> Result<Vec<acp::DocumentRelationship>> {
+        self.node.database().require_node_acp(context).await?;
         let identity = context
             .identity()
             .ok_or_else(|| query::QueryError::execution("identity required for document ACP"))?
@@ -112,6 +113,7 @@ impl NodeCore<'_> {
         relation: &str,
         target: &str,
     ) -> Result<bool> {
+        self.node.database().require_node_acp(context).await?;
         let identity = context
             .identity()
             .ok_or_else(|| query::QueryError::execution("identity required for document ACP"))?

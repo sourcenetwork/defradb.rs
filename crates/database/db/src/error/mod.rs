@@ -711,6 +711,9 @@ where
 {
     match error {
         Error::QueryBoundary(source) => source,
+        error @ Error::DevelopmentModeRequired(crate::DevelopmentOperation::P2pManagement) => {
+            query::error::QueryError::access_refused(error.to_string())
+        }
         Error::Storage(storage::Error::VectorPendingLimit(message))
         | Error::SeArtifactStorage(storage::Error::VectorPendingLimit(message))
         | Error::Datastore(datastore::Error::Storage(storage::Error::VectorPendingLimit(
@@ -755,6 +758,26 @@ where
             cause @ storage::Error::CommitIndeterminate(_),
         )) => query::error::QueryError::Storage(cause),
         other => query::error::QueryError::execution(message(other)),
+    }
+}
+
+/// The refusal of a request that requires node access control while it is off,
+/// as the query layer carries one: in its own words, and never to be retried.
+pub(crate) fn node_acp_refusal(error: Error) -> query::error::QueryError {
+    match error {
+        error @ Error::DevelopmentModeRequired(_) => {
+            query::error::QueryError::access_refused(error.to_string())
+        }
+        other => query::error::QueryError::execution(other.to_string()),
+    }
+}
+
+/// A write refused before its transaction: the refusal of
+/// [`node_acp_refusal`] in its own words, any other as a denied permission.
+pub(crate) fn write_refusal(error: Error) -> query::error::QueryError {
+    match error {
+        error @ Error::DevelopmentModeRequired(_) => node_acp_refusal(error),
+        other => query::error::QueryError::permission_denied(other.to_string()),
     }
 }
 
