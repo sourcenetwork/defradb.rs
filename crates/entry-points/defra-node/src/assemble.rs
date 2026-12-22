@@ -113,6 +113,7 @@ where
         query_limits,
         max_txn_retries,
         deferred_index_sweep,
+        vector_index_sweep,
         chunk_size,
         vector_memory_budget,
         node_acp_enabled,
@@ -210,6 +211,9 @@ where
     }
     if let Some(every) = deferred_index_sweep {
         db_options = db_options.with_deferred_index_sweep(every);
+    }
+    if let Some(every) = vector_index_sweep {
+        db_options = db_options.with_vector_index_sweep(every);
     }
     if let Some(size) = chunk_size {
         db_options = db_options.with_chunk_size(size);
