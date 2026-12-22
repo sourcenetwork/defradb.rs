@@ -6,7 +6,8 @@ import ViewBlockEncoding
 /-
 # ViewSyncMessages: the view sync messages, their byte forms, and the group fetch's pages
 
-The story, in plain words. Stage 2 moves a view between nodes with six messages:
+The story, in plain words. Stage 2 moves a view between nodes with eight messages. Six are
+written here, field by field:
 - `ViewPush`: the view (its collection ID and definition CID), a group header's bytes, the
   view items' bytes in output-index order when their total is within the inline budget, and
   `deferred`, true when the items were left out because they pass it;
@@ -22,6 +23,13 @@ The story, in plain words. Stage 2 moves a view between nodes with six messages:
 - `ViewLeafSetRequest`: the view, the grouping ID, and the leaf hash whose set the asker lacks;
 - `ViewLeafSetReply`: the CIDs of the leaf's set, or none when the responder keeps no set for
   that leaf.
+Two more are signed the same way, and their fields are the existing ones, so they are named
+and not written out here:
+- the view pull request, naming the view whose output the puller asks for, which the pull
+  answer above answers;
+- the reply to a direct push: an acknowledgement, or a refusal naming its reason
+  (`ArrivalRefusal`). The pusher counts it as an answer only when its signer is the
+  replicator the push was addressed to, since a refusal stops the push's retries.
 Each is a DAG-CBOR map, and each carries its sender's peer ID, its public key and a signature
 over the message's bytes written without the `Signature` key (`preimage`), under the keys `SenderID`, `Pubkey`
 and `Signature` that `PushLogRequest` and `DocSyncRequest` use (`Signer`): the receiver knows
