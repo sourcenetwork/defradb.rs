@@ -80,7 +80,7 @@ use crate::index::vector::engine::ivf;
 use crate::index::vector::engine::trained_cache::TrainedCache;
 use crate::index::vector::quantize::{ProductQuantizer, Quantizer};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
-use defra_core::vector::{Element, Metric};
+use defra_core::vector::Metric;
 
 #[derive(Debug, Clone)]
 pub struct DiskAnn<S> {
@@ -215,6 +215,10 @@ where
         EngineKind::DiskAnn
     }
 
+    fn metric(&self) -> Metric {
+        self.metric
+    }
+
     /// The vector is always stored, trained or not: it is what training
     /// samples, what re-ranking reads, and what keeps the index exact until
     /// training.
@@ -222,13 +226,10 @@ where
     /// Once trained it joins the pending set with its code: one append to the
     /// pending log. The writes are blind, so an insert reads nothing a merge
     /// writes but the node itself.
-    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
-    where
-        E: Element,
-    {
+    async fn insert_prepared(&mut self, id: NodeId, vector: Vec<f32>) -> Result<()> {
         self.params.validate_dimensions(vector.len())?;
         let Some(trained) = self.trained().await? else {
-            return self.staging.insert(id, vector).await;
+            return self.staging.insert_prepared(id, vector).await;
         };
         if vector.len() != trained.dimensions as usize {
             return Err(crate::index::error::VectorDimensionMismatch {
@@ -237,10 +238,10 @@ where
             }
             .into());
         }
-        self.staging.insert(id, vector).await?;
         let pq = self.quantizer(&trained).await?;
         let mut code = vec![0u8; pq.code_len()];
-        pq.encode(&self.metric.prepare(vector), &mut code);
+        pq.encode(&vector, &mut code);
+        self.staging.insert_prepared(id, vector).await?;
         self.store_mut()
             .delete_aux(codec::DELETED, &codec::record_key(id))
             .await?;
@@ -300,19 +301,15 @@ where
         }
     }
 
-    async fn search_where<E, A>(
+    async fn search_prepared(
         &self,
-        query: &[E],
+        query: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
-    ) -> Result<Vec<Neighbor>>
-    where
-        E: Element,
-        A: Admit,
-    {
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
         match self.trained().await? {
-            None => self.staging.search_where(query, k, effort, admit).await,
+            None => self.staging.search_prepared(query, k, effort, admit).await,
             Some(trained) => self.search_graph(&trained, query, k, effort, admit).await,
         }
     }

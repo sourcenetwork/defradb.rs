@@ -140,7 +140,7 @@ impl Node {
         let pending = count_pending(&store).await.unwrap();
         let mut nodes = 0;
         store
-            .iterate_nodes(|_| {
+            .iterate_nodes(&mut |_| {
                 nodes += 1;
                 Ok(())
             })

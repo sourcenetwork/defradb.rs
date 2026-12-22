@@ -75,6 +75,7 @@ impl Op for CompactBackup {
                 keys,
                 self.include_keys,
                 &mut memory,
+                None,
             ))
             .map_err(backup_failure)?;
         std::fs::write(&output, memory.0)

@@ -227,7 +227,7 @@ impl HttpClient {
         // from the file's last chunk, and the same reader then sends the whole
         // plaintext, so a passphrase is derived once and the ciphertext walked
         // once.
-        let mut plain = db::backup::decrypt(file.to_path_buf(), identities);
+        let mut plain = db::backup::decrypt(None, file.to_path_buf(), identities);
         let length = plain.length().await?;
         let body = decrypted_pieces(plain);
         self.send_import(file, length, body, idle).await
@@ -353,7 +353,7 @@ async fn chain_body(
     // Open each file once: its checked header and the entries framed below
     // come from the same handle, so replacing a path after the check cannot
     // send a different parent (`defra.backup.car.incremental.parent`).
-    let chain = db::backup::read_chain(parents, identifiers)
+    let chain = db::backup::read_chain(parents, identifiers, None)
         .await
         .map_err(corrupt)?;
     let chain_request = db::backup::ChainRequest {
@@ -431,7 +431,7 @@ async fn write_encrypted(
     let file = nuclei::Handle::<std::fs::File>::create(path)
         .await
         .map_err(create)?;
-    let mut encrypted = db::backup::encrypt(cipher).await?;
+    let mut encrypted = db::backup::encrypt(None, cipher).await?;
     let mut offset = 0u64;
     while let Some(chunk) = response.chunk().await? {
         let ciphertext = encrypted.write(chunk.to_vec()).await?;

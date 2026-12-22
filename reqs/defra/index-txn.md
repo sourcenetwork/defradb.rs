@@ -496,3 +496,10 @@ An `update_<Collection>`, `delete_<Collection>` or `upsert_<Collection>` whose f
 The same matched-run conflict applies to `delete_Run` and to the update branch of `upsert_Run`: if the matched `r00` changes to `cancelled` before commit, the transaction fails with `transaction conflict. Please retry`, leaving that run and the other run unchanged by the transaction. Candidate liveness and stored version are checked independently of the compared fields. If a writable read migrates an older candidate and writes it back, validating the stored value for that write can also conflict, even when the filter ultimately rejects the candidate.
 
 When the index-backed filter has a match but document access control hides all its matches from the caller, the upsert uses its add branch without issuing the separate compared-field check used for a filter that matched no document. For example, the caller cannot read either of another owner's runs, `r00` running and `r01` queued. An indexed upsert for a running run adds its own `r01` and can commit beside the other owner's change of their `r01` to running. The original rows remain hidden from the caller. This scenario diverges from Go's conflict behavior; it does not claim that all hidden and absent cases have identical conflict outcomes.
+
+# `defra.index.vector.diskann.backlog-recall`: A DiskANN index returns its nearest documents behind a pending backlog
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["index::vector_diskann_backlog_recall::a_diskann_index_ranks_its_nearest_documents_beside_a_pending_backlog"]
+
+A DiskANN vector index with the default parameters answers a similarity query with the collection's true nearest documents while a pending backlog of writes larger than its trained graph has not yet been merged. Over 3000 four-dimension documents drawn in 10 clusters, loaded in 200-document creates so the index's training threshold fires part way through and 1976 documents wait to be merged, `Item(order: {_alias: {sim: DESC}}, limit: 10)` returns, for a probe at each cluster centre, the same ten documents an exact cosine scan over all 3000 returns.

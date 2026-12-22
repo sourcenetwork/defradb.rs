@@ -14,7 +14,7 @@ use serde_json::Value;
 use vera::vera_rs::RpcTransport as _;
 
 use super::switching::{
-    certify, identity, pair, paired_devices, until_settled, vera, Paired, NOBODY, PATIENCE, PICKED,
+    certify, identity, pair, paired_devices, until_settled, vera, Paired, NOBODY, PATIENCE,
 };
 
 #[test]
@@ -33,7 +33,7 @@ fn offline_recovery_refuses_a_backup_without_switching() {
                 active: NOBODY,
                 switching: None,
             },
-            listen: PICKED,
+            listen: edge::testing::reserved_loopback(),
             dialable: None,
             start_deadline: PATIENCE,
             stop_deadline: Duration::from_secs(30),
