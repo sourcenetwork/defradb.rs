@@ -25,7 +25,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View group state",
         name: "SweptHoldsNothing",
         axis: Tla,
-        anchor: "crates/database/db/src/view/paged.rs DB::view_rows",
+        anchor: "crates/database/db/src/view/paged.rs DB::view_output",
         model_ref: "MC_ViewGroupState_{Green,Green_Generations,Green_DeepGroup,Red_UnvalidatedGenerationRead}.cfg",
         tiers: &[Boundary],
         bound_by: "",
