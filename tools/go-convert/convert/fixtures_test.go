@@ -59,7 +59,7 @@ func TestFixturesConvertAsCommitted(t *testing.T) {
 			defer s.Close()
 
 			var out bytes.Buffer
-			report, err := convert.Run(s, &out, convert.Options{Created: fixtureCreated})
+			report, err := convert.Run(s, &out, convert.Options{Created: fixtureCreated, IncludeKeys: true})
 			if refusal, refused := os.ReadFile(filepath.Join(dir, "refusal.txt")); refused == nil {
 				// A fixture the converter refuses: it must refuse it with the
 				// same words, and write no backup.
@@ -163,7 +163,7 @@ func TestMigratedFixtureCarriesItsMigrationAndVectorIndex(t *testing.T) {
 	defer s.Close()
 
 	var out bytes.Buffer
-	if _, err := convert.Run(s, &out, convert.Options{Created: fixtureCreated}); err != nil {
+	if _, err := convert.Run(s, &out, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err != nil {
 		t.Fatalf("convert: %v", err)
 	}
 

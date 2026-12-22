@@ -13,6 +13,9 @@
 #   expected.json  what the Go node reported about its collections, so the
 #                  oracle compares the Rust node against the Go node, never
 #                  against the converter
+#   documents.json what the Go node answered about its documents and their
+#                  commits: each query the oracle asks the restored node, with
+#                  the Go node's answer to it
 #   secret         the keyring password the node was written with
 #   store.car      the converter's output for that node, which the Rust tests
 #                  verify and import; the Go tests convert the archived node
@@ -26,7 +29,8 @@
 # Fixtures:
 #   encrypted  the Go default: a store encrypted at rest through its keyring,
 #              with several collections, an ordered and a unique index, a
-#              branchable collection and an encrypted index.
+#              branchable collection and an encrypted index, and documents:
+#              one updated twice, one deleted, one whose fields are encrypted.
 #   plain      the same collections with at-rest encryption off.
 #   chunked    the same, from a node whose block store chunks values, so every
 #              block is reassembled from a chunk sequence. `defradb start`
@@ -40,12 +44,16 @@
 #   policied   a store with a policied collection, which the converter must
 #              refuse until phase 3 carries a policy's body (#4198); archived
 #              with the refusal it gave, and no store.car.
+#   unique     two documents sharing the value of a unique index Go added over
+#              them, which the restored node could not build,
+#              so the converter must refuse it naming both; archived with the
+#              refusal, and no store.car.
 
 set -euo pipefail
 
 tool_dir="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$tool_dir/../.." && pwd)"
-if [[ $# -gt 0 && "${1:0:1}" != "-" && ! "$1" =~ ^(encrypted|plain|chunked|migrated|relations|policied)$ ]]; then
+if [[ $# -gt 0 && "${1:0:1}" != "-" && ! "$1" =~ ^(encrypted|plain|chunked|migrated|relations|policied|unique)$ ]]; then
     out="$1"
     shift
 else
@@ -239,6 +247,17 @@ fill() {
 
     cli document add --collection-name User '{"name":"Ada","age":36}' >/dev/null
     cli document add --collection-name User '{"name":"Grace","age":45}' >/dev/null
+    # A history several commits deep: two updates over a create.
+    cli query 'mutation { update_User(filter: {name: {_eq: "Ada"}}, input: {age: 37}) { _docID } }' >/dev/null
+    cli query 'mutation { update_User(filter: {name: {_eq: "Ada"}}, input: {age: 38}) { _docID } }' >/dev/null
+    # A deleted document, carried with its delete commit.
+    local gone
+    gone="$(cli query 'mutation { add_User(input: {name: "Gone", age: 1}) { _docID } }' |
+        jq -r '.data.add_User[0]._docID')"
+    cli query "mutation { delete_User(docID: \"$gone\") { _docID } }" >/dev/null
+    # A document whose fields Go encrypted, with an update that reuses its key.
+    cli document add --collection-name User --encrypt '{"name":"Hopper","age":85}' >/dev/null
+    cli query 'mutation { update_User(filter: {name: {_eq: "Hopper"}}, input: {age: 86}) { _docID } }' >/dev/null
     cli query 'mutation { add_Book(input: {title: "Dune"}) { _docID } }' >/dev/null
     cli query 'mutation { add_Item(input: {sku: "A-1", qty: 3}) { _docID } }' >/dev/null
     cli query 'mutation { add_Item(input: {sku: "B-2", qty: 5}) { _docID } }' >/dev/null
@@ -396,6 +415,78 @@ fill_migrated() {
     cli collection describe > "$root/collections.json"
 }
 
+# snapshot <root>: what the Go node answers about its documents, as the
+# queries the oracle asks the restored node and the Go node's answers: each
+# collection's documents with every field that holds a value and the documents
+# each relation names, deleted ones included, its live documents alone, every
+# document's commits, and every `@branchable` collection's own commits. A
+# relation's ID field is left out, as the two nodes name it differently; the
+# relation itself names the same document on both.
+snapshot() {
+    local root="$1"
+    local entries="[]" name fields request answer doc
+    add_entry() {
+        local reply
+        reply="$(cli query "$request" 2>/dev/null)"
+        if ! jq -e '.errors == null and .data != null' <<<"$reply" >/dev/null; then
+            echo "error: the Go node refused the fixture's query $request: $reply" >&2
+            return 1
+        fi
+        answer="$(jq -c '.data' <<<"$reply")"
+        entries="$(jq -c --arg request "$request" --argjson data "$answer" \
+            '. + [{request: $request, data: $data}]' <<<"$entries")"
+    }
+    while IFS=$'\t' read -r name fields; do
+        request="query { $name(showDeleted: true) { _docID _deleted $fields } }"
+        add_entry || return 1
+        local docs
+        docs="$(jq -r --arg name "$name" '.[$name][]._docID' <<<"$answer")"
+        request="query { $name { _docID } }"
+        add_entry || return 1
+        for doc in $docs; do
+            request="query { _commits(docID: \"$doc\") { cid docID height fieldName links { cid fieldName } } }"
+            add_entry || return 1
+        done
+    done < <(jq -r '.[] | [.Name, ([.Fields[]
+            | select(.Name != "_docID")
+            | if (.Kind | type) == "object" then "\(.Name) { _docID }"
+              elif .RelationName == null then .Name
+              else empty end] | join(" "))] | @tsv' "$root/collections.json")
+    if jq -e 'any(.[]; .IsBranchable)' "$root/collections.json" >/dev/null; then
+        request='query { _commits(filter: {fieldName: {_eq: null}}) { cid height links { cid fieldName } } }'
+        add_entry || return 1
+    fi
+    jq . <<<"$entries" > "$root/documents.json"
+}
+
+# Two documents sharing a value, and a unique index Go adds over them: Go
+# records the index and its build over the existing documents ends without
+# refusing the shared value, so the store holds a unique index two documents
+# collide on, which the restored node could not build.
+fill_unique() {
+    local root="$1"
+    cli collection add 'type Dup { code: String n: Int }' >/dev/null
+    cli document add --collection-name Dup '{"code":"X","n":1}' >/dev/null
+    cli document add --collection-name Dup '{"code":"X","n":2}' >/dev/null
+    cli index new --collection Dup --fields code --unique --name dup_code >/dev/null
+    # The build runs after the command returns: wait until it has ended
+    # (Go's action status 2 is errored, 3 completed), so the node is stopped
+    # with the index recorded and no build under way.
+    local status=""
+    for _ in $(seq 1 600); do
+        status="$(cli index list --collection Dup |
+            jq -r '.[] | select(.Description.Name == "dup_code") | .Execution.Status')"
+        [[ "$status" == 2 || "$status" == 3 ]] && break
+        sleep 0.1
+    done
+    if [[ "$status" != 2 && "$status" != 3 ]]; then
+        echo "error: Go's unique index over the shared value did not finish building" >&2
+        cli index list --collection Dup >&2
+        return 1
+    fi
+    cli collection describe > "$root/collections.json"
+}
+
 # fixture <name> [<fill>] [<start flags>...]: a node at the pin, filled by the
 # function named (the common collections when none), stopped and archived.
 fixture() {
@@ -411,13 +502,15 @@ fixture() {
 
     start_node "$work" "$@"
     "$fill_fn" "$work"
+    snapshot "$work"
     stop_node "$work"
     rm -f "$work/start.log" "$work/start.pid"
 
     mkdir -p "$out/$name"
     expected "$work" "$out/$name/expected.json"
+    mv "$work/documents.json" "$out/$name/documents.json"
     printf '%s\n' "$secret" > "$out/$name/secret"
-    "$converter" "$work" -o "$out/$name/store.car" --created 1700000000000 >/dev/null
+    "$converter" "$work" -o "$out/$name/store.car" --created 1700000000000 --include-keys >/dev/null
     tar -C "$work" --exclude=./collections.json -cf - . |
         zstd -q -19 -o "$out/$name/node.tar.zst"
     rm -rf "$work"
@@ -456,7 +549,7 @@ fixture_refused() {
     # The converter must exit 1 for its own refusal: a kill, a panic or a
     # missing binary is not the refusal this fixture is.
     local status=0
-    "$converter" "$work" -o "$out/$name/store.car" --created 1700000000000 \
+    "$converter" "$work" -o "$out/$name/store.car" --created 1700000000000 --include-keys \
         2> "$out/$name/refusal.txt.raw" || status=$?
     if [[ "$status" -ne 1 ]]; then
         cat "$out/$name/refusal.txt.raw" >&2
@@ -483,7 +576,7 @@ fixture_refused() {
 
 mkdir -p "$out"
 names=("$@")
-if [[ ${#names[@]} -eq 0 ]]; then names=(encrypted plain chunked migrated relations policied); fi
+if [[ ${#names[@]} -eq 0 ]]; then names=(encrypted plain chunked migrated relations policied unique); fi
 
 for name in "${names[@]}"; do
     case "$name" in
@@ -493,6 +586,7 @@ for name in "${names[@]}"; do
         migrated) fixture "$name" fill_migrated ;;
         relations) fixture "$name" fill_relations ;;
         policied) fixture_refused "$name" fill_policied ;;
+        unique) fixture_refused "$name" fill_unique Dup dup_code "unique index" ;;
         *) echo "error: unknown fixture $name" >&2; exit 1 ;;
     esac
 done

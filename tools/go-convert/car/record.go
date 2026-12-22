@@ -82,6 +82,52 @@ type IndexDef struct {
 	Config Value
 }
 
+// DocState is a document's entry: the CID of its first commit, its collection
+// and its heads, and its DocID when its genesis does not name it.
+type DocState struct {
+	Genesis      cid.Cid
+	CollectionID cid.Cid
+	Heads        []cid.Cid
+	// DocID is written only when it is not the genesis one.
+	DocID string
+}
+
+// Encode returns the record's DAG-CBOR bytes.
+func (d DocState) Encode() ([]byte, error) {
+	record := Struct{}.
+		Field("$dbk", Text(DocTag)).
+		Field("genesis", Cid(d.Genesis)).
+		Field("collectionId", Cid(d.CollectionID)).
+		Field("heads", cidList(d.Heads))
+	if d.DocID != "" {
+		record = record.Field("docID", Text(d.DocID))
+	}
+	return Encode(record)
+}
+
+// CollState is a `@branchable` collection's entry: its own history's heads.
+type CollState struct {
+	CollectionID cid.Cid
+	Heads        []cid.Cid
+}
+
+// Encode returns the record's DAG-CBOR bytes.
+func (c CollState) Encode() ([]byte, error) {
+	return Encode(Struct{}.
+		Field("$dbk", Text(CollTag)).
+		Field("collectionId", Cid(c.CollectionID)).
+		Field("heads", cidList(c.Heads)))
+}
+
+// cidList is a list of CIDs as byte strings, the shape a record names them in.
+func cidList(cids []cid.Cid) Array {
+	list := make(Array, 0, len(cids))
+	for _, c := range cids {
+		list = append(list, Cid(c))
+	}
+	return list
+}
+
 // LensRef is one module a migration applies: the block holding its wasm, its
 // direction, and its arguments.
 type LensRef struct {
@@ -162,7 +208,7 @@ type Target struct {
 type UncarriedField struct {
 	// ID is the FieldID the version holds the field under, or empty when no
 	// patch numbered it.
-	ID string
+	ID     string
 	Target Target
 	// Crdt is the CRDT's code, as a field block writes it.
 	Crdt uint8

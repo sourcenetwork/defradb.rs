@@ -1,6 +1,7 @@
 // Command defradb-convert turns a stopped Go node's store into a block backup
 // the Rust node imports: the same collections with their versions, indexes and
-// flags, in the format `defradb backup import` reads.
+// flags, and every document with its whole history, in the format `defradb
+// backup import` reads.
 //
 // The Go node must be stopped, and its store is opened read-only, so the
 // conversion never changes what it holds. An encrypted-at-rest store needs its
@@ -36,21 +37,24 @@ import (
 
 const usage = `defradb-convert converts a stopped Go DefraDB node's store into a block backup.
 
-usage: defradb-convert <go-root> -o <file.car>
+usage: defradb-convert <go-root> -o <file.car> [--include-keys]
 
-  <go-root>   the Go node's root directory (the one holding data/ and keys/)
-  -o          the backup file to write
+  <go-root>       the Go node's root directory (the one holding data/ and keys/)
+  -o              the backup file to write
+  --include-keys  write the keys of encrypted documents, in plaintext; without
+                  it a store holding an encrypted document is refused
 
 The store is opened read-only and the node must be stopped. An encrypted-at-rest
 store needs its keyring password in DEFRA_KEYRING_SECRET, as the Go node reads it.
 
-A version's lens migrations are carried, with their wasm, so reads through a
+Every document is carried with its whole history, byte for byte, so the restored
+node has the same document IDs and commits; deleted documents stay deleted. A
+version's lens migrations are carried, with their wasm, so reads through a
 migration still migrate. Its relation fields and collection set are carried
-too.
+too. Indexes are rebuilt by the restore, so a store two of whose documents share
+a unique index's value is refused, naming them.
 
 Not carried, because this backup format holds none of it:
-  - documents: the collections arrive empty, and moving the documents is the
-    phase that follows;
   - searchable-encryption indexes: the Rust node re-creates them after the
     migration;
   - node access control (NAC): the operator re-grants it on the Rust node;
@@ -82,6 +86,8 @@ func run(args []string) error {
 	flags.Usage = func() { fmt.Fprint(flags.Output(), usage) }
 	out := flags.String("o", "", "the backup file to write")
 	created := flags.Uint64("created", 0, "the Unix millisecond to stamp the backup with (default: now)")
+	includeKeys := flags.Bool("include-keys", false,
+		"write the keys of encrypted documents into the backup, in plaintext")
 	// Flags may come before or after the root directory, as a user types them.
 	reordered := make([]string, 0, len(args))
 	var positional []string
@@ -135,7 +141,7 @@ func run(args []string) error {
 	if !stamped {
 		stamp = uint64(time.Now().UnixMilli())
 	}
-	report, err := convert.WriteFile(*out, s, convert.Options{Created: stamp})
+	report, err := convert.WriteFile(*out, s, convert.Options{Created: stamp, IncludeKeys: *includeKeys})
 	if err != nil {
 		return err
 	}
@@ -146,11 +152,15 @@ func run(args []string) error {
 		if collection.Versions == 1 {
 			versions = "version"
 		}
-		names = append(names, fmt.Sprintf("%s (%d %s)", collection.Name, collection.Versions, versions))
+		documents := "documents"
+		if collection.Documents == 1 {
+			documents = "document"
+		}
+		names = append(names, fmt.Sprintf("%s (%d %s, %d %s)",
+			collection.Name, collection.Versions, versions, collection.Documents, documents))
 	}
 	fmt.Printf("wrote %s: %d collections, %d blocks, trailer %s\n",
 		*out, len(report.Collections), report.Blocks, report.Trailer)
 	fmt.Printf("collections: %s\n", strings.Join(names, ", "))
-	fmt.Println("the collections' documents are not carried: the restored node starts with them empty")
 	return nil
 }

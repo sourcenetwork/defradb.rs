@@ -55,7 +55,7 @@ func TestAPlaceholderStoreIsRefused(t *testing.T) {
 				t.Fatalf("open the fixture: %v", err)
 			}
 			defer s.Close()
-			_, err = convert.Run(s, discard{}, convert.Options{})
+			_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
 			if err == nil {
 				t.Fatal("a store holding a placeholder converted")
 			}
@@ -90,7 +90,7 @@ func TestARelationSetConverts(t *testing.T) {
 	}
 	defer s.Close()
 	var out bytes.Buffer
-	report, err := convert.Run(s, &out, convert.Options{})
+	report, err := convert.Run(s, &out, convert.Options{IncludeKeys: true})
 	if err != nil {
 		t.Fatalf("a store holding a relation set was refused: %v", err)
 	}
@@ -154,7 +154,7 @@ func TestAMaterializedViewStoreIsRefused(t *testing.T) {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{})
+	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
 	if err == nil {
 		t.Fatal("a store holding a materialized view converted")
 	}
@@ -190,7 +190,7 @@ func TestAViewTransformStoreIsRefused(t *testing.T) {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{})
+	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
 	if err == nil {
 		t.Fatal("a store holding a view with a lens transform converted")
 	}
@@ -223,7 +223,7 @@ func TestAnAutoEmbeddingStoreIsRefused(t *testing.T) {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{})
+	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
 	if err == nil {
 		t.Fatal("a store holding a collection with automatic embeddings converted")
 	}
@@ -253,7 +253,7 @@ func TestAnEmbeddedOnlyStoreIsRefused(t *testing.T) {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{})
+	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
 	if err == nil {
 		t.Fatal("a store holding an embedded-only collection converted")
 	}
@@ -286,7 +286,7 @@ func TestADefaultValueStoreIsRefused(t *testing.T) {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{})
+	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
 	if err == nil {
 		t.Fatal("a store holding a field default converted")
 	}
@@ -332,7 +332,7 @@ func TestASizeConstraintStoreIsRefused(t *testing.T) {
 		t.Fatalf("open the fixture: %v", err)
 	}
 	defer s.Close()
-	_, err = convert.Run(s, discard{}, convert.Options{})
+	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
 	if err == nil {
 		t.Fatal("a store holding an array size constraint converted")
 	}
@@ -367,7 +367,7 @@ func TestWriteFileRefusesAPathInsideTheStore(t *testing.T) {
 
 	refused := func(path string) {
 		t.Helper()
-		if _, err := convert.WriteFile(path, s, convert.Options{Created: fixtureCreated}); err == nil {
+		if _, err := convert.WriteFile(path, s, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err == nil {
 			t.Fatalf("a backup inside the source store was written to %s", path)
 		} else if !strings.Contains(err.Error(), "inside the source store") {
 			t.Fatalf("the refusal for %s does not say why: %v", path, err)
@@ -394,7 +394,7 @@ func TestWriteFileRefusesAPathInsideTheStore(t *testing.T) {
 	}
 
 	outside := filepath.Join(t.TempDir(), "backup.car")
-	if _, err := convert.WriteFile(outside, s, convert.Options{Created: fixtureCreated}); err != nil {
+	if _, err := convert.WriteFile(outside, s, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err != nil {
 		t.Fatalf("a backup outside the source store was refused: %v", err)
 	}
 }
@@ -442,7 +442,7 @@ func TestWriteFileRefusesASourceDirectorySynlinkedOutsideTheStore(t *testing.T) 
 	defer s.Close()
 
 	for _, path := range []string{manifest, peerKey} {
-		if _, err := convert.WriteFile(path, s, convert.Options{Created: fixtureCreated}); err == nil {
+		if _, err := convert.WriteFile(path, s, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err == nil {
 			t.Fatalf("a backup inside the symlinked source directory was written to %s", path)
 		} else if !strings.Contains(err.Error(), "inside the source store") {
 			t.Fatalf("the refusal for %s does not say why: %v", path, err)
@@ -464,7 +464,7 @@ func TestWriteFileRefusesASourceDirectorySynlinkedOutsideTheStore(t *testing.T) 
 	}
 
 	outside := filepath.Join(base, "backup.car")
-	if _, err := convert.WriteFile(outside, s, convert.Options{Created: fixtureCreated}); err != nil {
+	if _, err := convert.WriteFile(outside, s, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err != nil {
 		t.Fatalf("a backup beside the symlinked source directories was refused: %v", err)
 	}
 }
@@ -483,7 +483,7 @@ func TestARefusalWritesNoFile(t *testing.T) {
 	defer s.Close()
 
 	out := filepath.Join(t.TempDir(), "backup.car")
-	if _, err := convert.WriteFile(out, s, convert.Options{Created: fixtureCreated}); err == nil {
+	if _, err := convert.WriteFile(out, s, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err == nil {
 		t.Fatal("the policied store converted")
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
@@ -495,7 +495,7 @@ func TestARefusalWritesNoFile(t *testing.T) {
 	if err := os.WriteFile(existing, []byte("a backup from an earlier run"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := convert.WriteFile(existing, s, convert.Options{Created: fixtureCreated}); err == nil {
+	if _, err := convert.WriteFile(existing, s, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err == nil {
 		t.Fatal("the policied store converted onto an existing file")
 	}
 	kept, err := os.ReadFile(existing)
