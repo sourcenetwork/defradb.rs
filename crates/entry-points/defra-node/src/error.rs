@@ -279,6 +279,10 @@ pub enum Error {
     /// The store or a directory the node owns could not be wiped.
     #[error("failed to wipe the store: {0}")]
     Wipe(#[source] storage::Error),
+    /// The node's teardown failed; a caller that waited for another's
+    /// shutdown sees the failure the first caller was given.
+    #[error("{0}")]
+    Shutdown(String),
     /// The database did not open.
     #[error("failed to open database: {0}")]
     DatabaseOpen(#[source] db::Error),

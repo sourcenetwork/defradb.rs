@@ -8,6 +8,17 @@ The proof split is intentional:
 
 ## Lean Theorems
 
+Subscription root routing (`SubscriptionRootOpen`):
+
+- `similarity_refused`, `underscore_is_collection`, `encrypted_refused`, `unknown_collection_refused`, `existing_underscore_opens`, `semantic_error_stays_streamed`, `inline_stays_streamed`, `unknown_underscore_message`, `ambiguous_operations_refused`: no axioms.
+- `accepted_has_scope`, `invalid_root_count_stays_plain`, `cyclic_stays_plain`, `over_budget_stays_plain`, `selected_kind_exactly_one`: `[propext]`.
+
+Subscription root walk (`SubscriptionRootMemo`):
+
+- `deeper_path_refused`, `direct_zero`: no axioms.
+- `child_is_covered`, `reuse_counts_each_path`, `rejected_roots_not_cloned`, `named_zero`: `[propext]`.
+- `memo_hit`, `expansions_bounded`: `[propext, Quot.sound]`.
+
 Run:
 
 ```bash
@@ -39,6 +50,7 @@ The model proves:
 | `CounterReconcile.counterCM` + `counter_not_idempotent`; `PriorityReconcile.lwwCM` + `lww_idempotent` | Both fields fully instantiate the core: the counter (op-based, `Int +`, **not** idempotent ⇒ must apply each delta once — the algebraic root of the #4935 double-apply) and LWW (state-based join, **idempotent** ⇒ re-delivery-safe). | `crates/building-blocks/crdt/src/field/{counter,lww}.rs` |
 | `MixedField.mixedCM` + `mixed_two_converge` / `mixed_three_converge` + `mixed_not_idempotent` | Same-document `Counter × LWW` is a componentwise product of the two #1041 field instances. It converges when both components receive the same operations, but the product is still non-idempotent because the counter component still needs exactly-once dedup. The cross-field stale whole-document materialization hazard is modeled red/green by `MixedFieldMaterialization.tla`. | `crates/building-blocks/crdt/src/stored.rs`; `crates/building-blocks/crdt/src/field/{counter,lww}.rs` |
 | `DiskAnnCodes.get_returns_inserted` / `get_in_bounds` / `insert_refuses_other_length` | Resident DiskANN codes in one flat array: with equal lengths and distinct ids each read returns its own code, every slot's slice is inside the array, and a code of another length is refused. | `crates/database/db/src/index/vector/engine/diskann/cache.rs` |
+| `DiskAnnCodesOnly.reconstructed_equals_kept` / `training_drop_preserves_reads` / `reconstructed_vector_is_prepared` / `updated_document_ranks_by_the_new_vector` / `cleared_document_is_a_tombstone` / `kept_copy_ignores_the_document` / `fill_idempotent` | A trained DiskANN node with no copy of its vector (`codesOnly`) is rebuilt from its document as exactly the vector the index would have kept; stripping the copy at training changes no read; a cleared or deleted document reads as a tombstone; a collection that may not drop vectors reads its kept copy, not the document. | `crates/database/db/src/index/vector/store/kv.rs`, `crates/database/db/src/index/vector/documents.rs` |
 | `VectorMemoryBudget.take_within_limit` / `take_conserves` / `replace_within_limit` / `replace_conserves` | A vector-budget charge and a replacement of one copy's charge by another's never pass the limit, and the counter changes by exactly the room taken or replaced. | `crates/database/db/src/index/vector/budget.rs` |
 | `VectorCacheReclamation.run_accounted` / `run_within` / `read_table_is_counted` / `no_room_while_read` / `readers_drain` / `freed_table_frees_nothing` / `reload_reserves` | Through any order of reclaiming, readers leaving, other caches taking and giving room, and reloads: the budget's counter is exactly what is in memory and never passes the limit, a reclaimed code table stays counted and its room is refused to others while a search reads it, its bytes leave the counter once when the last reader lets go, and a reload afterwards takes room again only if it fits. | `crates/database/db/src/index/vector/engine/diskann/cache.rs`; `crates/database/db/src/index/vector/budget.rs` |
 | `VectorDropPending.page_is_ordered_prefix` / `page_within_cap` / `runs_delete_only_selected_positions` / `sparse_page_work_within_cap` | A vector cleanup page takes the ordinary keys first and gives the pending log only the room left; inclusive truncations cover exactly the picked rows, so holes do not spend any of the page. | `crates/database/db/src/index/vector/store/kv.rs` |
@@ -205,6 +217,16 @@ Field instantiations:
 - `DiskAnnCodes.get_returns_inserted`: `[propext, Quot.sound]`
 - `DiskAnnCodes.get_in_bounds`: `[propext, Quot.sound]`
 - `DiskAnnCodes.insert_refuses_other_length`: `[propext]`
+- `DiskAnnCodesOnly.fill_keeps_a_stored_copy`: `[propext]`
+- `DiskAnnCodesOnly.fill_leaves_a_tombstone`: `[propext]`
+- `DiskAnnCodesOnly.reconstructed_equals_kept`: `[propext]`
+- `DiskAnnCodesOnly.training_drop_preserves_reads`: `[propext]`
+- `DiskAnnCodesOnly.reconstructed_vector_is_prepared`: `[propext, Quot.sound]`
+- `DiskAnnCodesOnly.updated_document_ranks_by_the_new_vector`: `[propext]`
+- `DiskAnnCodesOnly.cleared_document_is_a_tombstone`: `[propext]`
+- `DiskAnnCodesOnly.kept_copy_ignores_the_document`: `[propext]`
+- `DiskAnnCodesOnly.fill_idempotent`: `[propext, Quot.sound]`
+- `DiskAnnCodesOnly.rebuilds_from_the_document`: *(no axioms)*
 - `VectorMemoryBudget.replace_within_limit`: `[propext, Quot.sound]`
 - `VectorMemoryBudget.replace_conserves`: *(no axioms)*
 - `VectorDropPending.page_is_ordered_prefix`, `page_within_cap`, `runs_delete_only_selected_positions`, `sparse_page_work_within_cap`: `[propext, Quot.sound]`

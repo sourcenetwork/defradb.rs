@@ -25,10 +25,14 @@
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/scoped_fetcher_install_tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
             // The transaction test pins an inactive writer during definition deletion.
-            { path: "crates/database/db/src/txn/", source: "content", pattern: "catalog.rs" },
+            { path: "crates/database/db/src/txn/", source: "content", pattern: "*/catalog.rs" },
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
+            // The node's shutdown closes the event bus an embedder's
+            // Node::subscribe holds; no testo client can hold a subscription
+            // across Node::shutdown.
+            { path: "crates/entry-points/defra-node/src/", source: "content", pattern: "*/shutdown_bus_tests.rs" },
             // External ACP view cleanup tests exercise provider races that no
             // testo client can order across the provider and transaction.
             { path: "crates/database/db/tests/access/", source: "content", pattern: "*.rs" },
