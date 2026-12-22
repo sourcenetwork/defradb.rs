@@ -132,7 +132,10 @@
 \* pairs are references);
 \* crates/engine/query/src/runner/query/aggregate.rs execute_top_level_aggregate
 \* (a gated collection's aggregate computes after its own access check, on
-\* the admitted documents alone).
+\* the admitted documents alone);
+\* crates/engine/query/src/runner/version.rs render_historical_relation (a
+\* relation of a CID read computes on the related document once it is
+\* admitted, also when the parent version recorded no cutoff).
 EXTENDS Naturals
 
 CONSTANTS
