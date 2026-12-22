@@ -18,6 +18,7 @@ use storage::corekv::{
 };
 use storage::keys::datastore::ViewCacheKey;
 use storage::keys::systemstore::{CollectionNameKey, ViewAcpRegistrationKey};
+use storage::keys::view::ViewPositionKey;
 use storage::RegolithStore;
 
 use super::external_registration::{alice, gate, node, RemoteAcp};
@@ -325,12 +326,13 @@ impl LostCommitAnswer {
     }
 
     /// A key only a paged view build's start or page writes: its
-    /// generation record and its rows.
+    /// generation record and its rows, or a Single view's positions.
     fn is_build_step_key(key: &[u8]) -> bool {
         key.starts_with(b"h/vg/")
-            || key
-                .strip_prefix(b"d")
-                .is_some_and(|key| key.starts_with(&ViewCacheKey::view_cache_prefix()))
+            || key.strip_prefix(b"d").is_some_and(|key| {
+                key.starts_with(&ViewCacheKey::view_cache_prefix())
+                    || key.starts_with(ViewPositionKey::START)
+            })
     }
 
     fn is_checkpoint_key(key: &[u8]) -> bool {

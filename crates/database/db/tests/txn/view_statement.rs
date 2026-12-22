@@ -13,6 +13,7 @@ use query::{mutator::DocMutator, DocFetcher};
 use storage::corekv::Key;
 use storage::keys::datastore::ViewCacheKey;
 use storage::keys::systemstore::CollectionNameKey;
+use storage::keys::view::ViewPositionKey;
 use storage::RegolithStore;
 
 use crate::common::failing_write_store::FailingWriteStore;
@@ -76,7 +77,9 @@ fn a_failed_cache_write_restores_every_view_and_can_be_retried() {
         let writes = calls.clone();
         let cache_prefix = ViewCacheKey::view_cache_prefix();
         let store = FailingWriteStore::in_memory(Arc::new(move |key, value| {
-            let is_cache = key.strip_prefix(b"d").is_some_and(|key| key.starts_with(&cache_prefix));
+            let is_cache = key.strip_prefix(b"d").is_some_and(|key| {
+                key.starts_with(&cache_prefix) || key.starts_with(ViewPositionKey::START)
+            });
             if value.is_some() && is_cache && writes.load(Ordering::SeqCst) != 0
                 && writes.fetch_sub(1, Ordering::SeqCst) == 1
             {
