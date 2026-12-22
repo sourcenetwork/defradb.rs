@@ -366,7 +366,9 @@ impl LensedAutoCommitFetcher {
             query::error::QueryError::execution(format!("failed to get headstore: {}", e))
         })?;
 
-        let items = views::read_cache_items(&headstore, &datastore, collection_id).await;
+        let items = views::read_cache_items(&headstore, &datastore, collection_id)
+            .await
+            .map_err(Into::into);
 
         let _ = txn.discard();
         items

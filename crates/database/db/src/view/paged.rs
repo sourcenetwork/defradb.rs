@@ -47,14 +47,14 @@ impl crate::database::DB {
             });
         }
         let builds = Arc::new(builds);
-        self.start_builds(context.clone(), builds.clone()).await?;
+        Box::pin(self.start_builds(context.clone(), builds.clone())).await?;
         for build in builds.iter() {
-            if let Err(error) = self.fill_generation(build).await {
-                self.fail_generation(build).await;
+            if let Err(error) = Box::pin(self.fill_generation(build)).await {
+                Box::pin(self.fail_generation(build)).await;
                 return Err(error);
             }
         }
-        self.switch_builds(builds, actions).await
+        Box::pin(self.switch_builds(builds, actions)).await
     }
 
     async fn start_builds(
@@ -98,7 +98,7 @@ impl crate::database::DB {
     /// build's generation, a page per transaction. A page whose build was
     /// abandoned fails with why.
     async fn fill_generation(self: &Arc<Self>, build: &Build) -> Result<()> {
-        let rows = Arc::new(self.view_rows(&build.view).await?);
+        let rows = Arc::new(Box::pin(self.view_rows(&build.view)).await?);
         for page in generation::pages(&rows) {
             let rows = rows.clone();
             let build = build.clone();
@@ -132,13 +132,13 @@ impl crate::database::DB {
             let registered = super::ops::registered_version_ids(&txn).await?;
             let fetcher = crate::read::doc::DbDocFetcher::lent(&txn);
             Ok::<_, Error>(
-                views::run_view_query(
+                Box::pin(views::run_view_query(
                     fetcher,
                     view,
                     &collections,
                     &registered,
                     self.lens_store().clone(),
-                )
+                ))
                 .await?,
             )
         }
