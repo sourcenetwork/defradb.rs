@@ -57,6 +57,8 @@ fn relation_selections(query: &Value) -> Result<RapidHashMap<&str, String>> {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 match inner.get("Alias").and_then(Value::as_str) {
+                    // The view's type declares an aggregate by its output name.
+                    Some(alias) if inner.get("Targets").is_some() => alias.to_string(),
                     Some(alias) => format!("{alias}: {name}"),
                     None => name.to_string(),
                 }

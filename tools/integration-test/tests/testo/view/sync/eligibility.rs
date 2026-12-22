@@ -272,13 +272,38 @@ fn a_view_with_one_aggregate_host_is_refused() {
 
 #[test]
 #[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+#[mantra_macros::req_test("defra.view.stored_query")]
 fn a_view_with_aggregates_on_two_selections_is_refused() {
     refused_for_scope(
         integration_test::scenario_id!(),
         "Author { name bookCount: COUNT(books: {}) books { title tagCount: COUNT(tags: {}) } }",
-        "type CountsView @storage(mode: OnDemand) { name: String bookCount: Int books: [CountedBook] } \
+        "type CountsView { name: String bookCount: Int books: [CountedBook] } \
          interface CountedBook { title: String tagCount: Int }",
         ViewGrouping::AggregateHosts,
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+#[mantra_macros::req_test("defra.view.stored_query")]
+fn a_group_by_view_is_refused_as_grouped_by_its_values() {
+    refused_for_scope(
+        integration_test::scenario_id!(),
+        "Book(groupBy: [title]) { title }",
+        "type TitleView { title: String }",
+        ViewGrouping::GroupBy,
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+#[mantra_macros::req_test("defra.view.stored_query")]
+fn an_ordered_view_is_refused_as_all_scope() {
+    refused_for_scope(
+        integration_test::scenario_id!(),
+        "Author(order: {name: ASC}) { name }",
+        "type SortedView { name: String }",
+        ViewGrouping::All,
     );
 }
 

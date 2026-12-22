@@ -41,6 +41,7 @@ mod simple {
     mod refresh_atomic;
     mod refresh_selectors;
     mod simple;
+    mod stored_query;
     mod streaming_cache;
     mod transform_cid_presence;
     mod transform_restart;

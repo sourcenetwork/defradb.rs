@@ -71,14 +71,8 @@ impl Planner {
         // e.g. circular view references where an embedded type omits a relation.
         self.validate_nested_select_fields(select, collection)?;
 
-        let source_fields_json = query_source
-            .query
-            .get("Fields")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| {
-                QueryError::execution("view QuerySource.Query missing 'Fields' array")
-            })?;
-        let source_select = select_from_go_json(&query_source.query)?;
+        let source_select = self.view_source_select(&query_source.query)?;
+        let source_fields_json = crate::select_decode::fields_of(&query_source.query);
 
         // Build the source plan
         let mut source_plan_result = self.plan_with_index_info(&source_select)?;
@@ -100,8 +94,26 @@ impl Planner {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default();
                 if let Some(field_index) = target_mapping.first_index_of_name(field_name) {
-                    target_mapping
-                        .set_child_at(field_index, child_mapping_from_fields(inner_fields));
+                    let mut child_mapping = DocumentMapping::new();
+                    for inner_field in inner_fields {
+                        let name = inner_field
+                            .get("Name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default();
+                        let alias = inner_field.get("Alias").and_then(|v| v.as_str());
+                        let output_name = alias.unwrap_or(name);
+                        // A nested aggregate keeps its alias in the source
+                        // select, so it is returned under its output name.
+                        let source_name = if inner_field.get("Targets").is_some() {
+                            output_name
+                        } else {
+                            name
+                        };
+                        let idx = child_mapping.next_index();
+                        child_mapping.add(idx, source_name);
+                        child_mapping.add_render_key(idx, output_name);
+                    }
+                    target_mapping.set_child_at(field_index, child_mapping);
                 }
             }
         }

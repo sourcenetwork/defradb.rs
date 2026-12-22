@@ -34,7 +34,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View laws (#3647 stage 1)",
         name: "full_lt_trans / full_total / full_keeps / sorted_unique / page_after_sort / stop_early_in_full_order / lens_same_output",
         axis: Lean,
-        anchor: "crates/engine/query/src/plan/orderby.rs OrderByNode::compare_docs_static; crates/engine/query/src/plan/type_join/type_join_many/children.rs order_children, scan_children_of; crates/engine/query/src/plan/lens_node.rs LensNode",
+        anchor: "crates/engine/query/src/plan/orderby.rs OrderByNode::compare_docs_static; crates/engine/query/src/plan/type_join/type_join_many/children.rs order_children, scan_children_of; crates/engine/query/src/planner/view_source.rs Planner::view_source_select, break_ties; crates/engine/query/src/plan/lens_node.rs LensNode",
         model_ref: "ViewOutputOrder (lake build)",
         tiers: &[Boundary],
         bound_by: "",

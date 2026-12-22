@@ -74,23 +74,10 @@ fn a_relation_to_a_collection_not_held_makes_it_view_only() {
     );
 }
 
-/// An aggregate as Go's `request.Select` stores it: its targets name the
-/// relation it counts.
-fn counting_books() -> Value {
-    serde_json::json!({
-        "Name": "Author",
-        "Fields": [
-            {"Name": "name"},
-            {"Name": "_count", "Targets": [{"HostName": "books", "Filter": null}]},
-        ],
-    })
-}
-
 #[test]
 fn a_filter_or_an_aggregate_through_a_relation_reads_its_collection() {
     let filtered = view(r#"Author(filter: {books: {title: {_eq: "Dune"}}}) { name }"#);
-    let mut counting = view("Author { name }");
-    counting.query = Some(QuerySource::new(counting_books()));
+    let counting = view("Author { name bookCount: COUNT(books: {}) }");
     for view in [filtered, counting] {
         let source = view.query.as_ref().unwrap().query.to_string();
         assert_eq!(
