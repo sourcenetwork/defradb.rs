@@ -97,6 +97,10 @@ pub enum Error {
     #[error(transparent)]
     Piece(std::sync::Arc<super::PieceFailure>),
 
+    /// A Blob value range read was refused or failed (`defra.blob.range`).
+    #[error(transparent)]
+    Range(std::sync::Arc<super::RangeFailure>),
+
     /// A projection's actual actor cannot administer its required source edge.
     #[error(
         "source projection requires an authorized actor; use an explicit owner-authorized repair"
