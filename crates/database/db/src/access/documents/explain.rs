@@ -234,13 +234,10 @@ fn stored_reason(
     valid: bool,
     judgement: &relationship_log::DocumentJudgement<crate::collection::identity::AcpDomain>,
 ) -> String {
-    let finalizer_but_no_stamp = judgement.final_create && block.finalizer_in_pin && !block.stamp;
     let not_a_stamp = if !judgement.final_create {
         " It is not a stamp: the document's create is tentative, so nothing in it is."
-    } else if !block.finalizer_in_pin {
-        " It is not a stamp: its author does not finalize the document in what it pins."
     } else {
-        " Its stamp is cut: it no longer vouches for anything."
+        " It is not a stamp: its author does not finalize the document in what it pins."
     };
     if !judgement.exists {
         return "void: the document's create does not count in this node's log".to_owned();
@@ -260,9 +257,6 @@ fn stored_reason(
         } else {
             format!("valid, tentative: its author writes in the whole log and in what it pins; a revocation it has not seen would void it.{not_a_stamp}")
         };
-    }
-    if finalizer_but_no_stamp {
-        return "void: a stamp that is cut. Its author's finalize was revoked, and a stamp that saw the revocation does not have this block beneath it".to_owned();
     }
     if !block.writer_in_log {
         return "void: its author does not hold the write permission in the whole log (revoked, its grant void, or the revision in force no longer gives it to that relation), and no counting stamp vouches for it".to_owned();

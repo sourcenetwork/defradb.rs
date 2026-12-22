@@ -16,7 +16,7 @@ use super::documents::{
 use super::policy_store::signed_by;
 use super::relationships::{did, op};
 
-fn refused_as(error: &db::Error, doc: &str, byte: u8) {
+pub(super) fn refused_as(error: &db::Error, doc: &str, byte: u8) {
     match error {
         db::Error::DocumentAccess(refusal) => match refusal.as_ref() {
             DocumentError::NotFinalizer { doc_id, author } => {
