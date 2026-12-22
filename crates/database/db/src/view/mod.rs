@@ -10,11 +10,7 @@ mod member_heads;
 pub(crate) mod ops;
 mod output;
 mod paged;
-mod pull;
-mod push;
-mod staging;
-mod switch;
-mod sync_eligibility;
+pub(crate) mod sweep;
 
 pub use client::ViewError;
 pub use pull::{LocalTree, PulledView};
