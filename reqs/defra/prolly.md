@@ -100,6 +100,13 @@ A node put by a tree edit is readable at once and stays in memory, stored nowher
 
 A caller can stage a publication in a transaction of its own, beside its other writes: a retry attempt, an explicit transaction, or the root view of the datastore transaction the owed-work drain runs. The nodes, the root list and the caller's writes then commit together or not at all: a transaction that aborts, or an attempt that runs again, leaves nothing of the publication stored, and every attempt stages the same writes. The pending nodes stay in memory until the caller records the commit; from then on they are dropped. A node put after the publication was taken is not part of it and stays pending, even when the publication carried the same node.
 
+# `defra.prolly.publish.order`: A publication taken earlier never replaces the roots of a later one
+
+- **Parents:** ["defra.prolly.publish"]
+- **Scenarios:** ["storage::stores::prolly_nodes::publish_tests::in_txn::a_publication_taken_before_a_committed_one_cannot_put_its_roots_back", "storage::stores::prolly_nodes::publish_tests::in_txn::overlapping_publications_commit_in_the_order_they_were_taken", "storage::stores::prolly_nodes::publish_tests::in_txn::a_publication_of_another_handle_or_a_restart_replaces_the_list"]
+
+Publications taken from one `ProllyNodes` handle may overlap and commit in any order, but the root list that stays is the one of the publication taken last: the commit stores the publication's put generation, and the handle that took it, beside the list. A publication staged after a later one of the same handle committed fails with `stale publication`, whether it staged in a retry attempt, an explicit transaction or the owed-work drain's root view, and the caller drops it without recording a commit; its nodes stay pending. A publication of another handle, or of an owner started after a restart, replaces the list as it commits, since only the store's owner may publish.
+
 # `defra.prolly.reclaim`: Nodes no live root names are deleted in bounded pages
 
 - **Parents:** ["defra"]

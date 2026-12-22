@@ -8,7 +8,7 @@ use prolly::{tree::DEFAULT_TARGET, Item, MemStore, Node, Store as _, Tree};
 
 use super::schedule::{reclaim_page, run_schedule};
 use super::tests::{entries, entry, mark, node_keys, publish, sweep};
-use super::{node_key, ProllyNodes, NODES_PER_SWEEP, ROOTS_KEY};
+use super::{node_key, ProllyNodes, NODES_PER_SWEEP, ORDER_KEY, ROOTS_KEY};
 use crate::backends::RegolithStore;
 use crate::corekv::{engine_retry_options, RetryAttemptError};
 

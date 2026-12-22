@@ -5,7 +5,7 @@ use bytes::Bytes;
 use prolly::{Hash, Item, Node, Store as _};
 use rapidhash::{HashMapExt, RapidHashMap};
 
-use super::{leaf, node_key, publish, ProllyNodes, RegolithStore, ROOTS_KEY};
+use super::{leaf, node_key, publish, ProllyNodes, RegolithStore, ORDER_KEY, ROOTS_KEY};
 use crate::corekv::{engine_retry_options, Store};
 use crate::stores::prolly_nodes::{ProllyTxn, ProllyTxnFuture, Publication};
 
@@ -56,7 +56,7 @@ impl PublicationTxn {
 
 impl ProllyTxn for PublicationTxn {
     fn read<'txn>(&'txn self, key: &'txn [u8]) -> ProllyTxnFuture<'txn, Option<Bytes>> {
-        if key != ROOTS_KEY {
+        if key != ROOTS_KEY && key != ORDER_KEY {
             self.node_reads.fetch_add(1, Ordering::Relaxed);
         }
         let value = self.stored.get(key).cloned();
@@ -104,6 +104,7 @@ fn publication_skips_shared_subtrees_after_a_height_change() {
             roots: vec![shared.hash(), sibling.hash()],
             writes: Arc::default(),
             taken: 0,
+            owner: 0,
         }
         .stage(&mut txn)
         .await
@@ -112,7 +113,11 @@ fn publication_skips_shared_subtrees_after_a_height_change() {
         // Read the replacement root for its upper key, then the two old
         // ancestors that prove it live. The unchanged root needs no lookup.
         assert_eq!(txn.node_reads.load(Ordering::Relaxed), 3);
-        assert_eq!(txn.writes.len(), 1);
+        assert_eq!(
+            txn.writes.len(),
+            2,
+            "the root list and its publication order"
+        );
         assert_eq!(
             txn.writes[ROOTS_KEY],
             [shared.hash().0, sibling.hash().0].concat()
@@ -137,12 +142,17 @@ fn publication_rewrites_a_stored_subtree_outside_the_live_roots() {
             roots: vec![live.hash(), orphan.hash()],
             writes: Arc::default(),
             taken: 0,
+            owner: 0,
         }
         .stage(&mut txn)
         .await
         .unwrap();
 
-        assert_eq!(txn.writes.len(), 3);
+        assert_eq!(
+            txn.writes.len(),
+            4,
+            "two nodes, the root list and its publication order"
+        );
         assert_eq!(txn.writes[&node_key(&orphan.hash())], orphan.encode());
         assert_eq!(
             txn.writes[&node_key(&orphan_child.hash())],

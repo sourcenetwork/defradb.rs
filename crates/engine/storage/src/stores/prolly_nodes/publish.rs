@@ -4,7 +4,9 @@ use std::sync::Arc;
 use prolly::{Hash, Node};
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 
-use super::{node_error, node_key, read_node, read_roots, Pending, ProllyTxn, ROOTS_KEY};
+use super::{
+    node_error, node_key, read_node, read_roots, Pending, ProllyTxn, ORDER_KEY, ROOTS_KEY,
+};
 use crate::corekv::{Result, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryTxn};
 
 /// One publication of a store's complete live root set, with the pending
@@ -20,6 +22,8 @@ pub struct Publication {
     pub(super) roots: Vec<Hash>,
     /// The put generation it carries: every pending node put at or before it.
     pub(super) taken: u64,
+    /// The handle that took it: [`super::ProllyNodes`]'s `owner`.
+    pub(super) owner: u128,
 }
 
 impl RetryAttemptFn for Publication {
@@ -39,14 +43,57 @@ impl Publication {
     /// attempt of the transaction that publishes the roots; each attempt
     /// stages the same writes. A root naming a node neither pending nor
     /// stored fails with [`prolly::Error::MissingNode`].
+    ///
+    /// The root list is stored with the owner and put generation of the
+    /// publication that wrote it, read in the same validated read. A
+    /// publication taken earlier than the stored one, by the same handle,
+    /// would put back roots the newer one replaced, and a reclaim would then
+    /// delete the nodes only the newer roots name: staging it fails with
+    /// "stale publication", and a transaction that retries stages it again
+    /// against the list that beat it and fails the same way. Publications
+    /// from a different handle replace the list as they commit.
     pub async fn stage<T>(&self, txn: &mut T) -> Result<()>
     where
         T: ProllyTxn + ?Sized,
     {
+        self.refuse_stale(&*txn).await?;
         let previous = read_roots(&*txn).await?;
         self.write_reachable(txn, previous).await?;
         let encoded: Vec<_> = self.roots.iter().flat_map(|root| root.0).collect();
-        txn.write(ROOTS_KEY, &encoded).await
+        txn.write(ROOTS_KEY, &encoded).await?;
+        let mut order = Vec::with_capacity(ORDER_LEN);
+        order.extend_from_slice(&self.owner.to_be_bytes());
+        order.extend_from_slice(&self.taken.to_be_bytes());
+        txn.write(ORDER_KEY, &order).await
+    }
+
+    /// Fails when the stored roots were written by a later publication of the
+    /// same handle.
+    async fn refuse_stale<T>(&self, txn: &T) -> Result<()>
+    where
+        T: ProllyTxn + ?Sized,
+    {
+        let Some(stored) = txn.read(ORDER_KEY).await? else {
+            return Ok(());
+        };
+        let (owner, taken) = stored
+            .split_at_checked(size_of::<u128>())
+            .and_then(|(owner, taken)| {
+                Some((
+                    u128::from_be_bytes(owner.try_into().ok()?),
+                    u64::from_be_bytes(taken.try_into().ok()?),
+                ))
+            })
+            .ok_or_else(|| {
+                crate::corekv::Error::Other("the stored publication order is malformed".into())
+            })?;
+        if owner == self.owner && taken > self.taken {
+            return Err(crate::corekv::Error::Other(format!(
+                "stale publication: publication {taken} of the same handle committed the root list after this one (publication {}) was taken",
+                self.taken
+            )));
+        }
+        Ok(())
     }
 
     async fn write_reachable<T>(&self, txn: &mut T, previous: Vec<Hash>) -> Result<()>
@@ -109,6 +156,9 @@ impl Publication {
         Ok(())
     }
 }
+
+/// The bytes of a stored publication order: the owner, then the put generation.
+const ORDER_LEN: usize = size_of::<u128>() + size_of::<u64>();
 
 struct Candidate {
     hash: Hash,
