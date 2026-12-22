@@ -185,6 +185,7 @@ client_actions! {
         ListP2PCollections,
         ListP2PDocuments,
         ListReplicators,
+        ManagePeerCollections,
         NewEncryptedIndex,
         NewIndex,
         NodeOptions,
