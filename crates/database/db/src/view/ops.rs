@@ -102,8 +102,7 @@ impl crate::database::DB {
         let context = context.cloned();
         let result = async move {
             checkpoint?;
-            db.paged_refresh(context, attempt_targets, attempt_actions)
-                .await
+            Box::pin(db.paged_refresh(context, attempt_targets, attempt_actions)).await
         }
         .await;
         let actions = Arc::into_inner(actions).expect("view refresh attempt released its actions");
@@ -343,8 +342,14 @@ impl crate::database::DB {
             return Ok(());
         }
         let fetcher = crate::read::doc::DbDocFetcher::lent(txn);
-        let rows =
-            views::run_view_query(fetcher, collection, collections, registered, lenses).await?;
+        let rows = Box::pin(views::run_view_query(
+            fetcher,
+            collection,
+            collections,
+            registered,
+            lenses,
+        ))
+        .await?;
         let generation = views::generation::Generation {
             id: self.allocate_view_generation().await?,
             version_id: collection.version_id.clone(),
