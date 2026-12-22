@@ -407,7 +407,7 @@ Commit ==
   \* read is not validated and it commits at its snapshot.
   /\ IF RootsChanged /\ Doomed # {}
        \* Nothing is deleted or marked, and the transaction will run again.
-       THEN phase' = "scanned" /\ UNCHANGED <<stored, marks, badSkip>>
+       THEN phase' = "scanned" /\ UNCHANGED <<stored, marks>>
        \* Otherwise the deletes land (or nothing is deleted), the sweep keeps
        \* the new marks, and the page is done.
        ELSE /\ phase' = "marked"

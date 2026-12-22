@@ -354,7 +354,8 @@ impl LiveRoots for CountedRoots {
 /// [`NODES_PER_SWEEP`] keys, alone and while writers on other threads edit and
 /// publish: one writer on the swept tree with a pause of 10, 1 or 0 ms
 /// between publications, or that writer and 3 or 15 more, each editing a
-/// tree of its own. Run with `--run-ignored only --no-capture`.
+/// tree of its own. Every row starts from a fresh store and tree. Run with
+/// `--run-ignored only --no-capture`.
 #[test]
 #[ignore]
 fn bench_sweep_while_writers_publish() {
@@ -362,23 +363,24 @@ fn bench_sweep_while_writers_publish() {
     const OWN: u32 = 1_000;
     const RUN: std::time::Duration = std::time::Duration::from_secs(5);
     const ROWS: [(usize, u64); 7] = [(0, 0), (1, 10), (1, 1), (4, 1), (16, 1), (1, 0), (4, 0)];
-    let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let mut tree = workers::block_on(async {
-        let mut owner = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
-        let tree = Tree::build(&mut owner, DEFAULT_TARGET, (0..BUILD).map(entry))
-            .await
-            .unwrap();
-        publish(&mut owner, &[tree.root().unwrap()]).await;
-        tree
-    })
-    .unwrap();
-    let next = Arc::new(std::sync::atomic::AtomicU32::new(BUILD));
     for page_size in [NODES_PER_PAGE, 1024, NODES_PER_SWEEP] {
         for (writers, pause) in ROWS {
+            // Every row starts from a store and a tree of its own, so what an
+            // earlier row's writers left behind never reaches the next.
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let mut tree = workers::block_on(async {
+                let mut owner = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
+                let tree = Tree::build(&mut owner, DEFAULT_TARGET, (0..BUILD).map(entry))
+                    .await
+                    .unwrap();
+                publish(&mut owner, &[tree.root().unwrap()]).await;
+                tree
+            })
+            .unwrap();
+            let next = Arc::new(std::sync::atomic::AtomicU32::new(BUILD));
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let published = Arc::new(AtomicUsize::new(0));
-            // The first writer edits the swept tree: earlier rows reclaimed
-            // the nodes only older roots named.
+            // The first writer edits the swept tree.
             let swept = (writers > 0).then(|| {
                 let (store, stop, published, next) = (
                     Arc::clone(&store),

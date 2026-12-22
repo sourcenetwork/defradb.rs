@@ -136,8 +136,8 @@ fn a_failed_page_runs_again_from_the_same_place() {
             next.push(0);
             Some(next)
         };
-        // The first page skips its marked leaf; the next page's transaction
-        // fails and runs again from the same place.
+        // The first two pages skip their marked leaves; the third page's
+        // transaction fails and runs again from the same place.
         let store = Arc::new(FailFirstWrite {
             inner: Arc::clone(&regolith),
             skip: AtomicUsize::new(0),

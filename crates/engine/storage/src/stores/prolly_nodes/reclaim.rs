@@ -82,14 +82,14 @@ pub struct ReclaimPage {
     /// Whether the page replaced marks that outgrew their bound with a fresh
     /// mark.
     pub marked_again: bool,
-    /// Nodes the page marked from a snapshot, before its transactions, for
+    /// Nodes the page marked from a snapshot, before its transaction, for
     /// roots published since the sweep's mark or its previous page.
     pub caught_up: usize,
-    /// Nodes the page's transactions marked for roots published after that
+    /// Nodes the page's transaction marked for roots published after that
     /// snapshot: the node reads a publication can make them repeat.
     pub remarked: usize,
-    /// Delete transactions the page committed: one, or none when every key
-    /// is marked.
+    /// Delete transactions the page committed: one, or none when the page has
+    /// no key or every key is marked.
     pub transactions: usize,
     /// Unmarked node keys deleted.
     pub deleted: usize,
