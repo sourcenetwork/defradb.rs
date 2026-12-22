@@ -126,8 +126,10 @@ impl<'query> Binder<'query> {
                 expr,
                 pattern,
                 negated,
+                escape_char,
                 ..
             } => Expression::Pattern {
+                escape: escape_char.clone(),
                 value: Box::new(self.expression(expr, grouped)?),
                 pattern: Box::new(self.expression(pattern, grouped)?),
                 negated: *negated,
@@ -137,8 +139,10 @@ impl<'query> Binder<'query> {
                 expr,
                 pattern,
                 negated,
+                escape_char,
                 ..
             } => Expression::Pattern {
+                escape: escape_char.clone(),
                 value: Box::new(self.expression(expr, grouped)?),
                 pattern: Box::new(self.expression(pattern, grouped)?),
                 negated: *negated,

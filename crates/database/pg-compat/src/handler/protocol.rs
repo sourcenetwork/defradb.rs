@@ -169,13 +169,13 @@ impl DefraQueryHandler {
 
         let statement = first_statement(sql);
         if let Some(sqlparser::ast::Statement::Query(query)) = &statement {
-            let query = crate::bridge::unwrap_query(query);
-            if let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref() {
+            let inner = crate::bridge::unwrap_query(query);
+            if let sqlparser::ast::SetExpr::Select(select) = inner.body.as_ref() {
                 if select.having.is_some() {
                     return self.describe_having(query).await;
                 }
             }
-            if let Some(select) = crate::bridge::join::joined_select(query.body.as_ref()) {
+            if let Some(select) = crate::bridge::join::joined_select(inner.body.as_ref()) {
                 return self.describe_join(select).await;
             }
         }

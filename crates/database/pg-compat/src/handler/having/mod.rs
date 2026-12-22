@@ -2,6 +2,7 @@ mod aggregate;
 mod average;
 mod bind;
 mod expression;
+mod pattern;
 pub(super) mod plan;
 mod value;
 
@@ -62,8 +63,7 @@ impl DefraQueryHandler {
     }
 
     pub(super) async fn describe_having(&self, query: &Query) -> PgWireResult<Vec<FieldInfo>> {
-        let query = crate::bridge::unwrap_query(query);
-        if let SetExpr::Select(select) = query.body.as_ref() {
+        if let SetExpr::Select(select) = crate::bridge::unwrap_query(query).body.as_ref() {
             if crate::bridge::join::has_joins(select) {
                 return self.describe_join_having(query).await;
             }
@@ -78,8 +78,7 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
-        let query = crate::bridge::unwrap_query(query);
-        if let SetExpr::Select(select) = query.body.as_ref() {
+        if let SetExpr::Select(select) = crate::bridge::unwrap_query(query).body.as_ref() {
             if crate::bridge::join::has_joins(select) {
                 return self.handle_join_having(query, txn_id, caller).await;
             }

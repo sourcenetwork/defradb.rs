@@ -19,6 +19,12 @@ struct Group {
     states: Vec<Accumulator>,
 }
 
+struct Page {
+    order: std::ops::Range<usize>,
+    skip: usize,
+    take: usize,
+}
+
 pub(in crate::handler) struct Plan {
     pub fields: Vec<FieldInfo>,
     keys: Vec<Expression>,
@@ -27,8 +33,7 @@ pub(in crate::handler) struct Plan {
     filter: Option<Expression>,
     having: Expression,
     order: Vec<(Expression, bool, bool)>,
-    skip: usize,
-    take: usize,
+    pages: Vec<Page>,
     distinct: bool,
     positions: RapidHashMap<Vec<Value>, usize>,
     groups: Vec<Group>,
@@ -55,7 +60,7 @@ impl Plan {
     }
 
     pub fn returns_no_rows(&self) -> bool {
-        self.take == 0
+        self.pages.iter().any(|page| page.take == 0)
     }
 
     pub fn bind(query: &Query, inputs: &[Input]) -> PgWireResult<Self> {
@@ -67,7 +72,12 @@ impl Plan {
     }
 
     fn bind_mode(query: &Query, inputs: &[Input], describe: bool) -> PgWireResult<Self> {
-        let query = crate::bridge::unwrap_query(query);
+        let mut layers = vec![query];
+        let mut query = query;
+        while let SetExpr::Query(inner) = query.body.as_ref() {
+            query = inner;
+            layers.push(query);
+        }
         let SetExpr::Select(select) = query.body.as_ref() else {
             return Err(unsupported("HAVING requires SELECT"));
         };
@@ -146,40 +156,69 @@ impl Plan {
             ));
         }
         let mut order = Vec::new();
-        if let Some(order_by) = &query.order_by {
-            let OrderByKind::Expressions(expressions) = &order_by.kind else {
-                return Err(unsupported(
-                    "ORDER BY ALL is not supported in HAVING queries",
-                ));
-            };
-            for expression in expressions {
-                let resolved = match peel(&expression.expr) {
-                    Expr::Identifier(name) => output
-                        .iter()
-                        .find(|(_, alias)| *alias == name.folded())
-                        .map(|(expr, _)| expr),
-                    Expr::Value(value)
-                        if matches!(value.value, sqlparser::ast::Value::Number(..)) =>
-                    {
-                        expression
-                            .expr
-                            .to_string()
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(|index| index.checked_sub(1))
-                            .and_then(|index| output.get(index))
-                            .map(|(expr, _)| expr)
+        let mut pages = Vec::new();
+        for query in layers.into_iter().rev() {
+            let start = order.len();
+            if let Some(order_by) = &query.order_by {
+                let OrderByKind::Expressions(expressions) = &order_by.kind else {
+                    return Err(unsupported(
+                        "ORDER BY ALL is not supported in HAVING queries",
+                    ));
+                };
+                for expression in expressions {
+                    let resolved = match peel(&expression.expr) {
+                        Expr::Identifier(name) => output
+                            .iter()
+                            .find(|(_, alias)| *alias == name.folded())
+                            .map(|(expr, _)| expr),
+                        Expr::Value(value)
+                            if matches!(value.value, sqlparser::ast::Value::Number(..)) =>
+                        {
+                            expression
+                                .expr
+                                .to_string()
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|index| index.checked_sub(1))
+                                .and_then(|index| output.get(index))
+                                .map(|(expr, _)| expr)
+                        }
+                        _ => None,
                     }
-                    _ => None,
+                    .unwrap_or(&expression.expr);
+                    let ascending = expression.options.asc.unwrap_or(true);
+                    order.push((
+                        binder.expression(resolved, true)?,
+                        ascending,
+                        expression.options.nulls_first.unwrap_or(!ascending),
+                    ));
                 }
-                .unwrap_or(&expression.expr);
-                let ascending = expression.options.asc.unwrap_or(true);
-                order.push((
-                    binder.expression(resolved, true)?,
-                    ascending,
-                    expression.options.nulls_first.unwrap_or(!ascending),
-                ));
             }
+            let literal = |expression: &Expr| {
+                expression
+                    .to_string()
+                    .parse::<usize>()
+                    .map_err(|_| unsupported("LIMIT and OFFSET require nonnegative integers"))
+            };
+            let skip = query
+                .offset
+                .as_ref()
+                .filter(|_| !describe)
+                .map(|offset| literal(&offset.value))
+                .transpose()?
+                .unwrap_or(0);
+            let take = query
+                .limit
+                .as_ref()
+                .filter(|_| !describe)
+                .map(literal)
+                .transpose()?
+                .unwrap_or(usize::MAX);
+            pages.push(Page {
+                order: start..order.len(),
+                skip,
+                take,
+            });
         }
         let fields = output
             .iter()
@@ -194,26 +233,6 @@ impl Plan {
                 )
             })
             .collect();
-        let literal = |expression: &Expr| {
-            expression
-                .to_string()
-                .parse::<usize>()
-                .map_err(|_| unsupported("LIMIT and OFFSET require nonnegative integers"))
-        };
-        let skip = query
-            .offset
-            .as_ref()
-            .filter(|_| !describe)
-            .map(|offset| literal(&offset.value))
-            .transpose()?
-            .unwrap_or(0);
-        let take = query
-            .limit
-            .as_ref()
-            .filter(|_| !describe)
-            .map(literal)
-            .transpose()?
-            .unwrap_or(usize::MAX);
         let mut plan = Self {
             fields,
             keys: binder.keys,
@@ -222,8 +241,7 @@ impl Plan {
             filter,
             having,
             order,
-            skip,
-            take,
+            pages,
             distinct: select.distinct.is_some(),
             positions: RapidHashMap::new(),
             groups: Vec::new(),
@@ -296,55 +314,60 @@ impl Plan {
                 .collect::<PgWireResult<Vec<_>>>()?;
             rows.push((row, order));
         }
-        let mut failure = None;
-        rows.sort_by(|a, b| {
-            for (index, (_, ascending, nulls_first)) in self.order.iter().enumerate() {
-                let (a, b) = (&a.1[index], &b.1[index]);
-                let ordering = match (a.is_null(), b.is_null()) {
-                    (true, true) => std::cmp::Ordering::Equal,
-                    (true, false) => {
-                        if *nulls_first {
-                            std::cmp::Ordering::Less
-                        } else {
-                            std::cmp::Ordering::Greater
-                        }
-                    }
-                    (false, true) => {
-                        if *nulls_first {
-                            std::cmp::Ordering::Greater
-                        } else {
-                            std::cmp::Ordering::Less
-                        }
-                    }
-                    _ => match compare(a, b) {
-                        Ok(Some(ordering)) => {
-                            if *ascending {
-                                ordering
-                            } else {
-                                ordering.reverse()
+        for page in self.pages {
+            let mut failure = None;
+            if !page.order.is_empty() {
+                rows.sort_by(|a, b| {
+                    for index in page.order.clone() {
+                        let (_, ascending, nulls_first) = &self.order[index];
+                        let (a, b) = (&a.1[index], &b.1[index]);
+                        let ordering = match (a.is_null(), b.is_null()) {
+                            (true, true) => std::cmp::Ordering::Equal,
+                            (true, false) => {
+                                if *nulls_first {
+                                    std::cmp::Ordering::Less
+                                } else {
+                                    std::cmp::Ordering::Greater
+                                }
                             }
+                            (false, true) => {
+                                if *nulls_first {
+                                    std::cmp::Ordering::Greater
+                                } else {
+                                    std::cmp::Ordering::Less
+                                }
+                            }
+                            _ => match compare(a, b) {
+                                Ok(Some(ordering)) => {
+                                    if *ascending {
+                                        ordering
+                                    } else {
+                                        ordering.reverse()
+                                    }
+                                }
+                                Ok(None) => std::cmp::Ordering::Equal,
+                                Err(error) => {
+                                    failure = Some(error);
+                                    std::cmp::Ordering::Equal
+                                }
+                            },
+                        };
+                        if !ordering.is_eq() {
+                            return ordering;
                         }
-                        Ok(None) => std::cmp::Ordering::Equal,
-                        Err(error) => {
-                            failure = Some(error);
-                            std::cmp::Ordering::Equal
-                        }
-                    },
-                };
-                if !ordering.is_eq() {
-                    return ordering;
+                    }
+                    std::cmp::Ordering::Equal
+                });
+                if let Some(error) = failure {
+                    return Err(error);
                 }
             }
-            std::cmp::Ordering::Equal
-        });
-        if let Some(error) = failure {
-            return Err(error);
+            rows.truncate(page.skip.saturating_add(page.take));
+            rows.drain(..page.skip.min(rows.len()));
         }
         let schema = Arc::new(self.fields);
         let rows = rows
             .into_iter()
-            .skip(self.skip)
-            .take(self.take)
             .map(|(row, _)| {
                 let mut encoder = DataRowEncoder::new(schema.clone());
                 for (value, field) in row.iter().zip(schema.iter()) {

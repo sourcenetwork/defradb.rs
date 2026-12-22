@@ -85,4 +85,16 @@ theorem rejected_prefix (passes : Nat → Bool) (limit group : Nat) (groups : Li
 -- Adjacent integers above the floating exactness boundary remain distinct.
 theorem exact_large_integer : (9007199254740993 : Int) > 9007199254740992 := by
   omega -- Integer comparison preserves the low bit rather than rounding it away.
+-- An absent operand produces unknown before negation can affect the answer.
+def patternTruth (present negated matched : Bool) : Truth :=
+  if !present then .unknown else if negated == matched then .no else .yes
+-- Neither form of LIKE keeps a group with a missing operand.
+theorem missing_pattern (negated matched : Bool) :
+    keeps (patternTruth false negated matched) = false := by
+  rfl -- The missing input branch ignores the match result.
+-- An outer page can only remove rows from the completed inner page.
+theorem outer_page (rows : List Nat) (skip limit : Nat) :
+    ((rows.drop skip).take limit).length ≤ rows.length := by
+  simp -- Taking and dropping cannot make a list longer.
+  omega -- Compare the remaining lengths as natural numbers.
 end PgHavingExecution -- Finish the execution laws.

@@ -24,6 +24,11 @@ pub(crate) fn translate_query(
             return set_ops::translate_set_operation(query.body.as_ref(), query);
         }
         SetExpr::Query(inner) => {
+            if let SetExpr::Select(select) = super::unwrap_query(inner).body.as_ref() {
+                if select.having.is_some() {
+                    return Ok(SqlStatement::HavingQuery(Box::new(query.clone())));
+                }
+            }
             return translate_query(inner);
         }
         _ => {

@@ -16,6 +16,7 @@ pub(super) enum Expression {
     Unary(UnaryOperator, Box<Self>),
     IsNull(Box<Self>, bool),
     Pattern {
+        escape: Option<String>,
         value: Box<Self>,
         pattern: Box<Self>,
         negated: bool,
@@ -164,6 +165,7 @@ impl Expression {
             }
             Self::IsNull(inner, negated) => Ok((evaluate(inner)?.is_null() != *negated).into()),
             Self::Pattern {
+                escape,
                 value,
                 pattern,
                 negated,
@@ -171,22 +173,17 @@ impl Expression {
             } => {
                 let value = evaluate(value)?;
                 let pattern = evaluate(pattern)?;
+                if value.is_null() || pattern.is_null() {
+                    return Ok(Value::Null);
+                }
                 let pattern = pattern
                     .as_str()
                     .ok_or_else(|| pg_error("42804", "LIKE requires a string pattern".into()))?;
-                let matches = value.as_str().is_some_and(|value| {
-                    let pattern = if *case_insensitive {
-                        pattern.to_lowercase()
-                    } else {
-                        pattern.to_string()
-                    };
-                    let value = if *case_insensitive {
-                        value.to_lowercase()
-                    } else {
-                        value.to_string()
-                    };
-                    query::mapper::like_pattern_match(&value, &pattern)
-                });
+                let value = value
+                    .as_str()
+                    .ok_or_else(|| pg_error("42804", "LIKE requires a string value".into()))?;
+                let matches =
+                    super::pattern::matches(value, pattern, escape.as_deref(), *case_insensitive)?;
                 Ok((matches != *negated).into())
             }
             Self::Case(operand, cases, otherwise) => {

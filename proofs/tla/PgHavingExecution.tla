@@ -32,6 +32,18 @@ Finish == /\ ~finished /\ (next > Len(Input) \/ (Bug = "window" /\ next = 2))
           /\ UNCHANGED <<next, counts>>
 \* The actors either read another row or finish the query.
 Next == Read \/ Finish
+\* The outer page skips group A after HAVING, leaving no rows.
+OuterPage == IF Bug = "unwrap" THEN output ELSE IF output = <<>> THEN <<>> ELSE Tail(output)
+\* Removing parentheses must not remove the client's OFFSET.
+OuterWindow == finished => OuterPage = <<>>
+\* NULL NOT LIKE a pattern is unknown, not a successful comparison.
+NullLike == IF Bug = "negate-null" THEN "true" ELSE "unknown"
+\* Unknown cannot admit the group, even when the operator is negated.
+NullRejected == finished => NullLike = "unknown"
+\* In 'a!%' ESCAPE '!', the percent sign is a literal, not a wildcard.
+PercentToken == IF Bug = "drop-escape" THEN "wildcard" ELSE "literal"
+\* A quoted percent cannot match the suffix of 'abc'.
+QuotedPercent == finished => PercentToken = "literal"
 \* Duplicate labels cannot redirect expression lookup to COUNT(*)'s slot.
 Identity == finished => identity = 1
 \* Nulls, distinctness and FILTER are three separate count decisions.

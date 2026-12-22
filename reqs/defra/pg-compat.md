@@ -31,3 +31,5 @@ Window aggregates fail with SQLSTATE 42601 and `unsupported SQL: aggregate windo
 - **Scenarios:** ["pg_compat::having_preserves_boolean_precedence_over_pg", "pg_compat::having::grouped_values_are_filtered_before_pagination"]
 
 HAVING preserves AND, OR, NOT, parentheses and SQL null truth. AND binds more tightly than OR. Comparisons support =, !=, <>, <, <=, > and >=. A non-Boolean predicate fails with SQLSTATE 42804 and `argument of HAVING must be type boolean`. An unsupported binary operator fails with SQLSTATE 42601 and `unsupported SQL: unsupported HAVING operator: <operator>`.
+
+LIKE and ILIKE return NULL when either operand is NULL, including under NOT. `%` matches any sequence and `_` one character. ESCAPE defaults to backslash; an empty escape disables quoting. A longer escape fails with SQLSTATE 22025 and `invalid escape string`. A dangling escape fails with SQLSTATE 22025 and `LIKE pattern must not end with escape character`. An outer ORDER BY, OFFSET or LIMIT applies to the result of its parenthesized HAVING query.

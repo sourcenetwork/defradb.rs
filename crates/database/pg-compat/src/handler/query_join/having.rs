@@ -159,7 +159,6 @@ impl DefraQueryHandler {
         &self,
         query: &Query,
     ) -> PgWireResult<Vec<FieldInfo>> {
-        let query = crate::bridge::unwrap_query(query);
         let select = select(query)?;
         let selection = selection(select)?;
         let sources = self.join_sources(&selection).await?;
@@ -173,7 +172,6 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
-        let query = crate::bridge::unwrap_query(query);
         let select = select(query)?;
         let selection = selection(select)?;
         let sources = self.join_sources(&selection).await?;
@@ -203,12 +201,14 @@ impl DefraQueryHandler {
             )
             .await?;
         let mut walker = JoinWalker::from_joins(&sources, &bound.joins, &documents);
+        let mut row = vec![Value::Null; bound.columns.len()];
         while walker.advance() {
-            let row = bound
-                .columns
-                .iter()
-                .map(|column| walker.value(column).cloned().unwrap_or(Value::Null))
-                .collect::<Vec<_>>();
+            for &slot in &slots {
+                row[slot] = walker
+                    .value(&bound.columns[slot])
+                    .cloned()
+                    .unwrap_or(Value::Null);
+            }
             plan.push(&row)?;
         }
         plan.finish()

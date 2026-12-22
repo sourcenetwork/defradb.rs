@@ -240,6 +240,21 @@ impl Session for Having {
                 }
             }
             Self::Grouped => {
+                for predicate in [
+                    "NULL NOT LIKE 'x'",
+                    "NULL NOT ILIKE 'x'",
+                    "'x' LIKE NULL",
+                    "'abc' LIKE 'a!%' ESCAPE '!'",
+                ] {
+                    rows(
+                        &mut client,
+                        &format!("SELECT COUNT(*) FROM Samples HAVING {predicate}"),
+                        &[],
+                    )
+                    .await?;
+                }
+                rows(&mut client, "SELECT COUNT(*) FROM Samples HAVING 'A%' ILIKE 'a!%' ESCAPE '!' AND 'abc' LIKE 'a_c'", &[&[Some("3")]]).await?;
+                rows(&mut client, "(SELECT age, COUNT(*) FROM Samples GROUP BY age HAVING COUNT(*)>0) ORDER BY age NULLS FIRST LIMIT 1 OFFSET 1", &[&[Some("10"),Some("2")]]).await?;
                 sql(&mut client, "CREATE TABLE Single (age INTEGER)").await?;
                 sql(&mut client, "INSERT INTO Single (age) VALUES (30)").await?;
                 rows(
