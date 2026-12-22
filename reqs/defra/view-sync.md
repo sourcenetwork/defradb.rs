@@ -267,6 +267,18 @@ When a build of a view starts, by `AddView`, an activation, a refresh or a chang
 
 A view definition a node receives through collection version sync arrives inactive (`defra.view.generation.activation`), its first version included, so a view-only peer returns nothing for a view until a user activates one of its definitions there and that definition's switch completes. From then on it returns only the output of the definition active on it, and answers pulls only with it (`defra.view.sync.pull.answer_definition`). A peer that receives a new definition keeps serving the one active on it; nothing settles two nodes that activate different definitions.
 
+# `defra.view.sync.view_only.embedded_types`: A view-only peer holds the types a view's output embeds
+
+- **Parents:** ["defra.view.sync.view_only"]
+
+Collection version sync of a view also syncs the definition of every type the view's output embeds, the `interface` types of the view's SDL, such as `BookView` in `type UserView { name: String books: [BookView] } interface BookView { title: String }`, before the view's own definition, by the collection ID the view's field block names, and so on for the types those embed. The node needs none of the view's sources for it. A view's field blocks name an embedded type by the ID its definition has without the view's query, so the node that adds the view also stores that definition's block, under that ID, beside the type's own version; a view added before this block was stored is synced without its embedded types, as before. It holds each such type embedded only, as the node that added the view does: `__type(name: "BookView")` resolves, `UserView`'s `books` is a list of `BookView`, and a query naming `BookView` at its root fails with `Cannot query field "BookView" on type "Query".`, as on that node. So a node that only received `UserView` answers a query of it once its switch completes, and resolves its type, exactly as the node it received it from. An embedded type that no connected peer serves is not synced, and the view's definition is synced without it.
+
+# `defra.view.sync.view_only.list_fields`: A field block says when a relation field holds a list
+
+- **Parents:** ["defra.view.sync.view_only"]
+
+A list of an embedded type, such as a view's `books: [BookView]`, has a field definition block of its own, as a single-object relation's primary side does, though it is not primary: no field of the embedded type can carry it. A relation field that holds a list writes `isArray: true` in its field definition block, so a node that receives the definition rebuilds the field as a list without holding an earlier version of it (`defra.view.sync.view_only.embedded_types`). Every other list side of a relation still has no block of its own. A field that holds no list writes no `isArray` key, so every definition without such a field keeps the bytes, and the collection and version IDs, it had before the key existed; a definition with one gets a new version ID. A block written before the key existed, which states no `isArray`, keeps a replaced field's list-ness, since a patch never changes it. Go's field definition block has no such key, and Go rebuilds such a field from a block as a single object: a view with a list relation in its output has a version ID on Rust that Go does not compute for the same SDL.
+
 # `defra.view.sync.view_only.switch`: Activation switches a view-only peer once a full pull completes
 
 - **Parents:** ["defra.view.sync.view_only"]
