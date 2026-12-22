@@ -182,7 +182,9 @@ fn a_failed_build_keeps_its_view_and_output_and_can_be_retried() {
         fourth.set("name", document::NormalValue::String("fourth".into())).unwrap();
         mutator.create_as(&context, "Source", fourth).await.unwrap();
         db.refresh_views(CollectionSelector::all()).await.unwrap();
-        registry.commit(&pending).await.unwrap();
+        // Its build record conflicts with the build that ran meanwhile.
+        let conflict = registry.commit(&pending).await.unwrap_err();
+        assert!(conflict.to_string().contains("transaction conflict"), "{conflict}");
         let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
         for view in &views {
             assert_eq!(fetcher.get_view_cache_items(view.root_id).await.unwrap().len(), 4);
@@ -239,7 +241,7 @@ fn a_refresh_in_a_read_only_transaction_is_refused() {
 /// conflict instead of writing the deleted document's row, even when the
 /// refresh that follows the delete finds no row to remove.
 #[test]
-fn a_source_delete_before_commit_is_read_by_an_explicit_refresh() {
+fn a_source_delete_before_commit_conflicts_an_explicit_refresh() {
     workers::block_on(async {
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let context = RequestContext::ambient();
@@ -278,9 +280,11 @@ fn a_source_delete_before_commit_is_read_by_an_explicit_refresh() {
             .await
             .unwrap();
         db.refresh_views(CollectionSelector::all()).await.unwrap();
-        // The refresh wrote nothing in the transaction, so its commit does not
-        // conflict, and the build it starts reads the delete.
-        registry.commit(&stale).await.unwrap();
+        let conflict = registry.commit(&stale).await.unwrap_err();
+        assert!(
+            conflict.to_string().contains("transaction conflict"),
+            "{conflict}"
+        );
         let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
         assert!(
             fetcher
@@ -295,10 +299,9 @@ fn a_source_delete_before_commit_is_read_by_an_explicit_refresh() {
 }
 
 /// A durable recovery batch owns its collection's refresh action, so an
-/// autocommit refresh refuses. An explicit refresh claims nothing in its
-/// statement: the build its commit starts meets the batch, and the commit stands.
+/// explicit refresh refuses exactly as an autocommit refresh does.
 #[test]
-fn an_explicit_refresh_build_meets_an_owned_recovery_batch() {
+fn an_explicit_refresh_waits_for_an_owned_recovery_batch() {
     workers::block_on(async {
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let context = RequestContext::ambient();
@@ -347,11 +350,14 @@ fn an_explicit_refresh_build_meets_an_owned_recovery_batch() {
             Err(db::Error::ActionInProgress { .. })
         ));
         let handle = registry.begin_as(&context, false).await.unwrap();
-        registry
+        let explicit = registry
             .refresh_views_in_txn(&context, handle.as_str(), CollectionSelector::all())
-            .await
-            .unwrap();
-        registry.commit(&handle).await.unwrap();
+            .await;
+        assert!(
+            matches!(explicit, Err(db::Error::ActionInProgress { .. })),
+            "an explicit refresh must wait for the owned recovery batch: {explicit:?}"
+        );
+        registry.discard(&handle).await.unwrap();
     })
     .unwrap();
 }

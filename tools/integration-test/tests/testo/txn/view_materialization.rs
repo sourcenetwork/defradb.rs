@@ -159,6 +159,7 @@ fn explicit_refresh_conflict_preserves_the_newer_cache() {
             read_at(None, "Refreshed", &["original", "stale", "newer"]).into(),
             TxnCommit {
                 txn: 0,
+                expected_error: Some("transaction conflict".into()),
                 ..Default::default()
             }
             .into(),
@@ -179,7 +180,7 @@ fn failed_autocommit_refresh_keeps_the_previous_cache() {
             TxnBegin::default().into(),
             add(Some(0), "original").into(),
             view(Some(0)).into(),
-            read(Some(0), &["original"]).into(),
+            read(Some(0), &[]).into(),
             TxnCommit {
                 txn: 0,
                 ..Default::default()
@@ -276,7 +277,7 @@ fn errored_build() -> ListActions {
             "CollectionID": "bafyreihsteqa43456nvq2wqaiowf7kknoxufiokwcc3cz5lt4aeiransnu",
             "Action": 2,
             "Status": 2,
-            "Subject": "",
+            "Subject": m::cid(),
             "Reason": m::substring("collection not found"),
         }))]}),
         ..Default::default()
@@ -427,7 +428,7 @@ fn failed_autocommit_add_view_leaves_a_visible_action() {
                 expected_data: json!({"actions": [m::object(json!({
                     "Action": 2,
                     "Status": 2,
-                    "Subject": "",
+                    "Subject": m::cid(),
                     "Reason": m::substring("collection not found"),
                 }))]}),
                 ..Default::default()

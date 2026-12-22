@@ -379,6 +379,28 @@ impl DbTransactionRegistry {
     }
 }
 
+/// Writes the build record of each stored view among `created`, in the
+/// transaction that adds them (`defra.view.atomic_materialization.actions`).
+async fn stage_build_records(
+    systemstore: &datastore::NamespaceView,
+    created: &[CollectionVersion],
+) -> Result<()> {
+    // A view this transaction creates has no earlier record to replace.
+    for view in created
+        .iter()
+        .filter(|view| crate::is_refreshable_view(view))
+    {
+        crate::database::action::stage_action_start(
+            systemstore,
+            &view.collection_id,
+            defra_core::Action::REFRESH_DATASTORE,
+            &view.version_id,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// The stored views among `created`, each owed a build once they commit.
 fn stored_views(created: &[CollectionVersion]) -> Vec<crate::view::builds::BuildAsk> {
     created
@@ -491,6 +513,7 @@ impl DbTransactionRegistry {
                                 .await?;
                             db.bootstrap_views(&txn, &request, &created, bootstrap.as_ref())
                                 .await?;
+                            stage_build_records(&txn.systemstore()?, &created).await?;
                             db.build_views_on_commit(&txn, stored_views(&created))?;
                             if let Some(id) = registered.standalone_cleanup {
                                 let db = db.clone();
@@ -554,6 +577,7 @@ impl DbTransactionRegistry {
                     let created = db.stage_view(txn, &request, collections, creator).await?;
                     db.bootstrap_views(txn, &request, &created, bootstrap.as_ref())
                         .await?;
+                    stage_build_records(&txn.systemstore()?, &created).await?;
                     txn.prepare_view_collection_registrations(&registered)
                         .await?;
                     if let Some(id) = standalone_cleanup {
@@ -590,10 +614,15 @@ impl DbTransactionRegistry {
                 let result = async {
                     let txn = owned.lend()?;
                     let collections = db.refresh_collections(&txn, &selector).await?;
-                    let asks = crate::view::ops::refresh_targets(&collections, &selector)?
-                        .into_iter()
-                        .map(crate::view::builds::BuildAsk::of)
-                        .collect();
+                    let targets = crate::view::ops::refresh_targets(&collections, &selector)?;
+                    let systemstore = txn.systemstore()?;
+                    let mut asks = Vec::with_capacity(targets.len());
+                    for view in targets {
+                        crate::database::action::stage_view_build_record(&systemstore, view)
+                            .await?;
+                        asks.push(crate::view::builds::BuildAsk::of(view));
+                    }
+                    drop(systemstore);
                     db.build_views_on_commit(&txn, asks)
                 }
                 .await;

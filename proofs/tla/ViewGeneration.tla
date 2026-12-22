@@ -89,7 +89,8 @@
 \*   crates/database/db/src/view/builds.rs           DB::build_views (follow-up and join, through
 \*                                                  crates/database/views/src/queue.rs BuildQueue),
 \*                                                  DB::build_owed_views
-\*                                                  (the build an activation or a storage change owes)
+\*                                                  (the build an activation or a storage change owes;
+\*                                                  BuildQueue::abandon_fenced ends the build it fenced)
 \*   crates/database/db/src/view/paged.rs            DB::paged_refresh (a build a page per
 \*                                                  transaction, then the switch)
 \*   crates/database/views/src/cache.rs              replace_cache_rows (a whole build in the

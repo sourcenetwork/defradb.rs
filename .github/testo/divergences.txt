@@ -314,3 +314,8 @@ testo collection_version::updates::replace::materialized::col_version_update_rep
 # Go stores a view version received over P2P as not materialized; defradb.rs gives a first
 # version the default ViewStorage, Materialized (defra.view.settings.local).
 testo net::sync::collection_version::view::sync_col_version_with_view
+
+# A view build's action names the definition it builds (its view CID) as its
+# Subject (defra.view.status.build_action); Go lists an empty Subject.
+testo collection::refresh::list_actions::refresh_collection_list_action_lists_uncompleted_refresh
+testo collection::refresh::list_actions::refresh_collection_list_action_records_error_against_refresh_action

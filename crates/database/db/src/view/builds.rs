@@ -77,8 +77,7 @@ impl crate::database::DB {
                 }
             }
         }
-        let ids: Vec<String> = turns.iter().map(|(id, _)| id.clone()).collect();
-        let result = self.run_view_builds(context, &ids).await;
+        let result = self.run_view_builds(context, &turns).await;
         let outcome = result.as_ref().map(|_| ()).map_err(ToString::to_string);
         for (_, turn) in turns {
             turn.finish(outcome.clone());
@@ -87,7 +86,7 @@ impl crate::database::DB {
         for ticket in joined {
             if let Err(error) = ticket.outcome().await {
                 if result.is_ok() {
-                    result = Err(Error::Other(error));
+                    result = Err(Error::Other(error.to_string()));
                 }
             }
         }
@@ -138,7 +137,7 @@ impl crate::database::DB {
         self.build_owed_views_after(false).await;
     }
 
-    /// [`Self::build_owed_views`] at open, as a job of its own: a build a
+    /// Builds the views that owe a build at open, as a job of its own: a build a
     /// restart interrupted is owed again from the start.
     pub fn start_owed_view_builds(self: &Arc<Self>) {
         let db = self.clone();
@@ -160,6 +159,9 @@ impl crate::database::DB {
         }
     }
 
+    /// The views that owe a build. A running build an activation or a patch
+    /// fenced is abandoned in the queue on the way, so the build owed next
+    /// need not wait for it.
     async fn owed_view_builds(&self, restart: bool) -> Result<Vec<BuildAsk>> {
         let views: Vec<_> = self
             .get_all_active_collections_internal()?
@@ -172,8 +174,22 @@ impl crate::database::DB {
         let txn = self.new_txn(true).await?;
         let owed = async {
             let headstore = txn.headstore()?;
+            let systemstore = txn.systemstore()?;
             let mut owed = Vec::new();
             for view in &views {
+                let generation =
+                    crate::database::action::refresh_generation(&systemstore, &view.collection_id)
+                        .await?;
+                let abandoned = views::Error::Abandoned {
+                    view: view.name.clone(),
+                    reason: views::AbandonReason::Activated(view.version_id.clone()),
+                };
+                self.view_builds.abandon_fenced(
+                    &view.collection_id,
+                    &view.version_id,
+                    generation,
+                    &abandoned.to_string(),
+                );
                 let record = views::generation::read_record(&headstore, view.root_id).await?;
                 if views::generation::owes_build(&record, &view.version_id, restart) {
                     owed.push(BuildAsk::of(view));
@@ -193,12 +209,20 @@ impl crate::database::DB {
     async fn run_view_builds(
         self: &Arc<Self>,
         context: Option<defra_core::RequestContext>,
-        ids: &[String],
+        turns: &[(String, views::queue::Turn)],
     ) -> Result<()> {
-        if ids.is_empty() {
+        if turns.is_empty() {
             return Ok(());
         }
-        let (targets, actions) = self.register_build_actions(context.as_ref(), ids).await?;
+        let ids: Vec<String> = turns.iter().map(|(id, _)| id.clone()).collect();
+        let (targets, actions) = self.register_build_actions(context.as_ref(), &ids).await?;
+        for action in &actions {
+            let turn = turns.iter().find(|(id, _)| id == action.collection_id());
+            if let (Some((_, turn)), Some(generation)) = (turn, action.refresh_generation()) {
+                turn.fence(action.subject(), generation);
+            }
+        }
+        self.publish_refresh_actions(&actions).await;
         if targets.is_empty() {
             return Ok(());
         }
@@ -265,6 +289,12 @@ impl crate::database::DB {
                         })
                         .collect();
                     let systemstore = txn.systemstore()?;
+                    for id in ids.iter() {
+                        if !targets.iter().any(|view| &view.collection_id == id) {
+                            crate::database::action::drop_unbuilt_refresh_record(&systemstore, id)
+                                .await?;
+                        }
+                    }
                     let mut actions = Vec::with_capacity(targets.len());
                     for view in &targets {
                         actions.push(db.stage_view_refresh(&systemstore, view).await?);
@@ -277,7 +307,6 @@ impl crate::database::DB {
                 })
             })
             .await?;
-        self.publish_refresh_actions(&actions).await;
         Ok((targets, actions))
     }
 }
