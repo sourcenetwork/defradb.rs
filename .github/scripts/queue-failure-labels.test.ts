@@ -284,3 +284,20 @@ test("a queue run cancelled at its first failure labels the failed job", async (
   });
   expect(calls.added).toEqual([["ci:integration"]]);
 });
+
+test("a unit test queue failure labels ci:unit-test, and a green pull request run removes it", async () => {
+  const failed = await run({
+    event: "merge_group",
+    conclusion: "failure",
+    head_branch: "gh-readonly-queue/main/pr-77-abc",
+    jobs: [{ name: "Unit tests / linux, data", conclusion: "failure" }, passed("Unit tests / linux, core")],
+  });
+  expect(failed.added).toEqual([["ci:unit-test"]]);
+  const green = await run({
+    event: "pull_request",
+    conclusion: "success",
+    jobs: [passed("Unit tests / linux, core"), passed("Unit tests / linux, data")],
+    events: [botLabel("ci:unit-test")],
+  });
+  expect(green.removed).toEqual(["ci:unit-test"]);
+});

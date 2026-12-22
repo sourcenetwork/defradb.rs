@@ -319,6 +319,19 @@ impl P2PTransport for StubTransport {
         Ok(())
     }
 
+    async fn set_replicator_info_at(
+        &self,
+        _peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removal: Option<Vec<String>>,
+    ) -> Result<Option<ReplicatorInfo>> {
+        assert_eq!(generation, 42);
+        assert_eq!(removal, Some(vec!["posts".to_owned()]));
+        self.defaulted_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(info)
+    }
+
     async fn delete_replicator(&self, _peer_id: &PeerId) -> Result<()> {
         Ok(())
     }
@@ -516,5 +529,11 @@ async fn dyn_transport_forwards_every_defaulted_method_override() {
         .await
         .unwrap();
 
-    assert_eq!(stub.defaulted_calls.load(Ordering::SeqCst), 17);
+    let info = ReplicatorInfo::from_raw("p".into(), vec!["users".into()], vec![]);
+    let applied = dyn_transport
+        .set_replicator_info_at(&peer, Some(info), 42, Some(vec!["posts".into()]))
+        .await
+        .unwrap();
+    assert!(applied.is_some());
+    assert_eq!(stub.defaulted_calls.load(Ordering::SeqCst), 18);
 }
