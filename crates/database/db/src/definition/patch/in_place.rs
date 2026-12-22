@@ -105,6 +105,22 @@ impl crate::database::DB {
                 views::generation::abandon_build(&txn.headstore()?, new_schema.root_id, true)
                     .await?;
             }
+            // Between the two stored variants only the view-level tree
+            // changes: kept and edited, or built per pull.
+            if new_schema.is_active
+                && new_schema.query.is_some()
+                && old_schema.view_storage.is_stored()
+                && new_schema.view_storage.is_stored()
+                && old_schema.view_storage != new_schema.view_storage
+            {
+                views::tree::change_storage(
+                    &txn.headstore()?,
+                    &txn.datastore()?,
+                    new_schema.root_id,
+                    new_schema.view_storage,
+                )
+                .await?;
+            }
         }
         let has_transform = |schema: &CollectionVersion| {
             schema

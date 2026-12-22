@@ -11,10 +11,12 @@ mod entry_count;
 mod group_head;
 mod position;
 mod read;
+mod tree_root;
 
 pub use entry_count::ViewEntryCountKey;
 pub use group_head::ViewGroupHeadKey;
 pub use position::ViewPositionKey;
+pub use tree_root::ViewTreeRootKey;
 
 /// The bytes of a grouping ID: a SHA-256 digest, with nothing before it.
 pub type GroupingIdBytes = [u8; GROUPING_ID_LEN];

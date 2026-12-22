@@ -71,6 +71,14 @@ pub enum Error {
     #[error("failed to build a view group's member tree: {0}")]
     MemberTree(#[source] prolly::Error),
     /// A group head key holds bytes that are not a head set of header CIDs.
+    /// A view-level tree could not be read, edited or built.
+    #[error("failed to edit or build a view-level tree: {0}")]
+    ViewTree(#[source] prolly::Error),
+
+    /// A generation's tree root key holds no root.
+    #[error("corrupt view-level tree root key {0}")]
+    CorruptTreeRoot(String),
+
     #[error("corrupt view group head key {0}")]
     CorruptGroupHead(String),
     /// A group head names a header the store does not hold.
