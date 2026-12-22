@@ -33,9 +33,11 @@ mod docsync;
 mod identity;
 mod manage;
 mod metadata;
+mod prolly;
 pub mod pubsub;
 mod pushlog;
 mod se;
+mod signed;
 mod traits;
 
 // Re-export all public types
@@ -48,11 +50,13 @@ pub use manage::{
     ManageQueryResult, ManageReply, ManageRequest,
 };
 pub use metadata::MetaData;
+pub use prolly::{ProllyNodeReply, ProllyNodeRequest, ProllyRootAnswer, ProllyRootRequest};
 pub use pushlog::{PushLogBroadcast, PushLogGossipPayloadEncoding, PushLogReply, PushLogRequest};
 pub use se::{
     PushSEArtifactsReply, PushSEArtifactsRequest, QuerySEArtifactsReply, QuerySEArtifactsRequest,
     SEArtifact, SEFieldQuery,
 };
+pub use signed::{decode_signed, encode_signed, signing_bytes, SignedMessage};
 pub use traits::Message;
 
 // Re-export CBOR helpers for use by other modules that need wire compatibility

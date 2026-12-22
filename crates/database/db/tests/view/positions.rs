@@ -10,6 +10,7 @@ use db::{AutoCommitMutator, CollectionSelector, DB};
 use defra_core::doc_id::ParsedDocId;
 use defra_core::view_block::{GroupKey, ReadHeads};
 use document::Document;
+use query::fetcher::ViewCacheStream;
 use query::mutator::DocMutator;
 use schema::CollectionVersion;
 use serde_json::{json, Value};
@@ -61,16 +62,33 @@ fn grouping_id(doc_id: &str) -> [u8; 32] {
 /// Every row the view serves, as JSON, in read order.
 async fn served(db: &DB, view: &CollectionVersion) -> Vec<Value> {
     let txn = db.new_txn(true).await.unwrap();
-    let rows = views::read_cache_items(
+    let mut stream = views::CacheStream::open(
         &txn.headstore().unwrap(),
         &txn.datastore().unwrap(),
         view.root_id,
     )
     .await
     .unwrap();
-    rows.iter()
-        .map(|row| serde_json::from_slice(row).unwrap())
-        .collect()
+    let mut rows = Vec::new();
+    loop {
+        let page = stream
+            .next_page(
+                query::fetcher::VIEW_CACHE_PAGE_MAX_ITEMS,
+                query::fetcher::VIEW_CACHE_PAGE_MAX_BYTES,
+            )
+            .await
+            .unwrap();
+        rows.extend(
+            page.items
+                .iter()
+                .map(|item| serde_json::from_slice::<Value>(&item.bytes).unwrap()),
+        );
+        if page.exhausted {
+            break;
+        }
+    }
+    stream.close().await.unwrap();
+    rows
 }
 
 /// How many keys of the serving generation start with `prefix`.
@@ -169,6 +187,7 @@ fn a_refresh_replaces_the_served_positions() {
             .unwrap();
         let after = serving(&db, &view).await;
         assert_ne!(before, after);
+        assert!(db.drain_view_sweep().await.unwrap() > 0);
         assert_eq!(
             keys_under(
                 &db,

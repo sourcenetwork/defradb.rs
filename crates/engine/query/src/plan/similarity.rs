@@ -37,6 +37,11 @@ pub struct SimilarityNode {
     /// collection the way a routed one would. Cosine when the field has no
     /// vector index, matching the reference.
     metric: Metric,
+    /// Whether the target field stores `f32`s, so each element scores as the
+    /// `f32` it stores whichever way the row holds it: widened to its shortest
+    /// decimal for a render, or as stored. The score then does not depend on
+    /// whether the query also selects the vector.
+    stored_as_f32: bool,
     /// Current document with similarity result
     current_doc: Doc,
     /// Execution statistics
@@ -51,6 +56,7 @@ impl SimilarityNode {
         similarity_index: usize,
         vector: Vec<f64>,
         metric: Metric,
+        stored_as_f32: bool,
     ) -> Self {
         Self {
             source,
@@ -59,6 +65,7 @@ impl SimilarityNode {
             similarity_index,
             vector,
             metric,
+            stored_as_f32,
             current_doc: Doc::default(),
             exec_info: ExecInfo::default(),
         }
@@ -117,11 +124,23 @@ impl PlanNode for SimilarityNode {
         }
 
         let doc = self.source.value();
-        let mut new_doc = doc.deep_clone();
+        // A vector only this node reads is dead once scored. Cloning (and then
+        // sorting and cloning again) a 768-element JSON array per row dominated
+        // an unindexed similarity scan.
+        let mut new_doc = if self.document_mapping.is_scoring_only(self.field_index) {
+            doc.clone_without_field(self.field_index)
+        } else {
+            doc.deep_clone()
+        };
 
         // Get the document's vector field
         if let Some(field_value) = doc.get(self.field_index) {
-            if let Some(doc_vector) = Self::extract_vector(field_value) {
+            if let Some(mut doc_vector) = Self::extract_vector(field_value) {
+                if self.stored_as_f32 {
+                    for element in &mut doc_vector {
+                        *element = f64::from(*element as f32);
+                    }
+                }
                 let result = score_vectors(self.metric, &doc_vector, &self.vector)?;
 
                 // Store as Float (f64)
