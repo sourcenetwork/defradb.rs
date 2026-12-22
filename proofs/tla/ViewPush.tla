@@ -43,7 +43,9 @@
 \*     under its own version's marker, so reclaim could never find it
 \*     (INV_ItemsAccounted);
 \*   - a stored header is neither admitted nor staged (INV_HeaderStaged);
-\*   - an invalid item is stored (INV_OnlyValid).
+\*   - an invalid item is stored (INV_OnlyValid);
+\*   - a pusher on which the view is not eligible for sync pushes a version
+\*     (PushOnlyEligible).
 \* WHAT MUST HAPPEN. Once a version is staged it is eventually admitted or
 \* dropped, never staged for good (PROP_StagedResolves), as long as fetch
 \* pages eventually get through (fairness: eventual connectivity).
