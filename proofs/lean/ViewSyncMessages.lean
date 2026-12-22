@@ -62,6 +62,11 @@ Rust this stands for:
   `Signature`, which `Signer` follows) and
   `crates/database/p2p/src/message/docsync.rs` `DocSyncRequest`, `DocSyncReply`: the
   message shapes these follow;
+- `crates/database/p2p/src/message/signed.rs` `SignedMessage`, `encode_signed`,
+  `signing_bytes`, and `crates/database/pinc/src/message_signer.rs`
+  `MessageSigner::sign`, `verify_signed`: `Signer`, the bytes it signs (the
+  message written with the signature empty), and the receiver's refusal of a
+  missing, empty or failing signature;
 - `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the reply a refused push gets;
 - planned: module `p2p::message::view` (planned) with `ViewPush`, `ViewPullAnswer`,
   `ViewGroupRequest`, `ViewGroupReply`, `ViewLeafSetRequest`, `ViewLeafSetReply`, the inline budget `VIEW_PUSH_INLINE_BUDGET`, and the

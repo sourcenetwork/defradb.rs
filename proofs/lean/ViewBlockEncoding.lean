@@ -33,7 +33,11 @@ What must never happen: one logical block under two CIDs. The proofs here:
   block are the same bytes (`accepted_same_content_same_bytes`);
 - the same holds for a view item, its output document included, however deep a map in it lies
   (`acceptItem_canonical`, `acceptItem_rejects_reordered`), and an item whose output is not a
-  map is no view item (`ofCbor_rejects_non_map_output`).
+  map is no view item (`ofCbor_rejects_non_map_output`);
+- a view's output stores either zero as `0.0`: writing a number keeps every finite float but
+  `-0.0`, which it writes as `0.0` (`writeFloat_keeps`, `green_neg_zero_written_as_zero`), so
+  one number has one byte form (`writeFloat_one_form`), and a receiver refuses bytes holding
+  `-0.0`, which no writer writes (`acceptItem_rejects_unwritten`).
 
 This check sees only bytes. That a header's kind and key fit its view is a second check,
 proved in `ViewHeaderKey.lean`.
@@ -55,7 +59,8 @@ Only the view item needs the last two: its output document holds maps the view n
 inside, and they are what put their keys in order too, and keep each key once.
 
 The hypotheses speak only of values the library can write, because `Cbor` holds no others: an
-unsigned integer is a `U64` and a negative one an `i64`, a float is a finite 64-bit one, a map
+unsigned integer is a `U64` and a negative one an `i64`, a float is a finite 64-bit one other
+than `-0.0` (`serde_ipld_dagcbor`'s decoder refuses a negative zero), a map
 key and a text are valid UTF-8 (`Text`), a byte is below 256 (`ByteStr`), and a link is a valid
 CIDv1 (`CidV1`). These are the values a document's fields become
 (`crates/building-blocks/document/src/encoding_cbor.rs`).
@@ -69,10 +74,20 @@ are not such a pair (`ViewBytes.Collide`).
 
 Rust this stands for:
 - `crates/foundation/defra-core/src/block_encode.rs` `encode`: today's DAG-CBOR writer of
-  document blocks, which the view blocks follow;
+  document blocks, whose `head`, `text`, `bytes` and `cid` the view blocks' writer uses;
 - `crates/foundation/defra-core/src/block.rs` `generate_cid_from_bytes`: the CIDv1 of the bytes;
-- planned: `defra_core::view_block` (planned) `ViewItem`,
-  `GroupHeader`, their `encode` and `decode`, and the receiver's re-encode check (planned).
+- `crates/foundation/defra-core/src/view_block/cbor.rs`: `value` and `map` (`ser`, every map's
+  keys sorted by `key_order`, `keyBefore` here), and `Fields::decode` (`deser`, which is
+  `serde_ipld_dagcbor::from_slice`);
+- `crates/foundation/defra-core/src/view_block/header.rs`: `GroupHeader` (`Header`),
+  `sort_parents` (`sortParents`), `GroupHeader::encode` (`encodeHeader`), `GroupHeader::decode`
+  (`decodeHeader`) and `GroupHeader::accept` (`acceptHeader`), which also names a parent
+  listed twice or out of order through `check_parents` before it compares the bytes;
+- `crates/foundation/defra-core/src/view_block/item.rs`: `ViewItem`, `ViewItem::encode`
+  (`encodeItem`), `ViewItem::decode` (`decodeItem`) and `ViewItem::accept` (`acceptItem`);
+- `crates/foundation/defra-core/src/view_block/output.rs` `OutputDocument`: the output map;
+  its `number_to_ipld` (a JSON number to a float) and `cbor.rs` `value` (writing a float)
+  both write `-0.0` as `0.0`, which `writeFloat` stands for.
 
 RED witnesses: `red_unsorted_encoder_order_dependent` (an encoder that skips the sort writes
 two different byte forms for one merge), `red_sort_only_takes_repeats` (a writer and receiver
@@ -80,7 +95,9 @@ that only sort take one parent listed once and twice as two blocks), and `red_re
 re-encode check, wire bytes holding the header's fields in reverse key order, which our writer
 never produces, decode to the same header under other bytes), and
 `red_unsorted_output_taken` (a writer that does not sort the maps inside an output would let a
-peer's reordered output document pass the re-encode check).
+peer's reordered output document pass the re-encode check), and `red_neg_zero_two_forms` (a
+float type that kept `-0.0` would give the number zero two bit patterns, so two byte forms and
+two CIDs for one output, and hold a value the strict decoder refuses).
 -/
 namespace ViewBlockEncoding
 
@@ -271,8 +288,112 @@ theorem red_invalid_utf8_key : isUtf8 [0xFF] = false := by decide
 abbrev ByteStr := { b : Bytes // b.all (fun x => decide (x < 256)) = true }
 
 -- A finite 64-bit float, as its 64 bits: the 11 exponent bits are not all ones. DAG-CBOR has no
--- NaN and no infinity, and writes every float in 64 bits.
-abbrev Float64 := { bits : U64 // bits.val / 2 ^ 52 % 2 ^ 11 ≠ 2047 }
+-- NaN and no infinity, and writes every float in 64 bits. A JSON number in a view's output may be
+-- any of these, `-0.0` included.
+abbrev FiniteBits := { bits : U64 // bits.val / 2 ^ 52 % 2 ^ 11 ≠ 2047 }
+
+-- The bits of `-0.0`: the sign bit alone, 2^63.
+def negZeroBits : Nat := 9223372036854775808
+
+-- A float a view block holds: finite, and never `-0.0`, which DAG-CBOR forbids and
+-- `serde_ipld_dagcbor`'s decoder refuses.
+abbrev Float64 := { bits : U64 // bits.val / 2 ^ 52 % 2 ^ 11 ≠ 2047 ∧ bits.val ≠ negZeroBits }
+
+-- `-0.0`, as a finite float a JSON number can be.
+def negZero : FiniteBits := ⟨⟨negZeroBits, by decide⟩, by decide⟩
+
+-- `0.0`, as finite bits: all 64 bits zero.
+def posZeroBits : FiniteBits := ⟨0, by decide⟩
+
+-- `0.0`, as a float a view block holds.
+def zero : Float64 := ⟨0, by decide⟩
+
+-- Writing a JSON number into a view's output: `-0.0` becomes `0.0`, every other float is kept.
+def writeFloat (f : FiniteBits) : Float64 :=
+  -- `-0.0` is written as `0.0`.
+  if h : f.val.val = negZeroBits then zero
+  -- Any other finite float is already one a block holds.
+  else ⟨f.val, f.property, h⟩
+
+-- The bits a block's float has, as finite bits.
+def Float64.bits (f : Float64) : FiniteBits := ⟨f.val, f.property.1⟩
+
+-- Whether finite bits are a zero: every bit but the sign bit is zero.
+def isZero (f : FiniteBits) : Bool := decide (f.val.val % 9223372036854775808 = 0)
+
+-- Two finite floats are the same number: the same bits, or both zeros (`0.0 = -0.0`).
+def sameNumber (a b : FiniteBits) : Prop := a = b ∨ (isZero a = true ∧ isZero b = true)
+
+-- Writing a float a block already holds keeps it as it is.
+theorem writeFloat_keeps (f : Float64) : writeFloat f.bits = f := by
+  -- Its bits are not `-0.0`'s, so the second branch keeps them.
+  simp [writeFloat, Float64.bits, f.property.2]
+
+-- What is written is the same number as what was given: nothing but the sign of a zero changes.
+theorem writeFloat_same_number (f : FiniteBits) : sameNumber f (writeFloat f).bits := by
+  -- Either it was `-0.0`, or it was kept.
+  unfold writeFloat
+  split
+  -- `-0.0` became `0.0`: both are zeros.
+  · rename_i h
+    -- Not the same bits, but both zeros.
+    right
+    -- 2^63 and 0 are both multiples of 2^63.
+    simp [isZero, zero, Float64.bits, h, negZeroBits]
+  -- Kept: the same bits.
+  · left
+    -- Nothing changed.
+    rfl
+
+-- A zero is `0.0` or `-0.0`: the only bits below 2^64 that are a multiple of 2^63.
+theorem isZero_cases (f : FiniteBits) (hz : isZero f = true) :
+    f.val.val = 0 ∨ f.val.val = negZeroBits := by
+  -- The bits are below 2^64, and a multiple of 2^63.
+  have hlt := f.val.isLt
+  simp only [isZero, decide_eq_true_eq] at hz
+  -- So they are 0 or 2^63.
+  unfold negZeroBits
+  omega
+
+-- Writing a zero gives `0.0`, whichever zero it was.
+theorem writeFloat_zero (f : FiniteBits) (hz : isZero f = true) : writeFloat f = zero := by
+  -- It is `0.0` or `-0.0`.
+  unfold writeFloat
+  split
+  -- `-0.0`: written as `0.0`.
+  · rfl
+  -- `0.0`: kept, and it is `0.0`.
+  · rename_i h
+    -- A zero is `0.0` or `-0.0`.
+    rcases isZero_cases f hz with e | e
+    -- `0.0`: its bits are `zero`'s.
+    · exact Subtype.ext (Fin.ext e)
+    -- `-0.0` took the first branch, not this one.
+    · exact absurd e h
+
+-- One number, one float written: two finite floats that are the same number are written alike,
+-- so an output's bytes, and its CID, do not depend on the sign of a zero.
+theorem writeFloat_one_form {a b : FiniteBits} (h : sameNumber a b) : writeFloat a = writeFloat b := by
+  -- The same bits, or both zeros.
+  rcases h with e | ⟨za, zb⟩
+  -- The same bits: written alike.
+  · rw [e]
+  -- Both zeros: both written as `0.0`.
+  · rw [writeFloat_zero a za, writeFloat_zero b zb]
+
+-- RED (`-0.0` kept): over finite bits that still hold `-0.0`, the number zero has two bit
+-- patterns, so a writer that kept the bits as given (`serRaw`, writing each pattern as its own
+-- bytes) writes one output two ways, under two CIDs; and `-0.0` is no float a block holds, so
+-- what that writer writes is a value the strict decoder refuses.
+theorem red_neg_zero_two_forms (serRaw : FiniteBits → Bytes) (hraw : ∀ a b, serRaw a = serRaw b → a = b) :
+    sameNumber negZero posZeroBits ∧ serRaw negZero ≠ serRaw posZeroBits ∧
+      ¬ (negZero.val.val / 2 ^ 52 % 2 ^ 11 ≠ 2047 ∧ negZero.val.val ≠ negZeroBits) := by
+  -- Both are zeros; their bits differ; and `-0.0`'s bits are `-0.0`'s.
+  refine ⟨Or.inr ⟨by decide, by decide⟩, fun e => ?_, by simp [negZero]⟩
+  -- Equal bytes would mean equal bits, and 2^63 is not 0.
+  have := congrArg (fun f : FiniteBits => f.val.val) (hraw _ _ e)
+  -- The left side is 2^63 and the right side 0: they differ.
+  exact absurd this (by decide)
 
 -- A CBOR value: what a DAG-CBOR block is made of.
 inductive Cbor where
@@ -769,7 +890,8 @@ include hser in
 -- about the real DAG-CBOR library that no toy codec here could witness. A strict decoder
 -- satisfies `hser` and no `rev` satisfies `hrev`; then nothing reaches the bug, and the
 -- re-encode check costs nothing. Whether `serde_ipld_dagcbor` takes such bytes is checked
--- against the real library by the planned receiver's unit test, with a hand-written fixture
+-- against the real library by the receiver's unit test (`refuses_fields_in_another_order`,
+-- `crates/foundation/defra-core/src/view_block/tests/header.rs`), with a hand-written fixture
 -- of the header's keys in reverse order: the writer's bytes accepted, the reversed refused.
 theorem red_reordered_fields_decode (h : Header) (hc : canon h = h) (rev : Bytes)
     (hrev : deser rev = some h.toCborReversed) :
@@ -1075,6 +1197,19 @@ theorem green_typed_output_round_trips (group view : CidV1) (index : U64) :
     (by simp [i, Canonical, canonicalEntries, inOrder, keyBefore])
 
 include hser in
+-- GREEN: an output holding `-0.0` is written with `0.0`, and the receiver reads `0.0` back:
+-- `{"score": -0.0}` is stored as `{"score": 0.0}`.
+theorem green_neg_zero_written_as_zero (group view : CidV1) (index : U64) :
+    acceptItem ser deser
+        (encodeItem ser ⟨group, index, [(⟨[115, 99, 111, 114, 101], by decide⟩, .float (writeFloat negZero))], view⟩)
+      = some ⟨group, index, [(⟨[115, 99, 111, 114, 101], by decide⟩, .float zero)], view⟩ := by
+  -- `-0.0` is written as `0.0`.
+  have hw : writeFloat negZero = zero := by simp [writeFloat, negZero]
+  -- So the item holds `0.0`, and a one-key output is canonical.
+  rw [hw]
+  exact acceptItem_encodeItem ser deser hser _ (by simp [Canonical, canonicalEntries, inOrder])
+
+include hser in
 -- GREEN: an item with an empty output document round-trips.
 theorem green_empty_output_round_trips (group view : CidV1) (index : U64) :
     acceptItem ser deser (encodeItem ser ⟨group, index, [], view⟩)
@@ -1142,6 +1277,24 @@ theorem acceptItem_rejects_reordered (rev : Bytes) (v : Cbor) (hrev : deser rev 
     -- But they read back as one that is not.
     rw [Option.some.inj hb, ViewItem.toCbor_canonical i h.2] at hv
     simp at hv
+
+include hser hsort hdup in
+-- The receiver refuses bytes that are no writer's bytes of any item with a canonical output. Bytes
+-- holding `-0.0` are such bytes: the writer writes a float's bits as they are, and no float a
+-- block holds is `-0.0`, so `0xfb 0x80 0x00 …` comes from no writer.
+theorem acceptItem_rejects_unwritten (b : Bytes)
+    (hb : ∀ i : ViewItem, Canonical (.map i.output) = true → encodeItem ser i ≠ b) :
+    acceptItem ser deser b = none := by
+  -- Suppose some item were accepted.
+  cases ha : acceptItem ser deser b with
+  -- None was: refused.
+  | none => rfl
+  -- Item `i` was.
+  | some i =>
+    -- Then the bytes would be the writer's bytes of it, with a canonical output.
+    have h := acceptItem_canonical ser deser hser hsort hdup ha
+    -- Which they are not.
+    exact absurd h.1.symm (hb i h.2)
 
 -- RED (maps written as given): a writer that does not sort the maps inside an output writes a
 -- peer's reordered output document back as it came. The re-encode check then passes, and one

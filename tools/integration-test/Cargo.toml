@@ -20,6 +20,8 @@ path = "tests/vera/main.rs"
 
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# The node log lines ExpectLog reads.
+tracing.workspace = true
 commonware-codec.workspace = true
 defra-harness = { path = "../defra-harness" }
 crypto = { path = "../../crates/foundation/crypto" }
