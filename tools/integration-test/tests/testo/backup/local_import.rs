@@ -1104,7 +1104,7 @@ impl Action for LocalImportWrongIdentity {
             .unwrap()
             .unwrap();
         let encrypted = state
-            .block_on(db::backup::encrypt_all(&cipher, plaintext))
+            .block_on(db::backup::encrypt_all(None, &cipher, plaintext))
             .unwrap();
         std::fs::write(&backup, &encrypted).unwrap();
         let wrong = state.backups.key("wrong.txt", OTHER_IDENTITY).unwrap();

@@ -7,8 +7,8 @@
 \* of a collection by name goes through the transaction's catalog, so the
 \* request pins the selected version there for its turn: every name lookup in
 \* that turn sees the pinned version, and the pin is cleared when the turn
-\* ends, so a later request on the same transaction sees the active version
-\* again.
+\* ends, even if the deadline drops it while it waits. A later request on
+\* the same transaction sees the active version again.
 \*
 \* A write through the pinned version is recorded at that version, as Go
 \* records it. A read migrates the document to the version it reads through;
@@ -30,14 +30,19 @@
 \*      INV_WriteAtSelected.
 \*
 \* Each guard has a RED configuration that removes it:
-\*   * ClearPin: a turn's end clears its pin (Red_PinLeaks);
+\*   * ClearPin: successful work clears its pin (Red_PinLeaks);
+\*   * ClearOnDrop: failure or cancellation clears it too (Red_DropLeaks);
 \*   * NoWriteBackOnPin: a read through a non-active version stores nothing
 \*     back (Red_WriteBackOnPin).
 \*
 \* Rust: crates/database/db/src/txn/catalog.rs Catalog::pin, Catalog::get;
 \* crates/database/db/src/txn/registry/owned.rs OwnedTxn's TxnTurn::pin_collection;
-\* crates/engine/query/src/runner/turn.rs run_turn_with_delegation (pins, then
-\* clears); crates/engine/query/src/runner/pinned.rs PinnedProvider (the query-side
+\* crates/engine/query/src/txn/collections.rs with_selected_version pins for
+\* TxnCollections::lookup and crates/engine/query/src/runner/turn.rs
+\* run_turn_with_delegation. VersionPin::clear ends a successful turn;
+\* VersionPin::drop clears on error or when DbTransactionRegistry::run_as
+\* drops the job at its deadline (crates/database/db/src/txn/registry/lifecycle.rs).
+\* crates/engine/query/src/runner/pinned.rs PinnedProvider (the query-side
 \* lookup); crates/database/db/src/txn/mod.rs DbTxn::validate_collection_for_write;
 \* crates/database/db/src/read/lensed/fetcher/migration.rs (no write-back through a
 \* pin); crates/entry-points/ffi/src/document/run.rs DocumentCall (sets the version).
@@ -49,7 +54,8 @@ CONSTANTS
   Versions,          \* the collection's versions
   None,              \* stands for "no version": no pin, no document yet
   MaxSteps,          \* how many steps a run takes (bounds TLC)
-  ClearPin,          \* TRUE: a turn's end clears its pin
+  ClearPin,          \* TRUE: a successful turn clears its pin
+  ClearOnDrop,       \* TRUE: an error or a dropped future clears its pin
   NoWriteBackOnPin   \* TRUE: a read through a non-active version stores nothing
 
 \* A version, or none.
@@ -103,10 +109,11 @@ BeginTurn(v) ==
   /\ Step
   /\ ~inTurn
   /\ inTurn' = TRUE
-  /\ pin' = v
+  \* Without a selection the request does not touch the catalog pin.
+  /\ pin' = IF v # None THEN v ELSE pin
   /\ selected' = IF v # None THEN v ELSE active
-  \* A turn that pins nothing must see the active version at once.
-  /\ strayLookup' = (strayLookup \/ (v = None /\ pin # None))
+  \* Such a request must see the active version at once.
+  /\ strayLookup' = (strayLookup \/ (v = None /\ Lookup # active))
   /\ UNCHANGED <<active, stored, sideEffect, misplaced>>
 
 \* The turn writes the document through the version its lookup answers.
@@ -130,14 +137,20 @@ Read ==
         /\ sideEffect' = (sideEffect \/ (writesBack /\ target # active))
   /\ UNCHANGED <<active, pin, inTurn, selected, misplaced, strayLookup>>
 
-\* The turn ends; its pin is cleared (unless ClearPin is off).
-EndTurn ==
+\* The turn gives the transaction back, clearing the pin if cleanup ran.
+FinishTurn(clear) ==
   /\ Step
   /\ inTurn
   /\ inTurn' = FALSE
-  /\ pin' = IF ClearPin THEN None ELSE pin
+  /\ pin' = IF clear THEN None ELSE pin
   /\ selected' = None
   /\ UNCHANGED <<active, stored, sideEffect, misplaced, strayLookup>>
+
+\* Successful work explicitly clears its pin before returning.
+EndTurn == FinishTurn(ClearPin)
+
+\* At any point, an error or deadline can leave cleanup to the guard alone.
+DropTurn == FinishTurn(ClearOnDrop)
 
 \* Between turns, DDL makes version `v` active.
 SetActive(v) ==
@@ -151,6 +164,7 @@ Next ==
   \/ Write
   \/ Read
   \/ EndTurn
+  \/ DropTurn
   \/ \E v \in Versions : SetActive(v)
 
 Spec == Init /\ [][Next]_vars

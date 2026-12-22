@@ -22,34 +22,25 @@ pub(crate) use search::merge_pending;
 
 use std::ops::ControlFlow;
 
-use crate::index::error::{Error, Result};
+use crate::index::error::Result;
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 
 /// Records `entry` as its node's pending write, replacing any earlier one.
 /// Blind: it reads nothing, so it conflicts with no other write.
-pub async fn put_pending<S>(store: &mut S, entry: &PendingEntry) -> Result<()>
-where
-    S: VectorNodeStore,
-{
+pub async fn put_pending(store: &mut dyn VectorNodeStore, entry: &PendingEntry) -> Result<()> {
     store
         .put_aux(PENDING, &entry::node_key(entry.id), &entry.encode())
         .await
 }
 
 /// Drops the node's pending write, if any, without reading it.
-pub async fn delete_pending<S>(store: &mut S, id: NodeId) -> Result<()>
-where
-    S: VectorNodeStore,
-{
+pub async fn delete_pending(store: &mut dyn VectorNodeStore, id: NodeId) -> Result<()> {
     store.delete_aux(PENDING, &entry::node_key(id)).await
 }
 
 /// The node's pending write, read so a later rewrite of it fails this
 /// transaction's commit.
-pub async fn get_pending<S>(store: &S, id: NodeId) -> Result<Option<PendingEntry>>
-where
-    S: VectorNodeStore,
-{
+pub async fn get_pending(store: &dyn VectorNodeStore, id: NodeId) -> Result<Option<PendingEntry>> {
     store
         .get_aux(PENDING, &entry::node_key(id))
         .await?
@@ -62,14 +53,11 @@ where
 /// scanned range, so a drain that applied and deleted the entry after this
 /// transaction's snapshot fails its commit (a write after a scan loses to a
 /// newer delete): a replacement never brings back an entry the drain took.
-pub async fn holds_pending<S>(store: &S, id: NodeId) -> Result<bool>
-where
-    S: VectorNodeStore,
-{
+pub async fn holds_pending(store: &dyn VectorNodeStore, id: NodeId) -> Result<bool> {
     let key = entry::node_key(id);
     let mut found = false;
     store
-        .iterate_aux_while(PENDING, &key, |stored, _| {
+        .iterate_aux_while(PENDING, &key, &mut |stored, _| {
             found = stored == key.as_slice();
             Ok(ControlFlow::Break(()))
         })
@@ -79,28 +67,26 @@ where
 
 /// Up to `limit` pending writes in node order, read by a scan that validates
 /// nothing.
-pub async fn list_pending<S>(store: &S, limit: usize) -> Result<Vec<PendingEntry>>
-where
-    S: VectorNodeStore,
-{
+pub async fn list_pending(store: &dyn VectorNodeStore, limit: usize) -> Result<Vec<PendingEntry>> {
     let mut entries = Vec::new();
-    visit_pending(store, |key: &[u8], value: &[u8]| {
-        if entries.len() >= limit {
-            return Ok(ControlFlow::Break(()));
-        }
-        let id = entry::node_from_key(key)?;
-        entries.push(entry::decode_value(id, value)?);
-        Ok(ControlFlow::Continue(()))
-    })
-    .await?;
+    if limit == 0 {
+        return Ok(entries);
+    }
+    store
+        .iterate_aux_while(PENDING, b"", &mut |key, value| {
+            let id = entry::node_from_key(key)?;
+            entries.push(entry::decode_value(id, value)?);
+            if entries.len() >= limit {
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        })
+        .await?;
     Ok(entries)
 }
 
 /// How many pending writes the index holds.
-pub async fn count_pending<S>(store: &S) -> Result<u64>
-where
-    S: VectorNodeStore,
-{
+pub async fn count_pending(store: &dyn VectorNodeStore) -> Result<u64> {
     count_pending_up_to(store, u64::MAX).await
 }
 
@@ -115,17 +101,14 @@ pub const COUNT_PAGE: u64 = 256;
 /// so counting a long backlog does not hold its worker. Each page starts
 /// after the last key the previous one saw and holds no cursor across the
 /// yield.
-pub async fn count_pending_up_to<S>(store: &S, cap: u64) -> Result<u64>
-where
-    S: VectorNodeStore,
-{
+pub async fn count_pending_up_to(store: &dyn VectorNodeStore, cap: u64) -> Result<u64> {
     let mut count = 0;
     let mut start = Vec::new();
     while count < cap {
         let mut page = 0;
         let mut last: Option<Vec<u8>> = None;
         store
-            .iterate_aux_from(PENDING, &start, |key, _| {
+            .iterate_aux_from(PENDING, &start, &mut |key, _| {
                 count += 1;
                 page += 1;
                 if count >= cap || page >= COUNT_PAGE {
@@ -144,35 +127,4 @@ where
         workers::yield_now().await;
     }
     Ok(count)
-}
-
-trait VisitPending: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> {}
-
-impl<Callback> VisitPending for Callback where
-    Callback: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + ?Sized
-{
-}
-
-/// The store's aux scan has no early stop, so a break ends it with a marker
-/// error that is swallowed here.
-async fn visit_pending<S, F>(store: &S, mut visit: F) -> Result<()>
-where
-    S: VectorNodeStore,
-    F: VisitPending + defra_core::thread_bounds::MaybeSend,
-{
-    const STOP: &str = "vector index: pending scan stopped early";
-    let mut stopped = false;
-    let scanned = store
-        .iterate_aux(PENDING, b"", |key, value| match visit(key, value)? {
-            ControlFlow::Continue(()) => Ok(()),
-            ControlFlow::Break(()) => {
-                stopped = true;
-                Err(Error::Other(STOP.into()))
-            }
-        })
-        .await;
-    match scanned {
-        Err(_) if stopped => Ok(()),
-        other => other,
-    }
 }

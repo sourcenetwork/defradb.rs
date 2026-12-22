@@ -18,6 +18,13 @@ A node refuses to start on a protocol whose tag is empty or longer than 64 bytes
 
 A node that never connected to the serving node opens a registered protocol at the server's address. The server's handler gets the opener's authenticated peer ID and the request, and its reply reaches the opener. A handler that runs the request as a GraphQL query through its node's request path (`Node::execute`) answers with that query's data.
 
+# `defra.stream_protocols.read_exact`: A receive half reads an exact message length
+
+- **Parents:** ["defra.stream_protocols"]
+- **Scenarios:** ["protocol_stream::tests::read_exact_fills_across_chunks_and_reports_a_short_stream", "net::stream_protocols::read_exact_fills_across_chunks_and_rejects_a_short_stream"]
+
+`ProtocolRecvStream::read_exact` fills its buffer across chunk boundaries. A clean end before the buffer is full fails with `unexpected end of stream after <received> of <expected> bytes`, distinct from a stream reset and from success. The receive-half documentation names `read_exact` for length-prefixed messages.
+
 # `defra.stream_protocols.handler_thread`: A handler does not run on the pinc endpoint thread
 
 - **Parents:** ["defra.stream_protocols"]
@@ -101,3 +108,10 @@ After `deny_p2p_peer`, a stream the revoked peer holds open to a hung handler en
 - **Scenarios:** ["net::stream_protocols::closing_the_serving_node_cuts_its_open_streams"]
 
 When the serving node shuts down, a stream an opener holds open to a hung handler ends with an error on the opener's side.
+
+# `defra.stream_protocols.stream_limit`: A protocol bounds the streams one peer may open
+
+- **Parents:** ["defra.stream_protocols"]
+- **Scenarios:** ["net::stream_protocols::a_peer_cannot_open_more_streams_than_the_protocol_allows", "tests::protocol_streams::a_protocol_limit_resets_excess_streams_busy_before_the_handler", "tests::stream_protocols::a_zero_stream_limit_is_refused"]
+
+Each protocol declares `max_streams_per_peer`, which defaults to `DEFAULT_MAX_STREAMS_PER_PEER` and must be at least one; zero is refused at registration with `allows no concurrent streams per peer; the limit is at least 1`. A peer may hold at most that many streams of one protocol open at once. A stream past the limit is reset with `stream reset by the peer with code 4` before its handler runs, and its slot is freed once the handler returns. The node does not budget reply bytes; with this per-peer stream limit and the protocol's own reply bound, an application bounds the reply memory a peer can hold until the deadline.

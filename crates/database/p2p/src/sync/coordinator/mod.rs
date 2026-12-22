@@ -50,6 +50,7 @@ mod constructor;
 pub(crate) mod dag_context;
 pub(crate) mod dag_fetcher;
 pub(crate) mod dag_retry;
+mod doc_claim;
 mod event_handler;
 mod fetch_failures;
 mod fetch_logs;
@@ -251,6 +252,14 @@ pub struct SyncStatus {
     /// Due roots deferred because none of their qualified providers is
     /// currently connected. The existing per-root clock owns the next try.
     pub pending_dag_fetch_deferred_unavailable: u64,
+    /// Fetches that waited for another fetch of their document to end.
+    pub dag_fetch_doc_waits: u64,
+    /// Fetches that ran unguarded because the document claim table was full.
+    pub dag_fetch_doc_claims_full: u64,
+    /// Times the memory of completed roots per document was full and cleared.
+    pub dag_fetch_doc_completed_cleared: u64,
+    /// Have-closure validations that hit the examined-block cap and dropped a have.
+    pub dag_fetch_have_walk_capped: u64,
     /// Fetches deferred because a peer permit or local storage owner was busy.
     /// These release the fetch lease without consuming provider-failure attempts.
     pub pending_dag_fetch_deferred_contention: u64,
@@ -404,6 +413,9 @@ struct PendingDagFetchTask {
     /// `None` for a root no caller named an origin for, such as a restored
     /// durable record without one.
     peer: Option<Arc<str>>,
+    /// The document whose fetch this slot serves. Roots of one document share
+    /// its claim and run one at a time, so only one of them may hold a slot.
+    doc_id: Option<Arc<str>>,
     state: PendingDagFetchState,
 }
 
@@ -416,17 +428,19 @@ enum PendingDagFetchState {
 }
 
 impl PendingDagFetchTask {
-    fn scheduled(peer: Option<&str>) -> Self {
+    fn scheduled(peer: Option<&str>, doc_id: Option<&str>) -> Self {
         Self {
             peer: peer.map(Arc::from),
+            doc_id: doc_id.map(Arc::from),
             state: PendingDagFetchState::Scheduled,
         }
     }
 
-    /// This slot in `state`, keeping the peer it serves.
+    /// This slot in `state`, keeping the peer and document it serves.
     fn in_state(&self, state: PendingDagFetchState) -> Self {
         Self {
             peer: self.peer.clone(),
+            doc_id: self.doc_id.clone(),
             state,
         }
     }
@@ -515,6 +529,9 @@ pub(crate) struct DagFetchLimiter {
     peer_limit: usize,
     /// Roots a reply-driven fetch is running for, with the trust it merges under.
     roots: Arc<HopscotchMap<RootKey, (), rapidhash::fast::RandomState>>,
+    /// Documents a fetch is running for. Model: proofs/tla/DocFetchClaim.tla.
+    docs: Arc<doc_claim::DocClaims>,
+    doc_completed: Arc<doc_claim::DocCompleted>,
     provider_health: Arc<provider_health::ProviderHealth>,
 }
 
@@ -552,6 +569,12 @@ impl DagFetchLimiter {
             closed: Arc::default(),
             peer_limit: global_limit.saturating_sub(1).max(1),
             roots: Arc::new(HopscotchMap::with_hasher(
+                rapidhash::fast::RandomState::default(),
+            )),
+            docs: Arc::new(HopscotchMap::with_hasher(
+                rapidhash::fast::RandomState::default(),
+            )),
+            doc_completed: Arc::new(HopscotchMap::with_hasher(
                 rapidhash::fast::RandomState::default(),
             )),
             provider_health: Arc::default(),
@@ -888,15 +911,32 @@ impl SyncShutdownHandle {
 
     /// Reserve a slot for `root_cid`, naming the peer its root came from so
     /// the sync status can report which peer each held slot serves.
-    fn reserve_pending_dag_fetch(&self, root_cid: Cid, source_peer: Option<&str>) -> bool {
+    ///
+    /// Roots of one document run one at a time behind its claim, so a live
+    /// slot already serving the document takes the slot instead: a waiting
+    /// root must not hold a pending-fetch slot that another document needs.
+    fn reserve_pending_dag_fetch(
+        &self,
+        root_cid: Cid,
+        source_peer: Option<&str>,
+        doc_id: Option<&str>,
+    ) -> bool {
         let mut reserved = false;
         self.inner.pending_dag_fetch_tasks.rcu(|current| {
             let mut next = Self::prune_pending_dag_fetches(current);
+            let document_has_slot = doc_id.is_some_and(|doc_id| {
+                next.values()
+                    .any(|task| task.doc_id.as_deref() == Some(doc_id))
+            });
             reserved = !self.is_shutting_down()
                 && !next.contains_key(&root_cid)
+                && !document_has_slot
                 && next.len() < self.inner.pending_dag_fetch_task_limit;
             if reserved {
-                next.insert(root_cid, PendingDagFetchTask::scheduled(source_peer));
+                next.insert(
+                    root_cid,
+                    PendingDagFetchTask::scheduled(source_peer, doc_id),
+                );
             }
             next
         });
@@ -904,16 +944,20 @@ impl SyncShutdownHandle {
     }
 
     fn release_pending_dag_fetch_reservation(&self, root_cid: &Cid) {
+        let mut released = false;
         self.inner.pending_dag_fetch_tasks.rcu(|current| {
             let mut next = current.clone();
-            if next
+            released = next
                 .get(root_cid)
-                .is_some_and(PendingDagFetchTask::is_scheduled)
-            {
+                .is_some_and(PendingDagFetchTask::is_scheduled);
+            if released {
                 next.remove(root_cid);
             }
             next
         });
+        if released && !self.is_shutting_down() {
+            self.inner.pending_dag_capacity_released.notify_one();
+        }
     }
 
     fn pending_dag_work_owner(&self, root_cid: Cid) -> Arc<PendingDagWorkOwner> {
@@ -996,11 +1040,13 @@ impl SyncShutdownHandle {
             if claimed {
                 let generation = PendingDagFetchState::Claimed(Arc::downgrade(&owner.generation));
                 // A reservation made by the retry clock already names the
-                // peer; a direct spawn names the one it was handed.
+                // peer and document; a direct spawn names the peer it was
+                // handed and no document.
                 let slot = match next.get(&root_cid) {
                     Some(task) => task.in_state(generation),
                     None => PendingDagFetchTask {
                         peer: source_peer.map(Arc::from),
+                        doc_id: None,
                         state: generation,
                     },
                 };
@@ -1319,6 +1365,11 @@ impl SyncCoordinator {
         .await;
     }
 
+    /// Maximum completion events the event dispatcher runs at once (at least one).
+    pub fn completion_capacity(&self) -> usize {
+        self.runtime.dispatch_diagnostics.completion_capacity()
+    }
+
     /// Install the KMS pubsub transport. First-call-wins (OnceCell semantics);
     /// subsequent calls are silently discarded.
     #[cfg(feature = "kms")]
@@ -1409,6 +1460,10 @@ impl SyncCoordinator {
             pending_dag_retry_suppressed: diagnostics.pending_dag_retry_suppressed,
             pending_dag_fetch_deferred_unavailable: diagnostics
                 .pending_dag_fetch_deferred_unavailable,
+            dag_fetch_doc_waits: diagnostics.dag_fetch_doc_waits,
+            dag_fetch_doc_claims_full: diagnostics.dag_fetch_doc_claims_full,
+            dag_fetch_doc_completed_cleared: diagnostics.dag_fetch_doc_completed_cleared,
+            dag_fetch_have_walk_capped: diagnostics.dag_fetch_have_walk_capped,
             pending_dag_fetch_deferred_contention: diagnostics
                 .pending_dag_fetch_deferred_contention,
             pending_dag_fetch_deferred_busy: diagnostics.pending_dag_fetch_deferred_busy,
@@ -1532,11 +1587,11 @@ impl SyncCoordinator {
                 }
                 _ => DagFetchPeerPermit::default(),
             };
-            if !self
-                .runtime
-                .shutdown
-                .reserve_pending_dag_fetch(root_cid, dag.source_peer.as_deref())
-            {
+            if !self.runtime.shutdown.reserve_pending_dag_fetch(
+                root_cid,
+                dag.source_peer.as_deref(),
+                (!dag.doc_id.is_empty()).then_some(dag.doc_id.as_str()),
+            ) {
                 continue;
             }
             available -= 1;
@@ -2371,7 +2426,7 @@ mod shutdown_tests {
         let release = Arc::new(crate::rt::Notify::new());
         let task_release = Arc::clone(&release);
 
-        assert!(shutdown.reserve_pending_dag_fetch(first, Some("peer-a")));
+        assert!(shutdown.reserve_pending_dag_fetch(first, Some("peer-a"), None));
         assert!(shutdown
             .spawn_pending_dag_fetch(
                 first,
@@ -2381,16 +2436,16 @@ mod shutdown_tests {
                 }),
             )
             .is_some());
-        assert!(shutdown.reserve_pending_dag_fetch(second, Some("peer-b")));
+        assert!(shutdown.reserve_pending_dag_fetch(second, Some("peer-b"), None));
         assert_eq!(shutdown.available_pending_dag_fetch_slots(), 0);
         assert!(
-            !shutdown.reserve_pending_dag_fetch(third, None),
+            !shutdown.reserve_pending_dag_fetch(third, None, None),
             "a scheduled event must consume the same bound as a running task"
         );
         assert_eq!(shutdown.retained_task_count(), 2);
 
         shutdown.release_pending_dag_fetch_reservation(&second);
-        assert!(shutdown.reserve_pending_dag_fetch(third, None));
+        assert!(shutdown.reserve_pending_dag_fetch(third, None, None));
         release.notify_one();
         shutdown.shutdown().await;
     }
@@ -2547,6 +2602,42 @@ mod shutdown_tests {
                 .expect("cancelled() lost the wakeup and parked forever")
                 .expect("waiter should not panic");
             signaller.join().await.expect("signaller should not panic");
+        }
+    }
+
+    #[nuclei::test(threads = 0)]
+    async fn coordinator_threads_max_active_completions_and_normalizes_zero() {
+        for (configured, expected) in [
+            (crate::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS, 16),
+            (2, 2),
+            (32, 32),
+            (0, 1),
+        ] {
+            let blockstore = Arc::new(blockstore::DefraBlockstore::new(
+                Arc::new(storage::RegolithStore::in_memory().expect("in-memory store")),
+                true,
+            ));
+            let (coordinator, _events) = SyncCoordinator::new(
+                TestTransport::new(Vec::new()),
+                blockstore,
+                crate::network::test_network(),
+                crate::sync::SyncConfig {
+                    max_active_completions: configured,
+                    ..crate::sync::SyncConfig::default()
+                },
+            )
+            .await
+            .expect("coordinator");
+            assert_eq!(coordinator.completion_capacity(), expected);
+            assert_eq!(
+                coordinator
+                    .sync_status()
+                    .await
+                    .request_dispatch
+                    .completion_capacity,
+                expected
+            );
+            coordinator.shutdown().await;
         }
     }
 }

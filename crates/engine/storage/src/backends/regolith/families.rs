@@ -4,16 +4,19 @@
 //! A family is the bytes its keys start with (`h/p/` for the priority
 //! index), the parts after them that name the one entity a key belongs to
 //! (the document's short ID), each ended by a separator, and the class
-//! regolith validates the family's keys by. The key classifier (`classifier`)
-//! takes the class from here; the prefix extractor (`prefix`) builds its
-//! prefix filters from the entity. Both read this one table, so they cannot
-//! disagree on what one document or one collection is.
+//! regolith validates the family's keys by, which for a content-addressed
+//! family says what the rest of its keys are. The key classifier (`classifier`)
+//! takes the class and the shape from here; the prefix extractor (`prefix`)
+//! builds its prefix filters from the entity. Both read this one table, so they
+//! cannot disagree on what one document or one collection is.
 //!
 //! Where an entity ends is decided by the bytes before its end, and the end
 //! is a separator, so every key that starts with an entity's prefix has that
 //! same entity. The prefix extractor relies on it: a prefix seek may pass
 //! over a table whose filter lacks the entity its prefix names. A key cut
 //! short, or malformed, has no entity.
+
+use std::mem::size_of;
 
 use crate::keys::doc_id_index::doc_short_id_len;
 use crate::keys::utils::{uvarint_len, SEPARATOR};
@@ -23,10 +26,38 @@ use crate::keys::utils::{uvarint_len, SEPARATOR};
 pub(super) enum Class {
     /// As any key is validated.
     Ordinary,
-    /// The rest of the key is the content identifier of its value.
-    ContentAddressed,
+    /// The key names the bytes of its value, in the shape its family declares.
+    ContentAddressed(Shape),
     /// Written only by the commit-ordered append of the arrival journal.
     Log,
+}
+
+/// What the bytes after a content-addressed family's start are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shape {
+    /// The CID of the key's value, and nothing after it.
+    Cid,
+    /// The CID of a piece's bytes and the four big-endian bytes of the part's
+    /// index (`stores::piece_keys`), so the key names the bytes of one part.
+    Part,
+}
+
+impl Shape {
+    /// Whether `rest`, the bytes after the family's start, are this shape. A
+    /// key of any other shape names nothing, so it is validated as any other
+    /// key: only a key whose bytes its rest fully names is content addressed.
+    pub(super) fn matches(self, rest: &[u8]) -> bool {
+        // The parse consumes the CID it read, so what is left is whatever the
+        // key had after it: nothing for a CID key, the part's index for a part.
+        let mut rest = rest;
+        if cid::Cid::read_bytes(&mut rest).is_err() {
+            return false;
+        }
+        match self {
+            Self::Cid => rest.is_empty(),
+            Self::Part => rest.len() == size_of::<u32>(),
+        }
+    }
 }
 
 /// One part of a key that names its entity.
@@ -116,14 +147,25 @@ const fn family(start: &'static [u8], entity: &'static [Part], class: Class) -> 
 /// stable as a key grows: a key still shorter than one of the longer starts
 /// falls to the shorter family, which names no entity in so few bytes (`b`
 /// names none, and `d/` needs six).
-static FAMILIES: [Family; 22] = [
+static FAMILIES: [Family; 24] = [
     // Block merge markers: decision keys, not blocks.
     family(b"bm", &[], Class::Ordinary),
     // Blocks, keyed by the CID of their bytes (`keys::BlockstoreKey`).
-    family(b"b", &[], Class::ContentAddressed),
+    family(b"b", &[], Class::ContentAddressed(Shape::Cid)),
     // Prolly tree nodes, keyed by the CID of their encoding
     // (`stores::prolly_nodes`). Content addressed: a node never changes.
-    family(b"t", &[], Class::ContentAddressed),
+    family(b"t", &[], Class::ContentAddressed(Shape::Cid)),
+    // Parts of a piece too big for one value (`stores::piece_keys`): the CID of
+    // the piece and the four bytes of the part's index. Content addressed: the
+    // key names the bytes it holds, so the presence check a put makes before
+    // it writes a part is not a decision validated at commit, and two puts of
+    // one split piece both commit.
+    family(b"fp", &[], Class::ContentAddressed(Shape::Part)),
+    // Pieces and piece lists, keyed by the CID of their bytes
+    // (`stores::piece_keys`, `stores::piece_store`). Content addressed: a piece
+    // never changes. `f` is no namespace's byte, so a piece key is in no
+    // namespace a dump or a statistic traverses (`stores::prolly_nodes`).
+    family(b"f", &[], Class::ContentAddressed(Shape::Cid)),
     // The arrival journal: one collection's head, rows and once keys.
     family(b"s/arrival/", &[], Class::Log),
     // Durable view outcome batches, action ownership, and parked cleanup.
