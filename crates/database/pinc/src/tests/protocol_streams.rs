@@ -601,6 +601,7 @@ impl StreamHandler for ObserveStop {
 /// The opener's own protocol deadline bounds a read from a peer that never
 /// answers and a write to it, and the serving handler sees the reset.
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.opener")]
 fn an_opener_read_and_write_fail_at_the_protocol_deadline() {
     run(async {
         let tag: &'static [u8] = b"/test/silent/1";
