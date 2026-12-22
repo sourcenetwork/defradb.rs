@@ -23,7 +23,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "View sync laws (#3647 stage 2)",
-        name: "keys_canonical / ViewPush.toWire_canonical / decode_encode_push / encode_inj_reply / PullAnswer.ofWire_toWire / GroupReply.ofWire_toWire / encode_inj_leaf_request / encode_inj_leaf_reply / mkPush_inline_all / page_split / page_bound / fetch_all / preimage_omits_signature / preimage_ne_empty_signature",
+        name: "keys_canonical / ViewPush.toWire_canonical / decode_encode_push / encode_inj_reply / PullAnswer.ofWire_toWire / GroupReply.ofWire_toWire / encode_inj_leaf_request / encode_inj_leaf_reply / mkPush_inline_all / page_split / page_bound / fetch_all / preimage_omits_signature / preimage_ne_empty_signature / heard_binds_sender / forged_sender_not_heard / red_unbound_key_hears_forgery",
         axis: Lean,
         anchor: "crates/database/p2p/src/message/pushlog.rs PushLogRequest; crates/database/p2p/src/message/docsync.rs DocSyncRequest, DocSyncReply",
         model_ref: "ViewSyncMessages (lake build)",

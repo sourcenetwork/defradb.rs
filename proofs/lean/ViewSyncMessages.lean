@@ -65,6 +65,11 @@ The proofs:
 - `preimage_omits_signature`, `preimage_ne_empty_signature`, `*.preimage_sig`: the bytes a
   signature covers leave the `Signature` key out, are not the message with an empty signature
   written in, and do not depend on the signature;
+- `heard_binds_sender`, `heard_needs_signature`, `forged_sender_not_heard`: a message is heard
+  only when its signature is present and verifies over the preimage, its key derives its
+  `SenderID`, and that is the transport peer it came from; RED witness
+  `red_unbound_key_hears_forgery`: a check of the signature alone hears a peer that signs
+  with a key of its own under another node's `SenderID`;
 - `fetch_all`: asking from 0 and then from each reply's `next` returns every entry of the
   group exactly once, in index order.
 
@@ -73,6 +78,8 @@ Rust this stands for:
   `Signature`, which `Signer` follows) and
   `crates/database/p2p/src/message/docsync.rs` `DocSyncRequest`, `DocSyncReply`: the
   message shapes these follow;
+- `crates/database/pinc/src/serve.rs` `verify_signed_sender`: the binding of the key to the
+  `SenderID` and the transport peer, which `heard` follows;
 - `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the reply a signed push the receiver will not take gets;
 - planned: module `p2p::message::view` (planned) with `ViewPush`, `ViewPullAnswer`,
   `ViewGroupRequest`, `ViewGroupReply`, `ViewLeafSetRequest`, `ViewLeafSetReply`, the inline budget `VIEW_PUSH_INLINE_BUDGET`, and the
@@ -1335,5 +1342,73 @@ theorem LeafSetReply.preimage_sig (r : LeafSetReply) (g : ByteStr) :
       preimage r.toWire := by
   -- The signature is the one entry dropped.
   simp [preimage, LeafSetReply.toWire, List.filter, kSignature, kSet, kPubkey, kSender]
+
+/-! ## Whether a receiver hears a message: the signature, bound to the sender -/
+
+-- What checking a signature needs, as parameters: the signature check, and the peer ID a
+-- public key derives. Neither is proved here: they are the crypto library's.
+structure Crypto where
+  -- Whether a signature by a key verifies over some bytes' value.
+  verify : ByteStr → Wire → ByteStr → Bool
+  -- The peer ID a public key derives.
+  peerOf : ByteStr → Text
+
+-- Whether a receiver hears message `w` signed by `s` that arrived from transport peer `from`:
+-- the signature is there, verifies against the key over the preimage, the key derives the
+-- `SenderID`, and the `SenderID` is the peer it came from. Anything else is taken as never
+-- received.
+def heard (c : Crypto) (fromPeer : Text) (w : Wire) (s : Signer) : Bool :=
+  -- A signature, not an empty one.
+  !s.sig.val.isEmpty &&
+  -- That verifies over the bytes without the `Signature` key.
+  c.verify s.pubkey (preimage w) s.sig &&
+  -- A key that derives the sender's peer ID.
+  decide (c.peerOf s.pubkey = s.sender) &&
+  -- A sender that is the peer the message came from.
+  decide (s.sender = fromPeer)
+
+-- A heard message's key derives the peer it came from, and its `SenderID` names that peer.
+theorem heard_binds_sender (c : Crypto) (fromPeer : Text) (w : Wire) (s : Signer)
+    (h : heard c fromPeer w s = true) : c.peerOf s.pubkey = fromPeer ∧ s.sender = fromPeer := by
+  -- Each check passed.
+  simp only [heard, Bool.and_eq_true, decide_eq_true_eq] at h
+  -- The key derives the sender, which is the peer.
+  exact ⟨h.1.2.trans h.2, h.2⟩
+
+-- A heard message carries a signature that verifies over its preimage.
+theorem heard_needs_signature (c : Crypto) (fromPeer : Text) (w : Wire) (s : Signer)
+    (h : heard c fromPeer w s = true) :
+    s.sig.val ≠ [] ∧ c.verify s.pubkey (preimage w) s.sig = true := by
+  -- Each check passed.
+  simp only [heard, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at h
+  -- The first two are these.
+  exact ⟨h.1.1.1, h.1.1.2⟩
+
+-- A message whose key does not derive its `SenderID` is not heard, however well it is signed.
+theorem forged_sender_not_heard (c : Crypto) (fromPeer : Text) (w : Wire) (s : Signer)
+    (hf : c.peerOf s.pubkey ≠ s.sender) : heard c fromPeer w s = false := by
+  -- The key check fails.
+  simp [heard, hf]
+
+-- The check without the binding: the signature alone, as a receiver that skipped it would run.
+def heardSigOnly (c : Crypto) (w : Wire) (s : Signer) : Bool :=
+  -- A signature that verifies, and nothing about who holds the key.
+  !s.sig.val.isEmpty && c.verify s.pubkey (preimage w) s.sig
+
+-- RED (signature only): a peer that signs with a throwaway key of its own and names another
+-- node in `SenderID` is heard by a check of the signature alone, though its key derives
+-- neither that node nor, here, the `SenderID` it claims.
+theorem red_unbound_key_hears_forgery :
+    ∃ (c : Crypto) (w : Wire) (s : Signer),
+      heardSigOnly c w s = true ∧ c.peerOf s.pubkey ≠ s.sender ∧ heard c s.sender w s = false := by
+  -- Every signature verifies; every key derives the peer ID "a"; the message claims "b".
+  refine ⟨⟨fun _ _ _ => true, fun _ => ⟨[97], by decide⟩⟩, .null,
+    ⟨⟨[98], by decide⟩, ⟨[1], by decide⟩, ⟨[1], by decide⟩⟩, ?_, ?_, ?_⟩
+  -- The signature alone passes.
+  · rfl
+  -- The key derives "a", not "b".
+  · decide
+  -- The bound check does not hear it.
+  · decide
 
 end ViewSyncMessages
