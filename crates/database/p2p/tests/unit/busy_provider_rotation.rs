@@ -2,7 +2,7 @@ use super::*;
 use crate::sync::manager::BlockSyncCompletionTracker;
 
 struct Fixture {
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: Arc<DefraBlockstore>,
     root: Cid,
     child: Cid,
     completions: BlockSyncCompletionTracker,
@@ -78,13 +78,14 @@ async fn a_busy_reply_ends_the_window_at_once_as_busy_not_stalled() {
     let f = Fixture::new(&["remote-peer"], false).await;
     let started = crate::rt::time::Instant::now();
 
+    let mut context = f.alt_context();
     let outcome = poll_fetch_blocks(
         &f.root,
         &[f.child],
-        &f.transport,
-        &f.blockstore,
+        &DynTransport::from_transport(f.transport.clone()),
+        f.blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &f.alt_context(),
+        &mut context,
         ClosureDepth::initial(),
     )
     .await;
@@ -97,7 +98,7 @@ async fn a_busy_reply_ends_the_window_at_once_as_busy_not_stalled() {
 #[nuclei::test(start_paused = true)]
 async fn a_busy_provider_is_rotated_past_without_spending_stall_budget() {
     let f = Fixture::new(&["remote-peer"], true).await;
-    let context = f.alt_context();
+    let mut context = f.alt_context();
     let mut providers = ProviderRotation::new(context.providers());
     let health = crate::sync::coordinator::provider_health::ProviderHealth::default();
     let mut state = ProviderFetchState::new(&mut providers, &health, f.diagnostics.as_ref());
@@ -106,10 +107,10 @@ async fn a_busy_provider_is_rotated_past_without_spending_stall_budget() {
     let outcome = poll_fetch_blocks_rotating(
         &f.root,
         &[f.child],
-        &f.transport,
-        &f.blockstore,
+        &DynTransport::from_transport(f.transport.clone()),
+        f.blockstore.as_ref(),
         &mut state,
-        &context,
+        &mut context,
     )
     .await;
 
@@ -231,10 +232,10 @@ async fn a_shed_attempt_that_delivered_first_still_counts_its_progress() {
     let started = Instant::now();
 
     let outcome = fetch_dag_attempt(
-        &f.transport,
-        &f.blockstore,
+        &DynTransport::from_transport(f.transport.clone()),
+        f.blockstore.as_ref(),
         f.root,
-        &context,
+        &mut { context },
         &mut state,
         None,
     )

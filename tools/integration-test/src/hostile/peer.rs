@@ -134,10 +134,13 @@ impl HostilePeer {
         self.transport.local_peer_id().to_string()
     }
 
-    /// Push only `fragment`'s root, one PushLog, and return the node's reply.
-    /// The node then holds the root but not the blocks it links, so it keeps
-    /// a pending fetch for them until something serves the DAG.
-    pub async fn push_root(&self, fragment: &Fragment, collection_id: &str) -> PushLogReply {
+    /// Push the root bytes under the announced CID, which a hostile peer can lie about.
+    pub async fn push_root(
+        &self,
+        fragment: &Fragment,
+        announced: cid::Cid,
+        collection_id: &str,
+    ) -> PushLogReply {
         let bytes = fragment
             .blocks
             .iter()
@@ -146,7 +149,7 @@ impl HostilePeer {
             .expect("the fragment holds its root block");
         let request = PushLogRequest::new(
             fragment.doc_id.clone(),
-            fragment.root.to_bytes().into(),
+            announced.to_bytes().into(),
             collection_id.to_string(),
             fragment.creator.clone(),
             bytes.into(),

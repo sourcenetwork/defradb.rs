@@ -5,7 +5,6 @@
 use acp::nac::NodePermission;
 use identity::Did;
 use query::DocFetcher;
-use storage::corekv::Store;
 
 use super::{DocAcpError, DocumentRelationships, Result};
 
@@ -80,10 +79,7 @@ pub(super) struct RelationshipTarget {
     pub(super) managing_relations: Vec<String>,
 }
 
-impl<S> DocumentRelationships<S>
-where
-    S: Store + 'static,
-{
+impl DocumentRelationships {
     /// The requestor of a relationship change and what it targets, checked in
     /// Go's order: the change's node access, that document ACP is available,
     /// then `get-collection` (Go reads the collection as the caller), the
@@ -295,29 +291,23 @@ where
 
 /// One of Go's first three relationship checks, decided from the NAC state the
 /// transaction reads. The node's own identity is admitted, as outside one.
-async fn check_txn_node_permission<S>(
+async fn check_txn_node_permission(
     fetcher: &dyn DocFetcher,
-    database: &crate::DB<S>,
+    database: &crate::DB,
     actor: Option<&Did>,
     permission: NodePermission,
-) -> Result<()>
-where
-    S: Store + 'static,
-{
+) -> Result<()> {
     check_txn_collection_or_node_permission(fetcher, database, None, actor, permission).await
 }
 
 /// [`check_txn_node_permission`] scoped to `collection_id` when known.
-async fn check_txn_collection_or_node_permission<S>(
+async fn check_txn_collection_or_node_permission(
     fetcher: &dyn DocFetcher,
-    database: &crate::DB<S>,
+    database: &crate::DB,
     collection_id: Option<&str>,
     actor: Option<&Did>,
     permission: NodePermission,
-) -> Result<()>
-where
-    S: Store + 'static,
-{
+) -> Result<()> {
     if database.nac_manager().is_none() {
         return Ok(());
     }

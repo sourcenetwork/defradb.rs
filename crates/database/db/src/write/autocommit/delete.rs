@@ -5,11 +5,8 @@ use storage::corekv::OnCommit;
 
 type DeleteAttemptResult = (DocID, bool, Option<CommitArtifacts>);
 
-struct DeleteRetryAttempt<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+struct DeleteRetryAttempt {
+    db: Arc<DB>,
     collection_name: String,
     collection: Collection,
     doc_id: DocID,
@@ -18,11 +15,8 @@ where
     heads: super::base_heads::BaseHeads,
 }
 
-struct DeleteManyRetryAttempt<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+struct DeleteManyRetryAttempt {
+    db: Arc<DB>,
     collection_name: String,
     collection: Collection,
     doc_ids: Vec<DocID>,
@@ -31,10 +25,7 @@ where
     heads: super::base_heads::BaseHeads,
 }
 
-impl<S> storage::corekv::RetryAttemptFn for DeleteManyRetryAttempt<S>
-where
-    S: Store + 'static,
-{
+impl storage::corekv::RetryAttemptFn for DeleteManyRetryAttempt {
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -53,10 +44,7 @@ where
     }
 }
 
-impl<S> storage::corekv::RetryAttemptFn for DeleteRetryAttempt<S>
-where
-    S: Store + 'static,
-{
+impl storage::corekv::RetryAttemptFn for DeleteRetryAttempt {
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -75,10 +63,7 @@ where
     }
 }
 
-impl<S> AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitMutator {
     pub(super) async fn delete_with_resolved_inputs(
         &self,
         context: &RequestContext,
@@ -261,7 +246,7 @@ where
     async fn run_delete_attempt(
         &self,
         retry: &mut dyn storage::corekv::RetryTxn,
-        attempt: &DeleteRetryAttempt<S>,
+        attempt: &DeleteRetryAttempt,
     ) -> query::error::Result<(DocID, Option<CommitArtifacts>)> {
         let io = retry
             .begin_attempt_io()
@@ -507,7 +492,7 @@ where
     async fn run_delete_many_attempt(
         &self,
         retry: &mut dyn storage::corekv::RetryTxn,
-        attempt: &DeleteManyRetryAttempt<S>,
+        attempt: &DeleteManyRetryAttempt,
     ) -> query::error::Result<Vec<DeleteAttemptResult>> {
         let io = retry
             .begin_attempt_io()

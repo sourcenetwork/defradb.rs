@@ -97,7 +97,7 @@ wakes nobody (`Red_CounterNoWake`).
 
 | Question | Answer | Evidence |
 |---|---|---|
-| Delivery | At most once, with the loss signalled: an overflow ends the stream before any result queued behind it. | `crates/surfaces/http/tests/graphql_sse_recovery.rs` `overflow_ends_the_graphql_stream_before_a_queued_result`; `SseDelivery` `INV_DetectedLossEnds` |
+| Delivery | At most once, with the loss signalled: an overflow ends the stream before any result queued behind it. | `crates/surfaces/http/tests/integration/graphql_sse_recovery.rs` `overflow_ends_the_graphql_stream_before_a_queued_result`; `SseDelivery` `INV_DetectedLossEnds` |
 | Duplicates | TBD, as for the event bus it is built on. | none yet |
 | Order within a collection | Commit-receipt order, as the event bus. | `EventOrder.tla` `Ordered`, `INV_CommitOrder` |
 | Order across collections | Not stated. | none |
@@ -147,13 +147,13 @@ plain `Select`, views included (`#4909`), and fails the subscription when the lo
 
 | Question | Answer | Evidence |
 |---|---|---|
-| Delivery | A lossless invalidation, not a revision stream: the changed documents' state is written first, then the reader is woken. Revisions of one document coalesce into one pending entry. | `crates/foundation/events/tests/document_changes.rs` `history_revisions_coalesce_without_changing_raw_events`, `publishing_races_with_draining_without_losing_a_wake` |
-| Duplicates | Each published update is counted in exactly one batch; a document is reported again only for a later update. | `crates/foundation/events/tests/document_changes.rs` `publishing_races_with_draining_without_losing_a_wake` (10 000 published, 10 000 counted), `distinct_document_overflow_is_one_bounded_resync_then_recovers` |
+| Delivery | A lossless invalidation, not a revision stream: the changed documents' state is written first, then the reader is woken. Revisions of one document coalesce into one pending entry. | `crates/foundation/events/tests/integration/document_changes.rs` `history_revisions_coalesce_without_changing_raw_events`, `publishing_races_with_draining_without_losing_a_wake` |
+| Duplicates | Each published update is counted in exactly one batch; a document is reported again only for a later update. | `crates/foundation/events/tests/integration/document_changes.rs` `publishing_races_with_draining_without_losing_a_wake` (10 000 published, 10 000 counted), `distinct_document_overflow_is_one_bounded_resync_then_recovers` |
 | Order within a collection | Not a sequence: a wake-up names documents, not an order. | none |
 | Order across collections | Not stated. | none |
 | Restart | Nothing survives. | `proofs/survey/events.md` (live-only) |
-| Resubscription | Subscribe, then read; a subscription filtered to collections is woken only by them. | `crates/foundation/events/tests/document_changes.rs` `collection_scope_ignores_other_collections`; `ChangeDelivery.tla` `Red_ReadBeforeSubscribe` |
-| Gap detection | Too many distinct pending documents clear the set and set `resync_required`, once, with a wake-up. | `crates/foundation/events/tests/document_changes.rs` `distinct_document_overflow_is_one_bounded_resync_then_recovers` |
+| Resubscription | Subscribe, then read; a subscription filtered to collections is woken only by them. | `crates/foundation/events/tests/integration/document_changes.rs` `collection_scope_ignores_other_collections`; `ChangeDelivery.tla` `Red_ReadBeforeSubscribe` |
+| Gap detection | Too many distinct pending documents clear the set and set `resync_required`, once, with a wake-up. | `crates/foundation/events/tests/integration/document_changes.rs` `distinct_document_overflow_is_one_bounded_resync_then_recovers` |
 | Combination | Supported: the recommended wake-up source for the pattern above. P2P merges feed it through the same `Update` event as local writes (`Message::as_update`); a test through a merge is TBD. | `ChangeDelivery.tla` `MC_ChangeDelivery_Green_Coalescing.cfg`, `Red_WakeBeforeState` |
 
 ### Arrival journal (`_documentArrivals`)

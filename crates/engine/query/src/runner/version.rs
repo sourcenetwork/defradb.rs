@@ -16,7 +16,6 @@ use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
 use crate::fetcher::{AnchoredDocument, HistoricalAnchor};
 use crate::mapper::{Requestable, Select};
-use crate::txn::TransactionRegistry;
 
 use super::chunk_access::ChunkReads;
 use super::plan;
@@ -29,11 +28,7 @@ struct HistoricalRelations<'query> {
     reader: Option<&'query Did>,
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     ///
     /// Reconstructs the document as it existed at the specified commit CID
     /// by walking the merkle DAG backwards and replaying CRDT deltas.
@@ -214,15 +209,10 @@ where
 
         let documents = if let Some(ref filter) = select.filter {
             let mut filtered = Vec::with_capacity(documents.len());
+            let inputs = crate::document::filter_mapping(&collection, filter);
             for (document, cid) in documents {
-                let json_obj = JsonValue::Object(
-                    document
-                        .to_map()
-                        .map_err(|err| QueryError::internal(err.to_string()))?
-                        .into_iter()
-                        .collect(),
-                );
-                if filter.matches_json_object(&json_obj)? {
+                let row = crate::document::document_to_plan_doc(&document, &inputs)?;
+                if filter.matches(row.fields(), &inputs)? {
                     filtered.push((document, cid));
                 }
             }
@@ -280,7 +270,7 @@ where
                 } else if field_name == "_deleted" {
                     JsonValue::Bool(document.is_deleted())
                 } else if let Some(nv) = document.get(field_name) {
-                    crate::json_convert::normal_value_to_json(nv).unwrap_or(JsonValue::Null)
+                    crate::json_convert::normal_value_to_json(nv)?
                 } else {
                     JsonValue::Null
                 };
@@ -562,7 +552,7 @@ where
                 }
             }
         };
-        let mut object = self.render_document_fields(&related, select);
+        let mut object = self.render_document_fields(&related, select)?;
         for field in &select.fields {
             if let Requestable::Select(nested) = field {
                 if nested.field.name == "_version" {

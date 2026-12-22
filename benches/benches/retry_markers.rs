@@ -16,7 +16,7 @@ mod common;
 const DOCUMENT_COUNTS: [usize; 3] = [1, 10, 100];
 const REPLICATOR_COUNTS: [usize; 2] = [1, 4];
 
-async fn fixture(replicators: usize) -> Peerstore<RegolithStore> {
+async fn fixture(replicators: usize) -> Peerstore {
     let peerstore = Peerstore::new(Arc::new(RegolithStore::in_memory().unwrap()));
     for peer in 0..replicators {
         peerstore

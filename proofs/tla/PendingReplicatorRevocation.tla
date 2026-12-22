@@ -8,6 +8,9 @@
 \* prepare_grant_fallback, answer_grant_input; crates/surfaces/p2p-adapter/src/pinc_peer/peer.rs
 \* PincPeer::assemble; crates/database/p2p/src/sync/coordinator/access.rs is_registered_replicator.
 \* Admission: crates/database/p2p/src/sync/coordinator/event_handler/pushlog.rs handle_two_stream_request.
+\* Queue: crates/database/p2p/src/sync/replication/handlers.rs handle_block_received, process_merge_batch.
+\* Redrive: crates/database/db/src/merge/merge_handler/dispatch.rs redrive_deferred, which reaches
+\* check_replicator_grant again in its fresh transaction.
 EXTENDS Naturals
 \* Stale keeps ingress trust; Unvalidated rechecks but omits commit validation.
 CONSTANTS Mode

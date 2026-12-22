@@ -11,37 +11,23 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use blockstore::Blockstore;
 use p2p::sync::SyncCoordinator;
-use p2p::transport::P2PTransport;
 
 use crate::merge::governance::{RedrivenMerge, RedrivenMergeSink};
 
-pub struct SyncRedrivenSink<B, T>
-where
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
-    T: P2PTransport + 'static,
-{
-    sync: Arc<SyncCoordinator<B, T>>,
+pub struct SyncRedrivenSink {
+    sync: Arc<SyncCoordinator>,
 }
 
-impl<B, T> SyncRedrivenSink<B, T>
-where
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
-    T: P2PTransport + 'static,
-{
-    pub fn new(sync: Arc<SyncCoordinator<B, T>>) -> Self {
+impl SyncRedrivenSink {
+    pub fn new(sync: Arc<SyncCoordinator>) -> Self {
         Self { sync }
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B, T> RedrivenMergeSink for SyncRedrivenSink<B, T>
-where
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
-    T: P2PTransport + 'static,
-{
+impl RedrivenMergeSink for SyncRedrivenSink {
     async fn forward(&self, merged: RedrivenMerge) {
         if !merged.collection_id.is_empty() {
             if let Err(error) = self

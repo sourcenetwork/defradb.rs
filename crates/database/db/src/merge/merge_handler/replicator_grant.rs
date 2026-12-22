@@ -31,11 +31,7 @@ impl<'request, 'metadata> ReplicatorDecision<'request, 'metadata> {
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     pub(super) async fn check_replicator_grant(
         &self,
         systemstore: &NamespaceView,
@@ -63,7 +59,7 @@ where
         if metadata.is_explicit_replicator && metadata.explicit_replay_authorization.is_none() {
             let peerstore = systemstore.sibling(storage::namespace::Namespace::Peerstore);
             metadata.is_explicit_replicator = match metadata.sender_peer {
-                Some(peer) => storage::stores::Peerstore::<S>::replicator_in(&peerstore, peer)
+                Some(peer) => storage::stores::Peerstore::replicator_in(&peerstore, peer)
                     .await
                     .map_err(crate::Error::from)?
                     .map(|bytes| p2p::ReplicatorInfo::from_bytes(&bytes))

@@ -43,8 +43,9 @@ fn schema() -> CollectionVersion {
     parsed(&events_sdl(""))
 }
 
-pub(super) async fn seeded_db() -> Arc<DB<CountingStore<RegolithStore>>> {
-    let db = Arc::new(DB::new(CountingStore::new(RegolithStore::in_memory().unwrap())).unwrap());
+pub(super) async fn seeded_db() -> (Arc<DB>, Arc<CountingStore<RegolithStore>>) {
+    let store = Arc::new(CountingStore::new(RegolithStore::in_memory().unwrap()));
+    let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), &events_sdl(""))
         .await
         .unwrap();
@@ -64,15 +65,15 @@ pub(super) async fn seeded_db() -> Arc<DB<CountingStore<RegolithStore>>> {
         .create_many("Events", docs)
         .await
         .unwrap();
-    db
+    (db, store)
 }
 
-async fn point_gets_for(db: &Arc<DB<CountingStore<RegolithStore>>>, filter: &str) -> usize {
+async fn point_gets_for(db: &Arc<DB>, store: &CountingStore<RegolithStore>, filter: &str) -> usize {
     let runner = query::QueryRunner::with_provider(
         LensedAutoCommitFetcher::new(db.clone()),
         db::DbCollectionProvider::new_arc(db.clone()),
     );
-    let before = db.store().point_gets();
+    let before = store.point_gets();
     let response = runner
         .execute(QueryRequest::new(format!(
             "query {{ Events(filter: {filter}) {{ hour }} }}"
@@ -89,14 +90,19 @@ async fn point_gets_for(db: &Arc<DB<CountingStore<RegolithStore>>>, filter: &str
         "{filter} must match one hour's documents"
     );
     assert!(rows.iter().all(|row| row["hour"] == "h007"));
-    db.store().point_gets() - before
+    store.point_gets() - before
 }
 
 #[test]
 fn equality_on_a_shared_field_does_not_outrank_a_selective_index() {
     workers::block_on(async {
-        let db = seeded_db().await;
-        let gets = point_gets_for(&db, r#"{market: {_eq: "zcat"}, hour: {_eq: "h007"}}"#).await;
+        let (db, store) = seeded_db().await;
+        let gets = point_gets_for(
+            &db,
+            &store,
+            r#"{market: {_eq: "zcat"}, hour: {_eq: "h007"}}"#,
+        )
+        .await;
         assert!(
             gets <= PER_HOUR * 8,
             "a filter matching {PER_HOUR} of {COLLECTION_SIZE} documents performed {gets} point \
@@ -110,9 +116,10 @@ fn equality_on_a_shared_field_does_not_outrank_a_selective_index() {
 #[test]
 fn a_range_on_a_selective_field_outranks_equality_on_a_shared_field() {
     workers::block_on(async {
-        let db = seeded_db().await;
+        let (db, store) = seeded_db().await;
         let gets = point_gets_for(
             &db,
+            &store,
             r#"{market: {_eq: "zcat"}, hour: {_ge: "h007", _le: "h007"}}"#,
         )
         .await;
@@ -132,7 +139,7 @@ fn exclusive_range_estimate_skips_duplicate_boundary_keys() {
         use query::planner::index_selection::{IndexScanParams, IndexScanType};
         use query::DocFetcher;
         use storage::index::Bound;
-        let db = seeded_db().await;
+        let (db, store) = seeded_db().await;
         let fetcher = LensedAutoCommitFetcher::new(db.clone());
         let params = IndexScanParams {
             index_name: "Events_market_ASC".into(),
@@ -147,12 +154,12 @@ fn exclusive_range_estimate_skips_duplicate_boundary_keys() {
             value_filter: None,
             cursor_seek: None,
         };
-        let before = db.store().keys_read();
+        let before = store.keys_read();
         let count = fetcher
             .estimate_index_scan("Events", &params, 1)
             .await
             .unwrap();
-        let reads = db.store().keys_read() - before;
+        let reads = store.keys_read() - before;
         assert_eq!(count, Some(0));
         assert!(reads <= 1, "cap=1 read {reads} index keys");
     })
@@ -198,7 +205,7 @@ fn estimation_work_shrinks_after_a_selective_candidate() {
         use query::planner::index_selection::{
             estimate_filter_indexes, select_best_index_with_estimates, ESTIMATE_CAP,
         };
-        let db = seeded_db().await;
+        let (db, store) = seeded_db().await;
         let fetcher = LensedAutoCommitFetcher::new(db.clone());
         let mut collection = schema();
         // Put the selective equality first so it establishes the competing budget.
@@ -227,11 +234,11 @@ fn estimation_work_shrinks_after_a_selective_candidate() {
             ))
             .unwrap();
             let filter = selects[0].filter.as_ref().unwrap();
-            let before = db.store().keys_read();
+            let before = store.keys_read();
             let counts = estimate_filter_indexes(&fetcher, &collection, filter)
                 .await
                 .unwrap();
-            let keys = db.store().keys_read() - before;
+            let keys = store.keys_read() - before;
             assert!(
                 keys <= max_keys,
                 "estimate read {keys} keys, budget {max_keys}"
@@ -257,8 +264,8 @@ fn empty_in_probes_share_the_estimation_budget() {
     workers::block_on(async {
         use query::planner::index_selection::{IndexScanParams, IndexScanType};
         use query::DocFetcher;
-        let db =
-            Arc::new(DB::new(CountingStore::new(RegolithStore::in_memory().unwrap())).unwrap());
+        let store = Arc::new(CountingStore::new(RegolithStore::in_memory().unwrap()));
+        let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
         let sdl = r#"type Events {
             market: String @index(name: "Events_market_ASC")
             hour: String @index(name: "Events_hour_ASC")
@@ -280,12 +287,12 @@ fn empty_in_probes_share_the_estimation_budget() {
             cursor_seek: None,
         };
         for cap in [0, 1, 10] {
-            let before = db.store().point_gets();
+            let before = store.point_gets();
             let count = fetcher
                 .estimate_index_scan("Events", &params, cap)
                 .await
                 .unwrap();
-            let gets = db.store().point_gets() - before;
+            let gets = store.point_gets() - before;
             assert_eq!(count, Some(cap));
             assert!(gets <= cap as usize + 3, "cap={cap} performed {gets} reads");
         }
@@ -299,7 +306,7 @@ fn empty_in_probes_share_the_estimation_budget() {
                 1000
             ],
         };
-        let before = db.store().point_gets();
+        let before = store.point_gets();
         assert_eq!(
             fetcher
                 .estimate_index_scan("Events", &params, 10)
@@ -307,7 +314,7 @@ fn empty_in_probes_share_the_estimation_budget() {
                 .unwrap(),
             Some(10)
         );
-        assert!(db.store().point_gets() - before <= 13);
+        assert!(store.point_gets() - before <= 13);
     })
     .unwrap()
 }
@@ -319,7 +326,7 @@ fn an_in_scan_yields_across_its_values() {
     workers::block_on(async {
         use query::planner::index_selection::{IndexScanParams, IndexScanType};
         use query::DocFetcher;
-        let db = seeded_db().await;
+        let (db, _store) = seeded_db().await;
         let fetcher = DbDocFetcher::new(db.new_txn(true).await.unwrap());
         let params = IndexScanParams {
             index_name: "Events_hour_ASC".into(),
@@ -349,7 +356,7 @@ fn an_or_scan_yields_across_its_branches() {
     workers::block_on(async {
         use query::planner::index_selection::{IndexScanParams, IndexScanType};
         use query::DocFetcher;
-        let db = seeded_db().await;
+        let (db, _store) = seeded_db().await;
         let fetcher = DbDocFetcher::new(db.new_txn(true).await.unwrap());
         let params = IndexScanParams {
             index_name: "Events_hour_ASC".into(),
@@ -380,7 +387,7 @@ fn an_or_scan_yields_across_its_branches() {
 fn empty_or_branches_yield_in_every_fetcher() {
     workers::block_on(async {
         use query::planner::index_selection::{IndexScanParams, IndexScanType};
-        let db = seeded_db().await;
+        let (db, _store) = seeded_db().await;
         let params = IndexScanParams {
             index_name: "Events_hour_ASC".into(),
             scan_type: IndexScanType::OrScan {
@@ -424,7 +431,7 @@ fn index_resolution_shares_the_scan_budget() {
     workers::block_on(async {
         use query::planner::index_selection::{IndexScanParams, IndexScanType};
         use query::DocFetcher;
-        let db = seeded_db().await;
+        let (db, _store) = seeded_db().await;
         let fetcher = DbDocFetcher::new(db.new_txn(true).await.unwrap());
         let params = IndexScanParams {
             index_name: "Events_market_ASC".into(),
@@ -449,8 +456,8 @@ fn index_resolution_shares_the_scan_budget() {
 #[test]
 fn ordered_composite_page_streams_only_matching_documents() {
     workers::block_on(async {
-        let db =
-            Arc::new(DB::new(CountingStore::new(RegolithStore::in_memory().unwrap())).unwrap());
+        let store = Arc::new(CountingStore::new(RegolithStore::in_memory().unwrap()));
+        let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
         db.add_collection(
             &defra_core::RequestContext::ambient(),
             r#"type Events @index(name: "Events_scope_seq", unique: true, includes: [{field: "market"}, {field: "hour"}, {field: "seq"}]) {
@@ -479,7 +486,7 @@ fn ordered_composite_page_streams_only_matching_documents() {
             LensedAutoCommitFetcher::new(db.clone()),
             db::DbCollectionProvider::new_arc(db.clone()),
         );
-        let before = db.store().point_gets();
+        let before = store.point_gets();
         let response = runner
             .execute(QueryRequest::new(
                 r#"{
@@ -496,7 +503,7 @@ fn ordered_composite_page_streams_only_matching_documents() {
             .map(|row| row["seq"].as_i64().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(values, [990, 989, 988, 987, 986]);
-        let reads = db.store().point_gets() - before;
+        let reads = store.point_gets() - before;
         assert!(
             reads < COLLECTION_SIZE * 2,
             "page performed {reads} point reads"

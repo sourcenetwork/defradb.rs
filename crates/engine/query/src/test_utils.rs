@@ -13,7 +13,6 @@ use std::sync::Arc;
 use crate::error::{Result, TransactionError};
 use crate::fetcher::{DocFetcher, FetchByIdsResult};
 use crate::txn::{SharedTurn, TransactionContext, TransactionHandle, TransactionRegistry, TxnJob};
-use storage::corekv::MaybeSend;
 
 /// A collection defining `fields` as last-write-wins scalars.
 pub fn test_collection(fields: &[&str]) -> schema::CollectionVersion {
@@ -243,29 +242,23 @@ impl TransactionRegistry for MockTxnRegistry {
 
     /// Runs the job inline on the caller's task: a mock has no owner to
     /// queue on, so it does not order concurrent requests.
-    async fn run<T>(
+    async fn run_erased(
         &self,
         handle: &TransactionHandle,
         _timeout: Option<std::time::Duration>,
-        job: TxnJob<T>,
-    ) -> crate::Result<T>
-    where
-        T: MaybeSend + 'static,
-    {
+        job: TxnJob<crate::txn::TxnOutput>,
+    ) -> crate::Result<crate::txn::TxnOutput> {
         let ctx = self.transactions.get(handle.as_str()).ok_or_else(|| {
             TransactionError::not_found(format!("transaction '{}' not found", handle))
         })?;
         Ok(job(&mut SharedTurn(ctx)).await)
     }
 
-    async fn read<T>(
+    async fn read_erased(
         &self,
         _timeout: Option<std::time::Duration>,
-        job: TxnJob<T>,
-    ) -> crate::Result<T>
-    where
-        T: MaybeSend + 'static,
-    {
+        job: TxnJob<crate::txn::TxnOutput>,
+    ) -> crate::Result<crate::txn::TxnOutput> {
         let id = self.counter.fetch_add(1, Ordering::SeqCst);
         let ctx: Arc<dyn TransactionContext> = Arc::new(MockTxnContext::new(
             format!("read-{}", id),

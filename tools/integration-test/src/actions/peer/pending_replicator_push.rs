@@ -57,6 +57,7 @@ impl Op for PendingReplicatorPush {
             )]),
             self.version_id.as_str(),
             &author(0x11),
+            1,
         ));
         let release = Arc::new(Event::new());
         let edge = edge::testing::edge();
@@ -74,7 +75,7 @@ impl Op for PendingReplicatorPush {
             )
             .await
             .map_err(failed)?;
-            let reply = peer.push_root(&fragment, self.collection_id.as_str()).await;
+            let reply = peer.push_root(&fragment, fragment.root, self.collection_id.as_str()).await;
             if let Some(error) = reply.err_message {
                 return Err(Failure::operation(error));
             }
@@ -100,7 +101,7 @@ impl Op for PendingReplicatorPush {
             }
             let blocks = DefraBlockstore::new(db.store().clone(), true).placed_on(db.pool());
             release.set();
-            let outcome = workers::timeout(Duration::from_secs(30), async {
+            let outcome = workers::timeout(Duration::from_secs(120), async {
                 loop {
                     let mut complete = true;
                     for (cid, _) in &fragment.blocks {
@@ -112,13 +113,30 @@ impl Op for PendingReplicatorPush {
                     edge.sleep(Duration::from_millis(20)).await;
                 }
                 if self.revoke {
-                    let initial = p2p.sync_status().await.map_err(failed)?
-                        ["pending_dag_retry_dispatched"]
-                        .as_u64()
-                        .unwrap_or(0);
+                    // A claim is counted before its merge runs, so one claim
+                    // proves nothing. Wait for a second claim after the DAG
+                    // completed: retries are spaced by backoff, so the first
+                    // post-completion attempt has decided by then. A root
+                    // that merged or left the pending set has decided too.
+                    let dispatched = || async {
+                        Ok::<_, Failure>(
+                            p2p.sync_status().await.map_err(failed)?["pending_dag_retry_dispatched"]
+                                .as_u64()
+                                .unwrap_or(0),
+                        )
+                    };
+                    let initial = dispatched().await?;
                     loop {
-                        let status = p2p.sync_status().await.map_err(failed)?;
-                        if status["pending_dag_retry_dispatched"].as_u64().unwrap_or(0) > initial {
+                        if blocks.is_merged(&fragment.root).await.map_err(failed)? {
+                            break;
+                        }
+                        let still_pending = pending
+                            .load_all()
+                            .await
+                            .map_err(failed)?
+                            .iter()
+                            .any(|(cid, _)| *cid == fragment.root);
+                        if !still_pending || dispatched().await? >= initial + 2 {
                             break;
                         }
                         edge.sleep(Duration::from_millis(20)).await;

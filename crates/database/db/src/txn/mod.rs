@@ -14,7 +14,7 @@ use schema::CollectionVersion;
 use std::sync::Arc;
 
 use crate::index::vector::engine::diskann::CodeCaches;
-use storage::corekv::{IterOptions, Key, OnAbort, OnCommit, Store};
+use storage::corekv::{IterOptions, Key, OnAbort, OnCommit};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVersionKey};
 
 mod attempt;
@@ -28,12 +28,102 @@ pub(crate) mod owner;
 pub mod registry;
 #[cfg(test)]
 mod version_scan_tests;
+mod view_acp;
+
+pub use view_acp::ViewAcpRegistrationInput;
 
 /// How many version index keys `DbTxn::collection_id_from_indexes` reads
 /// before it lets other tasks on the worker run.
 const VERSION_SCAN_YIELD_EVERY: u32 = 256;
 
+/// Resolve a registered name through this transaction, including legacy names
+/// that contain the definition instead of its version ID.
+pub(crate) async fn load_collection_definition(
+    systemstore: &NamespaceView,
+    name: &str,
+) -> Result<Option<CollectionVersion>> {
+    let Some(mapping) = systemstore
+        .get(&CollectionNameKey::new(name).bytes())
+        .await?
+    else {
+        return Ok(None);
+    };
+    let definition = match std::str::from_utf8(&mapping) {
+        Ok(version_id) if !version_id.starts_with('{') => {
+            let Some(data) = systemstore
+                .get(&CollectionKey::new(version_id).bytes())
+                .await?
+            else {
+                tracing::warn!(
+                    collection_name = %name,
+                    version_id = %version_id,
+                    "Collection version_id found but definition missing"
+                );
+                return Ok(None);
+            };
+            data
+        }
+        _ => mapping,
+    };
+    let mut schema = serde_json::from_slice(&definition).map_err(|error| {
+        Error::collection_schema_json(
+            format!("failed to deserialize schema for collection '{}'", name),
+            error,
+        )
+    })?;
+    populate_collection_root_id(systemstore, &mut schema).await?;
+    Ok(Some(schema))
+}
+
 pub(crate) struct ProjectionInputs(pub query::prepared::PreparedInputMemo);
+
+pub(crate) const VIEW_ACP_CLEANING_PREFIX: &[u8] = b"cleaning:";
+pub(crate) const VIEW_ACP_CLEANED_PREFIX: &[u8] = b"cleaned:";
+pub(crate) const VIEW_ACP_REGISTERED_PREFIX: &str = "registered:";
+
+pub(crate) type ViewAcpCleanupToken = u128;
+
+pub(crate) fn view_acp_durable_token(id: u64) -> ViewAcpCleanupToken {
+    // The high word keeps durable IDs distinct from every legacy u64 token.
+    (1u128 << 64) + u128::from(id)
+}
+
+#[derive(Clone)]
+pub(crate) struct ViewAcpCleanupClaim {
+    pub(crate) token: ViewAcpCleanupToken,
+    pub(crate) event: Arc<regolith::sync::Event>,
+}
+
+pub(crate) fn view_acp_cleanup_value(token: ViewAcpCleanupToken) -> Vec<u8> {
+    let mut value = VIEW_ACP_CLEANING_PREFIX.to_vec();
+    value.extend_from_slice(token.to_string().as_bytes());
+    value
+}
+
+pub(crate) fn view_acp_cleaned_value(token: ViewAcpCleanupToken) -> Vec<u8> {
+    let mut value = VIEW_ACP_CLEANED_PREFIX.to_vec();
+    value.extend_from_slice(token.to_string().as_bytes());
+    value
+}
+
+pub(crate) fn view_acp_cleanup_token(value: &[u8]) -> Option<ViewAcpCleanupToken> {
+    std::str::from_utf8(value.strip_prefix(VIEW_ACP_CLEANING_PREFIX)?)
+        .ok()?
+        .parse()
+        .ok()
+}
+
+/// Whether `error` leaves the attempt's commit possibly landed.
+pub(crate) fn may_have_committed(error: &Error) -> bool {
+    let storage = match error {
+        Error::Storage(error) | Error::Datastore(datastore::Error::Storage(error)) => error,
+        _ => return false,
+    };
+    matches!(
+        storage.commit_outcome(),
+        Some(defra_core::CommitOutcome::Indeterminate)
+    )
+}
 
 /// Bind the request's context and prepared inputs to `view` for the host's
 /// document projector. Without a projector the view is returned as it is: a
@@ -91,8 +181,80 @@ pub(crate) struct OwedAcpRegistration {
     acp: Arc<dyn acp::DocumentACP>,
     creator: identity::Did,
     request_bearer_token: Option<String>,
+    request_bearer_bound: bool,
     shared_transport_sentinel: Option<defra_core::SharedTransportSentinel>,
     schemas: Vec<CollectionVersion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub(crate) struct RegisteredAcpObject {
+    policy_id: String,
+    resource: String,
+    object_id: String,
+}
+
+impl RegisteredAcpObject {
+    pub(crate) fn object_id(&self) -> &str {
+        &self.object_id
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ViewRegistrationEvidence {
+    pub(crate) created: Vec<RegisteredAcpObject>,
+    pub(crate) unattributed: Vec<RegisteredAcpObject>,
+    pub(crate) receipts: Vec<(RegisteredAcpObject, acp::VeraRegistrationReceipt)>,
+    pub(crate) handoffs: Vec<acp::ViewRegistrationHandoff>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ViewRegistrationIntent {
+    pub(crate) id: acp::AppAttemptId,
+    pub(crate) objects: Vec<RegisteredAcpObject>,
+    pub(crate) handoff: Option<acp::ViewRegistrationHandoff>,
+    #[serde(default)]
+    pub(crate) dispatch: Option<ViewRegistrationPhase>,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum ViewRegistrationPhase {
+    Planned(acp::ViewJournalId),
+    Released(acp::ViewJournalId),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ViewRegistrationCheckpointKey {
+    ActionBatch(u64),
+    Standalone(u64),
+}
+
+pub(crate) struct ViewRegistrationDispatch {
+    pub(crate) db: Arc<crate::database::DB>,
+    pub(crate) key: ViewRegistrationCheckpointKey,
+}
+
+pub(crate) trait ViewRegistrationCheckpoint<Future>:
+    FnOnce(
+    Vec<RegisteredAcpObject>,
+    Vec<acp::ViewRegistrationAttempt>,
+    Option<acp::ViewJournalId>,
+) -> Future
+{
+}
+
+impl<Checkpoint, Future> ViewRegistrationCheckpoint<Future> for Checkpoint where
+    Checkpoint: FnOnce(
+        Vec<RegisteredAcpObject>,
+        Vec<acp::ViewRegistrationAttempt>,
+        Option<acp::ViewJournalId>,
+    ) -> Future
+{
+}
+
+/// A registration that failed, with its evidence kept for cleanup.
+pub(crate) struct PartialRegistration {
+    pub(crate) error: Error,
+    pub(crate) evidence: ViewRegistrationEvidence,
 }
 
 impl OwedAcpRegistration {
@@ -105,19 +267,85 @@ impl OwedAcpRegistration {
             .collect()
     }
 
+    fn new(
+        context: &defra_core::RequestContext,
+        acp: Arc<dyn acp::DocumentACP>,
+        creator: identity::Did,
+        schemas: Vec<CollectionVersion>,
+    ) -> Self {
+        let request_bearer_token = context.bearer_token_for(creator.as_str());
+        Self {
+            acp,
+            creator,
+            request_bearer_token,
+            request_bearer_bound: context.bearer_names_request(),
+            shared_transport_sentinel: context.shared_transport_sentinel().cloned(),
+            schemas,
+        }
+    }
+
+    fn has_work(&self) -> bool {
+        self.shared_transport_sentinel.is_some()
+            || self
+                .schemas
+                .iter()
+                .any(|schema| schema.is_branchable && schema.policy.is_some())
+    }
+
+    fn matches_schemas(&self, schemas: &[CollectionVersion]) -> bool {
+        view_acp::same_registration_schemas(&self.schemas, schemas)
+    }
+
     pub(crate) async fn run(self) -> Result<()> {
-        let creator = self.creator;
-        let schemas = self.schemas;
-        let restoration = self.shared_transport_sentinel;
-        acp::with_request_bearer(
-            &self.acp,
+        self.run_registration(None, |_, _, _| std::future::ready(Ok(())))
+            .await
+            .map(|_| ())
+            .map_err(|partial| partial.error)
+    }
+
+    /// [`Self::run`], preserving the provider's attribution on either outcome.
+    pub(crate) async fn run_keeping_prefix<Checkpoint, Future>(
+        self,
+        dispatch: &dyn acp::ViewRegistrationDispatch,
+        checkpoint: Checkpoint,
+    ) -> std::result::Result<ViewRegistrationEvidence, Box<PartialRegistration>>
+    where
+        Checkpoint: ViewRegistrationCheckpoint<Future>,
+        Future: std::future::Future<Output = Result<()>>,
+    {
+        self.run_registration(Some(dispatch), checkpoint).await
+    }
+
+    async fn run_registration<Checkpoint, Future>(
+        self,
+        dispatch: Option<&dyn acp::ViewRegistrationDispatch>,
+        checkpoint: Checkpoint,
+    ) -> std::result::Result<ViewRegistrationEvidence, Box<PartialRegistration>>
+    where
+        Checkpoint: ViewRegistrationCheckpoint<Future>,
+        Future: std::future::Future<Output = Result<()>>,
+    {
+        let OwedAcpRegistration {
+            acp,
+            creator,
+            request_bearer_token,
+            request_bearer_bound,
+            shared_transport_sentinel: restoration,
+            schemas,
+        } = self;
+        let request = view_acp_request_context(
             Some(creator.to_string()),
-            self.request_bearer_token,
-            |acp| async move {
+            request_bearer_token,
+            request_bearer_bound,
+        );
+        let acp = acp::bound_to_request(&acp, &request);
+        request
+            .mirror(async move {
                 // Each collection is decided first, then those still owed are
                 // registered together: an external provider applies them as
                 // one list. One that two schemas name is registered once.
                 let mut owed: Vec<acp::AcpObject<'_>> = Vec::new();
+                let mut registered = Vec::new();
                 for schema in &schemas {
                     if let Some(query) = &restoration {
                         let matching = schemas.len() == 1
@@ -127,9 +355,18 @@ impl OwedAcpRegistration {
                             && schema.policy.as_ref().is_some_and(|policy| {
                                 policy.id == query.policy && policy.resource_name == query.resource
                             });
-                        if !matching || !acp.verify_transport_sentinel(query).await? {
-                            return Err(acp::Error::PermissionDenied(
-                                "shared transport sentinel evidence does not match".into(),
+                        let verified =
+                            acp.verify_transport_sentinel(query)
+                                .await
+                                .map_err(|error| {
+                                    (Error::from(error), ViewRegistrationEvidence::default())
+                                })?;
+                        if !matching || !verified {
+                            return Err((
+                                Error::from(acp::Error::PermissionDenied(
+                                    "shared transport sentinel evidence does not match".into(),
+                                )),
+                                ViewRegistrationEvidence::default(),
                             ));
                         }
                         continue;
@@ -139,23 +376,154 @@ impl OwedAcpRegistration {
                         Some(&creator),
                         schema,
                     )
-                    .await?
+                    .await
+                    .map_err(|error| (Error::from(error), ViewRegistrationEvidence::default()))?
                     {
                         if !owed.contains(&object) {
                             owed.push(object);
+                            registered.push(RegisteredAcpObject {
+                                policy_id: object.policy_id.to_owned(),
+                                resource: object.resource.to_owned(),
+                                object_id: object.object_id.to_owned(),
+                            });
                         }
                     }
                 }
-                acp.register_objects(&creator, &owed)
-                    .await
-                    .map_err(|error| match error {
-                        acp::Error::Registration(failure) => failure.error,
-                        other => other,
-                    })
-            },
-        )
-        .await
-        .map_err(Error::from)
+                if owed.is_empty() {
+                    Ok(ViewRegistrationEvidence::default())
+                } else if let Some(dispatch) = dispatch {
+                    let journal = acp.view_journal_id();
+                    let mut attempts = Vec::new();
+                    if let Some(limit) = acp.view_registration_batch_limit() {
+                        if journal.is_none() {
+                            return Err((
+                                Error::DocumentAcp(acp::Error::ViewRegistrationDispatchClosed),
+                                ViewRegistrationEvidence::default(),
+                            ));
+                        }
+                        for start in (0..owed.len()).step_by(limit.get()) {
+                            let len = (owed.len() - start).min(limit.get());
+                            if len > 1 {
+                                attempts.push(registration_attempt(start, len));
+                            }
+                            attempts.extend(
+                                (start..start + len).map(|index| registration_attempt(index, 1)),
+                            );
+                        }
+                    }
+                    checkpoint(registered.clone(), attempts.clone(), journal)
+                        .await
+                        .map_err(|error| (error, ViewRegistrationEvidence::default()))?;
+                    let (answer, handoffs) = acp
+                        .register_bound_view_objects(&creator, &owed, &attempts, dispatch)
+                        .await;
+                    let resolve = |indices: Vec<usize>| {
+                        indices
+                            .into_iter()
+                            .filter_map(|index| registered.get(index).cloned())
+                            .collect()
+                    };
+                    let evidence = ViewRegistrationEvidence {
+                        created: resolve(answer.created),
+                        unattributed: resolve(answer.unattributed),
+                        receipts: answer
+                            .receipts
+                            .into_iter()
+                            .filter_map(|(index, receipt)| {
+                                Some((registered.get(index)?.clone(), receipt))
+                            })
+                            .collect(),
+                        handoffs,
+                    };
+                    match answer.result {
+                        Ok(()) => Ok(evidence),
+                        Err(error) => {
+                            let error = match error {
+                                acp::Error::Registration(failure) => failure.error,
+                                error => error,
+                            };
+                            let error = match error {
+                                acp::Error::ViewRegistrationDispatchClosed
+                                | acp::Error::ViewRegistrationDispatchStorage(_) => {
+                                    Error::DocumentAcp(error)
+                                }
+                                error => Error::from(error),
+                            };
+                            Err((error, evidence))
+                        }
+                    }
+                } else {
+                    acp.register_objects(&creator, &owed)
+                        .await
+                        .map(|()| ViewRegistrationEvidence::default())
+                        .map_err(|error| (Error::from(error), ViewRegistrationEvidence::default()))
+                }
+            })
+            .await
+            .map_err(|(error, evidence)| Box::new(PartialRegistration { error, evidence }))
+    }
+
+    pub(crate) async fn unregister(
+        context: &defra_core::RequestContext,
+        acp: Arc<dyn acp::DocumentACP>,
+        creator: identity::Did,
+        objects: Vec<RegisteredAcpObject>,
+    ) -> Result<()> {
+        if objects.is_empty() {
+            return Ok(());
+        }
+        let request_bearer_token = context.bearer_token_for(creator.as_str());
+        let request = view_acp_request_context(
+            Some(creator.to_string()),
+            request_bearer_token,
+            context.bearer_names_request(),
+        );
+        let acp = acp::bound_to_request(&acp, &request);
+        request
+            .mirror(async move {
+                let mut first_error = None;
+                for object in objects {
+                    if let Err(error) = acp
+                        .undo_attributed_view_registration(
+                            &creator,
+                            acp::AcpObject::new(
+                                &object.policy_id,
+                                &object.resource,
+                                &object.object_id,
+                            ),
+                        )
+                        .await
+                    {
+                        first_error.get_or_insert(error);
+                    }
+                }
+                match first_error {
+                    Some(error) => Err(error),
+                    None => Ok(()),
+                }
+            })
+            .await
+            .map_err(Error::from)
+    }
+}
+
+fn view_acp_request_context(
+    did: Option<String>,
+    token: Option<String>,
+    request_bound: bool,
+) -> defra_core::RequestContext {
+    let context = defra_core::RequestContext::ambient();
+    match (request_bound, did, token) {
+        (true, Some(did), Some(token)) => context.with_request_delegation(did, token),
+        (_, did, token) => context.with_bearer(did, token),
+    }
+}
+
+fn registration_attempt(start: usize, len: usize) -> acp::ViewRegistrationAttempt {
+    acp::ViewRegistrationAttempt {
+        id: acp::AppAttemptId::from_bytes(rand::random()),
+        start,
+        len,
     }
 }
 
@@ -184,10 +552,7 @@ impl OwedAcpRegistration {
 /// handles of one request (its fetcher, mutator and collection provider)
 /// share it with no lock. What needs it held alone (a statement savepoint, the
 /// commit, a discard) takes `&mut self` or `self`.
-pub struct DbTxn<S>
-where
-    S: Store,
-{
+pub struct DbTxn {
     /// The underlying BasicTxn. `None` after commit/discard.
     txn: Option<BasicTxn>,
     /// Whether this is an explicit transaction.
@@ -226,7 +591,7 @@ where
     crdts: crdt::Crdts,
     /// The store `DB::new_txn` began this transaction on, for a later
     /// snapshot of it. `None` for a transaction begun any other way.
-    store: Option<Arc<S>>,
+    store: Option<Arc<storage::DynStore>>,
     /// The fence of this transaction's explicit commit, once its owner hands
     /// it over. Post-commit work uses it to wait for every other landing
     /// commit without waiting on its own.
@@ -244,36 +609,27 @@ struct StatementSavepoint {
 /// A transaction lent to the handles of one request (its fetcher, mutator and
 /// collection provider). They share it through `&self`, with no lock;
 /// whoever lent it takes it back with [`reclaim`] once they are gone.
-pub type LentTxn<S> = Arc<DbTxn<S>>;
+pub type LentTxn = Arc<DbTxn>;
 
 /// Takes a lent transaction back, by value. A handle that still holds it (an
 /// open stream, a component kept past its request) is an error, never a wait.
-pub fn reclaim<S>(txn: LentTxn<S>) -> Result<DbTxn<S>>
-where
-    S: Store,
-{
+pub fn reclaim(txn: LentTxn) -> Result<DbTxn> {
     Arc::try_unwrap(txn).map_err(|_| Error::TxnInUse)
 }
 
 /// A transaction is lent to the handles of one request as a shared value, so
-/// it must be shareable on every store: checked here at compile time.
+/// it must be shareable: checked here at compile time.
 #[cfg(not(target_arch = "wasm32"))]
-fn _lendable_on_every_store<S>()
-where
-    S: Store + 'static,
-{
+fn _lendable() {
     fn shareable<T>()
     where
         T: Send + Sync,
     {
     }
-    shareable::<DbTxn<S>>();
+    shareable::<DbTxn>();
 }
 
-impl<S> DbTxn<S>
-where
-    S: Store,
-{
+impl DbTxn {
     /// Create a new implicit DbTxn.
     pub fn new(txn: BasicTxn) -> Self {
         Self::with_codes(txn, false, Arc::default())
@@ -314,7 +670,7 @@ where
         self.commit_token.store(Some(token));
     }
 
-    pub(crate) fn on_store(mut self, store: Arc<S>) -> Self {
+    pub(crate) fn on_store(mut self, store: Arc<storage::DynStore>) -> Self {
         self.store = Some(store);
         self
     }
@@ -742,83 +1098,12 @@ where
             return Ok(Some(collection));
         }
 
-        // Cache miss: extract systemstore synchronously, then do async operation
-        let systemstore = self.systemstore()?;
-        let name_key = CollectionNameKey::new(name);
-
-        // Step 1: Get version_id from name mapping
-        let maybe_version_id = systemstore
-            .get(&name_key.bytes())
-            .await
-            .map_err(Error::from)?;
-
-        let version_id = match maybe_version_id {
-            Some(data) => {
-                // Try to parse as version_id string first (new format)
-                match std::str::from_utf8(&data) {
-                    Ok(vid) if !vid.starts_with('{') => vid.to_string(), // Not JSON, it's a version_id
-                    _ => {
-                        // Fallback: Old format where full JSON is stored at name key
-                        // This handles backward compatibility during migration
-                        let mut schema: CollectionVersion =
-                            serde_json::from_slice(&data).map_err(|e| {
-                                tracing::error!(
-                                    error = ?e,
-                                    collection_name = %name,
-                                    "Failed to deserialize schema for collection"
-                                );
-                                Error::collection_schema_json(
-                                    format!(
-                                        "failed to deserialize schema for collection '{}'",
-                                        name
-                                    ),
-                                    e,
-                                )
-                            })?;
-                        populate_collection_root_id(&systemstore, &mut schema).await?;
-                        let collection = Collection::new(schema, self.crdts.clone());
-                        self.catalog.add_named(name, collection.clone());
-                        return Ok(Some(collection));
-                    }
-                }
-            }
-            None => return Ok(None),
+        let Some(schema) = load_collection_definition(&self.systemstore()?, name).await? else {
+            return Ok(None);
         };
-
-        // Step 2: Get full collection from /collection/id/{version_id}
-        let collection_key = CollectionKey::new(&version_id);
-        let maybe_data = systemstore
-            .get(&collection_key.bytes())
-            .await
-            .map_err(Error::from)?;
-
-        // Process result and update cache
-        if let Some(data) = maybe_data {
-            let mut schema: CollectionVersion = serde_json::from_slice(&data).map_err(|e| {
-                tracing::error!(
-                    error = ?e,
-                    collection_name = %name,
-                    version_id = %version_id,
-                    "Failed to deserialize schema for collection"
-                );
-                Error::collection_schema_json(
-                    format!("failed to deserialize schema for collection '{}'", name),
-                    e,
-                )
-            })?;
-            populate_collection_root_id(&systemstore, &mut schema).await?;
-            let collection = Collection::new(schema, self.crdts.clone());
-            self.catalog.add_named(name, collection.clone());
-            return Ok(Some(collection));
-        }
-
-        // version_id found but no collection data - inconsistent state
-        tracing::warn!(
-            collection_name = %name,
-            version_id = %version_id,
-            "Collection version_id found but definition missing"
-        );
-        Ok(None)
+        let collection = Collection::new(schema, self.crdts.clone());
+        self.catalog.add_named(name, collection.clone());
+        Ok(Some(collection))
     }
 
     /// The collection ID of the collection named `name`, read from the name
@@ -1041,11 +1326,21 @@ where
         self.catalog.add_named(name, collection);
     }
 
-    /// Remove a collection from the transaction-scoped cache.
-    ///
-    /// Called by delete_collection to update the cache after writing to store.
+    /// Invalidate a cached definition without deleting its staged creation.
     pub fn uncache_collection(&self, name: &str) {
-        self.catalog.remove(name);
+        self.catalog.uncache(name);
+    }
+
+    /// Forget a collection that the transaction deleted or deactivated. `name`
+    /// is its registered lookup name, while `collection_id` is its identity,
+    /// which a rename does not change.
+    pub(crate) fn forget_collection(&self, name: &str, collection_id: &str) {
+        self.catalog.remove(name, collection_id);
+    }
+
+    /// Invalidate cached definitions while retaining live staged creations.
+    pub(crate) fn invalidate_cached_collections(&self) {
+        self.catalog.invalidate();
     }
 
     /// The collection `name` as this transaction has it cached, without
@@ -1084,13 +1379,23 @@ where
     }
 
     /// Mark a collection as created inside this transaction.
-    pub fn mark_collection_created(&self, collection_id: impl Into<String>) {
-        self.catalog.mark_created(collection_id.into());
+    pub fn mark_collection_created(&self, collection: &CollectionVersion) {
+        let definition = self
+            .cached_collection(&collection.name)
+            .filter(|cached| cached.version_id() == collection.version_id)
+            .unwrap_or_else(|| Collection::new(collection.clone(), self.crdts().clone()));
+        self.catalog.mark_created(&definition);
     }
 
     /// Check whether a collection was created inside this transaction.
     pub fn was_collection_created(&self, collection_id: &str) -> bool {
         self.catalog.was_created(collection_id)
+    }
+
+    /// The downsample collections created inside this transaction, which the
+    /// database's own catalog does not hold until the commit.
+    pub(crate) fn created_downsamples(&self) -> Vec<Collection> {
+        self.catalog.created_downsamples()
     }
 
     /// Load the collection and its index-action state from this transaction's
@@ -1106,8 +1411,13 @@ where
         // An inactive version the request selected is written at that
         // version: pinned for this attempt, not reloaded as the active one.
         if !expected.schema().is_active {
-            self.catalog.pin(expected.clone());
-            return Ok(expected.clone());
+            // A pin skips the name lookup, not the definition read. The
+            // latter makes deletion conflict with an in-flight write.
+            // A historical handle may lack live index actions. Pin the
+            // snapshot's write set rather than comparing it to defaults.
+            let pinned = self.persisted_collection_for_write(expected).await?;
+            self.catalog.pin(pinned.clone());
+            return Ok(pinned);
         }
         let systemstore = self.systemstore()?;
         let collection = crate::collection::loader::load_collection_for_write_attempt(
@@ -1150,6 +1460,18 @@ where
         &self,
         collection: &Collection,
     ) -> Result<()> {
+        let persisted = self.persisted_collection_for_write(collection).await?;
+        if !persisted.same_index_statuses(collection) {
+            return Err(Error::Other(format!(
+                "cached index actions differ for collection '{}'",
+                collection.name()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Check the immutable definition and load index actions in the same snapshot.
+    async fn persisted_collection_for_write(&self, collection: &Collection) -> Result<Collection> {
         let systemstore = self.systemstore()?;
         let schema_bytes = systemstore
             .get(&CollectionKey::new(collection.version_id()).bytes())
@@ -1176,11 +1498,13 @@ where
                 )
                 .await?,
             );
-        let persisted = if exact {
+        if exact {
             let statuses =
                 crate::collection::IndexStatuses::load_for(&systemstore, collection.schema())
                     .await?;
-            Collection::with_index_actions_reusing_schema(collection, &statuses)
+            Ok(Collection::with_index_actions_reusing_schema(
+                collection, &statuses,
+            ))
         } else {
             let mut persisted_schema: CollectionVersion = serde_json::from_slice(&schema_bytes)
                 .map_err(|error| {
@@ -1207,19 +1531,12 @@ where
             }
             let statuses =
                 crate::collection::IndexStatuses::load_for(&systemstore, &persisted_schema).await?;
-            Collection::with_index_actions_unwired(
+            Ok(Collection::with_index_actions_unwired(
                 persisted_schema,
                 &statuses,
                 systemstore.crdts().clone(),
-            )
-        };
-        if !persisted.same_index_statuses(collection) {
-            return Err(Error::Other(format!(
-                "cached index actions differ for collection '{}'",
-                collection.name()
-            )));
+            ))
         }
-        Ok(())
     }
 
     /// Stage branchable collection ACP registration to run before commit.
@@ -1233,14 +1550,8 @@ where
         if schemas.is_empty() {
             return;
         }
-        let request_bearer_token = context.bearer_token_for(creator.as_str());
-        self.catalog.owe(OwedAcpRegistration {
-            acp,
-            creator,
-            request_bearer_token,
-            shared_transport_sentinel: context.shared_transport_sentinel().cloned(),
-            schemas,
-        });
+        self.catalog
+            .owe(OwedAcpRegistration::new(context, acp, creator, schemas));
     }
 
     /// Run the staged collection ACP registrations whose ACP joins this

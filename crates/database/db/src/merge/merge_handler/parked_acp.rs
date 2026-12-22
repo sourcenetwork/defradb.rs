@@ -20,9 +20,6 @@
 
 use std::sync::{Arc, Weak};
 
-use defra_core::thread_bounds::MaybeSendSync;
-use storage::corekv::Store;
-
 use crate::database::spawn::spawn_task;
 use crate::merge::governance::{WaitKey, MAX_DEFERRED_COMPOSITES, REDRIVE_BUDGET, SWEEP_BUDGET};
 use crate::merge::merge_handler::policy_redrives::PolicyRedrives;
@@ -38,20 +35,12 @@ const REDRIVE_PASSES: usize = MAX_DEFERRED_COMPOSITES.div_ceil(REDRIVE_BUDGET);
 /// object's relationships, or when the home of a policy another deployment
 /// owns reaches a new state. Held weakly: the handler holds the provider
 /// that holds this.
-struct ParkedRelease<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
-    handler: Weak<DbMergeHandler<S, B>>,
+struct ParkedRelease {
+    handler: Weak<DbMergeHandler>,
     redrives: PolicyRedrives,
 }
 
-impl<S, B> acp::ObjectChangeListener for ParkedRelease<S, B>
-where
-    S: Store + 'static,
-    B: blockstore::Blockstore + MaybeSendSync + 'static,
-{
+impl acp::ObjectChangeListener for ParkedRelease {
     fn changed(&self, policy_id: &str, resource_name: &str, object_id: &str) {
         let Some(handler) = self.waiting() else {
             return;
@@ -124,20 +113,16 @@ where
     }
 }
 
-impl<S, B> ParkedRelease<S, B>
-where
-    S: Store + 'static,
-    B: blockstore::Blockstore + MaybeSendSync + 'static,
-{
+impl ParkedRelease {
     /// The handler, when anything waits in its index.
-    fn waiting(&self) -> Option<Arc<DbMergeHandler<S, B>>> {
+    fn waiting(&self) -> Option<Arc<DbMergeHandler>> {
         self.handler
             .upgrade()
             .filter(|handler| handler.deferred.has_waiters())
     }
 
     /// Re-drive what was released.
-    fn redrive(handler: Arc<DbMergeHandler<S, B>>) {
+    fn redrive(handler: Arc<DbMergeHandler>) {
         let pool = handler.db.pool().cloned();
         spawn_task(pool.as_ref(), "db::parked_acp_redrive", async move {
             handler.redrive_deferred().await;
@@ -145,11 +130,7 @@ where
     }
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store + 'static,
-    B: blockstore::Blockstore + MaybeSendSync + 'static,
-{
+impl DbMergeHandler {
     /// Re-drive changes parked under an object when this node changes its
     /// relationships on the installed provider.
     pub fn watch_parked_acp(self: &Arc<Self>) {

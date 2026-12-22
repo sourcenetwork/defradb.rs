@@ -3,15 +3,15 @@
 \* accuracy. Float totals are finite binary64 whole values; zero means +0.0.
 \* Fractions and negative zero totals are out of scope.
 \* Volcano's stored field kind flows from crates/engine/query/src/planner/aggregates.rs
-\* (Planner::stored_field_is_float) to crates/engine/query/src/plan/aggregate/node.rs
+\* (Planner::add_aggregate_nodes) to crates/engine/query/src/plan/aggregate/node.rs
 \* (AggregateOp::init_accumulator_as). In crates/engine/query/src/plan/aggregate/sum.rs,
 \* SumOp::accumulate records float inputs and SumOp::finalize passes that flag to SumOp::sum_to_json.
 \* The shorthand simple path gets the kind from crates/engine/query/src/runner/plan_aggregates.rs (add_aggregate_nodes).
 \* Sagax grouped output from crates/engine/query/src/sagax_bridge/lower.rs (lower_group_by)
 \* uses crates/engine/query/src/sagax_bridge/exec.rs (f64_to_defradb_json): its float flag
 \* tests the total's fraction or negative zero, so it is false for every modeled Float total.
-\* A lone Int64 MAX rounds to 2^63 on Volcano's Int path; Sagax emits its Int64
-\* result directly (crates/engine/query/src/sagax_bridge/exec.rs, render_chunk_cell).
+\* Both engines keep a lone Int64 MAX exact. RoundedIntMax models the rounding
+\* that would occur if the source kind were ignored and it were cast to Float.
 EXTENDS Integers
 
 CONSTANTS StrictUpperBound, RespectLowerBound, RespectSourceKind, RespectObservedFloat

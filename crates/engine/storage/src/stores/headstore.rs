@@ -4,35 +4,36 @@ use async_trait::async_trait;
 use std::sync::Arc;
 
 /// Headstore provides storage for merkle tree heads and schema definitions
-pub struct Headstore<S>
-where
-    S: Store,
-{
-    store: NamespacedStore<S>,
+#[derive(Clone)]
+pub struct Headstore {
+    store: NamespacedStore,
 }
 
-impl<S> Headstore<S>
-where
-    S: Store,
-{
+impl Headstore {
     /// Create a new Headstore
-    pub fn new(store: Arc<S>) -> Self {
+    pub fn new<S>(store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
             store: NamespacedStore::new(store, Namespace::Headstore),
         }
     }
 }
 
-impl<S> crate::corekv::private::Sealed for Headstore<S> where S: Store {}
+impl crate::corekv::private::Sealed for Headstore {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> Store for Headstore<S>
-where
-    S: Store,
-{
+impl Store for Headstore {
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
+    }
+
+    /// Forwards the limit the wrapped store enforces, so a caller never takes a
+    /// value the backend refuses.
+    fn max_value_size(&self) -> Option<usize> {
+        self.store.max_value_size()
     }
 
     async fn allocate(&self, key: &[u8], count: u64) -> Result<std::ops::Range<u64>> {

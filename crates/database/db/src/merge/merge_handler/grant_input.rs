@@ -21,11 +21,7 @@ pub struct GrantInput {
     no_owner: bool,
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     pub(super) fn with_grant_inputs(&self, inputs: GrantInputs) -> Self {
         let mut handler = self.clone();
         handler.grant_inputs = Some(inputs);

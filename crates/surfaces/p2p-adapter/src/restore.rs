@@ -3,9 +3,8 @@
 
 use std::sync::Arc;
 
-use blockstore::Blockstore;
 use p2p::sync::SyncCoordinator;
-use p2p::P2PTransport;
+use p2p::{DynTransport, P2PTransport};
 use rapidhash::{HashSetExt, RapidHashSet};
 
 /// Restore persisted replicators into the coordinator and resubscribe persisted
@@ -13,35 +12,34 @@ use rapidhash::{HashSetExt, RapidHashSet};
 ///
 /// The document subscriptions go back through `P2PTransport::subscribe`, so
 /// the body names no transport.
-pub async fn restore_p2p_state<S, B, T>(
+pub async fn restore_p2p_state<S>(
     store: Arc<S>,
     pool: Option<&workers::Pool>,
-    transport: &T,
-    coordinator: &Arc<SyncCoordinator<B, T>>,
+    transport: &DynTransport,
+    coordinator: &Arc<SyncCoordinator>,
     pusher: Option<&Arc<dyn crate::TransportDocPusher>>,
 ) -> RapidHashSet<String>
 where
     S: storage::corekv::Store + Send + Sync + 'static,
-    B: Blockstore + 'static,
-    T: P2PTransport,
 {
-    let documents = restore_replicators(store, pool, coordinator, pusher).await;
+    let documents = restore_replicators(
+        storage::DynStore::into_dyn_arc(store),
+        pool,
+        coordinator,
+        pusher,
+    )
+    .await;
     restore_document_subscriptions(transport, coordinator, documents).await
 }
 
 /// Restore grants before merge consumers start, without joining document topics
 /// whose transport events need those consumers to be running.
-pub(crate) async fn restore_replicators<S, B, T>(
-    store: Arc<S>,
+pub(crate) async fn restore_replicators(
+    store: Arc<storage::DynStore>,
     pool: Option<&workers::Pool>,
-    coordinator: &Arc<SyncCoordinator<B, T>>,
+    coordinator: &Arc<SyncCoordinator>,
     pusher: Option<&Arc<dyn crate::TransportDocPusher>>,
-) -> Vec<String>
-where
-    S: storage::corekv::Store + Send + Sync + 'static,
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+) -> Vec<String> {
     // The peerstore is read on the database's workers, like every other
     // storage call; only the coordinator and transport work runs here.
     let (replicators, documents) = match workers::run_on(
@@ -104,15 +102,11 @@ where
     }
 }
 
-pub(crate) async fn restore_document_subscriptions<B, T>(
-    transport: &T,
-    coordinator: &Arc<SyncCoordinator<B, T>>,
+pub(crate) async fn restore_document_subscriptions(
+    transport: &DynTransport,
+    coordinator: &Arc<SyncCoordinator>,
     documents: Vec<String>,
-) -> RapidHashSet<String>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+) -> RapidHashSet<String> {
     let mut restored_doc_ids = RapidHashSet::new();
     let followed = coordinator.followed_documents();
     for doc_id in documents {
