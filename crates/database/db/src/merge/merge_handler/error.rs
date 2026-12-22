@@ -324,6 +324,31 @@ impl From<crate::Error> for MergeError {
 mod tests {
     use super::*;
 
+    /// A storage failure that a sync query's registry read reports keeps its
+    /// class at the database boundary: a conflict stays a conflict, and a
+    /// parked block whose replay met it stays parked instead of failing.
+    #[test]
+    fn a_sync_query_storage_failure_keeps_its_class() {
+        let wrapped = [
+            crate::sync_query::Error::Storage(storage::Error::TxnConflict),
+            crate::sync_query::Error::Datastore(datastore::Error::Storage(
+                storage::Error::TxnConflict,
+            )),
+        ];
+        for source in wrapped {
+            let error = crate::Error::from(source);
+            assert!(
+                error.is_txn_conflict(),
+                "a sync query storage failure lost its conflict class: {error:?}"
+            );
+            let parked = MergeError::from_storage_boundary(error);
+            assert!(
+                !parked.fails_block(),
+                "a transient storage failure failed the block: {parked}"
+            );
+        }
+    }
+
     /// A `backup-import` check that failed for a reason other than a
     /// refusal is not reported as one: a node without development mode keeps
     /// its own error, so a caller is not told it lacked a permission it

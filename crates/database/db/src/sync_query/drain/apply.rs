@@ -69,7 +69,10 @@ pub(crate) async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<Erro
             if let Some((first, through)) = cleanup.log {
                 datastore.truncate_log(&log, first..=through).await?;
             }
-            if let (true, Some(publication)) = (cleanup.last, &cleanup.publication) {
+            if cleanup.last {
+                let publication = cleanup.publication.as_ref().ok_or_else(|| {
+                    Error::Database("a sync query cleanup page was applied unprepared".to_string())
+                })?;
                 publication.stage(&mut txn.rootstore()).await?;
                 RootRecord::default()
                     .store(&datastore, collection, query)

@@ -244,11 +244,7 @@ async fn in_snapshot<'c>(
     if version.version_id == cached.version_id() {
         return Ok(Some(Cow::Borrowed(cached)));
     }
-    crate::collection::populate_collection_root_id(&views.systemstore, &mut version)
-        .await
-        .map_err(|error| Error::Database(error.to_string()))?;
-    Collection::load_index_actions(version, &views.systemstore)
-        .await
-        .map(|collection| Some(Cow::Owned(collection)))
-        .map_err(|error| Error::Database(error.to_string()))
+    crate::collection::populate_collection_root_id(&views.systemstore, &mut version).await?;
+    let collection = Collection::load_index_actions(version, &views.systemstore).await?;
+    Ok(Some(Cow::Owned(collection)))
 }
