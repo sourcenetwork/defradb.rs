@@ -36,6 +36,7 @@ pub mod query_parse;
 pub mod schema_gen;
 pub mod sdl_parse;
 pub mod select_convert;
+pub(crate) mod select_decode;
 
 pub mod executor;
 pub mod rest;
