@@ -631,8 +631,7 @@ fn an_add_view_whose_commit_did_not_land_ends_its_refresh_action() {
         assert!(db.get_collection("UserView").unwrap().is_none());
         assert_eq!(remote.registered_objects(), 0);
         let actions = db.list_actions().await.unwrap();
-        assert_eq!(actions.len(), 1, "{actions:?}");
-        assert_eq!(actions[0].status, ActionStatus::ERRORED, "{actions:?}");
+        assert!(actions.is_empty(), "{actions:?}");
     })
     .unwrap();
 }

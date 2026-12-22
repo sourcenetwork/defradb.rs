@@ -1,5 +1,5 @@
 /-! A refused selector or permission check owns no refresh action outcome.
-Rust: crates/database/db/src/view/builds.rs register_build_action validates and claims in one transaction. -/
+Rust: crates/database/db/src/view/builds.rs register_build_actions validates and claims in one transaction. -/
 namespace RefreshActionAdmission
 -- Rejected requests preserve the old action; admitted ones may start a new one.
 def claim {Record : Type} (admitted : Bool) (previous started : Record) : Record :=

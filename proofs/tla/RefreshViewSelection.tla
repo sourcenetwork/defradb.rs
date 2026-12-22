@@ -6,7 +6,7 @@
 \* against its selected definition before the ownership fence so a query error
 \* is reported as itself instead of being masked by a version-not-found error.
 \* Rust: crates/database/db/src/view/paged.rs DB::view_rows,
-\* DB::switch_builds; crates/database/db/src/view/builds.rs DB::run_view_build.
+\* DB::switch_builds; crates/database/db/src/view/builds.rs DB::run_view_builds.
 CONSTANTS FilterRegistered, BuildBeforeFence
 \* Each switch removes one guard that keeps the error and schema correct.
 VARIABLES selected, registered, fieldInRegistered, query, error
