@@ -36,7 +36,6 @@ fn patch_commit_owes_prepared_migration_bytes() {
             &old,
             &context,
             VersionWriteOptions {
-                is_active_explicitly_set: false,
                 policy_bound: false,
                 lens_store: std::sync::Arc::new(crate::txn::lenses::TxnLensStore::new(
                     db.lens_store().clone(),
