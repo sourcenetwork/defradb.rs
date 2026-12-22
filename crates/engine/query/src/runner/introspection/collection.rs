@@ -379,6 +379,7 @@ pub(super) fn build_commit_type() -> Object {
         .field(
             null_field!("signature", TypeRef::named("Signature")).description(d::COMMIT_SIGNATURE),
         )
+        .field(null_field!("status", TypeRef::named("CommitStatus")).description(d::COMMIT_STATUS))
 }
 
 /// Convert field kind to async-graphql TypeRef.

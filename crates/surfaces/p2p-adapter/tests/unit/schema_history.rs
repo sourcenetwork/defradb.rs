@@ -20,7 +20,7 @@ async fn definition(
         CrdtDelta::FieldDefinition(
             FieldDefinitionDeltaPayload::new(1)
                 .with_name(field)
-                .with_scalar_kind(13),
+                .with_scalar_kind(11),
         ),
         vec![],
         vec![],

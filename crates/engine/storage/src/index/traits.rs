@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use document::NormalValue;
 use schema::IndexDescription;
 
-use crate::corekv::{IterOptions, MaybeSend, MaybeSendSync, Reader, Result, Writer};
+use crate::corekv::{IterOptions, MaybeSendSync, ReaderWriter, Result};
 
 /// Trait for collection index implementations.
 ///
@@ -20,37 +20,39 @@ pub trait CollectionIndex: MaybeSendSync {
     ///
     /// Called when a new document is created in the collection.
     /// The values slice contains the field values in index field order.
-    async fn save<T>(&self, txn: &mut T, doc_short_id: u64, values: &[NormalValue]) -> Result<()>
-    where
-        T: Reader + Writer + MaybeSend;
+    async fn save(
+        &self,
+        txn: &mut dyn ReaderWriter,
+        doc_short_id: u64,
+        values: &[NormalValue],
+    ) -> Result<()>;
 
     /// Update modifies an existing document's index entry.
     ///
     /// Called when a document is updated. Removes the old entry
     /// and adds a new one with the updated values.
-    async fn update<T>(
+    async fn update(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         doc_short_id: u64,
         old_values: &[NormalValue],
         new_values: &[NormalValue],
-    ) -> Result<()>
-    where
-        T: Reader + Writer + MaybeSend;
+    ) -> Result<()>;
 
     /// Delete removes a document from the index.
     ///
     /// Called when a document is deleted from the collection.
-    async fn delete<T>(&self, txn: &mut T, doc_short_id: u64, values: &[NormalValue]) -> Result<()>
-    where
-        T: Reader + Writer + MaybeSend;
+    async fn delete(
+        &self,
+        txn: &mut dyn ReaderWriter,
+        doc_short_id: u64,
+        values: &[NormalValue],
+    ) -> Result<()>;
 
     /// RemoveAll removes all entries for this index.
     ///
     /// Called when the index is dropped from the collection.
-    async fn remove_all<T>(&self, txn: &mut T) -> Result<()>
-    where
-        T: Reader + Writer + MaybeSend;
+    async fn remove_all(&self, txn: &mut dyn ReaderWriter) -> Result<()>;
 
     /// The prefix every key this index stores starts with.
     fn key_prefix(&self) -> Vec<u8>;
@@ -60,15 +62,12 @@ pub trait CollectionIndex: MaybeSendSync {
     /// many it removed and the last of them, so a caller clears a large
     /// index in bounded transactions by passing that key back; fewer than
     /// `limit` means none is left after `after`.
-    async fn remove_page<T>(
+    async fn remove_page(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         after: Option<&[u8]>,
         limit: usize,
-    ) -> Result<(usize, Option<Vec<u8>>)>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    ) -> Result<(usize, Option<Vec<u8>>)> {
         let limit = limit.max(1);
         let mut options = IterOptions::default()
             .with_prefix(self.key_prefix())

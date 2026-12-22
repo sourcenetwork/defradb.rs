@@ -56,6 +56,12 @@ impl LensedAutoCommitDocStream {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocStream for LensedAutoCommitDocStream {
+    fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
+        if !self.has_migrations {
+            self.source.set_projection(projection);
+        }
+    }
+
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         let Some((doc, is_deleted)) = self.source.next().await? else {
             return Ok(None);

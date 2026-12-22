@@ -218,9 +218,11 @@ pub enum BearerError {
     #[error("a delegation bound to one request lasts between 1 and {} seconds", request::MAX_REQUEST_LIFETIME.as_secs())]
     RequestLifetime,
 
+    #[cfg(feature = "policy-cmd")]
     #[error("the node does not report its deployment's genesis identity")]
     NoGenesisIdentity,
 
+    #[cfg(feature = "policy-cmd")]
     #[error("the command has no digest: {0}")]
     Command(#[from] crate::CommandError),
 

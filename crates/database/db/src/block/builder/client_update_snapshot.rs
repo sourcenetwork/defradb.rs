@@ -18,7 +18,8 @@ pub struct ClientUpdateSnapshot {
     pub(super) versions: RapidHashSet<String>,
     pub(super) heads: RapidHashMap<String, Vec<Cid>>,
     pub(super) priorities: RapidHashMap<String, u64>,
-    pub(super) values: RapidHashMap<String, (u64, Vec<u8>)>,
+    // Only the schema-aware signing step can break equal-priority ties.
+    pub(super) values: RapidHashMap<String, Vec<Vec<u8>>>,
     pub(super) max_priority: u64,
     pub(super) immutable_fields: RapidHashSet<String>,
 }
@@ -180,26 +181,29 @@ impl ClientUpdateSnapshot {
         let mut heads = RapidHashMap::new();
         let mut priorities = RapidHashMap::new();
         let mut max_priority = 0;
-        let mut values: RapidHashMap<String, (u64, Vec<u8>)> = RapidHashMap::new();
+        let mut values: RapidHashMap<String, Vec<Vec<u8>>> = RapidHashMap::new();
         for (cid, name) in field_blocks {
             if superseded.contains(&cid) {
                 continue;
             }
-            let CrdtDelta::Lww(delta) = &by_cid[&cid].delta else {
+            let CrdtDelta::Lww(delta) = &mut by_cid
+                .get_mut(&cid)
+                .ok_or(ClientUpdateError::InvalidSnapshot)?
+                .delta
+            else {
                 return Err(ClientUpdateError::InvalidSnapshot);
             };
             let priority = delta.priority;
-            let candidate = (priority, delta.data.clone());
-            match values.get_mut(&name) {
-                Some(existing) if candidate > *existing => *existing = candidate,
-                None => {
-                    values.insert(name.clone(), candidate);
-                }
-                _ => {}
-            }
             heads.entry(name.clone()).or_insert_with(Vec::new).push(cid);
-            let current = priorities.entry(name).or_insert(0);
-            *current = (*current).max(priority);
+            let current = priorities.entry(name.clone()).or_insert(0);
+            if priority >= *current {
+                let candidates = values.entry(name).or_default();
+                if priority > *current {
+                    candidates.clear();
+                    *current = priority;
+                }
+                candidates.push(std::mem::take(&mut delta.data));
+            }
             max_priority = max_priority.max(priority);
         }
         let immutable_fields = immutable.keys().cloned().collect();

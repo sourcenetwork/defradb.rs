@@ -9,9 +9,77 @@ pub fn parse_policy_yaml(yaml: &str) -> crate::Result<ParsedPolicy> {
             "policy definition exceeds 64 KiB".into(),
         ));
     }
-    let value: serde_yaml::Value =
-        super::bounded_yaml::parse(yaml).map_err(crate::Error::PolicyYaml)?;
-    serde_yaml::from_value(value).map_err(crate::Error::PolicyYaml)
+    let value = super::bounded_yaml::parse(yaml)
+        .map_err(|err| crate::Error::PolicyYaml(Box::new(err).into()))?;
+    if value.is_null() {
+        return Ok(ParsedPolicy::default());
+    }
+    reject_sequence_structs(&value).map_err(|err| crate::Error::PolicyYaml(err.into()))?;
+    serde_json::from_value(value).map_err(|err| crate::Error::PolicyYaml(err.into()))
+}
+
+/// `serde_json::from_value` accepts JSON arrays as positional struct fields;
+/// reject sequences anywhere a policy YAML mapping is required.
+fn reject_sequence_structs(root: &serde_json::Value) -> Result<(), serde_json::Error> {
+    use serde::de::Error as _;
+
+    let require_map = |value: &serde_json::Value, name: &str| {
+        if value.is_null() || value.is_object() {
+            Ok(())
+        } else {
+            Err(serde_json::Error::custom(format!(
+                "expected YAML mapping for {name}"
+            )))
+        }
+    };
+    let require_map_elements = |list: &serde_json::Value, name: &str| {
+        if let Some(items) = list.as_array() {
+            for item in items {
+                if !item.is_object() {
+                    return Err(serde_json::Error::custom(format!(
+                        "expected YAML mapping for {name} entry"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    };
+
+    require_map(root, "policy")?;
+    let Some(root_map) = root.as_object() else {
+        return Ok(());
+    };
+    if let Some(actor) = root_map.get("actor") {
+        require_map(actor, "actor")?;
+        if let Some(relations) = actor.get("relations") {
+            require_map_elements(relations, "actor.relations")?;
+        }
+    }
+    if let Some(resources) = root_map.get("resources") {
+        require_map_elements(resources, "resources")?;
+        if let Some(items) = resources.as_array() {
+            for resource in items {
+                if let Some(permissions) = resource.get("permissions") {
+                    require_map_elements(permissions, "permissions")?;
+                }
+                if let Some(relations) = resource.get("relations") {
+                    require_map_elements(relations, "relations")?;
+                }
+                if let Some(collection) = resource.get("collection") {
+                    require_map(collection, "collection")?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
 }
 
 pub(super) fn deserialize_specification<'de, D>(
@@ -33,40 +101,43 @@ where
 /// Check for duplicate map keys in raw YAML text.
 ///
 /// Go's `yaml.YAMLToJSONStrict` rejects duplicate keys with
-/// `key "<name>" already set in map`. `serde_yaml` also detects
-/// duplicates but with a different error format, so we re-format
+/// `key "<name>" already set in map`. `serde-saphyr` also detects
+/// duplicates with `Error::DuplicateMappingKey`, so we re-format
 /// the error to match Go.
 pub fn check_duplicate_yaml_keys(yaml_text: &str) -> crate::Result<()> {
     duplicate_yaml_keys(yaml_text).map_err(crate::Error::PolicyValidation)
 }
 
+fn duplicate_mapping_key(mut err: &serde_saphyr::Error) -> Option<Option<&str>> {
+    while let serde_saphyr::Error::AliasError { error, .. }
+    | serde_saphyr::Error::WithSnippet { error, .. } = err
+    {
+        err = error;
+    }
+    match err {
+        serde_saphyr::Error::DuplicateMappingKey { key, .. } => Some(key.as_deref()),
+        serde_saphyr::Error::Message { msg, .. } => msg
+            .strip_prefix("key \"")
+            .and_then(|rest| rest.strip_suffix("\" already set in map"))
+            .map(Some),
+        _ => None,
+    }
+}
+
 fn duplicate_yaml_keys(yaml_text: &str) -> Result<(), String> {
-    let result: Result<serde_yaml::Value, _> = super::bounded_yaml::parse(yaml_text);
-    match result {
+    match super::bounded_yaml::parse(yaml_text) {
         Ok(_) => {
-            // serde_yaml didn't find duplicates; also run raw text scan as fallback
+            // serde-saphyr didn't find duplicates; also run raw text scan as fallback
             scan_raw_yaml_for_duplicates(yaml_text)
         }
-        Err(e) => {
-            let err_msg = e.to_string();
-            // serde_yaml error format:
-            //   "path.to.field: duplicate entry with key \"<key>\" at line N column M"
-            if let Some(dup_pos) = err_msg.find("duplicate entry with key") {
-                // Extract the key name between quotes after "duplicate entry with key"
-                let after = &err_msg[dup_pos..];
-                if let Some(q1) = after.find('"') {
-                    let after_q1 = &after[q1 + 1..];
-                    if let Some(q2) = after_q1.find('"') {
-                        let key_name = &after_q1[..q2];
-                        return Err(format!("key \"{}\" already set in map", key_name));
-                    }
-                }
-                Err(err_msg)
-            } else {
+        Err(e) => match duplicate_mapping_key(&e) {
+            Some(Some(key_name)) => Err(format!("key \"{key_name}\" already set in map")),
+            Some(None) => Err(e.to_string()),
+            None => {
                 // Not a duplicate key error — let the real parser handle it
                 Ok(())
             }
-        }
+        },
     }
 }
 
@@ -195,8 +266,9 @@ resources:
             .err()
             .expect("invalid YAML must fail");
         let cause = std::error::Error::source(&error)
-            .and_then(|source| source.downcast_ref::<serde_yaml::Error>())
+            .and_then(|source| source.downcast_ref::<crate::error::PolicyYamlError>())
             .expect("policy YAML retains the parser error");
+        assert!(matches!(cause, crate::error::PolicyYamlError::Yaml(_)));
         assert_eq!(error.to_string(), format!("invalid policy YAML: {cause}"));
     }
 
@@ -222,6 +294,103 @@ resources:
     fn test_no_duplicate_keys() {
         let result = check_duplicate_yaml_keys(TEST_POLICY);
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn rejects_numeric_and_boolean_scalars_in_string_fields() {
+        for yaml in [
+            "name: 123\n",
+            "name: test\ndescription: true\n",
+            "name: test\nmeta:\n  version: 1.0\n",
+        ] {
+            let error = parse_policy_yaml(yaml)
+                .err()
+                .unwrap_or_else(|| panic!("expected error for {yaml:?}"));
+            assert!(
+                error.to_string().starts_with("invalid policy YAML: "),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_empty_policy_collections_and_whitespace_only_input() {
+        let empty = parse_policy_yaml(" ").unwrap();
+        assert!(empty.name.is_empty());
+        assert!(empty.resources.is_empty());
+
+        let no_resources = parse_policy_yaml("name: test\nresources:\n").unwrap();
+        assert_eq!(no_resources.name, "test");
+        assert!(no_resources.resources.is_empty());
+
+        let empty_relations = parse_policy_yaml(
+            "name: test\nresources:\n  - name: users\n    permissions:\n    relations:\n",
+        )
+        .unwrap();
+        assert_eq!(empty_relations.resources.len(), 1);
+        assert!(empty_relations.resources[0].permissions.is_empty());
+        assert!(empty_relations.resources[0].relations.is_empty());
+    }
+
+    #[test]
+    fn preserves_yaml12_words_and_rejects_merge_keys() {
+        let parsed = parse_policy_yaml("name: off\ndescription: yes\n").unwrap();
+        assert_eq!(parsed.name, "off");
+        assert_eq!(parsed.description, "yes");
+
+        let merged = "base: &base\n  name: test\n<<: *base\n";
+        assert!(parse_policy_yaml(merged).is_err());
+    }
+
+    #[test]
+    fn parse_error_is_single_line() {
+        let error = parse_policy_yaml("{{invalid").err().unwrap().to_string();
+        assert!(
+            !error.contains('\n'),
+            "unexpected multiline error:\n{error}"
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_null_tag_on_relation_types_and_tagged_duplicate_keys() {
+        for tag in ["!!null", "!null", "!<tag:yaml.org,2002:!null>"] {
+            let malformed_null = format!(
+                "name: test\nresources:\n  - name: doc\n    relations:\n      - name: reader\n        types: {tag} actor\n"
+            );
+            assert!(
+                parse_policy_yaml(&malformed_null).is_err(),
+                "expected error for {tag}"
+            );
+        }
+
+        let tagged_dup = "{name: first, !!str name: second}\n";
+        let err = check_duplicate_yaml_keys(tagged_dup)
+            .expect_err("tagged duplicate key must be rejected");
+        assert!(
+            err.to_string().contains("key \"name\" already set in map"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn rejects_positional_sequences_for_policy_structs() {
+        for yaml in [
+            "[\"policy-as-seq\"]\n",
+            "name: test\nactor: [[]]\n",
+            "name: test\nactor:\n  relations:\n    - [reader, 'actor:individual']\n",
+            "name: test\nresources:\n  - [doc]\n",
+            "name: test\nresources:\n  - name: doc\n    permissions:\n      - [read, '', owner]\n",
+            "name: test\nresources:\n  - name: doc\n    relations:\n      - [reader, 'actor:individual']\n",
+            "name: test\nresources:\n  - name: doc\n    collection: ['*']\n",
+        ] {
+            let err = parse_policy_yaml(yaml)
+                .err()
+                .unwrap_or_else(|| panic!("expected sequence-as-struct error for {yaml:?}"));
+            assert!(
+                matches!(err, crate::Error::PolicyYaml(_)),
+                "unexpected error variant for {yaml:?}: {err}"
+            );
+        }
     }
 }
 

@@ -111,6 +111,238 @@ impl VeraDocumentACP {
         self.provider.self_did()
     }
 
+    /// Stage this node's local worker key in its configured keyring and
+    /// produce a request for operator approval. Restart to load the approved key.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn stage_hybrid_worker(
+        &self,
+    ) -> crate::Result<vera_client::administration::CommandKeyChange> {
+        self.provider.stage_hybrid_worker().await
+    }
+
+    /// Whether the active branch certifies the first-generation hybrid key held
+    /// by this worker, including a staged key whose enrollment receipt was lost.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn hybrid_worker_enrolled(&self) -> crate::Result<bool> {
+        self.provider.hybrid_worker_enrolled().await
+    }
+
+    /// Stage a replacement for the specified certified worker generation.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn stage_hybrid_worker_rotation(
+        &self,
+        expected_generation: std::num::NonZeroU64,
+    ) -> crate::Result<vera_client::administration::CommandKeyChange> {
+        self.provider
+            .stage_hybrid_worker_rotation(expected_generation)
+            .await
+    }
+
+    /// Submit the staged replacement using the currently enrolled key. Restart
+    /// after certification to use the replacement for subsequent commands.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn rotate_hybrid_worker(
+        &self,
+        change: &vera_client::administration::CommandKeyChange,
+    ) -> crate::Result<()> {
+        self.provider.rotate_hybrid_worker(change).await
+    }
+
+    /// Submit a sealed bulletin operation as the native worker and verify its receipt.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    pub async fn submit_sealed_bulletin(
+        &self,
+        command: crate::vera_rs::SealedBulletinCommand<'_>,
+    ) -> Result<vera_domain::ExecutionReceipt, crate::vera_rs::SealedBulletinError> {
+        self.provider.submit_sealed_bulletin(command).await
+    }
+
+    /// Submit a sealed bulletin operation and return its verified receipt and revision.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    pub async fn submit_sealed_bulletin_with_revision(
+        &self,
+        command: crate::vera_rs::SealedBulletinCommand<'_>,
+    ) -> Result<crate::vera_rs::SealedBulletinConfirmation, crate::vera_rs::SealedBulletinError>
+    {
+        self.provider
+            .submit_sealed_bulletin_with_revision(command)
+            .await
+    }
+
+    /// Publish the prepared ciphertext or recover its already certified post ID.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    pub async fn publish_sealed_bulletin_post(
+        &self,
+        post: &crate::vera_rs::SealedPost,
+    ) -> Result<String, crate::vera_rs::SealedBulletinError> {
+        self.provider.publish_sealed_bulletin_post(post).await
+    }
+
+    /// Publish ciphertext and return its certified revision.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    pub async fn publish_sealed_bulletin_with_revision(
+        &self,
+        post: &crate::vera_rs::SealedPost,
+    ) -> Result<crate::vera_rs::SealedBulletinPublication, crate::vera_rs::SealedBulletinError>
+    {
+        self.provider
+            .publish_sealed_bulletin_with_revision(post)
+            .await
+    }
+
+    /// Encrypt a native bulletin publication for currently certified keys.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    pub async fn prepare_sealed_bulletin_post(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+    ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .prepare_sealed_bulletin_post(namespace, publisher, devices, plaintext)
+            .await
+    }
+
+    /// Encrypt only after the light client verifies the supplied reader-policy revision.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    pub async fn prepare_sealed_bulletin_at_least(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+        minimum_revision: u64,
+    ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .prepare_sealed_bulletin_at_least(
+                namespace,
+                publisher,
+                devices,
+                plaintext,
+                minimum_revision,
+            )
+            .await
+    }
+
+    /// Prove the exact reader-policy revision is retained before sealing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    pub async fn prepare_sealed_bulletin_after(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+        fence: &crate::vera_rs::SealedBulletinFence,
+    ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .prepare_sealed_bulletin_after(namespace, publisher, devices, plaintext, fence)
+            .await
+    }
+
+    /// Prove the exact publication revision is retained before opening.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    pub async fn open_sealed_bulletin_after(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &crate::vera_rs::DeviceEncryptionKey,
+        fence: &crate::vera_rs::SealedBulletinFence,
+    ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .open_sealed_bulletin_after(namespace, post_id, device, key, fence)
+            .await
+    }
+
+    /// Sign a local device's acceptance of `key` as its sealed bulletin
+    /// reader key in `namespace`. The namespace owner submits the result
+    /// when it sets the reader.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    pub async fn prove_sealed_bulletin_reader(
+        &self,
+        namespace: &str,
+        device: &ed25519_dalek::SigningKey,
+        key: &crate::vera_rs::DeviceEncryptionKey,
+    ) -> Result<crate::vera_rs::ReaderPossession, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .prove_sealed_bulletin_reader(namespace, device, key)
+            .await
+    }
+
+    /// Authenticate and open a sealed bulletin publication for a local device.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    pub async fn open_sealed_bulletin_post(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &crate::vera_rs::DeviceEncryptionKey,
+    ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .open_sealed_bulletin_post(namespace, post_id, device, key)
+            .await
+    }
+
+    /// Open a publication at or above the specified verified revision.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    pub async fn open_sealed_bulletin_at_least(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &crate::vera_rs::DeviceEncryptionKey,
+        minimum_revision: u64,
+    ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .open_sealed_bulletin_at_least(namespace, post_id, device, key, minimum_revision)
+            .await
+    }
+
     /// Create a policy on Vera, its ID derived from `nonce` where the
     /// provider derives one. Returns the policy ID. A policy routed to
     /// another deployment's home, or being routed, is refused before
@@ -761,6 +993,82 @@ impl DocumentACP for VeraDocumentACP {
             self.owned_here(object.policy_id, "a registration")?;
         }
         Ok(self.register_listed(identity, objects).await?)
+    }
+
+    async fn register_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[acp::AcpObject<'_>],
+    ) -> acp::ViewRegistrationAnswer {
+        for object in objects {
+            if let Err(error) = self.owned_here(object.policy_id, "a registration") {
+                return acp::ViewRegistrationAnswer {
+                    result: Err(error),
+                    created: Vec::new(),
+                    unattributed: Vec::new(),
+                    receipts: Vec::new(),
+                };
+            }
+        }
+        self.register_view_listed(identity, objects).await
+    }
+
+    fn view_registration_batch_limit(&self) -> Option<std::num::NonZeroUsize> {
+        self.provider
+            .binds_view_registrations()
+            .then(|| std::num::NonZeroUsize::new(crate::provider::MAX_REGISTRATIONS_PER_REQUEST))
+            .flatten()
+    }
+
+    fn view_journal_id(&self) -> Option<acp::ViewJournalId> {
+        self.provider.view_journal_id()
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[acp::AcpObject<'_>],
+        attempts: &[acp::ViewRegistrationAttempt],
+        dispatch: &dyn acp::ViewRegistrationDispatch,
+    ) -> (
+        acp::ViewRegistrationAnswer,
+        Vec<acp::ViewRegistrationHandoff>,
+    ) {
+        for object in objects {
+            if let Err(error) = self.owned_here(object.policy_id, "a registration") {
+                return (
+                    acp::ViewRegistrationAnswer {
+                        result: Err(error),
+                        created: Vec::new(),
+                        unattributed: Vec::new(),
+                        receipts: Vec::new(),
+                    },
+                    Vec::new(),
+                );
+            }
+        }
+        self.register_view_attempts(identity, objects, attempts, Some(dispatch))
+            .await
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        id: acp::AppAttemptId,
+    ) -> Result<acp::ViewRegistrationLookup> {
+        self.remote(move |provider| async move { provider.view_registration_outcome(id).await })
+            .await
+            .map_err(provider_err)
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        handoff: acp::ViewRegistrationHandoff,
+    ) -> Result<()> {
+        self.remote(
+            move |provider| async move { provider.acknowledge_view_registration(handoff).await },
+        )
+        .await
+        .map_err(provider_err)
     }
 
     async fn is_doc_registered(
