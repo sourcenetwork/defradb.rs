@@ -121,6 +121,14 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         }
         Ok(NodeDecision::Granted)
     }
+    /// [`Self::decide`] while NAC is enabled, `None` while it is off or was
+    /// never set up, both answered from one read of its state: turning NAC off
+    /// during the call never reads as a grant.
+    async fn decide_while_enabled(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<Option<NodeDecision>>;
     /// [`Self::check_permission`] for each of `permissions` in order, up to
     /// and including the first that is not granted, answered from memory
     /// without reading storage: `None` when this provider cannot. A caller
@@ -565,11 +573,26 @@ impl NacManager {
         identity: &Did,
         permissions: &[NodePermission],
     ) -> crate::Result<NodeDecision> {
+        Ok(self
+            .decide_while_enabled(identity, permissions)
+            .await?
+            .unwrap_or(NodeDecision::Granted))
+    }
+
+    /// [`Self::decide`] while NAC is enabled, `None` while it is not: the
+    /// status and the decision come from one snapshot, or one scope.
+    pub async fn decide_while_enabled(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<Option<NodeDecision>> {
+        let decide = |outcomes: Option<Vec<Result<bool>>>| {
+            outcomes
+                .map(|outcomes| NodeDecision::from_outcomes(permissions, outcomes))
+                .transpose()
+        };
         if let Some(grants) = self.edge.current() {
-            return NodeDecision::from_outcomes(
-                permissions,
-                grants.check_all(identity, permissions).await,
-            );
+            return decide(grants.check_all_while_enabled(identity, permissions).await);
         }
         let scope = self
             .nac
@@ -577,9 +600,11 @@ impl NacManager {
             .await
             .map_err(|error| Error::Acp(error.to_string()))?;
         let Some(scope) = scope else {
-            return NodeDecision::from_outcomes(
-                permissions,
-                checked(self.nac.check_in_order(identity, permissions).await),
+            return decide(
+                self.nac
+                    .check_in_order_while_enabled(identity, permissions)
+                    .await
+                    .map(checked),
             );
         };
         let scoped = self.scoped(scope.store());
@@ -588,9 +613,12 @@ impl NacManager {
             .load()
             .await
             .map_err(|error| Error::Acp(error.to_string()))?;
-        let decided = NodeDecision::from_outcomes(
-            permissions,
-            checked(scoped.nac.check_in_order(identity, permissions).await),
+        let decided = decide(
+            scoped
+                .nac
+                .check_in_order_while_enabled(identity, permissions)
+                .await
+                .map(checked),
         );
         drop(scoped);
         // A scope that fails to commit fails the decision, as it does when

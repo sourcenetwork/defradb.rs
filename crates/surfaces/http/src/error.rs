@@ -229,7 +229,7 @@ impl HttpError {
             }
             HttpError::Management(source) => {
                 let message = source.to_string();
-                let status = if message == crate::router::MANAGE_UNAUTHORIZED {
+                let status = if crate::router::management_refused(&message) {
                     StatusCode::FORBIDDEN
                 } else {
                     StatusCode::BAD_REQUEST
@@ -303,7 +303,7 @@ enum ErrorStatus {
 }
 
 fn management_error_prefix(source: &defra_p2p_adapter::Error) -> &'static str {
-    if source.to_string() == crate::router::MANAGE_UNAUTHORIZED {
+    if crate::router::management_refused(&source.to_string()) {
         "forbidden"
     } else {
         "invalid request"
