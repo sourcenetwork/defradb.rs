@@ -10026,6 +10026,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry 0.34.0",
  "tracing-subscriber",
+ "workers",
 ]
 
 [[package]]
