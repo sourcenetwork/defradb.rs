@@ -1,6 +1,5 @@
 //! DocFetcher trait method implementations (non-index-scan).
 
-
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::runner::FetchByIdsResult;
