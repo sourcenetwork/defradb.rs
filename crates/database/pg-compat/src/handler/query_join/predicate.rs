@@ -12,19 +12,20 @@ use sqlparser::ast::{BinaryOperator, Expr, Query, UnaryOperator, Visit, Visitor}
 
 use super::bind::Column;
 use super::{pg_error, Budget, JoinClause, JoinPlan, JoinType, Key, OnTypes, WorkSlice};
-use crate::bridge::expr::{peel_nested, translate_where};
+use crate::bridge::expr::{bind_filter, peel_nested, Filter};
 use crate::bridge::FieldTypeMap;
 use crate::encode::pg_type_name;
 use crate::handler::translation_error;
 
 /// Split only top-level conjunctions. A disjunction or negation must be
 /// evaluated as a unit, with the types belonging to that input occurrence.
-pub(super) fn filters(
-    plan: &mut JoinPlan,
+pub(super) fn filters<'plan>(
+    plan: &JoinPlan,
+    predicate: Option<&'plan Expr>,
     schemas: &[Arc<CollectionVersion>],
-) -> PgWireResult<Vec<Vec<String>>> {
-    let mut slots = vec![Vec::new(); schemas.len()];
-    let Some(predicate) = plan.predicate.as_deref() else {
+) -> PgWireResult<Vec<Vec<Filter<'plan>>>> {
+    let mut slots: Vec<_> = (0..schemas.len()).map(|_| Vec::new()).collect();
+    let Some(predicate) = predicate else {
         return Ok(slots);
     };
     let mut rejects_null = vec![false; plan.joins.len()];
@@ -38,15 +39,13 @@ pub(super) fn filters(
     scope.bind(predicate, &mut slots, &mut rejects_null)?;
     // An unmatched LEFT input would pass a null-accepting predicate. It is
     // safe to push only if another conjunct on that input demands a match.
-    for (index, join) in plan.joins.iter_mut().enumerate() {
-        if join.join_type == JoinType::Left && !slots[index + 1].is_empty() {
-            if !rejects_null[index] {
-                return Err(pg_error(
-                    "42601",
-                    "unsupported SQL: LEFT JOIN null tests require post-join filtering".into(),
-                ));
-            }
-            join.join_type = JoinType::Inner;
+    for (index, join) in plan.joins.iter().enumerate() {
+        if join.join_type == JoinType::Left && !slots[index + 1].is_empty() && !rejects_null[index]
+        {
+            return Err(pg_error(
+                "42601",
+                "unsupported SQL: LEFT JOIN null tests require post-join filtering".into(),
+            ));
         }
     }
     Ok(slots)
@@ -157,10 +156,10 @@ impl PredicateScope<'_> {
         Ok(())
     }
 
-    fn bind(
+    fn bind<'plan>(
         &mut self,
-        expr: &Expr,
-        slots: &mut [Vec<String>],
+        expr: &'plan Expr,
+        slots: &mut [Vec<Filter<'plan>>],
         rejects_null: &mut [bool],
     ) -> PgWireResult<()> {
         let expr = peel_nested(expr);
@@ -176,7 +175,7 @@ impl PredicateScope<'_> {
         if let ControlFlow::Break(error) = expr.visit(self) {
             return Err(error);
         }
-        let filter = translate_where(expr, Some(&self.types)).map_err(translation_error)?;
+        let filter = bind_filter(expr, Some(&self.types)).map_err(translation_error)?;
         let owner = self.owner.take().unwrap_or(0);
         self.types.clear();
         if owner != 0 && self.plan.joins[owner - 1].join_type == JoinType::Left {
