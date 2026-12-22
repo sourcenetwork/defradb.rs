@@ -58,15 +58,20 @@
 \* crates/database/views/src/single/page.rs write_single_page: it reads the
 \* serving generation's head key with a validated get (current_heads) and
 \* writes the building generation's with a blind merge of the head-set
-\* operand, keeping a head whose member root it computes again. The cache it
-\* still writes beside them is crates/database/db/src/view/ops.rs
-\* DB::build_view_cache's. Planned: db::view::group::serve serve_winner (the
-\* serving-the-winner step, run by every transaction that changes a group's
-\* heads), db::view::group::heads choose_head (the
-\* head-choice rule), db::view::group::drain drain_group
-\* (maintenance), db::view::generation (rebuild, switch
-\* and the sweep of an old generation). The head key is folded by the head-set
-\* operand of crates/engine/storage/src/backends/regolith/merge/head_set.rs; the
+\* operand, keeping a head whose member root it computes again. It ends
+\* with the serving-the-winner step,
+\* crates/database/views/src/single/winner.rs serve_winner: puts for the
+\* winner's positions (d/vi/), deletes for the positions only the old winner
+\* had, worked out from the heads read, and one blind counter merge of the
+\* entry count (h/vn/); the head-choice rule is choose_head in the same
+\* file. A rebuild's generation is new, so its step starts from no heads.
+\* Queries read the positions in key order
+\* (crates/database/views/src/position_read.rs PositionPages). The split
+\* count is not written yet: a node alone never splits a group. Planned:
+\* db::view::group::drain drain_group (maintenance), db::view::generation
+\* (switch and the sweep of an old generation). The head key is folded by
+\* the head-set operand of
+\* crates/engine/storage/src/backends/regolith/merge/head_set.rs; the
 \* two counters are counter operands of DefraMergeOperator
 \* (crates/engine/storage/src/backends/regolith/merge/mod.rs) with an exact
 \* partial_merge; the rule mirrors crates/building-blocks/crdt/src/field/lww.rs

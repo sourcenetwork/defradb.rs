@@ -23,6 +23,7 @@ mod simple {
     mod encrypted_skip;
     mod lens_scope;
     mod materialized;
+    mod read_order;
     mod refresh_atomic;
     mod simple;
     mod streaming_cache;

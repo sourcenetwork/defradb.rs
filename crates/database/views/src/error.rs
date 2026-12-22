@@ -77,6 +77,18 @@ pub enum Error {
     #[error("view group header {0} is missing from the blockstore")]
     MissingGroupHeader(cid::Cid),
     /// A view definition's version ID is not a CID.
+    #[error("corrupt view entry count {0}")]
+    CorruptEntryCount(String),
+
+    #[error("view group head {0} wins but this node does not hold its outputs")]
+    UnknownWinnerOutputs(cid::Cid),
+
+    #[error("view item {0} is missing from the blockstore")]
+    MissingViewItem(cid::Cid),
+
+    #[error("corrupt view position key {0}")]
+    CorruptPosition(String),
+
     #[error("view definition version {0} is not a CID")]
     ViewDefinitionCid(String),
     /// A refresh selected an inactive version of a view.

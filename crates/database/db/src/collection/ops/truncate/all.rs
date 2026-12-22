@@ -251,6 +251,7 @@ impl crate::database::DB {
     ) -> Result<()> {
         use storage::index::FullTextIndex;
         use storage::keys::datastore::ViewCacheKey;
+        use storage::keys::view::{ViewEntryCountKey, ViewPositionKey};
         use storage::keys::{
             DatastoreSE, HeadstoreColPublishedKey, HeadstoreColSetKey, IndexDataStoreKey,
         };
@@ -344,8 +345,11 @@ impl crate::database::DB {
         // Searchable-encryption artifacts, including those a replicator
         // received for documents it may not hold (Go collection_truncate.go).
         delete_prefix(&datastore, DatastoreSE::collection_prefix(collection_id)).await?;
-        // A materialized view's rows live in its cache, not as documents.
+        // A materialized view's rows live in its cache, or for a Single
+        // view in its position keys and their entry counts, not as documents.
         delete_prefix(&datastore, ViewCacheKey::collection_prefix(short_id)).await?;
+        delete_prefix(&datastore, ViewPositionKey::view_prefix(short_id)).await?;
+        delete_prefix(&headstore, ViewEntryCountKey::view_prefix(short_id)).await?;
         if let Some(generation) = view_generation {
             let view = collection.schema();
             views::generation::truncate(

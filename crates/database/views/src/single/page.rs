@@ -1,6 +1,6 @@
-//! One page of a Single view's build: the page's cache rows, and for each of
-//! its groups the group version and the group head key, in the transaction
-//! the caller gives it (`ViewGroupState`).
+//! One page of a Single view's build: for each of its groups the group
+//! version, the group head key and the position keys it serves from, in the
+//! transaction the caller gives it (`ViewGroupState`).
 
 use std::ops::Range;
 
@@ -13,8 +13,9 @@ use storage::merge::head_set::{Set, Write};
 use storage::namespace::Namespace;
 
 use super::group::SourceGroup;
+use super::winner::{choose_head, serve_winner, Head, Served};
 use crate::error::{Error, Result};
-use crate::generation::{self, read_record, Generation, PAGE_MAX_BYTES, PAGE_MAX_ROWS};
+use crate::generation::{self, Generation, PAGE_MAX_BYTES, PAGE_MAX_ROWS};
 
 /// The pages `groups` are written in: bounded by rows and by bytes as a
 /// row page is, a group never split, each page holding at least one group.
@@ -43,8 +44,9 @@ pub fn single_pages(groups: &[SourceGroup]) -> Vec<Range<usize>> {
 }
 
 /// Writes `groups` into `generation`, the build of view `name` (`view`)
-/// that must still be running: their rows into the cache from position
-/// `first` on, and each group's version and head key.
+/// that must still be running: each group's version, its head key, and the
+/// position keys of the version it serves. A Single view writes no cache
+/// rows: its reads come from the position keys.
 ///
 /// When the view serves another generation of the same definition, a group
 /// whose current head has the member root the build computes keeps that
@@ -56,90 +58,109 @@ pub async fn write_single_page(
     view: u32,
     name: &str,
     generation: u64,
-    first: u64,
     groups: &[SourceGroup],
 ) -> Result<()> {
-    let rows: Vec<Vec<u8>> = groups
-        .iter()
-        .flat_map(|group| group.rows.iter().cloned())
-        .collect();
-    Box::pin(generation::write_page(
-        headstore, datastore, view, name, generation, first, &rows,
-    ))
-    .await?;
-    let record = read_record(headstore, view).await?;
-    let Some(building) = record.building.filter(|building| building.id == generation) else {
+    let record = generation::building_record(headstore, view, name, generation).await?;
+    let Some(building) = record.building.as_ref() else {
         return Ok(());
     };
-    let definition = view_cid(&building)?;
+    let definition = view_cid(building)?;
     let earlier = record
         .serving
+        .as_ref()
         .filter(|serving| serving.version_id == building.version_id && serving.id != generation)
         .map(|serving| serving.id);
     let blockstore = headstore.sibling(Namespace::Blockstore);
+    let target = Target {
+        headstore,
+        datastore,
+        blockstore: &blockstore,
+        view,
+        generation,
+        earlier,
+        definition,
+    };
     for group in groups {
-        Box::pin(write_group(
-            headstore,
-            &blockstore,
-            view,
-            generation,
-            earlier,
-            definition,
-            group,
-        ))
-        .await?;
+        Box::pin(target.write_group(group)).await?;
     }
     Ok(())
 }
 
-async fn write_group(
-    headstore: &NamespaceView,
-    blockstore: &NamespaceView,
+/// Where a page's groups go: the generation the build fills, and the one of
+/// the same definition the view serves, whose heads a version follows.
+struct Target<'stores> {
+    headstore: &'stores NamespaceView,
+    datastore: &'stores NamespaceView,
+    blockstore: &'stores NamespaceView,
     view: u32,
     generation: u64,
     earlier: Option<u64>,
     definition: Cid,
-    group: &SourceGroup,
-) -> Result<()> {
-    let grouping_id = group.grouping_id().0;
-    let members = group.member_tree().await?;
-    let current = match earlier {
-        Some(earlier) => {
-            current_heads(
-                headstore,
-                blockstore,
-                &ViewGroupHeadKey::new(view, earlier, grouping_id),
-            )
-            .await?
-        }
-        None => Vec::new(),
-    };
-    let mut write = Write::default();
-    if current.iter().any(|head| head.root == members.root) {
-        for head in &current {
-            write.add(&head.cid.to_bytes(), head.priority);
-        }
-    } else {
-        let parents: Vec<(Cid, u64)> = current
-            .iter()
-            .map(|head| (head.cid, head.priority))
-            .collect();
-        let version = group.version(definition, members, &parents)?;
-        for (cid, bytes) in &version.blocks {
-            blockstore.set(&cid.to_bytes(), bytes).await?;
-        }
-        write.add(&version.header_cid.to_bytes(), version.priority);
-    }
-    let key = ViewGroupHeadKey::new(view, generation, grouping_id);
-    headstore.merge(&key.bytes(), &write.operand()).await?;
-    Ok(())
 }
 
-/// One current head of a group: its header's CID, priority and member root.
-struct Head {
-    cid: Cid,
-    priority: u64,
-    root: Option<Cid>,
+impl Target<'_> {
+    /// Writes one group: its version or the heads it keeps, then the
+    /// serving-the-winner step. The generation is new to the build and holds
+    /// no heads for the group yet, so the step starts from serving nothing.
+    async fn write_group(&self, group: &SourceGroup) -> Result<()> {
+        let grouping_id = group.grouping_id().0;
+        let members = group.member_tree().await?;
+        let current = match self.earlier {
+            Some(earlier) => {
+                current_heads(
+                    self.headstore,
+                    self.blockstore,
+                    &ViewGroupHeadKey::new(self.view, earlier, grouping_id),
+                )
+                .await?
+            }
+            None => Vec::new(),
+        };
+        let mut write = Write::default();
+        let served = if current.iter().any(|head| head.root == members.root) {
+            for head in &current {
+                write.add(&head.cid.to_bytes(), head.priority);
+            }
+            let winner = choose_head(&current).expect("a kept head set has a head");
+            if winner.root != members.root {
+                return Err(Error::UnknownWinnerOutputs(winner.cid));
+            }
+            Served {
+                head: winner.cid,
+                items: group
+                    .items(winner.cid, self.definition)?
+                    .into_iter()
+                    .map(|(cid, _)| cid)
+                    .collect(),
+            }
+        } else {
+            let parents: Vec<(Cid, u64)> = current
+                .iter()
+                .map(|head| (head.cid, head.priority))
+                .collect();
+            let version = group.version(self.definition, members, &parents)?;
+            for (cid, bytes) in &version.blocks {
+                self.blockstore.set(&cid.to_bytes(), bytes).await?;
+            }
+            write.add(&version.header_cid.to_bytes(), version.priority);
+            Served {
+                head: version.header_cid,
+                items: version.items,
+            }
+        };
+        let key = ViewGroupHeadKey::new(self.view, self.generation, grouping_id);
+        self.headstore.merge(&key.bytes(), &write.operand()).await?;
+        serve_winner(
+            self.headstore,
+            self.datastore,
+            self.view,
+            self.generation,
+            grouping_id,
+            None,
+            Some(&served),
+        )
+        .await
+    }
 }
 
 /// The heads the group head key `key` holds, read with a validated get:
