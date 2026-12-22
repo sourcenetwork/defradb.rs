@@ -27,7 +27,7 @@ use crate::index::vector::engine::ann::{Admit, EngineKind, Neighbor, VectorIndex
 use crate::index::vector::engine::hnsw::Hnsw;
 use crate::index::vector::params::Params;
 use crate::index::vector::store::{NodeId, VectorNodeStore};
-use defra_core::vector::{Element, Metric};
+use defra_core::vector::Metric;
 
 #[derive(Debug, Clone)]
 pub struct Ssg<S> {
@@ -107,13 +107,14 @@ where
         EngineKind::Ssg
     }
 
+    fn metric(&self) -> Metric {
+        self.metric
+    }
+
     /// Writes go to the HNSW graph, which is both the staging structure and the
     /// input a later build reads.
-    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
-    where
-        E: Element,
-    {
-        self.staging.insert(id, vector).await?;
+    async fn insert_prepared(&mut self, id: NodeId, vector: Vec<f32>) -> Result<()> {
+        self.staging.insert_prepared(id, vector).await?;
         if self.is_built().await? {
             self.attach(id).await?;
         }
@@ -132,19 +133,15 @@ where
         self.build().await.map(|_| ())
     }
 
-    async fn search_where<E, A>(
+    async fn search_prepared(
         &self,
-        query: &[E],
+        query: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
-    ) -> Result<Vec<Neighbor>>
-    where
-        E: Element,
-        A: Admit,
-    {
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
         match self.built().await? {
-            None => self.staging.search_where(query, k, effort, admit).await,
+            None => self.staging.search_prepared(query, k, effort, admit).await,
             Some(state) => self.walk(&state, query, k, effort, admit).await,
         }
     }

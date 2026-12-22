@@ -229,9 +229,9 @@ impl FieldValue {
     }
 
     /// Decode a value from CBOR bytes.
-    pub fn from_cbor(crdt_type: CType, bytes: &[u8]) -> Result<Self> {
+    pub fn from_cbor(crdt_type: CType, mut bytes: &[u8]) -> Result<Self> {
         let value: NormalValue =
-            ciborium::from_reader(bytes).map_err(|e| Error::CborDecode(e.to_string()))?;
+            ciborium::from_reader(&mut bytes).map_err(|e| Error::CborDecode(e.to_string()))?;
         Self::new_clean(crdt_type, value)
     }
 }

@@ -49,7 +49,8 @@ pub(crate) async fn write_collection_block_with_inputs(
         })?;
     // Live names ascend by CID text, as Go's Block.New() sorts the heads.
     let found = crate::block::heads::CollectionHeads::of(&set);
-    let priority: u64 = found.max_priority + 1;
+    let priority = next_block_priority(found.max_priority)
+        .ok_or_else(|| BuildError::Message("collection priority overflow".into()))?;
     let col_heads = found.live;
 
     // Create the Collection delta payload

@@ -166,9 +166,8 @@ run_indexed() {
 export workdir
 export -f run_model trace_verdict run_indexed
 
-# Fetch and verify the jar once, before any lane starts. Each lane runs
-# `tools/tlc`, which fetches on a cold cache; racing lanes would each `mv` over
-# the same path and the losers would die with "File exists" or a missing class.
+# Fetch the jar once, before any lane starts, so no lane downloads it.
+# `tools/tlc` is also safe against concurrent callers on its own (#4190).
 ./tools/tlc --fetch-only >/dev/null
 
 # A rolling pool: a lane takes the next run as soon as its last one ends, so

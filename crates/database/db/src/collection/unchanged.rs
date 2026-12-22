@@ -9,7 +9,7 @@ impl Collection {
         &self,
         datastore: &NamespaceView,
         doc_short_id: u64,
-        doc: &Document,
+        doc: &mut Document,
         modified_fields: &mut RapidHashSet<String>,
         run: Run,
     ) -> Result<bool> {
@@ -47,14 +47,32 @@ impl Collection {
         let id = doc
             .id()
             .ok_or_else(|| Error::InvalidDocument("update requires a document ID".into()))?;
-        let Some(committed) = self
+        let Some(mut committed) = self
             .get_with_datastore_fields_at(datastore, doc_short_id, id, &compared, version)
             .await?
         else {
             return Ok(false);
         };
-        modified_fields
-            .retain(|field| !compared.contains(field) || doc.get(field) != committed.get(field));
+        for field in &compared {
+            if !super::value::same_register_field(doc, &committed, field) {
+                continue;
+            }
+            modified_fields.remove(field);
+            // No block needs the caller's spelling. Move the read value
+            // into the result rather than projecting the array again.
+            if !self
+                .schema()
+                .field_by_name(field)
+                .is_some_and(super::value::is_float_register)
+            {
+                continue;
+            }
+            if let (Some(input), Some(stored)) = (doc.get_mut(field), committed.get_mut(field)) {
+                std::mem::swap(input.value_mut(), stored.value_mut());
+            } else {
+                doc.remove(field);
+            }
+        }
         Ok(modified_fields.is_empty())
     }
 }

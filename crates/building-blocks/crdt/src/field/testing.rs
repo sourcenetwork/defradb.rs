@@ -83,8 +83,8 @@ where
 /// - a stored value reads back as itself.
 ///
 /// Blocks and merges:
-/// - `decode(encode(x)) == x` for the data a write puts in its block;
-/// - a block's state is the state of the value it carries;
+/// - `decode(encode(x)) == x` for data without a separate wire envelope;
+/// - a block's state agrees with the local state after wire projection;
 /// - merging is commutative, and, where the type folds exactly, gives the
 ///   same state in any order and a partial merge of two operands equals
 ///   merging both into the base one by one;
@@ -135,11 +135,13 @@ pub fn check_field_crdt(
             .expect("a first write is accepted");
         let data = crdt.write(input, Some(&op)).data;
         let bytes = crdt.encode(data).expect("block data encodes");
-        assert_eq!(
-            &crdt.decode(field, &bytes).expect("block data decodes"),
-            data,
-            "decode(encode({data:?}))"
-        );
+        if crdt.ctype() != CType::LwwRegister || !field.kind.is_relation() {
+            assert_eq!(
+                &crdt.decode(field, &bytes).expect("block data decodes"),
+                data,
+                "decode(encode({data:?}))"
+            );
+        }
         let delta = crdt.delta(DeltaParts {
             field_name: &field.name,
             priority: 7,
@@ -184,6 +186,13 @@ pub fn check_field_crdt(
                 .block_state(field, priority, &bytes)
                 .expect("block state");
             let carried = crdt.state(field, priority, data).expect("carried state");
+            if crdt.ctype() == CType::LwwRegister {
+                assert_eq!(block, carried, "wire and local LWW votes must match");
+                let decoded = crdt
+                    .decode(field, &block.value)
+                    .expect("canonical LWW state");
+                assert_eq!(crdt.state(field, priority, &decoded).unwrap(), block);
+            }
             assert_eq!(
                 crdt.materialize(block.part()),
                 crdt.materialize(carried.part()),

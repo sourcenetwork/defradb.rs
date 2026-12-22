@@ -217,18 +217,18 @@ impl FieldCrdt for CounterField {
     }
 
     /// Go encodes an increment as the CBOR number of the field's kind.
-    fn decode(&self, field: &FieldDescription, data: &[u8]) -> crate::Result<NormalValue> {
+    fn decode(&self, field: &FieldDescription, mut data: &[u8]) -> crate::Result<NormalValue> {
         let decode = |error: ciborium::de::Error<std::io::Error>| FieldCrdtError::Decode {
             field: field.name.clone(),
             message: error.to_string(),
         };
         Ok(match kind_of(field)? {
-            ValueKind::Int64 => NormalValue::Int(ciborium::from_reader(data).map_err(decode)?),
+            ValueKind::Int64 => NormalValue::Int(ciborium::from_reader(&mut data).map_err(decode)?),
             ValueKind::Float32 => {
-                NormalValue::Float32(ciborium::from_reader(data).map_err(decode)?)
+                NormalValue::Float32(ciborium::from_reader(&mut data).map_err(decode)?)
             }
             ValueKind::Float64 => {
-                NormalValue::Float64(ciborium::from_reader(data).map_err(decode)?)
+                NormalValue::Float64(ciborium::from_reader(&mut data).map_err(decode)?)
             }
             ValueKind::Lww
             | ValueKind::Text

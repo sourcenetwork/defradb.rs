@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use ipld_core::ipld::Ipld;
 
 use crate::block::{
-    is_default_splitter_version, Block, ChunkOfDelta, ChunkedFieldDelta,
+    is_default_cutter, is_default_splitter_version, Block, ChunkOfDelta, ChunkedFieldDelta,
     CollectionDefinitionDeltaPayload, CollectionDeltaPayload, CompositeDeltaPayload,
     CounterDeltaPayload, CrdtDelta, CustomDeltaPayload, DAGLink, Encryption,
     FieldDefinitionDeltaPayload, ImmutableDeltaPayload, JsonDeltaPayload, LwwDeltaPayload,
-    SetDeltaPayload, Signature, SignatureHeader, SignatureType, TextDeltaPayload,
-    VectorEmbeddingDelta, VectorIndexDimensionsDelta,
+    PieceSettingsDelta, SetDeltaPayload, Signature, SignatureHeader, SignatureType,
+    TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta,
 };
 use crate::{Error, Result};
 
@@ -339,6 +339,33 @@ impl From<&FieldDefinitionDeltaPayload> for Ipld {
         if let Some(ref relation) = payload.policy_relation {
             map.insert("policyRelation".to_string(), Ipld::String(relation.clone()));
         }
+        if let Some(ref pieces) = payload.pieces {
+            map.insert("pieces".to_string(), Ipld::from(pieces));
+        }
+        Ipld::Map(map)
+    }
+}
+
+impl From<&PieceSettingsDelta> for Ipld {
+    fn from(settings: &PieceSettingsDelta) -> Self {
+        let mut map = BTreeMap::new();
+        map.insert("Cutter".to_string(), Ipld::String(settings.cutter.clone()));
+        map.insert(
+            "Version".to_string(),
+            Ipld::Integer(settings.version as i128),
+        );
+        map.insert(
+            "AvgKiB".to_string(),
+            Ipld::Integer(settings.avg_kib as i128),
+        );
+        map.insert(
+            "MaxKiB".to_string(),
+            Ipld::Integer(settings.max_kib as i128),
+        );
+        map.insert(
+            "MinKiB".to_string(),
+            Ipld::Integer(settings.min_kib as i128),
+        );
         Ipld::Map(map)
     }
 }
@@ -427,6 +454,9 @@ impl From<&ChunkedFieldDelta> for Ipld {
                 "splitterVersion".to_string(),
                 Ipld::Integer(chunked.splitter_version as i128),
             );
+        }
+        if !is_default_cutter(&chunked.cutter) {
+            map.insert("cutter".to_string(), Ipld::String(chunked.cutter.clone()));
         }
         Ipld::Map(map)
     }

@@ -20,10 +20,7 @@ pub(super) struct ChunkFrame<'a, 'b> {
     pub(super) doc_id: &'a str,
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Refuses, in the merge's transaction, a peer's new chunk whose parent is
     /// protected, unless the parent has arrived or is deleted here and the
     /// chunk's signer may update it. A provider that cannot join the
@@ -325,8 +322,7 @@ where
                 continue;
             }
             let Some(data) = self
-                .blockstore
-                .get(&link.link)
+                .cached_block_bytes(&link.link)
                 .await
                 .map_err(|error| MergeError::Storage(error.to_string()))?
             else {

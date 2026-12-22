@@ -22,7 +22,7 @@ use storage::RegolithStore;
 /// Go's `IntToFieldKind` numeric kind for a nillable string.
 const STRING_KIND: u8 = 11;
 
-type Handler = DbMergeHandler<DefraBlockstore>;
+type Handler = DbMergeHandler;
 
 fn policy() -> PolicyDescription {
     PolicyDescription {

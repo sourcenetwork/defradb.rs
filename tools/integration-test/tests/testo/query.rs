@@ -38,9 +38,14 @@ mod commits {
     mod with_link_delta;
     mod with_nested_links;
     mod with_null_input;
+    mod with_status;
 }
 mod aggregate_introspection;
 mod bm25 {
+    mod filtered_acp;
+    mod filtered_candidates;
+    mod filtered_cost;
+    mod relation_acp;
     mod relation_paths;
     mod simple;
 }
@@ -55,6 +60,7 @@ mod relation_field_args;
 mod relation_order_with_filter;
 mod schema_descriptions;
 mod subscription_introspection;
+mod unselected_fields;
 mod variable_positions;
 mod inline_array {
     mod simple;
@@ -319,6 +325,7 @@ mod simple {
     mod with_similarity_hnsw_repeated_vectors;
     mod with_similarity_hnsw_small_index;
     mod with_similarity_or_alias;
+    mod with_similarity_stored_values;
     mod with_similarity_vector_index;
     mod with_sum;
     mod with_sum_filter;
@@ -330,5 +337,6 @@ mod simple {
     mod with_version_cid_doc_ids;
     mod with_version_cid_long_history;
     mod with_version_cid_merged;
+    mod with_version_nested;
     mod with_version_order;
 }

@@ -492,10 +492,11 @@ fn json_array_to_normal_value_with_kind(
 }
 
 /// Convert a NormalValue to JsonValue for plan Doc storage.
-pub fn normal_value_to_json(value: &document::NormalValue) -> JsonValue {
+pub fn normal_value_to_json(value: &document::NormalValue) -> Result<JsonValue> {
     use document::NormalValue;
 
-    match value {
+    Ok(match value {
+        NormalValue::UnrenderableJson(_) => return Err(document::Error::StoredJsonTooDeep.into()),
         NormalValue::Null => JsonValue::Null,
         NormalValue::Bool(b) => JsonValue::Bool(*b),
         NormalValue::Int(i) => JsonValue::Number((*i).into()),
@@ -663,7 +664,7 @@ pub fn normal_value_to_json(value: &document::NormalValue) -> JsonValue {
             tracing::warn!("Unexpected NormalValue variant encountered, converting to null: {:?}", other);
             JsonValue::Null
         }
-    }
+    })
 }
 
 #[cfg(test)]

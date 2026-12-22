@@ -34,6 +34,10 @@ use crate::{Error, Result};
 /// is the field itself.
 pub type Path = Vec<String>;
 
+/// Maximum container depth for a new JSON CRDT value, including the object
+/// ancestors created by an edit. A delete never creates ancestors.
+pub const MAX_JSON_PATH_DEPTH: usize = 128;
+
 /// One edit at one path.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum JsonEdit {
@@ -176,8 +180,34 @@ pub fn tagged_block_id(domain: &[u8], priority: u64, parents: &[Vec<u8>], data: 
     hasher.finalize().to_vec()
 }
 
+/// The admission depth of a new edit: its path length plus one for a map or
+/// the depth of a set's value. A delete only walks existing containers.
+pub fn edit_depth(path: &[String], edit: &JsonEdit) -> usize {
+    match edit {
+        JsonEdit::Map => path.len() + 1,
+        JsonEdit::Set(value) => path.len() + value_depth(value),
+        JsonEdit::Delete => 0,
+    }
+}
+
+/// Bound every value built by a batch before any edit takes effect.
+pub fn check_path_depths(ops: &[JsonOp]) -> Result<()> {
+    match ops
+        .iter()
+        .map(|op| edit_depth(&op.path, &op.edit))
+        .find(|depth| *depth > MAX_JSON_PATH_DEPTH)
+    {
+        Some(depth) => Err(Error::JsonPathTooDeep {
+            depth,
+            limit: MAX_JSON_PATH_DEPTH,
+        }),
+        None => Ok(()),
+    }
+}
+
 /// The `data` of a JSON block carrying `ops`.
 pub fn encode_ops(ops: &[JsonOp]) -> Result<Vec<u8>> {
+    check_path_depths(ops)?;
     let mut bytes = Vec::new();
     ciborium::into_writer(ops, &mut bytes)
         .map_err(|error| Error::Serialization(format!("json ops: {error}")))?;
@@ -190,6 +220,7 @@ pub fn encode_ops(ops: &[JsonOp]) -> Result<Vec<u8>> {
 /// different IDs ([`block_id`]) and stay two operations, as their CIDs are two
 /// blocks.
 pub fn encode_write(nonce: i64, ops: &[JsonOp]) -> Result<Vec<u8>> {
+    check_path_depths(ops)?;
     let mut bytes = Vec::new();
     ciborium::into_writer(&Write { nonce, ops }, &mut bytes)
         .map_err(|error| Error::Serialization(format!("json ops: {error}")))?;
@@ -211,13 +242,75 @@ struct WriteOps {
 /// The ops a JSON block's `data` holds, from [`encode_ops`] or
 /// [`encode_write`].
 pub fn decode_ops(bytes: &[u8]) -> Result<Vec<JsonOp>> {
+    let ops = decode_cbor_ops(bytes)?;
+    check_path_depths(&ops)?;
+    Ok(ops)
+}
+
+fn decode_cbor_ops(mut bytes: &[u8]) -> Result<Vec<JsonOp>> {
     const CBOR_MAP: u8 = 0xa0;
     let decoded = if bytes.first().is_some_and(|byte| byte & 0xe0 == CBOR_MAP) {
-        ciborium::from_reader(bytes).map(|write: WriteOps| write.ops)
+        ciborium::from_reader(&mut bytes).map(|write: WriteOps| write.ops)
     } else {
-        ciborium::from_reader(bytes)
+        ciborium::from_reader(&mut bytes)
     };
     decoded.map_err(|error| Error::Serialization(format!("json ops: {error}")))
+}
+
+/// The depth of the deepest container in `value`, by one walk that builds
+/// nothing. A native JSON value may not have come from the parser, so it is
+/// measured before a diff or expansion recurses through it.
+pub fn value_depth(value: &Value) -> usize {
+    children_of(value).map_or(0, |children| open_depth(vec![(children, 1)], 1))
+}
+
+/// The depth of an array that is not yet a [`Value`]: its own container plus
+/// the deepest below it. A native array is measured before a caller clones it.
+pub fn array_depth(items: &[Value]) -> usize {
+    open_depth(vec![(Children::Array(items.iter()), 1)], 1)
+}
+
+/// One container's children, so the walk holds an iterator per *open*
+/// container: memory follows depth, and a wide array of containers costs no
+/// more than a narrow one.
+enum Children<'a> {
+    Map(serde_json::map::Values<'a>),
+    Array(std::slice::Iter<'a, Value>),
+}
+
+impl<'a> Iterator for Children<'a> {
+    type Item = &'a Value;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Children::Map(values) => values.next(),
+            Children::Array(items) => items.next(),
+        }
+    }
+}
+
+fn children_of(value: &Value) -> Option<Children<'_>> {
+    match value {
+        Value::Object(map) => Some(Children::Map(map.values())),
+        Value::Array(items) => Some(Children::Array(items.iter())),
+        _ => None,
+    }
+}
+
+/// The deepest container in the tree `open` walks, starting from `deepest`.
+fn open_depth<'a>(mut open: Vec<(Children<'a>, usize)>, mut deepest: usize) -> usize {
+    while let Some((iterator, depth)) = open.last_mut() {
+        let Some(child) = iterator.next() else {
+            open.pop();
+            continue;
+        };
+        if let Some(children) = children_of(child) {
+            let nested = *depth + 1;
+            deepest = deepest.max(nested);
+            open.push((children, nested));
+        }
+    }
+    deepest
 }
 
 /// The fewest ops that turn `old` into `new`, both `None` when absent. Maps
@@ -360,27 +453,42 @@ impl<'a> Index<'a> {
 
     /// The value at `path`, whose key is `key`, given that every path above
     /// it is a map.
-    fn build(&self, path: &mut Path, key: &[u8]) -> Option<Value> {
+    fn build(&self, path: &mut Path, key: &[u8]) -> Result<Option<Value>> {
+        let check = |depth| {
+            if depth > MAX_JSON_PATH_DEPTH {
+                Err(Error::JsonPathTooDeep {
+                    depth,
+                    limit: MAX_JSON_PATH_DEPTH,
+                })
+            } else {
+                Ok(())
+            }
+        };
         match self.node(key) {
-            Node::Absent => None,
-            Node::Value(value) => Some(value.clone()),
+            Node::Absent => Ok(None),
+            Node::Value(value) => {
+                check(path.len() + value_depth(value))?;
+                Ok(Some(value.clone()))
+            }
             Node::Map => {
                 let depth = path.len();
+                check(depth + 1)?;
                 let children: BTreeSet<&str> = self
                     .under(key)
-                    .filter(|(own, _)| !own)
+                    .filter(|(own, entry)| !own && entry.edit != JsonEdit::Delete)
                     .map(|(_, entry)| entry.path[depth].as_str())
                     .collect();
                 let mut map = Map::new();
                 for child in children {
                     path.push(child.to_owned());
                     let child_key = encode_path(path);
-                    if let Some(value) = self.build(path, &child_key) {
+                    // On error leave the stopping path intact for the caller.
+                    if let Some(value) = self.build(path, &child_key)? {
                         map.insert(child.to_owned(), value);
                     }
                     path.pop();
                 }
-                Some(Value::Object(map))
+                Ok(Some(Value::Object(map)))
             }
         }
     }
@@ -412,8 +520,8 @@ impl Frontier {
         Ok(bytes)
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let mut frontier: Self = ciborium::from_reader(bytes)
+    pub fn decode(mut bytes: &[u8]) -> Result<Self> {
+        let mut frontier: Self = ciborium::from_reader(&mut bytes)
             .map_err(|error| Error::Serialization(format!("json frontier: {error}")))?;
         frontier.sort();
         Ok(frontier)
@@ -495,11 +603,24 @@ impl Frontier {
                 }
             }
             let mut seen = BTreeSet::new();
-            for depth in 0..op.path.len() {
-                let above = encode_path(&op.path[..depth]);
-                for entry in self.at(&above) {
-                    if in_past(&entry.block) {
+            // A delete can name an arbitrarily long flat path. Do not build
+            // every prefix of it when looking for recorded ancestors.
+            if op.path.len() > MAX_JSON_PATH_DEPTH {
+                for entry in &self.entries {
+                    if entry.path.len() < op.path.len()
+                        && op.path.starts_with(&entry.path)
+                        && in_past(&entry.block)
+                    {
                         seen.insert(entry.block.clone());
+                    }
+                }
+            } else {
+                for depth in 0..op.path.len() {
+                    let above = encode_path(&op.path[..depth]);
+                    for entry in self.at(&above) {
+                        if in_past(&entry.block) {
+                            seen.insert(entry.block.clone());
+                        }
                     }
                 }
             }
@@ -544,14 +665,20 @@ impl Frontier {
         self.delta(ops, block, priority, |_| true)
     }
 
-    /// The JSON this frontier reads as, `None` when the field is absent.
-    pub fn materialize(&self) -> Option<Value> {
-        Index::new(self).build(&mut Vec::new(), &[])
+    /// The JSON this frontier reads as, or `None` when absent. Only winning
+    /// edits can open containers: neither a tombstone nor a hidden set makes
+    /// a document over-depth. Check before opening a map or copying a value.
+    pub fn materialize(&self) -> Result<Option<Value>> {
+        self.materialize_with_path(&mut Vec::new())
     }
 
-    /// The JSON this frontier reads as, `Value::Null` when absent.
-    pub fn value(&self) -> Value {
-        self.materialize().unwrap_or(Value::Null)
+    /// Like [`Self::materialize`], but leave the path of the first map or
+    /// value that would exceed the depth limit in `path`. A local write can
+    /// then repair a branch exposed by its preview without rendering it.
+    /// Clears `path` before the walk and leaves it empty on success.
+    pub fn materialize_with_path(&self, path: &mut Path) -> Result<Option<Value>> {
+        path.clear();
+        Index::new(self).build(path, &[])
     }
 
     /// Every edit that raced a path's winner and lost without the winner
@@ -559,19 +686,15 @@ impl Frontier {
     /// block is listed once per path, however many paths below it sets.
     pub fn conflicts(&self) -> Vec<Conflict> {
         let index = Index::new(self);
-        let mut paths: BTreeSet<Vec<u8>> = BTreeSet::new();
-        for entry in &self.entries {
-            for depth in 0..=entry.path.len() {
-                paths.insert(encode_path(&entry.path[..depth]));
-            }
-        }
         let mut conflicts = Vec::new();
-        for key in paths {
-            let Some(winner) = index.winner(&key) else {
+        // Without an edit of its own a path can only race implied maps,
+        // which always agree. No need to expand every prefix of a tombstone.
+        for key in index.by_path.keys() {
+            let Some(winner) = index.winner(key) else {
                 continue;
             };
             let racers = index
-                .under(&key)
+                .under(key)
                 .filter(|(own, entry)| *own || entry.edit != JsonEdit::Delete)
                 .map(|(own, entry)| Racer { entry, own });
             let mut listed: BTreeSet<&[u8]> = BTreeSet::new();
@@ -590,7 +713,7 @@ impl Frontier {
                     (false, false) => true,
                 };
                 if concurrent {
-                    let Some(path) = decode_path(&key) else {
+                    let Some(path) = decode_path(key) else {
                         continue;
                     };
                     listed.insert(&entry.block);
@@ -655,19 +778,29 @@ pub struct ReplayBlock {
     pub data: Vec<u8>,
 }
 
+/// Whether a block CID belongs to the document's published history.
+pub type RecordedBlock<'history> = dyn Fn(&[u8]) -> bool + 'history;
+
 /// The frontier of a whole Json DAG: every block merged after its parents,
 /// which a higher priority than each of them guarantees. A block whose
 /// parents are the tips merged so far has every entry in its past; any other
 /// walks down its ancestors only as far as the entries it touches reach.
 /// Each op reads only its own path, the paths below it and the ones above.
-pub fn replay(mut blocks: Vec<ReplayBlock>) -> Result<Frontier> {
+/// `recorded` identifies blocks already published for this document, not
+/// just cached: a historical block can predate today's admission limit.
+pub fn replay(mut blocks: Vec<ReplayBlock>, recorded: &RecordedBlock<'_>) -> Result<Frontier> {
     blocks.sort_by(|a, b| (a.priority, &a.cid).cmp(&(b.priority, &b.cid)));
     let mut merged: BTreeMap<Vec<u8>, Merged> = BTreeMap::new();
     let mut tips: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut entries: BTreeMap<EntryKey, Entry> = BTreeMap::new();
     for block in blocks {
         let id = block_id(block.priority, &block.parents, &block.data);
-        let ops = decode_ops(&block.data)?;
+        let ops = decode_cbor_ops(&block.data)?;
+        if let Err(error) = check_path_depths(&ops) {
+            if !recorded(&block.cid) {
+                return Err(error);
+            }
+        }
         let parents: BTreeSet<Vec<u8>> = block.parents.iter().cloned().collect();
         let all_past = parents == tips;
         let mut touched: Vec<Touched<'_>> = Vec::new();
@@ -682,17 +815,29 @@ pub fn replay(mut blocks: Vec<ReplayBlock>) -> Result<Frontier> {
                 key,
                 entry,
             }));
-            for depth in 0..op.path.len() {
-                let above = encode_path(&op.path[..depth]);
-                let at = entries
-                    .range((above.clone(), Vec::new())..)
-                    .take_while(|((path, _), _)| *path == above);
-                touched.extend(at.map(|(key, entry)| Touched {
-                    below: false,
-                    op_index,
-                    key,
-                    entry,
-                }));
+            let ancestor = |(key, entry)| Touched {
+                below: false,
+                op_index,
+                key,
+                entry,
+            };
+            if op.path.len() > MAX_JSON_PATH_DEPTH {
+                touched.extend(
+                    entries
+                        .iter()
+                        .filter(|(_, entry)| {
+                            entry.path.len() < op.path.len() && op.path.starts_with(&entry.path)
+                        })
+                        .map(ancestor),
+                );
+            } else {
+                for depth in 0..op.path.len() {
+                    let above = encode_path(&op.path[..depth]);
+                    let at = entries
+                        .range((above.clone(), Vec::new())..)
+                        .take_while(|((path, _), _)| *path == above);
+                    touched.extend(at.map(ancestor));
+                }
             }
         }
         let past = if all_past {

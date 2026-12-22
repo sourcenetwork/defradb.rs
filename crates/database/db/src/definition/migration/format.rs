@@ -1,8 +1,7 @@
 //! Rebuild secondary indexes when their on-disk encoding changes.
 //!
-//! Older index entries stay in their original namespace, which can overlap
-//! document keys. Rebuilding into the separate current namespace avoids
-//! deleting keys whose ownership cannot be determined from their bytes.
+//! Before format 4 the index namespace could overlap document keys. Those
+//! entries stay untouched. Rebuilds clear only the tagged index namespace.
 
 use schema::{CollectionVersion, IndexDescription, ScalarKind};
 use storage::corekv::{IterOptions, Iterator as _};
@@ -20,18 +19,10 @@ use crate::DB;
 /// version 5 moves descending JSON paths back into ascending order; version 6
 /// adds an entry under each empty array in a JSON index, which only the JSON
 /// indexes of a version 5 store lack; version 7 keeps only field values in
-/// deferred position records. Version 6's keys are already in version 7's
-/// encoding, so moving its stamp alone makes an older binary refuse the store
-/// before it reads a new record with the old decoder.
-pub const CURRENT_INDEX_FORMAT: u32 = 7;
-
-/// The format before JSON indexes held empty-array entries. A store stamped
-/// with it rebuilds only its JSON indexes; every other index is current.
-const FORMAT_WITHOUT_JSON_EMPTY_ARRAYS: u32 = 5;
-
-/// The format whose indexes already use the current key encoding, so moving
-/// its stamp needs no format rebuild.
-const STAMP_ONLY_INDEX_FORMAT: u32 = 6;
+/// deferred position records; version 8 indexes reloaded JSON scalars and
+/// arrays as JSON leaves, just like fresh writes. A store may contain both
+/// native and leaf keys for one document, so the rebuild clears both first.
+pub const CURRENT_INDEX_FORMAT: u32 = 8;
 
 /// Systemstore key holding the format the indexes on disk were written with.
 pub use storage::keys::systemstore::INDEX_FORMAT_KEY;
@@ -78,17 +69,21 @@ pub(crate) async fn ensure_index_format_for_collection_creation(
         .map_err(Error::from)
 }
 
-/// Whether `index` covers a JSON field, whose entries changed in version 6.
-fn has_json_field(index: &IndexDescription, schema: &CollectionVersion) -> bool {
-    index.fields.iter().any(|indexed| {
-        schema.fields.iter().any(|field| {
-            field.name == indexed.name
-                && field
-                    .kind
-                    .as_scalar()
-                    .is_some_and(|kind| kind.base_kind() == ScalarKind::NillableJson)
-        })
-    })
+/// Only ordered indexes use JSON leaf keys. A vector index on the same
+/// field stores one vector, not one key per leaf.
+fn uses_json_leaves(index: &IndexDescription, schema: &CollectionVersion) -> bool {
+    if !index.is_ordered() {
+        return false;
+    }
+    for indexed in &index.fields {
+        let Some(field) = schema.field_by_name(&indexed.name) else {
+            continue;
+        };
+        if field.kind.as_scalar().map(ScalarKind::base_kind) == Some(ScalarKind::NillableJson) {
+            return true;
+        }
+    }
+    false
 }
 
 impl DB {
@@ -113,16 +108,14 @@ impl DB {
         self.check_index_format().await?;
         match stored {
             Some(CURRENT_INDEX_FORMAT) => return self.rebuild_indexes_owed(false).await,
-            Some(FORMAT_WITHOUT_JSON_EMPTY_ARRAYS) => self.rebuild_indexes_owed(true).await?,
-            Some(STAMP_ONLY_INDEX_FORMAT) => self.rebuild_indexes_owed(false).await?,
+            Some(5..=7) => self.rebuild_indexes_owed(true).await?,
             _ => self.rebuild_every_index(stored).await?,
         }
         self.stamp_index_format().await
     }
 
-    /// Rebuilds each index whose stored state belongs to the other way of
-    /// keeping it than this start's types give it, and with `json` every
-    /// index holding a JSON field too, and only those.
+    /// Include failed JSON indexes in the upgrade obligation too. They stay
+    /// unavailable until non-fatal settlement can clear and rebuild their keys.
     async fn rebuild_indexes_owed(&self, json: bool) -> Result<()> {
         for schema in self.get_all_active_collections_internal()? {
             if schema.indexes.is_empty() {
@@ -134,10 +127,17 @@ impl DB {
             let short_id = collection.resolved_root_id();
             let txn = self.new_txn(true).await?;
             let mut changed = Vec::new();
+            let mut reset = false;
             {
                 let datastore = txn.datastore()?;
-                for index in collection.write_indexes() {
-                    if json && has_json_field(index, collection.schema()) {
+                let indexes = if json {
+                    collection.rebuilt_indexes()
+                } else {
+                    collection.write_indexes()
+                };
+                for index in indexes {
+                    if json && uses_json_leaves(index, collection.schema()) {
+                        reset = true;
                         changed.push(index.id);
                         continue;
                     }
@@ -159,10 +159,9 @@ impl DB {
             info!(
                 collection = %schema.name,
                 indexes = ?changed,
-                "rebuilding indexes kept the other way on an earlier start or owing JSON \
-                 empty-array entries"
+                "rebuilding indexes with a different maintenance mode or JSON encoding"
             );
-            if let Err(error) = self.reindex_indexes(&schema.name, changed).await {
+            if let Err(error) = self.reindex_indexes(&schema.name, changed, reset).await {
                 warn!(collection = %schema.name, error = %error, "index rebuild failed");
                 return Err(error);
             }

@@ -14,6 +14,7 @@ bench = false
 ciborium = "0.2"
 defra-core = { path = "../../foundation/defra-core" }
 document = { path = "../../building-blocks/document" }
+half = "2"
 rapidhash.workspace = true
 schema = { path = "../../foundation/schema" }
 serde.workspace = true

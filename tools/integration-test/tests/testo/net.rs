@@ -1,6 +1,7 @@
 mod application_topics;
 mod car_serve_admission;
 mod cli_hub;
+mod completion_lane;
 mod disjoint_groups;
 mod gossip_admission;
 mod hub_members;
@@ -8,10 +9,13 @@ mod large_update;
 mod multipart_car;
 mod nac_bootstrap;
 mod p2p_merge_shutdown;
+mod parked_head_hint;
 mod peerless_writes;
 mod pinc_bind;
+mod pinc_hybrid_identity;
 mod pinc_max_connections;
 mod pinc_relay;
+mod pinc_revocation;
 mod pinc_sticky_disconnect;
 mod pinc_tcp_carrier;
 mod pinc_ws_carrier;
@@ -44,6 +48,7 @@ mod simple {
     mod peer {
         mod crdt {
             mod lww;
+            mod lww_convergence;
             mod pcounter;
             mod pncounter;
             mod pncounter_convergence;
@@ -117,6 +122,7 @@ mod sync {
         mod versions;
     }
     mod collection_version {
+        mod branchable_definition;
         mod field_mutation;
         mod migration_transform;
         mod patch;
