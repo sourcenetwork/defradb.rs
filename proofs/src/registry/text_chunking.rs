@@ -96,9 +96,18 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
-        name: "no_chunks_keeps_its_identity / different_settings_different_identity / field_order_does_not_change_identity / peer_holds_the_same_settings_as_the_author / buggy_identity_ignores_settings / decode_encode / default_splitter_keeps_the_old_bytes / old_bytes_read_as_the_default / encode_injective / splitter_reaches_the_identity",
+        name: "text_stays_the_default / registration_is_the_cutter / cuts_with_the_named_cutter / a_name_the_node_lacks_is_refused / refusal_names_every_cutter",
         axis: Lean,
-        anchor: "crates/foundation/schema/src/cid.rs build_collection_delta; crates/engine/query/src/sdl_parse/chunk.rs synthesize_chunk_types; crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta_merge; crates/foundation/defra-core/src/block_delta.rs ChunkedFieldDelta, DEFAULT_SPLITTER_VERSION, is_default_splitter_version; crates/foundation/defra-core/src/ipld/to_ipld.rs; crates/foundation/defra-core/src/ipld/from_ipld.rs",
+        anchor: "crates/building-blocks/chunk-split/src/split/cutter.rs Cutter, TEXT_CUTTER, UnknownCutter; crates/building-blocks/chunk-split/src/split/registry.rs Registration::new, Cutters::new, Cutters::cutter, Cutters::provided; crates/entry-points/defra-node/src/node_builder.rs NodeBuilder::with_cutter",
+        model_ref: "ChunkSplit (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/entry-points/defra-node/tests/chunk_cutter.rs a_field_cuts_with_the_cutter_the_node_registers, a_node_without_the_cutter_refuses_the_definition, a_cutter_registered_twice_fails_the_build",
+    },
+    Property {
+        family: "Text chunking",
+        name: "no_chunks_keeps_its_identity / different_settings_different_identity / field_order_does_not_change_identity / peer_holds_the_same_settings_as_the_author / buggy_identity_ignores_settings / decode_encode / default_splitter_keeps_the_old_bytes / old_bytes_read_as_the_default / encode_injective / splitter_reaches_the_identity / cutter_reaches_the_identity",
+        axis: Lean,
+        anchor: "crates/foundation/schema/src/cid.rs build_collection_delta; crates/engine/query/src/sdl_parse/chunk.rs synthesize_chunk_types; crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta_merge; crates/foundation/defra-core/src/block_delta.rs ChunkedFieldDelta, DEFAULT_SPLITTER_VERSION, is_default_splitter_version, DEFAULT_CUTTER, is_default_cutter; crates/foundation/defra-core/src/ipld/to_ipld.rs; crates/foundation/defra-core/src/ipld/from_ipld.rs",
         model_ref: "ChunkSplit (lake build)",
         tiers: &[Boundary],
         bound_by: "",
@@ -186,7 +195,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta_merge; crates/database/db/src/merge/merge_handler/definition_chunks.rs chunk_settings_error, chunk_parent_error; crates/foundation/schema/src/chunk_rules.rs chunk_settings_errors, chunk_settings_change, ensure_chunk_settings_kept; crates/database/db/src/chunk/user_writes.rs ensure_keeps_first_chunk_settings; crates/database/db/src/collection/ops/version.rs stage_active_collection_version; crates/database/db/src/txn/registry/collections.rs set_collection_active_in_txn_as",
         model_ref: "MC_ChunkSettingsSync_{Green,Green_Legacy}.cfg (GREEN) / MC_ChunkSettingsSync_{Red_NoFirstCheck,Red_NoMergeGuard,Red_NoActivateGuard,Red_NoNameCheck}.cfg (RED)",
         tiers: &[Contract],
-        bound_by: "crates/database/db/tests/merge/chunk_definition_guard.rs a_patch_that_changes_max_chars_is_rejected, a_first_version_with_max_chars_below_the_minimum_is_rejected, an_honest_patch_that_keeps_the_chunk_settings_is_accepted, activating_a_version_with_other_chunk_settings_is_refused, a_patch_that_changes_the_splitter_version_is_rejected, activating_a_version_with_another_splitter_version_is_refused, a_patch_that_renames_the_parent_is_rejected, activating_a_renamed_version_is_refused; crates/foundation/schema/tests/chunk_validation_tests.rs renaming_the_parent_is_refused, renaming_the_chunk_collection_is_refused",
+        bound_by: "crates/database/db/tests/merge/chunk_definition_guard.rs a_patch_that_changes_max_chars_is_rejected, a_first_version_with_max_chars_below_the_minimum_is_rejected, an_honest_patch_that_keeps_the_chunk_settings_is_accepted, activating_a_version_with_other_chunk_settings_is_refused, a_patch_that_changes_the_splitter_version_is_rejected, activating_a_version_with_another_splitter_version_is_refused, a_patch_that_renames_the_parent_is_rejected, activating_a_renamed_version_is_refused; crates/foundation/schema/tests/integration/chunk_validation_tests.rs renaming_the_parent_is_refused, renaming_the_chunk_collection_is_refused",
     },
     Property {
         family: "Text chunking",
@@ -195,7 +204,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/merge/merge_handler/chunk_signer.rs check_chunk_signer, prepare_chunk_merge, parent_held, parent_state, linked_parent; crates/database/db/src/collection/crud.rs Collection::read_hint; crates/database/db/src/merge/governance/judge.rs release_merged_composite; crates/database/db/src/merge/merge_handler/protected_update.rs check_signed_update; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document; crates/database/db/src/chunk/sync/mod.rs plan_chunks; crates/database/db/src/chunk/sync/write.rs ChunkWrites::create; crates/database/db/src/chunk/rebuild.rs reconcile",
         model_ref: "MC_ChunkSigner_Green.cfg / MC_ChunkSigner_Green_Remote.cfg / MC_ChunkSigner_Red_NoParentCheck.cfg / MC_ChunkSigner_Red_Unsigned.cfg / MC_ChunkSigner_Red_NoParentWait.cfg / MC_ChunkSigner_Red_OutsideTxn.cfg / MC_ChunkSigner_Red_Rebuild.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/chunk/replicate_protected.rs a_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent, a_chunk_that_arrives_before_its_parent_merges_when_the_parent_arrives, an_encrypted_protected_chunk_merges_after_its_parent",
+        bound_by: "tools/integration-test/tests/testo/chunk/replicate_protected.rs a_peer_chunk_merges_only_from_a_signer_who_may_update_the_parent, a_chunk_waits_for_its_parent_to_commit, an_encrypted_protected_chunk_merges_after_its_parent",
     },
     Property {
         family: "Text chunking",

@@ -11,7 +11,7 @@ use document::Document;
 use query::doc_stream::DocStream;
 use query::runner::{DocFetcher, FetchByIdsResult};
 use std::sync::Arc;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 use tracing::warn;
 
 use crate::collection::stream::CollectionDocStream;
@@ -24,29 +24,20 @@ use crate::txn::DbTxn;
 /// This is useful for queries that don't need explicit transaction control.
 /// Each operation creates a new read-only transaction, performs the query,
 /// and commits (or discards on error).
-pub struct AutoCommitFetcher<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+pub struct AutoCommitFetcher {
+    db: Arc<DB>,
 }
 
-impl<S> AutoCommitFetcher<S>
-where
-    S: Store,
-{
+impl AutoCommitFetcher {
     /// Create a new auto-committing fetcher wrapping the given database.
-    pub fn new(db: Arc<DB<S>>) -> Self {
+    pub fn new(db: Arc<DB>) -> Self {
         Self { db }
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocFetcher for AutoCommitFetcher<S>
-where
-    S: Store + 'static,
-{
+impl DocFetcher for AutoCommitFetcher {
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,
@@ -552,6 +543,18 @@ where
         Ok(items)
     }
 
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::ViewCacheStream>>> {
+        let txn = self.db.new_txn(true).await.map_err(|error| {
+            query::error::QueryError::execution(format!("failed to create txn: {error}"))
+        })?;
+        let stream =
+            crate::read::view_cache::DbViewCacheStream::open_owned(txn, collection_id).await?;
+        Ok(Some(Box::new(stream)))
+    }
+
     async fn open_raw_collection_stream(
         &self,
         collection_name: &str,
@@ -605,21 +608,15 @@ where
 /// `release_read_txn` drops the inner stream first so its `NamespaceView`s
 /// give up their `Arc<SharedTxn>` clones, then discards the transaction -
 /// `BasicTxn::discard` requires sole ownership of that Arc.
-pub struct AutoCommitDocStream<S>
-where
-    S: Store + 'static,
-{
+pub struct AutoCommitDocStream {
     inner: Option<Box<dyn DocStream>>,
     index_fetches: u64,
-    txn: Option<DbTxn<S>>,
+    txn: Option<DbTxn>,
 }
 
-impl<S> AutoCommitDocStream<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitDocStream {
     /// Wrap an inner stream that owns `txn` until the stream closes.
-    pub fn new(inner: Box<dyn DocStream>, txn: DbTxn<S>) -> Self {
+    pub fn new(inner: Box<dyn DocStream>, txn: DbTxn) -> Self {
         Self {
             inner: Some(inner),
             index_fetches: 0,
@@ -671,10 +668,7 @@ where
     }
 }
 
-impl<S> Drop for AutoCommitDocStream<S>
-where
-    S: Store + 'static,
-{
+impl Drop for AutoCommitDocStream {
     fn drop(&mut self) {
         self.release_read_txn();
     }
@@ -682,10 +676,13 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocStream for AutoCommitDocStream<S>
-where
-    S: Store + 'static,
-{
+impl DocStream for AutoCommitDocStream {
+    fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
+        if let Some(inner) = self.inner.as_mut() {
+            inner.set_projection(projection);
+        }
+    }
+
     fn index_fetches(&self) -> u64 {
         self.inner
             .as_ref()

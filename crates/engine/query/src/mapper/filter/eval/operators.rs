@@ -13,13 +13,12 @@ pub fn values_equal(a: &JsonValue, b: &JsonValue) -> bool {
         (JsonValue::Null, JsonValue::Null) => true,
         (JsonValue::Bool(a), JsonValue::Bool(b)) => a == b,
         (JsonValue::Number(a), JsonValue::Number(b)) => {
-            // Handle int/float comparison
+            // Integer/integer is exact however large; anything else only ties
+            // when the exact comparison does, so 2^53 + 1 is not 2^53.
             if let (Some(a), Some(b)) = (a.as_i64(), b.as_i64()) {
                 a == b
-            } else if let (Some(a), Some(b)) = (a.as_f64(), b.as_f64()) {
-                a == b
             } else {
-                false
+                crate::plan::aggregate::compare_numbers(a, b) == std::cmp::Ordering::Equal
             }
         }
         (JsonValue::String(a), JsonValue::String(b)) => {
@@ -73,15 +72,30 @@ pub fn compare(a: &JsonValue, b: &JsonValue) -> Result<Option<std::cmp::Ordering
         // null vs non-null → incomparable (Go DefraDB excludes null documents from comparisons)
         (JsonValue::Null, _) => Ok(None),
 
-        // Number comparisons: support int/float coercion (Go's numbers.TryUpcast behavior)
+        // Number comparisons: support int/float coercion, exactly. Upcasting
+        // both to `f64` ties any two integers above 2^53, so a strictly
+        // larger one is dropped by `_gt` and kept by `_lte`.
         (JsonValue::Number(a), JsonValue::Number(b)) => {
+            if !a.is_f64() && !b.is_f64() {
+                return Ok(Some(crate::plan::aggregate::compare_numbers(a, b)));
+            }
             let a_val = a.as_f64().ok_or_else(|| {
                 QueryError::invalid_filter(format!("number {} cannot be compared", a))
             })?;
             let b_val = b.as_f64().ok_or_else(|| {
                 QueryError::invalid_filter(format!("number {} cannot be compared", b))
             })?;
-            Ok(a_val.partial_cmp(&b_val)) // Returns None for NaN, which becomes false
+            // A float beside an integer beyond the `f64` grid needs the exact
+            // comparator too; a NaN stays incomparable, which is false.
+            match a_val.partial_cmp(&b_val) {
+                Some(std::cmp::Ordering::Equal)
+                    if crate::plan::aggregate::compare_numbers(a, b)
+                        != std::cmp::Ordering::Equal =>
+                {
+                    Ok(Some(crate::plan::aggregate::compare_numbers(a, b)))
+                }
+                other => Ok(other),
+            }
         }
 
         // String comparisons - try datetime parsing first, then fall back to lexicographic
@@ -373,7 +387,30 @@ pub fn like_pattern_match(text: &str, pattern: &str) -> bool {
 mod tests {
     use serde_json::json;
 
-    use super::values_equal;
+    use super::{compare, eval_op, values_equal, FilterOp};
+
+    const TWO_POW_53: i64 = 9_007_199_254_740_992;
+
+    /// Upcasting to `f64` ties every integer above 2^53; a strictly larger
+    /// one must still compare greater, so `_gt` keeps it and `_lte` drops it.
+    #[test]
+    fn integers_above_two_pow_53_compare_exactly() {
+        let lower = json!(TWO_POW_53);
+        let higher = json!(TWO_POW_53 + 1);
+        assert!(!eval_op(&lower, FilterOp::Gt, &higher).unwrap());
+        assert!(eval_op(&higher, FilterOp::Gt, &lower).unwrap());
+        assert!(!eval_op(&higher, FilterOp::Lte, &lower).unwrap());
+        assert!(eval_op(&lower, FilterOp::Lt, &higher).unwrap());
+        assert!(!values_equal(&lower, &higher));
+        // 2^53 itself is exactly representable, its successor is not: the
+        // float beside it rounds back down.
+        assert!(values_equal(&json!(TWO_POW_53), &json!(TWO_POW_53 as f64)));
+        assert!(!values_equal(&higher, &json!((TWO_POW_53 + 1) as f64)));
+        assert_eq!(
+            compare(&higher, &lower).unwrap().map(|o| o.is_gt()),
+            Some(true)
+        );
+    }
 
     #[test]
     fn float_equality_is_exact() {

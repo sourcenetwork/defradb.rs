@@ -6,7 +6,7 @@ use futures::future::{select, Either};
 use p2p::message::{PushLogReply, PushLogRequest};
 use p2p::network::Network;
 use p2p::rt::time::Instant;
-use p2p::transport::PeerId;
+use p2p::transport::{DynTransport, PeerId};
 use p2p::P2PTransport;
 use regolith::sync::OnceCell;
 
@@ -78,17 +78,14 @@ impl HeadDeadline {
 /// Retry only an explicit receiver pause, sending this same still-unacknowledged
 /// head. The gate's peer-wide pause paces every task. Only this head's first
 /// send starts its fixed deadline, without inventing a continuous retry marker.
-pub(super) async fn send<T>(
-    transport: &T,
+pub(super) async fn send(
+    transport: &DynTransport,
     gate: &ReplayPushGate,
     deadline: &HeadDeadline,
     stop: &SelectedPushStop,
     peer: &PeerId,
     request: &PushLogRequest,
-) -> Result<PushLogReply, ReplayPushSendError>
-where
-    T: P2PTransport,
-{
+) -> Result<PushLogReply, ReplayPushSendError> {
     loop {
         if stop.is_stopped() {
             return Err(ReplayPushSendError::Stopped);

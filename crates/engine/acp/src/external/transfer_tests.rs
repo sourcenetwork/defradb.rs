@@ -197,7 +197,7 @@ fn did(value: &str) -> Did {
     Did::new(value).unwrap()
 }
 
-fn gate() -> (Arc<Owning>, ExternalDocumentAcp<RegolithStore>) {
+fn gate() -> (Arc<Owning>, ExternalDocumentAcp) {
     let provider = Arc::new(Owning::default());
     let gate = ExternalDocumentAcp::new(
         provider.clone(),
@@ -208,7 +208,7 @@ fn gate() -> (Arc<Owning>, ExternalDocumentAcp<RegolithStore>) {
 }
 
 /// Stage in one transaction what `stage` asks of its outbox, and commit.
-async fn in_transaction<F, Fut, T>(gate: &ExternalDocumentAcp<RegolithStore>, stage: F) -> Result<T>
+async fn in_transaction<F, Fut, T>(gate: &ExternalDocumentAcp, stage: F) -> Result<T>
 where
     F: super::StageOutbox<Fut>,
     Fut: std::future::Future<Output = Result<T>>,
@@ -271,7 +271,7 @@ fn transfer<'a>(actor: &'a Did, new_owner: &'a Did) -> StageTransfer<'a> {
     }
 }
 
-async fn reads(gate: &ExternalDocumentAcp<RegolithStore>, who: &str) -> bool {
+async fn reads(gate: &ExternalDocumentAcp, who: &str) -> bool {
     gate.check_doc_access(
         &Identity::Authenticated(did(who)),
         DocumentPermission::Read,
@@ -529,7 +529,7 @@ fn a_transfer_whose_answer_was_lost_is_settled_and_not_reported_refused() {
 /// Two transactions open at once on one object, `first` staged before
 /// `second`; both are committed, `second` first. What each commit came to.
 async fn concurrently<F1, Fut1, F2, Fut2>(
-    gate: &ExternalDocumentAcp<RegolithStore>,
+    gate: &ExternalDocumentAcp,
     first: F1,
     second: F2,
 ) -> (bool, bool)

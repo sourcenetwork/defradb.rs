@@ -83,7 +83,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/foundation/defra-core/src/lens_block.rs build_lens_ipld_blocks, build_module_blocks; crates/database/db/src/definition/migration/committed_lenses.rs PreparedLens::new, module_arguments; crates/foundation/defra-core/src/lens_argument.rs encode_lens_argument",
         model_ref: "LensId (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/foundation/defra-core/tests/lens_block_id.rs every_module_and_argument_value_counts, an_empty_lens_has_gos_config_block_cid",
+        bound_by: "crates/foundation/defra-core/tests/integration/lens_block_id.rs every_module_and_argument_value_counts, an_empty_lens_has_gos_config_block_cid",
     },
     Property {
         // #2517: a document saved at another version is stored with that

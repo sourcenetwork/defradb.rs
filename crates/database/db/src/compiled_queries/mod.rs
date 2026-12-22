@@ -14,14 +14,14 @@ mod job_task;
 mod sharing;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub use job_task::JobTask;
 use query::sagax_bridge::{CompiledQueryStats, SagaxConfig, SagaxRuntime};
 use regolith::sync::Notify;
 use schema::CollectionVersion;
-pub use sharing::{PeerInbox, SharingEnds, SHARING_CAPACITY};
-use storage::corekv::Store;
+pub use sharing::{PeerInbox, SharingEnds, SharingOutbox, SHARING_CAPACITY};
 use workers::{spawn_background, Pool};
 
 use crate::collection::epoch::EpochedCollections;
@@ -142,10 +142,7 @@ pub struct CompiledQueries {
 impl CompiledQueries {
     /// Opens the cache, registers every collection the database has now, reads the cache back from
     /// disk, and starts the job task.
-    pub async fn start<S>(database: &Arc<DB<S>>, options: CompiledQueryOptions) -> Result<Self>
-    where
-        S: Store + 'static,
-    {
+    pub async fn start(database: &Arc<DB>, options: CompiledQueryOptions) -> Result<Self> {
         options.validate()?;
         let (integrity_key, plan_encryption_key) = match &options.at_rest_key {
             Some(key) => (
@@ -222,11 +219,14 @@ impl CompiledQueries {
         if !self.sharing {
             return None;
         }
-        let (sender, outbox) = p2p::rt::mpsc::channel(SHARING_CAPACITY);
-        self.runtime
-            .set_share_sink(Arc::new(move |message| sender.try_send(message).is_ok()));
+        let (sender, outbox) = regolith::sync::bounded(SHARING_CAPACITY);
+        let open = Arc::new(AtomicBool::new(true));
+        let sink_open = Arc::clone(&open);
+        self.runtime.set_share_sink(Arc::new(move |message| {
+            sink_open.load(Ordering::Acquire) && sender.try_send(message).is_ok()
+        }));
         Some(SharingEnds {
-            outbox,
+            outbox: SharingOutbox::new(outbox, open),
             inbox: self.inbox.clone(),
             runtime: self.runtime.clone(),
         })

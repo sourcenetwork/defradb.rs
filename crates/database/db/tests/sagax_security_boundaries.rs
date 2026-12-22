@@ -64,11 +64,7 @@ fn stranger_did() -> Did {
     Did::new("did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR").unwrap()
 }
 
-async fn open_db_with_acp() -> (
-    Arc<DB<RegolithStore>>,
-    Arc<ZanzibarDocumentACP<PersistentZanzibarStore<RegolithStore>>>,
-    String,
-) {
+async fn open_db_with_acp() -> (Arc<DB>, Arc<ZanzibarDocumentACP>, String) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
     let zanzibar = Arc::new(PersistentZanzibarStore::from_store(store));
@@ -941,7 +937,7 @@ impl RawDocStream for FaultyRawStream {
 /// raw streams while counting every raw admission attempt and any Volcano
 /// fallback read.
 struct FaultInjectingFetcher {
-    inner: LensedAutoCommitFetcher<RegolithStore>,
+    inner: LensedAutoCommitFetcher,
     fault: Arc<std::sync::atomic::AtomicU8>,
     fallback_reads: Arc<AtomicUsize>,
     raw_attempts: Arc<AtomicUsize>,
@@ -1193,14 +1189,11 @@ impl query::txn::TransactionRegistry for FaultFetcherRegistry {
         )))
     }
 
-    async fn read<T>(
+    async fn read_erased(
         &self,
         _timeout: Option<Duration>,
-        job: query::txn::TxnJob<T>,
-    ) -> QueryResult<T>
-    where
-        T: storage::corekv::MaybeSend + 'static,
-    {
+        job: query::txn::TxnJob<query::txn::TxnOutput>,
+    ) -> QueryResult<query::txn::TxnOutput> {
         let mut turn = query::txn::SharedTurn(Arc::new(FaultFetcherContext {
             fetcher: self.context.fetcher.clone(),
         }));

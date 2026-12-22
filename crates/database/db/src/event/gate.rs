@@ -6,7 +6,6 @@ use crate::error::{Error, Result};
 use datastore::NamespaceView;
 use query::fetcher::DocumentReader;
 use rapidhash::{HashMapExt, RapidHashMap};
-use storage::corekv::Store;
 
 pub(super) struct Gate<'page> {
     collection: &'page Collection,
@@ -18,14 +17,11 @@ pub(super) struct Gate<'page> {
 
 impl<'page> Gate<'page> {
     /// A gate that reads its documents in `txn`, the page's transaction.
-    pub(super) fn new<S>(
-        txn: &crate::txn::DbTxn<S>,
+    pub(super) fn new(
+        txn: &crate::txn::DbTxn,
         collection: &'page Collection,
         reader: &'page DocumentReader<'page>,
-    ) -> Result<Self>
-    where
-        S: Store,
-    {
+    ) -> Result<Self> {
         Ok(Self {
             collection,
             reader,
@@ -71,14 +67,11 @@ impl<'page> Gate<'page> {
     ///
     /// The snapshot is `db`'s when the fetcher has its database, and
     /// otherwise one on the store `page` was begun on.
-    pub(super) async fn confirm<S>(
+    pub(super) async fn confirm(
         &mut self,
-        db: Option<&crate::database::DB<S>>,
-        page: &crate::txn::DbTxn<S>,
-    ) -> Result<()>
-    where
-        S: Store,
-    {
+        db: Option<&crate::database::DB>,
+        page: &crate::txn::DbTxn,
+    ) -> Result<()> {
         if !self.reader.acp.unregistered_documents_are_public()
             || !self.decided.values().any(|admitted| *admitted)
         {
@@ -101,10 +94,7 @@ impl<'page> Gate<'page> {
         discarded
     }
 
-    async fn still_alive<S>(&mut self, later: &crate::txn::DbTxn<S>) -> Result<()>
-    where
-        S: Store,
-    {
+    async fn still_alive(&mut self, later: &crate::txn::DbTxn) -> Result<()> {
         let (datastore, systemstore) = (later.datastore()?, later.systemstore()?);
         for (doc_id, admitted) in &mut self.decided {
             if *admitted {

@@ -7,7 +7,6 @@ use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
 use query::runner::{DocFetcher, FetchByIdsResult};
 use std::sync::Arc;
-use storage::corekv::Store;
 use tracing::warn;
 
 use crate::collection::loader::{
@@ -42,28 +41,22 @@ pub(crate) const INDEX_SCAN_BUDGET: u32 = 64;
 /// duration of the transaction. Note: This provides transaction-level caching,
 /// not true snapshot isolation - if collections are accessed at different times,
 /// they reflect the store state at the time of first access.
-pub struct DbDocFetcher<S>
-where
-    S: Store + 'static,
-{
-    txn: Held<S>,
+pub struct DbDocFetcher {
+    txn: Held,
 }
 
-impl<S> DbDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl DbDocFetcher {
     /// Create a new transaction-scoped document fetcher.
     ///
     /// Collections will be loaded lazily from the transaction's cache.
-    pub fn new(txn: DbTxn<S>) -> Self {
+    pub fn new(txn: DbTxn) -> Self {
         Self {
             txn: Held::new(Arc::new(txn)),
         }
     }
 
     /// A fetcher over a transaction lent to it: whoever lent it keeps it.
-    pub fn lent(txn: &LentTxn<S>) -> Self {
+    pub fn lent(txn: &LentTxn) -> Self {
         Self {
             txn: Held::borrowed(txn),
         }
@@ -71,7 +64,7 @@ where
 
     /// Take the transaction out of the fetcher (for commit/discard). `None`
     /// once it was taken, or while another handle still holds it.
-    pub async fn take_txn(&self) -> Option<DbTxn<S>> {
+    pub async fn take_txn(&self) -> Option<DbTxn> {
         self.txn.take()
     }
 
@@ -81,7 +74,7 @@ where
     }
 
     /// The transaction, for an operation or another handle to share.
-    pub(crate) fn shared_txn(&self) -> query::error::Result<LentTxn<S>> {
+    pub(crate) fn shared_txn(&self) -> query::error::Result<LentTxn> {
         self.txn
             .get()
             .ok_or_else(|| query::error::QueryError::execution("transaction already consumed"))
@@ -90,10 +83,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocFetcher for DbDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl DocFetcher for DbDocFetcher {
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
             get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
@@ -386,6 +376,25 @@ where
         .await
     }
 
+    async fn index_candidate_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+    ) -> query::error::Result<Option<Vec<u64>>> {
+        let (collection, datastore, systemstore, index_manager) =
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
+        crate::read::index_entries::scan_candidate_short_ids(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            None,
+            &collection,
+            &params.index_name,
+            &params.scan_type,
+        )
+        .await
+    }
+
     async fn index_entries_outside(
         &self,
         collection_name: &str,
@@ -500,38 +509,21 @@ where
             })
     }
 
-    async fn search_fulltext_scored(
+    async fn search_fulltext_scored_within(
         &self,
         collection_name: &str,
         field_name: &str,
         query: &str,
+        candidates: Option<&[u64]>,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
-        let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
-
-        let idx_name = collection.fulltext_index_for_query(field_name)?;
-        let ft_index = index_manager
-            .get_index(&idx_name)
-            .and_then(|idx| idx.as_fulltext())
-            .ok_or_else(|| {
-                query::error::QueryError::execution(format!(
-                    "fulltext index for field '{}' not found on collection '{}'",
-                    field_name, collection_name
-                ))
-            })?;
-
-        let scores = ft_index
-            .search_scored(&datastore, query)
-            .await
-            .map_err(|e| {
-                query::error::QueryError::execution(format!("fulltext search error: {}", e))
-            })?;
-
-        crate::docid::map::resolve_doc_id_scores(&systemstore, scores)
-            .await
-            .map_err(|e| {
-                query::error::QueryError::execution(format!("doc ID resolution error: {}", e))
-            })
+        crate::read::fulltext::search(
+            &*self.shared_txn()?,
+            collection_name,
+            field_name,
+            query,
+            candidates,
+        )
+        .await
     }
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
@@ -563,6 +555,16 @@ where
         })?;
 
         Ok(items)
+    }
+
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::ViewCacheStream>>> {
+        let txn = self.shared_txn()?;
+        let stream =
+            crate::read::view_cache::DbViewCacheStream::open_lent(txn, collection_id).await?;
+        Ok(Some(Box::new(stream)))
     }
 
     async fn open_raw_collection_stream(

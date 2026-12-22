@@ -189,6 +189,13 @@ A field condition given as `null` (`filter: {Name: null}`, also inside `_or: [{N
 
 `order: [{Name: ASC}, {Age: DESC}]` sorts by the first entry and breaks ties with the next, in every ASC/DESC combination.
 
+# `defra.query.numeric.exact_comparison`: Adjacent large Int values filter and sort separately
+
+- **Parents:** ["go.query.simple"]
+- **Scenarios:** ["query::numeric_comparison::adjacent_large_ints_filter_and_sort_separately"]
+
+For documents with `Age` values `9007199254740992` and `9007199254740993`, `_eq` on either value matches only that document, `_gt` on the lower value matches only the higher one, and `_lt` on the higher value matches only the lower one. Ordering by `Age` puts the lower value first in ASC and the higher value first in DESC, even if a secondary sort would put them in the opposite order.
+
 # `go.query.simple.order.validation`: Invalid order arguments are rejected
 
 - **Parents:** ["go.query.simple.order"]
@@ -209,6 +216,15 @@ A field condition given as `null` (`filter: {Name: null}`, also inside `_or: [{N
 - **Scenarios:** ["query.simple.with-average-with-order-succeeds", "query.simple.with-max-with-order-succeeds", "query.simple.with-min-with-order-succeeds", "query.simple.with-sum-with-order-succeeds"]
 
 Inside a document, `total: AVG(HeightM: {}, Age: {})` (and `MAX`, `MIN`, `SUM`) aggregates over the listed scalar fields of that document, and `order: {_alias: {total: DESC}}` / `ASC` sorts documents by that computed value.
+
+# `defra.query.numeric.empty_max_alias`: An empty relation's MAX is null, not zero
+
+- **Parents:** ["go.query.one_to_many.aggregate"]
+- **Scenarios:** ["query::numeric_comparison::an_empty_relation_max_is_not_zero"]
+
+For an author with no published books, `maxRating: MAX(published: {field: rating})` returns `null`. Filtering on `_alias: {maxRating: ...}` with a numeric bound never matches that null under `_lt`, `_leq`, `_gt`, or `_geq`, and `_eq: 0` does not match it either. Ordering by `_alias: {maxRating: ASC}` puts the empty author's row before authors with numeric maxima, including a maximum of zero.
+
+When the aggregate values tie, a secondary string key compares the strings themselves: `"Z\nEmpty"` sorts before `"Z Empty"`, not after it as the escaped JSON spelling would.
 
 # `go.query.simple.limit-offset`: `limit` and `offset`
 
@@ -244,6 +260,15 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 - **Scenarios:** ["query.simple.with-sum", "query.simple.with-sum-on-empty-collection", "query.simple.with-sum-with-filter"]
 
 `SUM(Users: {field: Age})` returns the total of the field over all documents (0 on an empty collection), restricted to filter matches when `filter` is given.
+
+# `defra.query.sum.exact_integer`: `SUM` preserves exact Int totals
+
+- **Parents:** ["go.query.simple.aggregate.sum", "go.query.simple.group.aggregate.of-same"]
+- **Scenarios:** ["query::exact_sum::nested_integer_sums_preserve_exact_totals", "query::exact_sum::mixed_sources_sum_in_floating_point_from_the_first_value"]
+
+`SUM` over signed 64-bit Int values returns the exact total when it fits in a signed 64-bit integer, including odd totals above `2^53` and cancellation between large positive and negative values. For nested `SUM(GROUP: {field: SUM})`, this applies when the inner totals and the final total all fit: the `Cancel` group in the tagged scenario has inner totals of `9007199254740993` and `-9007199254740992`, and returns `1`. A `SUM` over a floating-point source still uses floating-point arithmetic, even if a subtotal is rendered as a whole JSON number and read by an outer `SUM` under an alias. Exactness applies to the selected operands; it does not specify filter comparisons, ordering, or what an executor returns for a total outside `i64`.
+
+When one `SUM` names both Int and floating-point sources, it adds in floating point from the first value, in the requested order. A declared floating-point source selects that arithmetic even if it is empty or comes last. For example, with `testScores: [9007199254740992, 1, 1]` and `pageRatings: [0.5]`, both `SUM(testScores: {}, pageRatings: {})` and `SUM(pageRatings: {}, testScores: {})` return `9007199254740992`. An inline Float32 array still adds its own values in Float32 before contributing its subtotal; a Float32 field of a related document is widened before it is added.
 
 # `go.query.simple.aggregate.average`: `AVG`
 
@@ -480,6 +505,13 @@ A string that is not a CID fails with `invalid cid: selected encoding not suppor
 
 Within `_version`, `links` and `heads` can be selected several times under different aliases with different sub-fields, interleaved, and `links(filter: {fieldName: {_eq: "Age"}})` returns only the matching links.
 
+# `defra.query.simple.version.nested_selections`: `_version` renders nested selections and the signature
+
+- **Parents:** ["go.query.simple.version"]
+- **Scenarios:** ["query::simple::with_version_nested::version_renders_selections_nested_in_heads_and_links", "query::simple::with_version_nested::version_filters_and_aliases_a_nested_selection_at_its_own_level", "query::simple::with_version_nested::version_renders_a_missing_nested_signature_as_null", "query::simple::with_version_nested::version_renders_the_commit_signature", "query::simple::with_version_nested::version_orders_a_nested_selection_and_names_its_type"]
+
+A selection nested inside `_version`'s `links` or `heads` is returned as `_commits` returns it, with its own aliases and filter. After a create of `{name: "John", age: 21}` and an update of `age`, `_version { height heads { height heads { height } links { fieldName } } links { fieldName heads { height } } }` returns the height-2 commit with its head at height 1 (no heads, linking `age` and `name`) and its `age` link heading to the height-1 `age` commit, then the height-1 commit with no heads and links to `age` and `name` that have no heads. `heads { ages: links(filter: {fieldName: {_eq: "age"}}) { fieldName } }` returns only the `age` link under `ages`. `heads { asc: links(order: {cid: ASC}) { cid } desc: links(order: {cid: DESC}) { cid } }` returns the same links in opposite orders. `__typename` is `Commit` on a `_version` entry and on its `links` and `heads`, and `Signature` on its `signature`. On a signing node, `_version { signature { type identity } }` returns the commit's signature object (`type: "ES256K"` for a secp256k1 key), not null. A nested `signature` selection under `links` or `heads` returns null when the item holds no signature, while the list-typed `links` and `heads` return an empty list when the item holds none.
+
 # `go.query.simple.similarity.full-scan`: `SIMILARITY` values without an index
 
 - **Parents:** ["go.query.simple.similarity"]
@@ -586,3 +618,10 @@ This also applies inside explicit transactions. Malformed GraphQL still reports
 `Syntax Error GraphQL` when the request contains variables. Rust reports the
 first variable-position mismatch; Go may report several. The Go baseline
 does not recognize the executable `@skip` directive.
+
+# `defra.query.simple.similarity.stored_values`: `SIMILARITY` scores the 32-bit values a `[Float32!]` field stores
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_stored_values::a_filtered_score_is_the_stored_value", "query::simple::with_similarity_stored_values::selecting_the_vector_does_not_change_the_score", "query::simple::with_similarity_stored_values::a_search_the_index_answers_scores_the_stored_value", "query::simple::with_similarity_stored_values::a_filter_on_the_vector_matches_its_decimal_values"]
+
+`SIMILARITY` over a `[Float32!]` field reads each element as the 32-bit value the field stores, as Go does (`float64` of the `float32`), not as the shortest decimal that value renders as. A `[0.1, 0, 0]` embedding scored against `[1, 0, 0]` under `DOT` is `0.10000000149011612`, not `0.1`. The score is the same whether the query filters (so the scan scores it), is answered by the vector index, or also selects the vector, which still renders as `[0.1, 0, 0]`; a filter on the vector's elements still compares them as the decimals they render as (`embedding: {_any: {_eq: 0.3}}` matches a stored `0.3`). The same holds for a chunked embedding, for the article ranked by its chunks and for each passage (`defra.chunk.rank.stored_values`).

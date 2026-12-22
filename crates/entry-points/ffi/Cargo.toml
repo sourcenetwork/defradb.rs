@@ -9,14 +9,14 @@ repository.workspace = true
 description = "FFI bindings for DefraDB Rust implementation"
 
 [package.metadata.cargo-machete]
-ignored = ["cid", "serde_bytes", "serde_ipld_dagcbor", "serde_yaml", "sha2", "thiserror"]
+ignored = ["cid", "serde_bytes", "serde_ipld_dagcbor", "sha2", "thiserror"]
 
 [lib]
 bench = false
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-default = ["native", "wasmtime-runtime", "machine-code", "p2p"]
+default = ["native", "wasmtime-runtime", "machine-code", "p2p", "vera"]
 native = ["db/native", "defra-node/native"]
 # P2P replication over pinc.
 p2p = ["defra-node/p2p", "dep:defra-pinc"]
@@ -26,6 +26,8 @@ wasmtime-runtime = [
     "lens/wasmtime-runtime",
 ]
 machine-code = ["db/machine-code", "defra-node/machine-code"]
+# Document ACP on a Vera node (`document_acp_type` "vera").
+vera = ["defra-node/vera", "dep:vera", "dep:url"]
 profiling = ["dep:tracing-chrome", "dep:tracing-subscriber"]
 
 [dependencies]
@@ -39,7 +41,6 @@ workers = { path = "../../foundation/workers" }
 serde.workspace = true
 serde_json.workspace = true
 ciborium.workspace = true
-serde_yaml = "0.9"
 serde_ipld_dagcbor.workspace = true
 serde_bytes.workspace = true
 
@@ -68,7 +69,7 @@ base64.workspace = true
 
 # Internal crates
 crypto = { path = "../../foundation/crypto" }
-db = { path = "../../database/db", default-features = false }
+db = { path = "../../database/db", default-features = false, features = ["car-backup"] }
 defra-core = { path = "../../foundation/defra-core" }
 defra-version = { path = "../../foundation/defra-version" }
 defra-p2p-adapter = { path = "../../surfaces/p2p-adapter", default-features = false }
@@ -81,22 +82,25 @@ identity = { path = "../../building-blocks/identity" }
 keyring = { path = "../../foundation/keyring", default-features = false }
 acp = { path = "../../engine/acp" }
 lens = { path = "../../foundation/lens", default-features = false }
-p2p = { path = "../../database/p2p" }
 defra-pinc = { path = "../../database/pinc", optional = true }
 blockstore = { path = "../../engine/blockstore" }
-defra-node = { path = "../../entry-points/defra-node", default-features = false, features = ["managed-p2p"] }
+vera = { path = "../../engine/vera", optional = true }
+url = { version = "2", optional = true }
+defra-node = { path = "../../entry-points/defra-node", default-features = false, features = ["managed-p2p", "car-backup"] }
 
 # IPLD
 cid.workspace = true
 
-[target.'cfg(not(target_env = "msvc"))'.dependencies]
-sha2 = { workspace = true, features = ["asm"] }
-
 [dev-dependencies]
+# BackupStream::cut_after: an export that fails after its first byte.
+db = { path = "../../database/db", default-features = false, features = ["testing"] }
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
+edge = { path = "../../foundation/edge", features = ["testing"] }
 futures-lite.workspace = true
 mantra-macros = "0.9"
+nuclei.workspace = true
 tempfile = "3.17"
+vera-embedded = { path = "../../engine/vera-embedded", features = ["node"] }
 
 [lints]
 workspace = true

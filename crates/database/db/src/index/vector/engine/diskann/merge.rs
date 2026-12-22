@@ -59,7 +59,7 @@ where
         let stop = "vector index: DISKANN aux scan stopped early";
         match self
             .store()
-            .iterate_aux(kind, b"", |key, _| {
+            .iterate_aux(kind, b"", &mut |key, _| {
                 ids.push(codec::id_from_key(key)?);
                 if ids.len() < limit {
                     Ok(())
@@ -96,7 +96,7 @@ where
         let mut seen = RapidHashSet::new();
         let mut through = 0;
         self.store()
-            .iterate_pending_log(|position, entry| {
+            .iterate_pending_log(&mut |position, entry| {
                 if pending.len() >= MAX_PLAN_PENDING {
                     return Ok(ControlFlow::Break(()));
                 }
@@ -129,14 +129,14 @@ where
 
         let mut deleted = RapidHashSet::new();
         self.store()
-            .iterate_aux(codec::DELETED, b"", |key, _| {
+            .iterate_aux(codec::DELETED, b"", &mut |key, _| {
                 deleted.insert(codec::id_from_key(key)?);
                 Ok(())
             })
             .await?;
         let mut affected = Vec::new();
         self.store()
-            .iterate_aux(codec::GRAPH, b"", |key, value| {
+            .iterate_aux(codec::GRAPH, b"", &mut |key, value| {
                 let id = codec::graph_id(key)?;
                 if deleted.contains(&id) {
                     return Ok(());
@@ -335,7 +335,7 @@ where
         let stop = "vector index: any_live_record stopped early";
         match self
             .store()
-            .iterate_aux(codec::GRAPH, b"", |key, _| {
+            .iterate_aux(codec::GRAPH, b"", &mut |key, _| {
                 let id = codec::graph_id(key)?;
                 if deleted.contains(&id) {
                     return Ok(());

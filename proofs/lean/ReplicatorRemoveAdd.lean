@@ -10,7 +10,7 @@ drops a collection the caller did not ask it to remove.
 
 Rust owners: crates/database/p2p/src/access/registry.rs
 `ReplicatorRegistry::set_replicator_info_at`, `remove_peer_at` (the bounded
-`removed_at` watermark) and `names_collection_at`; 
+`removed_at` watermark) and `names_collection_at`;
 crates/surfaces/p2p-adapter/src/replicator_persist.rs `narrowed` and
 `removal_rewrite`; crates/database/p2p/src/explicit_replay.rs `retain_at` and
 `replace_at`; crates/database/p2p/src/sync/coordinator/replicators.rs

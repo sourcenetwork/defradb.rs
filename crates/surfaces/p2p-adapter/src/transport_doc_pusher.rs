@@ -1,11 +1,11 @@
 use bytes::Bytes;
 use std::sync::Arc;
 
-use crate::{P2PError, P2PErrorExt as _, P2PResult};
+use crate::{P2PError, P2PResult};
 use async_trait::async_trait;
 use cid::Cid;
 use p2p::transport::PeerId;
-use p2p::P2PTransport;
+use p2p::{DynTransport, P2PTransport};
 
 /// The durable record and incarnation left by a replicator removal, plus the
 /// row the transaction deleted when the peer itself was removed.
@@ -182,13 +182,9 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
 }
 
 /// Database-backed `TransportDocPusher` with an embedded transport.
-pub struct DbTransportDocPusher<S, T>
-where
-    S: storage::corekv::Store,
-    T: P2PTransport,
-{
-    db: Arc<db::DB<S>>,
-    transport: T,
+pub struct DbTransportDocPusher {
+    db: Arc<db::DB>,
+    transport: DynTransport,
     car_authority: p2p::sync::HeadHintCarAuthority,
     retry_schedule: storage::stores::RetrySchedule,
     replay_rate_limit_burst: u32,
@@ -197,23 +193,22 @@ where
     installs: Arc<crate::replicator_installs::ReplicatorInstalls>,
 }
 
-impl<S, T> DbTransportDocPusher<S, T>
-where
-    S: storage::corekv::Store + 'static,
-    T: P2PTransport,
-{
-    pub fn new(
-        db: Arc<db::DB<S>>,
+impl DbTransportDocPusher {
+    pub fn new<T>(
+        db: Arc<db::DB>,
         transport: T,
         car_authority: p2p::sync::HeadHintCarAuthority,
-    ) -> Self {
+    ) -> Self
+    where
+        T: P2PTransport,
+    {
         car_authority.bind_peerstore(db.peerstore());
         let installs = Arc::new(crate::replicator_installs::ReplicatorInstalls::new(
             Arc::clone(db.replication_runtime()),
         ));
         Self {
             db,
-            transport,
+            transport: DynTransport::from_transport(transport),
             car_authority,
             retry_schedule: storage::stores::RetrySchedule::default(),
             replay_rate_limit_burst: db::merge::push_docs_replay::DEFAULT_REPLAY_RATE_LIMIT_BURST,
@@ -223,11 +218,14 @@ where
         }
     }
 
-    pub fn new_arc(
-        db: Arc<db::DB<S>>,
+    pub fn new_arc<T>(
+        db: Arc<db::DB>,
         transport: T,
         car_authority: p2p::sync::HeadHintCarAuthority,
-    ) -> Arc<dyn TransportDocPusher> {
+    ) -> Arc<dyn TransportDocPusher>
+    where
+        T: P2PTransport,
+    {
         Arc::new(Self::new(db, transport, car_authority))
     }
 
@@ -248,11 +246,7 @@ where
 }
 
 #[async_trait]
-impl<S, T> TransportDocPusher for DbTransportDocPusher<S, T>
-where
-    S: storage::corekv::Store + 'static,
-    T: P2PTransport,
-{
+impl TransportDocPusher for DbTransportDocPusher {
     async fn prepare_replicator_install(
         &self,
         request: &crate::ReplicatorInstallRequest,

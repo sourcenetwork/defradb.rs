@@ -14,7 +14,7 @@ use acp::nac::NodePermission;
 use acp::nac::NodePermission::*;
 
 /// The operation's raw DB method(s) call `check_node_access`, so even a direct
-/// `DB<S>` handle holder is gated (no bypass). Verified locations:
+/// `DB` handle holder is gated (no bypass). Verified locations:
 /// - `CollectionPatch`: gated on the raw DB methods (`create_collection`/
 ///   `add_collection`/`delete_collection`/`delete_collections`/
 ///   `delete_collection_version`/`delete_collection_versions_batch`/
@@ -39,7 +39,14 @@ use acp::nac::NodePermission::*;
 ///   `select.rs`), the index operations, and every request the query runner
 ///   (`check_nac`) or REST reads (`check_read_access`) take to the core. The
 ///   internal getter stays ungated, as Go's internal fetch is.
-/// - `DocumentRead`: `print_dump_as`, `export_as` (`backup/`), REST reads.
+/// - `DocumentRead`: `print_dump_as`, REST reads.
+/// - `BackupExport`: `export_backup_as` (`backup/car_export/`), before
+///   anything is read.
+/// - `BackupImport`: `import_backup_as` (`backup/car_import/`), before
+///   anything is read or written.
+/// - `BackupStore`: `create_store_backup_as`, `list_store_backups_as` and
+///   `purge_store_backups_as` (`crates/database/db/src/backup/store.rs`),
+///   before the store or the backup directory is touched.
 /// - `DacStatus`: the policy reads in `access/dac/`.
 /// - `SignatureVerify`: `block/verify.rs` (`check_signature_access`), before
 ///   any block is read.
@@ -62,6 +69,9 @@ const DB_METHOD_GATED: &[NodePermission] = &[
     DocumentRead,
     DacStatus,
     SignatureVerify,
+    BackupExport,
+    BackupImport,
+    BackupStore,
 ];
 
 /// Gated at a boundary that holds a DB handle (cli adapter, `TxnRegistry` txn

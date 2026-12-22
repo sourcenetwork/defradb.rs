@@ -7,7 +7,6 @@ use defra_core::{ActionExecution, RequestContext};
 use schema::{
     FullTextIndexDescription, IndexDescription, IndexedFieldDescription, VectorIndexDescription,
 };
-use storage::corekv::Store;
 
 use super::listing::report_pending;
 use super::{index_listing, IndexManager};
@@ -22,10 +21,7 @@ pub struct ClientIndexListing {
     pub indexes: Vec<(IndexDescription, ActionExecution)>,
 }
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Define the requested index, optionally returning before backfill completes.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_index_as(

@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use crate::Result;
 
-// The embedded Vera node's default idle heartbeat is ten seconds. Budget five
-// more for header delivery and proof verification.
+// Remote header clients need the ten-second idle heartbeat. Device-local
+// homes refresh evidence on demand. Budget five more seconds for delivery and verification.
 const MIN_TRUST_PERIOD: Duration = Duration::from_secs(10 + 5);
 
 /// Tuning parameters for ACP network calls and verified revisions.

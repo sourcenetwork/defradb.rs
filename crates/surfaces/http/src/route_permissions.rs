@@ -4,7 +4,7 @@
 //! The edge decides no node permission: every node access check runs in the
 //! core operation the handler calls, the decision every other surface gets.
 //! [`ROUTES`] is the one list: the auth middleware reads from it whether a
-//! route authenticates its caller, `tests/route_permissions.rs` proves every
+//! route authenticates its caller, `tests/integration/route_permissions.rs` proves every
 //! row resolves in the router, and the OpenAPI document will be generated from
 //! it (#3263). Axum exposes no route enumeration, so a route registered without
 //! a row here is caught by the source scan in this module's tests instead.
@@ -132,9 +132,7 @@ mod tests {
         let without = |path: &str, method: &str| -> Vec<Route> {
             ROUTES
                 .iter()
-                .filter(|row| {
-                    !(row.path == path && row.method.as_ref().map(Method::as_str) == Some(method))
-                })
+                .filter(|row| !(row.path == path && row.method.as_str() == method))
                 .cloned()
                 .collect()
         };
@@ -210,8 +208,8 @@ mod tests {
                     let listed = rows.iter().any(|row| {
                         row.path == path
                             && match method {
-                                None => row.method.is_none(),
-                                Some(method) => row.method.as_ref() == Some(method),
+                                None => false,
+                                Some(method) => row.method == *method,
                             }
                     });
                     if !listed {
@@ -392,20 +390,6 @@ mod tests {
                     row.method
                 );
             }
-        }
-    }
-
-    /// Only the GraphQL websocket takes every method; every other row names
-    /// one, so the document can list an operation per method.
-    #[test]
-    fn only_the_websocket_route_takes_every_method() {
-        for row in ROUTES {
-            assert_eq!(
-                row.method.is_none(),
-                row.path == "/api/v0/graphql/ws",
-                "{} has an unexpected method wildcard",
-                row.path
-            );
         }
     }
 }

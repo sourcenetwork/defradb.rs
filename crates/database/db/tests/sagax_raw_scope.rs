@@ -11,7 +11,7 @@ use query::fetcher::DocFetcher;
 use query::mutator::DocMutator;
 use storage::RegolithStore;
 
-async fn database(sdl: &str) -> (Arc<DB<RegolithStore>>, schema::CollectionVersion) {
+async fn database(sdl: &str) -> (Arc<DB>, schema::CollectionVersion) {
     let options = db::DbOptions::new().with_development(true);
     let mut raw =
         DB::open_from_arc_with_options(Arc::new(RegolithStore::in_memory().unwrap()), options)

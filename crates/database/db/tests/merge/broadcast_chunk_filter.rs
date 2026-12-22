@@ -22,11 +22,10 @@ const FAILURE_CHANNEL_CAPACITY: usize = 64;
 /// The generation the recorder gives every marker it registers.
 pub(super) const MARKER_GENERATION: u64 = 1;
 
-type Mutator =
-    BroadcastMutator<RegolithStore, DefraBlockstore<RegolithStore>, ConnectedPeerTransport>;
+type Mutator = BroadcastMutator;
 
 pub(super) struct Node {
-    pub(super) db: Arc<DB<RegolithStore>>,
+    pub(super) db: Arc<DB>,
     pub(super) mutator: Mutator,
     /// The DocIDs a push job was registered for.
     pub(super) pushed: Atom<Vec<String>>,

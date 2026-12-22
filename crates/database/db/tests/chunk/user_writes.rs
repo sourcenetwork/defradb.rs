@@ -6,7 +6,6 @@ use db::AutoCommitMutator;
 use document::Document;
 use query::mutator::{DocMutator, MutationBatchOperation};
 use query::txn::TransactionRegistry;
-use storage::RegolithStore;
 
 use crate::common::fixture::make_test_db_with_bus;
 use crate::common::owned::in_txn;
@@ -18,7 +17,7 @@ const SDL: &str = r#"
     }
 "#;
 
-async fn chunked_db() -> Arc<DB<RegolithStore>> {
+async fn chunked_db() -> Arc<DB> {
     let (db, _bus) = make_test_db_with_bus().await;
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await
@@ -26,7 +25,7 @@ async fn chunked_db() -> Arc<DB<RegolithStore>> {
     db
 }
 
-fn doc(db: &DB<RegolithStore>, collection: &str, json: &str) -> Document {
+fn doc(db: &DB, collection: &str, json: &str) -> Document {
     let version = db
         .get_collection(collection)
         .unwrap()
@@ -37,7 +36,7 @@ fn doc(db: &DB<RegolithStore>, collection: &str, json: &str) -> Document {
 }
 
 /// Tries every write a user must not make and returns the errors.
-async fn forbidden_writes(db: &DB<RegolithStore>, mutator: &dyn DocMutator) -> Vec<String> {
+async fn forbidden_writes(db: &DB, mutator: &dyn DocMutator) -> Vec<String> {
     let mut errors = Vec::new();
     let forged = doc(
         db,
