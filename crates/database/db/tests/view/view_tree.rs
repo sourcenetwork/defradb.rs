@@ -175,6 +175,9 @@ fn a_one_group_change_rewrites_one_path() {
     workers::block_on(async {
         let (db, view) = node(&names(300), "Materialized").await;
         let generation = serving(&db, &view).await;
+        // A build writes a page per transaction, and each page replaces part
+        // of the path the page before it wrote; the reclaim drops those first.
+        reclaim(&db).await;
         let total = stored_nodes(&db).await;
         assert!(total >= 8, "a tree of several leaves: {total} nodes");
 
