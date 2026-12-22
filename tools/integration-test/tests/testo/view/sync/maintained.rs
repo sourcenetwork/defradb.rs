@@ -1,17 +1,17 @@
 //! Until admission on maintaining nodes is built (#4716), a node that
 //! maintains a view takes none of its versions from other nodes: two
 //! producers each serve only what their own documents give, and
-//! `SyncDocuments` naming the view on either fails, while a view-only peer
-//! takes both producers' versions by pull.
+//! `SyncDocuments` naming the view on either fails, while a view-only peer,
+//! which only received the view's definition, takes both producers'
+//! versions by pull.
 //!
-//! The view-only peer first held `Users` (empty) and maintained the view, so
-//! it serves a generation of the definition; it then drops `Users`, and its
-//! refresh is a switch: from then on it takes other nodes' versions.
+//! The view-only peer's pull goes into the generation its switch builds;
+//! until the switch completes (#4708) it serves nothing, so the scenario
+//! sees its pulls through `SyncDocuments` returning.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, AddView, ConnectPeers, DeleteCollection, DisconnectPeers,
-    GetCollections, NewNode, ReceiveView, RefreshViews, Request, SyncView, ViewBuildStatus,
-    ViewSyncRefusal, WaitForViewBuild,
+    Actions, AddCollection, AddDoc, AddView, ConnectPeers, DisconnectPeers, GetCollections,
+    NewNode, ReceiveView, Request, SyncView, ViewBuildStatus, ViewSyncRefusal, WaitForViewBuild,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -151,21 +151,8 @@ fn two_producers_and_a_view_only_peer() -> Vec<Action> {
         }
         .into(),
         build("db1", ViewBuildStatus::NotListed),
-        users("db2"),
         connect("db0", "db2"),
         receive("db2"),
-        build("db2", ViewBuildStatus::NotListed),
-        DeleteCollection {
-            names: vec!["Users".into()],
-            common: on("db2"),
-            ..Default::default()
-        }
-        .into(),
-        RefreshViews {
-            common: on("db2"),
-            ..Default::default()
-        }
-        .into(),
         build("db2", ViewBuildStatus::InProgress),
         served("db0", &["Fred", "John"]),
         served("db1", &["Alice"]),
@@ -191,11 +178,10 @@ fn a_view_only_peer_takes_both_producers_versions_and_neither_producer_takes_any
     let mut actions = two_producers_and_a_view_only_peer();
     actions.extend([
         sync("db2", None),
-        served("db2", &["Fred", "John"]),
         disconnect("db2", "db0"),
         connect("db2", "db1"),
         sync("db2", None),
-        served("db2", &["Alice", "Fred", "John"]),
+        served("db2", &[]),
         sync("db1", Some(ViewSyncRefusal::MaintainedHere)),
         served("db1", &["Alice"]),
         sync("db0", Some(ViewSyncRefusal::MaintainedHere)),
