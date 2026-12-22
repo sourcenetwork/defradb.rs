@@ -94,7 +94,12 @@ impl crate::database::DB {
             context.cloned(),
             targets.iter().map(super::builds::BuildAsk::of).collect(),
         )
-        .await
+        .await?;
+        let ids: Vec<String> = targets
+            .iter()
+            .map(|view| view.collection_id.clone())
+            .collect();
+        self.wait_view_switches(&ids).await
     }
 
     /// The views a refresh rebuilds, checked against the caller's

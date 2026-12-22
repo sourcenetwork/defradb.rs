@@ -157,6 +157,7 @@ impl crate::database::DB {
         if let Err(error) = self.build_views(None, asks).await {
             tracing::warn!(%error, "a view build an activation or a storage change started failed");
         }
+        self.settle_view_switches().await;
     }
 
     /// The views that owe a build. A running build an activation or a patch

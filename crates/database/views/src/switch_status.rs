@@ -10,6 +10,19 @@ pub fn waiting_for_peer(view_cid: &str) -> String {
     )
 }
 
+/// The `Reason` of a switch to the definition `view_cid` while a pull runs:
+/// `admitted` of the answer's `count` entries are admitted into the new
+/// build or superseded there.
+pub fn pulling(view_cid: &str, admitted: u64, count: u64) -> String {
+    format!("switching to definition {view_cid}: {admitted} of {count} versions admitted")
+}
+
+/// `reason` after an attempt that found the invalid block `cid` in the
+/// answer of the peer `peer`.
+pub fn with_invalid_block(reason: &str, cid: &str, peer: &str) -> String {
+    format!("{reason}, invalid block {cid} from peer {peer}")
+}
+
 /// A switch's `Pending` as its action's progress value stores it.
 pub fn encode_pending(pending: u64) -> [u8; 8] {
     pending.to_be_bytes()

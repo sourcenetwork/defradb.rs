@@ -19,6 +19,7 @@ mod generation {
 }
 mod sync {
     mod pull;
+    mod switch;
     mod view_only;
 }
 mod settings {

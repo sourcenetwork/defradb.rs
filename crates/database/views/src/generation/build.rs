@@ -53,46 +53,6 @@ pub async fn start_build(
     drop_switch_rows(headstore, datastore, view, replaced).await
 }
 
-/// What starting a switch did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SwitchStart {
-    /// A new switch fills the given generation.
-    Started(u64),
-    /// A switch of the same definition already runs, in the given
-    /// generation; the request joins it (`defra.view.sync.view_only.refresh`).
-    Joined(u64),
-}
-
-/// Starts a switch of the view `view` to `generation`'s definition, the
-/// build of a view-only peer (`defra.view.sync.view_only.switch`), or joins
-/// the switch of that definition already running. Anything else that runs
-/// is replaced, as [`start_build`] replaces it.
-pub async fn start_switch(
-    headstore: &NamespaceView,
-    datastore: &NamespaceView,
-    view: u32,
-    generation: Generation,
-) -> Result<SwitchStart> {
-    let record = read_record(headstore, view).await?;
-    if let Some(running) = record.building.as_ref().filter(|running| {
-        running.role == ViewRole::ViewOnly && running.version_id == generation.version_id
-    }) {
-        return Ok(SwitchStart::Joined(running.id));
-    }
-    let id = generation.id;
-    start_build(
-        headstore,
-        datastore,
-        view,
-        Generation {
-            role: ViewRole::ViewOnly,
-            ..generation
-        },
-    )
-    .await?;
-    Ok(SwitchStart::Started(id))
-}
-
 /// Writes `rows`, the outputs at `first` onward, into `generation`, the
 /// build of view `name` (`view`) that must still be running.
 pub async fn write_page(
@@ -285,7 +245,7 @@ async fn drop_switch_rows(
     }
 }
 
-fn still_building(record: &GenerationRecord, name: &str, generation: u64) -> Result<()> {
+pub(super) fn still_building(record: &GenerationRecord, name: &str, generation: u64) -> Result<()> {
     match &record.building {
         Some(building) if building.id == generation => Ok(()),
         Some(building) => Err(abandoned(
