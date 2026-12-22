@@ -30,6 +30,8 @@ fn default_start_args() -> StartArgs {
         store_block_cache_size: None,
         store_write_buffer_size: None,
         vector_memory_budget: None,
+        compact_idle_secs: None,
+        compact_on_close_secs: None,
         no_p2p: None,
         allowed_origins: None,
         pubkeypath: None,
@@ -259,6 +261,8 @@ fn test_apply_to_config_all_flags() {
         store_block_cache_size: Some(8 * 1024 * 1024),
         store_write_buffer_size: Some(2 * 1024 * 1024),
         vector_memory_budget: Some(1 << 20),
+        compact_idle_secs: Some(30),
+        compact_on_close_secs: Some(5),
         no_p2p: Some(true),
         allowed_origins: Some(vec!["http://localhost:3000".to_string()]),
         pubkeypath: Some("/path/to/pub.key".to_string()),
@@ -359,6 +363,8 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.datastore.block_cache_size, Some(8 * 1024 * 1024));
     assert_eq!(config.datastore.write_buffer_size, Some(2 * 1024 * 1024));
     assert_eq!(config.datastore.vector_memory_budget, 1 << 20);
+    assert_eq!(config.datastore.compact_idle_secs, 30);
+    assert_eq!(config.datastore.compact_on_close_secs, 5);
     assert_eq!(config.datastore.durability, DurabilityMode::Eventual);
     assert_eq!(
         config.net.pinc_bind_addr,
@@ -497,6 +503,8 @@ const STORAGE_START_FLAGS: &[&str] = &[
     "store-block-cache-size",
     "store-write-buffer-size",
     "vector-memory-budget",
+    "compact-idle-secs",
+    "compact-on-close-secs",
     "no-encryption",
     "default-key-type",
     "no-searchable-encryption",

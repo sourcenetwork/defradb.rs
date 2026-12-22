@@ -29,7 +29,9 @@ pub use development::DevelopmentOperation;
 
 pub mod action;
 mod background;
+mod compaction;
 pub use background::Background;
+pub use compaction::{DEFAULT_COMPACT_IDLE_AFTER, DEFAULT_COMPACT_ON_CLOSE_BUDGET};
 pub mod replication;
 pub(crate) mod spawn;
 pub mod storage_stats;
@@ -87,6 +89,12 @@ pub struct DbOptions {
     /// Documents an index backfill may index in one transaction. `None` uses
     /// the built-in page size.
     pub backfill_batch_size: Option<usize>,
+    /// How long the node commits no write before it compacts its store. `None`
+    /// is [`DEFAULT_COMPACT_IDLE_AFTER`]; zero turns idle compaction off.
+    pub compact_idle_after: Option<std::time::Duration>,
+    /// How long a clean close may spend compacting the store. `None` is
+    /// [`DEFAULT_COMPACT_ON_CLOSE_BUDGET`]; zero turns it off.
+    pub compact_on_close_budget: Option<std::time::Duration>,
     /// The steady-state bytes vector indexes may keep in memory between
     /// searches, across every index on the node. `None` is
     /// [`DEFAULT_VECTOR_MEMORY_BUDGET`](crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET).
@@ -137,6 +145,8 @@ impl std::fmt::Debug for DbOptions {
             .field("pool", &self.pool)
             .field("replication_filter", &self.replication_filter.is_some())
             .field("deferred_index_sweep", &self.deferred_index_sweep)
+            .field("compact_idle_after", &self.compact_idle_after)
+            .field("compact_on_close_budget", &self.compact_on_close_budget)
             .field("index_build_gate", &self.index_build_gate.is_some())
             .field("backup_export_gate", &self.backup_export_gate.is_some())
             .field("action_start_gate", &self.action_start_gate.is_some())
@@ -219,6 +229,40 @@ impl DbOptions {
     pub fn deferred_index_sweep(&self) -> std::time::Duration {
         self.deferred_index_sweep
             .unwrap_or(std::time::Duration::from_secs(5))
+    }
+
+    /// Sets how long the node commits no write before it compacts its store;
+    /// zero turns idle compaction off.
+    pub fn with_compact_idle_after(mut self, idle: std::time::Duration) -> Self {
+        self.compact_idle_after = Some(idle);
+        self
+    }
+
+    /// How long the node commits no write before it compacts its store, or
+    /// `None` when idle compaction is off.
+    pub fn compact_idle_after(&self) -> Option<std::time::Duration> {
+        Some(
+            self.compact_idle_after
+                .unwrap_or(DEFAULT_COMPACT_IDLE_AFTER),
+        )
+        .filter(|d| !d.is_zero())
+    }
+
+    /// Sets how long a clean close may spend compacting the store; zero turns
+    /// it off.
+    pub fn with_compact_on_close_budget(mut self, budget: std::time::Duration) -> Self {
+        self.compact_on_close_budget = Some(budget);
+        self
+    }
+
+    /// How long a clean close may spend compacting the store, or `None` when
+    /// it does not.
+    pub fn compact_on_close_budget(&self) -> Option<std::time::Duration> {
+        Some(
+            self.compact_on_close_budget
+                .unwrap_or(DEFAULT_COMPACT_ON_CLOSE_BUDGET),
+        )
+        .filter(|d| !d.is_zero())
     }
 
     /// Replaces the `@chunk` cutters this node cuts with. The builder with
@@ -368,6 +412,8 @@ pub struct DB {
     /// Set when the database starts to close, so work parked at a hook (an
     /// index build gate) stops waiting before the pool stops.
     closing: regolith::sync::Event,
+    /// Set once the close that began first has ended, with the store closed.
+    close_ended: regolith::sync::Event,
     /// Commits whose caller stopped waiting, fenced until they land: every
     /// new transaction waits for them.
     commit_fences: Arc<crate::txn::fence::CommitFences>,
@@ -627,6 +673,7 @@ impl DB {
             migration_generation: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
+            close_ended: regolith::sync::Event::new(),
             commit_fences: Arc::default(),
             owed: Default::default(),
             import_turns: Default::default(),
@@ -1329,7 +1376,31 @@ impl DB {
     /// shutdown deadline), then the store closes. Called on a worker, the
     /// pool is left to its owner: a worker cannot wait for itself to stop.
     pub async fn close(&self) -> Result<()> {
-        self.closed.store(true, Ordering::SeqCst);
+        self.close_with(true).await
+    }
+
+    /// [`Self::close`] without the compaction a clean close runs, for a store
+    /// that is about to be deleted.
+    pub async fn close_without_compaction(&self) -> Result<()> {
+        self.close_with(false).await
+    }
+
+    /// The one close: the first caller runs it, and a caller that comes while
+    /// it runs waits for it to end instead of closing the store under it, and
+    /// returns `Ok` whatever the first made of it. A caller on a worker does
+    /// not wait: the close waits for the pool's workers to stop, and one of
+    /// them waiting for the close would hold it up for the pool's whole
+    /// shutdown deadline.
+    async fn close_with(&self, compact: bool) -> Result<()> {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            if !workers::on_worker() {
+                self.close_ended.wait().await;
+            }
+            return Ok(());
+        }
+        // Ends the close for the callers waiting on it however this one ends,
+        // a dropped future included.
+        let _ends = EndsClose(&self.close_ended);
         self.closing.set();
         if let Some(pool) = &self.options.pool {
             match pool.stop().await {
@@ -1339,6 +1410,12 @@ impl DB {
                 }
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if compact {
+            self.compact_on_close().await;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = compact;
         self.store.close().await.map_err(Error::Storage)
     }
 
@@ -1468,6 +1545,15 @@ impl DB {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod close_tests;
+
+/// Sets the event a close's waiters wait on when the close ends.
+struct EndsClose<'a>(&'a regolith::sync::Event);
+
+impl Drop for EndsClose<'_> {
+    fn drop(&mut self) {
+        self.0.set();
+    }
+}
 
 /// The actor and document ACP a document projector was installed with.
 pub(crate) struct ProjectionBinding {

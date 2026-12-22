@@ -273,10 +273,19 @@ pub enum StorageEvent {
     PostCommitHookCancelled,
     PostCommitEventPanicked,
     PostCommitCallbackPanicked,
+    /// A compaction of the whole store began, because the node had been idle
+    /// or was closing.
+    StoreCompactionStarted,
+    /// One ended having compacted every slice; its bytes are the table bytes
+    /// it freed.
+    StoreCompactionCompleted,
+    /// One ended before every slice was compacted, because writes resumed or
+    /// the node was closing.
+    StoreCompactionInterrupted,
 }
 
 impl StorageEvent {
-    const COUNT: usize = 18;
+    const COUNT: usize = 21;
 
     /// The `event` label of `defradb.storage.events`.
     pub const fn label(self) -> &'static str {
@@ -299,6 +308,9 @@ impl StorageEvent {
             Self::PostCommitHookCancelled => "post_commit_hook_cancelled",
             Self::PostCommitEventPanicked => "post_commit_event_panicked",
             Self::PostCommitCallbackPanicked => "post_commit_callback_panicked",
+            Self::StoreCompactionStarted => "store_compaction_started",
+            Self::StoreCompactionCompleted => "store_compaction_completed",
+            Self::StoreCompactionInterrupted => "store_compaction_interrupted",
         }
     }
 }
@@ -597,6 +609,9 @@ mod tests {
             StorageEvent::PostCommitHookCancelled,
             StorageEvent::PostCommitEventPanicked,
             StorageEvent::PostCommitCallbackPanicked,
+            StorageEvent::StoreCompactionStarted,
+            StorageEvent::StoreCompactionCompleted,
+            StorageEvent::StoreCompactionInterrupted,
         ];
         assert_eq!(events.len(), StorageEvent::COUNT);
         let labels: std::collections::BTreeSet<_> = events.iter().map(|e| e.label()).collect();

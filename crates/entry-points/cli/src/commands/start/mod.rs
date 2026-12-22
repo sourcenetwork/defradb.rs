@@ -119,6 +119,16 @@ pub struct StartArgs {
     #[arg(long)]
     pub vector_memory_budget: Option<u64>,
 
+    /// Seconds without a committed write before the node compacts its store
+    /// (0 = never, default: 60)
+    #[arg(long, value_name = "SECONDS")]
+    pub compact_idle_secs: Option<u64>,
+
+    /// Seconds a clean shutdown may spend compacting the store
+    /// (0 = never, default: 10)
+    #[arg(long, value_name = "SECONDS")]
+    pub compact_on_close_secs: Option<u64>,
+
     /// Disable the peer-to-peer network synchronization system
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
     pub no_p2p: Option<bool>,
@@ -682,6 +692,12 @@ impl StartArgs {
         }
         if let Some(bytes) = self.vector_memory_budget {
             config.datastore.vector_memory_budget = bytes;
+        }
+        if let Some(seconds) = self.compact_idle_secs {
+            config.datastore.compact_idle_secs = seconds;
+        }
+        if let Some(seconds) = self.compact_on_close_secs {
+            config.datastore.compact_on_close_secs = seconds;
         }
         if let Some(no_p2p) = self.no_p2p {
             config.net.p2p_disabled = no_p2p;

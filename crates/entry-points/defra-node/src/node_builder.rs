@@ -344,6 +344,20 @@ impl NodeBuilder {
         self
     }
 
+    /// Set how long the node commits no write before it compacts its store;
+    /// zero turns idle compaction off.
+    pub fn with_compact_idle_after(mut self, idle: Duration) -> Self {
+        self.config.compact_idle_after = Some(idle);
+        self
+    }
+
+    /// Set how long a clean close may spend compacting the store; zero turns
+    /// it off.
+    pub fn with_compact_on_close_budget(mut self, budget: Duration) -> Self {
+        self.config.compact_on_close_budget = Some(budget);
+        self
+    }
+
     /// Set the bytes vector indexes may keep in memory between searches,
     /// across every index on the node.
     pub fn with_vector_memory_budget(mut self, bytes: u64) -> Self {

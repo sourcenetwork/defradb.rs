@@ -37,6 +37,8 @@ mod start_tests;
 mod startup_warnings;
 #[path = "integration/storage_stats.rs"]
 mod storage_stats;
+#[path = "integration/store_compaction.rs"]
+mod store_compaction;
 #[path = "integration/tls_tests.rs"]
 mod tls_tests;
 #[path = "integration/vector_memory_budget.rs"]

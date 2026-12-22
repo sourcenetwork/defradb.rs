@@ -455,6 +455,12 @@ pub struct NodeConfig {
     pub max_txn_retries: Option<u32>,
     /// Interval for the deferred index and owed reindex maintenance sweep.
     pub deferred_index_sweep: Option<Duration>,
+    /// How long the node commits no write before it compacts its store;
+    /// `None` keeps the database default, zero turns it off.
+    pub compact_idle_after: Option<Duration>,
+    /// How long a clean close may spend compacting the store; `None` keeps
+    /// the database default, zero turns it off.
+    pub compact_on_close_budget: Option<Duration>,
     /// Bytes per block chunk; `None` keeps the database default.
     pub chunk_size: Option<usize>,
     /// Bytes vector indexes may keep in memory between searches, across

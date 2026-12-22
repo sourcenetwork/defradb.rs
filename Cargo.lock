@@ -5319,6 +5319,7 @@ dependencies = [
  "serial_test",
  "socket2",
  "storage",
+ "telemetry",
  "tempfile",
  "testo",
  "thiserror 2.0.21",

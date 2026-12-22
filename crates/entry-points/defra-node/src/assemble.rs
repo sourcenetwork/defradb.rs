@@ -113,6 +113,8 @@ where
         query_limits,
         max_txn_retries,
         deferred_index_sweep,
+        compact_idle_after,
+        compact_on_close_budget,
         chunk_size,
         vector_memory_budget,
         node_acp_enabled,
@@ -210,6 +212,12 @@ where
     }
     if let Some(every) = deferred_index_sweep {
         db_options = db_options.with_deferred_index_sweep(every);
+    }
+    if let Some(idle) = compact_idle_after {
+        db_options = db_options.with_compact_idle_after(idle);
+    }
+    if let Some(budget) = compact_on_close_budget {
+        db_options = db_options.with_compact_on_close_budget(budget);
     }
     if let Some(size) = chunk_size {
         db_options = db_options.with_chunk_size(size);
@@ -670,6 +678,10 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(replay) = database.clone().start_parked_replay() {
         background_tasks.push(replay);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(compaction) = database.clone().start_compaction_task() {
+        background_tasks.push(compaction);
     }
     #[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
     if let Some(gate) = redrive {

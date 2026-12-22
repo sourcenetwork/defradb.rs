@@ -248,6 +248,12 @@ impl Node {
             let _ = timeout(std::time::Duration::from_secs(1), task).await;
         }
 
+        if let Some(task) = self.compaction_task.take() {
+            info!("Stopping store compaction worker...");
+            task.abort();
+            let _ = timeout(std::time::Duration::from_secs(1), task).await;
+        }
+
         if let Some(task) = self.deferred_index_task.take() {
             task.abort();
             let _ = timeout(std::time::Duration::from_secs(1), task).await;
@@ -298,7 +304,7 @@ impl Node {
         // admitted and stops, then the store closes. The runtime is dropped
         // after this returns, outside any async context.
         info!("Stopping the worker pool and closing the database...");
-        if let Err(e) = self.database.close().await {
+        if let Err(e) = super::purge::close_database(&self.database, self.purge.requested()).await {
             warn!("Database close encountered an issue: {}", e);
             teardown_failure.get_or_insert_with(|| format!("the database did not close: {e}"));
         }

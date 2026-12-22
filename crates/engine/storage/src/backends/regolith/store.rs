@@ -32,19 +32,22 @@ use crate::corekv::{
 /// closes it for all of them.
 #[derive(Clone)]
 pub struct RegolithStore {
-    inner: Arc<StoreInner>,
+    pub(super) inner: Arc<StoreInner>,
 }
 
-struct StoreInner {
-    db: Arc<OptimisticTransactionDb>,
-    options: RegolithStoreOptions,
-    slots: Arc<TxnSlots>,
+pub(super) struct StoreInner {
+    pub(super) db: Arc<OptimisticTransactionDb>,
+    pub(super) options: RegolithStoreOptions,
+    pub(super) slots: Arc<TxnSlots>,
     stats: TransactionStatsHandle,
     /// Where calls do their I/O: the calling worker's queue, a borrowed one
     /// off the pool, or blocking without a pool.
-    io: super::worker_io::StoreIo,
+    pub(super) io: super::worker_io::StoreIo,
     event_order: Arc<EventOrder>,
     path: PathBuf,
+    /// Whether a compaction in slices runs, and when the last one ended.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) compaction: Arc<super::compaction::CompactionState>,
     /// The mounted OPFS environment, kept so `persist` can reach it.
     ///
     /// Where the browser refuses synchronous access handles the database is
@@ -110,6 +113,8 @@ impl RegolithStore {
                 stats,
                 event_order: Arc::default(),
                 path,
+                #[cfg(not(target_arch = "wasm32"))]
+                compaction: Default::default(),
                 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
                 opfs: None,
             }),
@@ -218,26 +223,43 @@ impl RegolithStore {
     /// merge operands: how a benchmark or a test gives the engine the shape
     /// a long-running node's has without writing its volume.
     ///
+    /// One call holds the engine's compaction gate until the whole store is
+    /// rewritten, so a node that keeps serving compacts through
+    /// [`Self::compact_in_slices`] instead.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn compact(&self) -> Result<()> {
+        self.compact_range(None, None).await
+    }
+
+    /// [`Self::compact`] over the keys in `[start, end)`.
+    ///
     /// The compaction is a job, and its ticket is completed on the I/O queue
     /// the caller is bound to, not on the thread that ran the job: a task
     /// inside `workers::block_on` never polls that queue, so awaiting the
     /// ticket there waits forever. On a pool worker the worker polls its own
-    /// queues between tasks and the ticket is awaited; anywhere else this
-    /// drives a queue of its own, as every off-worker store call does.
+    /// queues between tasks and the ticket is awaited; anywhere else a thread
+    /// that holds no queue asks the engine and waits for it.
     /// `compact_range` flushes the active memtable's range itself, so no
     /// separate blocking flush is needed.
     #[cfg(not(target_arch = "wasm32"))]
-    pub async fn compact(&self) -> Result<()> {
-        self.ensure_open()?;
-        let db = Arc::clone(&self.inner.db);
+    pub(super) async fn compact_range(
+        &self,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+    ) -> Result<()> {
         if workers::on_worker() {
-            return db.db().compact_range(None, None).await.map_err(Error::from);
+            // Closing the store waits for the slot, so the engine is not
+            // closed under a job a dropped caller left running.
+            let _slot = self.inner.slots.enter()?;
+            return self
+                .inner
+                .db
+                .db()
+                .compact_range(start, end)
+                .await
+                .map_err(Error::from);
         }
-        let mut queue = self.inner.io.own_queue(&db);
-        let ticket = db.db().compact_range(None, None);
-        let outcome = super::worker_io::drive(&mut queue, ticket).await;
-        self.inner.io.keep_queue(queue);
-        outcome.map_err(Error::from)
+        self.compact_off_worker(start, end).await
     }
 
     /// Copy the persistent store into a directory that does not yet exist.
