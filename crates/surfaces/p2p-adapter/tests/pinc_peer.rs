@@ -35,20 +35,20 @@ async fn start_peer_with_bus(
 
 async fn start_peer_with_database(
     store: Arc<RegolithStore>,
-    database: Arc<db::DB<RegolithStore>>,
+    database: Arc<db::DB>,
     strict: bool,
     event_bus: Arc<dyn events::Bus>,
-) -> std::sync::Arc<PincPeer<RegolithStore>> {
+) -> std::sync::Arc<PincPeer> {
     start_peer_with_gate(store, database, strict, event_bus, None).await
 }
 
 async fn start_peer_with_gate(
     store: Arc<RegolithStore>,
-    database: Arc<db::DB<RegolithStore>>,
+    database: Arc<db::DB>,
     strict: bool,
     event_bus: Arc<dyn events::Bus>,
     gate: Option<Arc<dyn ReplicatorChangeGate>>,
-) -> std::sync::Arc<PincPeer<RegolithStore>> {
+) -> std::sync::Arc<PincPeer> {
     let document_acp: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(
         Arc::new(acp::MemoryZanzibarStore::new()),
     ));

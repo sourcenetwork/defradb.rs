@@ -12,7 +12,7 @@ fn ids(names: &[&str]) -> Vec<String> {
 }
 
 async fn remove(
-    store: &Peerstore<RegolithStore>,
+    store: &Peerstore,
     removed: &[&str],
 ) -> storage::corekv::Result<storage::stores::peerstore::ReplicatorRemoval> {
     store
@@ -20,7 +20,7 @@ async fn remove(
         .await
 }
 
-async fn stored(store: &Peerstore<RegolithStore>) -> p2p::ReplicatorInfo {
+async fn stored(store: &Peerstore) -> p2p::ReplicatorInfo {
     let bytes = store.get_replicator(PEER).await.unwrap().unwrap();
     p2p::ReplicatorInfo::from_bytes(&bytes).unwrap()
 }

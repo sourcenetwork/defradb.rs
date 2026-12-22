@@ -218,7 +218,7 @@ impl PincTransport {
     ) -> PincResult<bool> {
         self.explicit_replay_capabilities
             .replace_at(
-                self.local_peer_id.as_str(),
+                self.local_peer_id().as_str(),
                 peer_id.as_str(),
                 capabilities,
                 generation,
