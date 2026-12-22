@@ -1069,7 +1069,7 @@ where
             let (database, caller) = (Arc::clone(&checking), staged_caller.clone());
             let prepared = Arc::clone(&prepared);
             Box::pin(async move {
-                super::run::allowed_in(&caller, &database, txn).await?;
+                crate::backup::allowed_in(&caller, &database, txn).await?;
                 for lens in prepared.iter() {
                     lens.write(&txn.blockstore()?, &txn.systemstore()?).await?;
                 }
