@@ -75,14 +75,8 @@ leaving the collection version ID out of the genesis; any path that re-signs a g
 commits a document under an ID other than its precomputed one; removing the committed-ID
 check of `TxnNode::execute_verified_create` or of the Rust client's signing conversation.
 
-There are two documented exceptions. Backup import is a stopgap: it creates each
-document again on the importing node, so the document gets its new genesis's ID, and
-the ID the file names is kept as an alias of it (`set_doc_id_alias`). The ID is the
-file's again only when the importing node rebuilds the same genesis: the same signing
-key with a signer that ignores its nonce (or no signing), the same collection version
-and the same field values; then there is no alias to keep. An ID-preserving
-migration built on collection configuration and the document DAG is meant to replace
-it. The store-upgrade re-key (`resolve_legacy_identities` in
+There is one documented exception. The store-upgrade re-key
+(`resolve_legacy_identities` in
 `crates/database/db/src/definition/migration/shortid.rs`, run on every open) maps each
 legacy document to the ID of its genesis, and keeps a stored ID that differs as an
 alias. A document created under the current derivation already has its genesis's ID,

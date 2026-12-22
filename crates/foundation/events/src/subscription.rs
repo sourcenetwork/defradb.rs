@@ -4,6 +4,8 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+#[cfg(feature = "channel")]
+use std::sync::Weak;
 
 #[cfg(feature = "channel")]
 use async_channel::Receiver;
@@ -19,6 +21,44 @@ pub enum TryRecvError {
     Disconnected,
 }
 
+/// Where a bus keeps its subscribers, as far as a subscription needs: it
+/// removes its own entry when its last handle is dropped.
+#[cfg(feature = "channel")]
+pub(crate) trait Unregister: Send + Sync {
+    /// Remove subscriber `id` and close its queue; absent is fine.
+    fn unregister(&self, id: u64);
+}
+
+/// A raw subscription's place on its bus. Dropping it takes the subscriber
+/// off the bus, so every way a subscription ends (a refused open, a client
+/// that disconnects, a stream that completes) releases it without waiting for
+/// a later publish to find its closed queue.
+///
+/// It holds the bus's table weakly: a subscription must not keep the
+/// subscribers' senders alive past the bus, or dropping the bus would no
+/// longer end the receivers it still holds.
+#[cfg(feature = "channel")]
+pub(crate) struct Registration {
+    id: u64,
+    bus: Weak<dyn Unregister>,
+}
+
+#[cfg(feature = "channel")]
+impl Registration {
+    pub(crate) fn new(id: u64, bus: Weak<dyn Unregister>) -> Self {
+        Self { id, bus }
+    }
+}
+
+#[cfg(feature = "channel")]
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Some(bus) = self.bus.upgrade() {
+            bus.unregister(self.id);
+        }
+    }
+}
+
 /// The receiving half of a raw event subscription.
 ///
 /// The bus accepts a message only while the subscription holds fewer than its
@@ -31,12 +71,25 @@ pub struct SubscriptionReceiver {
     receiver: Receiver<Message>,
     /// Messages accepted for this subscription and not yet taken.
     queued: Arc<AtomicUsize>,
+    /// Taken off the bus when this receiver is dropped; `None` for a
+    /// subscription no bus holds.
+    _registration: Option<Registration>,
 }
 
 #[cfg(feature = "channel")]
 impl SubscriptionReceiver {
     pub(crate) fn new(receiver: Receiver<Message>, queued: Arc<AtomicUsize>) -> Self {
-        Self { receiver, queued }
+        Self {
+            receiver,
+            queued,
+            _registration: None,
+        }
+    }
+
+    /// This receiver, whose drop takes `registration`'s subscriber off its bus.
+    pub(crate) fn registered(mut self, registration: Registration) -> Self {
+        self._registration = Some(registration);
+        self
     }
 
     /// Receive the next message.
