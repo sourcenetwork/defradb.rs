@@ -774,6 +774,13 @@ impl Restore {
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
         state::relate(&self.caller, &self.database, &versions).await?;
+        state::register_view_transforms(
+            &self.database,
+            self.blockstore.as_ref(),
+            &self.caller,
+            &versions,
+        )
+        .await?;
         state::activate(
             &self.caller,
             &self.database,

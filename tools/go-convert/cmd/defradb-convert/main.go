@@ -56,15 +56,10 @@ Not carried, because this backup format holds none of it:
   - node access control (NAC): the operator re-grants it on the Rust node;
   - the node's keys and identity.
 
-A store holding a policied collection, a collection with a field default or an
-array size constraint, a GraphQL interface collection, a migration placeholder,
-a view whose query has a lens transform, a materialized view, or a collection
-that generates embedding vectors automatically is refused by name rather than
-converted: this backup format does not carry a policy's body, a field default
-or size constraint, an interface's embedded-only bit, a placeholder's
-definition, a view's transform or materialization, or an embedding
-configuration. A backup path inside the source node's root is refused before
-anything is written.
+A store holding a policied collection or a migration placeholder is refused by
+name rather than converted: a policy's body is phase 3 (#4198), and Go mints
+placeholder versions it holds no definition of. A backup path inside the
+source node's root is refused before anything is written.
 `
 
 func main() {

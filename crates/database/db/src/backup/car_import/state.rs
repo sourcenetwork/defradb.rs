@@ -9,12 +9,12 @@ use std::sync::Arc;
 use acp::ZanzibarStore;
 use blockstore::Blockstore;
 use car::record::{
-    CollectionSetRef, FieldTarget, IndexDef, IndexKind, LensState, PolicyState, RelationField,
-    RelationshipState, VersionState,
+    CollectionSetRef, FieldMetadata, FieldTarget, IndexDef, IndexKind, LensState, PolicyState,
+    RelationField, RelationshipState, VectorEmbeddingState, VersionState,
 };
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta};
-use defra_core::{LensWasmBlock, RequestContext};
+use defra_core::{LensConfigBlock, LensModuleBlock, LensWasmBlock, RequestContext};
 use ipld_core::ipld::Ipld;
 use query::error::QueryError;
 use query::prepared::PreparedInputMemo;
@@ -309,12 +309,20 @@ pub(super) async fn relate(
             version.collection_set.is_some()
                 || !version.relations.is_empty()
                 || !version.field_order.is_empty()
+                || version.is_materialized
+                || version.is_embedded_only
+                || !version.field_metadata.is_empty()
+                || !version.vector_embeddings.is_empty()
         })
         .map(|version| Carried {
             version_id: version.version_id.to_string(),
             set: version.collection_set.clone(),
             relations: version.relations.clone(),
             field_order: version.field_order.clone(),
+            materialized: version.is_materialized,
+            embedded_only: version.is_embedded_only,
+            field_metadata: version.field_metadata.clone(),
+            vector_embeddings: version.vector_embeddings.clone(),
         })
         .collect();
     if carried.is_empty() {
@@ -372,6 +380,7 @@ pub(super) async fn relate(
                     for relation in &entry.relations {
                         changed |= relate_field(&mut version.fields, relation)?;
                     }
+                    changed |= apply_metadata(&mut version, entry)?;
                     // A version whose fields are already the source's needs
                     // no write, order included. A record that states no order
                     // states nothing about placement either: the exporters
@@ -433,6 +442,73 @@ struct Carried {
     set: Option<CollectionSetRef>,
     relations: Vec<RelationField>,
     field_order: Vec<String>,
+    materialized: bool,
+    embedded_only: bool,
+    field_metadata: Vec<FieldMetadata>,
+    vector_embeddings: Vec<VectorEmbeddingState>,
+}
+
+/// Applies the version-level metadata no definition block carries. Answers
+/// whether anything changed.
+fn apply_metadata(version: &mut CollectionVersion, carried: &Carried) -> crate::Result<bool> {
+    let mut changed = false;
+    if carried.materialized && !version.is_materialized {
+        version.is_materialized = true;
+        changed = true;
+    }
+    if carried.embedded_only && !version.is_embedded_only {
+        version.is_embedded_only = true;
+        changed = true;
+    }
+    if !carried.vector_embeddings.is_empty() {
+        let embeddings: Vec<schema::VectorEmbeddingDescription> = carried
+            .vector_embeddings
+            .iter()
+            .map(|embedding| schema::VectorEmbeddingDescription {
+                field_name: embedding.field_name.clone(),
+                fields: embedding.fields.clone(),
+                model: embedding.model.clone(),
+                provider: embedding.provider.clone(),
+                template: embedding.template.clone(),
+                url: embedding.url.clone(),
+                max_tokens: embedding.max_tokens,
+            })
+            .collect();
+        if version.vector_embeddings != embeddings {
+            version.vector_embeddings = embeddings;
+            changed = true;
+        }
+    }
+    for metadata in &carried.field_metadata {
+        let field = version
+            .fields
+            .iter_mut()
+            .find(|field| field.name == metadata.name)
+            .ok_or_else(|| {
+                BackupError::Corrupt(format!(
+                    "the backup's version holds metadata for field {}, which the version this \
+                     node restored does not",
+                    metadata.name
+                ))
+            })?;
+        if let Some(encoded) = &metadata.default_value {
+            let value: serde_json::Value = serde_json::from_str(encoded).map_err(|error| {
+                BackupError::Corrupt(format!(
+                    "field {} default value is not JSON: {error}",
+                    metadata.name
+                ))
+            })?;
+            if field.default_value.as_ref() != Some(&value) {
+                field.default_value = Some(value);
+                changed = true;
+            }
+        }
+        if metadata.size != 0 && field.size != metadata.size {
+            field.size = metadata.size;
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 /// Applies the array flag a relation target records to the matching relation
@@ -930,6 +1006,132 @@ where
         database.settle_owed_reindexes_after_commit().await;
     }
     Ok(())
+}
+
+/// Registers each view transform the restored versions name, after their lens
+/// blocks have arrived and before activation serves the views. The transform's
+/// CID is in the collection definition block, and its module blocks are in the
+/// backup's linked DAG; the lens config is rebuilt with no version endpoints,
+/// as a standalone view transform has none.
+pub(super) async fn register_view_transforms<B>(
+    database: &Arc<DB>,
+    blockstore: &B,
+    caller: &RequestContext,
+    versions: &[VersionState],
+) -> crate::Result<()>
+where
+    B: Blockstore,
+{
+    let mut seen = RapidHashSet::default();
+    let mut prepared = Vec::new();
+    for version in versions {
+        let Some(collection) = database
+            .get_collection_by_version_id_full(&version.version_id.to_string())
+            .await?
+        else {
+            continue;
+        };
+        let Some(transform) = collection
+            .schema()
+            .query
+            .as_ref()
+            .and_then(|query| query.transform.as_deref())
+        else {
+            continue;
+        };
+        if !seen.insert(transform.to_string()) {
+            continue;
+        }
+        let cid = transform.parse::<Cid>().map_err(|error| {
+            BackupError::Corrupt(format!(
+                "view transform {transform} on version {} is not a CID: {error}",
+                version.version_id
+            ))
+        })?;
+        let config = view_lens_config(blockstore, &cid).await?;
+        let lens = database.prepare_lens(config).await?;
+        if lens.id.to_string() != transform {
+            return Err(BackupError::Corrupt(format!(
+                "view transform {transform} on version {} rebuilds as {}, not the CID its block names",
+                version.version_id, lens.id
+            ))
+            .into());
+        }
+        prepared.push(lens);
+    }
+    if prepared.is_empty() {
+        return Ok(());
+    }
+    let registrations: Vec<_> = prepared
+        .iter()
+        .map(|lens| (lens.id.clone(), lens.config.clone()))
+        .collect();
+    let prepared = Arc::new(prepared);
+    let (checking, staged_caller) = (Arc::clone(database), caller.clone());
+    database
+        .transact_db(move |txn| {
+            let (database, caller) = (Arc::clone(&checking), staged_caller.clone());
+            let prepared = Arc::clone(&prepared);
+            Box::pin(async move {
+                super::run::allowed_in(&caller, &database, txn).await?;
+                for lens in prepared.iter() {
+                    lens.write(&txn.blockstore()?, &txn.systemstore()?).await?;
+                }
+                Ok(())
+            })
+        })
+        .await?;
+    for (id, config) in registrations {
+        database.register_committed_lens(id, config).await;
+    }
+    Ok(())
+}
+
+/// Reads a standalone view transform's module configuration from its linked
+/// blocks.
+async fn view_lens_config<B>(blockstore: &B, transform: &Cid) -> crate::Result<lens::LensConfig>
+where
+    B: Blockstore,
+{
+    let config: LensConfigBlock = lens_block(blockstore, transform).await?;
+    let mut modules = Vec::with_capacity(config.modules.len());
+    for module_cid in config.modules {
+        let module: LensModuleBlock = lens_block(blockstore, &module_cid).await?;
+        let mut built = lens::LensModule::from_bytes(wasm(blockstore, &module.lens).await?);
+        built.inverse = module.inverse;
+        if !module.arguments.is_empty() {
+            let arguments = module
+                .arguments
+                .into_iter()
+                .map(|argument| {
+                    (
+                        argument.key,
+                        defra_core::decode_lens_argument(&argument.value),
+                    )
+                })
+                .collect();
+            built.arguments = Some(serde_json::Value::Object(arguments));
+        }
+        modules.push(built);
+    }
+    Ok(lens::LensConfig {
+        source_collection_version_id: String::new(),
+        destination_collection_version_id: String::new(),
+        lenses: modules,
+    })
+}
+
+async fn lens_block<T, B>(blockstore: &B, cid: &Cid) -> crate::Result<T>
+where
+    T: serde::de::DeserializeOwned,
+    B: Blockstore,
+{
+    let bytes = blockstore
+        .get(cid)
+        .await
+        .map_err(BackupError::from)?
+        .ok_or(BackupError::MissingBlock(*cid))?;
+    serde_ipld_dagcbor::from_slice(&bytes).map_err(|_| BackupError::UndecodableBlock(*cid).into())
 }
 
 /// The bytes of the lens module whose block is `cid`, its chunks joined.

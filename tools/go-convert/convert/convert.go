@@ -8,7 +8,6 @@ import (
 	"io"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/ipfs/go-cid"
 	"github.com/sourcenetwork/defradb/client"
@@ -151,41 +150,6 @@ func groupVersions(versions []client.CollectionVersion) ([]collection, error) {
 			return nil, fmt.Errorf("collection %s has a version ID that is not a CID: %w",
 				version.Name, err)
 		}
-		if version.IsEmbeddedOnly {
-			// A GraphQL interface collection is embedded-only: it is not
-			// directly queryable and others embed it. No definition block carries
-			// that bit, so a restore would serve it as a queryable collection.
-			return nil, fmt.Errorf(
-				"collection %s is embedded-only (a GraphQL interface), whose embedded-only "+
-					"bit this converter does not carry: convert a store without one", version.Name)
-		}
-		if version.Query.HasValue() && version.IsMaterialized {
-			// A materialized view caches its rows; the import sets every view
-			// non-materialized, since the definition block a view is does not
-			// carry the bit, so a restored one would answer from its source and
-			// show a source write without a refresh.
-			return nil, fmt.Errorf(
-				"collection %s is a materialized view, whose materialization this "+
-					"converter does not carry: convert a store without one", version.Name)
-		}
-		if query := version.Query.Value(); query.Transform.HasValue() {
-			// A view whose query carries a lens transform is registered on the
-			// Rust node only from a lens record, which the converter writes for
-			// a version migration, not for a view's query: the restored view
-			// would answer every query with "transform not found".
-			return nil, fmt.Errorf(
-				"collection %s is a view whose query has a lens transform, which this "+
-					"converter does not carry: convert a store without one", version.Name)
-		}
-		if len(version.VectorEmbeddings) > 0 {
-			// The embedding configuration is not in Go's definition block and
-			// the backup format has no record for it, so a restored collection
-			// would generate no vector from the configured text.
-			return nil, fmt.Errorf(
-				"collection %s generates embedding vectors automatically for fields %s, "+
-					"whose configuration this converter does not carry: convert a store "+
-					"without one", version.Name, strings.Join(embeddingFields(version), ", "))
-		}
 		if policy := version.Policy.Value(); policy.ID != "" {
 			// Phase 1 carries the policy reference, never its body, so a
 			// restore would synthesize a default body under this ID: a
@@ -194,23 +158,6 @@ func groupVersions(versions []client.CollectionVersion) ([]collection, error) {
 				"collection %s is under policy %s, whose body this converter does not "+
 					"carry yet (issue #4198): convert a store without a policied collection",
 				version.Name, policy.ID)
-		}
-		if fields := fieldsWithDefaults(version); len(fields) > 0 {
-			// Go stores field defaults only in the collection version, not in a
-			// field's definition block, so a restore from blocks alone would lose
-			// them and create omitting the field would store no default.
-			return nil, fmt.Errorf(
-				"collection %s has field defaults on fields %s, which Go stores only in "+
-					"the collection version and no definition block carries: convert a "+
-					"store without one", version.Name, strings.Join(fields, ", "))
-		}
-		if fields := fieldsWithSize(version); len(fields) > 0 {
-			// Like a default, a field's size constraint is only in the collection
-			// version, so a restore from blocks alone would not enforce it.
-			return nil, fmt.Errorf(
-				"collection %s has size constraints on fields %s, which Go stores only "+
-					"in the collection version and no definition block carries: convert a "+
-					"store without one", version.Name, strings.Join(fields, ", "))
 		}
 		byID[id] = append(byID[id], version)
 	}
@@ -313,50 +260,6 @@ func oldestFirst(versions []client.CollectionVersion) ([]client.CollectionVersio
 	return ordered, nil
 }
 
-// embeddingFields returns the fields a version's automatic embedding
-// configurations name, sorted and without repeats.
-func embeddingFields(version client.CollectionVersion) []string {
-	seen := make(map[string]bool)
-	var fields []string
-	for _, embedding := range version.VectorEmbeddings {
-		for _, name := range append([]string{embedding.FieldName}, embedding.Fields...) {
-			if name == "" || seen[name] {
-				continue
-			}
-			seen[name] = true
-			fields = append(fields, name)
-		}
-	}
-	sort.Strings(fields)
-	return fields
-}
-
-// fieldsWithDefaults returns the names of the version's fields that have a
-// default value, sorted.
-func fieldsWithDefaults(version client.CollectionVersion) []string {
-	var fields []string
-	for _, field := range version.Fields {
-		if field.DefaultValue != nil {
-			fields = append(fields, field.Name)
-		}
-	}
-	sort.Strings(fields)
-	return fields
-}
-
-// fieldsWithSize returns the names of the version's fields with a size
-// constraint, sorted.
-func fieldsWithSize(version client.CollectionVersion) []string {
-	var fields []string
-	for _, field := range version.Fields {
-		if field.Size != 0 {
-			fields = append(fields, field.Name)
-		}
-	}
-	sort.Strings(fields)
-	return fields
-}
-
 // placeNamed names a version for a refusal: its collection's name, or the fact
 // that it names no collection.
 func placeNamed(version client.CollectionVersion) string {
@@ -453,9 +356,21 @@ func blockLinks(s *store.Store, c cid.Cid) ([]cid.Cid, error) {
 
 // writeVersionState writes one collection version's state record.
 func writeVersionState(archive *car.Archive, collectionID string, version client.CollectionVersion) error {
+	state, err := versionState(collectionID, version)
+	if err != nil {
+		return fmt.Errorf("collection %s at version %s: %w", version.Name, version.VersionID, err)
+	}
+	if err := archive.Version(state); err != nil {
+		return fmt.Errorf("collection %s at version %s: %w", version.Name, version.VersionID, err)
+	}
+	return nil
+}
+
+// versionState is the record written for one collection version.
+func versionState(collectionID string, version client.CollectionVersion) (car.VersionState, error) {
 	indexes, err := indexDefs(version)
 	if err != nil {
-		return err
+		return car.VersionState{}, err
 	}
 	encrypted := make([]string, 0, len(version.EncryptedIndexes))
 	for _, index := range version.EncryptedIndexes {
@@ -463,7 +378,11 @@ func writeVersionState(archive *car.Archive, collectionID string, version client
 	}
 	relations, err := relationFields(version)
 	if err != nil {
-		return err
+		return car.VersionState{}, err
+	}
+	fieldMetadata, err := fieldMetadata(version)
+	if err != nil {
+		return car.VersionState{}, err
 	}
 	state := car.VersionState{
 		CollectionID:     collectionID,
@@ -474,16 +393,55 @@ func writeVersionState(archive *car.Archive, collectionID string, version client
 		Branchable:       version.IsBranchable,
 		CollectionSet:    collectionSet(version),
 		Relations:        relations,
+		Materialized:     version.Query.HasValue() && version.IsMaterialized,
+		EmbeddedOnly:     version.IsEmbeddedOnly,
+		FieldMetadata:    fieldMetadata,
+		VectorEmbeddings: vectorEmbeddings(version),
 	}
 	// The order is written with the relations, and only then: a collection
 	// with no relation needs none.
 	if len(relations) > 0 {
 		state.FieldOrder = fieldOrder(version)
 	}
-	if err := archive.Version(state); err != nil {
-		return fmt.Errorf("collection %s at version %s: %w", version.Name, version.VersionID, err)
+	return state, nil
+}
+
+// fieldMetadata carries the defaults and size constraints Go keeps only in a
+// collection version, in field order.
+func fieldMetadata(version client.CollectionVersion) ([]car.FieldMetadata, error) {
+	var metadata []car.FieldMetadata
+	for _, field := range version.Fields {
+		if field.DefaultValue == nil && field.Size == 0 {
+			continue
+		}
+		item := car.FieldMetadata{Name: field.Name, Size: field.Size}
+		if field.DefaultValue != nil {
+			encoded, err := json.Marshal(field.DefaultValue)
+			if err != nil {
+				return nil, fmt.Errorf("field %s default value does not encode: %w", field.Name, err)
+			}
+			item.DefaultValue = string(encoded)
+		}
+		metadata = append(metadata, item)
 	}
-	return nil
+	return metadata, nil
+}
+
+// vectorEmbeddings carries the automatic embedding configurations Go keeps
+// outside definition blocks.
+func vectorEmbeddings(version client.CollectionVersion) []car.VectorEmbeddingDescription {
+	embeddings := make([]car.VectorEmbeddingDescription, 0, len(version.VectorEmbeddings))
+	for _, embedding := range version.VectorEmbeddings {
+		embeddings = append(embeddings, car.VectorEmbeddingDescription{
+			FieldName: embedding.FieldName,
+			Fields:    embedding.Fields,
+			Model:     embedding.Model,
+			Provider:  embedding.Provider,
+			Template:  embedding.Template,
+			URL:       embedding.URL,
+		})
+	}
+	return embeddings
 }
 
 // fieldOrder is the order the version keeps its fields in, as its definition

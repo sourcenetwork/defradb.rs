@@ -16,27 +16,21 @@ stop it cleanly.
 
 The conversion writes every collection's definition and every version of it,
 with each version's state record: the active version, its indexes, its encrypted
-indexes, whether the collection is branchable, and for a version with relations
-the collection set it belongs to and every relation field, both sides, with the
-shape of each field no definition block carries. A version a lens
-migration was given is written with the record naming the versions it joins and
-the blocks of the wasm it runs, so reads through the migration still migrate.
-Documents are not carried: moving them is the phase that follows.
+indexes, whether the collection is branchable, whether a view is materialized,
+whether a collection is embedded-only, its automatic embedding configuration,
+field defaults and size constraints, the collection set a circular schema makes,
+and every relation field, both sides, with the shape of each field no definition
+block carries. A view query's lens transform blocks travel with its definition
+block, so the transform is registered on restore. A version a lens migration was
+given is written with the record naming the versions it joins and the blocks of
+the wasm it runs, so reads through the migration still migrate. Documents are
+not carried: moving them is the phase that follows.
 
-A store holding a migration placeholder, a policied collection, a collection
-with a field default or an array size constraint, a GraphQL interface
-collection, a view whose query has a lens transform, a collection that generates
-embedding vectors automatically, or a materialized view is refused by name: Go
-mints placeholder versions it holds no definition of, a policy's body is phase 3
-(#4198), a reference alone being a body nobody chose, Go stores field defaults
-and size constraints only in the collection version, no block carries the
-embedded-only bit of a GraphQL interface collection, a view's transform is
-registered on the Rust node only from a lens record (which a version migration
-writes, a view never does), Go keeps an embedding configuration out of the
-definition block the format carries, and the block a view is does not say
-whether it is materialized. A backup path inside the source node's root is
-refused before anything is written, since the conversion never changes the store
-it reads.
+A store holding a migration placeholder or a policied collection is refused by
+name: Go mints placeholder versions it holds no definition of, and a policy's
+body is phase 3 (#4198), a reference alone being a body nobody chose. A backup
+path inside the source node's root is refused before anything is written, since
+the conversion never changes the store it reads.
 
 The same store converts to the same bytes when given the same `--created` time,
 so a fixture's backup is reproducible, on any machine.
