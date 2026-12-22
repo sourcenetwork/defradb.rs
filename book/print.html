@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-957881af.js";
+            window.path_to_searchindex_js = "searchindex-b10cd164.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-88eb4745.js"></script>
@@ -3387,10 +3387,17 @@ it runs on one edge thread over a nuclei UDP socket.</li>
 <li><strong>Topics through hubs</strong>: gossip head hints and the KMS key exchange are published on
 topics that hubs carry to every node that joined them
 (<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/topics.rs"><code>crates/database/pinc/src/topics.rs</code></a>).
-A node names its hubs (<code>net.pinc_hubs</code>); <code>defradb hub</code> runs one. Topics go only
-through hubs, never peer to peer: a node that names none syncs only over direct
-requests, and a node takes a hub’s message only while it holds a session with some
-peer. A topic message is at most 64 KiB: an update
+A node names its hubs (<code>net.pinc_hubs</code>); <code>defradb hub</code> runs one. A node that names
+none publishes topic messages directly to every connected peer, whose subscription
+filter decides whether the topic reaches its engine. Publishing to connected
+non-subscribers is accepted for this version; hubless topic peer listings report
+connected peers rather than subscribers, so <code>wait_for_subscriber</code> can wake before a
+subscriber joins. The KMS republishes during its five-second response window;
+a key holder joining after that window does not rescue the attempt, which can
+return <code>KeyUnavailable</code>. Mixed hubless and
+hub-backed pairs are unsupported and replies can flow only one way. A node takes a
+hub’s message only while it holds a session with some peer. A topic message is at
+most 64 KiB: an update
 announcement over that goes to every connected peer as a direct PushLog request
 instead, a larger raw publish fails with <code>GossipTooLarge</code> before anything is sent, and
 the KMS splits its key requests so that each request and its reply fit (459 keys a
