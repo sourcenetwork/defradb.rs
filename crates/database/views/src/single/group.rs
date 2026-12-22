@@ -126,3 +126,22 @@ pub struct GroupVersion {
     /// The blocks to store: each CID with its bytes.
     pub blocks: Vec<(Cid, Vec<u8>)>,
 }
+
+impl GroupVersion {
+    /// What a push of this version carries: its header and its items, in
+    /// output-index order (`defra.view.sync.push`).
+    pub fn pushed(&self) -> crate::sync::PushedBlocks {
+        let block = |cid: &Cid| {
+            self.blocks
+                .iter()
+                .find(|(held, _)| held == cid)
+                .map(|(_, bytes)| bytes.clone())
+                .unwrap_or_default()
+        };
+        crate::sync::PushedBlocks {
+            header: block(&self.header_cid),
+            items: self.items.iter().map(block).collect(),
+            deferred: false,
+        }
+    }
+}

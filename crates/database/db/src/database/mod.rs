@@ -516,6 +516,10 @@ pub struct DB {
     pub(crate) view_builds: Arc<views::queue::BuildQueue>,
     /// Each view's last seen cause not to sync, so becoming ineligible logs once.
     pub(crate) view_sync_watch: views::eligibility::SyncWatch,
+    /// What sends the view versions this node writes, once the network edge
+    /// has set it.
+    pub(crate) view_version_sender:
+        regolith::sync::Atom<Option<Arc<dyn crate::view::ViewVersionSender>>>,
     /// Names one live ACP cleanup so stale durable claims cannot be mistaken
     /// for it.
     replication_runtime: Arc<replication::ReplicationRuntime>,
@@ -698,6 +702,7 @@ impl DB {
             view_acp_cleanup_events: HopscotchMap::with_hasher(RandomState::default()),
             view_builds: views::queue::BuildQueue::new(),
             view_sync_watch: views::eligibility::SyncWatch::default(),
+            view_version_sender: regolith::sync::Atom::new(None),
             replication_runtime: Arc::default(),
         })
     }
