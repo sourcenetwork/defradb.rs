@@ -107,6 +107,13 @@ A caller can stage a publication in a transaction of its own, beside its other w
 
 A publication names its tree and replaces only that tree's roots; the other trees' roots stay as they were. Publications of two different trees never make each other run again, even when they commit at the same time. A publication with no roots removes its tree's roots, and the nodes only that tree reached become eligible for reclaim.
 
+# `defra.prolly.publish.order`: A publication taken earlier never replaces the roots of a later one
+
+- **Parents:** ["defra.prolly.publish"]
+- **Scenarios:** ["storage::stores::prolly_nodes::publish_tests::in_txn::a_publication_taken_before_a_committed_one_cannot_put_its_roots_back", "storage::stores::prolly_nodes::publish_tests::in_txn::overlapping_publications_commit_in_the_order_they_were_taken", "storage::stores::prolly_nodes::publish_tests::in_txn::a_publication_of_another_handle_or_a_restart_replaces_the_list", "storage::stores::prolly_nodes::publish_tests::in_txn::a_publication_of_another_tree_is_not_stale", "storage::stores::prolly_nodes::publish_tests::in_txn::a_publication_taken_before_a_removal_cannot_bring_the_roots_back"]
+
+Publications of one tree taken from one `ProllyNodes` handle may overlap and commit in any order, but the roots that stay are the ones of the publication taken last: the commit stores the publication's put generation, and the handle that took it, beside the tree's roots, and keeps it when the roots are removed. A publication staged after a later one of the same tree and handle committed fails with `stale publication`, whether it staged in a retry attempt, an explicit transaction or the owed-work drain's root view, and the caller drops it without recording a commit; its nodes stay pending. A publication of another tree is never stale. A publication of another handle, or of an owner started after a restart, replaces the roots as it commits, since only the store's owner may publish.
+
 # `defra.prolly.reclaim`: Nodes no live root names are deleted in bounded pages
 
 - **Parents:** ["defra"]

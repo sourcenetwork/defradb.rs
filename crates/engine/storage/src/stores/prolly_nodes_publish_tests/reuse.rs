@@ -5,7 +5,7 @@ use bytes::Bytes;
 use prolly::{Hash, Item, Node, Store as _};
 use rapidhash::{HashMapExt, RapidHashMap};
 
-use super::{leaf, node_key, publish, roots_key, ProllyNodes, RegolithStore, TREE};
+use super::{leaf, node_key, order_key, publish, roots_key, ProllyNodes, RegolithStore, TREE};
 use crate::corekv::{engine_retry_options, Store};
 use crate::stores::prolly_nodes::{ProllyTxn, ProllyTxnFuture, Publication};
 
@@ -56,7 +56,7 @@ impl PublicationTxn {
 
 impl ProllyTxn for PublicationTxn {
     fn read<'txn>(&'txn self, key: &'txn [u8]) -> ProllyTxnFuture<'txn, Option<Bytes>> {
-        if key != roots_key(TREE) {
+        if key != roots_key(TREE) && key != order_key(TREE) {
             self.node_reads.fetch_add(1, Ordering::Relaxed);
         }
         let value = self.stored.get(key).cloned();
@@ -108,8 +108,10 @@ fn publication_skips_shared_subtrees_after_a_height_change() {
         Publication {
             roots: vec![shared.hash(), sibling.hash()],
             key: roots_key(TREE),
+            order: order_key(TREE),
             writes: Arc::default(),
             taken: 0,
+            owner: 0,
         }
         .stage(&mut txn)
         .await
@@ -118,7 +120,11 @@ fn publication_skips_shared_subtrees_after_a_height_change() {
         // Read the replacement root for its upper key, then the two old
         // ancestors that prove it live. The unchanged root needs no lookup.
         assert_eq!(txn.node_reads.load(Ordering::Relaxed), 3);
-        assert_eq!(txn.writes.len(), 1);
+        assert_eq!(
+            txn.writes.len(),
+            2,
+            "the root list and its publication order"
+        );
         assert_eq!(
             txn.writes[&roots_key(TREE)],
             [shared.hash().0, sibling.hash().0].concat()
@@ -142,14 +148,20 @@ fn publication_rewrites_a_stored_subtree_outside_the_live_roots() {
         Publication {
             roots: vec![live.hash(), orphan.hash()],
             key: roots_key(TREE),
+            order: order_key(TREE),
             writes: Arc::default(),
             taken: 0,
+            owner: 0,
         }
         .stage(&mut txn)
         .await
         .unwrap();
 
-        assert_eq!(txn.writes.len(), 3);
+        assert_eq!(
+            txn.writes.len(),
+            4,
+            "two nodes, the root list and its publication order"
+        );
         assert_eq!(txn.writes[&node_key(&orphan.hash())], orphan.encode());
         assert_eq!(
             txn.writes[&node_key(&orphan_child.hash())],

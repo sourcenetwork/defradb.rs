@@ -13,10 +13,14 @@
 //! never conflict. Reclamation marks from every tree's roots in a snapshot,
 //! then scans them validated before deleting a page's unmarked node keys
 //! (`reclaim`).
-//! The `t` key family and `x/prolly-roots/` are outside the namespaces
-//! traversed by namespace dump and purge operations.
+//! A tree's roots carry the order of their publication beside them, so a
+//! publication taken before the one that wrote them is refused instead of
+//! replacing them (`proofs/tla/ProllyPublicationOrder.tla`).
+//! The `t` key family, `x/prolly-roots/` and `x/prolly-publication/` are
+//! outside the namespaces traversed by namespace dump and purge operations.
 
 use std::collections::hash_map::Entry;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -50,6 +54,16 @@ const PREFIX: u8 = b't';
 // Ordinary keys, one per tree, so a publication validates its own tree's
 // roots and reclaim validates the whole family with one scan.
 const ROOTS_PREFIX: &[u8] = b"x/prolly-roots/";
+
+// An Ordinary key per tree, written with its roots: the handle and put
+// generation of the publication that wrote them, so a stage reads it
+// validated beside them.
+const ORDER_PREFIX: &[u8] = b"x/prolly-publication/";
+
+/// How many times the nodes still pending a publication leaves its pending
+/// map's capacity may exceed them by before [`ProllyNodes::published`] gives
+/// the capacity back.
+const PENDING_SLACK: usize = 4;
 
 /// How many node keys the node's scheduled reclaim examines a minute.
 /// Tests also use it as one page that sweeps a whole tree at once.
@@ -88,6 +102,9 @@ pub struct ProllyNodes {
     pending: Arc<RapidHashMap<Hash, Pending>>,
     pending_bytes: usize,
     generation: u64,
+    /// Names this handle among the stores' owners across processes and
+    /// restarts: [`new_owner`].
+    owner: u128,
 }
 
 impl ProllyNodes {
@@ -102,6 +119,7 @@ impl ProllyNodes {
             pending: Arc::new(RapidHashMap::new()),
             pending_bytes: 0,
             generation: 0,
+            owner: new_owner(),
         }
     }
 
@@ -119,14 +137,22 @@ impl ProllyNodes {
     /// ([`Publication::stage`]), then hand it to [`Self::published`] once that
     /// transaction committed. A node put while a publication is out copies
     /// the pending set once.
+    ///
+    /// Publications of one tree may overlap, and may commit in any order, but
+    /// the roots of the one taken last are the ones that stay: staging a
+    /// publication after a later one of the same handle committed fails (see
+    /// [`Publication::stage`]), and the caller drops it without calling
+    /// [`Self::published`].
     pub fn publication(&mut self, tree: &[u8], roots: &[Hash]) -> Publication {
         let taken = self.generation;
         self.generation += 1;
         Publication {
             writes: Arc::clone(&self.pending),
             key: roots_key(tree),
+            order: order_key(tree),
             roots: roots.to_vec(),
             taken,
+            owner: self.owner,
         }
     }
 
@@ -141,8 +167,10 @@ impl ProllyNodes {
         let pending = Arc::make_mut(&mut self.pending);
         pending.retain(|_, node| node.put > taken);
         self.pending_bytes = pending.values().map(|node| node.bytes.len()).sum();
-        if pending.is_empty() {
-            self.pending = Arc::new(RapidHashMap::new());
+        // Memory follows the nodes still pending, not the largest set a
+        // publication carried.
+        if pending.capacity() > PENDING_SLACK * pending.len().max(PENDING_SLACK) {
+            pending.shrink_to_fit();
         }
     }
 
@@ -175,6 +203,17 @@ impl ProllyNodes {
         self.published(publication);
         Ok(())
     }
+}
+
+/// A name for one handle of a store's publication owner: the time it was
+/// created and a count of the handles this process made. Two handles never
+/// share one in practice, across restarts or within a process.
+fn new_owner() -> u128 {
+    static HANDLES: AtomicU64 = AtomicU64::new(0);
+    let nanos = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos() as u64);
+    (u128::from(nanos) << 64) | u128::from(HANDLES.fetch_add(1, Ordering::Relaxed))
 }
 
 /// The regolith key of the node `hash` names.
@@ -234,6 +273,10 @@ async fn node_keys(
 }
 
 /// The key that holds the live roots of the tree `tree` names.
+fn order_key(tree: &[u8]) -> Vec<u8> {
+    [ORDER_PREFIX, tree].concat()
+}
+
 fn roots_key(tree: &[u8]) -> Vec<u8> {
     [ROOTS_PREFIX, tree].concat()
 }

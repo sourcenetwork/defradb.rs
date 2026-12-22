@@ -20,6 +20,21 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/engine/storage/src/stores/prolly_nodes_publish_tests/in_txn.rs a_node_put_after_the_publication_was_taken_stays_pending",
     },
     Property {
+        // Publications of one handle are numbered by the put generation they
+        // were taken at, and the number is stored with the root list in the
+        // commit that writes it. Roots are names here; what a publication
+        // writes is the other models' business. A publication from another
+        // handle or a restarted owner replaces the list, as documented, and
+        // is not modelled.
+        family: "Prolly tree node store and cache",
+        name: "ListIsNewest / NewestRootsListed: overlapping publications commit in any order, and the stored root list is always the newest committed publication's",
+        axis: Tla,
+        anchor: "crates/engine/storage/src/stores/prolly_nodes.rs ProllyNodes::publication; crates/engine/storage/src/stores/prolly_nodes/publish.rs Publication::stage, Publication::refuse_stale",
+        model_ref: "MC_ProllyPublicationOrder_Green.cfg (GREEN) / MC_ProllyPublicationOrder_Red_NoStaleCheck.cfg (RED)",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/storage/src/stores/prolly_nodes_publish_tests/in_txn.rs a_publication_taken_before_a_committed_one_cannot_put_its_roots_back, overlapping_publications_commit_in_the_order_they_were_taken, a_publication_taken_before_a_removal_cannot_bring_the_roots_back",
+    },
+    Property {
         // A sweep marks once from a snapshot, outside any transaction, and
         // keeps those marks across its pages; before each page it marks what
         // newer roots add from a fresh snapshot. A sweep's candidates are one

@@ -267,10 +267,13 @@ fn a_node_a_root_dropped_during_a_sweep_goes_in_the_next_one() {
 #[mantra_macros::req_test("defra.prolly.reclaim.marks_bound")]
 #[mantra_macros::req_test("defra.prolly.reclaim.keeps_live")]
 fn marks_that_outgrow_their_bound_are_marked_again() {
-    /// Chunks this small give every tree hundreds of nodes.
+    /// Chunks this small give every tree thousands of nodes.
     const TARGET: std::num::NonZeroU32 = std::num::NonZeroU32::new(4).unwrap();
+    /// Entries per tree: enough nodes that twice what the first mark found
+    /// is more than twice `MARKS_FLOOR`, so the proportional bound decides.
+    const ENTRIES: u32 = 20_000;
     fn round(round: u32) -> impl Iterator<Item = (Vec<u8>, Vec<u8>)> {
-        (0..2_000u32).map(move |n| {
+        (0..ENTRIES).map(move |n| {
             (
                 n.to_be_bytes().to_vec(),
                 format!("round-{round}-{n}").into_bytes(),
@@ -283,7 +286,12 @@ fn marks_that_outgrow_their_bound_are_marked_again() {
         let first = Tree::build(&mut regolith, TARGET, round(0)).await.unwrap();
         publish(&mut regolith, &[first.root().unwrap()]).await;
         let mut marks = mark(&store).await;
-        let bound = 2 * marks.len().max(MARKS_FLOOR);
+        assert!(
+            marks.len() > MARKS_FLOOR,
+            "the first mark found {} nodes, so the floor would decide",
+            marks.len()
+        );
+        let bound = 2 * marks.len();
 
         // Each round publishes a tree that shares no node with the last, so
         // each page's catch-up adds a whole tree to the marks.
@@ -292,9 +300,15 @@ fn marks_that_outgrow_their_bound_are_marked_again() {
             let tree = Tree::build(&mut regolith, TARGET, round(n)).await.unwrap();
             publish(&mut regolith, &[tree.root().unwrap()]).await;
             let live = reach(&store, tree.root().unwrap()).await;
+            let before = marks.len();
             let page = ProllyNodes::reclaim(&*store, &mut marks, None, 1)
                 .await
                 .unwrap();
+            assert_eq!(
+                page.marked_again,
+                before > bound,
+                "{before} marks against a bound of {bound}"
+            );
             assert!(
                 page.marked <= bound + live.len(),
                 "{} marks past a bound of {bound}",
@@ -316,7 +330,7 @@ fn marks_that_outgrow_their_bound_are_marked_again() {
                     "the fresh marks keep the live tree and drop every earlier round's"
                 );
                 let fresh = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
-                assert_eq!(entries(&tree, &fresh).await.len(), 2_000);
+                assert_eq!(entries(&tree, &fresh).await.len(), ENTRIES as usize);
                 break;
             }
         }

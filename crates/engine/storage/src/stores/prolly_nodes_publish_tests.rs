@@ -10,7 +10,7 @@ use super::schedule::{reclaim_page, run_schedule};
 use super::tests::{
     entries, entry, mark, node_keys, publish, publish_tree, sweep, tree_roots, TREE,
 };
-use super::{node_key, roots_key, ProllyNodes, NODES_PER_SWEEP};
+use super::{node_key, order_key, roots_key, ProllyNodes, NODES_PER_SWEEP};
 use crate::backends::RegolithStore;
 use crate::corekv::{engine_retry_options, RetryAttemptError};
 

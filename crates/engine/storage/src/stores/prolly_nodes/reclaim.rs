@@ -34,7 +34,7 @@ pub(super) const MARKS_FLOOR: usize = 4096;
 /// published during the sweep adds. Once it holds twice what its mark found
 /// (and more than 8,192), the next page marks again from a fresh
 /// snapshot, dropping the nodes no live root reaches any more.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Marks {
     nodes: Arc<RapidHashSet<Hash>>,
     /// How many nodes the mark that started these marks found.
@@ -120,7 +120,10 @@ impl ProllyNodes {
     /// snapshot outside any transaction, so no publication makes it read
     /// them again. Pass the marks to every page of the sweep.
     pub async fn mark(store: &dyn Store) -> crate::Result<Marks> {
-        let mut marks = Marks::default();
+        let mut marks = Marks {
+            nodes: Arc::default(),
+            marked: 0,
+        };
         marks.catch_up(store).await?;
         marks.marked = marks.len();
         Ok(marks)

@@ -113,9 +113,11 @@ Put(n) ==
 \* carries every pending node, by sharing the pending set. Each root here is
 \* a leaf.
 Take(n) ==
-  \* One publication at a time: the owner takes the next only once the last
-  \* one's transaction is done. Rust does not enforce it; the stamps keep
-  \* overlapping ones correct, which this model leaves out.
+  \* One publication at a time here: the owner takes the next only once the
+  \* last one's transaction is done. Rust lets them overlap: the stamps keep
+  \* each one's `published` from dropping a node put after it was taken, which
+  \* this model leaves out, and `Publication::stage` keeps an older one from
+  \* replacing the root list of a newer one (ProllyPublicationOrder.tla).
   /\ ~out
   \* The leaf must be available to the transaction.
   /\ n \in pending \/ n \in stored
