@@ -16,7 +16,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View group merge (#3647 stage 2)",
         name: "equiv_equivalence / equiv_same_inputs / equiv_same_output / nondeterministic_differs",
         axis: Lean,
-        anchor: "crates/foundation/prolly/src/tree.rs Tree; crates/foundation/defra-core/src/block_encode.rs",
+        anchor: "crates/foundation/prolly/src/tree.rs Tree; crates/foundation/defra-core/src/block_encode.rs; crates/foundation/defra-core/src/view_block/leaf.rs ReadHeads::leaf_hash; crates/database/views/src/single/winner.rs equivalent_heads, competing",
         model_ref: "ViewGroupMergeEquivalence (lake build)",
         tiers: &[Boundary],
         bound_by: "",
