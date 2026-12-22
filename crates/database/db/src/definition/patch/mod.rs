@@ -154,6 +154,7 @@ impl crate::database::DB {
                 Err(error) => return Err(error),
                 Ok(patched) => {
                     self.after_patch(patched, None).await;
+                    self.build_owed_views().await;
                     return Ok(());
                 }
             }
