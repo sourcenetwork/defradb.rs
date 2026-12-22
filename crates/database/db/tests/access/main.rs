@@ -21,3 +21,4 @@ mod regrant;
 mod relationships;
 mod relationships_cost;
 mod revoked_finalizer;
+mod share;

@@ -24,6 +24,7 @@ mod rebuild;
 mod record;
 mod release;
 mod settle;
+mod share;
 mod wait;
 mod write;
 
