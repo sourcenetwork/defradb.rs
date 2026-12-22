@@ -49,8 +49,10 @@
 \*            once a source has a policy)
 \*   planned: crates/database/db/src/view/rebuild/ (a build decides at its start whether the
 \*            view is maintained from then on)
-\*   planned: db::view::sync::eligibility::view_sync_eligibility (the policy half of the
-\*            check, which this rule shares)
+\*   crates/database/views/src/eligibility/mod.rs view_sync_eligibility, definition_refusal
+\*                                              (the policy half of the sync check,
+\*                                              first_source_under_policy, which this
+\*                                              rule shares)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
