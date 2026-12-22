@@ -20,6 +20,12 @@ use crate::encryption::EncryptionConfig;
 use crate::signing::SigningConfig;
 use crate::txn_id::TxnId;
 
+/// What a request that requires node access control
+/// ([`RequestContext::with_node_acp_required`]) is told while it is off. A peer
+/// that relayed the request recognizes it as a refusal.
+pub const P2P_MANAGEMENT_REFUSED: &str = "P2P management refused: the managed node must have node \
+                                          access control enabled, or run in development mode";
+
 /// What one request carries: who acts, with which privileges and bearer
 /// token, and how its writes are encrypted and signed.
 ///
@@ -57,6 +63,9 @@ struct Fields {
     identity: Option<String>,
     dac_bypass: DacBypass,
     require_transactional_authority: bool,
+    /// The request came from a peer: a node access check refuses it while node
+    /// access control is off.
+    require_node_acp: bool,
     /// The document a verified write creates or changes, where the request
     /// stages one.
     verified_document: Option<String>,
@@ -138,6 +147,24 @@ impl RequestContext {
 
     pub fn transactional_authority_required(&self) -> bool {
         self.0.require_transactional_authority
+    }
+
+    /// This context requiring node access control: `db`'s check of a node
+    /// permission refuses it while node access control is off or was never
+    /// set up, unless the node runs in development mode, instead of allowing
+    /// everyone. Set on every operation a peer asks for over the P2P
+    /// management channel. Checks of a collection's own permissions do not
+    /// read it.
+    #[must_use]
+    pub fn with_node_acp_required(mut self) -> Self {
+        Arc::make_mut(&mut self.0).require_node_acp = true;
+        self
+    }
+
+    /// Whether this request requires node access control
+    /// ([`with_node_acp_required`](Self::with_node_acp_required)).
+    pub fn node_acp_required(&self) -> bool {
+        self.0.require_node_acp
     }
 
     /// This context staging a verified write of the document `doc_id`: the
@@ -507,6 +534,7 @@ impl fmt::Debug for RequestContext {
             .field("identity", &self.0.identity)
             .field("dac_bypass", &self.0.dac_bypass)
             .field("strict_access_reads", &self.0.strict_access_reads)
+            .field("require_node_acp", &self.0.require_node_acp)
             .field("encryption", &self.0.encryption)
             .field(
                 "signing",

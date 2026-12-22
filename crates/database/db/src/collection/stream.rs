@@ -23,6 +23,7 @@ pub struct CollectionDocStream {
     show_deleted: bool,
     exhausted: bool,
     last_short_id: Option<u64>,
+    projection: Option<query::fetcher::FieldProjection>,
 }
 
 impl CollectionDocStream {
@@ -45,6 +46,7 @@ impl CollectionDocStream {
             show_deleted,
             exhausted: false,
             last_short_id: None,
+            projection: None,
         }
     }
 
@@ -69,6 +71,10 @@ impl CollectionDocStream {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocStream for CollectionDocStream {
+    fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
+        self.projection = Some(projection);
+    }
+
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         let mut budget = workers::Budget::new(64);
         self.next_with_budget(&mut budget).await
@@ -103,10 +109,13 @@ impl DocStream for CollectionDocStream {
                 continue;
             };
 
-            let mut doc = crdt::stored::document_from_storage(
+            let mut doc = crdt::stored::document_from_storage_projected(
                 &pair.value,
                 self.collection.schema_arc(),
                 self.collection.crdts(),
+                self.projection
+                    .as_deref()
+                    .map(|keep| move |name: &str| keep.contains(name)),
             )
             .map_err(|e| self.fuse_err("document decode error", e))?;
 
@@ -169,6 +178,7 @@ pub struct ShortIdDocStream {
     doc_short_ids: Vec<u64>,
     position: usize,
     show_deleted: bool,
+    projection: Option<query::fetcher::FieldProjection>,
 }
 
 impl ShortIdDocStream {
@@ -186,6 +196,7 @@ impl ShortIdDocStream {
             doc_short_ids,
             position: 0,
             show_deleted,
+            projection: None,
         }
     }
 }
@@ -193,6 +204,10 @@ impl ShortIdDocStream {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocStream for ShortIdDocStream {
+    fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
+        self.projection = Some(projection);
+    }
+
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         let mut budget = workers::Budget::new(64);
         self.next_with_budget(&mut budget).await
@@ -209,11 +224,12 @@ impl DocStream for ShortIdDocStream {
 
             let found = self
                 .collection
-                .get_by_short_ids(
+                .get_by_short_ids_projected(
                     &self.datastore,
                     &self.systemstore,
                     &[doc_short_id],
                     self.show_deleted,
+                    self.projection.as_deref(),
                 )
                 .await
                 .map_err(|e| {

@@ -117,6 +117,8 @@ pub struct PincP2PAdapter {
     nac_checker: Option<Arc<dyn db::NodeAccessChecker>>,
     network: p2p::network::Network,
     view_puller: Option<Arc<crate::view_pull::ViewPuller>>,
+    /// The switch pull loops' driver, which the database holds only weakly.
+    switch_pull: Option<Arc<dyn db::ViewSwitchDriver>>,
 }
 
 impl PincP2PAdapter {
@@ -267,7 +269,14 @@ impl PincP2PAdapter {
             nac_checker: Some(nac_checker),
             network,
             view_puller: None,
+            switch_pull: None,
         }
+    }
+
+    /// Keeps the driver of this node's switch pull loops alive with the adapter.
+    pub fn with_switch_pull(mut self, driver: Arc<dyn db::ViewSwitchDriver>) -> Self {
+        self.switch_pull = Some(driver);
+        self
     }
 
     /// Pulls views named by `SyncDocuments` with `puller`.
@@ -398,6 +407,9 @@ impl PincP2PAdapter {
 #[async_trait]
 impl P2POperations for PincP2PAdapter {
     fn bind_request(&self, context: &defra_core::RequestContext) -> Option<Arc<dyn P2POperations>> {
+        if context.node_acp_required() && self.nac_checker.is_none() {
+            return None;
+        }
         Some(Arc::new(Self {
             transport: self.transport.clone(),
             sync_coordinator: self.sync_coordinator.clone(),
@@ -413,6 +425,7 @@ impl P2POperations for PincP2PAdapter {
                 .map(|checker| db::bound_node_access_checker(Arc::clone(checker), context.clone())),
             network: self.network.clone(),
             view_puller: self.view_puller.clone(),
+            switch_pull: self.switch_pull.clone(),
         }))
     }
 

@@ -224,7 +224,7 @@ impl DB {
     }
 
     /// The group shape of `version`'s definition, from its query and lens.
-    async fn group_shape(&self, version: &CollectionVersion) -> Result<GroupShape> {
+    pub(super) async fn group_shape(&self, version: &CollectionVersion) -> Result<GroupShape> {
         Ok(
             match view_scope(version, self.lens_store().as_ref()).await? {
                 ViewScope::Source => GroupShape::Source,

@@ -1,65 +1,21 @@
-//! CachedViewFetcher for reading from materialized view caches.
+//! CachedViewFetcher for reading a stored view's output.
 //!
-//! This plan node reads pre-computed results from a materialized view's cache
-//! instead of executing the view's query.
+//! This plan node reads the rows the view's serving generation holds instead
+//! of executing the view's query, a bounded page at a time: it holds one page,
+//! never the whole view, and yields to the worker after each page.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::fetcher::{
-    DocFetcher, ViewCacheItem, ViewCachePage, ViewCacheStream, VIEW_CACHE_PAGE_MAX_BYTES,
+    DocFetcher, ViewCacheItem, ViewCacheStream, VIEW_CACHE_PAGE_MAX_BYTES,
     VIEW_CACHE_PAGE_MAX_ITEMS,
 };
 use crate::plan::view_cache::unmarshal_view_item;
 use crate::planner::{Doc, ExecInfo, PlanNode};
-
-struct VecViewCacheStream {
-    items: std::vec::IntoIter<Bytes>,
-    next_position: u64,
-}
-
-impl VecViewCacheStream {
-    fn new(items: Vec<Bytes>) -> Self {
-        Self {
-            items: items.into_iter(),
-            next_position: 0,
-        }
-    }
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl ViewCacheStream for VecViewCacheStream {
-    async fn next_page(&mut self, max_items: usize, max_bytes: usize) -> Result<ViewCachePage> {
-        let mut items = Vec::new();
-        let mut bytes = 0usize;
-        for _ in 0..max_items {
-            let Some(value) = self.items.next() else {
-                return Ok(ViewCachePage {
-                    items,
-                    exhausted: true,
-                });
-            };
-            bytes = bytes.saturating_add(value.len());
-            items.push(ViewCacheItem {
-                position: self.next_position,
-                bytes: value,
-            });
-            self.next_position += 1;
-            if bytes >= max_bytes {
-                break;
-            }
-        }
-        Ok(ViewCachePage {
-            exhausted: self.items.as_slice().is_empty(),
-            items,
-        })
-    }
-}
 
 /// CachedViewFetcher reads documents from a materialized view's cache.
 ///
@@ -133,15 +89,9 @@ impl PlanNode for CachedViewFetcher {
         }
 
         if let Some(ref fetcher) = self.fetcher {
-            self.stream = match fetcher.open_view_cache_stream(self.collection_id).await? {
-                Some(stream) => Some(stream),
-                None => Some(Box::new(VecViewCacheStream::new(
-                    fetcher.get_view_cache_items(self.collection_id).await?,
-                ))),
-            };
-        } else {
-            self.exhausted = true;
+            self.stream = fetcher.open_view_cache_stream(self.collection_id).await?;
         }
+        self.exhausted = self.stream.is_none();
 
         self.initialized = true;
         Ok(())
@@ -191,6 +141,7 @@ impl PlanNode for CachedViewFetcher {
                 return Ok(false);
             }
             self.page.extend(page.items);
+            workers::yield_now().await;
         }
     }
 
@@ -271,6 +222,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use serde_json::json;
+
+    use bytes::Bytes;
 
     use super::*;
     use crate::fetcher::{FetchByIdsResult, ViewCachePage};

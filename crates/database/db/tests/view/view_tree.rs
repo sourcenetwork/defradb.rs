@@ -292,6 +292,7 @@ fn a_refresh_and_a_truncate_leave_one_kept_tree() {
             .unwrap();
         let after = serving(&db, &view).await;
         assert_ne!(before, after);
+        assert!(db.drain_view_sweep().await.unwrap() > 0);
         assert_eq!(kept_root(&db, &view, before).await, PersistedRoot::None);
         assert_eq!(
             kept_root(&db, &view, after).await,

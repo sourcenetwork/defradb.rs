@@ -353,6 +353,12 @@ impl crate::database::DB {
         views::tree::drop_trees(&headstore, short_id).await?;
         if let Some(generation) = view_generation {
             let view = collection.schema();
+            let record = views::generation::read_record(&headstore, short_id).await?;
+            if views::generation::running_switch(&record).is_some() {
+                // A switch has no task of its own to end its action.
+                crate::database::action::delete_refresh_records(&txn.systemstore()?, collection_id)
+                    .await?;
+            }
             views::generation::truncate(
                 &headstore,
                 short_id,

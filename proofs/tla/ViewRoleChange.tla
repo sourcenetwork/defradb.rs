@@ -58,14 +58,21 @@
 \*                                              crates/database/views/src/role.rs view_role)
 \*   crates/database/db/src/view/builds.rs      DB::run_view_builds (a view-only build starts a
 \*                                              switch, DB::start_view_switch, and no rebuild)
-\*   crates/database/views/src/generation/build.rs start_switch, start_build (a switch joins
-\*                                              one of its definition; a rebuild replaces it)
+\*   crates/database/views/src/generation/switch.rs start_switch, with
+\*                                              crates/database/views/src/generation/build.rs
+\*                                              start_build (a switch joins one of its
+\*                                              definition; a rebuild replaces it)
+\*   crates/database/views/src/generation/switch.rs complete_switch, with
+\*                                              crates/database/db/src/view/switch_run.rs
+\*                                              DB::complete_view_switch (a pull's Switch step,
+\*                                              returning every refresh waiting on it) and
+\*                                              DB::settle_view_switches (refreshes waiting on a
+\*                                              pull a rebuild replaced return with the rebuild)
 \*   crates/database/views/src/generation/record.rs GenerationRecord (h/vg/, with each
 \*                                              generation's role)
 \* Planned code, named by module path as no file exists yet:
 \*   planned: db::owed::view_note::append_view_note (the note, after a validated read of h/vg/)
 \*   planned: db::view::maintenance::drain::drain_view_notes
-\*   planned: db::view::generation::switch::switch_generation
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS

@@ -4,17 +4,14 @@
 //! A view takes no docIDs, and a peer that serves no definition of the view
 //! pulls nothing.
 //!
-//! The view-only peer's pull goes into the generation its switch builds;
-//! until the switch completes (#4708) the peer keeps serving what it served,
-//! nothing, so these scenarios see the pull through `SyncDocuments` itself:
-//! it returns once a pull admitted the output, and times out when no peer
-//! could supply it. `crates/database/db/tests/view/pull.rs` compares the
-//! pulled output with the producer's.
+//! The view-only peer's activation is a switch, a full pull from the
+//! producer (`defra.view.sync.view_only.switch`); once it completes, the
+//! producer writes more, which only a pull brings across.
 
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddView, ConnectPeers, DeleteDoc, DisconnectPeers,
-    GetCollections, NewNode, ReceiveView, RefreshViews, Request, SyncView, ViewBuildStatus,
-    ViewSyncRefusal, WaitForViewBuild,
+    GetCollections, NewNode, ReceiveView, RefreshViews, Request, SetActiveCollectionVersion,
+    SyncView, ViewBuildStatus, ViewSyncRefusal, WaitForViewBuild,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -85,11 +82,33 @@ fn connect(from: &str, to: &str) -> Action {
     .into()
 }
 
-fn receive(node: &str) -> Action {
+fn receive_view(node: &str) -> ReceiveView {
     ReceiveView {
         from: "db0".into(),
         view: "UserView".into(),
         common: on(node),
+        ..Default::default()
+    }
+}
+
+fn receive(node: &str) -> Action {
+    receive_view(node).into()
+}
+
+/// The view on `node` comes to return `names` once its switch completes.
+fn comes_to_serve(node: &str, names: &[&str]) -> Action {
+    Request {
+        request: "query { UserView(order: {name: ASC}) { name } }".into(),
+        expected_data: json!({
+            "UserView": names.iter().map(|name| json!({"name": name})).collect::<Vec<_>>()
+        }),
+        common: Common {
+            eventually: Some(Eventually {
+                timeout_millis: Some(30_000),
+                ..Default::default()
+            }),
+            ..on(node)
+        },
         ..Default::default()
     }
     .into()
@@ -123,8 +142,8 @@ fn refresh(node: &str) -> Action {
 }
 
 /// db0 computes `UserView` over John and Fred; db1, which holds no `Users`,
-/// receives the view and is a view-only peer for it: its switch waits for a
-/// peer that serves the definition, and it serves nothing.
+/// receives the view and is a view-only peer for it: its switch pulls the
+/// output from db0. db0 then adds Zed, which db1 has not pulled.
 fn producer_and_view_only_peer() -> Vec<Action> {
     vec![
         new_node("db0"),
@@ -151,8 +170,12 @@ fn producer_and_view_only_peer() -> Vec<Action> {
             ..Default::default()
         }
         .into(),
-        build("db1", ViewBuildStatus::InProgress),
-        served("db1", &[]),
+        comes_to_serve("db1", &["Fred", "John"]),
+        build("db1", ViewBuildStatus::NotListed),
+        user("db0", "Zed"),
+        refresh("db0"),
+        served("db0", &["Fred", "John", "Zed"]),
+        served("db1", &["Fred", "John"]),
     ]
 }
 
@@ -180,16 +203,17 @@ fn sync_documents_brings_the_views_output_to_a_view_only_peer() {
     let mut actions = producer_and_view_only_peer();
     actions.extend([
         sync("db1"),
+        served("db1", &["Fred", "John", "Zed"]),
+        served("db0", &["Fred", "John", "Zed"]),
         sync("db1"),
-        build("db1", ViewBuildStatus::InProgress),
-        served("db1", &[]),
-        served("db0", &["Fred", "John"]),
+        served("db1", &["Fred", "John", "Zed"]),
     ]);
     run(actions);
 }
 
 #[test]
 #[mantra_macros::req_test("defra.view.sync.pull.absence")]
+#[mantra_macros::req_test("defra.view.sync.admission.existence")]
 fn a_pull_after_the_producer_drops_a_group_completes() {
     let mut actions = producer_and_view_only_peer();
     actions.extend([
@@ -204,7 +228,7 @@ fn a_pull_after_the_producer_drops_a_group_completes() {
         refresh("db0"),
         Request {
             request: "query { UserView(order: {name: ASC}) { name } }".into(),
-            expected_data: json!({"UserView": [{"name": "Fred"}]}),
+            expected_data: json!({"UserView": [{"name": "Fred"}, {"name": "Zed"}]}),
             common: Common {
                 eventually: Some(Eventually {
                     timeout_millis: Some(15_000),
@@ -216,7 +240,7 @@ fn a_pull_after_the_producer_drops_a_group_completes() {
         }
         .into(),
         sync("db1"),
-        served("db1", &[]),
+        served("db1", &["Fred", "John", "Zed"]),
     ]);
     run(actions);
 }
@@ -255,12 +279,30 @@ fn a_peer_serving_no_definition_of_the_view_pulls_nothing() {
         }
         .into(),
         connect("db0", "db1"),
-        receive("db1"),
+        ReceiveView {
+            inactive: true,
+            ..receive_view("db1")
+        }
+        .into(),
         new_node("db2"),
         connect("db0", "db2"),
-        receive("db2"),
+        ReceiveView {
+            inactive: true,
+            common: Common {
+                capture: captures([("cid", "/versionID")]),
+                ..on("db2")
+            },
+            ..receive_view("db2")
+        }
+        .into(),
         DisconnectPeers {
             targets: vec!["db0".into()],
+            common: on("db2"),
+            ..Default::default()
+        }
+        .into(),
+        SetActiveCollectionVersion {
+            version_id: Text::reference("cid"),
             common: on("db2"),
             ..Default::default()
         }

@@ -4,7 +4,10 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use super::helpers::*;
 use super::DefinitionState;
-use crate::{FieldKind, ScalarKind, ORPHAN_COLLECTION_ID};
+use crate::{
+    CollectionVersion, FieldKind, IndexDescription, KeptCollections, ScalarKind,
+    ORPHAN_COLLECTION_ID,
+};
 
 fn format_relation_kind(kind: &FieldKind) -> String {
     let (name, is_array) = match kind {
@@ -384,13 +387,39 @@ pub(super) fn validate_embedding_and_kind_compatible(
 /// metric it means (sourcenetwork/defradb#5072), which is what unblocks this.
 pub(super) fn validate_vector_index_metrics(
     new_state: &DefinitionState,
-    _old_state: &DefinitionState,
+    old_state: &DefinitionState,
 ) -> Vec<String> {
+    vector_index_errors(new_state, old_state, &KeptCollections::default())
+}
+
+/// [`validate_vector_index_metrics`] that also leaves alone an index of
+/// `kept`: a stored one the SDL being added keeps rather than creates, which
+/// an add has no old state to say.
+pub(super) fn vector_index_errors(
+    new_state: &DefinitionState,
+    old_state: &DefinitionState,
+    kept: &KeptCollections,
+) -> Vec<String> {
+    // An index a collection already had is not judged again: the rules it was
+    // created under may have been looser, and a change that leaves it alone
+    // must not fail for it.
+    let existing = |col: &CollectionVersion, index: &IndexDescription| {
+        old_state.collections.iter().any(|old| {
+            old.collection_id == col.collection_id
+                && old
+                    .indexes
+                    .iter()
+                    .any(|prior| prior.name == index.name && prior.vector() == index.vector())
+        }) || index
+            .vector()
+            .is_some_and(|vector| kept.keeps_vector_index(&col.name, &index.name, vector))
+    };
     new_state
         .collections
         .iter()
-        .flat_map(|col| &col.indexes)
-        .filter_map(|index| Some(index.vector()?.creation_errors(&index.name)))
+        .flat_map(|col| col.indexes.iter().map(move |index| (col, index)))
+        .filter(|(col, index)| !existing(col, index))
+        .filter_map(|(_, index)| Some(index.vector()?.creation_errors(&index.name)))
         .flatten()
         .collect()
 }

@@ -115,11 +115,11 @@ pub use transport_doc_pusher::{DbTransportDocPusher, TransportDocPusher};
 pub use transport_version_syncer::{DbTransportVersionSyncer, TransportVersionSyncer};
 
 pub use operations::{
-    ExplicitReplayCapabilityInput, ManageRequester, P2PError, P2POperations, P2PResult,
-    P2pDocumentInfo, P2pDocumentRequest, RemoteManageDocRef, RemoteManageOp, RemoteManageQueryOp,
-    RemoteManageQueryResult, ReplicationFilter, ReplicationFilters, ReplicatorInfo,
-    SyncBranchableRequest, SyncDocumentsRequest, SyncVersionsRequest, TransportPeerId,
-    MANAGE_UNAUTHORIZED,
+    management_refused, ExplicitReplayCapabilityInput, ManageRequester, P2PError, P2POperations,
+    P2PResult, P2pDocumentInfo, P2pDocumentRequest, RemoteManageDocRef, RemoteManageOp,
+    RemoteManageQueryOp, RemoteManageQueryResult, ReplicationFilter, ReplicationFilters,
+    ReplicatorInfo, SyncBranchableRequest, SyncDocumentsRequest, SyncVersionsRequest,
+    TransportPeerId, MANAGE_UNAUTHORIZED,
 };
 pub use operations::{P2PError as Error, P2PResult as Result};
 
@@ -861,6 +861,7 @@ impl ReplicatorPushOptionsState {
 fn map_nac_error(error: db::Error) -> P2PError {
     match error {
         db::Error::NotAuthorized { .. } => P2PError::unauthorized(error.to_string()),
+        db::Error::DevelopmentModeRequired(_) => P2PError::Management(error.to_string()),
         other => P2PError::internal(other.to_string()),
     }
 }
@@ -902,6 +903,11 @@ mod tests {
         assert!(matches!(
             map_nac_error(db::Error::Acp("policy backend unavailable".to_string())),
             P2PError::Internal(_)
+        ));
+        let refusal = db::Error::DevelopmentModeRequired(db::DevelopmentOperation::P2pManagement);
+        assert!(matches!(
+            map_nac_error(refusal),
+            P2PError::Management(text) if text == defra_core::P2P_MANAGEMENT_REFUSED
         ));
     }
 }
