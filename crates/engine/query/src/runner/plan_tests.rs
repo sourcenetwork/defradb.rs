@@ -34,6 +34,21 @@ fn owned_document_rendering_is_byte_identical() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.query.simple.large_read_ownership")]
+fn owned_rendering_refuses_unrenderable_json_like_borrowed_rendering() {
+    let mut mapping = DocumentMapping::new();
+    mapping.add(0, "data");
+    mapping.add_render_key(0, "data");
+    let mut doc = Doc::new(1);
+    doc.unrenderable_json = true;
+
+    let borrowed = doc_to_json(&doc, &mapping).unwrap_err().to_string();
+    let owned = doc_to_json_owned(doc, &mapping).unwrap_err().to_string();
+    assert_eq!(borrowed, document::Error::StoredJsonTooDeep.to_string());
+    assert_eq!(owned, borrowed);
+}
+
+#[test]
 fn a_chunk_collection_is_refused_off_the_planner() {
     let sdl = "type Article { body: String @chunk(maxChars: 64) }";
     let collections = crate::parse_sdl(sdl).unwrap();

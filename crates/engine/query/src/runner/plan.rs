@@ -522,95 +522,68 @@ pub(crate) fn build_plan(
 }
 
 /// Convert a plan Doc to JSON for output.
-///
-/// Special handling for `__typename`: if the mapping has type_info set and the
-/// render_key index matches the __typename field index, the stored type name is used.
 pub(crate) fn doc_to_json(doc: &Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
-    if doc.unrenderable_json {
-        return Err(document::Error::StoredJsonTooDeep.into());
-    }
-    let mut obj = Map::new();
-
-    // Get the __typename index and name if set
-    let typename_info = mapping
-        .first_index_of_name("__typename")
-        .and_then(|idx| mapping.type_name().map(|name| (idx, name.to_string())));
-
-    // Get the _deleted index if present
-    let deleted_index = mapping.first_index_of_name("_deleted");
-
-    for render_key in &mapping.render_keys {
-        // Check for _deleted special handling
-        let value = if Some(render_key.index) == deleted_index && render_key.key == "_deleted" {
-            JsonValue::Bool(doc.is_deleted())
-        } else if let Some((typename_idx, ref typename)) = typename_info {
-            if render_key.index == typename_idx {
-                // Return the stored type name for __typename
-                JsonValue::String(typename.clone())
-            } else {
-                doc.fields()
-                    .get(render_key.index)
-                    .cloned()
-                    .flatten()
-                    .unwrap_or(JsonValue::Null)
-            }
-        } else {
-            doc.fields()
-                .get(render_key.index)
-                .cloned()
-                .flatten()
-                .unwrap_or(JsonValue::Null)
-        };
-        obj.insert(render_key.key.clone(), value);
-    }
-
-    Ok(JsonValue::Object(obj))
+    check_renderable(doc)?;
+    Ok(render_fields(doc.is_deleted(), mapping, |_, index| {
+        doc.get(index).cloned()
+    }))
 }
 
 /// Convert an owned plan Doc to JSON, moving rendered values into the response.
 pub(crate) fn doc_to_json_owned(doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
+    check_renderable(&doc)?;
+    let is_deleted = doc.is_deleted();
+    let mut fields = doc.into_fields();
+    Ok(render_fields(is_deleted, mapping, |position, index| {
+        let field = fields.get_mut(index)?;
+        let shared_later = mapping.render_keys[position + 1..]
+            .iter()
+            .any(|later| later.index == index);
+        if shared_later {
+            field.clone()
+        } else {
+            field.take()
+        }
+    }))
+}
+
+fn check_renderable(doc: &Doc) -> Result<()> {
+    if doc.unrenderable_json {
+        return Err(document::Error::StoredJsonTooDeep.into());
+    }
+    Ok(())
+}
+
+/// Builds the response object, reading each stored field through `field`, which
+/// gets the render key's position and its field index.
+///
+/// Special handling for `__typename`: if the mapping has type_info set and the
+/// render_key index matches the __typename field index, the stored type name is used.
+fn render_fields<F>(is_deleted: bool, mapping: &DocumentMapping, mut field: F) -> JsonValue
+where
+    F: FnMut(usize, usize) -> Option<JsonValue>,
+{
     let mut obj = Map::new();
     let typename_info = mapping
         .first_index_of_name("__typename")
-        .and_then(|idx| mapping.type_name().map(|name| (idx, name.to_string())));
+        .and_then(|idx| mapping.type_name().map(|name| (idx, name)));
     let deleted_index = mapping.first_index_of_name("_deleted");
-    let is_deleted = doc.is_deleted();
-    let mut fields = doc.into_fields();
 
     for (position, render_key) in mapping.render_keys.iter().enumerate() {
-        let shared_later = mapping.render_keys[position + 1..]
-            .iter()
-            .any(|later| later.index == render_key.index);
-        let value = if Some(render_key.index) == deleted_index && render_key.key == "_deleted" {
-            JsonValue::Bool(is_deleted)
-        } else if let Some((typename_idx, ref typename)) = typename_info {
-            if render_key.index == typename_idx {
-                JsonValue::String(typename.clone())
-            } else {
-                take_rendered_value(&mut fields, render_key.index, shared_later)
+        let index = render_key.index;
+        let value = match typename_info {
+            _ if Some(index) == deleted_index && render_key.key == "_deleted" => {
+                JsonValue::Bool(is_deleted)
             }
-        } else {
-            take_rendered_value(&mut fields, render_key.index, shared_later)
+            Some((typename_index, typename)) if index == typename_index => {
+                JsonValue::String(typename.to_string())
+            }
+            _ => field(position, index).unwrap_or(JsonValue::Null),
         };
         obj.insert(render_key.key.clone(), value);
     }
 
-    Ok(JsonValue::Object(obj))
-}
-
-/// Moves the field out unless a later render key still needs it.
-fn take_rendered_value(
-    fields: &mut [Option<JsonValue>],
-    index: usize,
-    shared_later: bool,
-) -> JsonValue {
-    let field = fields.get_mut(index);
-    let value = if shared_later {
-        field.and_then(|field| field.as_ref().cloned())
-    } else {
-        field.and_then(Option::take)
-    };
-    value.unwrap_or(JsonValue::Null)
+    JsonValue::Object(obj)
 }
 
 #[cfg(test)]
