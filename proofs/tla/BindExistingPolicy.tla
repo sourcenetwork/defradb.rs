@@ -33,13 +33,12 @@
 \*      INV_PublishedIsCommitted.
 \*
 \* A binding is durable when its transaction commits and reaches the collection
-\* cache afterwards, in commit order (Publish). A reader that resolves a block's
-\* policy through the cache between the two serves an old retained block as
-\* public (MC_BindExistingPolicy_Red_ServeBeforePublish). Resolving the
-\* policy from the reading transaction's snapshot (ResolvesFromSnapshot) closes
-\* that window; the GREEN runs hold under it, and the RED shows what the cache
-\* alone would allow. Which one the code does is decided in
-\* DB::effective_policy_for_version.
+\* cache afterwards, in commit order (Publish). A reader resolves a block's
+\* policy from the snapshot it reads at (DB::effective_policy_for_version_in_txn),
+\* so a committed binding governs it before the cache publishes. A reader that
+\* resolved through the cache between the two would serve an old retained
+\* block as public (MC_BindExistingPolicy_Red_ServeBeforePublish, with
+\* ResolvesFromSnapshot off).
 \*
 \* A version that becomes active with a policy its collection's current version
 \* does not carry takes one path whichever way it arrives
@@ -49,7 +48,7 @@
 \* Rust: DB::store_new_version, DB::register_binding and
 \* DB::register_retained_documents_for_binding
 \* in crates/database/db/src/definition/patch/store.rs;
-\* DB::effective_policy_for_version in
+\* DB::effective_policy_for_version_in_txn in
 \* crates/database/db/src/collection/ops/lookup.rs;
 \* DB::stage_active_collection_version in
 \* crates/database/db/src/collection/ops/version.rs; DbBlockClassifier::attribute

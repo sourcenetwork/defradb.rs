@@ -3640,6 +3640,119 @@ fn a_retired_version_serves_no_name_after_it_was_made_active_again() {
     .unwrap();
 }
 
+/// A binding is durable when its transaction commits and reaches the readers'
+/// collection cache when the commit publishes. A document created in between
+/// is registered under the binding's policy, and its history stays with its
+/// creator after the publication: a reader the policy never granted reads
+/// neither the retained document nor the new one, in the window or after it.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_document_created_while_a_binding_waits_to_publish_is_protected() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        let patch = json!([{
+            "op": "add",
+            "path": "/Users/Policy",
+            "value": {"ID": policy_id, "ResourceName": "note"},
+        }])
+        .to_string();
+
+        let entered = Arc::new(regolith::sync::Event::new());
+        let release = Arc::new(regolith::sync::Event::new());
+        let earlier = h.db.new_txn(false).await.unwrap();
+        earlier
+            .systemstore()
+            .unwrap()
+            .set(b"earlier", b"commit")
+            .await
+            .unwrap();
+        let (hook_entered, hook_release) = (Arc::clone(&entered), Arc::clone(&release));
+        earlier
+            .on_commit(storage::corekv::OnCommit::OrderedAsync(Box::new(
+                move || {
+                    Box::pin(async move {
+                        hook_entered.set();
+                        hook_release.wait().await;
+                        Ok(())
+                    })
+                },
+            )))
+            .unwrap();
+
+        let window = async {
+            entered.wait().await;
+            let alice = acting(ALICE);
+            let binding = h.db.patch_collection(&alice, &patch, None);
+            futures::pin_mut!(binding);
+            loop {
+                assert!(futures::poll!(&mut binding).is_pending());
+                let reader = h.db.new_txn(true).await.unwrap();
+                let named = reader
+                    .systemstore()
+                    .unwrap()
+                    .get(&storage::keys::systemstore::CollectionNameKey::new("Users").bytes())
+                    .await
+                    .unwrap();
+                if named.is_some_and(|id| id != users.version_id.as_bytes()) {
+                    break;
+                }
+                futures_lite::future::yield_now().await;
+            }
+            assert!(
+                h.db.get_collection("Users")
+                    .unwrap()
+                    .unwrap()
+                    .schema()
+                    .policy
+                    .is_none(),
+                "the cache still holds the version before the binding"
+            );
+
+            // A reader the policy never granted reads nothing in the window.
+            assert_eq!(users_read_by(&h, BOB).await, json!([]));
+            assert_eq!(users_read_by(&h, OWNER).await, json!([{"name": "secret"}]));
+            // The owner's write meets the window: it either waits for the
+            // publication or is refused, and a document it does create is
+            // registered under the policy.
+            let owner = acting(OWNER);
+            let mutator = db::AutoCommitMutator::new(h.db.clone());
+            let mut doc = document::Document::new(Arc::new(users.clone()));
+            doc.set("name", "window").unwrap();
+            let create = query::mutator::DocMutator::create_as(&mutator, &owner, "Users", doc);
+            futures::pin_mut!(create);
+            let mut created = None;
+            for _ in 0..50 {
+                if let std::task::Poll::Ready(result) = futures::poll!(&mut create) {
+                    created = Some(result);
+                    break;
+                }
+                futures_lite::future::yield_now().await;
+            }
+            release.set();
+            let (bound, created) = match created {
+                Some(created) => (binding.await, created),
+                None => futures::join!(binding, create),
+            };
+            bound.unwrap();
+            created.is_ok()
+        };
+        let (committed, created) = futures::join!(earlier.commit(), window);
+        committed.unwrap();
+
+        assert_eq!(users_read_by(&h, BOB).await, json!([]));
+        let mut owner = users_read_by(&h, OWNER).await.as_array().unwrap().clone();
+        owner.sort_by_key(|doc| doc["name"].as_str().unwrap().to_owned());
+        let mut expected = vec![json!({"name": "secret"})];
+        if created {
+            expected.push(json!({"name": "window"}));
+        }
+        assert_eq!(owner, expected);
+    })
+    .unwrap();
+}
+
 /// A stored version whose retained documents are already registered under its
 /// policy, as a restore leaves them, activates: their registration stands.
 #[test]

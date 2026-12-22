@@ -374,15 +374,10 @@ impl CollectionProvider for TxnCollectionProvider {
         version: &CollectionVersion,
     ) -> QueryResult<Option<PolicyDescription>> {
         let txn = self.txn()?;
-        let systemstore = txn.systemstore().map_err(snapshot_error)?;
-        let active_policy =
-            crate::get_collections_by_collection_id(&systemstore, &version.collection_id)
-                .await
-                .map_err(snapshot_error)?
-                .into_iter()
-                .find(|candidate| candidate.is_active)
-                .and_then(|active| active.policy.clone());
-        Ok(active_policy.or_else(|| version.policy.clone()))
+        self.db
+            .effective_policy_for_version_in_txn(&txn, version)
+            .await
+            .map_err(snapshot_error)
     }
 }
 
