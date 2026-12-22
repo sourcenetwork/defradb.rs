@@ -405,6 +405,14 @@ fn an_import_refuses_a_json_backup() {
         collection("db1", LIBRARY),
         ImportBackup {
             import_content: r#"{"User":[{"name":"John"}]}"#.into(),
+            expected_error: Some("the file is a JSON backup, which this version no longer imports: convert a Go DefraDB node's store with `defradb-convert <go-root> -o <file.car>` and import the backup it writes".into()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        query("db1", "query { User { name } }", json!({ "User": [] })),
+        ImportBackup {
+            import_content: "not a DefraDB backup".into(),
             expected_error: Some("the file is not a DefraDB backup".into()),
             common: on("db1"),
             ..Default::default()
@@ -2467,9 +2475,8 @@ fn log_is_branchable(node: &str, branchable: bool) -> Actions {
     .into()
 }
 
-/// A `@branchable` collection without a governance root, whose definition
-/// block does not say it is one, comes back `@branchable` with the same
-/// collection commits.
+/// A `@branchable` collection without a governance root comes back
+/// `@branchable` with the same collection commits.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.faithful")]
 fn an_import_restores_a_branchable_collection_and_its_commits() {
@@ -2504,10 +2511,42 @@ fn an_import_restores_a_branchable_collection_and_its_commits() {
 
 /// A backup that would make a collection the node serves as a plain one
 /// `@branchable` is refused before any document is written: its documents
-/// have no collection history to join.
+/// have no collection history to join. `@branchable` is in a collection's
+/// identity, so a plain `Log` and a `@branchable` `Log` are two collections;
+/// a record saying branchable over the plain collection's own definition is
+/// the case this refusal still catches.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.populated")]
 fn an_import_refuses_to_make_a_plain_collection_branchable() {
+    run(vec![
+        node("db0"),
+        collection("db0", "type Log { n: Int }"),
+        add("db0", "Log", json!({ "n": 1 }), "one"),
+        export("db0", ""),
+        DamageBackup {
+            version_branchable: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        collection("db1", "type Log { n: Int }"),
+        refused(
+            "db1",
+            "",
+            "@branchable, but this node serves it as a plain collection",
+        ),
+        log_is_branchable("db1", false),
+        query("db1", "query { Log { n } }", json!({ "Log": [] })),
+    ]);
+}
+
+/// A backup of a `@branchable` collection imported into a node that serves a
+/// plain collection of the same name is refused before any document is
+/// written: branchability is in the collection's identity, so the two have
+/// different collection IDs.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn an_import_refuses_a_branchable_collection_over_a_plain_one() {
     run(vec![
         node("db0"),
         collection("db0", LOG),
@@ -2518,7 +2557,7 @@ fn an_import_refuses_to_make_a_plain_collection_branchable() {
         refused(
             "db1",
             "",
-            "@branchable, but this node serves it as a plain collection",
+            "collection Log exists with a different collection ID",
         ),
         log_is_branchable("db1", false),
         query("db1", "query { Log { n } }", json!({ "Log": [] })),
