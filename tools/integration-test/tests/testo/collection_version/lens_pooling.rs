@@ -128,14 +128,14 @@ fn extra_memories_and_growing_tables_keep_working() {
         "(memory 1)",
         false,
         1,
-        false,
+        true,
     );
     scenario(
         integration_test::scenario_id!(),
         "(table 1 funcref)",
         true,
         1,
-        false,
+        true,
     );
 }
 

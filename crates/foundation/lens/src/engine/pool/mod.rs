@@ -123,7 +123,7 @@ impl Drop for Quota {
 
 /// There is only one compiled module in this engine. A call holds the module
 /// alive and exclusively owns all of its allocator activity, including cleanup.
-/// Wasmtime 51.0.1's pooling index allocator locks during allocation, freeing and
+/// Wasmtime's pooling index allocator locks during allocation, freeing and
 /// module purging. Private ownership prevents those operations from contending;
 /// the clock only increments the engine's atomic epoch.
 pub(crate) struct PoolModule {

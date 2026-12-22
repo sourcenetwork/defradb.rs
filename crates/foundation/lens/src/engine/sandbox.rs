@@ -48,6 +48,12 @@ pub struct WasmSandboxConfig {
     /// waits on its source, which may itself run lens calls, so a permit held
     /// across that wait could leave every permit held by calls waiting for
     /// one. Its memory is bounded by the reads in flight instead.
+    ///
+    /// With a `max_memory_bytes` of at most 64 MiB, up to this many registered
+    /// modules (64 at most) also keep a private instance pool each. A pool
+    /// reserves `max_memory_bytes` plus guard pages and two fiber stacks of
+    /// address space, not resident memory, for as long as its lens is
+    /// registered: about 4 GiB per engine at the most.
     pub max_concurrent_calls: Option<usize>,
 }
 
