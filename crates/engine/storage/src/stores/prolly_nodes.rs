@@ -191,6 +191,11 @@ pub fn node_key(hash: &Hash) -> Vec<u8> {
     key
 }
 
+/// Whether `key` is a node key, as [`node_key`] writes one.
+pub fn is_node_key(key: &[u8]) -> bool {
+    node_hash(key).is_some()
+}
+
 fn store_error(error: impl std::fmt::Display) -> prolly::Error {
     prolly::Error::Store(error.to_string())
 }
