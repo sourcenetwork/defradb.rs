@@ -168,33 +168,85 @@ fn a_rename_carries_an_index_to_the_new_name() {
     .unwrap()
 }
 
-/// A transaction that stages a binding and aborts before it publishes it
-/// leaves the entry another transaction published for the collection.
+/// A binding reaches readers only with the collection its commit publishes:
+/// a transaction that has patched a policy on, and is about to commit, has
+/// published nothing, and one that loses its commit to another's leaves what
+/// that one committed. Both orders.
 #[test]
-fn an_abort_before_publishing_leaves_another_transactions_binding() {
+fn a_binding_reaches_readers_only_when_its_commit_lands() {
     workers::block_on(async {
-        let db = std::sync::Arc::new(
-            crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap(),
-        );
-        let users = db
-            .add_collection(
-                &defra_core::RequestContext::ambient(),
-                r#"type Users @governed(root: "users-root") { name: String }"#,
-            )
-            .await
-            .unwrap()
-            .remove(0);
-        let foreign = schema::PolicyDescription::new("foreign", "users");
-        db.binding_policies
-            .insert(users.collection_id.clone(), foreign.clone());
-        let mut binds = users.clone();
-        binds.policy = Some(schema::PolicyDescription::new("mine", "users"));
+        for winner in [0usize, 1] {
+            let store = std::sync::Arc::new(storage::RegolithStore::in_memory().unwrap());
+            let db = std::sync::Arc::new(crate::DB::from_arc(store.clone()).unwrap());
+            let context = defra_core::RequestContext::default().with_identity(Some(
+                "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_owned(),
+            ));
+            let users = db
+                .add_collection(
+                    &context,
+                    r#"type Users @governed(root: "users-root") { name: String }"#,
+                )
+                .await
+                .unwrap()
+                .remove(0);
+            db.set_document_acp(std::sync::Arc::new(acp::ZanzibarDocumentACP::new(
+                std::sync::Arc::new(acp::PersistentZanzibarStore::from_store(store)),
+            )));
+            let policies = ["first", "second"];
 
-        let txn = db.new_txn(false).await.unwrap();
-        db.stage_pending_binding(&txn, &binds).unwrap();
-        txn.discard().unwrap();
+            let mut staged = Vec::new();
+            for policy in policies {
+                let raw = crate::definition::patch::validate_operations(&format!(
+                    r#"[{{"op":"add","path":"/Users/Policy","value":{{"ID":"{policy}","ResourceName":"users"}}}}]"#
+                ))
+                .unwrap();
+                let mut txn = db.new_txn(false).await.unwrap();
+                db.patch_collection_with_txn(
+                    &mut txn,
+                    &context,
+                    &raw,
+                    None,
+                    db.lens_store().clone(),
+                    None,
+                )
+                .await
+                .unwrap();
+                // Read as the commit starts, after every before-commit hook
+                // the patch registered has run.
+                let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+                let (reader, version, slot) = (db.clone(), users.clone(), seen.clone());
+                txn.before_commit(Box::new(move || {
+                    *slot.lock().unwrap() =
+                        Some(reader.effective_policy_for_version(&version).unwrap());
+                    Ok(())
+                }))
+                .unwrap();
+                staged.push((txn, seen));
+            }
 
-        assert_eq!(db.binding_policies.get(&users.collection_id), Some(foreign));
+            let mut staged: Vec<_> = staged.into_iter().map(Some).collect();
+            let (won, won_seen) = staged[winner].take().unwrap();
+            won.commit().await.unwrap();
+            let (lost, lost_seen) = staged[1 - winner].take().unwrap();
+            lost.commit().await.unwrap_err();
+
+            assert_eq!(
+                *won_seen.lock().unwrap(),
+                Some(None),
+                "the committing transaction has published nothing before its commit lands"
+            );
+            assert_eq!(
+                lost_seen.lock().unwrap().clone(),
+                Some(Some(schema::PolicyDescription::new(policies[winner], "users"))),
+                "the one that loses sees what the winner committed, not its own"
+            );
+            let held = |db: &crate::DB| {
+                db.effective_policy_for_version(&users)
+                    .unwrap()
+                    .map(|policy| policy.id)
+            };
+            assert_eq!(held(&db).as_deref(), Some(policies[winner]));
+        }
     })
     .unwrap();
 }

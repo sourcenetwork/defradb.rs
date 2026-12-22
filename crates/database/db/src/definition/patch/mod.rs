@@ -21,6 +21,7 @@ mod version;
 #[path = "../../../tests/definition/patch_publication.rs"]
 mod patch_publication;
 
+pub(crate) use self::store::BindingSource;
 use self::store::VersionWriteOptions;
 use crate::collection::Collection;
 use crate::error::{Error, Result};
@@ -448,16 +449,12 @@ impl crate::database::DB {
                     forbidden.remove(&id);
                 })))?;
             }
-            let binding = if binds_new_policy(&old_versions, &version) {
+            if binds_new_policy(&old_versions, &version) {
                 let current = active_version(&old_versions, &version.collection_id);
-                Some(
-                    self.register_binding(txn, context, current, &version)
-                        .await?,
-                )
-            } else {
-                None
-            };
-            self.store_added_version(txn, version, binding).await?;
+                self.register_binding(txn, context, current, &version, BindingSource::Patch)
+                    .await?;
+            }
+            self.store_added_version(txn, version).await?;
         }
         Ok(Patched { stored })
     }

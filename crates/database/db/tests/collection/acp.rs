@@ -808,6 +808,55 @@ fn binding_a_policy_refuses_an_anonymous_caller_with_documents_to_register() {
     .unwrap();
 }
 
+/// A patch that binds a policy needs a caller and a provider that joins the
+/// transaction even when the collection holds no document yet: the exemption
+/// an empty collection has is the activation of a stored version's.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_patch_binding_a_policy_on_an_empty_collection_needs_a_caller_and_a_transactional_provider() {
+    workers::block_on(async {
+        let patch = r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#;
+        let owner = defra_core::RequestContext::default()
+            .with_identity(Some(test_did().to_string()));
+        for (transactional, caller, expected) in [
+            (
+                true,
+                defra_core::RequestContext::default(),
+                "requires an identity",
+            ),
+            (false, owner.clone(), "can join the activation transaction"),
+        ] {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+            db.add_collection(
+                &owner,
+                r#"type Users @governed(root: "users-root") { name: String }"#,
+            )
+            .await
+            .unwrap();
+            let provider: Arc<dyn DocumentACP> = if transactional {
+                Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+                    acp::PersistentZanzibarStore::from_store(store),
+                )))
+            } else {
+                Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())))
+            };
+            db.set_document_acp(provider);
+
+            let error = db.patch_collection(&caller, patch, None).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+            assert!(db
+                .get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema()
+                .policy
+                .is_none());
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_bound_policy_cannot_be_replaced_or_removed() {
     workers::block_on(async {
@@ -1349,10 +1398,12 @@ fn test_writer_relation_is_not_recognized() {
     .unwrap()
 }
 
-/// A collection with no retained documents has none to register, so binding a
-/// policy needs neither a caller nor a provider that joins the transaction:
-/// reactivating an empty bound collection works on a provider that cannot.
+/// A stored version of a collection with no retained documents has none to
+/// register, so activating it needs neither a caller nor a provider that
+/// joins the transaction: reactivating an empty bound collection works on a
+/// provider that cannot.
 #[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
 fn an_empty_bound_collection_reactivates_on_a_provider_that_cannot_join_the_transaction() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());

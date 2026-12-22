@@ -3466,6 +3466,59 @@ fn an_added_active_version_is_the_only_active_version() {
     .unwrap();
 }
 
+/// An added active version that names the collection differently takes the
+/// collection's name from the version it retires: after a reload the new name
+/// serves the added version and the old name serves nothing.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn an_added_active_version_with_another_name_takes_the_collections_name() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
+        let block = schema::generate_collection_block_full(
+            None,
+            &[],
+            2,
+            &[users.version_id.parse().unwrap()],
+        )
+        .unwrap();
+        let txn = h.db.new_txn(false).await.unwrap();
+        txn.blockstore()
+            .unwrap()
+            .set(&block.cid.to_bytes(), &block.bytes)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        let patch = json!([
+            {"op": "copy", "from": "/Users", "path": "/NewUsers"},
+            {"op": "replace", "path": "/NewUsers/VersionID", "value": block.cid.to_string()},
+            {"op": "replace", "path": "/NewUsers/Name", "value": "Members"},
+            {"op": "replace", "path": "/Users/IsActive", "value": false},
+            {"op": "add", "path": "/Users/Fields/-", "value": {"Name": "note", "Kind": 11}},
+            {"op": "add", "path": "/NewUsers/Policy",
+             "value": {"ID": policy_id, "ResourceName": "note"}},
+        ])
+        .to_string();
+        h.db.patch_collection(&acting(ALICE), &patch, None)
+            .await
+            .unwrap();
+
+        for reloaded in [false, true] {
+            if reloaded {
+                h.db.load_collections().await.unwrap();
+            }
+            let members = h.db.get_collection("Members").unwrap().unwrap();
+            assert_eq!(members.version_id(), block.cid.to_string());
+            assert!(
+                h.db.get_collection("Users").unwrap().is_none(),
+                "the old name serves no version (reloaded: {reloaded})"
+            );
+        }
+    })
+    .unwrap();
+}
+
 /// A stored version whose retained documents are already registered under its
 /// policy, as a restore leaves them, activates: their registration stands.
 #[test]
@@ -3482,10 +3535,13 @@ fn activating_a_stored_version_keeps_the_registration_of_documents_already_regis
         store_inactive(&h, &stored).await;
         let registered: Arc<dyn acp::DocumentACP> =
             Arc::new(acp::ZanzibarDocumentACP::new(h.policy_store.clone()));
+        // A registration that is not the NAC owner's, so reading it proves
+        // the activation kept it and did not register the caller instead.
         registered
-            .register_doc_object(&did(OWNER), &policy_id, "note", &doc_id, &[])
+            .register_doc_object(&did(CHARLIE), &policy_id, "note", &doc_id, &[])
             .await
             .unwrap();
+        h.grant_node(CHARLIE, NodePermission::CollectionGet).await;
         h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
 
         h.db.set_active_collection_version_as(&acting(ALICE), &stored.version_id)
@@ -3524,6 +3580,81 @@ fn a_version_stored_during_an_activation_conflicts_it() {
         store_inactive(&h, &concurrent).await;
 
         assert_txn_conflict(h.registry.commit_as(&acting(ALICE), &tx).await);
+    })
+    .unwrap();
+}
+
+/// A second policy the node holds, so two transactions can bind different
+/// ones to the same collection.
+const OTHER_POLICY_YAML: &str = r#"
+name: policy_author_other
+resources:
+  - name: note
+    relations:
+      - name: reader
+    permissions:
+      - name: read
+        expr: reader
+      - name: update
+      - name: delete
+"#;
+
+/// Two transactions each bind a policy to the same collection. Nothing a
+/// transaction has not committed reaches a reader, whichever commits first:
+/// the first commit's policy governs the collection, the second conflicts and
+/// leaves it as the first left it.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn concurrent_bindings_publish_only_the_commit_that_lands() {
+    workers::block_on(async {
+        for first_commit in [0usize, 1] {
+            let h = harness().await;
+            let (first_policy, users, _) = users_holding_a_secret(&h).await;
+            let second_policy =
+                h.db.add_dac_policy_as(&acting(OWNER), OTHER_POLICY_YAML)
+                    .await
+                    .unwrap();
+            h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+            let policies = [first_policy, second_policy];
+            let mut txns = Vec::new();
+            for policy in &policies {
+                let tx = h.begin_txn(ALICE, false).await;
+                let patch = json!([{
+                    "op": "add",
+                    "path": "/Users/Policy",
+                    "value": {"ID": policy, "ResourceName": "note"},
+                }])
+                .to_string();
+                h.registry
+                    .patch_collection_in_txn_as(&acting(ALICE), tx.as_str(), &patch, None)
+                    .await
+                    .unwrap();
+                txns.push(tx);
+            }
+            assert_eq!(
+                h.db.effective_policy_for_version(&users).unwrap(),
+                None,
+                "no staged binding reaches a reader"
+            );
+
+            let (winner, loser) = (first_commit, 1 - first_commit);
+            h.registry
+                .commit_as(&acting(ALICE), &txns[winner])
+                .await
+                .unwrap();
+            let held = |h: &ScopedHarness| {
+                h.db.effective_policy_for_version(&users)
+                    .unwrap()
+                    .map(|policy| policy.id)
+            };
+            assert_eq!(held(&h), Some(policies[winner].clone()));
+            assert_txn_conflict(h.registry.commit_as(&acting(ALICE), &txns[loser]).await);
+            assert_eq!(
+                held(&h),
+                Some(policies[winner].clone()),
+                "the loser leaves the winner's binding"
+            );
+        }
     })
     .unwrap();
 }

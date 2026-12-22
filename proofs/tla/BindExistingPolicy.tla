@@ -27,7 +27,10 @@
 \*      binding - INV_BindingStaysActive;
 \*   4. a policy is bound by a caller who neither added it nor holds the
 \*      grant, including one whose grant was revoked between the check and the
-\*      commit - INV_BoundByAuthorized.
+\*      commit - INV_BoundByAuthorized;
+\*   5. a policy reaches readers before its binding commits, so an aborted or
+\*      conflicted transaction leaves one a reader trusted -
+\*      INV_PublishedIsCommitted.
 \*
 \* A version that becomes active with a policy its collection's current version
 \* does not carry takes one path whichever way it arrives
@@ -58,6 +61,7 @@ CONSTANTS
   AddedRegisters,    \* TRUE: a version a patch adds registers the documents when it binds
   StoredChecks,      \* TRUE: activating a stored version that carries the policy checks the right
   StoredRegisters,   \* TRUE: activating it registers the retained documents
+  PublishesAtCommit, \* TRUE: the policy reaches readers when the commit lands, not before
   MaxSteps           \* bounds the run
 
 VARIABLES
@@ -72,12 +76,13 @@ VARIABLES
   registered,        \* whether all retained documents are registered
   served,            \* whether an old retained block has been served
   servedPolicy,      \* the policy the served old block carried
+  published,         \* the binding's policy is visible to readers
   steps              \* how many steps have run
 
 \* What the binding transaction read and recorded about the right to attach.
 attachVars == <<epoch, staged, sawEpoch, rightAtBind, storedBound>>
 
-vars == <<mayAttach, attachVars, active, bound, registered, served, servedPolicy, steps>>
+vars == <<mayAttach, attachVars, active, bound, registered, served, servedPolicy, published, steps>>
 
 \* The policy an active version gives an old retained block.
 PolicyOf(version) == IF version = Bound THEN "bound" ELSE "none"
@@ -96,6 +101,7 @@ TypeOK ==
   /\ served \in BOOLEAN
   /\ servedPolicy \in {"none", "bound"}
   /\ steps \in 0..MaxSteps
+  /\ published \in BOOLEAN
 
 \* The collection starts policy-less with retained documents and no old block
 \* has been served. A store may already hold an inactive version that carries
@@ -115,6 +121,7 @@ Init ==
   /\ served = FALSE
   /\ servedPolicy = "none"
   /\ steps = 0
+  /\ published = FALSE
 
 \* One more step may run while the run has steps left.
 Step == steps < MaxSteps /\ steps' = steps + 1
@@ -125,7 +132,7 @@ Revoke ==
   /\ Step
   /\ mayAttach' = ~mayAttach
   /\ epoch' = epoch + 1
-  /\ UNCHANGED <<staged, sawEpoch, rightAtBind, storedBound, active, bound, registered, served, servedPolicy>>
+  /\ UNCHANGED <<staged, sawEpoch, rightAtBind, storedBound, active, bound, registered, served, servedPolicy, published>>
 
 \* The transaction that makes a version active reads the caller's right to
 \* attach the policy, as it reads the grant it commits on
@@ -140,6 +147,7 @@ Stage ==
   /\ ~staged
   /\ staged' = TRUE
   /\ sawEpoch' = epoch
+  /\ published' = IF PublishesAtCommit THEN published ELSE TRUE
   /\ UNCHANGED <<mayAttach, epoch, rightAtBind, storedBound, active, bound, registered, served, servedPolicy>>
 
 \* The staged read still stands at the commit: the right has not changed since,
@@ -158,6 +166,7 @@ Bind ==
   /\ bound' = TRUE
   /\ rightAtBind' = mayAttach
   /\ registered' = IF HasDocuments THEN RegisterOnBind ELSE TRUE
+  /\ published' = TRUE
   /\ UNCHANGED <<mayAttach, epoch, staged, sawEpoch, storedBound, served, servedPolicy>>
 
 \* A patch adds an active version under a new ID that binds the policy
@@ -172,6 +181,7 @@ BindAdded ==
   /\ bound' = TRUE
   /\ rightAtBind' = mayAttach
   /\ registered' = IF HasDocuments THEN AddedRegisters ELSE TRUE
+  /\ published' = TRUE
   /\ UNCHANGED <<mayAttach, epoch, staged, sawEpoch, storedBound, served, servedPolicy>>
 
 \* A stored inactive version that carries the policy is made the active one
@@ -189,6 +199,7 @@ ActivateStored ==
   /\ storedBound' = FALSE
   /\ rightAtBind' = mayAttach
   /\ registered' = IF HasDocuments THEN StoredRegisters ELSE TRUE
+  /\ published' = TRUE
   /\ UNCHANGED <<mayAttach, epoch, staged, sawEpoch, served, servedPolicy>>
 
 \* A peer asks for an old retained block after binding. Its serving policy is
@@ -199,7 +210,7 @@ ServeOldBlock ==
   /\ active = Bound
   /\ served' = TRUE
   /\ servedPolicy' = IF UseActivePolicy THEN PolicyOf(active) ELSE PolicyOf(Old)
-  /\ UNCHANGED <<mayAttach, attachVars, active, bound, registered>>
+  /\ UNCHANGED <<mayAttach, attachVars, active, bound, registered, published>>
 
 \* An empty bound collection can be deactivated. A collection with retained
 \* documents cannot, because that would discard its committed history.
@@ -208,7 +219,7 @@ DeactivateBound ==
   /\ active = Bound
   /\ ~HasDocuments
   /\ active' = NoActive
-  /\ UNCHANGED <<mayAttach, attachVars, bound, registered, served, servedPolicy>>
+  /\ UNCHANGED <<mayAttach, attachVars, bound, registered, served, servedPolicy, published>>
 
 \* An operator tries to reactivate the policy-less version after binding. The
 \* version switch refuses it when RefusePolicyRemoval is on; the RED run turns
@@ -219,13 +230,13 @@ ActivateOld ==
   /\ active /= Old
   /\ ~RefusePolicyRemoval
   /\ active' = Old
-  /\ UNCHANGED <<mayAttach, attachVars, bound, registered, served, servedPolicy>>
+  /\ UNCHANGED <<mayAttach, attachVars, bound, registered, served, servedPolicy, published>>
 
 \* A refused or unavailable switch leaves the collection unchanged while the
 \* run advances toward its step bound.
 Wait ==
   /\ Step
-  /\ UNCHANGED <<mayAttach, attachVars, active, bound, registered, served, servedPolicy>>
+  /\ UNCHANGED <<mayAttach, attachVars, active, bound, registered, served, servedPolicy, published>>
 
 \* A run that reached its step bound stops with a stuttering step, so a green
 \* run finishes without a deadlock.
@@ -259,5 +270,10 @@ INV_OldBlockUsesActivePolicy == (active = Bound /\ served) => servedPolicy = "bo
 \* Once the policy is bound, the collection never returns to the policy-less
 \* version. It may be bound again or deactivated, but never open.
 INV_BindingStaysActive == bound => active /= Old
+
+\* A binding reaches readers only when its commit lands: nothing a transaction
+\* has staged but not committed is published, so an abort has nothing to
+\* withdraw and an uncommitted policy never overrides a committed one.
+INV_PublishedIsCommitted == published => bound
 
 ====

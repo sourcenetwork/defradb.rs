@@ -631,6 +631,7 @@ fn a_patch_binds_a_policy_only_the_remote_acp_holds() {
 /// the remote ACP holds: it is refused rather than bound under a body the node
 /// never held, which registering documents would write as a default policy.
 #[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
 fn an_explicit_patch_refuses_a_policy_only_the_remote_acp_holds() {
     use query::txn::TransactionRegistry;
     workers::block_on(async {
