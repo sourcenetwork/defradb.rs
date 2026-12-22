@@ -1,4 +1,4 @@
-use integration_test::actions::{Actions, AddCollection, GetCollections, PatchCollection};
+use integration_test::actions::{Actions, AddCollection, GetCollections, PatchCollection, Request};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -49,8 +49,40 @@ fn patch_original(field: &str, active: Option<bool>) -> PatchCollection {
     }
 }
 
+fn name_resolves_to(present: &str, absent: &str) -> [Actions; 2] {
+    [
+        Request {
+            request: format!("query {{ Users {{ name {present} }} }}").into(),
+            expected_data: json!({ "Users": [] }),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: format!("query {{ Users {{ name {absent} }} }}").into(),
+            expected_error: Some(format!(r#"Cannot query field "{absent}" on type "Users"."#)),
+            ..Default::default()
+        }
+        .into(),
+    ]
+}
+
+fn capture_versions() -> [Actions; 2] {
+    [
+        add_users().into(),
+        GetCollections {
+            filtered: true,
+            common: Common {
+                capture: captures([("version1", "/collections/0/VersionID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    ]
+}
+
 fn selected_version_case(omit_inactive: bool) -> TestCase {
-    let actions: Vec<Actions> = vec![
+    let mut actions: Vec<Actions> = vec![
         add_users().into(),
         GetCollections {
             filtered: true,
@@ -106,6 +138,7 @@ fn selected_version_case(omit_inactive: bool) -> TestCase {
         }
         .into(),
     ];
+    actions.extend(name_resolves_to("email", "phone"));
     TestCase::from_actions(actions)
 }
 
@@ -117,10 +150,69 @@ fn patching_an_inactive_version_without_is_active_keeps_the_selected_version_act
     case.execute();
 }
 
+// Explicit inactivity was already respected before #4292; only the omitted
+// case above guards that fix. This one covers the requirement's explicit case.
 #[test]
 #[mantra_macros::req_test("defra.collection_version.patch.inactive_branch")]
 fn patching_an_inactive_version_with_explicit_inactivity_keeps_the_selected_version_active() {
     let mut case = selected_version_case(false);
+    case.id = integration_test::scenario_id!();
+    case.execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.patch.inactive_branch")]
+fn copying_is_active_onto_an_inactive_version_stores_the_validated_activity() {
+    let [add, capture1] = capture_versions();
+    let mut actions: Vec<Actions> = vec![
+        add,
+        capture1,
+        patch_named("email", None).into(),
+        GetCollections {
+            filtered: true,
+            common: Common {
+                capture: captures([("version2", "/collections/0/VersionID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        PatchCollection {
+            patch: Text::concat(vec![
+                Text::from(r#"[{"op":"copy","from":"/"#),
+                Text::reference("version2"),
+                Text::from(r#"/IsActive","path":"/"#),
+                Text::reference("version1"),
+                Text::from(r#"/IsActive"},{"op":"replace","path":"/"#),
+                Text::reference("version2"),
+                Text::from(r#"/IsActive","value":false}]"#),
+            ]),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            get_inactive: Some(true),
+            filtered: true,
+            expected_data: json!({
+                "collections": m::unordered(json!([
+                    m::object(json!({
+                        "VersionID": m::r("version1"),
+                        "IsActive": true,
+                        "Name": "Users",
+                    })),
+                    m::object(json!({
+                        "VersionID": m::r("version2"),
+                        "IsActive": false,
+                        "Name": "Users",
+                    })),
+                ])),
+            }),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    actions.extend(name_resolves_to("name", "email"));
+    let mut case = TestCase::from_actions(actions);
     case.id = integration_test::scenario_id!();
     case.execute();
 }

@@ -19,7 +19,6 @@ impl crate::database::DB {
         migration: Option<lens::LensConfig>,
     ) -> Result<StoredVersion> {
         let VersionWriteOptions {
-            is_active_explicitly_set,
             policy_bound,
             lens_store,
         } = options;
@@ -345,13 +344,6 @@ impl crate::database::DB {
                     ));
                 }
             }
-        }
-
-        // Respect an explicit IsActive. When it is omitted, a new version keeps
-        // its parent's activity so deriving from an inactive branch cannot
-        // leave two versions active at once.
-        if !is_active_explicitly_set {
-            new_schema.is_active = old_schema.is_active;
         }
 
         let pending_binding = if policy_bound && new_schema.is_active {
@@ -854,7 +846,6 @@ pub(crate) struct StoredVersion {
 
 /// The patch-controlled choices a new collection version is stored with.
 pub(crate) struct VersionWriteOptions {
-    pub(crate) is_active_explicitly_set: bool,
     pub(crate) policy_bound: bool,
     /// Where a lens registered beforehand is read from: the database's
     /// store, or inside a transaction the transaction's own, which also
