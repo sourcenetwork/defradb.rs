@@ -11498,6 +11498,8 @@ name = "views"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "bytes",
+ "cid",
  "datastore",
  "defra-core",
  "futures",
