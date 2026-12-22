@@ -9,7 +9,7 @@ use regolith::{KeyClass, KeyClassifier};
 use super::DefraKeyClassifier;
 use crate::corekv::{Error, Key, Store};
 use crate::keys::{HeadstoreColPublishedKey, HeadstoreColSetKey, HeadstoreDocSetKey};
-use crate::stores::piece_keys::{piece_key, piece_part_key};
+use crate::stores::piece_keys::{list_key, piece_key, piece_part_key};
 use crate::{RegolithStore, RegolithStoreOptions};
 
 const CID: &str = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
@@ -174,6 +174,28 @@ fn pieces_and_their_parts_are_content_addressed() {
     assert_eq!(class(&part[..part.len() - 1]), KeyClass::Ordinary);
     assert_eq!(
         class(&[part.as_slice(), b"\x00"].concat()),
+        KeyClass::Ordinary
+    );
+}
+
+/// A piece list's key names its bytes, and no other shape is a list key.
+#[test]
+fn a_piece_list_key_is_content_addressed() {
+    let cid = blake3_raw_cid();
+    assert_eq!(class(&list_key(&cid)), KeyClass::ContentAddressed);
+    for key in [
+        b"l".as_slice(),
+        b"l\x01",
+        b"l\x01\x55",
+        b"l\x01\x55\x1e",
+        b"l\x01\x55\x00\x03ab",
+    ] {
+        assert_eq!(class(key), KeyClass::Ordinary, "{key:?}");
+    }
+    let list = list_key(&cid);
+    assert_eq!(class(&list[..list.len() - 1]), KeyClass::Ordinary);
+    assert_eq!(
+        class(&[list.as_slice(), b"\x00"].concat()),
         KeyClass::Ordinary
     );
 }

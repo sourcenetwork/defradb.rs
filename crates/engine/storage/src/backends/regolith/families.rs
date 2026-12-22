@@ -147,7 +147,7 @@ const fn family(start: &'static [u8], entity: &'static [Part], class: Class) -> 
 /// stable as a key grows: a key still shorter than one of the longer starts
 /// falls to the shorter family, which names no entity in so few bytes (`b`
 /// names none, and `d/` needs six).
-static FAMILIES: [Family; 26] = [
+static FAMILIES: [Family; 27] = [
     // Block merge markers: decision keys, not blocks.
     family(b"bm", &[], Class::Ordinary),
     // Blocks, keyed by the CID of their bytes (`keys::BlockstoreKey`).
@@ -163,9 +163,11 @@ static FAMILIES: [Family; 26] = [
     family(b"fp", &[], Class::ContentAddressed(Shape::Part)),
     // Pieces and piece lists, keyed by the CID of their bytes
     // (`stores::piece_keys`, `stores::piece_store`). Content addressed: a piece
-    // never changes. `f` is no namespace's byte, so a piece key is in no
-    // namespace a dump or a statistic traverses (`stores::prolly_nodes`).
+    // and a list never change. `f` and `l` are no namespace's byte, so a piece
+    // key is in no namespace a dump or a statistic traverses
+    // (`stores::prolly_nodes`).
     family(b"f", &[], Class::ContentAddressed(Shape::Cid)),
+    family(b"l", &[], Class::ContentAddressed(Shape::Cid)),
     // The arrival journal: one collection's head, rows and once keys.
     family(b"s/arrival/", &[], Class::Log),
     // Durable view outcome batches, action ownership, and parked cleanup.

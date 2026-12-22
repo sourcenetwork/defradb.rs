@@ -10,7 +10,7 @@
 use std::fmt;
 
 use cid::Cid;
-use pieces::{PieceHash, ValueId};
+use pieces::{ListRoot, ValueId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::Result;
@@ -21,7 +21,7 @@ pub enum BlobBody {
     /// Every byte, for a value small enough to store beside the document.
     Inline(Vec<u8>),
     /// The root of the value's piece list, a locator the bytes are fetched by.
-    Pieces(PieceHash),
+    Pieces(ListRoot),
     /// The identity alone, which is all a block carries: the bytes are
     /// elsewhere, inline beside the document or behind the pieces.
     Identity,
@@ -33,7 +33,7 @@ pub enum BlobBody {
 pub enum BlobValueError {
     /// A CID that carries no BLAKE3 value hash: another codec, or another
     /// multihash.
-    #[error("CID {0} does not name a blob: a hash is a CIDv1 with the raw codec and a BLAKE3-256 multihash")]
+    #[error("CID {0} does not name a blob: a hash is a CIDv1 with the raw codec (or the DAG-CBOR codec for pieces) and a BLAKE3-256 multihash")]
     NotBlobHash(String),
     /// Inline bytes that do not hash to the value's `hash`.
     #[error("blob bytes do not hash to {hash}")]
@@ -170,7 +170,7 @@ impl BlobValue {
             (None, Some(pieces)) => {
                 let root = cid_of(pieces)?;
                 BlobBody::Pieces(
-                    PieceHash::from_cid(&root)
+                    ListRoot::from_cid(&root)
                         .map_err(|_| BlobValueError::NotBlobHash(root.to_string()))?,
                 )
             }
@@ -208,7 +208,7 @@ impl BlobValue {
     }
 
     /// The root of the value's piece list, for a value cut into pieces.
-    pub fn pieces_root(&self) -> Option<PieceHash> {
+    pub fn pieces_root(&self) -> Option<ListRoot> {
         match &self.body {
             BlobBody::Pieces(root) => Some(*root),
             BlobBody::Inline(_) | BlobBody::Identity => None,
@@ -342,7 +342,7 @@ impl<'de> Deserialize<'de> for BlobValue {
         let body = match (bytes, pieces) {
             (Some(bytes), None) => BlobBody::Inline(bytes),
             (None, Some(pieces)) => {
-                let root = PieceHash::from_cid(&pieces).map_err(|_| {
+                let root = ListRoot::from_cid(&pieces).map_err(|_| {
                     serde::de::Error::custom(BlobValueError::NotBlobHash(pieces.to_string()))
                 })?;
                 BlobBody::Pieces(root)
@@ -399,7 +399,7 @@ mod tests {
 
     fn pieces() -> BlobValue {
         let inline = inline();
-        BlobValue::with_body(inline.id(), BlobBody::Pieces(PieceHash::of(b"talk.wav")))
+        BlobValue::with_body(inline.id(), BlobBody::Pieces(ListRoot::of(b"talk.wav")))
             .expect("a root names any value")
     }
 

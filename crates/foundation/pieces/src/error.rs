@@ -18,6 +18,9 @@ pub enum Error {
     /// A CID that does not address a piece: not raw codec, or not BLAKE3-256.
     #[error("CID {0} does not address a piece")]
     NotPieceCid(String),
+    /// A CID that does not address a piece list: not the DAG-CBOR codec, or not BLAKE3-256.
+    #[error("CID {0} does not address a piece list")]
+    NotListCid(String),
     /// A CID that does not name a value: not raw codec, not BLAKE3-256, or not
     /// the 32 bytes a value's digest is.
     #[error("CID {0} does not name a value")]

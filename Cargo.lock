@@ -2966,6 +2966,7 @@ dependencies = [
  "n0-future",
  "nuclei",
  "p2p",
+ "pieces",
  "prolly",
  "proptest",
  "query",

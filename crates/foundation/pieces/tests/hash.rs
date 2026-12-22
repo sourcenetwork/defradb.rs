@@ -3,7 +3,7 @@
 
 use cid::Cid;
 use multihash::Multihash;
-use pieces::{Error, PieceHash};
+use pieces::{Error, ListRoot, PieceHash};
 
 #[test]
 fn a_hash_is_the_documented_blake3_digest() {
@@ -110,6 +110,41 @@ fn a_cid_survives_a_text_round_trip() {
     assert_eq!(
         PieceHash::from_cid(&parsed),
         Ok(PieceHash::of(b"a piece to send to a peer"))
+    );
+}
+
+#[test]
+fn a_list_root_cid_addresses_its_root_again() {
+    for bytes in [b"".as_slice(), b"x", b"a list of pieces"] {
+        let root = ListRoot::of(bytes);
+        let cid = root.to_cid();
+        assert_eq!(cid.codec(), 0x71);
+        assert_eq!(cid.hash().code(), 0x1e);
+        assert_eq!(ListRoot::from_cid(&cid), Ok(root));
+    }
+}
+
+#[test]
+fn a_piece_cid_names_no_list_root() {
+    let piece = PieceHash::of(b"a piece").to_cid();
+    assert_eq!(
+        ListRoot::from_cid(&piece),
+        Err(Error::NotListCid(piece.to_string()))
+    );
+    let digest = Multihash::wrap(0x1e, PieceHash::of(b"a piece").as_bytes())
+        .expect("a 32-byte digest is a multihash");
+    for codec in [0x55u64, 0x70, 0x00] {
+        let cid = Cid::new_v1(codec, digest);
+        assert_eq!(
+            ListRoot::from_cid(&cid),
+            Err(Error::NotListCid(cid.to_string()))
+        );
+    }
+    let sha = Multihash::wrap(0x12, &[0u8; 32]).expect("a 32-byte digest is a multihash");
+    let cid = Cid::new_v1(0x71, sha);
+    assert_eq!(
+        ListRoot::from_cid(&cid),
+        Err(Error::NotListCid(cid.to_string()))
     );
 }
 

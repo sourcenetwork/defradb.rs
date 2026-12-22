@@ -73,6 +73,14 @@ impl ListRoot {
     pub fn to_cid(&self) -> Cid {
         to_cid_with(LIST_CODEC, &self.0)
     }
+
+    /// The list root a CID addresses, refusing any other CID: a piece's CID
+    /// names a piece, not a list.
+    pub fn from_cid(cid: &Cid) -> Result<Self> {
+        let hash = digest_from_cid_with(cid, LIST_CODEC)
+            .ok_or_else(|| Error::NotListCid(cid.to_string()))?;
+        Ok(Self(hash))
+    }
 }
 
 impl fmt::Display for ListRoot {
@@ -101,8 +109,14 @@ pub(crate) fn to_cid_with(codec: u64, hash: &[u8; 32]) -> Cid {
 /// The digest a CID addresses, or none: a CID of another codec, multihash or
 /// width addresses nothing this crate holds.
 pub(crate) fn digest_from_cid(cid: &Cid) -> Option<[u8; 32]> {
+    digest_from_cid_with(cid, RAW_CODEC)
+}
+
+/// The digest a CID addresses when its codec is `codec`, or none: a CID of
+/// another codec, multihash or width addresses nothing this crate holds.
+pub(crate) fn digest_from_cid_with(cid: &Cid, codec: u64) -> Option<[u8; 32]> {
     let digest = cid.hash();
-    if cid.codec() != RAW_CODEC || digest.code() != BLAKE3_256 {
+    if cid.codec() != codec || digest.code() != BLAKE3_256 {
         return None;
     }
     digest.digest().try_into().ok()
