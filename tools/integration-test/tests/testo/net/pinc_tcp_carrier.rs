@@ -29,13 +29,13 @@ fn on(node: &str) -> Common {
     }
 }
 
-/// A hub with one TCP listener, listing db0 and db1. Its carrier ticket is
+/// A hub with one TCP listener, listing db0, db1 and db2. Its carrier ticket is
 /// captured as `hub_tcp` and its peer id as `hub_peer`; no scenario names its
 /// UDP ticket, so none of them reaches it that way.
 fn start_hub() -> Actions {
     StartCliHub {
         name: "hub".into(),
-        members: vec![1, 2],
+        members: vec![1, 2, 3],
         tcp: true,
         common: Common {
             capture: captures([("hub_tcp", "/addresses/0"), ("hub_peer", "/peerId")]),
@@ -59,11 +59,11 @@ fn node(index: u8) -> Actions {
     .into()
 }
 
-/// db0 and db1 add and subscribe to `Users`, db0 creates John, and db1 ends
-/// with `expected`.
-fn replicate(expected: serde_json::Value) -> Vec<Actions> {
+/// db0 and `to` add and subscribe to `Users`, db0 creates John, and `to` gets
+/// him.
+fn replicate(to: &str) -> Vec<Actions> {
     let mut actions = Vec::new();
-    for db in ["db0", "db1"] {
+    for db in ["db0", to] {
         actions.push(
             AddCollection {
                 sdl: "type Users { name: String }".into(),
@@ -91,13 +91,13 @@ fn replicate(expected: serde_json::Value) -> Vec<Actions> {
         .into(),
         Request {
             request: "query { Users { name } }".into(),
-            expected_data: expected,
+            expected_data: json!({ "Users": [{ "name": "John" }] }),
             common: Common {
                 eventually: Some(Eventually {
                     timeout_millis: Some(REPLICATION_TIMEOUT_MS),
                     ..Default::default()
                 }),
-                ..on("db1")
+                ..on(to)
             },
             ..Default::default()
         }
@@ -106,12 +106,14 @@ fn replicate(expected: serde_json::Value) -> Vec<Actions> {
     actions
 }
 
-/// db1 reaches db0 by peer id alone: the hub's relay finds it.
-fn by_peer_id() -> Actions {
+/// `from` dials db0 by peer id alone, which only the hub's relay can find;
+/// with `expected_error` the dial fails.
+fn by_peer_id(from: &str, expected_error: Option<&str>) -> Actions {
     ConnectPeers {
         target: "db0".into(),
         by_id: true,
-        common: on("db1"),
+        expected_error: expected_error.map(Into::into),
+        common: on(from),
         ..Default::default()
     }
     .into()
@@ -121,8 +123,8 @@ fn by_peer_id() -> Actions {
 #[mantra_macros::req_test("defra.cli.hub.tcp")]
 fn a_node_with_only_a_tcp_hub_ticket_replicates_through_it() {
     let mut actions: Vec<Actions> = vec![start_hub(), node(0), node(1)];
-    actions.push(by_peer_id());
-    actions.extend(replicate(json!({ "Users": [{ "name": "John" }] })));
+    actions.push(by_peer_id("db1", None));
+    actions.extend(replicate("db1"));
     // The hub served the streams itself: a document that arrived over UDP
     // alone would leave this at zero.
     actions.push(
@@ -135,15 +137,18 @@ fn a_node_with_only_a_tcp_hub_ticket_replicates_through_it() {
     TestCase::from_actions(actions).execute();
 }
 
-/// The control: a node naming the hub at a TCP address nothing listens on
-/// starts but receives no document. The failure is the carrier's doing: it is
-/// the node's only route to the hub.
+/// The control: db1 names the hub at a TCP address nothing listens on, its
+/// only route to the hub. It starts, but no hub confirms its topic join and it
+/// cannot dial db0, while db2, naming the live carrier, gets the document. So
+/// when db1 is queried the hub has already carried the document once, and
+/// db1's missing copy is not one still on its way.
 #[test]
 #[mantra_macros::req_test("defra.cli.hub.tcp")]
 fn a_dead_tcp_ticket_carries_nothing() {
     let mut actions = vec![
         start_hub(),
         node(0),
+        node(2),
         NewNode {
             network: true,
             pinc_hubs: vec![Text::concat([
@@ -156,14 +161,32 @@ fn a_dead_tcp_ticket_carries_nothing() {
         }
         .into(),
     ];
-    let mut replication = replicate(json!({ "Users": [] }));
-    for action in &mut replication {
-        if let Actions::AddCollectionSubscription(subscription) = action {
-            if subscription.common.node.as_deref() == Some("db1") {
-                subscription.expected_error = Some("no pinc hub confirmed".into());
-            }
+    actions.extend([
+        by_peer_id("db1", Some("failed to connect")),
+        AddCollection {
+            sdl: "type Users { name: String }".into(),
+            common: on("db1"),
+            ..Default::default()
         }
-    }
-    actions.extend(replication);
+        .into(),
+        AddCollectionSubscription {
+            collections: vec!["Users".into()],
+            expected_error: Some("no pinc hub confirmed".into()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        by_peer_id("db2", None),
+    ]);
+    actions.extend(replicate("db2"));
+    actions.push(
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [] }),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    );
     TestCase::from_actions(actions).execute();
 }

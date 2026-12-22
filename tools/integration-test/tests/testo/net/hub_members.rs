@@ -49,7 +49,8 @@ fn hubs(relay: bool) -> [Actions; 2] {
     [hub("hub", vec![1, 2], relay), hub("side", vec![3], false)]
 }
 
-/// What db2 names where `hub` does not list it: `hub`, and `side` to start.
+/// What db2 names where `hub` does not list it: `hub`, and `side` to join its
+/// topics.
 const WITH_SIDE: &[&str] = &["hub", "side"];
 
 /// Node `dbN`, with peer key seed N + 1, naming `hubs`.
@@ -193,7 +194,7 @@ fn a_closed_hub_carries_no_document_to_a_node_it_does_not_list() {
 }
 
 /// The control: through the same hub, open, db2 gets the document too.
-/// db2 names only `hub` here, as it needs no `side` to start.
+/// db2 names only `hub` here, as it needs no `side` to join its topics.
 #[test]
 #[mantra_macros::req_test("defra.cli.hub.members")]
 fn an_open_hub_carries_a_document_to_every_node() {
