@@ -53,12 +53,13 @@
 \* ViewPush::of_version (inline within VIEW_PUSH_INLINE_BUDGET, else its
 \* header alone) and following PushLogRequest in
 \* crates/database/p2p/src/message/pushlog.rs. Commit is a build page's
-\* commit in crates/database/db/src/view/paged.rs fill_groups, handing the
-\* versions it wrote to crates/database/db/src/view/push.rs
-\* DB::send_view_versions, which is also Leave's send check (an ineligible
-\* view sends nothing), and on to
+\* commit in crates/database/db/src/view/paged.rs fill_groups, whose commit
+\* callback hands the versions it wrote to crates/database/db/src/view/push.rs
+\* DB::queue_view_versions and on to
 \* crates/surfaces/p2p-adapter/src/view_push/sender.rs ViewPusher::send,
-\* which pushes to replicators and broadcasts on the view's topic. Arrive is
+\* which checks the view is still eligible (DB::view_versions_send, Leave's
+\* send check: an ineligible view sends nothing), then pushes to
+\* replicators and broadcasts on the view's topic. Arrive is
 \* crates/surfaces/p2p-adapter/src/view_push/receiver.rs
 \* ViewPushReceiver::receive, judged by DB::view_push_arrival, with every
 \* block checked before anything is stored by
