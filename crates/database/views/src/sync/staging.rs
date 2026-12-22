@@ -20,10 +20,12 @@ use storage::keys::view::ViewStagingKey;
 use super::received::ReceivedVersion;
 use crate::error::{Error, Result};
 
-/// What a marker holds: the peer that brings the version in, and the
-/// version's header bytes.
+/// What a marker holds: the view's collection ID, which peers name it by,
+/// the peer that brings the version in, and the version's header bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StagedMarker {
+    /// The view's collection ID.
+    pub collection: String,
     /// The peer the version's items are fetched from first: its pusher.
     pub peer: String,
     /// The version's header bytes.
@@ -31,28 +33,39 @@ pub struct StagedMarker {
 }
 
 impl StagedMarker {
-    /// The marker's value: the peer's length as two big-endian bytes, the
-    /// peer, then the header.
+    /// The marker's value: the collection ID and the peer, each after its
+    /// length as two big-endian bytes, then the header.
     pub fn encode(&self) -> Vec<u8> {
-        let peer = self.peer.as_bytes();
-        let len = u16::try_from(peer.len()).unwrap_or(u16::MAX);
-        let mut bytes = Vec::with_capacity(2 + peer.len() + self.header.len());
-        bytes.extend_from_slice(&len.to_be_bytes());
-        bytes.extend_from_slice(&peer[..usize::from(len)]);
+        let mut bytes =
+            Vec::with_capacity(4 + self.collection.len() + self.peer.len() + self.header.len());
+        for text in [&self.collection, &self.peer] {
+            let text = text.as_bytes();
+            let len = u16::try_from(text.len()).unwrap_or(u16::MAX);
+            bytes.extend_from_slice(&len.to_be_bytes());
+            bytes.extend_from_slice(&text[..usize::from(len)]);
+        }
         bytes.extend_from_slice(&self.header);
         bytes
     }
 
     /// Reads back what [`StagedMarker::encode`] wrote.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let (len, rest) = bytes.split_first_chunk::<2>()?;
-        let len = usize::from(u16::from_be_bytes(*len));
-        let peer = std::str::from_utf8(rest.get(..len)?).ok()?.to_owned();
+        let (collection, rest) = read_text(bytes)?;
+        let (peer, rest) = read_text(rest)?;
         Some(Self {
+            collection,
             peer,
-            header: rest[len..].to_vec(),
+            header: rest.to_vec(),
         })
     }
+}
+
+/// A text after its length as two big-endian bytes, and what follows it.
+fn read_text(bytes: &[u8]) -> Option<(String, &[u8])> {
+    let (len, rest) = bytes.split_first_chunk::<2>()?;
+    let len = usize::from(u16::from_be_bytes(*len));
+    let text = std::str::from_utf8(rest.get(..len)?).ok()?.to_owned();
+    Some((text, &rest[len..]))
 }
 
 /// A staged version as the store holds it.
@@ -81,9 +94,8 @@ impl Staged {
     /// Whether every item the header's output count names is held
     /// (`ViewPush`'s `Admit` guard).
     pub fn is_whole(&self) -> bool {
-        (0..self.header.count).all(|index| {
-            u32::try_from(index).is_ok_and(|index| self.items.contains_key(&index))
-        })
+        (0..self.header.count)
+            .all(|index| u32::try_from(index).is_ok_and(|index| self.items.contains_key(&index)))
     }
 
     /// The version, ready to admit, once whole.
