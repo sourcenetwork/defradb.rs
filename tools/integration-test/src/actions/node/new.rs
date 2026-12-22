@@ -147,6 +147,12 @@ pub struct NewNode {
     /// in place of the default limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiled_query_cache_bytes: Option<u64>,
+    /// A Rust node whose first compiled-query round waits at the test's gate until the job task
+    /// begins stopping, so the round is still in flight when the node closes; every later round
+    /// passes at once. `WaitCompiledQueryHeld` waits for a round to reach the gate, a `Close` is what
+    /// lets it go, and `ExpectHeldCompiledQueryRan` checks it ran.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compiled_query_gate: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_dir: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -390,6 +396,7 @@ impl Op for NewNode {
         probe.compiled_queries = None;
         probe.compiled_query_sharing = None;
         probe.compiled_query_cache_bytes = None;
+        probe.compiled_query_gate = false;
         probe.query_max_join_rows = None;
         probe.query_max_fragment_nesting = None;
         probe.own_process = false;
@@ -592,6 +599,10 @@ impl Op for NewNode {
             compiled_queries: self.compiled_queries,
             compiled_query_sharing: self.compiled_query_sharing,
             compiled_query_cache_bytes: self.compiled_query_cache_bytes,
+            compiled_query_gate: self
+                .compiled_query_gate
+                .then(crate::compiled_query_gate::TestCompiledQueryGate::default)
+                .map(std::sync::Arc::new),
             max_join_rows: self.query_max_join_rows,
             max_fragment_nesting: self.query_max_fragment_nesting,
             vera: Self::shared_vera(state)?,

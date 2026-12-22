@@ -163,6 +163,8 @@ pub struct NodeSpec {
     pub compiled_query_sharing: Option<bool>,
     /// The on-disk limit of the compiled queries; `None` keeps the default.
     pub compiled_query_cache_bytes: Option<u64>,
+    /// The gate every compiled-query round passes before it runs.
+    pub compiled_query_gate: Option<Arc<crate::compiled_query_gate::TestCompiledQueryGate>>,
     /// An in-process node serving these stream protocols, in place of the
     /// one `network` starts.
     pub stream: Option<crate::actions::stream::StreamNodeSpec>,
@@ -325,6 +327,7 @@ impl NodeSpec {
             || self.write_validator.is_some()
             || self.replication_filter.is_some()
             || self.merge_hold.is_some()
+            || self.compiled_query_gate.is_some()
             || self.relay_hub
             || self.without_hub
             || self.pinc_bind.is_some()
@@ -802,6 +805,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     if let Some(bytes) = spec.compiled_query_cache_bytes {
         builder = builder.with_compiled_query_cache_bytes(bytes);
+    }
+    if let Some(gate) = &spec.compiled_query_gate {
+        builder = builder.with_compiled_query_gate(gate.clone());
     }
     if spec.max_join_rows.is_some() || spec.max_fragment_nesting.is_some() {
         let mut limits = query::QueryLimits::default();

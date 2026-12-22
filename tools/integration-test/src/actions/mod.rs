@@ -268,6 +268,8 @@ client_actions! {
         ReleaseCommit,
         Purge,
         WaitMergeHeld,
+        WaitCompiledQueryHeld,
+        ExpectHeldCompiledQueryRan,
         ExpectHeldMergesEnded,
         ReleaseMerges,
         SaveDocs,
