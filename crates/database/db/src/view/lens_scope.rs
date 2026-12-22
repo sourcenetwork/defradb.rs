@@ -1,12 +1,14 @@
 //! A view's lens declares its scope: `AddView` refuses a module that declares
 //! an unknown scope, or `Fn` without a `group` export, and warns of a lens that
-//! mixes `Fn` in a way the view cannot group by.
+//! mixes `Fn` in a way the view cannot group by. The check is
+//! [`views::grouping::check_view_lenses`]; this runs it in the view's
+//! transaction and owes the warning to its commit.
 
-use lens::{TransformId, TransformStore};
+use lens::TransformStore;
 use schema::CollectionVersion;
 use storage::corekv::OnCommit;
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::txn::DbTxn;
 use crate::DB;
 
@@ -21,41 +23,26 @@ impl DB {
         views: &[CollectionVersion],
         lenses: &dyn TransformStore,
     ) -> Result<()> {
-        let mut warnings = Vec::new();
-        for view in views {
-            let transforms = [&view.query, &view.downsample_source]
-                .into_iter()
-                .filter_map(|source| source.as_ref()?.transform.as_ref());
-            for transform in transforms {
-                let id = TransformId::new(transform.as_str());
-                let modules = lenses
-                    .module_scopes(&id)
-                    .await
-                    .map_err(Error::ViewLensScope)?;
-                let scope = lens::pipeline_scope(&id, &modules).map_err(Error::ViewLensScope)?;
-                if !scope.fn_mix.is_empty() {
-                    warnings.push((view.name.clone(), scope.fn_mix));
-                }
-            }
-        }
-        if !warnings.is_empty() {
+        let mixes = views::grouping::check_view_lenses(views, lenses).await?;
+        if !mixes.is_empty() {
             txn.on_commit(OnCommit::Sync(Box::new(move || {
-                for (view, positions) in &warnings {
-                    warn_fn_mix(view, positions);
-                }
+                mixes.iter().for_each(views::grouping::warn_fn_mix);
             })))?;
         }
         Ok(())
     }
-}
 
-fn warn_fn_mix(view: &str, positions: &[usize]) {
-    let positions = positions
-        .iter()
-        .map(usize::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    tracing::warn!(
-        "view {view} is refreshed in full: lens modules {positions} declare Fn in a mix the view cannot group by, so it is All scope"
-    );
+    /// Reads the scope of view `name`'s definition received from a peer, with
+    /// stored select `query` and lens `transform`, once its lens is local.
+    pub async fn read_received_view_scope(
+        &self,
+        name: &str,
+        query: &serde_json::Value,
+        transform: Option<&str>,
+    ) -> Result<views::grouping::ViewScope> {
+        Ok(
+            views::grouping::read_received_view(name, query, transform, self.lens_store().as_ref())
+                .await?,
+        )
+    }
 }
