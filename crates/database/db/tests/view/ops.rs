@@ -317,3 +317,33 @@ fn a_refused_inactive_selection_keeps_the_previous_action_record() {
         assert_eq!(db.list_actions().await.unwrap(), before);
     }).unwrap();
 }
+
+/// A view's collection is created with the vector index checks a collection's
+/// is, by whoever creates it: `AddView` runs them first, and a caller that
+/// creates the view collections itself reaches the same refusal.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann_merge_bounded")]
+fn a_view_collection_with_an_index_one_insert_outgrows_is_refused_whoever_creates_it() {
+    workers::block_on(async {
+        let db = open().await;
+        let context = defra_core::RequestContext::ambient();
+        db.add_collection(&context, ORDERS_SDL).await.unwrap();
+        let mut view = materialized("Embedded");
+        let mut sdl = query::parse_sdl(
+            r#"type Embedded {
+                total: Int
+                embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 1536, diskann: {metric: COSINE, R: 1024, m: 768}})
+            }"#,
+        )
+        .unwrap()
+        .remove(0);
+        sdl.query = view.query.take();
+        let error = db
+            .create_view_collections_as(&context, vec![sdl], None, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("lower R or m"), "{error}");
+        assert!(db.get_collection("Embedded").unwrap().is_none());
+    })
+    .unwrap();
+}

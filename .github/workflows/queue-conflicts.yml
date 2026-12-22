@@ -93,7 +93,7 @@ jobs:
               const gates = await passed('ci.yml', sha, 'Merge gate');
               const trees = [];
               for (const gate of gates) {
-                const notes = await github.paginate(github.rest.checks.listAnnotations, { owner, repo, check_run_id: gate.id });
+                const notes = await github.paginate(github.rest.checks.listAnnotations, { owner, repo, check_run_id: gate.id, per_page: 100 });
                 trees.push(...notes.filter((a) => a.title === 'Heavy suite passed').map((a) => a.message.replace(/^tree /, '')));
               }
               return trees;

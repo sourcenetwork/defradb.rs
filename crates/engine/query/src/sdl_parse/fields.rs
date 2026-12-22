@@ -882,6 +882,15 @@ impl<'a> SdlParser<'a> {
                                 block.resident_codes = Some(*resident);
                                 continue;
                             }
+                            "codesOnly" => {
+                                let SchemaValue::Boolean(codes_only) = value else {
+                                    return Err(QueryError::parse(format!(
+                                        "@index vector {member} codesOnly must be a boolean"
+                                    )));
+                                };
+                                block.codes_only = Some(*codes_only);
+                                continue;
+                            }
                             "R" => &mut block.r,
                             "lBuild" => &mut block.l_build,
                             "lSearch" => &mut block.l_search,
