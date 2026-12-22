@@ -190,6 +190,7 @@ fn sync_documents_brings_the_views_output_to_a_view_only_peer() {
 
 #[test]
 #[mantra_macros::req_test("defra.view.sync.pull.absence")]
+#[mantra_macros::req_test("defra.view.sync.admission.existence")]
 fn a_pull_after_the_producer_drops_a_group_completes() {
     let mut actions = producer_and_view_only_peer();
     actions.extend([

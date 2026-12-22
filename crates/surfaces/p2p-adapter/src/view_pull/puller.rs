@@ -38,6 +38,10 @@ const WALK_FRONTIER: NonZeroUsize = NonZeroUsize::new(64).expect("64 is not zero
 /// history further down.
 const MAX_ANCESTRY_ROUNDS: usize = 64;
 
+/// How long a call waits before asking its peers again once none of them
+/// completed a pull.
+const RETRY_DELAY: Duration = Duration::from_millis(250);
+
 /// What one pull from one peer did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PeerPull {
@@ -76,9 +80,10 @@ impl ViewPuller {
         .await
     }
 
-    /// `SyncDocuments` naming the view `view`: pulls from `peers` in turn
-    /// until one pull completes, within `timeout`. A call whose time runs out
-    /// keeps what it admitted, and fails only if it admitted nothing.
+    /// `SyncDocuments` naming the view `view`: pulls from `peers` in turn,
+    /// round after round, until one pull completes, within `timeout`. A call
+    /// whose time runs out keeps what it admitted, and fails only if it
+    /// admitted nothing (`defra.view.sync.pull.sync_documents`).
     pub async fn sync(
         &self,
         view: &PulledView,
@@ -97,23 +102,30 @@ impl ViewPuller {
         }
         let deadline = web_time::Instant::now() + timeout;
         let mut admitted = 0;
-        for peer in peers {
+        'rounds: loop {
+            for peer in &peers {
+                let remaining = deadline.saturating_duration_since(web_time::Instant::now());
+                if remaining.is_zero() {
+                    break 'rounds;
+                }
+                match p2p::rt::time::timeout(remaining, self.pull_from(peer, view)).await {
+                    Ok(Ok(pull)) => {
+                        admitted += pull.admitted;
+                        if pull.complete {
+                            return Ok(());
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        tracing::debug!(%peer, view = name, %error, "view pull from peer failed");
+                    }
+                    Err(_) => break 'rounds,
+                }
+            }
             let remaining = deadline.saturating_duration_since(web_time::Instant::now());
             if remaining.is_zero() {
                 break;
             }
-            match p2p::rt::time::timeout(remaining, self.pull_from(&peer, view)).await {
-                Ok(Ok(pull)) => {
-                    admitted += pull.admitted;
-                    if pull.complete {
-                        return Ok(());
-                    }
-                }
-                Ok(Err(error)) => {
-                    tracing::debug!(%peer, view = name, %error, "view pull from peer failed");
-                }
-                Err(_) => break,
-            }
+            p2p::rt::time::sleep(RETRY_DELAY.min(remaining)).await;
         }
         if admitted > 0 {
             return Ok(());
@@ -281,6 +293,7 @@ impl Run<'_> {
         let mut fetched: Vec<(Cid, Vec<u8>)> = Vec::new();
         let mut headers: Vec<(Cid, GroupHeader)> = Vec::new();
         let mut unavailable = BTreeSet::new();
+        let mut compared = false;
         for _ in 0..MAX_ANCESTRY_ROUNDS {
             let missing: Vec<Cid> = self
                 .missing(Arc::clone(&versions), Arc::new(headers.clone()))
@@ -289,6 +302,7 @@ impl Run<'_> {
                 .filter(|cid| !unavailable.contains(&cid.to_bytes()))
                 .collect();
             if missing.is_empty() {
+                compared = true;
                 break;
             }
             let got = self.walk.fetch_blocks(missing.clone()).await?;
@@ -311,6 +325,12 @@ impl Run<'_> {
                     }
                 }
             }
+        }
+        if !compared || !unavailable.is_empty() {
+            // The versions are admitted without the history this peer did not
+            // give, so the call asks its other peers too
+            // (`defra.view.sync.admission.ancestry_fetch`).
+            self.result.complete = false;
         }
         let db = Arc::clone(&self.puller.db);
         let (view, definition) = (self.view, self.definition.to_string());
