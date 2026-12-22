@@ -106,7 +106,7 @@ function gateEnv(outputs: Scope): Record<string, string> {
     C_API: "success",
     OPENAPI_SNAPSHOT: fastJob,
     LINT: fastJob,
-    UNIT_TESTS: fullJob,
+    UNIT_TESTS: labelled("unit_tests"),
     GO_DEFRADB: asked("go"),
     GO_CONVERT: labelled("go_convert"),
     BUILD_BINARIES: asked("binaries"),
@@ -260,7 +260,7 @@ test("ci:full asks for everything and ci:<job> for one job", async () => {
   const full = await scope("pull_request", [], { labels: ["ci:full"] });
   expect(full.heavy).toBe("true");
   const labelled = JSON.parse(full.run);
-  for (const job of ["feature_checks", "feature_tests", "wasm", "car_format", "lean", "conformance", "integration"]) {
+  for (const job of ["unit_tests", "feature_checks", "feature_tests", "wasm", "car_format", "lean", "conformance", "integration"]) {
     expect(labelled[job]).toBe(true);
   }
   expect(full.testo_clients).toBe("in-process,in-process-secondary-index,rust-http,go-http,cli,legacy");
@@ -271,7 +271,7 @@ test("ci:full asks for everything and ci:<job> for one job", async () => {
   expect(one.wasm).toBe(true);
   // The cheap CAR check runs for every pull request.
   expect(one.car_format).toBe(true);
-  for (const job of ["feature_checks", "feature_tests", "lean", "conformance", "integration", "go_convert"]) {
+  for (const job of ["unit_tests", "feature_checks", "feature_tests", "lean", "conformance", "integration", "go_convert"]) {
     expect(one[job]).toBe(false);
   }
   // A narrow label runs no tree jobs: no in-process testo, no binaries.
@@ -281,6 +281,7 @@ test("ci:full asks for everything and ci:<job> for one job", async () => {
 
 test("a ci:<job> label runs that job alone, with only the builds it needs", async () => {
   const cases: [string, string, Record<string, string>][] = [
+    ["ci:unit-test", "UNIT_TESTS", { testo: "false", go: "false", binaries: "false" }],
     ["ci:wasm", "WASM", { testo: "false", go: "false", binaries: "false" }],
     ["ci:lean", "LEAN", { testo: "false", go: "false", binaries: "false" }],
     ["ci:conformance", "CONFORMANCE", { testo: "false", go: "false", binaries: "true" }],
@@ -290,7 +291,7 @@ test("a ci:<job> label runs that job alone, with only the builds it needs", asyn
   ];
   for (const [label, job, builds] of cases) {
     const outputs = await scope("pull_request", [], { labels: [label] });
-    // Still a single pull request: no fast checks, unit tests, benchmark or native consumer.
+    // Still a single pull request: no fast checks, suite, benchmark or native consumer.
     expect(outputs.single).toBe("true");
     for (const name of ["fast", "code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
     for (const [name, value] of Object.entries(builds)) expect(outputs[name]).toBe(value);
