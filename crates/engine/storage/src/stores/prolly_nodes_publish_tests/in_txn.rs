@@ -6,7 +6,8 @@ use std::sync::Arc;
 use prolly::{tree::DEFAULT_TARGET, Store as _, Tree};
 
 use super::{
-    entries, entry, leaf, node_keys, publish, stored, sweep, tree_roots, ProllyNodes, TREE,
+    entries, entry, leaf, node_keys, order_key, publish, stored, sweep, tree_roots, ProllyNodes,
+    TREE,
 };
 use crate::backends::RegolithStore;
 use crate::corekv::{
@@ -453,6 +454,35 @@ fn a_publication_taken_before_a_removal_cannot_bring_the_roots_back() {
             .contains("stale publication"));
 
         assert_eq!(stored_roots(&store).await, None, "the tree stays removed");
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.prolly.publish.order")]
+fn a_stored_order_of_another_length_fails_the_publication() {
+    workers::block_on(async {
+        // One byte short, one over, and nothing like an order.
+        for stored in [&[1u8; 23][..], &[1u8; 25][..], &[1u8][..]] {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let mut nodes = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
+            let tree = build(&mut nodes, 0).await;
+            let mut txn = crate::corekv::Store::new_txn(&*store, false).await.unwrap();
+            txn.set(&order_key(TREE), stored).await.unwrap();
+            txn.commit().await.unwrap();
+
+            let error = nodes
+                .publish(TREE, &[tree.root().unwrap()])
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{error:?}").contains("the stored publication order is malformed"),
+                "{} bytes: {error:?}",
+                stored.len()
+            );
+            assert_eq!(stored_roots(&store).await, None, "nothing was published");
+            assert!(node_keys(&store).await.is_empty(), "no node was stored");
+        }
     })
     .unwrap()
 }

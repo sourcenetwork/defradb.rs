@@ -35,6 +35,18 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/engine/storage/src/stores/prolly_nodes_publish_tests/in_txn.rs a_publication_taken_before_a_committed_one_cannot_put_its_roots_back, overlapping_publications_commit_in_the_order_they_were_taken, a_publication_taken_before_a_removal_cannot_bring_the_roots_back",
     },
     Property {
+        // The order is two fixed-width big-endian numbers; the proof's bytes
+        // are a list of naturals, and `Publication::stage` writes it with
+        // `to_be_bytes`. The ordering over time is the TLA row above.
+        family: "Prolly tree node store and cache",
+        name: "decode_encode / encode_injective / decode_refuses_other_length / decode_refuses_short_and_long / other_handle_never_stale / same_handle_stale_iff: the order stored beside a tree's roots reads back as written, only 24 bytes are an order, and a publication is stale only against its own handle's later generation",
+        axis: Lean,
+        anchor: "crates/engine/storage/src/stores/prolly_nodes/publish.rs Publication::stage, Publication::refuse_stale",
+        model_ref: "PublicationOrder (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/storage/src/stores/prolly_nodes_publish_tests/in_txn.rs a_stored_order_of_another_length_fails_the_publication, a_publication_of_another_handle_or_a_restart_replaces_the_list",
+    },
+    Property {
         // A sweep marks once from a snapshot, outside any transaction, and
         // keeps those marks across its pages; before each page it marks what
         // newer roots add from a fresh snapshot. A sweep's candidates are one

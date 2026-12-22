@@ -10,10 +10,11 @@
 \*
 \* What can happen: a transaction that commits replaces the stored root list
 \* with its publication's roots, and stores that publication's number beside
-\* them, in the same commit. A stage reads the stored number in the same
-\* validated read as the list, so a commit that raced it makes the transaction
-\* stage again against the new list. With StaleCheck on, a stage that finds a
-\* number above its own fails and the caller never calls `published`.
+\* them, in the same commit. A stage reads the stored number and the list,
+\* both validated in the same transaction, so a commit that raced it makes the
+\* transaction stage again against the new list. With StaleCheck on, a stage
+\* that finds a number above its own fails and the caller never calls
+\* `published`.
 \*
 \* What must never happen: the stored root list belongs to a publication taken
 \* before one that already committed (ListIsNewest). Then the newer roots would
