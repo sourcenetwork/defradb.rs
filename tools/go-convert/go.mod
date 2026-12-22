@@ -3,14 +3,19 @@ module github.com/sourcenetwork/defradb-rs/tools/go-convert
 go 1.26.10
 
 require (
+	github.com/cosmos/cosmos-db v1.1.3
 	github.com/dgraph-io/badger/v4 v4.9.6
 	github.com/fxamacker/cbor/v2 v2.9.3
 	github.com/ipfs/go-cid v0.6.2
 	github.com/klauspost/compress v1.18.7
 	github.com/libp2p/go-libp2p v0.48.0
 	github.com/multiformats/go-multihash v0.2.3
+	github.com/sourcenetwork/acp_core v0.8.2
 	github.com/sourcenetwork/defradb v1.2.0
 	github.com/sourcenetwork/immutable v0.3.0
+	github.com/sourcenetwork/raccoondb v0.2.1-0.20260514175348-017fdf639300
+	github.com/syndtr/goleveldb v1.0.1-0.20220721030215-126854af5e6d
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
@@ -103,7 +108,6 @@ require (
 	github.com/cometbft/cometbft-db v0.14.1 // indirect
 	github.com/consensys/gnark-crypto v0.19.2 // indirect
 	github.com/cosmos/btcutil v1.0.5 // indirect
-	github.com/cosmos/cosmos-db v1.1.3 // indirect
 	github.com/cosmos/cosmos-proto v1.0.0-beta.5 // indirect
 	github.com/cosmos/cosmos-sdk v0.53.5 // indirect
 	github.com/cosmos/go-bip39 v1.0.0 // indirect
@@ -318,7 +322,6 @@ require (
 	github.com/sirupsen/logrus v1.9.4 // indirect
 	github.com/skip-mev/block-sdk/v2 v2.1.5 // indirect
 	github.com/sourcegraph/conc v0.3.1-0.20240121214520-5f936abd7ae8 // indirect
-	github.com/sourcenetwork/acp_core v0.8.2 // indirect
 	github.com/sourcenetwork/corekv v0.3.3 // indirect
 	github.com/sourcenetwork/corekv/badger v0.3.2 // indirect
 	github.com/sourcenetwork/corekv/blockstore v0.3.1 // indirect
@@ -333,7 +336,6 @@ require (
 	github.com/sourcenetwork/goleveldb v0.0.0-20251217012629-27249d06b81b // indirect
 	github.com/sourcenetwork/graphql-go v0.7.10-0.20260603160416-fba12ae14d3b // indirect
 	github.com/sourcenetwork/lens/host-go v0.11.0 // indirect
-	github.com/sourcenetwork/raccoondb v0.2.1-0.20260514175348-017fdf639300 // indirect
 	github.com/sourcenetwork/raccoondb/v2 v2.0.0 // indirect
 	github.com/sourcenetwork/vera v0.4.1-0.20260827134642-8c1a760f2f83 // indirect
 	github.com/sourcenetwork/zanzi v0.3.1-0.20260731133738-53cb4f16fe3e // indirect
@@ -347,7 +349,6 @@ require (
 	github.com/stretchr/testify v1.12.1 // indirect
 	github.com/subosito/gotenv v1.6.0 // indirect
 	github.com/supranational/blst v0.3.18-0.20260925105459-4f72b303888f // indirect
-	github.com/syndtr/goleveldb v1.0.1-0.20220721030215-126854af5e6d // indirect
 	github.com/tendermint/go-amino v0.16.0 // indirect
 	github.com/tendermint/tendermint v0.35.9 // indirect
 	github.com/tetratelabs/wazero v1.9.0 // indirect
@@ -410,7 +411,6 @@ require (
 	google.golang.org/grpc v1.83.2 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
-	gopkg.in/yaml.v3 v3.0.1 // indirect
 	gotest.tools/v3 v3.5.2 // indirect
 	k8s.io/apimachinery v0.34.1 // indirect
 	lukechampine.com/blake3 v1.4.1 // indirect

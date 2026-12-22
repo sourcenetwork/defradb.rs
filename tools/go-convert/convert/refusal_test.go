@@ -2,12 +2,17 @@ package convert_test
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ipfs/go-cid"
+	"github.com/sourcenetwork/acp_core/pkg/auth"
+	"github.com/sourcenetwork/acp_core/pkg/runtime"
+	"github.com/sourcenetwork/acp_core/pkg/services"
+	acptypes "github.com/sourcenetwork/acp_core/pkg/types"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/immutable"
 
@@ -66,6 +71,125 @@ func TestAPlaceholderStoreIsRefused(t *testing.T) {
 				t.Fatalf("the refusal names no version: %v", err)
 			}
 		})
+	}
+}
+
+// TestAPoliciedCollectionWithoutItsPolicyIsRefused requires a store whose
+// policied collection's policy the node's document ACP store cannot give to be
+// refused, naming the collection and the policy: a node with no document ACP
+// store (one that ran on remote ACP), and one whose store does not hold the
+// policy (the plain fixture's store, which holds none, in its place).
+func TestAPoliciedCollectionWithoutItsPolicyIsRefused(t *testing.T) {
+	plain := extract(t, filepath.Join("..", "fixtures", "plain", "node.tar.zst"))
+	for name, want := range map[string]string{
+		"no document ACP store":      "keeps no local document ACP store",
+		"a store without the policy": "does not hold the policy",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join("..", "fixtures", "policied")
+			root := extract(t, filepath.Join(dir, "node.tar.zst"))
+			setSecret(t, dir)
+			acpStore := filepath.Join(root, "local_document_acp")
+			if err := os.RemoveAll(acpStore); err != nil {
+				t.Fatal(err)
+			}
+			if want == "does not hold the policy" {
+				if err := os.CopyFS(acpStore, os.DirFS(filepath.Join(plain, "local_document_acp"))); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			s, err := store.Open(root)
+			if err != nil {
+				t.Fatalf("open the fixture: %v", err)
+			}
+			defer s.Close()
+			_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
+			if err == nil {
+				t.Fatal("a policied collection converted without its policy")
+			}
+			for _, named := range []string{want, "collection Article", "under policy "} {
+				if !strings.Contains(err.Error(), named) {
+					t.Fatalf("the refusal does not say %q: %v", named, err)
+				}
+			}
+		})
+	}
+}
+
+// TestAnACPStoreWithoutItsLockIsRefused requires a document ACP store with no
+// LOCK file to be refused, saying what to do, and left without one: LevelDB
+// writes a LOCK file to open a store, even read-only.
+func TestAnACPStoreWithoutItsLockIsRefused(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "policied")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+	lock := filepath.Join(root, "local_document_acp", "acp-core.db", "LOCK")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+	_, err = convert.Run(s, discard{}, convert.Options{IncludeKeys: true})
+	if err == nil || !strings.Contains(err.Error(), "no LOCK file") ||
+		!strings.Contains(err.Error(), "start and stop the Go node") {
+		t.Fatalf("a document ACP store without its LOCK file: %v", err)
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatalf("the refusal wrote a LOCK file into the store: %v", err)
+	}
+}
+
+// TestAPolicyTheRustNodeRefusesIsRefusedFromTheStore requires a policy the Go
+// node accepted and the Rust node would refuse to be refused, before anything
+// is written, naming it and why, though no collection is under it: Go reads a
+// null description as none, the Rust node refuses it.
+func TestAPolicyTheRustNodeRefusesIsRefusedFromTheStore(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "policied")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+
+	manager, err := runtime.NewRuntimeManager(runtime.WithPersistentKV(filepath.Join(root, "local_document_acp")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal, err := acptypes.NewDIDPrincipal(ownerDID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := services.NewACPEngine(manager).CreatePolicy(
+		auth.InjectPrincipal(context.Background(), principal),
+		&acptypes.CreatePolicyRequest{
+			Policy:      "name: unused\ndescription: null\nresources:\n- name: note\n",
+			MarshalType: acptypes.PolicyMarshalingType_YAML,
+		})
+	if err != nil {
+		t.Fatalf("the Go node's ACP refused the policy: %v", err)
+	}
+	if err := manager.Terminate(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	defer s.Close()
+	var out bytes.Buffer
+	_, err = convert.Run(s, &out, convert.Options{IncludeKeys: true})
+	if err == nil {
+		t.Fatal("a policy the Rust node refuses converted")
+	}
+	want := "policy " + created.Record.Policy.Id + " is one the Rust node refuses: "
+	if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "policy.description: invalid type") {
+		t.Fatalf("the refusal does not say %q and why: %v", want, err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("the refusal wrote %d bytes", out.Len())
 	}
 }
 
@@ -400,39 +524,35 @@ func TestWriteFileRefusesAPathInsideTheStore(t *testing.T) {
 }
 
 // TestWriteFileRefusesASourceDirectorySynlinkedOutsideTheStore requires the
-// resolved source data and keys directories to be protected when they are
-// symlinks to directories outside the node root, and ordinary destinations
-// beside them to keep working.
+// resolved source data, keys and document ACP directories to be protected when
+// they are symlinks to directories outside the node root, and ordinary
+// destinations beside them to keep working.
 func TestWriteFileRefusesASourceDirectorySynlinkedOutsideTheStore(t *testing.T) {
 	dir := filepath.Join("..", "fixtures", "plain")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
 
 	base := t.TempDir()
-	externalData := filepath.Join(base, "data")
-	externalKeys := filepath.Join(base, "keys")
-	if err := os.Rename(filepath.Join(root, "data"), externalData); err != nil {
-		t.Fatalf("move the data directory outside the root: %v", err)
-	}
-	if err := os.Symlink(externalData, filepath.Join(root, "data")); err != nil {
-		t.Fatalf("symlink the data directory: %v", err)
-	}
-	if err := os.Rename(filepath.Join(root, "keys"), externalKeys); err != nil {
-		t.Fatalf("move the keys directory outside the root: %v", err)
-	}
-	if err := os.Symlink(externalKeys, filepath.Join(root, "keys")); err != nil {
-		t.Fatalf("symlink the keys directory: %v", err)
+	for _, name := range []string{"data", "keys", "local_document_acp"} {
+		if err := os.Rename(filepath.Join(root, name), filepath.Join(base, name)); err != nil {
+			t.Fatalf("move the %s directory outside the root: %v", name, err)
+		}
+		if err := os.Symlink(filepath.Join(base, name), filepath.Join(root, name)); err != nil {
+			t.Fatalf("symlink the %s directory: %v", name, err)
+		}
 	}
 
-	manifest := filepath.Join(externalData, "MANIFEST")
-	manifestBefore, err := os.ReadFile(manifest)
-	if err != nil {
-		t.Fatalf("read the manifest: %v", err)
-	}
-	peerKey := filepath.Join(externalKeys, "peer-key")
-	peerKeyBefore, err := os.ReadFile(peerKey)
-	if err != nil {
-		t.Fatalf("read the peer key: %v", err)
+	held := make(map[string][]byte)
+	for _, path := range []string{
+		filepath.Join(base, "data", "MANIFEST"),
+		filepath.Join(base, "keys", "peer-key"),
+		filepath.Join(base, "local_document_acp", "acp-core.db", "CURRENT"),
+	} {
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		held[path] = before
 	}
 
 	s, err := store.Open(root)
@@ -441,26 +561,19 @@ func TestWriteFileRefusesASourceDirectorySynlinkedOutsideTheStore(t *testing.T) 
 	}
 	defer s.Close()
 
-	for _, path := range []string{manifest, peerKey} {
+	for path, before := range held {
 		if _, err := convert.WriteFile(path, s, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err == nil {
 			t.Fatalf("a backup inside the symlinked source directory was written to %s", path)
 		} else if !strings.Contains(err.Error(), "inside the source store") {
 			t.Fatalf("the refusal for %s does not say why: %v", path, err)
 		}
-	}
-	manifestAfter, err := os.ReadFile(manifest)
-	if err != nil {
-		t.Fatalf("read the manifest after the refusal: %v", err)
-	}
-	if !bytes.Equal(manifestBefore, manifestAfter) {
-		t.Fatal("a refused write changed the store's manifest")
-	}
-	peerKeyAfter, err := os.ReadFile(peerKey)
-	if err != nil {
-		t.Fatalf("read the peer key after the refusal: %v", err)
-	}
-	if !bytes.Equal(peerKeyBefore, peerKeyAfter) {
-		t.Fatal("a refused write changed the store's peer key")
+		after, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s after the refusal: %v", path, err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatalf("a refused write changed %s", path)
+		}
 	}
 
 	outside := filepath.Join(base, "backup.car")
@@ -473,18 +586,18 @@ func TestWriteFileRefusesASourceDirectorySynlinkedOutsideTheStore(t *testing.T) 
 // behind: the file it was asked for does not exist afterwards, and one that was
 // already there is untouched.
 func TestARefusalWritesNoFile(t *testing.T) {
-	dir := filepath.Join("..", "fixtures", "policied")
+	dir := filepath.Join("..", "fixtures", "unique")
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
 	s, err := store.Open(root)
 	if err != nil {
-		t.Fatalf("open the policied fixture: %v", err)
+		t.Fatalf("open the unique fixture: %v", err)
 	}
 	defer s.Close()
 
 	out := filepath.Join(t.TempDir(), "backup.car")
 	if _, err := convert.WriteFile(out, s, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err == nil {
-		t.Fatal("the policied store converted")
+		t.Fatal("the unique fixture's store converted")
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Fatalf("a refused conversion left a file at %s: %v", out, err)
@@ -496,7 +609,7 @@ func TestARefusalWritesNoFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := convert.WriteFile(existing, s, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err == nil {
-		t.Fatal("the policied store converted onto an existing file")
+		t.Fatal("the unique fixture's store converted onto an existing file")
 	}
 	kept, err := os.ReadFile(existing)
 	if err != nil {

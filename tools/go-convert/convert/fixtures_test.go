@@ -4,9 +4,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -202,6 +206,165 @@ func TestMigratedFixtureCarriesItsMigrationAndVectorIndex(t *testing.T) {
 	if vectorFields != 1 {
 		t.Fatalf("the vector index names %d fields, want 1", vectorFields)
 	}
+}
+
+// The DIDs of the Rust harness's client identities 1 and 2, the policied
+// fixture's owner and reader (fixtures.sh).
+const (
+	ownerDID  = "did:key:z7r8oqurYxzMnd2LPYpCXbxyznXdEdV6tC8ckJVERnWjd9MiPLUF7G9kz8ka4NNjaW2e6eEPB3qQF3dLTk2PPpMfdFMHT"
+	readerDID = "did:key:z7r8otaVCDgbS1VsaZyH4NP5sEDQ62zBFmAEsUrCqPktPQrEytwQu8ytVjAXd1LbHxi5xDXewYavXLf9K9wXSm8UR4gXd"
+)
+
+// TestPoliciedFixtureCarriesItsPolicyAndRelationships requires the policied
+// fixture's backup to carry what its Go node kept in its document ACP store:
+// the policy, after every version record and before the documents, each
+// policied collection's version naming it and its resource, and after
+// everything else one relationship per grant, sorted: the owner of each
+// document its owner added, the owner of the `@branchable` collection by its
+// collection ID, the reader's grant and the grant to every actor, and none for
+// the document added with no identity. The document ACP store it reads is left
+// as it was, byte for byte.
+func TestPoliciedFixtureCarriesItsPolicyAndRelationships(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "policied")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	if secret, err := os.ReadFile(filepath.Join(dir, "secret")); err == nil {
+		t.Setenv("DEFRA_KEYRING_SECRET", string(bytes.TrimSpace(secret)))
+	}
+	acpStore := filepath.Join(root, "local_document_acp")
+	before := files(t, acpStore)
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the archived node: %v", err)
+	}
+	defer s.Close()
+	var out bytes.Buffer
+	if _, err := convert.Run(s, &out, convert.Options{Created: fixtureCreated, IncludeKeys: true}); err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	if after := files(t, acpStore); !maps.Equal(before, after) {
+		t.Fatal("the conversion changed the document ACP store it read")
+	}
+
+	records := stateRecords(t, out.Bytes())
+	var kinds []string
+	for _, record := range records {
+		kind, _ := record["kind"].(string)
+		kinds = append(kinds, kind)
+	}
+	// The order: every version, then the policy, then everything but a
+	// relationship, then the relationships.
+	rank := func(kind string) int {
+		switch kind {
+		case "version":
+			return 0
+		case "policy":
+			return 1
+		case "relationship":
+			return 3
+		default:
+			return 2
+		}
+	}
+	if !slices.IsSortedFunc(kinds, func(a, b string) int { return rank(a) - rank(b) }) {
+		t.Fatalf("the records are out of order: %v", kinds)
+	}
+
+	var policyID string
+	var policies []map[string]any
+	var objects, grants []string
+	for _, record := range records {
+		switch record["kind"] {
+		case "version":
+			if policy, ok := record["policy"].(map[string]any); ok {
+				if (policyID != "" && policy["id"] != policyID) || policy["resource"] != "article" {
+					t.Fatalf("version records name policies wrongly: %+v", record)
+				}
+				policyID, _ = policy["id"].(string)
+			}
+		case "policy":
+			policies = append(policies, record)
+		case "relationship":
+			objects = append(objects, fmt.Sprintf("%s %s %s %s %s", record["policy"],
+				record["resource"], record["object"], record["relation"], record["subject"]))
+			object, _ := record["object"].(string)
+			if !strings.HasPrefix(object, "bae-") {
+				object = "collection " + object
+			} else {
+				object = "document"
+			}
+			grants = append(grants, fmt.Sprintf("%s %s %s %s %s",
+				record["policy"], record["resource"], object, record["relation"], record["subject"]))
+		}
+	}
+	if policyID == "" {
+		t.Fatal("no version record names the policy")
+	}
+	if len(policies) != 1 || policies[0]["id"] != policyID {
+		t.Fatalf("the backup holds policies %+v, want the one %s", policies, policyID)
+	}
+	var body struct {
+		Name      string `json:"name"`
+		Resources []struct {
+			Name string `json:"name"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal([]byte(policies[0]["body"].(string)), &body); err != nil ||
+		body.Name != "test" || len(body.Resources) != 1 || body.Resources[0].Name != "article" {
+		t.Fatalf("the policy body is not the fixture's policy (%v): %s", err, policies[0]["body"])
+	}
+	if !slices.IsSorted(objects) {
+		t.Fatalf("the relationships are not sorted: %q", objects)
+	}
+	// The Journal collection's ID, as the Go node reported it.
+	reported, err := os.ReadFile(filepath.Join(dir, "expected.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var collections []struct{ Name, CollectionID string }
+	if err := json.Unmarshal(reported, &collections); err != nil {
+		t.Fatal(err)
+	}
+	journal := slices.IndexFunc(collections, func(c struct{ Name, CollectionID string }) bool {
+		return c.Name == "Journal"
+	})
+	if journal < 0 || collections[journal].CollectionID == "" {
+		t.Fatal("the fixture reports no Journal collection ID")
+	}
+	want := []string{
+		policyID + " article document owner " + ownerDID,
+		policyID + " article document owner " + ownerDID,
+		policyID + " article document owner " + ownerDID,
+		policyID + " article document owner " + ownerDID,
+		policyID + " article collection " + collections[journal].CollectionID + " owner " + ownerDID,
+		policyID + " article document reader " + readerDID,
+		policyID + " article document reader *",
+	}
+	slices.Sort(want)
+	slices.Sort(grants)
+	if !slices.Equal(grants, want) {
+		t.Fatalf("relationships\n got %q\nwant %q", grants, want)
+	}
+}
+
+// files returns every file under dir, by its path, with its bytes.
+func files(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	held := make(map[string]string)
+	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		held[path] = string(content)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	if len(held) == 0 {
+		t.Fatalf("%s holds no file", dir)
+	}
+	return held
 }
 
 // stateRecords returns the state records of a backup's bytes: each section in
