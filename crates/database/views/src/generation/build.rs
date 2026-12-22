@@ -6,6 +6,7 @@
 use datastore::NamespaceView;
 use storage::corekv::{IterOptions, Key};
 use storage::keys::datastore::ViewCacheKey;
+use storage::keys::view::{ViewEntryCountKey, ViewPositionKey};
 
 use super::record::{read_record, write_record, Generation, GenerationRecord};
 use crate::error::{AbandonReason, Error, Result};
@@ -58,13 +59,26 @@ pub async fn write_page(
     first: u64,
     rows: &[Vec<u8>],
 ) -> Result<()> {
-    let record = read_record(headstore, view).await?;
-    still_building(&record, name, generation)?;
+    building_record(headstore, view, name, generation).await?;
     for (offset, row) in rows.iter().enumerate() {
         let key = ViewCacheKey::new(view, generation, first + offset as u64);
         datastore.set(&key.bytes(), row).await?;
     }
     Ok(())
+}
+
+/// The record of the view `name` (`view`), read with a validated get, when
+/// `generation` is still its running build; why the build was abandoned
+/// otherwise.
+pub async fn building_record(
+    headstore: &NamespaceView,
+    view: u32,
+    name: &str,
+    generation: u64,
+) -> Result<GenerationRecord> {
+    let record = read_record(headstore, view).await?;
+    still_building(&record, name, generation)?;
+    Ok(record)
 }
 
 /// Switches the view to serve `generation`, whose build has written every
@@ -84,7 +98,7 @@ pub async fn complete_build(
     record.truncated_on_demand = false;
     write_record(headstore, view, &record).await?;
     if let Some(replaced) = replaced.filter(|replaced| replaced.id != generation) {
-        delete_generation_rows(datastore, view, replaced.id).await?;
+        delete_generation_rows(headstore, datastore, view, replaced.id).await?;
     }
     Ok(())
 }
@@ -107,7 +121,7 @@ pub async fn fail_build(
         record.building = None;
         write_record(headstore, view, &record).await?;
     }
-    delete_generation_rows(datastore, view, generation).await
+    delete_generation_rows(headstore, datastore, view, generation).await
 }
 
 /// Abandons the running build of the view, if any, with nothing started in
@@ -205,15 +219,28 @@ fn abandoned(name: &str, reason: AbandonReason) -> Error {
     }
 }
 
-/// Removes every row of one generation of a view.
+/// Removes every row of one generation of a view: its cache rows, its
+/// position keys and its entry count.
 pub async fn delete_generation_rows(
+    headstore: &NamespaceView,
     datastore: &NamespaceView,
     view: u32,
     generation: u64,
 ) -> Result<()> {
-    let opts = IterOptions::new()
-        .with_prefix(ViewCacheKey::generation_prefix(view, generation))
-        .with_keys_only(true);
+    delete_prefix(datastore, ViewCacheKey::generation_prefix(view, generation)).await?;
+    delete_prefix(
+        datastore,
+        ViewPositionKey::generation_prefix(view, generation),
+    )
+    .await?;
+    headstore
+        .delete(&ViewEntryCountKey::new(view, generation).bytes())
+        .await?;
+    Ok(())
+}
+
+async fn delete_prefix(datastore: &NamespaceView, prefix: Vec<u8>) -> Result<()> {
+    let opts = IterOptions::new().with_prefix(prefix).with_keys_only(true);
     let mut iter = datastore.iterator(opts).await?;
     let mut keys = Vec::new();
     while let Some(pair) = iter.next().await? {

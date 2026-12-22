@@ -80,23 +80,36 @@ impl SourceGroup {
         let (header_bytes, header_cid) = header.encode_with_cid()?;
         let mut blocks = members.nodes;
         blocks.push((header_cid, header_bytes));
-        for (index, row) in self.rows.iter().enumerate() {
-            let json: serde_json::Value =
-                serde_json::from_slice(row).map_err(Error::SerializeItem)?;
-            let item = ViewItem {
-                group: header_cid,
-                index: index as u64,
-                output: OutputDocument::from_json(&json)?,
-                view,
-            };
-            let (bytes, cid) = item.encode_with_cid()?;
-            blocks.push((cid, bytes));
-        }
+        let items = self.items(header_cid, view)?;
+        let item_cids = items.iter().map(|(cid, _)| *cid).collect();
+        blocks.extend(items);
         Ok(GroupVersion {
             header_cid,
             priority: header.priority,
+            items: item_cids,
             blocks,
         })
+    }
+
+    /// The view items of the version whose header is `header_cid`, one per
+    /// output in output order, each its CID and its encoding.
+    pub fn items(&self, header_cid: Cid, view: Cid) -> Result<Vec<(Cid, Vec<u8>)>> {
+        self.rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let json: serde_json::Value =
+                    serde_json::from_slice(row).map_err(Error::SerializeItem)?;
+                let item = ViewItem {
+                    group: header_cid,
+                    index: index as u64,
+                    output: OutputDocument::from_json(&json)?,
+                    view,
+                };
+                let (bytes, cid) = item.encode_with_cid()?;
+                Ok((cid, bytes))
+            })
+            .collect()
     }
 }
 
@@ -108,6 +121,8 @@ pub struct GroupVersion {
     pub header_cid: Cid,
     /// The header's priority.
     pub priority: u64,
+    /// Its view items' CIDs, by output index.
+    pub items: Vec<Cid>,
     /// The blocks to store: each CID with its bytes.
     pub blocks: Vec<(Cid, Vec<u8>)>,
 }
