@@ -39,7 +39,9 @@ Rust this stands for:
   for `isTuple`), which compares the kind as the whole `u64`;
 - `crates/foundation/defra-core/src/view_block/header.rs` `GroupHeader::admit`
   (`admitHeader`): the re-encode check, then the kind and key. The view's definition gives the
-  shape once a view's scope is derived (#4698);
+  shape once a view's scope is derived (#4698), and a pull's receiver,
+  `crates/database/views/src/sync/received.rs` `Assembly::blocks`, admits every header
+  through it, with the shape `crates/database/db/src/view/pull.rs` `DB::view_to_pull` derives;
 - `crates/foundation/defra-core/src/block_encode.rs` `encode`: the writer the view blocks follow.
 
 RED witnesses: `red_bytes_check_alone` (with the exact-bytes check alone, a `groupBy` header

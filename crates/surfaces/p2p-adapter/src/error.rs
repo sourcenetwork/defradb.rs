@@ -36,6 +36,9 @@ pub enum P2PError {
     ManagementDenied(#[source] crate::CapturedCause<p2p::Error>),
     #[error(transparent)]
     Peer(#[from] Box<crate::peer::Error>),
+    #[cfg(feature = "pinc")]
+    #[error(transparent)]
+    Database(crate::CapturedCause<db::Error>),
 
     #[error("invalid request: {0}")]
     InvalidInput(String),
@@ -111,6 +114,13 @@ impl P2PError {
 impl From<p2p::Error> for P2PError {
     fn from(source: p2p::Error) -> Self {
         Self::Network(crate::CapturedCause::new(source))
+    }
+}
+
+#[cfg(feature = "pinc")]
+impl From<db::Error> for P2PError {
+    fn from(source: db::Error) -> Self {
+        Self::Database(crate::CapturedCause::new(source))
     }
 }
 

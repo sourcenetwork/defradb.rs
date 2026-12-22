@@ -53,3 +53,35 @@ where
     message.replace_signature(signature);
     bytes
 }
+
+/// Implements [`SignedMessage`] over a message's `sender_id`, `pubkey` and
+/// `signature` fields.
+macro_rules! signed_fields {
+    ($message:ty) => {
+        impl $crate::message::SignedMessage for $message {
+            fn sender_id(&self) -> &str {
+                &self.sender_id
+            }
+
+            fn pubkey(&self) -> &[u8] {
+                &self.pubkey
+            }
+
+            fn signature(&self) -> &[u8] {
+                &self.signature
+            }
+
+            fn set_signer(&mut self, sender_id: String, pubkey: Vec<u8>, signature: Vec<u8>) {
+                self.sender_id = sender_id;
+                self.pubkey = pubkey;
+                self.signature = signature;
+            }
+
+            fn replace_signature(&mut self, signature: Vec<u8>) -> Vec<u8> {
+                std::mem::replace(&mut self.signature, signature)
+            }
+        }
+    };
+}
+
+pub(crate) use signed_fields;

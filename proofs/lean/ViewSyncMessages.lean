@@ -68,9 +68,12 @@ Rust this stands for:
   message written with the signature empty), and the receiver's refusal of a
   missing, empty or failing signature;
 - `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the reply a refused push gets;
-- planned: module `p2p::message::view` (planned) with `ViewPush`, `ViewPullAnswer`,
-  `ViewGroupRequest`, `ViewGroupReply`, `ViewLeafSetRequest`, `ViewLeafSetReply`, the inline budget `VIEW_PUSH_INLINE_BUDGET`, and the
-  responder's page reader over `d/vi/` position keys (planned).
+- `crates/database/p2p/src/message/view.rs` `ViewRef` (`ViewRef`) and `ViewPullAnswer`
+  (`PullAnswer`, its `Served` read back by `ViewPullAnswer::served`), with `ViewPullRequest`,
+  the request the pull's stream opens with, which this model does not cover;
+- planned: in the same module, `ViewPush`, `ViewGroupRequest`, `ViewGroupReply`,
+  `ViewLeafSetRequest`, `ViewLeafSetReply`, the inline budget `VIEW_PUSH_INLINE_BUDGET`, and
+  the responder's page reader over `d/vi/` position keys (#4710, #4711, #4717).
 -/
 namespace ViewSyncMessages
 

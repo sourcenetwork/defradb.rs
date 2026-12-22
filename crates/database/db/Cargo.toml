@@ -83,6 +83,7 @@ hex.workspace = true
 # Internal crates
 storage = { path = "../../engine/storage" }
 datastore = { path = "../../engine/datastore" }
+prolly = { path = "../../foundation/prolly" }
 schema = { path = "../../foundation/schema" }
 chunk-split = { path = "../../building-blocks/chunk-split" }
 document = { path = "../../building-blocks/document" }

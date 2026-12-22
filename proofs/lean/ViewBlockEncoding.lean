@@ -81,6 +81,8 @@ Rust this stands for:
 - `crates/foundation/defra-core/src/view_block/item.rs`: `ViewItem`, `ViewItem::encode`
   (`encodeItem`), `ViewItem::decode` (`decodeItem`) and `ViewItem::accept` (`acceptItem`);
 - `crates/foundation/defra-core/src/view_block/output.rs` `OutputDocument`: the output map.
+- `crates/database/views/src/sync/received.rs` `Assembly::blocks`: a pull's receiver, which
+  checks every block against its CID and takes a header or an item only through `accept`.
 
 RED witnesses: `red_unsorted_encoder_order_dependent` (an encoder that skips the sort writes
 two different byte forms for one merge), `red_sort_only_takes_repeats` (a writer and receiver

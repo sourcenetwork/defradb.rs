@@ -10,6 +10,8 @@ mod member_heads;
 pub(crate) mod ops;
 mod output;
 mod paged;
+mod pull;
 mod switch;
 
 pub use client::ViewError;
+pub use pull::{LocalTree, PulledView};

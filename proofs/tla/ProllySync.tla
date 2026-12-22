@@ -57,8 +57,12 @@
 \*   entries, fetching the nodes it needs). Modeled by `Pull`'s `differ`.
 \* * What the puller fetches for a differing entry (FetchChanged) and what it
 \*   claims once caught up (InvalidateOnMerge) are its caller's: the pull
-\*   reports differences and fetches nothing else. View sync (#3647 stage 3)
-\*   is its first caller; until then this model is that caller's contract.
+\*   reports differences and fetches nothing more by itself. Its first caller
+\*   is the view pull: crates/surfaces/p2p-adapter/src/view_pull/puller.rs
+\*   Run::walk fetches the blocks of every entry that differs, by CID on the
+\*   same stream (`PullWalk::fetch_blocks`), whether the puller lacks the
+\*   group or holds another version of it (FetchChanged), and reports the
+\*   pull complete only for the answer it walked.
 EXTENDS Naturals, FiniteSets
 
 \* MaxVersion: how many writes happen in total, so the model is finite.

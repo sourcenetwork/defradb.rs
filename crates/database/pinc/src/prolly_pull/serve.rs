@@ -7,8 +7,8 @@ use tracing::debug;
 
 use super::frame::{read_frame, write_frame};
 use super::{
-    node_hash, NodeSource, RootExchange, TreeSource, MAX_NODES_PER_REQUEST, MAX_PULL_REQUEST,
-    NODE_PAGE_BYTES, PULL_MESSAGE_DEADLINE,
+    NodeSource, RootExchange, TreeSource, MAX_NODES_PER_REQUEST, MAX_PULL_REQUEST, NODE_PAGE_BYTES,
+    PULL_MESSAGE_DEADLINE,
 };
 use crate::message_signer::{verify_signed, MessageSigner};
 use crate::stream_protocols::{InboundStream, StreamHandler};
@@ -81,22 +81,12 @@ where
         ))
         .into());
     }
-    let mut page = Vec::new();
-    let mut bytes = 0;
-    for cid in &request.nodes {
-        let Some(hash) = node_hash(cid) else {
-            break;
-        };
-        let Some(node) = nodes.node(&hash).await? else {
-            break;
-        };
-        if !page.is_empty() && bytes + node.len() > NODE_PAGE_BYTES {
-            break;
-        }
-        bytes += node.len();
-        page.push((*cid, ByteBuf::from(node)));
-    }
-    Ok(page)
+    Ok(nodes
+        .page(&request.nodes, NODE_PAGE_BYTES)
+        .await?
+        .into_iter()
+        .map(|(cid, bytes)| (cid, ByteBuf::from(bytes)))
+        .collect())
 }
 
 #[cfg(test)]
