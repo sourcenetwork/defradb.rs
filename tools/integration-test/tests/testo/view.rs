@@ -11,6 +11,13 @@ mod one_to_one {
     mod with_restart;
     mod with_transform;
 }
+mod generation {
+    mod truncate;
+}
+mod settings {
+    mod directives;
+    mod patches;
+}
 mod simple {
     mod downsample_background;
     mod materialized;
