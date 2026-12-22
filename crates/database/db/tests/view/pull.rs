@@ -69,6 +69,21 @@ async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
     (db, view)
 }
 
+/// The view-level tree of the generation `db` serves, as its answer to a
+/// pull walks it.
+async fn served_tree(db: &DB, view: &CollectionVersion) -> (prolly::MemStore, prolly::Tree) {
+    let txn = db.new_txn(true).await.unwrap();
+    let generation = views::generation::serving_generation(&txn.headstore().unwrap(), view.root_id)
+        .await
+        .unwrap()
+        .expect("the responder serves a generation");
+    let tree = views::tree::build_in_memory(&txn.datastore().unwrap(), view.root_id, generation)
+        .await
+        .unwrap();
+    let _ = txn.discard();
+    tree
+}
+
 /// Every name the view serves, sorted.
 async fn served(db: &DB, view: &CollectionVersion) -> Vec<String> {
     let txn = db.new_txn(true).await.unwrap();
@@ -138,17 +153,13 @@ where
         .unwrap()
         .expect("the responder serves the view");
     let definition = answer.definition;
-    let remote = from
-        .view_pull_local(view.root_id, definition.to_string())
-        .await
-        .unwrap()
-        .unwrap();
+    let (remote_nodes, remote_tree) = served_tree(from, view).await;
     let local = into
         .view_pull_local(view.root_id, definition.to_string())
         .await
         .unwrap()
         .expect("the puller serves the answer's definition");
-    let differences = prolly::diff(&local.nodes, &local.tree, &remote.nodes, &remote.tree)
+    let differences = prolly::diff(&local.nodes, &local.tree, &remote_nodes, &remote_tree)
         .await
         .unwrap();
     let shape = into.view_to_pull("UserView").await.unwrap().unwrap().shape;
