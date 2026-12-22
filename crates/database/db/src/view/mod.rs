@@ -12,6 +12,7 @@ mod output;
 mod paged;
 mod pull;
 mod switch;
+mod sync_eligibility;
 
 pub use client::ViewError;
 pub use pull::{LocalTree, PulledView};

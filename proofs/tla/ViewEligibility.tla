@@ -74,11 +74,20 @@
 \*                                                  that makes a view ineligible or eligible again,
 \*                                                  and the one that activates an OnDemand version)
 \*   crates/database/db/src/collection/ops/truncate/ (the truncate of a view, which sets the mark)
+\*   crates/database/views/src/eligibility/mod.rs  view_sync_eligibility (decides from this node's
+\*                                                  own definitions: the view, every source through
+\*                                                  the query, relations and source views, and the
+\*                                                  active definition's scope, from views::grouping,
+\*                                                  the query's shape and the lens modules'
+\*                                                  shared_state exports; then OnDemand, then the
+\*                                                  truncated mark)
+\*   crates/database/views/src/eligibility/watch.rs SyncWatch::observe (logs once when a commit
+\*                                                  makes a view ineligible by its definitions)
+\*   crates/database/db/src/view/sync_eligibility.rs DB::view_sync_refusal, DB::observe_view_sync
+\*   crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs refuse_unsyncable_views,
+\*                                                  refuse_unsyncable_view_pull (the add and
+\*                                                  SyncDocuments refusals)
 \* Planned code, named by module path as no file exists yet:
-\*   planned: db::view::sync::eligibility::view_sync_eligibility (decides from this node's own
-\*            definitions: the view, every source through the query, relations and migrations,
-\*            and the active definition's scope, from db::view::grouping, the query's shape
-\*            and the lens modules' shared_state exports)
 \*   planned: p2p::sync::view_push (the push, broadcast and fetch send checks)
 \*   planned: p2p::sync::view_admit (the admission check)
 \*   planned: p2p::sync::view_topic (unsubscribing and resubscribing at the activating commit)

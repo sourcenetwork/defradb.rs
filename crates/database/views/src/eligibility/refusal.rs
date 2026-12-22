@@ -1,0 +1,78 @@
+//! Why a view does not sync on this node, worded as
+//! `defra.view.sync.eligibility.*` and `defra.view.sync.on_demand` give it.
+
+use crate::grouping::ViewScope;
+
+/// Why a view does not sync on this node, the first cause in the order
+/// `defra.view.sync.eligibility` gives.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SyncRefusal {
+    /// A source the view reads has a policy on this node
+    /// (`defra.view.sync.eligibility.policy_refusal`).
+    #[error(
+        "view {view} cannot be synced yet: it reads {collection}, which has a policy; syncing \
+         views over sources under a policy needs #3856"
+    )]
+    Policy {
+        /// The view's name.
+        view: String,
+        /// The first source under a policy, in name order.
+        collection: String,
+    },
+    /// The view's scope does not sync yet
+    /// (`defra.view.sync.eligibility.scope_refusal`).
+    #[error(
+        "view {view} cannot be synced yet: its outputs are {}; only views whose every output \
+         comes from one source document sync so far (#3647)",
+        grouping(*.scope)
+    )]
+    Scope {
+        /// The view's name.
+        view: String,
+        /// The scope of the view's active definition.
+        scope: ViewScope,
+    },
+    /// The view is stored `OnDemand` (`defra.view.sync.on_demand`).
+    #[error("view {view} is not materialized; only materialized views sync")]
+    NotMaterialized {
+        /// The view's name.
+        view: String,
+    },
+    /// The view is truncated (`defra.view.sync.eligibility.truncated`).
+    #[error("view {view} is truncated; it syncs again once a refresh or an activation completes")]
+    Truncated {
+        /// The view's name.
+        view: String,
+    },
+}
+
+impl SyncRefusal {
+    /// Whether adding the view to the P2P or a replicator's collections is
+    /// refused for this: every cause but a truncate, which a refresh or an
+    /// activation clears with no call of the user's.
+    pub fn refuses_add(&self) -> bool {
+        !matches!(self, Self::Truncated { .. })
+    }
+
+    /// Whether this cause comes from the definitions this node holds, a
+    /// source's policy or the active definition's scope, rather than from
+    /// the view's storage on this node. Only these are logged when an
+    /// activation makes a view ineligible
+    /// (`defra.view.sync.eligibility.becomes_ineligible`).
+    pub fn from_definitions(&self) -> bool {
+        matches!(self, Self::Policy { .. } | Self::Scope { .. })
+    }
+}
+
+/// How a view of `scope` groups its outputs, as the scope refusal names it.
+pub fn grouping(scope: ViewScope) -> &'static str {
+    match scope {
+        ViewScope::Source => "one per source document",
+        ViewScope::All => "computed together (All scope)",
+        ViewScope::LensFn => "grouped by its lens's group export",
+        ViewScope::GroupBy => "grouped by their groupBy values",
+        ViewScope::HostTuple { .. } => "grouped by the documents their aggregates hang off",
+        ViewScope::Host => "grouped by the document their aggregate hangs off",
+        ViewScope::Root => "grouped by their root document",
+    }
+}
