@@ -1,8 +1,9 @@
 //! The read access a verified, signed document genesis grants when this node
 //! registers the document for the first time. The host's opt-in through the
 //! document projection chooses only that initial reader; a signing local
-//! provider registers every signed protected genesis under its verified
-//! signer. The model is `proofs/tla/GenesisReadAccess.tla` with
+//! provider registers every signed protected genesis that names an owner
+//! under its verified signer. A genesis that states it has no owner registers
+//! nobody. The model is `proofs/tla/GenesisReadAccess.tla` with
 //! `proofs/lean/EnrollmentGenesis.lean`.
 
 use datastore::multistore::GenesisReadAccess;

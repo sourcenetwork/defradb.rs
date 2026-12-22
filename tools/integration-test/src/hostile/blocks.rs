@@ -27,6 +27,18 @@ pub fn author(seed: u8) -> Author {
     Author { key, did }
 }
 
+/// The author whose DID is scenario identity `seed`, so a test can query the
+/// document it signed as that identity.
+pub fn identity_author(seed: u64) -> Author {
+    let key =
+        crypto::Secp256k1PrivateKey::from_bytes(&crate::scenario::identity::private_key(seed))
+            .expect("a scenario identity is a valid secp256k1 scalar");
+    Author {
+        key,
+        did: crate::scenario::identity::did(seed),
+    }
+}
+
 const ACTIVE: u8 = 1;
 
 pub struct Fields(Vec<(String, NormalValue)>);
@@ -85,6 +97,39 @@ pub fn genesis(fields: &Fields, version_id: &str, signer: &Author, priority: u64
 
     Fragment {
         doc_id: DocID::new_v0(root).to_string(),
+        creator: signer.did.clone(),
+        root,
+        signature: sig_cid,
+        blocks,
+    }
+}
+
+/// A signed composite update on top of `parent` with no field changes. It is
+/// the owner's next head for the same document and carries no child block,
+/// so a peer can push its root before the genesis it links.
+pub fn empty_update(
+    parent: &Fragment,
+    version_id: &str,
+    signer: &Author,
+    priority: u64,
+) -> Fragment {
+    let mut composite = Block::new(
+        CrdtDelta::Composite(CompositeDeltaPayload {
+            collection_version_id: version_id.to_string(),
+            priority,
+            status: ACTIVE,
+        }),
+        vec![parent.root],
+        vec![],
+    );
+    let (sig_cid, sig_bytes) = sign(&composite, &signer.key);
+    let mut blocks = vec![(sig_cid, sig_bytes)];
+    composite.signature = Some(sig_cid);
+    let (root, root_bytes) = encode(&composite);
+    blocks.push((root, root_bytes));
+
+    Fragment {
+        doc_id: parent.doc_id.clone(),
         creator: signer.did.clone(),
         root,
         signature: sig_cid,

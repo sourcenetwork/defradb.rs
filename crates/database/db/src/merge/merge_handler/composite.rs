@@ -326,11 +326,13 @@ impl DbMergeHandler {
             }
 
             if let Some(hook) = self.composite_merge_hook() {
-                if crate::merge::unsigned::refuses_unsigned(
-                    hook.refuses_unsigned(collection.schema()),
-                    collection.schema(),
-                    block,
-                ) {
+                if !metadata.is_restore
+                    && crate::merge::unsigned::refuses_unsigned(
+                        hook.refuses_unsigned(collection.schema()),
+                        collection.schema(),
+                        block,
+                    )
+                {
                     tracing::warn!(
                         %cid,
                         %doc_id,
@@ -408,6 +410,7 @@ impl DbMergeHandler {
                                 doc_id,
                                 collection.schema(),
                                 None,
+                                metadata.is_restore,
                             )
                             .await?
                         {

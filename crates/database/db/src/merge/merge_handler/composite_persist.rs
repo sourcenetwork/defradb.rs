@@ -98,6 +98,7 @@ impl DbMergeHandler {
                     context.doc_id_str,
                     collection.schema(),
                     Some(systemstore.sibling(storage::namespace::Namespace::Acpstore)),
+                    context.metadata.is_restore,
                 )
                 .await?
             {
@@ -286,16 +287,17 @@ impl DbMergeHandler {
             .await
             .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
 
-        if old_doc.is_none() && !doc_is_tombstoned {
-            if is_genesis_block {
-                if let (Some(provider), Some(policy), Some(signer)) = (
-                    self.db.document_acp(),
-                    collection.schema().policy.as_ref(),
-                    self.verify_block_signature_merge(context.cid, context.block, &[])
-                        .await?,
-                ) {
-                    let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
-                    if context.block.states_no_owner() {
+        if is_genesis_block && !doc_is_tombstoned {
+            if let (Some(provider), Some(policy)) =
+                (self.db.document_acp(), collection.schema().policy.as_ref())
+            {
+                let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
+                if context.block.states_no_owner() {
+                    if self
+                        .verify_block_signature_merge(context.cid, context.block, &[])
+                        .await?
+                        .is_some()
+                    {
                         // The genesis says, under the signature verified
                         // above, that the document has no owner: nobody is
                         // registered, and a provider in Vera mode records
@@ -309,30 +311,52 @@ impl DbMergeHandler {
                             )
                             .await
                             .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
-                    } else {
-                        // A local provider registers every signed protected
-                        // genesis's signer as owner in this transaction. A
-                        // host opt-in still decides the initial reader. A CAR
-                        // restore keeps the backup's relationships instead.
-                        let access = crate::document_projection::genesis_read_access(
-                            datastore,
-                            collection.name(),
-                            &policy.id,
-                            &policy.resource_name,
-                        )
-                        .map_err(MergeError::Database)?;
-                        let local_default = provider.supports_transactions()
-                            && !provider.is_foreign_policy(&policy.id);
-                        if !context.metadata.is_restore && (access.is_some() || local_default) {
-                            if let Some(scoped) = provider.bind_transaction(acpstore) {
+                    }
+                } else if let Some(scoped) = provider.bind_transaction(acpstore) {
+                    let registered = scoped
+                        .is_doc_registered(&policy.id, &policy.resource_name, context.doc_id_str)
+                        .await
+                        .map_err(|error| {
+                            MergeError::MergeFailed(format!(
+                                "ACP registration lookup failed: {error}"
+                            ))
+                        })?;
+                    if !registered {
+                        if let Some(signer) = self
+                            .verify_block_signature_merge(context.cid, context.block, &[])
+                            .await?
+                        {
+                            // A local provider registers every signed protected
+                            // genesis's signer as owner in this transaction. A
+                            // host opt-in still decides the initial reader. A CAR
+                            // restore keeps the backup's relationships instead.
+                            let access = crate::document_projection::genesis_read_access(
+                                datastore,
+                                collection.name(),
+                                &policy.id,
+                                &policy.resource_name,
+                            )
+                            .map_err(MergeError::Database)?;
+                            let local_default = provider.supports_transactions()
+                                && !provider.is_foreign_policy(&policy.id);
+                            if access.is_some() || local_default {
                                 let signer = identity::Did::new(signer)
                                     .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
                                 // A public opt-in names everyone whether or not
                                 // the genesis carries an Immutable block; an
-                                // addressed one names nobody without it.
-                                let reader = state.genesis_reader.take().or_else(|| {
-                                    super::genesis_access::genesis_reader(access, |_| None, None)
-                                });
+                                // addressed one names nobody without it. A restore
+                                // restores readers from the backup's relationships.
+                                let reader = if context.metadata.is_restore {
+                                    None
+                                } else {
+                                    state.genesis_reader.take().or_else(|| {
+                                        super::genesis_access::genesis_reader(
+                                            access,
+                                            |_| None,
+                                            None,
+                                        )
+                                    })
+                                };
                                 super::genesis_access::register_signed_genesis(
                                     &*scoped,
                                     &signer,
@@ -347,6 +371,11 @@ impl DbMergeHandler {
                         }
                     }
                 }
+            }
+        }
+
+        if old_doc.is_none() && !doc_is_tombstoned {
+            if is_genesis_block {
                 self.record_replica(systemstore, context, collection.schema())
                     .await?;
             }

@@ -602,6 +602,12 @@ impl AcpCompositeMergeHook {
             .document_registration(&policy.id, &policy.resource_name, doc_id)
             .await
             .map_err(lookup_failed)?;
+        // A restore recovers the backup's history without applying the peer
+        // admission rules added for live replication. Documents with a live
+        // registration still run the existing signer check below.
+        if frame.is_restore && registration != DocumentRegistration::Live {
+            return Ok(None);
+        }
         let permission = if frame.status == DELETED_STATUS {
             DocumentPermission::Delete
         } else {

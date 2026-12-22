@@ -4,12 +4,12 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
-    DeleteDACActorRelationship, GenesisReadAccessSpec, NewNode, Request, UpdateDoc,
-    WaitForPeersEvents, WaitForSync,
+    DeleteDACActorRelationship, GenesisReadAccessSpec, GetCollections, NewNode, PushCommit,
+    Request, SyncCounters, UpdateDoc, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::identity::{node_did, NODE_IDENTITY_BASE};
-use integration_test::scenario::{captures, Common, Text};
+use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
@@ -83,7 +83,8 @@ fn as_seed(node: &str, seed: Option<u64>) -> Common {
     }
 }
 
-/// Two signing nodes with matching `policy` and a `Users` collection on each.
+/// A signing source and a receiving node with matching `policy` and a
+/// `Users` collection on each.
 fn pair(access: Option<Box<GenesisReadAccessSpec>>, policy_yaml: &str) -> Vec<Actions> {
     let mut actions: Vec<Actions> = vec![
         NewNode {
@@ -298,6 +299,73 @@ fn a_replica_checks_updates_against_its_owner_policy() {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
+fn an_update_that_arrives_before_its_genesis_waits_for_owner_registration() {
+    let mut actions = pair(None, POLICY);
+    actions.extend([
+        GetCollections {
+            collection_name: Some("Users".into()),
+            filtered: true,
+            common: Common {
+                capture: captures([
+                    ("collection", "/collections/0/CollectionID"),
+                    ("version", "/collections/0/VersionID"),
+                ]),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+        PushCommit {
+            target: "db1".into(),
+            collection_id: Text::reference("collection"),
+            version_id: Text::reference("version"),
+            fields: json!({ "name": "Alice" })
+                .as_object()
+                .cloned()
+                .expect("an object"),
+            before_genesis: true,
+            expected_data: json!({
+                "peerID": m::nonempty_string(),
+                "docID": m::doc_id(),
+                "genesisCID": m::cid(),
+                "updateCID": m::cid(),
+            }),
+            common: Common {
+                capture: captures([
+                    ("doc", "/docID"),
+                    ("genesisHead", "/genesisCID"),
+                    ("updateHead", "/updateCID"),
+                ]),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("doc")),
+            cid: Some(Text::reference("updateHead")),
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        SyncCounters {
+            at_least: [("pending_dag_terminal_merged".into(), 1)].into(),
+            common: Common {
+                eventually: Some(Eventually::default()),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+        reads(Some(OWNER), json!([{ "name": "Alice" }])),
+        reads(Some(FOREIGN), json!([])),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.local_incoming_genesis")]
 fn a_replica_refuses_a_replicated_non_owner_update() {
     let mut actions = pair(None, WRITER_POLICY);
     actions.extend([
@@ -362,6 +430,15 @@ fn a_replica_refuses_a_replicated_non_owner_update() {
             cid: Some(Text::reference("head0")),
             expected_data: json!({}),
             common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        SyncCounters {
+            at_least: [("pending_dag_terminal_quarantined".into(), 1)].into(),
+            common: Common {
+                eventually: Some(Eventually::default()),
+                ..on("db1")
+            },
             ..Default::default()
         }
         .into(),
@@ -464,6 +541,15 @@ fn an_unsigned_replica_is_refused_on_a_local_acp_node() {
             replicator_completed: Some("db1".into()),
             millis: Some(30_000),
             common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        SyncCounters {
+            at_least: [("pending_dag_terminal_quarantined".into(), 1)].into(),
+            common: Common {
+                eventually: Some(Eventually::default()),
+                ..on("db1")
+            },
             ..Default::default()
         }
         .into(),

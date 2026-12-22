@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use regolith::sync::SegQueue;
 use serde::{Deserialize, Serialize};
@@ -7,7 +8,7 @@ use testo::prelude::*;
 
 use crate::actions::peer::support::addresses_of;
 use crate::actions::BlocksAbsent;
-use crate::hostile::blocks::{author, genesis, Fields};
+use crate::hostile::blocks::{author, empty_update, genesis, identity_author, Fields};
 use crate::hostile::peer::HostilePeer;
 use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
@@ -41,6 +42,11 @@ pub struct PushCommit {
     /// Check that neither the actual nor the announced root was stored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expect_root_absent: bool,
+    /// Push an owner update first, wait for it to be held as a pending DAG,
+    /// then push and serve its genesis. The update is signed by `OWNER` so
+    /// the test can read the merged document as that identity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before_genesis: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,12 +110,20 @@ impl Op for PushCommit {
     fn run(&self, state: &State) -> Result<Value, Failure> {
         self.common.plain(Self::name())?;
         let addresses = addresses_of(state, &[self.target.as_str()])?;
+        let signer = if self.before_genesis {
+            identity_author(1)
+        } else {
+            author(0x11)
+        };
         let fragment = genesis(
             &self.fields()?,
             self.version_id.as_str(),
-            &author(0x11),
+            &signer,
             self.priority.unwrap_or(1),
         );
+        if self.before_genesis {
+            return self.push_before_genesis(state, &addresses, &fragment, &signer);
+        }
         let root = fragment.root;
         let announced = if self.mismatch_cid {
             fragment.signature
@@ -149,6 +163,79 @@ impl Op for PushCommit {
             Some(refusal) => Err(Failure::operation(refusal)),
             None => Ok(json!({ "peerID": peer_id })),
         }
+    }
+}
+
+impl PushCommit {
+    fn push_before_genesis(
+        &self,
+        state: &State,
+        addresses: &[String],
+        genesis: &crate::hostile::blocks::Fragment,
+        signer: &crate::hostile::blocks::Author,
+    ) -> Result<Value, Failure> {
+        let collection_id = self.collection_id.as_str().to_owned();
+        let update = empty_update(genesis, self.version_id.as_str(), signer, 2);
+        let (update_peer, genesis_peer, reply) = edge::testing::edge()
+            .block_on(async {
+                let update_peer = HostilePeer::dial_serving(addresses, update.blocks.clone()).await;
+                let genesis_peer =
+                    HostilePeer::dial_serving(addresses, genesis.blocks.clone()).await;
+                let reply = update_peer
+                    .push_root(&update, update.root, &collection_id)
+                    .await;
+                (update_peer, genesis_peer, reply)
+            })
+            .map_err(|error| Failure::operation(format!("update push did not run: {error}")))?;
+        if let Some(refusal) = reply.err_message {
+            return Err(Failure::operation(refusal));
+        }
+
+        wait_for_pending_dag(state, &self.target)?;
+
+        let reply = edge::testing::edge()
+            .block_on(genesis_peer.push_root(genesis, genesis.root, &collection_id))
+            .map_err(|error| Failure::operation(format!("genesis push did not run: {error}")))?;
+        if let Some(refusal) = reply.err_message {
+            return Err(Failure::operation(refusal));
+        }
+
+        let peer_id = update_peer.peer_id();
+        state.pushers.keep(update_peer);
+        state.pushers.keep(genesis_peer);
+        Ok(json!({
+            "peerID": peer_id,
+            "docID": genesis.doc_id,
+            "genesisCID": genesis.root.to_string(),
+            "updateCID": update.root.to_string(),
+        }))
+    }
+}
+
+fn wait_for_pending_dag(state: &State, target: &str) -> Result<(), Failure> {
+    let node = state.node(target)?;
+    let p2p = node.embedded().and_then(|node| node.p2p()).ok_or_else(|| {
+        Failure::unsupported(format!("PushCommit targets non-embedded node {target}"))
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let status = state
+            .block_on(p2p.sync_status())
+            .map_err(|error| Failure::operation(error.to_string()))?;
+        if status
+            .get("pending_dags")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            > 0
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(Failure::operation(format!(
+                "update root was not held as a pending DAG on {target}"
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

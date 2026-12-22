@@ -299,10 +299,13 @@ just requests made by a particular user. Without the grant, a local HTTP edit
 can succeed while its replication is rejected and quarantined. Granting access
 later does not automatically replay a quarantined update. This inbound write
 gate intentionally differs from Go's serve-side-read-only replication checks.
-On Local ACP, every signed protected genesis registers its signer as owner on
-the receiving node, and later replicated updates are checked against the
-document policy. The host's genesis read-access opt-in chooses only the initial
-reader; unsigned blocks of a collection under a policy are refused.
+On Local ACP, every signed protected genesis that names an owner registers its
+signer as that owner on the receiving node, and later replicated updates are
+checked against the document policy. A signed genesis that states it has no
+owner registers nobody and is public on a non-branchable collection. The host's
+genesis read-access opt-in chooses only the initial reader; unsigned blocks of
+a collection under a policy are refused. On a signing Local ACP node, an
+anonymous create is therefore owned by the node's signing DID.
 
 ### Filtered replication
 

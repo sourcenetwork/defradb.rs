@@ -11,6 +11,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 const POLICY: &str = r#"
@@ -188,6 +189,7 @@ fn a_signed_update_replicates_between_local_dac_nodes() {
     actions.extend(collection("db1", "policy1"));
     TestCase {
         id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..TestCase::from_actions(replicate_update(actions, Some(2)))
     }
