@@ -1,8 +1,10 @@
 //! Admitting received versions (`defra.view.sync.admission`, `ViewPull`'s
 //! `AdmitInto`): in one transaction, each whole version is compared with its
-//! group's heads in every live generation of its definition, the serving
-//! one and the one being built (`defra.view.sync.admission.every_generation`),
-//! and becomes a head where it is new: the heads it follows stop being
+//! group's heads in the generations of its definition that take other
+//! nodes' versions, the serving one and the one being built
+//! (`defra.view.sync.admission.every_generation`,
+//! `defra.view.sync.admission.maintained_refusal`), and becomes a head where
+//! it is new: the heads it follows stop being
 //! heads, and when it wins, the group's positions serve it. A version that
 //! is a head already, or an ancestor of one, changes nothing there, so an
 //! old version never brings back superseded output
@@ -28,10 +30,11 @@ use crate::tree::TreeEdits;
 pub enum Admitted {
     /// It became a head in at least one generation.
     New,
-    /// Every live generation of its definition already held it or a version
-    /// that follows it.
+    /// Every generation of its definition that takes other nodes' versions
+    /// already held it or a version that follows it.
     Superseded,
-    /// No generation of its definition is live any more.
+    /// No generation of its definition takes other nodes' versions: none is
+    /// live any more, or this node maintains the view.
     NoGeneration,
 }
 
