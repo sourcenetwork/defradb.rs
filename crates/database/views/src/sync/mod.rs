@@ -12,6 +12,8 @@
 mod admit;
 mod ancestry;
 mod answer;
+mod arrival;
+mod maintained;
 mod received;
 mod refusal;
 mod target;
@@ -19,6 +21,8 @@ mod target;
 pub use admit::{admit_versions, Admitted};
 pub use ancestry::{missing_ancestors, Found, Headers};
 pub use answer::{pull_answer, served_blocks, PullAnswer};
+pub use arrival::{Arrival, Verdict};
+pub use maintained::{maintained_here, taking_generations};
 pub use received::{check_ancestor, Assembly, ReceivedVersion};
 pub use refusal::Refusal;
 pub use target::{pull_target, PullTarget};
