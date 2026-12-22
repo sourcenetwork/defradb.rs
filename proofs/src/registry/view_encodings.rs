@@ -43,7 +43,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View encodings (#3647 stage 1)",
         name: "readVh_vhKey / readVl_vlKey / family_vl / entity_vl / readVt_marker / vt_range_exact_item / family_vr / collection_prefix_never_meets_view_keys / entity_vh / entity_vs / entity_vt_marker",
         axis: Lean,
-        anchor: "crates/engine/storage/src/backends/regolith/families.rs FAMILIES/family_of/entity_len/Part; crates/engine/storage/src/keys/utils/mod.rs encode_uvarint_ascending/read_uvarint/SEPARATOR; crates/engine/storage/src/keys/doc_id_index.rs doc_short_id_len; crates/engine/storage/src/keys/datastore/data_store_key.rs DataStoreKey; crates/engine/storage/src/keys/view/generation.rs ViewGenerationKey",
+        anchor: "crates/engine/storage/src/backends/regolith/families.rs FAMILIES/family_of/entity_len/Part; crates/engine/storage/src/keys/utils/mod.rs encode_uvarint_ascending/read_uvarint/SEPARATOR; crates/engine/storage/src/keys/doc_id_index.rs doc_short_id_len; crates/engine/storage/src/keys/datastore/data_store_key.rs DataStoreKey; crates/engine/storage/src/keys/view/group_head.rs ViewGroupHeadKey::parse; entry_count.rs ViewEntryCountKey::parse; position.rs ViewPositionKey::parse; read.rs view_and_generation/grouping_id; crates/engine/storage/src/keys/view/generation.rs ViewGenerationKey",
         model_ref: "ViewStateKeys (lake build)",
         tiers: &[Boundary],
         bound_by: "",
