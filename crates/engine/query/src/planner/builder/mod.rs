@@ -85,6 +85,8 @@ pub struct Planner {
     pub(super) cutters: chunk_split::split::Cutters,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
+    /// A view's outputs carry their source document as their `_docID`.
+    pub(crate) view_sources: bool,
     /// Optional ACP for permission filtering in plans
     acp: Option<Arc<dyn DocumentACP>>,
     pub(super) acp_registration_projection: Option<Arc<crate::txn::AcpRegistrationProjection>>,
@@ -143,6 +145,7 @@ impl Planner {
             chunk_cuts: None,
             cutters: Default::default(),
             lens_store: None,
+            view_sources: false,
             acp: None,
             acp_registration_projection: None,
             identity_did: None,
@@ -178,6 +181,13 @@ impl Planner {
     /// Set a lens transform store for view queries with transforms.
     pub fn with_lens_store(mut self, store: Arc<dyn lens::TransformStore>) -> Self {
         self.lens_store = Some(store);
+        self
+    }
+
+    /// Makes a view's outputs carry the source document each came from as
+    /// their `_docID` (`QueryRunner::with_view_sources`).
+    pub fn with_view_sources(mut self) -> Self {
+        self.view_sources = true;
         self
     }
 

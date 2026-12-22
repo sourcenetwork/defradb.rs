@@ -193,6 +193,9 @@ pub struct QueryRunner {
     pub(crate) acp_registration_projection: Option<Arc<AcpRegistrationProjection>>,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
+    /// Whether a view's outputs carry the source document each came from as
+    /// their `_docID` ([`QueryRunner::with_view_sources`]).
+    pub(crate) view_sources: bool,
     /// Query execution timeout in seconds (0 = no timeout). Default: 30.
     pub(crate) query_timeout: u64,
     /// Pool that owns this runner's off-worker deadline timers.
@@ -272,6 +275,7 @@ impl QueryRunner {
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
             lens_store: None,
+            view_sources: false,
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -611,6 +615,16 @@ impl QueryRunner {
     /// Set the lens transform store for view queries with transforms.
     pub fn with_lens_store(mut self, store: Arc<dyn lens::TransformStore>) -> Self {
         self.lens_store = Some(store);
+        self
+    }
+
+    /// Makes each output of a view's query carry, as its `_docID`, the source
+    /// document it came from, a lens's output included: the document the lens
+    /// was last fed when it wrote that output. A view build uses it to group
+    /// a Single view's outputs by source document; every other query leaves
+    /// it off, so a view's `_docID` reads as it always has.
+    pub fn with_view_sources(mut self) -> Self {
+        self.view_sources = true;
         self
     }
 
