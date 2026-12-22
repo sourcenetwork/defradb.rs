@@ -349,16 +349,17 @@ impl crate::database::DB {
             id: self.allocate_view_generation().await?,
             version_id: collection.version_id.clone(),
         };
+        let datastore = txn.datastore()?;
         views::replace_cache_rows(
             &txn.headstore()?,
-            &txn.datastore()?,
+            &datastore,
             collection.root_id,
             &collection.name,
             generation,
             &rows,
         )
         .await?;
-        Ok(())
+        self.sweep_view_generations_on_commit(&datastore).await
     }
 
     /// Get all active collections as CollectionVersion objects (internal helper).

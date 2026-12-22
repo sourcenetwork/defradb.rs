@@ -1149,10 +1149,10 @@ impl RetryAttemptFn for OverlappingRefresh {
                     .await?;
             } else {
                 // The longer refresh switched the view first: the shorter one
-                // scanned the generation it replaced and wrote, so it re-runs.
+                // read the h/vg/ record it rewrites, so it re-runs.
                 assert_eq!(
                     txn.previous_conflict().unwrap().access,
-                    regolith::Access::ScannedThenWrote,
+                    regolith::Access::Read,
                 );
             }
             Ok(result)

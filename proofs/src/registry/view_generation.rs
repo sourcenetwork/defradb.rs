@@ -21,7 +21,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View generations",
         name: "INV_SweepSafe / INV_DeadGenEmpty / INV_CountsScoped: the sweep never removes a served or building generation, nothing writes into a swept one, and its counts go with it",
         axis: Tla,
-        anchor: "crates/database/views/src/generation/build.rs write_page, complete_build; crates/database/db/src/view/ops.rs DB::build_view_cache",
+        anchor: "crates/database/views/src/generation/build.rs write_page, complete_build; crates/database/views/src/generation/sweep.rs sweep_page; crates/database/db/src/view/sweep.rs ViewSweepDrive; crates/database/db/src/view/ops.rs DB::build_view_cache",
         model_ref: "MC_ViewGeneration_{Green,Green_Activate,Green_Storage,Red_PageNoCheck,Red_DrainNoCheck,Red_SweepBuilding,Red_SweepKeepsCounters,Red_SweepKeepsSplit}.cfg",
         tiers: &[Boundary],
         bound_by: "",

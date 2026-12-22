@@ -13,8 +13,8 @@ use storage::keys::datastore::ViewCacheKey;
 use storage::keys::utils::decode_uvarint_ascending;
 
 /// Builds the view `name` (`view`) whole in the caller's transaction: a new
-/// `generation` holding `rows`, served from that transaction's commit, the
-/// one it replaces removed. A build inside an explicit transaction, and the
+/// `generation` holding `rows`, served from that transaction's commit; the
+/// sweep removes the one it replaces. A build inside an explicit transaction, and the
 /// build `AddView` runs, take this path; an autocommit refresh writes a page
 /// per transaction instead.
 pub async fn replace_cache_rows(
@@ -28,7 +28,7 @@ pub async fn replace_cache_rows(
     let id = generation.id;
     generation::start_build(headstore, view, generation).await?;
     generation::write_page(headstore, datastore, view, name, id, 0, rows).await?;
-    generation::complete_build(headstore, datastore, view, name, id).await
+    generation::complete_build(headstore, view, name, id).await
 }
 
 /// Every row the view `collection_id` serves, in order.

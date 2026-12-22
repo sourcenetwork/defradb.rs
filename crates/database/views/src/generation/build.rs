@@ -4,7 +4,7 @@
 //! commits first aborts the step and its re-run decides again.
 
 use datastore::NamespaceView;
-use storage::corekv::{IterOptions, Key};
+use storage::corekv::Key;
 use storage::keys::datastore::ViewCacheKey;
 
 use super::record::{read_record, write_record, Generation, GenerationRecord};
@@ -68,36 +68,27 @@ pub async fn write_page(
 }
 
 /// Switches the view to serve `generation`, whose build has written every
-/// page, in one write of `h/vg/`, and removes the generation it served.
-/// The truncated mark clears with it.
+/// page, in one write of `h/vg/`. The truncated mark clears with it. The
+/// generation it served is left to the sweep, so the switch stays one small
+/// write however large the view.
 pub async fn complete_build(
     headstore: &NamespaceView,
-    datastore: &NamespaceView,
     view: u32,
     name: &str,
     generation: u64,
 ) -> Result<()> {
     let mut record = read_record(headstore, view).await?;
     still_building(&record, name, generation)?;
-    let replaced = std::mem::replace(&mut record.serving, record.building.take());
+    record.serving = record.building.take();
     record.truncated = false;
     record.truncated_on_demand = false;
-    write_record(headstore, view, &record).await?;
-    if let Some(replaced) = replaced.filter(|replaced| replaced.id != generation) {
-        delete_generation_rows(datastore, view, replaced.id).await?;
-    }
-    Ok(())
+    write_record(headstore, view, &record).await
 }
 
 /// Ends the build in `generation` as failed: the view keeps serving what it
 /// served (`defra.view.generation.failed_build`). A build another one has
-/// replaced already is left as it is.
-pub async fn fail_build(
-    headstore: &NamespaceView,
-    datastore: &NamespaceView,
-    view: u32,
-    generation: u64,
-) -> Result<()> {
+/// replaced already is left as it is. Its rows are left to the sweep.
+pub async fn fail_build(headstore: &NamespaceView, view: u32, generation: u64) -> Result<()> {
     let mut record = read_record(headstore, view).await?;
     if record
         .building
@@ -107,7 +98,7 @@ pub async fn fail_build(
         record.building = None;
         write_record(headstore, view, &record).await?;
     }
-    delete_generation_rows(datastore, view, generation).await
+    Ok(())
 }
 
 /// Abandons the running build of the view, if any, with nothing started in
@@ -203,25 +194,4 @@ fn abandoned(name: &str, reason: AbandonReason) -> Error {
         view: name.to_string(),
         reason,
     }
-}
-
-/// Removes every row of one generation of a view.
-pub async fn delete_generation_rows(
-    datastore: &NamespaceView,
-    view: u32,
-    generation: u64,
-) -> Result<()> {
-    let opts = IterOptions::new()
-        .with_prefix(ViewCacheKey::generation_prefix(view, generation))
-        .with_keys_only(true);
-    let mut iter = datastore.iterator(opts).await?;
-    let mut keys = Vec::new();
-    while let Some(pair) = iter.next().await? {
-        keys.push(pair.key.to_vec());
-    }
-    iter.close().await?;
-    for key in keys {
-        datastore.delete(&key).await?;
-    }
-    Ok(())
 }
