@@ -8,6 +8,8 @@ use schema::{FieldKind, IfExists, KeptCollections};
 
 use super::existing::Sorted;
 use super::*;
+use crate::collection::ops::create::NewCollections;
+use crate::collection::CollectionRoots;
 use crate::txn::OwedAcpRegistration;
 
 type Added = std::result::Result<Vec<CollectionVersion>, AddCollectionError>;
@@ -15,6 +17,7 @@ type Added = std::result::Result<Vec<CollectionVersion>, AddCollectionError>;
 /// An SDL parsed with the stored collections it keeps.
 struct Prepared {
     collections: Vec<CollectionVersion>,
+    roots: std::ops::Range<u64>,
     names: Vec<String>,
     kept: KeptCollections,
     /// The collections it relates to and does not define, each with the ID
@@ -108,10 +111,16 @@ impl crate::database::DB {
             .prepare_new_collections(sdl, known.clone(), kept.clone())
             .await?;
         let names: Vec<_> = collections.iter().map(|c| c.name.clone()).collect();
+        let count = names.iter().filter(|name| kept.id(name).is_none()).count();
+        let roots = self
+            .reserve_collection_roots(count)
+            .await
+            .map_err(refused)?;
         Ok(Arc::new(Prepared {
             kept: kept.named(&names),
             targets: targets(known, &collections, &names),
             collections,
+            roots,
             names,
             if_exists,
         }))
@@ -239,7 +248,13 @@ impl crate::database::DB {
                     .stage_beside(
                         txn,
                         &context,
-                        std::mem::take(&mut sorted.create),
+                        NewCollections {
+                            roots: Some(CollectionRoots {
+                                ids: prepared.roots.clone(),
+                                count: sorted.create.len(),
+                            }),
+                            schemas: std::mem::take(&mut sorted.create),
+                        },
                         &stored,
                         db.document_acp().cloned(),
                         creator,

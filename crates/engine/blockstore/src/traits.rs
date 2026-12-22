@@ -41,7 +41,7 @@ use crate::Result;
 /// In local mode (non-P2P), blocks are immediately considered merged.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-pub trait Blockstore: MaybeSendSync {
+pub trait Blockstore: MaybeSendSync + std::any::Any {
     /// Retrieve a block by its CID
     ///
     /// If `hash_on_read` is enabled, verifies that the retrieved data

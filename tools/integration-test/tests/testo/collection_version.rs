@@ -178,6 +178,7 @@ mod updates {
         }
         mod name;
     }
+    mod replacement_patch;
     mod transaction_branch_ids;
     mod with_version_branch;
 }

@@ -4,45 +4,83 @@ const { jobs } = Bun.YAML.parse(await Bun.file(".github/workflows/ci.yml").text(
 const decide = jobs["ci-scope"].steps.find((step) => step.id === "decide");
 const gate = jobs["merge-gate"];
 const check = gate.steps.find((step) => step.name === "Check every queue job");
-const runScope = new Function("context", "github", "core", `return (async () => {
+// setTimeout and Date are parameters so a test's waits take no time: each wait
+// moves a fake clock forward instead.
+const runScope = new Function("context", "github", "core", "setTimeout", `return (async () => {
 ${decide.with.script}
+})();`);
+const runMirror = new Function("context", "github", "core", "setTimeout", "Date", `return (async () => {
+${gate.steps.find((step) => step.id === "mirror").with.script}
 })();`);
 
 const heavyStamp = { title: "Heavy suite passed", message: "tree tested" };
 const codeShapeStamp = { title: "Code shape passed", message: "tree tested" };
 
 type Scope = Record<string, string>;
+// One pull request of a stack, bottom first: queued in the merge queue at
+// position `at` (by default right behind the entry below it), and built when
+// the queue has made its merge-group commit: from the start, from the given
+// read of the stack on, or never.
+type StackEntry = { number: number; queued: boolean; built: boolean | number; at?: number };
 
 async function scope(
   eventName: "pull_request" | "merge_group",
   notes: { title: string; message: string }[] = [],
-  { conclusion = "success", labels = [], headRef = "fredcarle/feat/a-change" } = {},
-): Promise<Scope> {
+  { conclusion = "success", labels = [] as string[], stack = null as StackEntry[] | null, jobs = [] as Record<string, string>[], prStack = undefined as { number: number; position: number; size: number } | undefined } = {},
+): Promise<Scope & { reads: number }> {
   const outputs: Scope = {};
+  let reads = 0;
   await runScope(
     {
       eventName,
       sha: "commit",
+      repo: { owner: "o", repo: "r" },
       payload: {
-        pull_request: { labels: labels.map((name) => ({ name })), head: { ref: headRef } },
+        pull_request: { labels: labels.map((name) => ({ name })), stack: prStack },
         merge_group: { head_ref: "refs/heads/gh-readonly-queue/main/pr-1-abc" },
       },
     },
     {
+      graphql: async () => {
+        const read = reads++;
+        return {
+          repository: {
+            pullRequest: {
+              stack: stack && {
+                entries: {
+                  nodes: stack.map((e, i) => ({
+                    position: i + 1,
+                    pullRequest: {
+                      number: e.number,
+                      isInMergeQueue: e.queued,
+                      mergeQueueEntry: e.queued
+                        ? { position: e.at ?? i + 1, headCommit: e.built === true || (typeof e.built === "number" && read >= e.built) ? { oid: `merge-group-${e.number}` } : null }
+                        : null,
+                    },
+                  })),
+                },
+              },
+            },
+          },
+        };
+      },
       rest: {
         git: { getCommit: async () => ({ data: { tree: { sha: "tested" } } }) },
         pulls: { get: async () => ({ data: { head: { sha: "head" } } }) },
         actions: {
           listWorkflowRuns: async () => ({ data: { workflow_runs: [{ id: 2 }] } }),
-          listJobsForWorkflowRun: async () => [{ name: "Merge gate", id: 3, conclusion }],
+          // The CI scope jobs ran in an earlier attempt, so only filter 'all' lists them.
+          listJobsForWorkflowRun: async ({ filter }: { filter: string }) =>
+            [{ name: "Merge gate", id: 3, conclusion }, ...(filter === "all" ? jobs : [])],
         },
         checks: { listAnnotations: async () => notes },
       },
-      paginate: (list: () => unknown) => list(),
+      paginate: (list: (params: unknown) => unknown, params: unknown) => list(params),
     },
     { info: () => {}, setOutput: (name: string, value: string) => { outputs[name] = value; } },
+    (resolve: () => void) => resolve(),
   );
-  return outputs;
+  return { ...outputs, reads };
 }
 
 // The results Merge gate reads, as a run of the scope's decisions leaves them:
@@ -54,6 +92,7 @@ function gateEnv(outputs: Scope): Record<string, string> {
   const run = JSON.parse(outputs.run ?? "{}");
   const fastJob = fast ? "success" : "skipped";
   const fullJob = full ? "success" : "skipped";
+  const asked = (name: string) => (outputs[name] === "true" ? "success" : "skipped");
   const labelled = (name: string) => (run[name] ? "success" : "skipped");
   return {
     ...process.env,
@@ -68,8 +107,9 @@ function gateEnv(outputs: Scope): Record<string, string> {
     OPENAPI_SNAPSHOT: fastJob,
     LINT: fastJob,
     UNIT_TESTS: fullJob,
-    GO_DEFRADB: fullJob,
-    BUILD_BINARIES: fullJob,
+    GO_DEFRADB: asked("go"),
+    GO_CONVERT: labelled("go_convert"),
+    BUILD_BINARIES: asked("binaries"),
     WIZARD: fullJob,
     BUILD: fullJob,
     FEATURE_TESTS: labelled("feature_tests"),
@@ -78,19 +118,24 @@ function gateEnv(outputs: Scope): Record<string, string> {
     LEAN: labelled("lean"),
     CONFORMANCE: labelled("conformance"),
     INTEGRATION: labelled("integration"),
-    TESTO_ARCHIVE: fullJob,
-    TESTO: fullJob,
-    TESTO_SUMMARY: fullJob,
+    TESTO_ARCHIVE: asked("testo"),
+    TESTO: asked("testo"),
+    TESTO_SUMMARY: asked("testo"),
+    RUN_GO_CONVERT: String(Boolean(run.go_convert)),
     ...Object.fromEntries(Object.entries(run).map(([name, value]) => [`RUN_${name.toUpperCase()}`, String(value)])),
     SINGLE: outputs.single,
     FULL: outputs.full,
     FAST: outputs.fast,
     HEAVY: outputs.heavy,
     TREE: outputs.tree,
-    RUN_TESTO: outputs.full,
+    RUN_TESTO: outputs.testo,
+    RUN_GO: outputs.go,
+    RUN_BINARIES: outputs.binaries,
     RUN_CODE_SHAPE: outputs.code_shape,
     RUN_FORMAT: String(single || fast),
     CHANGES_REQUESTED: "",
+    MIRROR: outputs.mirror ?? "",
+    MIRRORED: outputs.mirror ? "success" : "skipped",
   };
 }
 
@@ -98,40 +143,77 @@ function gateRun(outputs: Scope, overrides: Record<string, string> = {}) {
   return Bun.spawnSync(["bash", "-c", check.run], { env: { ...gateEnv(outputs), ...overrides } });
 }
 
-test("a single pull request runs only the checks that compile nothing", async () => {
+test("a single pull request runs the cheap checks and none of the suite", async () => {
   const outputs = await scope("pull_request");
   expect(outputs.single).toBe("true");
   for (const name of ["fast", "code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
-  const run = gateRun(outputs);
-  expect(run.exitCode).toBe(0);
-  expect(run.stdout.toString()).toContain("::notice title=Single pull request::");
-  expect(run.stdout.toString()).not.toContain("passed::tree");
+  const run = JSON.parse(outputs.run);
+  expect(run.car_format).toBe(true);
+  for (const name of ["feature_checks", "feature_tests", "wasm", "lean", "conformance", "integration", "go_convert"]) {
+    expect(run[name]).toBe(false);
+  }
+  const gate = gateRun(outputs);
+  expect(gate.exitCode).toBe(0);
+  expect(gate.stdout.toString()).toContain("::notice title=Single pull request::");
+  expect(gate.stdout.toString()).not.toContain("passed::tree");
 });
 
 test("a check that ran on a single pull request still fails the merge", async () => {
   const outputs = await scope("pull_request");
-  for (const [job, name] of [["C_API", "C API compatibility"], ["FORMAT", "Format and scripts"], ["CI_SCOPE", "CI scope"]]) {
+  for (const [job, name] of [
+    ["C_API", "C API compatibility"],
+    ["FORMAT", "Format and scripts"],
+    ["CAR_FORMAT", "CAR format check"],
+    ["CI_SCOPE", "CI scope"],
+  ]) {
     const run = gateRun(outputs, { [job]: "failure" });
     expect(run.exitCode).toBe(1);
     expect(run.stdout.toString()).toContain(`::error::${name} was failure`);
   }
   // A cancelled or skipped required job is no pass either.
   expect(gateRun(outputs, { FORMAT: "skipped" }).exitCode).toBe(1);
+  expect(gateRun(outputs, { CAR_FORMAT: "skipped" }).exitCode).toBe(1);
   expect(gateRun(outputs, { CI_SCOPE: "cancelled" }).exitCode).toBe(1);
 });
 
-test("a batch branch and any ci: label run the suite, as before", async () => {
+test("ci:fast runs the fast checks on a single pull request", async () => {
+  const outputs = await scope("pull_request", [], { labels: ["ci:fast"] });
+  expect(outputs.single).toBe("true");
+  expect(outputs.fast).toBe("true");
+  for (const name of ["code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
+  const run = JSON.parse(outputs.run);
+  expect(run.car_format).toBe(true);
+  for (const name of ["feature_checks", "feature_tests", "wasm", "lean", "conformance", "integration", "go_convert"]) {
+    expect(run[name]).toBe(false);
+  }
+  const gate = gateRun(outputs);
+  expect(gate.exitCode).toBe(0);
+  expect(gate.stdout.toString()).not.toContain("passed::tree");
+  // Every fast check is required, and skipped is no pass either.
+  for (const [job, name] of [
+    ["LINT_DEFAULT", "Lint (default)"],
+    ["DEPENDENCY_CHECKS", "Dependency checks"],
+    ["DOCS", "Docs"],
+    ["OPENAPI_SNAPSHOT", "OpenAPI snapshot"],
+    ["LINT", "Lint"],
+  ]) {
+    const failed = gateRun(outputs, { [job]: "failure" });
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stdout.toString()).toContain(`::error::${name} was failure`);
+    expect(gateRun(outputs, { [job]: "skipped" }).exitCode).toBe(1);
+  }
+});
+
+test("ci:full runs the suite on the pull request", async () => {
   for (const options of [
-    { headRef: "fredcarle/chore/batch-20261214-1", labels: ["ci:full"] },
     { labels: ["ci:full"] },
-    { labels: ["ci:testo-go-http"] },
-    { labels: ["ci:macos"] },
   ]) {
     const outputs = await scope("pull_request", [], options);
     expect(outputs.single).toBe("false");
     expect(outputs.full).toBe("true");
     expect(outputs.fast).toBe("true");
     expect(outputs.code_shape).toBe("true");
+    expect(outputs.testo).toBe("true");
     expect(gateRun(outputs).exitCode).toBe(0);
   }
   // cache:kache only picks the compiler cache, so it stays a single pull request.
@@ -139,6 +221,39 @@ test("a batch branch and any ci: label run the suite, as before", async () => {
   expect(kache.single).toBe("true");
   expect(kache.compiler_cache).toBe("kache");
   expect((await scope("pull_request")).compiler_cache).toBe("sccache");
+});
+
+test("a pull request below the top of its stack runs no suite, whatever its labels", async () => {
+  // A bot's push and a queue-failure label reach the scope as the same payload:
+  // the labels stay on the pull request, and its stack position decides.
+  for (const position of [1, 2]) {
+    for (const labels of [["ci:full"], ["ci:lean"], ["ci:fast"], ["ci:feature-tests", "ci:macos"], []]) {
+      const outputs = await scope("pull_request", [], { labels, prStack: { number: 9, position, size: 3 } });
+      expect(outputs.single).toBe("true");
+      for (const name of ["fast", "code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
+      expect(Object.entries(JSON.parse(outputs.run)).every(([name, wanted]) => wanted === (name === "car_format"))).toBe(true);
+      const run = gateRun(outputs);
+      expect(run.exitCode).toBe(0);
+      expect(run.stdout.toString()).toContain("::notice title=Single pull request::");
+    }
+  }
+});
+
+test("the top of a stack runs its labelled suite", async () => {
+  const top = await scope("pull_request", [], { labels: ["ci:full"], prStack: { number: 9, position: 3, size: 3 } });
+  expect(top.single).toBe("false");
+  expect(top.full).toBe("true");
+  expect(top.heavy).toBe("true");
+  expect(gateRun(top).exitCode).toBe(0);
+  // Unlabelled, the top is a single pull request like any other.
+  expect((await scope("pull_request", [], { prStack: { number: 9, position: 3, size: 3 } })).single).toBe("true");
+  // On the top of a stack, ci:fast turns on the fast checks alone.
+  const fast = await scope("pull_request", [], { labels: ["ci:fast"], prStack: { number: 9, position: 3, size: 3 } });
+  expect(fast.single).toBe("true");
+  expect(fast.fast).toBe("true");
+  expect(fast.full).toBe("false");
+  expect(fast.heavy).toBe("false");
+  expect(gateRun(fast).exitCode).toBe(0);
 });
 
 test("ci:full asks for everything and ci:<job> for one job", async () => {
@@ -154,11 +269,58 @@ test("ci:full asks for everything and ci:<job> for one job", async () => {
   expect(wasm.heavy).toBe("false");
   const one = JSON.parse(wasm.run);
   expect(one.wasm).toBe(true);
-  for (const job of ["feature_checks", "feature_tests", "car_format", "lean", "conformance", "integration"]) {
+  // The cheap CAR check runs for every pull request.
+  expect(one.car_format).toBe(true);
+  for (const job of ["feature_checks", "feature_tests", "lean", "conformance", "integration", "go_convert"]) {
     expect(one[job]).toBe(false);
   }
-  // The tree jobs of a labelled pull request still run its testo lanes.
-  expect(wasm.testo_clients).toBe("in-process,in-process-secondary-index");
+  // A narrow label runs no tree jobs: no in-process testo, no binaries.
+  expect(wasm.testo).toBe("false");
+  expect(wasm.binaries).toBe("false");
+});
+
+test("a ci:<job> label runs that job alone, with only the builds it needs", async () => {
+  const cases: [string, string, Record<string, string>][] = [
+    ["ci:wasm", "WASM", { testo: "false", go: "false", binaries: "false" }],
+    ["ci:lean", "LEAN", { testo: "false", go: "false", binaries: "false" }],
+    ["ci:conformance", "CONFORMANCE", { testo: "false", go: "false", binaries: "true" }],
+    ["ci:io-variants", "CONFORMANCE", { testo: "false", go: "false", binaries: "true" }],
+    ["ci:integration", "INTEGRATION", { testo: "false", go: "true", binaries: "true" }],
+    ["ci:testo-go-http", "TESTO", { testo: "true", go: "true", binaries: "true" }],
+  ];
+  for (const [label, job, builds] of cases) {
+    const outputs = await scope("pull_request", [], { labels: [label] });
+    // Still a single pull request: no fast checks, unit tests, benchmark or native consumer.
+    expect(outputs.single).toBe("true");
+    for (const name of ["fast", "code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
+    for (const [name, value] of Object.entries(builds)) expect(outputs[name]).toBe(value);
+    const run = gateRun(outputs);
+    expect(run.exitCode).toBe(0);
+    // The labelled job is required: skipping or failing it fails the merge.
+    expect(gateRun(outputs, { [job]: "skipped" }).exitCode).toBe(1);
+    expect(gateRun(outputs, { [job]: "failure" }).exitCode).toBe(1);
+    // So are the builds it needs.
+    const needed = { go: ["GO_DEFRADB"], binaries: ["BUILD_BINARIES"], testo: ["TESTO_ARCHIVE", "TESTO_SUMMARY"] };
+    for (const [build, names] of Object.entries(needed)) {
+      if (builds[build] !== "true") continue;
+      for (const name of names) expect(gateRun(outputs, { [name]: "skipped" }).exitCode).toBe(1);
+    }
+  }
+  // ci:io-variants alone runs the two io-variant lanes, not the default one.
+  const io = await scope("pull_request", [], { labels: ["ci:io-variants"] });
+  expect(JSON.parse(io.io_variants).map((v: { suffix: string }) => v.suffix)).toEqual(["-epoll", "-no-recv-buffers"]);
+  const both = await scope("pull_request", [], { labels: ["ci:io-variants", "ci:conformance"] });
+  expect(JSON.parse(both.io_variants)).toHaveLength(3);
+  // A labelled testo client runs alone, without the in-process lanes.
+  const goHttp = await scope("pull_request", [], { labels: ["ci:testo-go-http"] });
+  expect(goHttp.testo_clients).toBe("go-http");
+  expect(JSON.parse(goHttp.testo_matrix).include.map((l: { client: string }) => l.client)).toEqual(["go-http"]);
+  // ci:macos and cache:kache start nothing in this workflow.
+  for (const label of ["ci:macos", "cache:kache"]) {
+    const outputs = await scope("pull_request", [], { labels: [label] });
+    expect(outputs.single).toBe("true");
+    for (const name of ["full", "testo", "go", "binaries"]) expect(outputs[name]).toBe("false");
+  }
 });
 
 test("the nightly and a manual run still run the whole suite", async () => {
@@ -200,6 +362,7 @@ test("only a successful gate stamped for the exact tree permits a skip", async (
   const reused = await scope("merge_group", notes);
   expect(reused.full).toBe("false");
   expect(reused.code_shape).toBe("false");
+  expect(JSON.parse(reused.run).car_format).toBe(false);
   expect(gateRun(reused, { CODE_SHAPE: "skipped" }).exitCode).toBe(0);
   expect(gateRun(reused, { CODE_SHAPE: "cancelled" }).exitCode).toBe(1);
   expect(gateRun(reused, { CODE_SHAPE: "failure" }).exitCode).toBe(1);
@@ -213,4 +376,206 @@ test("a successful ci:full pull request gate stamps the tree it checked", async 
   expect(run.stdout.toString()).toContain("::notice title=Code shape passed::tree tested");
   const single = await scope("pull_request");
   expect(gateRun(single).stdout.toString()).not.toContain("passed::tree");
+});
+
+test("a stack entry below the highest built entry runs nothing and mirrors it", async () => {
+  const stack = [1, 2, 3].map((number) => ({ number, queued: true, built: true }));
+  const outputs = await scope("merge_group", [], { stack });
+  expect(outputs.mirror).toBe("3");
+  for (const name of ["full", "fast", "code_shape", "heavy"]) expect(outputs[name]).toBe("false");
+  expect(JSON.parse(outputs.run).car_format).toBe(false);
+  const run = gateRun(outputs);
+  expect(run.exitCode).toBe(0);
+  expect(run.stdout.toString()).not.toContain("passed::tree");
+  // The suite's jobs are skipped, but the checks that still run must pass, and
+  // the entry passes only on the mirrored result.
+  expect(gateRun(outputs, { C_API: "failure" }).exitCode).toBe(1);
+  for (const mirrored of ["skipped", "failure", "cancelled"]) {
+    expect(gateRun(outputs, { MIRRORED: mirrored }).exitCode).toBe(1);
+  }
+
+  // The highest entry still contiguous with this one in the queue is mirrored:
+  // a pull request queued between two stack entries cuts the stack there.
+  const cut = await scope("merge_group", [], {
+    stack: [{ number: 1, queued: true, built: true }, { number: 2, queued: true, built: true }, { number: 3, queued: true, built: true, at: 4 }],
+  });
+  expect(cut.mirror).toBe("2");
+
+  // A stack entry whose upper entries are not queued, are queued apart from it,
+  // or that is the top, runs the suite on its own merge-group commit.
+  for (const stack of [
+    [{ number: 1, queued: true, built: true }, { number: 2, queued: false, built: false }],
+    [{ number: 1, queued: true, built: true }, { number: 2, queued: true, built: true, at: 3 }],
+    [{ number: 2, queued: true, built: true }, { number: 1, queued: true, built: true }],
+  ]) {
+    const own = await scope("merge_group", [], { stack });
+    expect(own.mirror).toBe("");
+    expect(own.full).toBe("true");
+    expect(own.heavy).toBe("true");
+  }
+
+  // An entry above that has no commit yet gets a minute (six more reads) to be
+  // built; one built in time is mirrored, and one never built is passed over.
+  const late = await scope("merge_group", [], {
+    stack: [{ number: 1, queued: true, built: true }, { number: 2, queued: true, built: true }, { number: 3, queued: true, built: 2 }],
+  });
+  expect(late.mirror).toBe("3");
+  expect(late.reads).toBe(3);
+  const never = await scope("merge_group", [], {
+    stack: [{ number: 1, queued: true, built: true }, { number: 2, queued: true, built: true }, { number: 3, queued: true, built: false }],
+  });
+  expect(never.mirror).toBe("2");
+  expect(never.reads).toBe(7);
+});
+
+// One read of #3, the stack's top: its state, its queue entry's commit with the
+// check suites on it, and where the stack sits in the queue. `holds` is whether
+// that commit holds this entry's; `split` puts another pull request between #2
+// and #3.
+type Suite = { app?: string; path?: string; event?: string; status?: string; gates?: { id: number; conclusion: string }[] };
+type Round = { merged?: boolean; ownMerged?: boolean; queued?: boolean; oid?: string; holds?: boolean; split?: boolean; suites?: Suite[] } | Error;
+
+// Runs the mirror step for entry #1 against #3, reading `rounds` one per poll
+// (the last repeats).
+async function mirror(...rounds: Round[]) {
+  const failed: string[] = [];
+  const notices: string[] = [];
+  let read = 0;
+  let clock = 0;
+  process.env.TOP = "3";
+  try {
+    await runMirror(
+      {
+        repo: { owner: "o", repo: "r" },
+        sha: "entry-1",
+        payload: { merge_group: { head_ref: "refs/heads/gh-readonly-queue/main/pr-1-abc" } },
+      },
+      {
+        graphql: async () => {
+          const r = rounds[Math.min(read++, rounds.length - 1)];
+          // A read takes a second.
+          clock += 1000;
+          if (r instanceof Error) throw r;
+          const queued = r.queued ?? !r.merged;
+          return {
+            repository: {
+              own: {
+                merged: r.ownMerged ?? false,
+                stack: {
+                  entries: {
+                    nodes: [1, 2, 3].map((number) => ({
+                      position: number,
+                      pullRequest: { number, isInMergeQueue: true, mergeQueueEntry: { position: number === 3 && r.split ? 4 : number } },
+                    })),
+                  },
+                },
+              },
+              top: {
+                merged: r.merged ?? false,
+                isInMergeQueue: queued,
+                mergeQueueEntry: queued ? {
+                  headCommit: {
+                    oid: r.oid ?? "merge-group-3",
+                    checkSuites: {
+                      nodes: (r.suites ?? []).map((s) => ({
+                        status: s.status ?? "COMPLETED",
+                        app: { slug: s.app ?? "github-actions" },
+                        workflowRun: { event: s.event ?? "merge_group", url: "run", file: { path: s.path ?? ".github/workflows/ci.yml" } },
+                        checkRuns: { nodes: (s.gates ?? []).map((g) => ({ databaseId: g.id, conclusion: g.conclusion, detailsUrl: `job-${g.id}` })) },
+                      })),
+                    },
+                  },
+                } : null,
+              },
+            },
+          };
+        },
+        rest: {
+          repos: {
+            compareCommitsWithBasehead: async ({ basehead }: { basehead: string }) => {
+              const oid = basehead.split("...")[1];
+              const r = rounds.find((r) => !(r instanceof Error) && (r.oid ?? "merge-group-3") === oid) as Exclude<Round, Error>;
+              return { data: { status: r.holds === false ? "diverged" : "ahead" } };
+            },
+          },
+        },
+      },
+      { notice: (m: string) => notices.push(m), setFailed: (m: string) => failed.push(m) },
+      // A mirror that keeps waiting past its own deadline fails the test instead
+      // of spinning.
+      (resolve: () => void, ms: number) => {
+        if (read > 100) throw new Error("the mirror kept waiting");
+        clock += ms;
+        resolve();
+      },
+      { now: () => clock },
+    );
+  } finally {
+    delete process.env.TOP;
+  }
+  return { failed, notices, read, clock };
+}
+
+const passed = (id = 1): Suite => ({ gates: [{ id, conclusion: "SUCCESS" }] });
+
+test("a mirroring entry passes only when the stack top's own Merge gate passed", async () => {
+  expect((await mirror({ suites: [passed()] })).failed).toEqual([]);
+  expect((await mirror({ merged: true, ownMerged: true })).failed).toEqual([]);
+
+  const failure = await mirror({ suites: [{ gates: [{ id: 1, conclusion: "FAILURE" }] }] });
+  expect(failure.failed.join()).toContain("#3's Merge gate was failure");
+  // A Merge gate from another app or another workflow proves nothing.
+  const spoofed = await mirror({
+    suites: [
+      { app: "other", ...passed(5) },
+      { path: ".github/workflows/other.yml", ...passed(6) },
+      { event: "pull_request", ...passed(7) },
+      { gates: [{ id: 1, conclusion: "CANCELLED" }] },
+    ],
+  });
+  expect(spoofed.failed.join()).toContain("#3's Merge gate was cancelled");
+  // The top was ejected or dequeued: this entry must not merge without it.
+  const left = await mirror({ queued: false });
+  expect(left.failed.join()).toContain("left the merge queue without merging");
+  // The top merged somewhere this entry did not go with it.
+  const elsewhere = await mirror({ merged: true, ownMerged: false });
+  expect(elsewhere.failed.join()).toContain("merged without this entry");
+  // A pull request got between this entry and the top since it was queued.
+  const split = await mirror({ split: true, suites: [passed()] });
+  expect(split.failed.join()).toContain("no longer sits together");
+});
+
+test("a mirroring entry waits for a result that speaks for its own commit", async () => {
+  // A top commit built before the queue rebuilt this entry holds an older one:
+  // its green gate is waited out, and the rebuilt top's result decides.
+  const stale = await mirror({ oid: "old", holds: false, suites: [passed()] }, { oid: "new", suites: [{ gates: [{ id: 1, conclusion: "FAILURE" }] }] });
+  expect(stale.read).toBe(2);
+  expect(stale.failed.join()).toContain("#3's Merge gate was failure on new");
+  // A rerun reopens the top's suite: its earlier green gate counts only once the
+  // rerun finished, and the newest gate decides.
+  const rerun = await mirror({ suites: [{ status: "IN_PROGRESS", ...passed(1) }] }, { suites: [{ gates: [{ id: 1, conclusion: "SUCCESS" }, { id: 2, conclusion: "FAILURE" }] }] });
+  expect(rerun.read).toBe(2);
+  expect(rerun.failed.join()).toContain("#3's Merge gate was failure");
+  // A failed read is retried; three in a row fail the entry.
+  const blip = await mirror(new Error("502"), new Error("502"), { suites: [passed()] });
+  expect(blip.failed).toEqual([]);
+  const down = await mirror(new Error("502"), new Error("502"), new Error("502"), { suites: [passed()] });
+  expect(down.failed.join()).toContain("failed 3 times in a row: 502");
+  // A top that never finishes fails the entry before the queue's own timeout.
+  const stuck = await mirror({ suites: [{ status: "IN_PROGRESS" }] });
+  expect(stuck.failed.join()).toContain("did not finish within 44 minutes");
+  expect(stuck.clock).toBe(44 * 60 * 1000);
+});
+
+test("a queue entry shares its pull request's kache from the first CI scope that ran on its head", async () => {
+  const jobs = [
+    { name: "Approve run", conclusion: "success", started_at: "2026-12-14T20:00:00Z" },
+    { name: "CI scope", conclusion: "cancelled", started_at: "2026-12-14T20:30:00Z" },
+    { name: "CI scope", conclusion: "success", started_at: "2026-12-14T22:00:00Z" },
+    { name: "CI scope", conclusion: "success", started_at: "2026-12-14T21:40:00Z" },
+  ];
+  const outputs = await scope("merge_group", [], { jobs });
+  expect(JSON.parse(outputs.kache_pr)).toEqual({ number: 1, since: "2026-12-14T21:40:00Z" });
+  expect((await scope("merge_group")).kache_pr).toBeUndefined();
+  expect((await scope("pull_request", [], { jobs })).kache_pr).toBeUndefined();
 });

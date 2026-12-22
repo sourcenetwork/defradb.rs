@@ -275,7 +275,11 @@ fn a_panic_fails_its_own_task_and_the_worker_goes_on() {
     let pool = Pool::start(small(1)).unwrap();
     let failed = pool.submit_and_wait(Target::Worker(0), || async { panic!("boom") });
     assert!(
-        matches!(failed, Err(Error::Panicked { ref message, .. }) if message == "boom"),
+        matches!(
+            failed,
+            Err(Error::Panicked { task, ref message })
+                if message == "boom" && task.ends_with("pool/tests.rs")
+        ),
         "{failed:?}"
     );
     assert_eq!(
@@ -896,5 +900,85 @@ fn a_submission_that_may_not_wait_is_refused_while_its_worker_is_full() {
         Ok(3),
         "a refused submission leaves nothing behind"
     );
+    pool.shutdown_blocking().unwrap();
+}
+
+#[test]
+fn unnamed_submissions_attribute_panics_to_the_caller_file() {
+    let pool = Pool::start(small(1)).unwrap();
+    let here = file!();
+    let assert_caller = |label: &str, result: crate::Result<()>| match result {
+        Err(Error::Panicked { task, message }) => {
+            assert_eq!(message, label);
+            assert_eq!(
+                task, here,
+                "{label} reported {task} instead of caller {here}"
+            );
+        }
+        other => panic!("{label}: expected panic, got {other:?}"),
+    };
+
+    let via_submit = block_on(async {
+        pool.submit(Target::Worker(0), || async { panic!("submit") })
+            .await
+            .unwrap()
+            .await
+    })
+    .unwrap();
+    assert_caller("submit", via_submit);
+
+    let via_submit_with = block_on(async {
+        pool.submit_with(Target::Worker(0), Submit::default(), || async {
+            panic!("submit_with")
+        })
+        .await
+        .unwrap()
+        .await
+    })
+    .unwrap();
+    assert_caller("submit_with", via_submit_with);
+
+    let via_try_submit_with = pool
+        .try_submit_with(Target::Worker(0), Submit::default(), || async {
+            panic!("try_submit_with")
+        })
+        .unwrap()
+        .wait();
+    assert_caller("try_submit_with", via_try_submit_with);
+
+    let via_submit_and_wait =
+        pool.submit_and_wait(Target::Worker(0), || async { panic!("submit_and_wait") });
+    assert_caller("submit_and_wait", via_submit_and_wait);
+
+    let via_submit_now =
+        super::detached::submit_now(&pool, Target::Worker(0), Submit::default(), || async {
+            panic!("submit_now")
+        })
+        .unwrap()
+        .wait();
+    assert_caller("submit_now", via_submit_now);
+
+    let explicit = pool
+        .try_submit_with(
+            Target::Worker(0),
+            Submit {
+                name: Some("explicit-task"),
+                bytes: None,
+            },
+            || async { panic!("named") },
+        )
+        .unwrap()
+        .wait();
+    assert!(
+        matches!(
+            explicit,
+            Err(Error::Panicked {
+                task: "explicit-task",
+                ..
+            })
+        ),
+        "{explicit:?}"
+    );
+
     pool.shutdown_blocking().unwrap();
 }
