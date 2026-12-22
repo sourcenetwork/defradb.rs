@@ -6,6 +6,7 @@ fn generation(id: u64, version_id: &str) -> Generation {
     Generation {
         id,
         version_id: version_id.to_string(),
+        role: views::role::ViewRole::Maintains,
     }
 }
 
@@ -36,6 +37,38 @@ fn every_record_reads_back_as_written() {
 }
 
 #[test]
+fn a_switchs_generation_keeps_its_role() {
+    let switch = |id, version: &str| Generation {
+        role: views::role::ViewRole::ViewOnly,
+        ..generation(id, version)
+    };
+    for record in [
+        GenerationRecord {
+            serving: Some(generation(3, "bafy-a")),
+            building: Some(switch(4, "bafy-b")),
+            ..Default::default()
+        },
+        GenerationRecord {
+            serving: Some(switch(5, "bafy-b")),
+            building: Some(generation(6, "bafy-b")),
+            truncated: true,
+            truncated_on_demand: false,
+        },
+    ] {
+        assert_eq!(GenerationRecord::decode(&record.encode()).unwrap(), record);
+    }
+    let plain = GenerationRecord {
+        serving: Some(generation(1, "bafy-a")),
+        ..Default::default()
+    };
+    assert_eq!(
+        plain.encode()[0],
+        1,
+        "a rebuild's record is encoded as before"
+    );
+}
+
+#[test]
 fn a_record_cut_short_or_with_trailing_bytes_is_refused() {
     let record = GenerationRecord {
         serving: Some(generation(5, "bafy-a")),
@@ -47,7 +80,7 @@ fn a_record_cut_short_or_with_trailing_bytes_is_refused() {
     longer.push(0);
     assert!(GenerationRecord::decode(&longer).is_err());
     assert!(GenerationRecord::decode(&[]).is_err());
-    assert!(GenerationRecord::decode(&[0xf0]).is_err());
+    assert!(GenerationRecord::decode(&[0xc0]).is_err());
 }
 
 #[test]

@@ -1136,16 +1136,35 @@ pub(crate) async fn action_executions(
             ))
         })?;
         let reason = action_reason(systemstore, &key).await?;
+        let pending = switch_pending(systemstore, &key).await?;
         executions.push(ActionExecution {
             collection_id: key.collection_id,
             action: key.action,
             subject: key.subject,
             status,
             reason,
-            pending: None,
+            pending,
         });
     }
     Ok(executions)
+}
+
+/// The `Pending` of a view-only peer's switch, which its build action's
+/// progress holds (`defra.view.sync.view_only.switch_status`); none for a
+/// rebuild or any other action. Shown, never decided on: read unvalidated.
+async fn switch_pending(
+    systemstore: &datastore::NamespaceView,
+    key: &ActionStatusKey,
+) -> Result<Option<u64>> {
+    if key.action != Action::REFRESH_DATASTORE {
+        return Ok(None);
+    }
+    let progress = ActionProgressKey::new(&key.collection_id, key.action, &key.subject).bytes();
+    Ok(systemstore
+        .get_parts(&progress, &[])
+        .await
+        .map_err(Error::from)?
+        .and_then(|value| views::switch_status::decode_pending(&value)))
 }
 
 /// The reason recorded on the action `key` names, or empty. It is shown and
