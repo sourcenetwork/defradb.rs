@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use defra_core::RequestContext;
 use query::txn::{TransactionContext, TxnTurn};
 use tracing::{error, warn};
 
@@ -91,6 +92,20 @@ impl OwnedTxn {
         };
         self.txn = Lending::Lent(Arc::clone(&lent));
         Ok(lent)
+    }
+
+    /// Refuses `context` while node access control, which it requires, is off
+    /// in this transaction.
+    pub(super) async fn require_node_acp(
+        &mut self,
+        db: &DB,
+        context: &RequestContext,
+    ) -> Result<()> {
+        if !context.node_acp_required() {
+            return Ok(());
+        }
+        let view = self.alone()?.acpstore()?;
+        db.require_node_acp_in_txn(context, view).await
     }
 
     /// The transaction, held alone: every handle lent to a request is gone.

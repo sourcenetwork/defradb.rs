@@ -166,6 +166,19 @@ impl NodeACP {
         identity: &Did,
         permissions: &[NodePermission],
     ) -> Vec<Result<bool>> {
+        self.check_collection_in_order_while_enabled(collection_id, identity, permissions)
+            .await
+            .unwrap_or_else(|| all_granted(permissions))
+    }
+
+    /// [`Self::check_collection_in_order`] while NAC is enabled, `None` while
+    /// it is not, both from one read of the status.
+    pub async fn check_collection_in_order_while_enabled(
+        &self,
+        collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> Option<Vec<Result<bool>>> {
         self.check_resource_in_order(
             COLLECTION_RESOURCE_NAME,
             collection_id,
@@ -173,7 +186,6 @@ impl NodeACP {
             permissions,
         )
         .await
-        .unwrap_or_else(|| all_granted(permissions))
     }
 
     /// `None` when NAC is not enabled.

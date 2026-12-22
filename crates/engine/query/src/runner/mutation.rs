@@ -329,6 +329,7 @@ impl QueryRunner {
                             if let Some(version) = selected {
                                 batch_mutator.pin_collection((*version).clone())?;
                             }
+                            batch_fetcher.require_node_acp(&runner.context()).await?;
                             batch_mutator.set_document_acp(acp.clone());
                             // This batch's reads, behind the walk's backstop:
                             // the selection and expected-value reads and the
@@ -370,15 +371,7 @@ impl QueryRunner {
                                     )
                                     .await
                                 {
-                                    let message = refusal
-                                        .errors
-                                        .into_iter()
-                                        .next()
-                                        .map(|error| error.message)
-                                        .unwrap_or_else(|| {
-                                            "not authorized to perform operation".to_owned()
-                                        });
-                                    return Err(QueryError::permission_denied(message));
+                                    return Err(super::turn::refused(refusal));
                                 }
                             }
                             let mut created_ids = RapidHashMap::default();
@@ -415,6 +408,9 @@ impl QueryRunner {
         let direct_runner = if fetcher_override.is_some() {
             self
         } else {
+            self.read_fetcher()
+                .require_node_acp(&self.context())
+                .await?;
             direct = self
                 .with_attempt_dac_bypass(self.read_fetcher().as_ref(), prepared)
                 .await?;

@@ -487,6 +487,12 @@ impl QueryResponseError {
                         .starts_with("not authorized to perform operation. Permission: ")))
     }
 
+    /// Whether this was made from [`QueryError::AccessRefused`](crate::error::QueryError::AccessRefused),
+    /// not only worded as a refusal.
+    pub(crate) fn made_from_access_refusal(&self) -> bool {
+        self.access_refused
+    }
+
     /// Return the machine-readable error code, if present.
     pub fn code(&self) -> Option<&str> {
         self.extensions

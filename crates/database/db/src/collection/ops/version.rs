@@ -764,15 +764,18 @@ impl crate::database::DB {
             .await
     }
 
-    pub(super) fn version_deletion(&self, context: &defra_core::RequestContext) -> DeleteVersions {
-        DeleteVersions {
-            auth: self.collection_txn_auth(context, acp::nac::NodePermission::CollectionPatch),
+    pub(super) fn version_deletion(
+        &self,
+        context: &defra_core::RequestContext,
+    ) -> Result<DeleteVersions> {
+        Ok(DeleteVersions {
+            auth: self.collection_txn_auth(context, acp::nac::NodePermission::CollectionPatch)?,
             collections: self.collections.clone(),
             forbidden_collection_ids: self.forbidden_collection_ids.clone(),
             schema_heads: self.schema_heads.clone(),
             vector_codes: self.vector_codes.clone(),
             requests: self.owed.requests.clone(),
-        }
+        })
     }
 
     /// A patch or an explicit transaction has already scanned the definitions.
@@ -796,7 +799,7 @@ impl crate::database::DB {
             catalog: Some(txn),
         };
         let replacements = self
-            .version_deletion(context)
+            .version_deletion(context)?
             .delete_selected_versions(&views, &version_ids, all_versions, added)
             .await?;
         if !replacements.is_empty() {

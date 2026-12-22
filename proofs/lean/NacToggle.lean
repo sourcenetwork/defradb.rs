@@ -28,7 +28,10 @@ Rust owners:
                                             NacManager::toggle_as (the re-run)
   crates/database/db/src/nac/mod.rs                  NacManager::initialize (startup),
                                             NacManager::decide_while_enabled, NacManager::decide
-  crates/database/db/src/access/nac.rs               DB::check_required_node_permissions (decideRequired)
+  crates/database/db/src/access/nac.rs               DB::check_required_node_permissions,
+                                            DB::require_node_acp (decideRequired),
+                                            decide_required (decideWhileEnabled, in a
+                                            transaction or outside one)
 -/
 
 namespace NacToggle
@@ -285,8 +288,9 @@ def decide (st : Status) (holds : Bool) : Bool :=
   -- no answer reads as allowed
   (decideWhileEnabled st holds).getD true
 
--- `DB::check_required_node_permissions`, the check a peer's management request
--- gets: NAC that is not on allows no one, except on a `development` node.
+-- `DB::check_required_node_permissions`, the check a request that requires NAC
+-- gets, on the node or on one collection: NAC that is not on allows no one,
+-- except on a `development` node.
 def decideRequired (st : Status) (development holds : Bool) : Bool :=
   -- no answer reads as the node's mode
   (decideWhileEnabled st holds).getD development

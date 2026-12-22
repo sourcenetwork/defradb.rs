@@ -214,6 +214,7 @@ impl DocumentRelationships {
         identity: &str,
         relationship: DocRelationship<'_>,
     ) -> crate::Result<bool> {
+        self.registry.db().require_node_acp(context).await?;
         let requester = Did::new(identity).map_err(DocAcpError::InvalidIdentityDid)?;
         let target = Did::new(relationship.target).map_err(DocAcpError::InvalidIdentityDid)?;
         if context.txn().is_some() {
@@ -254,6 +255,7 @@ impl DocumentRelationships {
         collection: &str,
         doc_id: &str,
     ) -> crate::Result<Vec<acp::DocumentRelationship>> {
+        self.registry.db().require_node_acp(context).await?;
         let requester = Did::new(identity).map_err(DocAcpError::InvalidIdentityDid)?;
         let (_, policy) = self.collection_policy(collection)?;
         acp::bound_to_request(&self.provider, context)
@@ -308,6 +310,7 @@ impl DocumentRelationships {
                 .await;
         }
 
+        self.registry.db().require_node_acp(context).await?;
         let DocRelationship {
             collection,
             doc_id,
@@ -315,7 +318,13 @@ impl DocumentRelationships {
             target,
         } = relationship;
         let (requestor, resolved) = self
-            .requestor(change, identity, collection, [doc_id, relation, target])
+            .requestor(
+                context,
+                change,
+                identity,
+                collection,
+                [doc_id, relation, target],
+            )
             .await?;
         let wrap = change.wrap();
 

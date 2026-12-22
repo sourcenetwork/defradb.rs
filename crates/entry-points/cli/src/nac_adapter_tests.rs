@@ -69,6 +69,7 @@ fn a_returned_revocation_refuses_the_next_edge_check() {
         let caller = db::NacCaller {
             identity: Some(owner.clone()),
             node: None,
+            ..Default::default()
         };
         nac.disable_as(&caller).await.unwrap();
         assert_eq!(first_refused(&adapter, &reader, &both).await, None);
@@ -170,6 +171,7 @@ fn the_snapshot_decides_every_permission_as_the_engine_does() {
         let caller = db::NacCaller {
             identity: Some(owner.clone()),
             node: None,
+            ..Default::default()
         };
         nac.disable_as(&caller).await.unwrap();
         agree("NAC off").await;

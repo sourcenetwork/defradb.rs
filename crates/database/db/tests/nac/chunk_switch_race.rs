@@ -261,8 +261,7 @@ fn a_caller_without_bypass_dac_is_refused_once_the_committed_status_disabled_nac
         owner_nac
             .disable_as(&db::NacCaller {
                 identity: Some(did(OWNER)),
-                node: None,
-            })
+                node: None, ..Default::default() })
             .await
             .unwrap();
 
@@ -347,6 +346,7 @@ impl Script {
                     .disable_as(&db::NacCaller {
                         identity: Some(did(OWNER)),
                         node: None,
+                        ..Default::default()
                     })
                     .await
                     .expect("disable NAC");

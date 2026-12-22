@@ -155,7 +155,7 @@ impl BatchMutator {
                 .db
                 .check_collection_or_node_access_as(context, collection_id, permission)
                 .await
-                .map_err(|error| query::error::QueryError::permission_denied(error.to_string()));
+                .map_err(crate::error::write_refusal);
         };
         let identity = context
             .identity()

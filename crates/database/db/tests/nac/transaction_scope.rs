@@ -11,7 +11,7 @@ use storage::RegolithStore;
 fn node_permission_revocation_invalidates_authorized_write() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
-        let manager = NacManager::new(
+        let manager = NacManager::new_bound(
             Arc::new(PersistentZanzibarStore::from_store(store.clone())),
             NacConfig::new().with_enabled(),
         );
@@ -54,7 +54,7 @@ fn node_permission_revocation_invalidates_authorized_write() {
 fn one_decision_names_the_first_permission_missing() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
-        let manager = NacManager::new(
+        let manager = NacManager::new_bound(
             Arc::new(PersistentZanzibarStore::from_store(store.clone())),
             NacConfig::new().with_enabled(),
         );
@@ -110,7 +110,7 @@ fn one_decision_names_the_first_permission_missing() {
 fn authorized_writes_share_the_loaded_node_policy() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
-        let manager = NacManager::new(
+        let manager = NacManager::new_bound(
             Arc::new(PersistentZanzibarStore::from_store(store.clone())),
             NacConfig::new().with_enabled(),
         );
@@ -180,7 +180,7 @@ fn bound_active_check_is_unavailable_for_nontransactional_or_incomplete_nac() {
         );
         txn.discard().unwrap();
         let nac_store = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
-        let manager = NacManager::new(nac_store.clone(), NacConfig::new().with_enabled());
+        let manager = NacManager::new_bound(nac_store.clone(), NacConfig::new().with_enabled());
         manager.initialize(Some(&owner)).await.unwrap();
         let relation = acp::Relationship::with_entity(
             acp::NODE_RESOURCE_NAME,
@@ -282,6 +282,7 @@ fn nac_that_is_off_has_no_decision_to_give() {
             let caller = db::NacCaller {
                 identity: Some(owner.clone()),
                 node: None,
+                ..Default::default()
             };
             manager.disable_as(&caller).await.unwrap();
             for identity in [owner.clone(), Did::wildcard()] {

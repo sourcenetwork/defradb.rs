@@ -26,7 +26,7 @@ impl DbTransactionRegistry {
             }
             None => db.refresh_views_as(Some(context), selector).await,
         }
-        .map_err(|error| ViewError::Refresh(error).into())
+        .map_err(|error| ViewError::refresh(error).into())
     }
 
     /// Drop the downsample histories past their retention for the views

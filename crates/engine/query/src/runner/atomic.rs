@@ -104,6 +104,7 @@ impl QueryRunner {
             let prepared = prepared.clone();
             Box::pin(async move {
                 authorize(&runner.context())?;
+                fetcher.require_node_acp(&runner.context()).await?;
                 let provider = fetcher.transaction_collection_provider()?;
                 if let Some(version_id) = runner.context().collection_version() {
                     let version = provider

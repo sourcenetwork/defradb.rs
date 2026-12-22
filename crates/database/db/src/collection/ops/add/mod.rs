@@ -122,7 +122,10 @@ impl crate::database::DB {
             ],
         )
         .await
-        .map_err(|error| AddCollectionError::Storage(error.to_string()))?
+        .map_err(|error| match error {
+            crate::Error::DevelopmentModeRequired(_) => AddCollectionError::wrapping(error),
+            error => AddCollectionError::Storage(error.to_string()),
+        })?
         .then_some(())
         .ok_or_else(refused_add)
     }

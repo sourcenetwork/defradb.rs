@@ -317,7 +317,7 @@ impl QueryRunner {
             },
         )
         .await
-        .unwrap_or_else(|error| Turned::Done(QueryResponse::error(error.to_string())));
+        .unwrap_or_else(|error| Turned::Done(failed(error)));
         if statement {
             let keep = matches!(&turned, Turned::Done(response) if response.errors.is_empty());
             if let Err(error) = turn.end_statement(keep) {
@@ -373,7 +373,7 @@ impl QueryRunner {
                         return Some(refusal);
                     }
                 }
-                Err(error) => return Some(QueryResponse::error(error.to_string())),
+                Err(error) => return Some(failed(error)),
             }
         }
         None
@@ -842,7 +842,26 @@ pub(super) fn answered(outcome: crate::Result<QueryResponse>) -> QueryResponse {
             let error = QueryResponseError::from_query_error(QueryError::Storage(cause));
             QueryResponse::error(with_commit_outcome(error, commit_outcome))
         }
-        Err(error) => QueryResponse::error(error.to_string()),
+        Err(error) => failed(error),
+    }
+}
+
+/// `error` as its text; an access refusal stays marked as one.
+fn failed(error: QueryError) -> QueryResponse {
+    match error {
+        refusal @ QueryError::AccessRefused(_) => {
+            QueryResponse::error(QueryResponseError::from_query_error(refusal))
+        }
+        error => QueryResponse::error(error.to_string()),
+    }
+}
+
+/// The refusal in `response` as the error of the operation it stopped.
+pub(super) fn refused(response: QueryResponse) -> QueryError {
+    match response.errors.into_iter().next() {
+        Some(error) if error.made_from_access_refusal() => QueryError::AccessRefused(error.message),
+        Some(error) => QueryError::permission_denied(error.message),
+        None => QueryError::permission_denied("not authorized to perform operation"),
     }
 }
 
