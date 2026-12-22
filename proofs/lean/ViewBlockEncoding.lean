@@ -34,10 +34,13 @@ What must never happen: one logical block under two CIDs. The proofs here:
 - the same holds for a view item, its output document included, however deep a map in it lies
   (`acceptItem_canonical`, `acceptItem_rejects_reordered`), and an item whose output is not a
   map is no view item (`ofCbor_rejects_non_map_output`);
-- a view's output stores either zero as `0.0`: writing a number keeps every finite float but
-  `-0.0`, which it writes as `0.0` (`writeFloat_keeps`, `green_neg_zero_written_as_zero`), so
-  one number has one byte form (`writeFloat_one_form`), and a receiver refuses bytes holding
-  `-0.0`, which no writer writes (`acceptItem_rejects_unwritten`).
+- a view's output stores a float negative zero as `0.0`: writing a number keeps every finite
+  float but `-0.0`, which it writes as `0.0` (`writeFloat_keeps`,
+  `green_neg_zero_written_as_zero`), so one number has one byte form (`writeFloat_one_form`);
+  the receiver accepts only bytes some writer writes (`acceptItem_rejects_unwritten`), and so
+  refuses bytes that, read as written (`RawCbor`, which can hold `-0.0`), hold a `-0.0`, such
+  as a float written `0xfb 0x80 0x00 …`, whatever a lenient reader makes of them: the writer's
+  bytes hold none, so the re-encode differs (`acceptItem_rejects_neg_zero`).
 
 This check sees only bytes. That a header's kind and key fit its view is a second check,
 proved in `ViewHeaderKey.lean`.
@@ -88,8 +91,9 @@ re-encode check, wire bytes holding the header's fields in reverse key order, wh
 never produces, decode to the same header under other bytes), and
 `red_unsorted_output_taken` (a writer that does not sort the maps inside an output would let a
 peer's reordered output document pass the re-encode check), and `red_neg_zero_two_forms` (a
-float type that kept `-0.0` would give the number zero two bit patterns, so two byte forms and
-two CIDs for one output, and hold a value the strict decoder refuses).
+writer that kept a float's bits as given, `-0.0` included, writes the outputs `{"score": 0.0}`
+and `{"score": -0.0}`, one number, as two byte forms, and so under two CIDs unless those two
+rows collide under SHA-256; and the strict decoder refuses the second form's float).
 -/
 namespace ViewBlockEncoding
 
@@ -372,20 +376,6 @@ theorem writeFloat_one_form {a b : FiniteBits} (h : sameNumber a b) : writeFloat
   · rw [e]
   -- Both zeros: both written as `0.0`.
   · rw [writeFloat_zero a za, writeFloat_zero b zb]
-
--- RED (`-0.0` kept): over finite bits that still hold `-0.0`, the number zero has two bit
--- patterns, so a writer that kept the bits as given (`serRaw`, writing each pattern as its own
--- bytes) writes one output two ways, under two CIDs; and `-0.0` is no float a block holds, so
--- what that writer writes is a value the strict decoder refuses.
-theorem red_neg_zero_two_forms (serRaw : FiniteBits → Bytes) (hraw : ∀ a b, serRaw a = serRaw b → a = b) :
-    sameNumber negZero posZeroBits ∧ serRaw negZero ≠ serRaw posZeroBits ∧
-      ¬ (negZero.val.val / 2 ^ 52 % 2 ^ 11 ≠ 2047 ∧ negZero.val.val ≠ negZeroBits) := by
-  -- Both are zeros; their bits differ; and `-0.0`'s bits are `-0.0`'s.
-  refine ⟨Or.inr ⟨by decide, by decide⟩, fun e => ?_, by simp [negZero]⟩
-  -- Equal bytes would mean equal bits, and 2^63 is not 0.
-  have := congrArg (fun f : FiniteBits => f.val.val) (hraw _ _ e)
-  -- The left side is 2^63 and the right side 0: they differ.
-  exact absurd this (by decide)
 
 -- A CBOR value: what a DAG-CBOR block is made of.
 inductive Cbor where
@@ -1128,6 +1118,132 @@ theorem ViewItem.ofCbor_canonical {v : Cbor} {i : ViewItem} (hc : Canonical v = 
     · simp at h
   | _ => simp [ViewItem.ofCbor] at h
 
+/-! ## Raw values: what bytes say before the strict decoder looks, `-0.0` included -/
+
+-- A CBOR value as the bytes literally say it, before any check: a float is any finite one,
+-- `-0.0` included. A lenient reader could hand such a value on; `Cbor` cannot hold it.
+inductive RawCbor where
+  -- An unsigned integer.
+  | uint (n : U64)
+  -- A negative integer.
+  | nint (n : Fin (2 ^ 63))
+  -- A float, any finite one, `-0.0` included.
+  | float (f : FiniteBits)
+  -- True or false.
+  | bool (b : Bool)
+  -- A text.
+  | text (t : Text)
+  -- A byte string.
+  | bytes (b : ByteStr)
+  -- A CID.
+  | cid (c : CidV1)
+  -- Null.
+  | null
+  -- An array.
+  | array (items : List RawCbor)
+  -- A map, in the order written.
+  | map (entries : List (Text × RawCbor))
+
+mutual
+-- A block's value as raw: the same tree, each float given by its bits.
+def embed : Cbor → RawCbor
+  -- Numbers, texts and the rest: the same.
+  | .uint n => .uint n
+  | .nint n => .nint n
+  -- A float: its bits, never `-0.0`'s.
+  | .float f => .float f.bits
+  | .bool b => .bool b
+  | .text t => .text t
+  | .bytes b => .bytes b
+  | .cid c => .cid c
+  | .null => .null
+  -- An array: each item.
+  | .array items => .array (embedAll items)
+  -- A map: each value, keys as they are.
+  | .map es => .map (embedEntries es)
+-- Each value of a list, as raw.
+def embedAll : List Cbor → List RawCbor
+  -- None.
+  | [] => []
+  -- The first, then the rest.
+  | v :: rest => embed v :: embedAll rest
+-- Each value of a map's entries, as raw.
+def embedEntries : List (Text × Cbor) → List (Text × RawCbor)
+  -- None.
+  | [] => []
+  -- The first, then the rest.
+  | (k, v) :: rest => (k, embed v) :: embedEntries rest
+end
+
+mutual
+-- Whether a raw value holds `-0.0` anywhere, at any depth.
+def hasNegZero : RawCbor → Bool
+  -- A float: whether it is `-0.0`.
+  | .float f => decide (f.val.val = negZeroBits)
+  -- An array: in any item.
+  | .array items => hasNegZeroAll items
+  -- A map: in any value.
+  | .map es => hasNegZeroEntries es
+  -- Anything else holds no float.
+  | _ => false
+-- Whether any value of a list holds `-0.0`.
+def hasNegZeroAll : List RawCbor → Bool
+  -- None.
+  | [] => false
+  -- The first, or the rest.
+  | v :: rest => hasNegZero v || hasNegZeroAll rest
+-- Whether any value of a map's entries holds `-0.0`.
+def hasNegZeroEntries : List (Text × RawCbor) → Bool
+  -- None.
+  | [] => false
+  -- The first, or the rest.
+  | (_, v) :: rest => hasNegZero v || hasNegZeroEntries rest
+end
+
+mutual
+-- A block's value, as raw, holds no `-0.0` anywhere: its floats are all `Float64`s.
+theorem hasNegZero_embed : ∀ v : Cbor, hasNegZero (embed v) = false
+  -- A float: its bits are not `-0.0`'s.
+  | .float f => by simp [embed, hasNegZero, Float64.bits, f.property.2]
+  -- An array: none in any item.
+  | .array items => by simp only [embed, hasNegZero]; exact hasNegZeroAll_embed items
+  -- A map: none in any value.
+  | .map es => by simp only [embed, hasNegZero]; exact hasNegZeroEntries_embed es
+  -- The rest hold no float.
+  | .uint _ | .nint _ | .bool _ | .text _ | .bytes _ | .cid _ | .null => rfl
+-- No value of a list, as raw, holds `-0.0`.
+theorem hasNegZeroAll_embed : ∀ vs : List Cbor, hasNegZeroAll (embedAll vs) = false
+  -- None.
+  | [] => rfl
+  -- The first, then the rest.
+  | v :: rest => by simp [embedAll, hasNegZeroAll, hasNegZero_embed v, hasNegZeroAll_embed rest]
+-- No value of a map's entries, as raw, holds `-0.0`.
+theorem hasNegZeroEntries_embed : ∀ es : List (Text × Cbor), hasNegZeroEntries (embedEntries es) = false
+  -- None.
+  | [] => rfl
+  -- The first, then the rest.
+  | (_, v) :: rest => by
+    simp [embedEntries, hasNegZeroEntries, hasNegZero_embed v, hasNegZeroEntries_embed rest]
+end
+
+-- The 8 bytes after a DAG-CBOR float's head `0xfb`, read big-endian as the float's 64 bits.
+def floatBits (b : Bytes) : Nat := b.foldl (fun acc x => acc * 256 + x) 0
+
+-- The bytes `0x80 0x00 … 0x00` after `0xfb` are `-0.0`: only the sign bit is set.
+theorem floatBits_neg_zero : floatBits [0x80, 0, 0, 0, 0, 0, 0, 0] = negZeroBits := by decide
+
+-- The strict decoder's float check: `-0.0` is refused, any other finite float is a block's.
+def strictFloat (f : FiniteBits) : Option Float64 :=
+  -- `-0.0`: refused, as `serde_ipld_dagcbor`'s decoder refuses it.
+  if h : f.val.val = negZeroBits then none
+  -- Any other: kept.
+  else some ⟨f.val, f.property, h⟩
+
+-- The strict decoder refuses `-0.0`.
+theorem strictFloat_neg_zero : strictFloat negZero = none := by
+  -- Its bits are `-0.0`'s.
+  simp [strictFloat, negZero]
+
 section
 -- DAG-CBOR's byte codec, as parameters.
 variable (ser : Cbor → Bytes) (deser : Bytes → Option Cbor)
@@ -1270,9 +1386,8 @@ theorem acceptItem_rejects_reordered (rev : Bytes) (v : Cbor) (hrev : deser rev 
     simp at hv
 
 include hser hsort hdup in
--- The receiver refuses bytes that are no writer's bytes of any item with a canonical output. Bytes
--- holding `-0.0` are such bytes: the writer writes a float's bits as they are, and no float a
--- block holds is `-0.0`, so `0xfb 0x80 0x00 …` comes from no writer.
+-- The receiver refuses bytes that are no writer's bytes of any item with a canonical output:
+-- it accepts only bytes the writer would write.
 theorem acceptItem_rejects_unwritten (b : Bytes)
     (hb : ∀ i : ViewItem, Canonical (.map i.output) = true → encodeItem ser i ≠ b) :
     acceptItem ser deser b = none := by
@@ -1286,6 +1401,36 @@ theorem acceptItem_rejects_unwritten (b : Bytes)
     have h := acceptItem_canonical ser deser hser hsort hdup ha
     -- Which they are not.
     exact absurd h.1.symm (hb i h.2)
+
+include hser hsort hdup in
+-- The receiver refuses bytes holding `-0.0`, such as a float written `0xfb 0x80 0x00 …`
+-- (`floatBits_neg_zero`), whatever its lenient reader `deser` makes of them: reading them
+-- as written (`deserRaw`, which keeps `-0.0`), they hold a `-0.0`, and the writer's bytes of an
+-- item read that way hold none, because the writer writes only a block's floats, never `-0.0`
+-- (`hasNegZero_embed`). So the re-encode of whatever `deser` gave back differs from them.
+-- `hraw` says the bytes the writer writes of a canonical value read back, as written, as that
+-- value: the same contract as `hser`, one level down, where a float is its bits.
+theorem acceptItem_rejects_neg_zero (deserRaw : Bytes → Option RawCbor)
+    (hraw : ∀ v, Canonical v = true → deserRaw (ser v) = some (embed v))
+    {b : Bytes} {r : RawCbor} (hb : deserRaw b = some r) (hz : hasNegZero r = true) :
+    acceptItem ser deser b = none := by
+  -- Suppose some item were accepted.
+  cases ha : acceptItem ser deser b with
+  -- None was: refused.
+  | none => rfl
+  -- Item `i` was.
+  | some i =>
+    -- Then the bytes are the writer's bytes of it, with a canonical output.
+    have h := acceptItem_canonical ser deser hser hsort hdup ha
+    -- Read as written, the writer's bytes are the item's value, as raw.
+    have hr := hraw _ (ViewItem.toCbor_canonical i h.2)
+    -- And those are the bytes received, which read as `r`.
+    rw [encodeItem] at h
+    rw [← h.1, hb] at hr
+    -- So `r` is the item's value as raw, which holds no `-0.0`.
+    rw [Option.some.inj hr, hasNegZero_embed] at hz
+    -- But `r` holds one.
+    exact absurd hz (by decide)
 
 -- RED (maps written as given): a writer that does not sort the maps inside an output writes a
 -- peer's reordered output document back as it came. The re-encode check then passes, and one
@@ -1306,5 +1451,48 @@ theorem encodeItem_inj {a b : ViewItem} (ha : Canonical (.map a.output) = true)
     (ViewItem.toCbor_canonical b hb) e)
 
 end
+
+-- An item whose output is `{"score": x}`, as raw: the view item's map with any finite float.
+def rawScoreItem (group view : CidV1) (index : U64) (x : FiniteBits) : RawCbor :=
+  -- View, group, index, then the output map with one float.
+  .map [(kView, .cid view), (kGroup, .cid group), (kIndex, .uint index),
+    (kOutput, .map [(⟨[115, 99, 111, 114, 101], by decide⟩, .float x)])]
+
+-- RED (`-0.0` kept): a writer that wrote a float's bits as given (`serRaw`, whose bytes its
+-- reader `deserRaw` reads back as written, `h0` and `h1`) writes the outputs `{"score": 0.0}`
+-- and `{"score": -0.0}`, which are the same number, as two different byte forms, and so under
+-- two CIDs unless those two rows are a SHA-256 collision; and the strict decoder refuses the
+-- second form's float. `writeFloat` is what rules this writer out: it writes `-0.0` as `0.0`.
+theorem red_neg_zero_two_forms {Digest : Type} (serRaw : RawCbor → Bytes)
+    (deserRaw : Bytes → Option RawCbor) (sha : Bytes → Digest) (group view : CidV1) (index : U64)
+    (h0 : deserRaw (serRaw (rawScoreItem group view index posZeroBits)) =
+      some (rawScoreItem group view index posZeroBits))
+    (h1 : deserRaw (serRaw (rawScoreItem group view index negZero)) =
+      some (rawScoreItem group view index negZero))
+    (hsha : ¬ Collide sha (serRaw (rawScoreItem group view index posZeroBits))
+      (serRaw (rawScoreItem group view index negZero))) :
+    sameNumber posZeroBits negZero ∧
+      serRaw (rawScoreItem group view index posZeroBits) ≠
+        serRaw (rawScoreItem group view index negZero) ∧
+      sha (serRaw (rawScoreItem group view index posZeroBits)) ≠
+        sha (serRaw (rawScoreItem group view index negZero)) ∧
+      strictFloat negZero = none := by
+  -- The two byte forms differ: equal bytes would read back as one value.
+  have hne : serRaw (rawScoreItem group view index posZeroBits) ≠
+      serRaw (rawScoreItem group view index negZero) := by
+    -- Suppose they were equal.
+    intro e
+    -- Then the two values read back from them are equal.
+    rw [e, h1] at h0
+    -- So the two floats are, and their bits are 2^63 and 0.
+    have hv := congrArg (fun r => match r with
+      | .map [_, _, _, (_, .map [(_, .float x)])] => x.val.val
+      | _ => 0) (Option.some.inj h0)
+    -- Which differ.
+    exact absurd hv (by simp [rawScoreItem, negZero, posZeroBits, negZeroBits] <;> decide)
+  -- Both are zeros; their bytes differ; so do their hashes, unless they collide; and the
+  -- strict decoder refuses `-0.0`.
+  exact ⟨Or.inr ⟨by decide, by decide⟩, hne, fun e => hne (eq_of_not_collide hsha e),
+    strictFloat_neg_zero⟩
 
 end ViewBlockEncoding
