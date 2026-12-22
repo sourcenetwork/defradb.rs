@@ -16,5 +16,6 @@ mod key_binding;
 mod nac_toggle_race;
 mod order;
 mod policy_store;
+mod regrant;
 mod relationships;
 mod relationships_cost;

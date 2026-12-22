@@ -69,6 +69,16 @@ pub(super) async fn node_announcing(
     sdl: &str,
     bus: Option<Arc<dyn events::Bus>>,
 ) -> Node {
+    node_on_policy(options, POLICY, sdl, bus).await
+}
+
+/// [`node_announcing`] under the policy `policy` the owner adds.
+pub(super) async fn node_on_policy(
+    options: db::DbOptions,
+    policy: &str,
+    sdl: &str,
+    bus: Option<Arc<dyn events::Bus>>,
+) -> Node {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let mut db = DB::from_arc_with_options(store.clone(), options).unwrap();
     if let Some(bus) = bus {
@@ -83,7 +93,7 @@ pub(super) async fn node_announcing(
         acp::PersistentZanzibarStore::from_store(store.clone()),
     ))));
     assert!(db.relationships_logged());
-    let policy = db.add_dac_policy_as(&signed_by(1), POLICY).await.unwrap();
+    let policy = db.add_dac_policy_as(&signed_by(1), policy).await.unwrap();
     let sdl = sdl.replace("{policy}", &policy);
     let added = db.add_collection(&signed_by(1), &sdl).await.unwrap();
     let collection = added[0].collection_id.clone();
@@ -135,10 +145,15 @@ pub(super) fn op(
 /// node received bare, as it comes with its create from a peer: the node
 /// binds the document to that signer. `salt` tells documents apart.
 pub(super) async fn document(node: &Node, byte: u8, salt: u64) -> String {
+    document_in(node, "Users", byte, salt).await
+}
+
+/// [`document`] in the collection named `collection`.
+pub(super) async fn document_in(node: &Node, collection: &str, byte: u8, salt: u64) -> String {
     use defra_core::block::{Block, CompositeDeltaPayload, CrdtDelta};
     let version = node
         .db
-        .get_collection("Users")
+        .get_collection(collection)
         .unwrap()
         .unwrap()
         .version_id()

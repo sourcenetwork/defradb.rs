@@ -1,8 +1,10 @@
-//! Judging documents again after the log withdraws something, as owed work.
+//! Judging documents again after the log changes, as owed work.
 //!
 //! The transaction that stores a revocation or a bump notes, for every
 //! document of the policy the node holds blocks of, that it must be judged
-//! again: a blind append to its collection's log. A page of that log is
+//! again: a blind append to its collection's log. One that stores a grant or
+//! a create notes it for the documents whose standing that operation can
+//! change. A page of that log is
 //! judged later, each document in turn: its verdicts rewritten and, when the
 //! blocks that count changed, its state rebuilt. Until then the node serves
 //! the document's previous state. Each collection with a policy is a target.

@@ -44,7 +44,8 @@ enum Placed {
 /// whose keys it does not hold; received operations are recorded without,
 /// and one wrong on its own is set aside instead of failing the others. A
 /// stored revocation or bump its own past authorizes owes every document of
-/// the policy a new judgement, drained through `requests`.
+/// the policy a new judgement, drained through `requests`; otherwise each
+/// stored grant and create owes the documents whose verdicts it can change.
 pub(crate) async fn record(
     stores: &Stores,
     policy_id: &str,
@@ -129,18 +130,6 @@ pub(crate) async fn record(
             break;
         }
     }
-    for one in &fresh {
-        if let ActionBody::Create(create) = &one.held.action {
-            crate::access::documents::owed::owe_judgement(
-                &stores.systemstore,
-                policy_id,
-                &create.object,
-                requests,
-            )
-            .await
-            .map_err(|e| judge_failed(policy_id, e))?;
-        }
-    }
     let mut still = Vec::new();
     for cid in given.iter().filter(|cid| !stored.contains(cid)) {
         if store::held_one(stores, policy_id, cid).await?.is_none()
@@ -162,6 +151,17 @@ pub(crate) async fn record(
         crate::access::documents::owed::owe_judgements(&stores.systemstore, policy_id, requests)
             .await
             .map_err(|e| judge_failed(policy_id, e))?;
+    } else {
+        for object in owed_by(&fresh, &judgement) {
+            crate::access::documents::owed::owe_judgement(
+                &stores.systemstore,
+                policy_id,
+                &object,
+                requests,
+            )
+            .await
+            .map_err(|e| judge_failed(policy_id, e))?;
+        }
     }
     Ok(Recorded {
         given,
@@ -170,6 +170,35 @@ pub(crate) async fn record(
         rejected,
         judgement,
     })
+}
+
+/// The objects whose documents `fresh`, withdrawing nothing, owes a
+/// judgement: every create's own document, which a first block waits for;
+/// and, for each grant and create that counts, every object whose standing
+/// it can change, the one it names and those reaching it through usersets
+/// and links. Nothing else changes a verdict: such an operation changes no
+/// other operation's validity, and no pinned view held before holds it.
+fn owed_by(fresh: &[Fresh], judgement: &Judgement) -> std::collections::BTreeSet<String> {
+    let mut owed: std::collections::BTreeSet<String> = fresh
+        .iter()
+        .filter_map(|one| match &one.held.action {
+            ActionBody::Create(create) => Some(create.object.clone()),
+            _ => None,
+        })
+        .collect();
+    let named: Vec<&String> = fresh
+        .iter()
+        .filter(|one| judgement.valid(&one.cid))
+        .filter_map(|one| match &one.held.action {
+            ActionBody::Grant(tuple) => Some(&tuple.object),
+            ActionBody::Create(create) => Some(&create.object),
+            ActionBody::Revoke(_) | ActionBody::Bump(_) => None,
+        })
+        .collect();
+    if !named.is_empty() {
+        owed.extend(judgement.log_state().reaching(named));
+    }
+    owed
 }
 
 fn judge_failed<E>(policy_id: &str, error: E) -> RelationshipError

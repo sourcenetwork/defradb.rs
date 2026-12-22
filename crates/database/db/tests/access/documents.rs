@@ -91,6 +91,12 @@ pub(super) async fn peer_announcing(bus: Arc<dyn events::Bus>) -> Peer {
     )
 }
 
+/// A peer under the policy `policy`, defining `sdl`, where `{policy}`
+/// stands for the policy's ID; its collection is the first `sdl` defines.
+pub(super) async fn peer_on_policy(policy: &str, sdl: &str) -> Peer {
+    peer_on(super::relationships::node_on_policy(db::DbOptions::default(), policy, sdl, None).await)
+}
+
 fn peer_on(node: Node) -> Peer {
     let store = node.store.clone();
     let blockstore = Arc::new(DefraBlockstore::new(store, false));
