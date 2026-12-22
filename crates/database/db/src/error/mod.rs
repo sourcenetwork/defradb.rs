@@ -385,6 +385,10 @@ pub enum Error {
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),
 
+    /// A view's lens declares a scope this node refuses.
+    #[error(transparent)]
+    ViewLensScope(lens::Error),
+
     #[error("refresh materialized views error: {0}")]
     ViewBuild(#[source] Box<Error>),
 

@@ -20,6 +20,7 @@ mod settings {
 }
 mod simple {
     mod downsample_background;
+    mod lens_scope;
     mod materialized;
     mod refresh_atomic;
     mod simple;

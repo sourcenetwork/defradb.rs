@@ -10,6 +10,7 @@ mod error;
 mod feed;
 mod history;
 mod pipeline;
+mod shared_state;
 mod store;
 #[cfg(feature = "wasmtime-runtime")]
 mod wasm;
@@ -23,6 +24,9 @@ pub use error::{Error, Result};
 pub use feed::{FeedStep, LensFeed};
 pub use history::{build_targeted_history, CollectionHistoryLink, TargetedHistoryLink};
 pub use pipeline::{transform_to_target, Lens, LensInput};
+pub use shared_state::{
+    net_shared_state, pipeline_scope, Declared, ModuleScope, PipelineScope, SharedState,
+};
 pub use store::{
     LensDocResultStream, LensDocStream, MemoryTransformStore, TransformId, TransformStore,
 };
