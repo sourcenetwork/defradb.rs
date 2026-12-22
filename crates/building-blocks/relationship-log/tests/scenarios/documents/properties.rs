@@ -1,4 +1,4 @@
-//! The "expect none" commands of `alloy/doc_tiers.als` (DT1 to DT8, DT13)
+//! The "expect none" commands of `alloy/doc_tiers.als` (DT1 to DT4, DT6 to DT8, DT13)
 //! over generated cases. Each case is a log of up to seven operations on one
 //! document (its create by `DO`, grants and revocations of `writer`,
 //! `editor` and `finalizer`, bumps), two revisions drawn from the shapes the
@@ -276,7 +276,7 @@ fn agree(
                 assert_eq!(verdict.valid, spec.valid(b, &stored), "{} valid", b.id);
                 assert_eq!(
                     verdict.stamp,
-                    judged.exists && spec.counts(b, &stored),
+                    judged.exists && spec.counts(b),
                     "{} stamp",
                     b.id
                 );
@@ -376,7 +376,7 @@ proptest! {
             if !c.whole.final_doc() || c.peer_stored != c.stored { return; }
             for x in blocks(c, &c.stored) {
                 let s = &c.whole;
-                let stamped = (s.counts(x, &c.stored) && s.writer(s.pv(x), &x.author, &s.view(x)))
+                let stamped = (s.counts(x) && s.writer(s.pv(x), &x.author, &s.view(x)))
                     || s.vouched(x, &c.stored);
                 if stamped {
                     assert_eq!(c.peer.valid(x, &c.stored), s.valid(x, &c.stored), "{}", x.id);
@@ -397,31 +397,15 @@ proptest! {
         });
     }
 
-    /// DT4: a stamp stops counting only when the owner revoked its author's
-    /// finalize.
+    /// DT4: nothing cuts a stamp: one that counts for the peer counts in
+    /// the whole, however many revocations and stamps the whole holds.
     #[test]
-    fn dt4_no_cut_without_revocation(seed in any::<u64>()) {
+    fn dt4_a_stamp_keeps_counting_as_the_log_grows(seed in any::<u64>()) {
         check(seed, |c| {
             if !c.peer.final_doc() { return; }
             for x in blocks(c, &c.peer_stored) {
-                if c.peer.counts(x, &c.peer_stored) && !c.whole.counts(x, &c.stored) {
-                    assert!(c.case.ops.iter().any(|op| op.author == DO
-                        && matches!(&op.action, Action::Revoke(t) if t.relation == "finalizer"
-                            && t.subject == Subject::Actor(x.author.clone()))), "{}", x.id);
-                }
-            }
-        });
-    }
-
-    /// DT5: a revoked finalizer's stamp beside a stamp that saw the
-    /// revocation does not count.
-    #[test]
-    fn dt5_cut_stamps_do_not_count(seed in any::<u64>()) {
-        check(seed, |c| {
-            let s = &c.whole;
-            for x in blocks(c, &c.stored) {
-                if s.stamps(x) && s.cut(x, &c.stored) {
-                    assert!(!s.counts(x, &c.stored));
+                if c.peer.counts(x) {
+                    assert!(c.whole.counts(x), "{}", x.id);
                 }
             }
         });
@@ -435,7 +419,7 @@ proptest! {
             let s = &c.whole;
             for x in blocks(c, &c.stored).filter(|b| b.author != DO) {
                 if !s.writer(s.whole_valid(), &x.author, s.held())
-                    && !s.counts(x, &c.stored) && !s.vouched(x, &c.stored)
+                    && !s.counts(x) && !s.vouched(x, &c.stored)
                 {
                     assert!(!s.valid(x, &c.stored), "{}", x.id);
                 }
@@ -488,7 +472,7 @@ proptest! {
 
 /// The generated cases reach what the properties are about: every kind of
 /// outcome, blocks judged on a refused parent, data that stands only because
-/// a stamp vouches for it, cut stamps, and tentative documents with blocks.
+/// a stamp vouches for it, stamps whose author's finalize the whole log revoked, and tentative documents with blocks.
 #[test]
 fn the_cases_cover_every_behaviour() {
     let mut seen = std::collections::BTreeMap::<&str, usize>::new();
@@ -535,8 +519,8 @@ fn the_cases_cover_every_behaviour() {
             {
                 *seen.entry("valid only by vouching").or_default() += 1;
             }
-            if spec.cut(b, &stored) {
-                *seen.entry("cut").or_default() += 1;
+            if spec.counts(b) && !spec.finalizer(spec.whole_valid(), &b.author) {
+                *seen.entry("a stamp by a revoked finalizer").or_default() += 1;
             }
             if !spec.final_doc() && spec.valid(b, &stored) {
                 *seen.entry("valid in a tentative document").or_default() += 1;
@@ -555,7 +539,7 @@ fn the_cases_cover_every_behaviour() {
         "valid by the owner",
         "void",
         "valid only by vouching",
-        "cut",
+        "a stamp by a revoked finalizer",
         "valid in a tentative document",
         "void in a final document",
     ] {

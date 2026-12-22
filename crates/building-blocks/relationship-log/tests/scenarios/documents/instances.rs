@@ -8,18 +8,16 @@ use super::policy::{context, Rules, CO, DO, VERSION_2};
 use super::{block, judge, outcome, stored, COLLECTION, DOC};
 use crate::common::{bump, create, grant, ids, revoke, tuple};
 
-/// DT9, the cut at work. Writer `U1` writes `Blk2`, then stamps it with
-/// `Blk1` as a finalizer from a view that has not seen the owner revoke
-/// its finalize (`R0`). The owner's `Blk0` has seen the revocation and does
-/// not have `Blk1` beneath, so `Blk1` stops counting once `Blk0` arrives,
-/// and `Blk2` with it.
-///
-/// Read from the instance: `Blk2` is void in the end not because `U1` lost
-/// its write grant, which nobody revoked, but because the collection owner's
-/// bump `B1` moved the collection to a revision where nobody writes (`w2`
-/// is empty). Until the cut, `Blk1`'s stamp vouches for it all the same.
+/// DT9, without a cut. Writer `U1` writes `Blk2`, then stamps it with
+/// `Blk1` as a finalizer from a view that has not seen the owner revoke its
+/// finalize (`R0`). The owner's `Blk0` has seen the revocation and does not
+/// have `Blk1` beneath; `Blk1` counts all the same, and keeps vouching for
+/// `Blk2`, which would be void without it: the collection owner's bump `B1`
+/// moved the collection to a revision where nobody writes (`w2` is empty).
+/// `U1`'s `Blk3`, pinning the revocation, is no stamp: `U1` writes there,
+/// so it is stored, but it vouches for nothing, and is void after the bump.
 #[test]
-fn dt9_cut_flips_stamp() {
+fn dt9_a_backdated_stamp_keeps_counting() {
     let first = Rules {
         manages: vec![("finalizer", "writer")],
         writers: vec!["writer"],
@@ -40,6 +38,7 @@ fn dt9_cut_flips_stamp() {
     let blk2 = block("Blk2", "U1", &[], &["B0"]);
     let blk1 = block("Blk1", "U1", &["Blk2"], &["G1"]);
     let blk0 = block("Blk0", DO, &[], &["C0", "R0"]);
+    let blk3 = block("Blk3", "U1", &["Blk2"], &["R0"]);
 
     let earlier = judge(&ops, &ctx, &[blk1.clone(), blk2.clone()]);
     assert_eq!(outcome(&earlier, "Blk1"), &stored(true, true));
@@ -49,20 +48,21 @@ fn dt9_cut_flips_stamp() {
         "vouched by Blk1"
     );
 
-    let later = judge(&ops, &ctx, &[blk0, blk1, blk2]);
+    let later = judge(&ops, &ctx, &[blk0, blk1, blk2, blk3]);
     assert_eq!(outcome(&later, "Blk0"), &stored(true, true));
     assert_eq!(
         outcome(&later, "Blk1"),
-        &stored(false, false),
-        "cut by Blk0"
+        &stored(true, true),
+        "not cut by Blk0"
     );
-    assert_eq!(outcome(&later, "Blk2"), &stored(false, false));
+    assert_eq!(outcome(&later, "Blk2"), &stored(true, false));
+    assert_eq!(outcome(&later, "Blk3"), &stored(false, false), "no stamp");
     assert_eq!(
         later
             .valid()
             .cloned()
             .collect::<std::collections::BTreeSet<_>>(),
-        ids(&["Blk0"])
+        ids(&["Blk0", "Blk1", "Blk2"])
     );
 }
 

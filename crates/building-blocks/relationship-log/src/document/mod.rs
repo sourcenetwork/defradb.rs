@@ -13,9 +13,9 @@
 //! - a **stamp** is a block whose author is a finalizer in its pinned view,
 //!   in a document whose create is final. It stands on that view alone, and
 //!   **vouches** for every block beneath it whose author that view accepts
-//!   as a writer. It stops counting when **cut**: a stamp by another
-//!   finalizer, or the owner, has seen the owner revoke its author's
-//!   finalize, and does not have it beneath;
+//!   as a writer. Nothing that arrives later makes it stop counting, so a
+//!   revoked finalizer who stamps from a view before its revocation still
+//!   finalizes: an accepted caveat;
 //! - a stamp's own data is valid when its author is also a writer there;
 //! - other data is valid when a counting stamp vouches for it, or when its
 //!   author is a writer in the whole log and in its pinned view counting only

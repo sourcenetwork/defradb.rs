@@ -20,22 +20,6 @@ impl PermissionExpr {
     pub fn relation(name: impl Into<String>) -> Self {
         Self::Relation(name.into())
     }
-
-    /// The relations it names directly, wherever they appear.
-    pub(crate) fn relations(&self) -> Vec<&str> {
-        match self {
-            Self::Relation(relation) => vec![relation.as_str()],
-            Self::Arrow { .. } => Vec::new(),
-            Self::Union(terms) | Self::Intersection(terms) => {
-                terms.iter().flat_map(Self::relations).collect()
-            }
-            Self::Difference(base, subtract) => {
-                let mut relations = base.relations();
-                relations.extend(subtract.relations());
-                relations
-            }
-        }
-    }
 }
 
 /// The permission whose holders write a document's data.

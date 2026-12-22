@@ -167,31 +167,14 @@ impl<'c> Spec<'c> {
         self.final_doc() && self.pin_ok(block) && self.finalizer(self.pv(block), &block.author)
     }
 
-    /// The cut, among the blocks `among`.
-    pub fn cut(&self, x: &DocBlock<T>, among: &BTreeSet<String>) -> bool {
-        self.stamps(x)
-            && among.iter().map(|id| self.block(id)).any(|m| {
-                m.id != x.id
-                    && self.stamps(m)
-                    && !self.ancestors(m).contains(&x.id)
-                    && self.pv(m).iter().any(|v| {
-                        let op = self.op(v);
-                        op.author == DO
-                            && matches!(&op.action, Action::Revoke(t)
-                                if t.object == DOC && t.relation == "finalizer"
-                                    && t.subject == Subject::Actor(x.author.clone()))
-                            && !self.view(x).contains(v)
-                    })
-            })
-    }
-
-    pub fn counts(&self, block: &DocBlock<T>, among: &BTreeSet<String>) -> bool {
-        self.stamps(block) && !self.cut(block, among)
+    /// A stamp counts on its pinned view alone: nothing cuts it.
+    pub fn counts(&self, block: &DocBlock<T>) -> bool {
+        self.stamps(block)
     }
 
     pub fn vouched(&self, x: &DocBlock<T>, among: &BTreeSet<String>) -> bool {
         among.iter().map(|id| self.block(id)).any(|f| {
-            self.counts(f, among)
+            self.counts(f)
                 && self.ancestors(f).contains(&x.id)
                 && self.writer(self.pv(f), &x.author, &self.view(f))
         })
@@ -203,7 +186,7 @@ impl<'c> Spec<'c> {
         let pinned: Ops = self.whole.intersection(&view).cloned().collect();
         self.intake(x)
             && self.create_in(&self.whole)
-            && ((self.counts(x, among) && self.writer(self.pv(x), &x.author, &view))
+            && ((self.counts(x) && self.writer(self.pv(x), &x.author, &view))
                 || self.vouched(x, among)
                 || (self.writer(&pinned, &x.author, &view)
                     && self.writer(&self.whole, &x.author, &self.held)))

@@ -5,7 +5,7 @@ use super::standing::Standing;
 use crate::bitset::BitSet;
 use crate::evaluator::{Evaluator, Judged};
 use crate::view::View;
-use crate::{Action, Domain, Result, Subject, Tuple, FINALIZE, WRITE};
+use crate::{Domain, Result, FINALIZE, WRITE};
 
 /// A block that passed intake.
 struct Stored<'d, D>
@@ -130,23 +130,10 @@ where
         });
     }
 
-    let stamps: Vec<bool> = held
+    let counts: Vec<bool> = held
         .iter()
         .map(|stored| final_create && stored.finalizer)
         .collect();
-    let mut counts = Vec::with_capacity(held.len());
-    for at in 0..held.len() {
-        let cut = cut(
-            evaluator,
-            &judged,
-            &held,
-            &stamps,
-            at,
-            owner.as_ref(),
-            object,
-        )?;
-        counts.push(stamps[at] && !cut);
-    }
     for (at, stored) in held.iter().enumerate() {
         let own = counts[at] && stored.writer;
         let valid = exists
@@ -234,65 +221,6 @@ where
         .holds(&block.author, object, WRITE)?;
         if writer {
             return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Whether the stamp at `at` is cut: another stamp, which does not have it
-/// beneath, holds in its pinned view a valid revocation by the owner of its
-/// author's finalize that the stamp had not seen.
-fn cut<D>(
-    evaluator: &Evaluator<'_, D>,
-    judged: &Judged<'_, D>,
-    held: &[Stored<'_, D>],
-    stamps: &[bool],
-    at: usize,
-    owner: Option<&D::Actor>,
-    object: &D::Object,
-) -> Result<bool>
-where
-    D: Domain,
-{
-    let Some(owner) = owner else {
-        return Ok(false);
-    };
-    if !stamps[at] {
-        return Ok(false);
-    }
-    let x = &held[at];
-    let log = evaluator.log();
-    let facts = &judged.facts;
-    for (other, m) in held.iter().enumerate() {
-        if other == at || !stamps[other] || m.beneath.contains(&x.block.id) {
-            continue;
-        }
-        let relations: Vec<String> = facts
-            .home(object)
-            .and_then(|home| facts.revision_in(home, |bump| m.members.contains(bump)))
-            .map(|index| facts.context.revision(index))
-            .zip(facts.resource(object))
-            .and_then(|(revision, resource)| revision.resources.get(resource))
-            .and_then(|rules| rules.expressions.get(FINALIZE))
-            .map(|expr| expr.relations().into_iter().map(str::to_owned).collect())
-            .unwrap_or_default();
-        let mut view = View::new(judged, evaluator.intake(), &m.members);
-        for relation in relations {
-            let tuple = Tuple {
-                object: object.clone(),
-                relation,
-                subject: Subject::Actor(x.block.author.clone()),
-            };
-            for &revoke in log.revokes_of(&tuple) {
-                let by_owner = log.op(revoke).author == *owner;
-                if by_owner
-                    && matches!(log.op(revoke).action, Action::Revoke(_))
-                    && !x.members.contains(revoke)
-                    && view.valid(revoke)?
-                {
-                    return Ok(true);
-                }
-            }
         }
     }
     Ok(false)
