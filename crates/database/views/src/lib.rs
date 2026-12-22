@@ -10,8 +10,10 @@ mod cache;
 mod error;
 pub mod generation;
 pub mod queue;
+pub mod role;
 mod selection;
 pub mod single;
+pub mod switch_status;
 mod targets;
 pub mod tree;
 
