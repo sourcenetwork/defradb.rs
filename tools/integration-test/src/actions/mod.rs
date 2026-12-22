@@ -7,6 +7,7 @@ mod document;
 mod embedding;
 mod encrypted_index;
 mod expect;
+mod expect_log;
 mod graphql_get;
 mod http_auth;
 mod hub;
@@ -27,6 +28,7 @@ pub mod stream;
 pub mod topic;
 mod txn;
 mod view;
+mod view_sync;
 mod wait;
 
 pub use backup::*;
@@ -37,6 +39,7 @@ pub use dac::*;
 pub use document::*;
 pub use embedding::*;
 pub use encrypted_index::*;
+pub use expect_log::ExpectLog;
 pub use graphql_get::GraphqlGet;
 pub use http_auth::HttpAuth;
 pub use hub::{
@@ -64,6 +67,7 @@ pub use stream::{
 pub use topic::{PublishP2pTopic, ReceiveP2pTopic, SubscribeP2pTopic};
 pub use txn::*;
 pub use view::*;
+pub use view_sync::*;
 pub use wait::Wait;
 
 use serde::{Deserialize, Serialize};
@@ -211,6 +215,7 @@ client_actions! {
         VerifyBlockSignature,
     ],
     shared: [
+        ExpectLog,
         ParkedChunkReplay,
         ReceiveCollectionVersion,
         LensFile,
@@ -279,6 +284,12 @@ client_actions! {
         WaitForPeersEvents,
         WaitForSESync,
         WaitForSync,
+        AddViewToSync,
+        ExpectViewPushRefused,
+        ExpectViewStatus,
+        ReceiveView,
+        SyncView,
+        WaitForViewBuild,
     ],
 }
 

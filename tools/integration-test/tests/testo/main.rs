@@ -35,3 +35,4 @@ mod truncate_deferred_indexes;
 mod txn;
 mod vector_drop_pending;
 mod view;
+mod view_sync_actions;

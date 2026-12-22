@@ -910,31 +910,10 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(AnchoredDocument::Unrecorded)
     }
 
-    /// Get all cached view items for a materialized view.
+    /// Open a bounded stream over the rows a stored view serves, read a page
+    /// at a time from the generation it serves.
     ///
-    /// Returns serialized view items (JSON bytes) that can be deserialized
-    /// using `unmarshal_view_item`.
-    ///
-    /// # Arguments
-    ///
-    /// * `collection_id` - The collection root ID of the materialized view
-    ///
-    /// # Returns
-    ///
-    /// A vector of serialized view items (each as JSON bytes).
-    ///
-    /// Default implementation returns an empty vector - implementations that support
-    /// materialized views should override this.
-    async fn get_view_cache_items(&self, collection_id: u32) -> Result<Vec<Bytes>> {
-        let _ = collection_id;
-        Ok(Vec::new())
-    }
-
-    /// Open a bounded stream over a materialized view's cache rows.
-    ///
-    /// Defaulted to `None`; callers fall back to
-    /// [`get_view_cache_items`](Self::get_view_cache_items) when a fetcher does
-    /// not support streaming.
+    /// `None` when this fetcher reads no stored view: the view returns no rows.
     async fn open_view_cache_stream(
         &self,
         collection_id: u32,

@@ -17,6 +17,34 @@ use storage::RegolithStore;
 
 use crate::common::failing_write_store::FailingWriteStore;
 
+/// Every row the view `root` serves, read a page at a time.
+async fn view_rows<F>(fetcher: &F, root: u32) -> Vec<bytes::Bytes>
+where
+    F: DocFetcher,
+{
+    let mut stream = fetcher
+        .open_view_cache_stream(root)
+        .await
+        .unwrap()
+        .expect("the fetcher reads stored views");
+    let mut rows = Vec::new();
+    loop {
+        let page = stream
+            .next_page(
+                query::fetcher::VIEW_CACHE_PAGE_MAX_ITEMS,
+                query::fetcher::VIEW_CACHE_PAGE_MAX_BYTES,
+            )
+            .await
+            .unwrap();
+        rows.extend(page.items.into_iter().map(|item| item.bytes));
+        if page.exhausted {
+            break;
+        }
+    }
+    stream.close().await.unwrap();
+    rows
+}
+
 #[test]
 fn an_add_view_that_fails_part_way_leaves_nothing_in_the_transaction() {
     workers::block_on(async {
@@ -158,7 +186,7 @@ fn a_failed_build_keeps_its_view_and_output_and_can_be_retried() {
                 assert!(error.to_string().contains("cache write refused"));
             }
             let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
-            let rows = fetcher.get_view_cache_items(views[0].root_id).await.unwrap();
+            let rows = view_rows(&fetcher, views[0].root_id).await;
             assert_eq!(rows.len(), 1, "a failed build keeps serving what the view served");
             assert_eq!(serde_json::from_slice::<serde_json::Value>(&rows[0]).unwrap()["name"], "first");
         }
@@ -166,7 +194,7 @@ fn a_failed_build_keeps_its_view_and_output_and_can_be_retried() {
         db.refresh_views(CollectionSelector::all()).await.unwrap();
         let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
         for view in &views {
-            assert_eq!(fetcher.get_view_cache_items(view.root_id).await.unwrap().len(), 2);
+            assert_eq!(view_rows(&fetcher, view.root_id).await.len(), 2);
         }
 
         let mut third = document::Document::new(schema.clone());
@@ -176,7 +204,7 @@ fn a_failed_build_keeps_its_view_and_output_and_can_be_retried() {
         registry.refresh_views_in_txn(&context, pending.as_str(), CollectionSelector::all()).await.unwrap();
         let outside = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
         for view in &views {
-            assert_eq!(outside.get_view_cache_items(view.root_id).await.unwrap().len(), 2);
+            assert_eq!(view_rows(&outside, view.root_id).await.len(), 2);
         }
         let mut fourth = document::Document::new(schema);
         fourth.set("name", document::NormalValue::String("fourth".into())).unwrap();
@@ -187,7 +215,7 @@ fn a_failed_build_keeps_its_view_and_output_and_can_be_retried() {
         assert!(conflict.to_string().contains("transaction conflict"), "{conflict}");
         let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
         for view in &views {
-            assert_eq!(fetcher.get_view_cache_items(view.root_id).await.unwrap().len(), 4);
+            assert_eq!(view_rows(&fetcher, view.root_id).await.len(), 4);
         }
     }).unwrap();
 }
@@ -287,11 +315,7 @@ fn a_source_delete_before_commit_conflicts_an_explicit_refresh() {
         );
         let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
         assert!(
-            fetcher
-                .get_view_cache_items(view.root_id)
-                .await
-                .unwrap()
-                .is_empty(),
+            view_rows(&fetcher, view.root_id).await.is_empty(),
             "the deleted document's row came back"
         );
     })
