@@ -24,6 +24,7 @@ use schema::IndexDescription;
 use super::store::NodeId;
 use crate::collection::Collection;
 use crate::index::error::Result;
+use crate::index::manager::IndexManager;
 
 /// The field a vector index reads its full vectors from: where the document
 /// holding node `id` is, and how to read the field's value out of it.
@@ -118,7 +119,11 @@ impl VectorField {
     /// once its document's field is cleared, rather than ranking zero against
     /// every query.
     fn prepare(&self, value: &NormalValue) -> Option<Vec<f32>> {
-        let prepared = match value {
+        // A write indexes a numeric JSON array as the vector it holds, so a
+        // read of the document does too: `[3, 4.5, 0, 0]` is stored as JSON,
+        // not as a float array.
+        let value = IndexManager::vector_value(value);
+        let prepared = match &value {
             NormalValue::Float32Array(vector) => self.metric.prepare(vector),
             NormalValue::Float64Array(vector) => self.metric.prepare(vector),
             NormalValue::IntArray(vector) => self.metric.prepare(vector),
