@@ -859,9 +859,12 @@ doc:
     set -euo pipefail
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --keep-going
     dir="${CARGO_TARGET_DIR:-{{ root }}/target}/doc"
-    normalize=$(basename "$(find "$dir/static.files" -maxdepth 1 -name 'normalize-*.css' -print -quit)")
-    rustdoc=$(basename "$(find "$dir/static.files" -maxdepth 1 -name 'rustdoc-*.css' -print -quit)")
-    noscript=$(basename "$(find "$dir/static.files" -maxdepth 1 -name 'noscript-*.css' -print -quit)")
+    stylesheet() {
+        sed -nE "s|.*href=\"\.\./static\.files/($1-[[:alnum:]_-]+\.css)\".*|\1|p" "$dir/defra_core/index.html"
+    }
+    normalize=$(stylesheet normalize)
+    rustdoc=$(stylesheet rustdoc)
+    noscript=$(stylesheet noscript)
     for stylesheet in "$normalize" "$rustdoc" "$noscript"; do
         if [ -z "$stylesheet" ] || [ ! -f "$dir/static.files/$stylesheet" ]; then
             echo "error: required rustdoc stylesheets not found under $dir/static.files" >&2
