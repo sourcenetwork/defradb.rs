@@ -15,6 +15,8 @@ use query::mutator::DocMutator;
 use schema::CollectionVersion;
 use serde_json::Value;
 use storage::RegolithStore;
+use views::generation::{Generation, GenerationRecord};
+use views::role::ViewRole;
 use views::sync::{Admitted, Assembly, ReceivedVersion, Refusal};
 
 pub(super) const USERS: &str = "type Users { name: String }";
@@ -52,28 +54,39 @@ pub(super) async fn add_user(db: &Arc<DB>, name: &str) {
         .unwrap();
 }
 
-/// A view-only peer of the view: a node that built the view over an empty
-/// `Users`, then dropped `Users`. A node that added a view keeps
-/// maintaining it when it loses a source, so the generation it serves is
-/// marked as one a switch filled, which takes other nodes' versions
-/// (`defra.view.sync.admission.maintained_refusal`).
+/// The generation a view-only peer's switch fills.
+const SWITCH: u64 = 1 << 40;
+
+/// A view-only peer of the view: what a node that only received the view's
+/// definition holds, a switch to it building and nothing served
+/// (`defra.view.sync.view_only.switch`), so it takes other nodes' versions
+/// (`defra.view.sync.admission.maintained_refusal`). A node that adds a view
+/// maintains it, so the record is written as the switch's start writes it.
 pub(super) async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
     let (db, view) = node(&[]).await;
-    db.delete_collection("Users").await.unwrap();
+    let switch = Generation {
+        id: SWITCH,
+        version_id: view.version_id.clone(),
+        role: ViewRole::ViewOnly,
+    };
+    write_record(
+        &db,
+        &view,
+        GenerationRecord {
+            building: Some(switch),
+            ..Default::default()
+        },
+    )
+    .await;
     let txn = db.new_txn(false).await.unwrap();
-    let headstore = txn.headstore().unwrap();
-    let mut record = views::generation::read_record(&headstore, view.root_id)
-        .await
-        .unwrap();
-    record
-        .serving
-        .as_mut()
-        .expect("the view serves its first build")
-        .role = views::role::ViewRole::ViewOnly;
-    views::generation::write_record(&headstore, view.root_id, &record)
-        .await
-        .unwrap();
-    drop(headstore);
+    views::tree::start(
+        &txn.headstore().unwrap(),
+        view.root_id,
+        SWITCH,
+        view.view_storage,
+    )
+    .await
+    .unwrap();
     txn.commit().await.unwrap();
     assert!(
         !db.view_to_pull("UserView")
@@ -83,6 +96,33 @@ pub(super) async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
             .maintained_here
     );
     (db, view)
+}
+
+/// Completes the view-only peer's switch, as #4708's switch does once it
+/// has pulled everything: the switch's generation is served.
+async fn complete_switch(db: &DB, view: &CollectionVersion) {
+    let switch = Generation {
+        id: SWITCH,
+        version_id: view.version_id.clone(),
+        role: ViewRole::ViewOnly,
+    };
+    write_record(
+        db,
+        view,
+        GenerationRecord {
+            serving: Some(switch),
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+async fn write_record(db: &DB, view: &CollectionVersion, record: GenerationRecord) {
+    let txn = db.new_txn(false).await.unwrap();
+    views::generation::write_record(&txn.headstore().unwrap(), view.root_id, &record)
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
 }
 
 /// The view-level tree of the generation `db` serves, as its answer to a
@@ -257,6 +297,7 @@ fn a_pull_brings_every_version_whole_and_the_trees_then_agree() {
         let pulled = pull(&producer, &puller, &view, Untouched).await;
         assert!(pulled.refused.is_empty(), "{:?}", pulled.refused);
         assert_eq!(pulled.admitted, [Admitted::New, Admitted::New]);
+        complete_switch(&puller, &view).await;
         assert_eq!(served(&puller, &view).await, ["Fred", "John"]);
 
         let again = pull(&producer, &puller, &view, Untouched).await;
@@ -346,6 +387,7 @@ fn a_pull_never_drops_a_group_the_peer_lacks() {
         assert_eq!(pulled.admitted, [Admitted::New]);
         let pulled = pull(&john, &puller, &view, Untouched).await;
         assert_eq!(pulled.admitted, [Admitted::New], "only John is new to it");
+        complete_switch(&puller, &view).await;
         assert_eq!(served(&puller, &view).await, ["Fred", "John"]);
     })
     .unwrap();

@@ -400,22 +400,18 @@ impl PincPeer {
             transport.clone(),
             transport.message_signer(),
         ));
-        let switch_pull = Arc::new(crate::view_pull::SwitchPull::new(
-            Arc::clone(&view_puller),
-            edge.clone(),
-        ));
-        if let Err(error) = database
-            .set_view_switch_driver(Arc::clone(&switch_pull) as Arc<dyn db::ViewSwitchDriver>)
-            .await
-        {
+        let switch_pull: Arc<dyn db::ViewSwitchDriver> = Arc::new(
+            crate::view_pull::SwitchPull::new(Arc::clone(&view_puller), edge.clone()),
+        );
+        if let Err(error) = database.set_view_switch_driver(&switch_pull).await {
             tracing::warn!(%error, "could not resume the view switches that run");
         }
         let intake = crate::view_push::PushIntake::new(
-            Arc::clone(&database),
+            &database,
             transport.clone(),
             transport.message_signer(),
             edge.clone(),
-            switch_pull,
+            Arc::clone(&switch_pull),
         );
         if view_intake.set(Arc::clone(&intake)).is_ok() {
             edge.spawn_service(async move { intake.resume().await })
@@ -430,7 +426,8 @@ impl PincPeer {
             db::node_access_checker(database),
         )
         .with_view_puller(view_puller)
-        .with_view_pusher(view_pusher);
+        .with_view_pusher(view_pusher)
+        .with_switch_pull(switch_pull);
         if let Some(options) = replicator_push_options {
             adapter = adapter.with_replicator_push_options_state(options);
         }

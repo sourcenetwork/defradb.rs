@@ -485,9 +485,10 @@ pub struct DB {
     pub(crate) view_builds: Arc<views::queue::BuildQueue>,
     /// The refreshes waiting on view-only peers' switches in this process.
     pub(crate) view_switches: Arc<views::switch_wait::SwitchWaits>,
-    /// What runs switches' pulls, once the network edge has set it.
+    /// What runs switches' pulls, once the network edge has set it. Held
+    /// weakly: the driver holds the database, and its owner, the peer, ends it.
     pub(crate) view_switch_driver:
-        regolith::sync::Atom<Option<Arc<dyn crate::view::ViewSwitchDriver>>>,
+        regolith::sync::Atom<Option<std::sync::Weak<dyn crate::view::ViewSwitchDriver>>>,
     /// Each view's last seen cause not to sync, so becoming ineligible logs once.
     pub(crate) view_sync_watch: views::eligibility::SyncWatch,
     /// What sends the view versions this node writes, once the network edge

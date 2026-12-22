@@ -14,7 +14,7 @@ use storage::RegolithStore;
 use views::single::{choose_head, Head};
 use views::sync::{Admitted, ReceivedVersion, StagedMarker};
 
-use super::pull::{fetch, served, view_only_peer, Untouched, USERS};
+use super::pull::{fetch, served, Untouched, USERS};
 
 /// A producer of the view that holds `John`, renamed to `name` after the
 /// view's first build and refreshed, so its group's version follows the
@@ -48,6 +48,24 @@ async fn producer(name: &str) -> (Arc<DB>, CollectionVersion) {
     db.refresh_views(CollectionSelector::default())
         .await
         .unwrap();
+    (db, view)
+}
+
+/// A view-only peer whose switch completed: the generation it filled is
+/// the one it serves, and it takes other nodes' versions into it.
+async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
+    let (db, view) = super::pull::view_only_peer().await;
+    let txn = db.new_txn(false).await.unwrap();
+    let headstore = txn.headstore().unwrap();
+    let mut record = views::generation::read_record(&headstore, view.root_id)
+        .await
+        .unwrap();
+    record.serving = record.building.take();
+    views::generation::write_record(&headstore, view.root_id, &record)
+        .await
+        .unwrap();
+    drop(headstore);
+    txn.commit().await.unwrap();
     (db, view)
 }
 

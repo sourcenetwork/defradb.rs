@@ -276,7 +276,7 @@ fn a_view_with_aggregates_on_two_selections_is_refused() {
     refused_for_scope(
         integration_test::scenario_id!(),
         "Author { name bookCount: COUNT(books: {}) books { title tagCount: COUNT(tags: {}) } }",
-        "type CountsView { name: String bookCount: Int books: [CountedBook] } \
+        "type CountsView @storage(mode: OnDemand) { name: String bookCount: Int books: [CountedBook] } \
          interface CountedBook { title: String tagCount: Int }",
         ViewGrouping::AggregateHosts,
     );
