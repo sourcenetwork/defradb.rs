@@ -35,6 +35,7 @@ mod finality;
 mod log;
 mod operation;
 mod permission_expr;
+mod reach;
 mod revision;
 mod state;
 mod view;
