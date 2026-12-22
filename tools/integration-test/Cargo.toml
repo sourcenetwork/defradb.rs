@@ -123,7 +123,9 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["embed
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
+# A view test writes a row into the generation its view serves.
+views = { path = "../../crates/database/views" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
 # The genesis record of a home that lists several devices' voter keys.
 vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
 vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }

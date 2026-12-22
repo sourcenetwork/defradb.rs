@@ -159,10 +159,15 @@ async fn corrupt_materialized_view_cache_row() {
 
     let txn = db.new_txn(false).await.unwrap();
     {
+        let generation =
+            views::generation::serving_generation(&txn.headstore().unwrap(), view.root_id)
+                .await
+                .unwrap()
+                .expect("the view serves a generation");
         let datastore = txn.datastore().unwrap();
         datastore
             .set(
-                &ViewCacheKey::new(view.root_id, 0).bytes(),
+                &ViewCacheKey::new(view.root_id, generation, 0).bytes(),
                 b"not valid view row",
             )
             .await
