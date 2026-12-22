@@ -5,9 +5,9 @@
 //! which only received the view's definition, takes both producers'
 //! versions by pull.
 //!
-//! The view-only peer's pull goes into the generation its switch builds;
-//! until the switch completes (#4708) it serves nothing, so the scenario
-//! sees its pulls through `SyncDocuments` returning.
+//! The view-only peer's activation starts a switch, whose full pull from
+//! db0 completes it: from then on it serves db0's versions, and a later
+//! `SyncDocuments` from db1 admits db1's versions into that output.
 
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddView, ConnectPeers, DisconnectPeers, GetCollections,
@@ -156,7 +156,6 @@ fn two_producers_and_a_view_only_peer() -> Vec<Action> {
         build("db2", ViewBuildStatus::InProgress),
         served("db0", &["Fred", "John"]),
         served("db1", &["Alice"]),
-        served("db2", &[]),
     ]
 }
 
@@ -178,10 +177,12 @@ fn a_view_only_peer_takes_both_producers_versions_and_neither_producer_takes_any
     let mut actions = two_producers_and_a_view_only_peer();
     actions.extend([
         sync("db2", None),
+        build("db2", ViewBuildStatus::NotListed),
+        served("db2", &["Fred", "John"]),
         disconnect("db2", "db0"),
         connect("db2", "db1"),
         sync("db2", None),
-        served("db2", &[]),
+        served("db2", &["Alice", "Fred", "John"]),
         sync("db1", Some(ViewSyncRefusal::MaintainedHere)),
         served("db1", &["Alice"]),
         sync("db0", Some(ViewSyncRefusal::MaintainedHere)),
