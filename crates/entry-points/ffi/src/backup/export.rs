@@ -48,11 +48,12 @@ pub(crate) fn prepare_keys_with(
 async fn chain(
     paths: &[std::path::PathBuf],
     identities: Option<&db::backup::Identities>,
+    pool: Option<&workers::Pool>,
 ) -> Result<Option<db::backup::ChainInput>, db::Error> {
     if paths.is_empty() {
         return Ok(None);
     }
-    Ok(Some(db::backup::read_chain(paths, identities).await?))
+    Ok(Some(db::backup::read_chain(paths, identities, pool).await?))
 }
 
 /// Exports a block backup of the comma-separated `collections` (every
@@ -177,13 +178,13 @@ pub unsafe fn backup_export_with(
             // keys are sealed by the file's own encryption
             // (`defra.backup.car.encrypt`).
             options.include_keys |= cipher.is_some();
-            options.parent = chain(&parents, parent_identities.as_ref())
+            options.parent = chain(&parents, parent_identities.as_ref(), database.pool())
                 .await
                 .map_err(|error| error.to_string())?;
             let stream = db::backup::export_backup_as(&context, &database, options)
                 .await
                 .map_err(|error| error.to_string())?;
-            write_whole(stream, &filepath, cipher.as_ref()).await
+            write_whole(stream, &filepath, cipher.as_ref(), database.pool()).await
         })
     }
 }
@@ -195,11 +196,15 @@ async fn write_whole(
     stream: db::backup::BackupStream,
     filepath: &str,
     cipher: Option<&db::backup::Cipher>,
+    pool: Option<&workers::Pool>,
 ) -> Result<(), String> {
     let temp_path = format!("{}.temp", filepath);
-    let written = write_file(stream, &temp_path, cipher).await.and_then(|()| {
-        fs::rename(&temp_path, filepath).map_err(|e| format!("failed to rename temp file: {}", e))
-    });
+    let written = write_file(stream, &temp_path, cipher, pool)
+        .await
+        .and_then(|()| {
+            fs::rename(&temp_path, filepath)
+                .map_err(|e| format!("failed to rename temp file: {}", e))
+        });
     if written.is_err() {
         let _ = fs::remove_file(&temp_path);
     }
@@ -211,12 +216,13 @@ async fn write_file(
     mut stream: db::backup::BackupStream,
     path: &str,
     cipher: Option<&db::backup::Cipher>,
+    pool: Option<&workers::Pool>,
 ) -> Result<(), String> {
     let mut file =
         fs::File::create(path).map_err(|e| format!("failed to create file '{}': {}", path, e))?;
     let mut encrypted = match cipher {
         Some(cipher) => Some(
-            db::backup::encrypt(cipher)
+            db::backup::encrypt(pool, cipher)
                 .await
                 .map_err(|error| error.to_string())?,
         ),
@@ -257,7 +263,7 @@ mod tests {
         let file = directory.path().join("backup.car");
         let path = file.to_string_lossy().into_owned();
         let stream = db::backup::BackupStream::cut_after(b"first bytes".to_vec());
-        let written = write_whole(stream, &path, None).await;
+        let written = write_whole(stream, &path, None, None).await;
         assert_eq!(
             written.unwrap_err(),
             "the backup export stopped before it finished"

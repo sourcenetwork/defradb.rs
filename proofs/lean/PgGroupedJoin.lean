@@ -9,6 +9,31 @@ import Std -- Use Lean's list sum, minimum and maximum as independent answers.
 
 namespace PgGroupedJoin -- Keep the receipt model separate from other proofs.
 
+-- bridge/join.rs validate_with must check the whole unused query before ignoring it.
+inductive Cte where -- Keep only the parts that affect whether a query can be skipped.
+  | read -- A plain SELECT or VALUES.
+  | blocked -- A write, SELECT INTO or unsupported TABLE.
+  | wrapped (inner : Cte) -- Parentheses preserve the entire query.
+  | both (left right : Cte) -- Set operands, or a nested query and its enclosing query.
+
+def Cte.accepts : Cte → Bool -- Check each body as it is visited.
+  | .read => true -- No effect would be lost.
+  | .blocked => false -- Stop at the first refusal.
+  | .wrapped q => q.accepts -- Look through the parentheses.
+  | .both a b => a.accepts && b.accepts -- Neither side may hide a write.
+
+def Cte.leaves : Cte → List Bool -- List the verdicts without any wrappers.
+  | .read => [true] -- One read.
+  | .blocked => [false] -- One refusal.
+  | .wrapped q => q.leaves -- No new leaves.
+  | .both a b => a.leaves ++ b.leaves -- Preserve every body on both sides.
+
+-- This model assumes traversal reaches every nested body. The listener test
+-- join_binding_agrees_on_describe_and_execute checks the Rust visitor's descent.
+-- Given that traversal, acceptance means every leaf is allowed.
+theorem cte_exact (q : Cte) : q.accepts = q.leaves.all id := by
+  induction q <;> simp_all [Cte.accepts, Cte.leaves] -- Joining lists checks both halves.
+
 -- BoundJoin::bind in handler/query_join/bind.rs checks equality before orienting ON.
 inductive Kind where -- Distinguish scalar families that have different operators.
   | number | json | plain (id : Nat) -- Plain types can compare only with themselves.
@@ -23,6 +48,26 @@ theorem comparable_swap (a b : Kind) : comparable a b ↔ comparable b a := by
   unfold comparable -- Expand both operator checks.
   constructor <;> intro h <;> rcases h with h | ⟨x,y⟩ | ⟨x,y⟩ -- Check each direction and legal shape.
   all_goals first | exact Or.inl h.symm | exact Or.inr (Or.inl ⟨y,x⟩) | exact Or.inr (Or.inr ⟨y,x⟩) -- Reverse the evidence.
+
+-- Key::on in grouped.rs shares a float key only when converting back recovers the JSON integer.
+-- Even if two integers round to the same float, only the exact integer can match it.
+theorem json_integer_match (n : Int) (rounded target : Nat) (recover : Nat → Int) -- Tickets name integral floats.
+    (exact : recover target = n → rounded = target) : -- An exactly represented integer rounds to itself.
+    (if recover rounded = n then some rounded else none) = some target ↔ recover target = n := by
+  constructor -- Check both false matches and lost matches.
+  · intro hit -- The keys matched.
+    split at hit -- Was the conversion exact?
+    · cases hit -- Matching tickets name the same float.
+      assumption -- The guard recovered the original integer.
+    · contradiction -- A withheld key cannot match.
+  · intro h -- The target represents this integer exactly.
+    simp [exact h, h] -- Rounding and recovering both succeed.
+
+-- JoinRowEncoder::value in query_join.rs sends JSON strings with quotes around the escaped bytes.
+-- A quoted string cannot be mistaken for a numeric token, even when their contents coincide.
+theorem json_string_ne_number (escaped digits : List Char) (first : Char) (numeric : first ≠ '"') :
+    ('"' :: escaped ++ ['"']) ≠ (first :: digits) := by -- A number starts with a digit or minus sign.
+  simp [Ne.symm numeric] -- The first characters alone distinguish the two tokens.
 
 structure State where -- The running totals after reading part of the stack.
   rows : Nat -- Count every receipt, even if its price is missing.
@@ -113,5 +158,13 @@ theorem spend_exact (charges : List Nat) (remaining : Nat) : -- Start with any f
     · rw [ih] -- Apply the result to the smaller allowance.
       split <;> split <;> first | omega | congr 1 <;> omega -- Compare the two totals.
     · rw [if_neg (by omega)] -- A single excessive charge already exceeds the total budget.
+
+-- handle_join reserves each request through collection, then releases it.
+-- Only the first input's rows remain when the second request is dispatched.
+theorem request_space (cap first rows second more : Nat) :
+    (first ≤ cap ∧ rows ≤ cap - first ∧ second ≤ cap - rows ∧ more ≤ cap - rows - second) ↔
+      max (first + rows) (rows + second + more) ≤ cap := by
+  rw [Nat.max_le] -- Compare the two fetch peaks, not the sum of both requests.
+  omega -- The request checks prevent truncated subtraction from admitting an oversized request.
 
 end PgGroupedJoin -- End of the receipt model.

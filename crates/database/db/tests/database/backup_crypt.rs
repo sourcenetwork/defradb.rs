@@ -66,7 +66,7 @@ fn an_encrypted_file_decrypts_to_the_plaintext_backup() {
         let cipher = Cipher::parse(&[recipient.to_public().to_string()], None)
             .unwrap()
             .unwrap();
-        let encrypted = db::backup::encrypt_all(&cipher, plaintext.clone())
+        let encrypted = db::backup::encrypt_all(None, &cipher, plaintext.clone())
             .await
             .unwrap();
         assert!(db::backup::is_encrypted(&encrypted), "an age file");
@@ -98,7 +98,7 @@ fn a_passphrase_encrypts_and_opens_a_file() {
             "the last newline is not part of it"
         );
         let cipher = Cipher::parse(&[], passphrase.clone()).unwrap().unwrap();
-        let encrypted = db::backup::encrypt_all(&cipher, plaintext.clone())
+        let encrypted = db::backup::encrypt_all(None, &cipher, plaintext.clone())
             .await
             .unwrap();
         let right = Identities::load(None, passphrase).unwrap().unwrap();
@@ -133,7 +133,9 @@ async fn chunked(passphrase: &str) -> (Vec<u8>, usize, usize) {
     let (_kept, path) = passphrase_file(passphrase);
     let passphrase = db::backup::passphrase(Some(&path)).unwrap();
     let cipher = Cipher::parse(&[], passphrase).unwrap().unwrap();
-    let encrypted = db::backup::encrypt_all(&cipher, plaintext).await.unwrap();
+    let encrypted = db::backup::encrypt_all(None, &cipher, plaintext)
+        .await
+        .unwrap();
     // The header is its magic, stanzas and MAC line: the payload, its nonce
     // first, starts after that line's newline.
     let mac = encrypted
@@ -161,7 +163,7 @@ fn probe_failure(encrypted: &[u8], keep: usize, passphrase: &str) -> String {
     let file = directory.path().join("cut.car");
     write_file(&file, &encrypted[..keep]);
     workers::block_on(async {
-        db::backup::decrypt(file, right)
+        db::backup::decrypt(None, file, right)
             .length()
             .await
             .unwrap_err()
@@ -271,7 +273,7 @@ fn a_key_a_file_does_not_need_or_does_not_match_is_refused() {
         let cipher = Cipher::parse(&[recipient.to_public().to_string()], None)
             .unwrap()
             .unwrap();
-        let encrypted = db::backup::encrypt_all(&cipher, plaintext.clone())
+        let encrypted = db::backup::encrypt_all(None, &cipher, plaintext.clone())
             .await
             .unwrap();
         let magic = db::backup::AGE_MAGIC.len();
@@ -349,7 +351,7 @@ fn a_malformed_recipient_a_double_cipher_and_a_missing_passphrase_file_are_refus
                 .unwrap()
                 .unwrap(),
         ] {
-            let error = db::backup::encrypt_all(&cipher, b"plaintext".to_vec())
+            let error = db::backup::encrypt_all(None, &cipher, b"plaintext".to_vec())
                 .await
                 .unwrap_err();
             assert_eq!(error.to_string(), "the backup passphrase is empty");
@@ -661,7 +663,7 @@ fn a_tampered_last_chunk_says_the_same_thing_to_a_length_probe_and_a_read() {
 
         // The probe the HTTP client makes: a seek to the end opens the last
         // chunk alone.
-        let mut decrypted = db::backup::decrypt(file, right.clone());
+        let mut decrypted = db::backup::decrypt(None, file, right.clone());
         let probe = decrypted.length().await.unwrap_err().to_string();
         // An in-process read walks the chunks.
         let read = db::backup::decrypt_all(&right, &encrypted)
@@ -687,7 +689,7 @@ fn a_length_probe_after_the_end_reads_from_the_start_again() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("whole.car");
         write_file(&file, &encrypted);
-        let mut decrypted = db::backup::decrypt(file, right);
+        let mut decrypted = db::backup::decrypt(None, file, right);
         let mut first = Vec::new();
         while let Some(piece) = decrypted.next().await.unwrap() {
             first.extend_from_slice(&piece);
@@ -757,7 +759,7 @@ fn a_decryption_whose_read_was_dropped_refuses_instead_of_ending() {
         let right = Identities::load(None, db::backup::passphrase(Some(&path)).unwrap())
             .unwrap()
             .unwrap();
-        let mut decrypted = db::backup::decrypt(fifo, right);
+        let mut decrypted = db::backup::decrypt(None, fifo, right);
         decrypted.open().await.unwrap();
         let mut piece = Box::pin(decrypted.next());
         let polled = futures_lite::future::poll_once(piece.as_mut()).await;
@@ -802,9 +804,9 @@ fn a_cut_file_is_truncated_to_a_length_probe_and_a_read() {
         for keep in [encrypted.len() - 1, first + 2 * chunk] {
             let file = directory.path().join(format!("cut-{keep}.car"));
             write_file(&file, &encrypted[..keep]);
-            let mut probe = db::backup::decrypt(file.clone(), right.clone());
+            let mut probe = db::backup::decrypt(None, file.clone(), right.clone());
             let length = probe.length().await.unwrap_err().to_string();
-            let mut piece = db::backup::decrypt(file, right.clone());
+            let mut piece = db::backup::decrypt(None, file, right.clone());
             // A read of the same cut walks every chunk before it says so.
             let read = loop {
                 match piece.next().await {
@@ -866,7 +868,9 @@ fn a_passphrase_file_of_excessive_work_names_the_work_not_the_key() {
         let (_kept, path) = passphrase_file("correct horse battery staple");
         let passphrase = db::backup::passphrase(Some(&path)).unwrap();
         let cipher = Cipher::parse(&[], passphrase).unwrap().unwrap();
-        let encrypted = db::backup::encrypt_all(&cipher, plaintext).await.unwrap();
+        let encrypted = db::backup::encrypt_all(None, &cipher, plaintext)
+            .await
+            .unwrap();
         // The work factor past what age accepts, the passphrase unchanged: the
         // refusal can only be the work, and it says so.
         let excessive = with_work_factor(&encrypted, 30);
@@ -1041,7 +1045,7 @@ fn a_decryption_whose_open_failed_can_be_opened_again() {
         write_file(&file, &encrypted);
         assert!(db::backup::decrypt_all(&right, &encrypted).is_ok());
 
-        let mut decrypted = db::backup::decrypt(file.clone(), right.clone());
+        let mut decrypted = db::backup::decrypt(None, file.clone(), right.clone());
         decrypted.open().await.unwrap();
         decrypted.open().await.unwrap();
         let mut whole = Vec::new();
@@ -1050,7 +1054,7 @@ fn a_decryption_whose_open_failed_can_be_opened_again() {
         }
         assert!(!whole.is_empty(), "repeated opens kept the reader");
 
-        let mut decrypted = db::backup::decrypt(file.clone(), wrong);
+        let mut decrypted = db::backup::decrypt(None, file.clone(), wrong);
         let first = decrypted.open().await.unwrap_err().to_string();
         assert_eq!(first, "the passphrase does not decrypt the backup");
         let second = decrypted.open().await.unwrap_err().to_string();
@@ -1064,7 +1068,7 @@ fn a_decryption_whose_open_failed_can_be_opened_again() {
         // A failure before the file opens is retried, not hidden: removing
         // the file makes the next open fail to read it rather than succeed.
         let missing = directory.path().join("missing.car");
-        let mut decrypted = db::backup::decrypt(missing.clone(), right.clone());
+        let mut decrypted = db::backup::decrypt(None, missing.clone(), right.clone());
         let first = decrypted.open().await.unwrap_err().to_string();
         assert!(
             first.starts_with("failed to read "),
@@ -1098,7 +1102,7 @@ fn a_decryption_whose_open_was_dropped_refuses_a_later_open() {
         let right = Identities::load(None, db::backup::passphrase(Some(&path)).unwrap())
             .unwrap()
             .unwrap();
-        let mut decrypted = db::backup::decrypt(fifo.clone(), right);
+        let mut decrypted = db::backup::decrypt(None, fifo.clone(), right);
         let mut opening = Box::pin(decrypted.open());
         let polled = futures_lite::future::poll_once(opening.as_mut()).await;
         assert!(polled.is_none(), "the open job waits on the FIFO");
@@ -1146,7 +1150,7 @@ fn an_environment_identity_is_resolved_once_for_later_encrypted_members() {
         let cipher = Cipher::parse(&[file_key.to_public().to_string()], None)
             .unwrap()
             .unwrap();
-        let encrypted = db::backup::encrypt_all(&cipher, b"member".to_vec())
+        let encrypted = db::backup::encrypt_all(None, &cipher, b"member".to_vec())
             .await
             .unwrap();
         assert_eq!(
@@ -1189,7 +1193,7 @@ fn the_environment_only_serves_an_export_that_names_no_key() {
         let cipher = Cipher::parse(&[], Some(SecretString::from("secret".to_owned())))
             .unwrap()
             .unwrap();
-        let encrypted = db::backup::encrypt_all(&cipher, b"parent".to_vec())
+        let encrypted = db::backup::encrypt_all(None, &cipher, b"parent".to_vec())
             .await
             .unwrap();
         db::backup::decrypt_all(&parents, &encrypted).unwrap_err()

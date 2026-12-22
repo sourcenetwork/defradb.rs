@@ -55,7 +55,10 @@ enabled_rules=(
     test_result
     crate_result
 )
-export DYLINT_RUSTFLAGS="-A defra_code_shape -D unfulfilled_lint_expectations"
+# The pinned nightly still defaults to the old trait solver, which type-checks `db` two to three
+# times slower than the next one; every native pass checks `db` again.
+solver_flag="-Znext-solver=globally"
+export DYLINT_RUSTFLAGS="$solver_flag -A defra_code_shape -D unfulfilled_lint_expectations"
 for rule in "${enabled_rules[@]}"; do
     DYLINT_RUSTFLAGS+=" -D $rule"
 done
@@ -90,7 +93,8 @@ check_dependencies() {
 
 check_ui() (
     cd "$library"
-    unset DYLINT_RUSTFLAGS
+    # The UI fixtures run under the same trait solver as the lint passes.
+    export DYLINT_RUSTFLAGS="$solver_flag"
     cargo +"$nightly" fmt -- --check
     cargo +"$nightly" test --locked
 )
