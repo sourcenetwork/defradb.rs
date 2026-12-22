@@ -26,7 +26,8 @@ CONSTANTS TrackPrefix, CheckCatalog, PerObject, HonorActionRecord, Tombstone, Tw
 \* AtomicClaim makes the catalog read and the cleanup claim one transaction.
 \* PartialTwin makes the twin commit only the first view.
 \* TrackAction gives a materialized AddView its refresh action record, durable
-\* before any provider registration (view/ops.rs materialize_view).
+\* before any provider registration. Since builds start after the commit
+\* (crates/database/db/src/view/builds.rs DB::build_views), AddView writes none.
 Objects == {"first", "second"} \* The provider objects of a two-view AddView.
 VARIABLES phase, outcome, actionTracked, actionRecord, reg, mine, needed, seen, claimed, cleaned, attempted, actionFailed, twinChecked, cleanupErrors \* Request, provider, and durable state.
 vars == <<phase, outcome, actionTracked, actionRecord, reg, mine, needed, seen, claimed, cleaned, attempted, actionFailed, twinChecked, cleanupErrors>> \* Every value a step may change.
@@ -35,7 +36,7 @@ Init == \* Nothing is registered, committed, or cleaned up yet.
   /\ phase = "start" \* The request has not reached the provider.
   /\ outcome = "none" \* It has no commit outcome yet.
   /\ actionTracked = TrackAction \* A materialized AddView may have a refresh action record.
-  /\ actionRecord = TrackAction \* materialize_view writes the refresh action record before provider registration.
+  /\ actionRecord = TrackAction \* A tracked AddView writes the refresh action record before provider registration.
   /\ reg = [o \in Objects |-> FALSE] \* The provider holds neither object.
   /\ mine = {} \* The request has not recorded any object as registered by it.
   /\ needed = {} \* No committed view depends on an object yet.

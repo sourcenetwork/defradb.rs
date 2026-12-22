@@ -2,8 +2,8 @@
 \* A refresh starts two actions. A failed second claim must leave the first
 \* record alone. Explicit refresh publishes its outcome outside the view
 \* transaction, so discarding the view transaction preserves an error record.
-\* This models crates/database/db/src/view/ops.rs register_refresh_actions
-\* and refresh_views_with_actions, called by refresh_views_in_txn.
+\* This models crates/database/db/src/view/builds.rs register_build_action
+\* and DB::run_view_build, started by refresh_views_in_txn's commit.
 CONSTANT BatchAtomic, OutsideStatement, ValidateBeforeClaim \* Switches for atomicity, visibility and admission.
 VARIABLES phase, first, second \* The phase and both public action records.
 vars == <<phase, first, second>> \* The state the model tracks.

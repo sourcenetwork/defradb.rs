@@ -11508,6 +11508,7 @@ dependencies = [
  "prolly",
  "query",
  "rapidhash",
+ "regolith",
  "schema",
  "serde_json",
  "storage",

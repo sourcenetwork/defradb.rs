@@ -37,7 +37,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Add view with a lens transform",
         name: "ViewCacheSelection.plain_field_selected / selected_is_declared",
         axis: Lean,
-        anchor: "crates/database/views/src/selection.rs cache_selection; crates/database/db/src/view/ops.rs DB::build_view_cache",
+        anchor: "crates/database/views/src/selection.rs cache_selection; crates/database/db/src/view/paged.rs DB::view_rows",
         model_ref: "ViewCacheSelection (lake build)",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/view/simple/with_unique_index.rs view_materialized_transform_giving_two_items_one_unique_value",

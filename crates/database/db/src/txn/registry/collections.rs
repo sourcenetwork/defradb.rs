@@ -171,7 +171,8 @@ impl DbTransactionRegistry {
                                 if let Some(commit) = &commit {
                                     commit.landed();
                                 }
-                                db.settle_owed_reindexes_with_commit(commit.as_ref()).await
+                                db.settle_owed_reindexes_with_commit(commit.as_ref()).await;
+                                db.build_owed_views().await;
                             })
                         })))?;
                         Ok(target)

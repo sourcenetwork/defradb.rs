@@ -581,6 +581,7 @@ impl crate::database::DB {
     }
 
     /// Claim both the root and the active version selected before registration.
+    #[cfg(test)]
     pub(crate) async fn register_view_refresh(
         &self,
         view: &schema::CollectionVersion,

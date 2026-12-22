@@ -13,7 +13,7 @@ list (its value would be lost from every cached item), or a field the view
 does not declare is asked for.
 
 Rust owner: crates/database/views/src/selection.rs `cache_selection`, used by
-crates/database/db/src/view/ops.rs `DB::build_view_cache`.
+crates/database/db/src/view/paged.rs `DB::view_rows`.
 -/
 namespace ViewCacheSelection
 
