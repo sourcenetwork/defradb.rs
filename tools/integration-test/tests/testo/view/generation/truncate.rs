@@ -1,9 +1,8 @@
 //! A truncated view serves a new, empty generation until a build completes;
 //! a build that fails keeps serving what the view served.
 
-use integration_test::actions::{
-    AddCollection, AddDoc, AddView, DeleteCollection, RefreshViews, Request, Truncate,
-};
+use integration_test::actions::{AddCollection, AddDoc, AddView, RefreshViews, Request, Truncate};
+use integration_test::failing_view_build;
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -23,9 +22,11 @@ fn source(value: i64) -> Vec<integration_test::actions::Actions> {
             ..Default::default()
         }
         .into(),
+        failing_view_build::add_lens("value"),
         AddView {
             query: "Source { value }".into(),
             sdl: "type Output { value: Int }".into(),
+            transform_cid: failing_view_build::transform(),
             ..Default::default()
         }
         .into(),
@@ -85,21 +86,15 @@ fn a_failed_build_leaves_a_truncated_view_empty() {
             ..Default::default()
         }
         .into(),
-        Truncate {
+        AddDoc {
             collection: "Source".into(),
-            ..Default::default()
-        }
-        .into(),
-        DeleteCollection {
-            names: vec!["Source".into()],
+            doc_map: Some(json!({})),
             ..Default::default()
         }
         .into(),
         RefreshViews {
             collection_name: Some("Output".into()),
-            expected_error: Some(
-                "failed to execute view query: collection not found: Source".into(),
-            ),
+            expected_error: Some(failing_view_build::BUILD_ERROR.into()),
             ..Default::default()
         }
         .into(),
@@ -125,21 +120,15 @@ fn a_failed_refresh_keeps_serving_the_previous_build() {
             ..Default::default()
         }
         .into(),
-        Truncate {
+        AddDoc {
             collection: "Source".into(),
-            ..Default::default()
-        }
-        .into(),
-        DeleteCollection {
-            names: vec!["Source".into()],
+            doc_map: Some(json!({})),
             ..Default::default()
         }
         .into(),
         RefreshViews {
             collection_name: Some("Output".into()),
-            expected_error: Some(
-                "failed to execute view query: collection not found: Source".into(),
-            ),
+            expected_error: Some(failing_view_build::BUILD_ERROR.into()),
             ..Default::default()
         }
         .into(),

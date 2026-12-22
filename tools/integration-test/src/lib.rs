@@ -10,6 +10,7 @@ pub mod crash;
 mod cross_runtime;
 pub mod export;
 pub mod export_hold;
+pub mod failing_view_build;
 mod feature_binaries;
 mod genesis_read_access;
 pub mod hostile;
