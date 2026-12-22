@@ -153,6 +153,31 @@ where
         crate::document::holds_in_whole(&self.evaluator(), &self.valid, object, actor, permission)
     }
 
+    /// Every actor that holds `permission` on `object` in the whole log, in
+    /// order: its owner and the actors grants name, each asked as
+    /// [`Self::holds_permission`] asks. The actor standing for everyone is
+    /// listed when a grant to everyone gives the permission.
+    pub fn holders(&self, object: &D::Object, permission: &str) -> Result<Vec<D::Actor>> {
+        let mut candidates: std::collections::BTreeSet<D::Actor> =
+            self.owner(object).into_iter().collect();
+        for op in self.log.operations() {
+            if let Action::Grant(Tuple {
+                subject: crate::Subject::Actor(actor),
+                ..
+            }) = &op.action
+            {
+                candidates.insert(actor.clone());
+            }
+        }
+        let mut holders = Vec::new();
+        for actor in candidates {
+            if self.holds_permission(object, &actor, permission)? {
+                holders.push(actor);
+            }
+        }
+        Ok(holders)
+    }
+
     /// Whether `actor` holds `permission` on `object` in the view `pin` is
     /// the causal past of, as intake decides a block's standing: the
     /// standing a block pinning `pin` was admitted with.

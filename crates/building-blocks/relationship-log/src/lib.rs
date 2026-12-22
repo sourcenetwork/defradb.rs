@@ -22,6 +22,7 @@
 mod binding;
 mod bitset;
 mod chain;
+mod closure;
 mod context;
 mod create_rule;
 mod creates;
@@ -42,6 +43,7 @@ mod view;
 mod well_formed;
 
 pub use chain::Chain;
+pub use closure::{default_of, implied_by, DECRYPT, IMPLIED_BY_READ, READ, SHARE};
 pub use context::{Collection, Context};
 pub use create_rule::{CreateExpr, CreateRule};
 pub use document::{DocBlock, Document, DocumentJudgement, Outcome, Refusal, Verdict, Wait};

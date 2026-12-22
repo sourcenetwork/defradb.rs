@@ -63,8 +63,10 @@ where
 
     /// Whether `actor` holds `permission` on `object`: its owner, while it
     /// exists, holds every permission; anyone else as the permission's
-    /// expression says. A permission the resource does not express is the
-    /// owner's alone.
+    /// expression says, or as [`crate::default_of`] says when the resource
+    /// does not express it, or through a permission [`crate::implied_by`]
+    /// names. A permission the resource neither expresses nor defaults is
+    /// the owner's alone, unless one that implies it is held.
     pub(super) fn holds(
         &mut self,
         actor: &D::Actor,
@@ -88,21 +90,42 @@ where
         if facts.owner(object) == Some(actor) {
             return Ok(true);
         }
-        let Some(expr) = self
-            .revision(object)
-            .zip(facts.resource(object))
-            .and_then(|(revision, resource)| revision.resources.get(resource))
-            .and_then(|rules| rules.expressions.get(permission))
-        else {
-            return Ok(false);
-        };
         if path.iter().any(|(o, p)| o == object && p == permission) {
             return Ok(false);
         }
+        let expressed = self
+            .revision(object)
+            .zip(facts.resource(object))
+            .and_then(|(revision, resource)| revision.resources.get(resource))
+            .and_then(|rules| rules.expressions.get(permission));
         path.push((object.clone(), permission.to_owned()));
-        let held = self.eval(actor, object, expr, path);
+        let held = self.held_as_said(actor, object, permission, expressed, path);
         path.pop();
         held
+    }
+
+    fn held_as_said(
+        &mut self,
+        actor: &D::Actor,
+        object: &D::Object,
+        permission: &str,
+        expressed: Option<&PermissionExpr>,
+        path: &mut Vec<(D::Object, String)>,
+    ) -> Result<bool> {
+        let said = match (expressed, crate::default_of(permission)) {
+            (Some(expr), _) => self.eval(actor, object, expr, path)?,
+            (None, Some(default)) => self.holds_in(actor, object, default, path)?,
+            (None, None) => false,
+        };
+        if said {
+            return Ok(true);
+        }
+        for implied in crate::implied_by(permission) {
+            if self.holds_in(actor, object, implied, path)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn eval(

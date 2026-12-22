@@ -8,8 +8,9 @@ use super::relations::Relations;
 use super::subject_type::SubjectType;
 use crate::policy_yaml::ParsedPolicy;
 
-/// `read` reads these as well: whoever may update or finalize may read.
-pub const IMPLIED_BY_READ: [&str; 2] = ["update", "finalize"];
+/// `read` reads these as well: whoever may update or finalize may read. The
+/// rule lives with the other implications between permissions.
+pub use relationship_log::IMPLIED_BY_READ;
 
 /// The management graph of a policy, or of several revisions joined: an
 /// edge from a relation to each relation that manages it and to each userset
