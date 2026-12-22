@@ -284,63 +284,129 @@ fn a_copy_group_past_the_slack_limit_stays_reachable() {
     .unwrap()
 }
 
-/// Copies of a neighbour must not displace distinct neighbours: the copy group
-/// of another vector is one candidate for the cover test like any other. On
-/// the 300 x 5 corpus the distinct ten nearest to a query are found at
-/// `RECALL_FLOOR` or better; a representative kept without that test crowded
-/// them out and recall fell to 0.895. Copies that are all reachable share the
-/// search's `LSearch` slots, so the figure stays below the 0.97 of an index
-/// that leaves the copies stranded.
+/// Distinct vectors among the `NEAREST` nearest to each query that a search of
+/// `index` finds, out of `NEAREST * queries.len()`. The search asks for every
+/// copy of `NEAREST` vectors and keeps the first `NEAREST` distinct ones.
+async fn distinct_hits(
+    index: &DiskAnn<MemoryNodeStore>,
+    unique: &[Vec<f32>],
+    queries: &[Vec<f32>],
+) -> usize {
+    const NEAREST: usize = 10;
+    let mut hit = 0;
+    for query in queries {
+        let mut exact: Vec<(f64, usize)> = unique
+            .iter()
+            .enumerate()
+            .map(|(u, vector)| {
+                (
+                    defra_core::vector::Metric::Cosine.distance(query, vector),
+                    u,
+                )
+            })
+            .collect();
+        exact.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let want: RapidHashSet<usize> = exact.iter().take(NEAREST).map(|&(_, u)| u).collect();
+
+        let mut got = Vec::new();
+        for neighbor in index
+            .search(query.as_slice(), NEAREST * COPIES, None)
+            .await
+            .unwrap()
+        {
+            let group = (neighbor.id.0 as usize - 1) / COPIES;
+            if !got.contains(&group) {
+                got.push(group);
+            }
+        }
+        got.truncate(NEAREST);
+        hit += got.iter().filter(|group| want.contains(group)).count();
+    }
+    hit
+}
+
+/// Copies of one code share a slot of the walk's candidate list and of the
+/// re-rank, so a vector stored five times does not use five of `LSearch`'s
+/// places. On the 300 x 5 corpus the distinct ten nearest to a query are then
+/// found as often as an index that strands the copies finds them: 197 of 200
+/// over 20 queries and 1,947 of 2,000 over 200, as measured on main. With a
+/// place for each copy the candidate list held a fifth of the vectors and the
+/// figures fell to 0.95 and 0.916.
 #[test]
 #[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
 fn copies_of_a_neighbour_do_not_crowd_out_distinct_neighbours() {
-    const QUERIES: usize = 20;
     const NEAREST: usize = 10;
-    const RECALL_FLOOR: f64 = 0.93;
+    // What main's index finds on this corpus, where the copies are stranded.
+    const MAIN_HITS_AT_20: usize = 197;
+    const MAIN_HITS_AT_200: usize = 1_947;
     workers::block_on(async {
-        let mut corpus = crate::support::Corpus::new(crate::diskann_engine::SEED);
-        let unique = corpus.clustered(UNIQUE, DIMENSIONS, 12, 0.3);
-        let queries = corpus.clustered(QUERIES, DIMENSIONS, 12, 0.3);
+        let queries = |count: usize| {
+            let mut corpus = crate::support::Corpus::new(crate::diskann_engine::SEED);
+            let unique = corpus.clustered(UNIQUE, DIMENSIONS, 12, 0.3);
+            (unique, corpus.clustered(count, DIMENSIONS, 12, 0.3))
+        };
+        let (unique, few) = queries(20);
+        let (_, many) = queries(200);
         let vectors: Vec<Vec<f32>> = unique
             .iter()
             .flat_map(|vector| std::iter::repeat_n(vector.clone(), COPIES))
             .collect();
         let index = built_with_duplicates(&vectors).await;
 
-        let (mut hit, mut total) = (0, 0);
-        for query in &queries {
-            let mut exact: Vec<(f64, usize)> = unique
-                .iter()
-                .enumerate()
-                .map(|(u, vector)| {
-                    (
-                        defra_core::vector::Metric::Cosine.distance(query, vector),
-                        u,
-                    )
-                })
-                .collect();
-            exact.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let want: RapidHashSet<usize> = exact.iter().take(NEAREST).map(|&(_, u)| u).collect();
-
-            let mut got = Vec::new();
-            for neighbor in index
-                .search(query.as_slice(), NEAREST * COPIES, None)
-                .await
-                .unwrap()
-            {
-                let group = (neighbor.id.0 as usize - 1) / COPIES;
-                if !got.contains(&group) {
-                    got.push(group);
-                }
-            }
-            got.truncate(NEAREST);
-            hit += got.iter().filter(|group| want.contains(group)).count();
-            total += NEAREST;
-        }
-        let recall = hit as f64 / total as f64;
+        let at_20 = distinct_hits(&index, &unique, &few).await;
         assert!(
-            recall >= RECALL_FLOOR,
-            "distinct recall@{NEAREST} is {recall}, below {RECALL_FLOOR}"
+            at_20 >= MAIN_HITS_AT_20,
+            "distinct recall@{NEAREST} over 20 queries is {at_20} of {}, below main's {MAIN_HITS_AT_20}",
+            NEAREST * 20
+        );
+        let at_200 = distinct_hits(&index, &unique, &many).await;
+        assert!(
+            at_200 >= MAIN_HITS_AT_200,
+            "distinct recall@{NEAREST} over 200 queries is {at_200} of {}, below main's {MAIN_HITS_AT_200}",
+            NEAREST * 200
+        );
+    })
+    .unwrap()
+}
+
+/// One vector stored far more often than a walk may follow its copies: a
+/// search for it still answers with `k` of its copies, and the walk reads no
+/// more records than its slot and copy budgets allow, however large the group.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn a_walk_through_a_huge_group_of_copies_is_bounded() {
+    const GROUP: usize = 600;
+    const K: usize = 10;
+    workers::block_on(async {
+        use crate::diskann_engine::{params, Counting, SEED};
+        use db::index::vector::engine::diskann::DiskAnn;
+        use std::sync::atomic::Ordering;
+
+        let store = Counting::new(MemoryNodeStore::new());
+        let mut index =
+            DiskAnn::try_new(store, defra_core::vector::Metric::Cosine, params(), SEED).unwrap();
+        let repeated = crate::support::Corpus::new(0x77AA).vector(DIMENSIONS);
+        for (i, vector) in clustered(1_024).iter().enumerate() {
+            index.insert(NodeId(i as u64 + 1), vector).await.unwrap();
+        }
+        for c in 0..GROUP as u64 {
+            index.insert(NodeId(2_000 + c), &repeated).await.unwrap();
+        }
+        index.build().await.unwrap();
+
+        index.store().record_reads.store(0, Ordering::Relaxed);
+        let found = index.search(repeated.as_slice(), K, Some(K)).await.unwrap();
+        let reads = index.store().record_reads.load(Ordering::Relaxed);
+
+        assert_eq!(found.len(), K);
+        assert!(
+            found.iter().all(|hit| hit.id.0 >= 2_000),
+            "a search for a vector held {GROUP} times answers with its copies"
+        );
+        let bound = params().walk_budget(K) + params().walk_copy_budget(K) + 1;
+        assert!(
+            reads <= bound,
+            "a walk through {GROUP} copies read {reads} records; its budgets allow {bound}"
         );
     })
     .unwrap()

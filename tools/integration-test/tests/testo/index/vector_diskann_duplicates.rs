@@ -57,9 +57,17 @@ impl Stream {
 /// corpus.
 fn clustered(count: usize) -> Vec<Vec<f64>> {
     let mut stream = Stream(0x0D00_B1E5);
-    let centers: Vec<Vec<f64>> = (0..CLUSTERS)
+    let centers = centers(&mut stream);
+    scattered(&centers, &mut stream, count)
+}
+
+fn centers(stream: &mut Stream) -> Vec<Vec<f64>> {
+    (0..CLUSTERS)
         .map(|_| (0..DIMENSIONS).map(|_| stream.component()).collect())
-        .collect();
+        .collect()
+}
+
+fn scattered(centers: &[Vec<f64>], stream: &mut Stream, count: usize) -> Vec<Vec<f64>> {
     (0..count)
         .map(|u| {
             centers[u % CLUSTERS]
@@ -492,6 +500,78 @@ fn a_search_finds_every_copy_of_a_group_past_the_slack_limit() {
         }
         .into(),
     ];
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions,
+        client_types: Some(CLIENTS),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// Queries of the same shape as the stored vectors, from a stream of their own.
+const QUERIES: usize = 20;
+/// Distinct vectors the nearest notes of a query must hold.
+const NEAREST: usize = 10;
+
+fn queries() -> Vec<Vec<f64>> {
+    let centers = centers(&mut Stream(0x0D00_B1E5));
+    scattered(&centers, &mut Stream(0x0D15_CA11), QUERIES)
+}
+
+fn cosine(a: &[f64], b: &[f64]) -> f64 {
+    let dot: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    dot / (norm(a) * norm(b))
+}
+
+/// The notes of the `NEAREST` distinct vectors nearest to `query`, which a
+/// `limit` of `NEAREST * COPIES` returns.
+fn nearest_distinct(vectors: &[Vec<f64>], query: &[f64]) -> Action {
+    let mut ranked: Vec<usize> = (0..vectors.len()).collect();
+    ranked.sort_by(|&a, &b| cosine(query, &vectors[b]).total_cmp(&cosine(query, &vectors[a])));
+    let expected: Vec<Value> = ranked
+        .iter()
+        .take(NEAREST)
+        .flat_map(|&u| {
+            (0..COPIES).map(move |c| {
+                json!({
+                    "name": name(u, c),
+                    "sim": m::similarity_score("COSINE", json!(query), json!(vectors[u])),
+                })
+            })
+        })
+        .collect();
+    Request {
+        request: format!(
+            "query {{ Note(order: {{_alias: {{sim: DESC}}}}, limit: {}) {{ name
+                sim: SIMILARITY(vec: {{vector: {query:?}}}) }} }}",
+            NEAREST * COPIES
+        )
+        .into(),
+        expected_data: json!({ "Note": m::unordered(json!(expected)) }),
+        ..Default::default()
+    }
+    .into()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn the_nearest_vectors_are_not_crowded_out_by_their_copies() {
+    let vectors = vectors();
+    let mut actions: Vec<Action> = vec![
+        AddCollection {
+            sdl: SDL.into(),
+            ..Default::default()
+        }
+        .into(),
+        populate(&vectors),
+    ];
+    actions.extend(
+        queries()
+            .iter()
+            .map(|query| nearest_distinct(&vectors, query)),
+    );
     TestCase {
         id: integration_test::scenario_id!(),
         actions,
