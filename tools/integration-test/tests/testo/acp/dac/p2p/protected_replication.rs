@@ -184,6 +184,15 @@ fn a_protected_document_is_withheld_until_the_replicator_can_read_it() {
             ..Default::default()
         }
         .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("shared")),
+            common: Common {
+                capture: captures([("shared_head", "/cid")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
         AddDoc {
             collection: "Public".into(),
             doc_map: Some(json!({ "name": "Carol" })),
@@ -197,7 +206,10 @@ fn a_protected_document_is_withheld_until_the_replicator_can_read_it() {
         .into(),
         WaitForSync {
             doc_id: Some(Text::reference("public")),
-            common: on("db0"),
+            common: Common {
+                capture: captures([("public_head", "/cid")]),
+                ..on("db0")
+            },
             ..Default::default()
         }
         .into(),
@@ -216,12 +228,16 @@ fn a_protected_document_is_withheld_until_the_replicator_can_read_it() {
         .into(),
         WaitForSync {
             doc_id: Some(Text::reference("shared")),
+            cid: Some(Text::reference("shared_head")),
+            expected_data: json!({}),
             common: on("db1"),
             ..Default::default()
         }
         .into(),
         WaitForSync {
             doc_id: Some(Text::reference("public")),
+            cid: Some(Text::reference("public_head")),
+            expected_data: json!({}),
             common: on("db1"),
             ..Default::default()
         }

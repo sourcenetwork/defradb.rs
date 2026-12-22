@@ -360,6 +360,22 @@ fn a_replica_refuses_a_replicated_non_owner_update() {
             ..Default::default()
         }
         .into(),
+        AddDACActorRelationship {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            relation: "reader".into(),
+            target_identity_node: Some("db1".into()),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed("db0", Some(OWNER)),
+            ..Default::default()
+        }
+        .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("doc")),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
         AddReplicator {
             target: "db1".into(),
             common: on("db0"),
