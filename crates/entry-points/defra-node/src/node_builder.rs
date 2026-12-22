@@ -1055,6 +1055,15 @@ impl NodeBuilder {
                 server
             };
 
+            #[cfg(feature = "p2p")]
+            let server = match node
+                .p2p_system()
+                .and_then(|system| system.manage_requester())
+            {
+                Some(requester) => server.with_manage_arc(Arc::clone(requester)),
+                None => server,
+            };
+
             let server = match http_cfg.authenticated_routes {
                 Some(routes) => server.with_authenticated_routes(routes),
                 None => server,
