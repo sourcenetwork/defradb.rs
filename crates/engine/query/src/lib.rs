@@ -37,6 +37,7 @@ pub mod schema_gen;
 pub mod sdl_parse;
 pub mod select_convert;
 
+pub mod autocommit;
 pub mod executor;
 pub mod rest;
 pub mod runner;
@@ -54,6 +55,7 @@ pub mod planner;
 pub mod pooled;
 pub mod txn;
 pub mod update_parts;
+pub mod write_outcome;
 
 // Re-exports for convenience
 pub use document::{DocumentMapping, RenderKey};

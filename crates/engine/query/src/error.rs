@@ -1,5 +1,9 @@
 //! Query error types
 
+mod answer;
+
+pub use answer::{classify_message, AnswerKind, ErrorAnswer};
+
 use thiserror::Error;
 
 /// Result type alias for query operations

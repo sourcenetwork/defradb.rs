@@ -32,9 +32,11 @@ pub use engine_tickers::{
 };
 pub use handle::TelemetryHandle;
 pub use metrics::{
-    conflict_metrics_snapshot, import_deferral_forgotten_count, p2p_rpc_transactions_refused_count,
+    conflict_metrics_snapshot, import_deferral_forgotten_count, p2p_rpc_streams_refused_count,
+    p2p_rpc_transactions_refused_count, p2p_rpc_unguarded_requests_count,
     record_embedder_handler_hold, record_escaped_conflict, record_import_deferral_forgotten,
-    record_p2p_rpc_transaction_refused, record_retry_attempt, record_retry_exhaustion,
+    record_p2p_rpc_stream_refused, record_p2p_rpc_transaction_refused,
+    record_p2p_rpc_unguarded_request, record_retry_attempt, record_retry_exhaustion,
     record_retry_success, record_storage_background_error, record_storage_conflict,
     record_storage_event, record_vector_merge_error, register_vector_memory_budget,
     storage_background_error_count, storage_event_count, vector_merge_error_count,

@@ -127,6 +127,27 @@ impl ManagedP2PSystem {
         self.replicator_push_options.load()
     }
 
+    /// Waits up to 30 seconds for the calls of peers still running, then stops
+    /// them.
+    pub(crate) async fn drain_calls(&self) {
+        #[cfg(not(feature = "p2p"))]
+        match self.shutdown.inner {}
+        #[cfg(feature = "p2p")]
+        match &self.shutdown.inner {
+            ShutdownKind::Pinc { peer, .. } => peer.drain_calls().await,
+        }
+    }
+
+    /// Serves no further call of a peer.
+    pub(crate) fn stop_serving(&self) {
+        #[cfg(not(feature = "p2p"))]
+        match self.shutdown.inner {}
+        #[cfg(feature = "p2p")]
+        match &self.shutdown.inner {
+            ShutdownKind::Pinc { peer, .. } => peer.stop_serving(),
+        }
+    }
+
     /// Stops the transport; [`Node::shutdown`](crate::Node::shutdown) calls it
     /// before closing the database.
     pub(crate) async fn stop_transport(&self) {

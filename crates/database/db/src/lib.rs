@@ -1,3 +1,6 @@
+// The write path's futures nest deeper than the default 128 when the compiler
+// proves them `Send`.
+#![recursion_limit = "256"]
 // Browser wasm32 is single-threaded and erases `Store` without `Send + Sync`,
 // so `Arc<DB>` and handles wrapping `DB` stay thread-local on wasm32.
 #![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]

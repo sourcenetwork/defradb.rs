@@ -1,5 +1,6 @@
 mod active;
 mod await_sesync;
+mod call;
 mod collections_add;
 mod collections_list;
 mod collections_remove;
@@ -18,6 +19,7 @@ mod wait_sync;
 
 pub use active::ActivePeers;
 pub use await_sesync::WaitForSESync;
+pub use call::{CallPeer, PeerOperation};
 pub use collections_add::AddCollectionSubscription;
 pub use collections_list::ListP2PCollections;
 pub use collections_remove::DeleteCollectionSubscription;

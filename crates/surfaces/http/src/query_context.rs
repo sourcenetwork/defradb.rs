@@ -40,63 +40,8 @@ pub async fn execute_with_context(
     request.context = request_context(state, identity, &request).await;
     let context = request.context.clone();
     context
-        .mirror(execute_prepared_with_executor(
-            state.executor.as_ref(),
-            request,
-        ))
+        .mirror(query::autocommit::execute(state.executor.as_ref(), request))
         .await
-}
-
-async fn execute_prepared_with_executor(
-    executor: &dyn QueryExecutor,
-    request: QueryRequest,
-) -> QueryResponse {
-    let prepared = match executor.prepare_request(&request).await {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            return QueryResponse::error(query::executor::QueryResponseError::from_query_error(
-                error,
-            ))
-        }
-    };
-    execute_prepared_request_resolving_inputs(executor, request, prepared).await
-}
-
-async fn execute_prepared_request_resolving_inputs(
-    executor: &dyn QueryExecutor,
-    request: QueryRequest,
-    mut prepared: Option<Arc<query::prepared::PreparedMutations>>,
-) -> QueryResponse {
-    loop {
-        if !request.context.authorization_valid_now() {
-            return QueryResponse::error("request authorization expired before dispatch");
-        }
-        let response = executor
-            .execute_prepared(request.clone(), prepared.clone())
-            .await;
-        if let Some(input) = response.retry_input() {
-            match executor
-                .resolve_retry_input(&request, prepared.clone(), input)
-                .await
-            {
-                Ok(Some(updated)) => {
-                    prepared = Some(updated);
-                    continue;
-                }
-                Ok(None) => {
-                    return QueryResponse::error(
-                        "retry input resolution returned no preparation capsule",
-                    )
-                }
-                Err(error) => {
-                    return QueryResponse::error(
-                        query::executor::QueryResponseError::from_query_error(error),
-                    )
-                }
-            }
-        }
-        return response;
-    }
 }
 
 /// Execute a GraphQL query within a transaction with signing config and DAC bypass context.
@@ -229,7 +174,7 @@ mod tests {
         let executor = ConflictExecutor::default();
         let mut request = QueryRequest::new("{ __typename }");
         request.context = request.context.with_authorization_expiration(Some(0));
-        let response = execute_prepared_with_executor(&executor, request).await;
+        let response = query::autocommit::execute(&executor, request).await;
         assert!(!response.errors.is_empty());
         assert_eq!(executor.auto_commit_attempts.load(Ordering::SeqCst), 0);
     }
@@ -715,10 +660,7 @@ pub(crate) async fn execute_with_client_signer(
         }
         None => {
             context
-                .mirror(execute_prepared_with_executor(
-                    state.executor.as_ref(),
-                    request,
-                ))
+                .mirror(query::autocommit::execute(state.executor.as_ref(), request))
                 .await
         }
     }

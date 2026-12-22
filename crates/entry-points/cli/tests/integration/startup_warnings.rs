@@ -1,4 +1,5 @@
-//! A peerless `defradb start` serves a write and stops without warning.
+//! A peerless `defradb start` serves a write and stops, warning only that its
+//! API is not served over P2P.
 
 use crate::common;
 
@@ -9,6 +10,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 const SHUTDOWN_COMPLETE: &str = "DefraDB node shutdown complete";
+/// What `defra.net.p2p_rpc.serving.off_warning` asks for; nothing else may warn.
+const API_NOT_SERVED: &str =
+    "node access control is off: the node API is not served over P2P until it is enabled";
 const HOST_FALLBACK: &str = "a worker setting fell back to a weaker one";
 
 struct RunningNode {
@@ -146,6 +150,7 @@ impl RunningNode {
 fn unexpected_logs(log: &str) -> Vec<&str> {
     log.lines()
         .filter(|line| line.contains(" WARN ") || line.contains(" ERROR "))
+        .filter(|line| !line.contains(API_NOT_SERVED))
         .filter(|line| !line.contains(HOST_FALLBACK))
         .filter(|line| !line.contains("a thread setting fell back to a weaker one"))
         .filter(|line| {
@@ -181,6 +186,7 @@ async fn peerless_node_starts_and_stops_without_warnings() {
         log.contains(SHUTDOWN_COMPLETE),
         "shutdown did not complete:\n{log}"
     );
+    assert_eq!(log.matches(API_NOT_SERVED).count(), 1, "{log}");
     let unexpected = unexpected_logs(&log);
     assert!(
         unexpected.is_empty(),

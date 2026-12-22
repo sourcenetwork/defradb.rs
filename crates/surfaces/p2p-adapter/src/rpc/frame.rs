@@ -1,0 +1,215 @@
+//! The messages of the P2P RPC: each a four-byte big-endian length and a CBOR
+//! body, at most [`MAX_MESSAGE`] bytes.
+
+use defra_pinc::{ProtocolRecvStream, ProtocolSendStream};
+use query::error::ErrorAnswer;
+use query::txn::WriteOutcome;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_bytes::ByteBuf;
+
+/// The version of the messages this node speaks.
+pub const VERSION: u32 = 1;
+
+/// The largest message, in bytes.
+pub const MAX_MESSAGE: usize = defra_pinc::RPC_MAX_MESSAGE;
+
+/// The largest piece of a result one message carries. Below [`MAX_MESSAGE`], so
+/// a large result crosses as many small writes that wait for its reader.
+pub(crate) const CHUNK: usize = 1024 * 1024;
+
+/// The first message of a stream. It names no identity, signer or privilege:
+/// those come from the token alone. No `Debug`, which would print the token.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Call {
+    pub version: u32,
+    /// A bare bearer token; an anonymous call has none.
+    #[serde(default)]
+    pub token: Option<String>,
+    /// The transaction the operation runs in, or ends.
+    #[serde(default)]
+    pub txn: Option<String>,
+    pub operation: Operation,
+}
+
+/// The version alone, read before the rest: a call of another version may
+/// carry fields this node does not know.
+#[derive(Deserialize)]
+struct Versioned {
+    version: u32,
+}
+
+/// One operation of the node API with its arguments.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Operation {
+    /// A GraphQL query or mutation.
+    Graphql {
+        query: String,
+        #[serde(default)]
+        operation_name: Option<String>,
+        #[serde(default)]
+        variables: Option<serde_json::Value>,
+        /// Go's per-operation signing choice.
+        #[serde(default)]
+        enable_signing: Option<bool>,
+    },
+    BeginTransaction {
+        read_only: bool,
+    },
+    CommitTransaction,
+    DiscardTransaction,
+    TransactionOutcome,
+}
+
+impl Operation {
+    /// Whether losing the answer to this operation leaves something undecided.
+    pub(crate) fn may_write(&self) -> bool {
+        match self {
+            Self::Graphql {
+                query,
+                operation_name,
+                ..
+            } => {
+                let named = operation_name.as_deref().filter(|name| !name.is_empty());
+                query::write_outcome::graphql_is_write(query, named)
+            }
+            Self::CommitTransaction => true,
+            Self::BeginTransaction { .. } | Self::DiscardTransaction | Self::TransactionOutcome => {
+                false
+            }
+        }
+    }
+}
+
+/// What the serving node sends back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Reply {
+    /// The whole result: the JSON body the node's HTTP API answers with, empty
+    /// for an operation it answers without one.
+    Ok(ByteBuf),
+    /// One piece of a result too large for one message.
+    Chunk(ByteBuf),
+    /// The result's last piece was the previous message.
+    End,
+    Error(Failure),
+}
+
+/// A failed operation, as the node's HTTP API reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("{message}")]
+#[serde(deny_unknown_fields)]
+pub struct Failure {
+    pub message: String,
+    /// The status the HTTP API answers with.
+    pub status: u16,
+    #[serde(default)]
+    pub code: Option<String>,
+    /// What a failed write's commit did.
+    #[serde(default)]
+    pub outcome: Option<WriteOutcome>,
+}
+
+impl Failure {
+    pub fn new(status: u16, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            status,
+            code: None,
+            outcome: None,
+        }
+    }
+}
+
+impl From<ErrorAnswer> for Failure {
+    fn from(answer: ErrorAnswer) -> Self {
+        Self {
+            status: answer.kind.status(),
+            code: answer.kind.code().map(str::to_owned),
+            outcome: answer.outcome(),
+            message: answer.message,
+        }
+    }
+}
+
+/// A message that could not be sent or read.
+#[derive(Debug, thiserror::Error)]
+pub enum FrameError {
+    #[error("P2P RPC message too large: {0} bytes, at most {MAX_MESSAGE}")]
+    TooLarge(usize),
+    #[error("invalid P2P RPC message: {0}")]
+    Codec(#[from] defra_core::Error),
+    #[error(transparent)]
+    Stream(#[from] defra_pinc::Error),
+}
+
+impl Call {
+    /// Reads a stream's first message, refusing another version by its number
+    /// and one that is not a call by why.
+    pub fn decode(body: &[u8]) -> Result<Self, Failure> {
+        let invalid = |error: defra_core::Error| {
+            Failure::new(400, format!("invalid P2P RPC request: {error}"))
+        };
+        let Versioned { version } = defra_core::cbor::from_slice(body).map_err(invalid)?;
+        if version != VERSION {
+            return Err(Failure::new(
+                400,
+                format!(
+                    "unsupported P2P RPC version {version}: this node speaks version {VERSION}"
+                ),
+            ));
+        }
+        defra_core::cbor::from_slice(body).map_err(invalid)
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, FrameError> {
+        encode(self)
+    }
+}
+
+/// `message` as a body that fits one message.
+pub fn encode<T>(message: &T) -> Result<Vec<u8>, FrameError>
+where
+    T: Serialize,
+{
+    let body = defra_core::cbor::to_vec(message)?;
+    match body.len() > MAX_MESSAGE {
+        true => Err(FrameError::TooLarge(body.len())),
+        false => Ok(body),
+    }
+}
+
+pub(crate) async fn write<T>(send: &mut ProtocolSendStream, message: &T) -> Result<(), FrameError>
+where
+    T: Serialize + Sync,
+{
+    let framed = framed(encode(message)?);
+    Ok(send.write_vec(framed).await?)
+}
+
+/// `body` behind its length, which [`encode`] keeps within a `u32`.
+fn framed(body: Vec<u8>) -> Vec<u8> {
+    let mut framed = Vec::with_capacity(4 + body.len());
+    framed.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    framed.extend_from_slice(&body);
+    framed
+}
+
+/// Reads one message. A length above [`MAX_MESSAGE`] is refused before
+/// anything of the body is read or allocated.
+pub(crate) async fn read<T>(recv: &mut ProtocolRecvStream) -> Result<T, FrameError>
+where
+    T: DeserializeOwned,
+{
+    let mut length = [0u8; 4];
+    recv.read_exact(&mut length).await?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length > MAX_MESSAGE {
+        return Err(FrameError::TooLarge(length));
+    }
+    let mut body = vec![0u8; length];
+    recv.read_exact(&mut body).await?;
+    Ok(defra_core::cbor::from_slice(&body)?)
+}

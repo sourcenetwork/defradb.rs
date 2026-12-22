@@ -44,6 +44,8 @@ pub struct PincPeer {
     pub doc_pusher: Arc<dyn TransportDocPusher>,
     pub ops: Arc<dyn P2POperations>,
     pub manage: PincManageChannel,
+    /// Serves the node API to peers once it is opened.
+    pub rpc: crate::rpc::RpcSlot,
     /// KMS key exchange over the raw `encryption` topics.
     #[cfg(feature = "kms")]
     pub kms_transport: Arc<p2p::kms::PubsubKeyTransport>,
@@ -79,7 +81,7 @@ impl PincPeer {
         config: PincPeerConfig,
     ) -> crate::Result<Self> {
         let PincPeerConfig {
-            endpoint,
+            mut endpoint,
             edge,
             document_acp,
             strict_replicated_doc_access,
@@ -94,6 +96,7 @@ impl PincPeer {
             replicator_push_options,
             replicator_change_gate,
             governance_sweep_interval,
+            rpc_deadline,
         } = config;
         // A zero interval is a loop with no pause: the sweep would run
         // back to back for as long as the node runs.
@@ -101,6 +104,8 @@ impl PincPeer {
             return Err(crate::Error::ZeroGovernanceSweepInterval);
         }
 
+        let rpc = crate::rpc::RpcSlot::new(&edge);
+        endpoint.defra_protocols = crate::rpc::registrations(&rpc, rpc_deadline);
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
         let dyn_transport = p2p::DynTransport::from_transport(transport.clone());
@@ -387,6 +392,7 @@ impl PincPeer {
             Consumers {
                 services: vec![event_handler_task, replication_task],
                 merges,
+                rpc: rpc.clone(),
             },
             failure_recorder_task,
             edge.clone(),
@@ -402,6 +408,7 @@ impl PincPeer {
             doc_pusher,
             ops: Arc::new(adapter),
             manage,
+            rpc,
             #[cfg(feature = "kms")]
             kms_transport,
             local_peer_id,
