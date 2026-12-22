@@ -396,10 +396,6 @@ pub enum Error {
     ViewCollectionAcpInput(crate::txn::ViewAcpRegistrationInput),
 
     #[doc(hidden)]
-    #[error("view collection requires refresh action registration")]
-    ViewRefreshActionInput(Vec<String>),
-
-    #[doc(hidden)]
     #[error("view ACP cleanup is in progress; retry the transaction after cleanup completes")]
     ViewCollectionAcpCleanup(Vec<String>),
 

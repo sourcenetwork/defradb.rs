@@ -9,6 +9,7 @@ mod build;
 mod cache;
 mod error;
 pub mod generation;
+pub mod queue;
 mod selection;
 mod targets;
 

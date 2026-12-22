@@ -85,15 +85,17 @@
 \* that changes nothing.
 \*
 \* Code it models (planned code is marked so; the rest exists today and changes):
-\*   crates/database/db/src/view/ops.rs              DB::refresh_views (refresh: join, follow-up,
-\*                                                  start a build), DB::build_view_cache (a build)
+\*   crates/database/db/src/view/ops.rs              DB::refresh_views (refresh)
+\*   crates/database/db/src/view/builds.rs           DB::build_views (follow-up and join, through
+\*                                                  crates/database/views/src/queue.rs BuildQueue),
+\*                                                  DB::build_owed_views
+\*                                                  (the build an activation or a storage change owes)
 \*   crates/database/db/src/view/paged.rs            DB::paged_refresh (a build a page per
 \*                                                  transaction, then the switch)
 \*   crates/database/views/src/cache.rs              replace_cache_rows (a whole build in the
 \*                                                  caller's transaction; planned: position keys)
-\*   crates/database/db/src/txn/registry/views.rs    materialize_view, refresh_views_in_txn (today
-\*                                                  they build in the caller's transaction; planned:
-\*                                                  a build starts after the commit, ViewTxnBuildStart)
+\*   crates/database/db/src/txn/registry/views.rs    add_view_attempt, refresh_views_in_txn (a build
+\*                                                  starts after the commit, ViewTxnBuildStart)
 \*   crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version (activation)
 \*   crates/database/db/src/collection/ops/truncate/mod.rs truncate (view truncate)
 \*   crates/database/db/src/definition/patch/mod.rs  patch_collection (a change of ViewStorage)

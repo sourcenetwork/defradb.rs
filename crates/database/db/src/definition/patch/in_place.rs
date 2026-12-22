@@ -102,8 +102,13 @@ impl crate::database::DB {
                 && old_schema.view_storage.is_stored()
                 && !new_schema.view_storage.is_stored()
             {
-                views::generation::abandon_build(&txn.headstore()?, new_schema.root_id, true)
-                    .await?;
+                views::generation::abandon_build(
+                    &txn.headstore()?,
+                    &txn.datastore()?,
+                    new_schema.root_id,
+                    true,
+                )
+                .await?;
             }
         }
         let has_transform = |schema: &CollectionVersion| {

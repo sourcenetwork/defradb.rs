@@ -704,6 +704,7 @@ where
     // Started once nothing else can fail, as the background tasks are: a
     // resumed build holds the database until it stops.
     database.start_resumed_index_backfills();
+    database.start_owed_view_builds();
 
     #[cfg(feature = "p2p")]
     let mut application_topics = None;

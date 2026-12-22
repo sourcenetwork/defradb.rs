@@ -6,7 +6,7 @@ mod build;
 mod record;
 
 pub use build::{
-    abandon_build, activate, complete_build, delete_generation_rows, fail_build, pages,
+    abandon_build, activate, complete_build, delete_generation_rows, fail_build, owes_build, pages,
     start_build, truncate, write_page, PAGE_MAX_BYTES, PAGE_MAX_ROWS,
 };
 pub use record::{
