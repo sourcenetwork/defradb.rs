@@ -1,6 +1,4 @@
 # Tests that fail under DEFRA_CLIENT=go-http because defradb.rs deliberately behaves differently from Go.
-# Rust canonicalizes arithmetic NaN bits; Go's default Wasmtime engine retains the input payload.
-testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_a_registered_lens
 # Enforced by .github/scripts/testo-report.ts on the go-http job only:
 # - each entry is `<binary> <test>`, with a `#` comment on the line above saying why it diverges; no issue is needed;
 # - a listed test that passes fails the job ("converged: remove from the list"), so the list only shrinks;
@@ -299,3 +297,5 @@ testo mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch
 testo query::simple::with_version_nested::version_orders_a_nested_selection_and_names_its_type
 # Go names a commit signature's `__typename` "signature", not its schema type `Signature`; Rust returns the type name.
 testo query::simple::with_version_nested::version_renders_the_commit_signature
+# Rust canonicalizes arithmetic NaN bits; Go's default Wasmtime engine retains the input payload.
+testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_a_registered_lens
