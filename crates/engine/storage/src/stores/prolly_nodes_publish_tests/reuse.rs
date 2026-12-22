@@ -5,11 +5,9 @@ use bytes::Bytes;
 use prolly::{Hash, Item, Node, Store as _};
 use rapidhash::{HashMapExt, RapidHashMap};
 
-use super::{leaf, node_key, publish, ProllyNodes, RegolithStore, ROOTS_KEY};
-use crate::corekv::{
-    engine_retry_options, private, Result, RetryAttemptFn, RetryTxn, Store, TransactionConflict,
-};
-use crate::stores::prolly_nodes::PublishNodes;
+use super::{leaf, node_key, publish, ProllyNodes, RegolithStore, ORDER_KEY, ROOTS_KEY};
+use crate::corekv::{engine_retry_options, Store};
+use crate::stores::prolly_nodes::{ProllyTxn, ProllyTxnFuture, Publication};
 
 fn item(key: u8, value: &[u8]) -> Item {
     Item {
@@ -56,36 +54,27 @@ impl PublicationTxn {
     }
 }
 
-impl private::Sealed for PublicationTxn {}
-
-#[async_trait::async_trait]
-impl RetryTxn for PublicationTxn {
-    fn previous_conflict(&self) -> Option<TransactionConflict> {
-        None
-    }
-
-    async fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
-        if key != ROOTS_KEY {
+impl ProllyTxn for PublicationTxn {
+    fn read<'txn>(&'txn self, key: &'txn [u8]) -> ProllyTxnFuture<'txn, Option<Bytes>> {
+        if key != ROOTS_KEY && key != ORDER_KEY {
             self.node_reads.fetch_add(1, Ordering::Relaxed);
         }
-        Ok(self.stored.get(key).cloned())
+        let value = self.stored.get(key).cloned();
+        Box::pin(async move { Ok(value) })
     }
 
-    async fn has(&self, key: &[u8]) -> Result<bool> {
-        Ok(self.stored.contains_key(key))
-    }
-
-    async fn set(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
+    fn write<'txn>(
+        &'txn mut self,
+        key: &'txn [u8],
+        value: &'txn [u8],
+    ) -> ProllyTxnFuture<'txn, ()> {
         self.writes.insert(key.to_vec(), value.to_vec());
-        Ok(())
-    }
-
-    async fn delete(&mut self, key: &[u8]) -> Result<()> {
-        panic!("publication deleted {key:?}")
+        Box::pin(async { Ok(()) })
     }
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.publish.with_root")]
 fn publication_skips_shared_subtrees_after_a_height_change() {
     workers::block_on(async {
         let shared_leaf = leaf();
@@ -111,18 +100,24 @@ fn publication_skips_shared_subtrees_after_a_height_change() {
             ],
         );
 
-        PublishNodes {
+        Publication {
             roots: vec![shared.hash(), sibling.hash()],
             writes: Arc::default(),
+            taken: 0,
+            owner: 0,
         }
-        .run(&mut txn)
+        .stage(&mut txn)
         .await
         .unwrap();
 
         // Read the replacement root for its upper key, then the two old
         // ancestors that prove it live. The unchanged root needs no lookup.
         assert_eq!(txn.node_reads.load(Ordering::Relaxed), 3);
-        assert_eq!(txn.writes.len(), 1);
+        assert_eq!(
+            txn.writes.len(),
+            2,
+            "the root list and its publication order"
+        );
         assert_eq!(
             txn.writes[ROOTS_KEY],
             [shared.hash().0, sibling.hash().0].concat()
@@ -132,6 +127,7 @@ fn publication_skips_shared_subtrees_after_a_height_change() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.reclaim.keeps_live")]
 fn publication_rewrites_a_stored_subtree_outside_the_live_roots() {
     workers::block_on(async {
         let live = leaf();
@@ -142,15 +138,21 @@ fn publication_rewrites_a_stored_subtree_outside_the_live_roots() {
         let orphan = branch(1, &[&orphan_child]);
         let mut txn = PublicationTxn::new(&[live.hash()], &[&live, &orphan, &orphan_child]);
 
-        PublishNodes {
+        Publication {
             roots: vec![live.hash(), orphan.hash()],
             writes: Arc::default(),
+            taken: 0,
+            owner: 0,
         }
-        .run(&mut txn)
+        .stage(&mut txn)
         .await
         .unwrap();
 
-        assert_eq!(txn.writes.len(), 3);
+        assert_eq!(
+            txn.writes.len(),
+            4,
+            "two nodes, the root list and its publication order"
+        );
         assert_eq!(txn.writes[&node_key(&orphan.hash())], orphan.encode());
         assert_eq!(
             txn.writes[&node_key(&orphan_child.hash())],
@@ -161,6 +163,7 @@ fn publication_rewrites_a_stored_subtree_outside_the_live_roots() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.reclaim.keeps_live")]
 fn publication_refuses_a_stored_subtree_with_a_missing_descendant() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -179,7 +182,8 @@ fn publication_refuses_a_stored_subtree_with_a_missing_descendant() {
         publish(&mut writer, &[live_hash]).await;
 
         // Sweep one key, starting at the child, so the orphan branch remains.
-        let page = ProllyNodes::reclaim(&*store, Some(node_key(&child_hash)), 1)
+        let mut marks = super::mark(&store).await;
+        let page = ProllyNodes::reclaim(&*store, &mut marks, Some(node_key(&child_hash)), 1)
             .await
             .unwrap();
         assert_eq!(page.deleted, 1);
