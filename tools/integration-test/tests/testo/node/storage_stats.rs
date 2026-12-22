@@ -191,7 +191,9 @@ fn storage_stats_counts_a_diskann_indexs_pending_vectors() {
     let mut actions = vec![
         NewNode {
             database_dir: Some("storage-stats-vector-pending".into()),
-            own_process: true,
+            // The sweep merges pending vectors: left to its schedule, a slow
+            // run would drain the log before the stats are read.
+            vector_index_sweep_ms: Some(0),
             ..Default::default()
         }
         .into(),

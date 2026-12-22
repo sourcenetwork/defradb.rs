@@ -656,6 +656,15 @@ mod tests {
         InstrumentKind, ManualReader, Pipeline, SdkMeterProvider, Temporality,
     };
 
+    /// The turn to install a provider: `install` adds to the process-global
+    /// instruments and a record goes to the last one installed, so tests that
+    /// install, record and collect cannot overlap under `cargo test`.
+    #[cfg(feature = "otlp")]
+    fn provider_turn() -> regolith::sync::MutexGuard<'static, ()> {
+        static TURN: regolith::sync::Mutex<()> = regolith::sync::Mutex::new(());
+        workers::block_on(TURN.lock()).expect("the turn to install a provider")
+    }
+
     /// A reader the test keeps a handle to after the provider takes one.
     #[cfg(feature = "otlp")]
     #[derive(Clone, Debug)]
@@ -693,6 +702,7 @@ mod tests {
     #[cfg(feature = "otlp")]
     #[test]
     fn a_merge_error_is_counted_by_collection_index_and_reason() {
+        let _turn = provider_turn();
         let reader = SharedReader(Arc::new(ManualReader::builder().build()));
         let provider = SdkMeterProvider::builder()
             .with_reader(reader.clone())
@@ -742,6 +752,7 @@ mod tests {
     #[cfg(feature = "otlp")]
     #[test]
     fn vector_budget_metrics_report_the_registered_values_and_prune_dead_budgets() {
+        let _turn = provider_turn();
         #[derive(Default)]
         struct TestBudget {
             used: AtomicU64,

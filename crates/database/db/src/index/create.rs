@@ -47,8 +47,10 @@ struct DefineIndexAttempt {
     fields: Vec<IndexedFieldDescription>,
     kind: IndexKind,
     context: Option<RequestContext>,
-    /// A backup's index restored on a generated chunk collection, which a user
-    /// may not add one to: the version the import restores carries it.
+    /// A backup's index restored: one the exporting node already held, which a
+    /// user's creation bound added since may not refuse, and on a generated
+    /// chunk collection, which a user may not add one to: the version the
+    /// import restores carries it.
     restore: bool,
 }
 
@@ -479,12 +481,13 @@ impl DB {
             )?
             .over_collection(collection);
             let index = manager
-                .create_index_of_kind(
+                .create_index_of_kind_as(
                     &datastore,
                     collection_name,
                     creation.name.unwrap_or("").to_string(),
                     creation.fields,
                     creation.kind,
+                    restore,
                 )
                 .await?;
             let mut schema = collection.schema().clone();

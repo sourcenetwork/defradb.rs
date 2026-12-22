@@ -467,6 +467,22 @@ impl IndexManager {
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
     ) -> Result<IndexDescription> {
+        self.create_index_of_kind_as(datastore, collection_name, name, fields, kind, false)
+            .await
+    }
+
+    /// [`create_index_of_kind`](Self::create_index_of_kind), for `restore` an
+    /// index a backup restores: one the exporting node already held, which an
+    /// insert bound added since may not refuse.
+    pub(crate) async fn create_index_of_kind_as(
+        &mut self,
+        datastore: &NamespaceView,
+        collection_name: &str,
+        name: String,
+        fields: Vec<IndexedFieldDescription>,
+        kind: IndexKind,
+        restore: bool,
+    ) -> Result<IndexDescription> {
         if let IndexKind::FullText(fulltext) = &kind {
             #[cfg(not(target_arch = "wasm32"))]
             let errors = fulltext.validation_errors();
@@ -522,7 +538,11 @@ impl IndexManager {
         }
 
         if let IndexKind::Vector(vector) = &kind {
-            let errs = vector.creation_errors(&name);
+            let errs = if restore {
+                vector.restore_errors(&name)
+            } else {
+                vector.creation_errors(&name)
+            };
             if !errs.is_empty() {
                 return Err(Error::Other(errs.join("; ")));
             }

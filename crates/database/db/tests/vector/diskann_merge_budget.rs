@@ -316,9 +316,9 @@ fn a_conflicting_merge_is_counted_as_a_conflict_and_any_other_as_failed() {
 /// A plan reads at most what the merge budget lets its merge truncate, so a
 /// small budget with a long backlog of re-embeddings plans a few entries a
 /// round rather than all of them. Planned under the default budget, the same
-/// backlog names thousands of log entries, the merge reserves their deletes
-/// before it links anything, and every round links one vector and stages far
-/// past the budget.
+/// backlog names thousands of log entries and the merge reserves their deletes
+/// before it links anything, so every round it stops at its budget has linked
+/// one vector. The last round takes what is left, however little.
 #[test]
 #[mantra_macros::req_test("defra.index.vector.diskann_merge_bounded")]
 fn a_plan_made_through_a_vector_index_respects_its_merge_budget() {
@@ -345,8 +345,8 @@ fn a_plan_made_through_a_vector_index_respects_its_merge_budget() {
                 outcome.staged_bytes
             );
             assert!(
-                outcome.consumed > 1,
-                "a round linked {} vectors: its plan outgrew the budget",
+                outcome.complete || outcome.consumed > 1,
+                "a round that stopped at its budget linked {} vectors: its plan outgrew it",
                 outcome.consumed
             );
             rounds += 1;

@@ -171,9 +171,26 @@ impl DB {
         txn: &DbTxn,
         config: LensConfig,
     ) -> Result<TransformId> {
-        self.set_migration_in_txn_with_store(txn, context, self.lens_store().clone(), config)
-            .await
-            .map(|outcome| outcome.transform_id)
+        let outcome = self
+            .set_migration_in_txn_with_store(txn, context, self.lens_store().clone(), config)
+            .await?;
+        // The registry's caller publishes the lens with the collection it
+        // caches; one that commits this transaction itself has nothing else
+        // to tell the committed collections of it.
+        let collections = std::sync::Arc::clone(&self.collections);
+        let collection_id = outcome.updated_destination.collection_id.clone();
+        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+            collections.rcu(|old| {
+                let mut cache = old.clone();
+                // The destination may be an earlier version than the cached
+                // one, and a transform anywhere in the history is one a
+                // trained index may no longer write nodes without their
+                // vector for.
+                cache.note_lens(&collection_id);
+                cache
+            });
+        })))?;
+        Ok(outcome.transform_id)
     }
 
     #[instrument(skip(self, txn, context, lens_store, config), fields(
@@ -199,20 +216,6 @@ impl DB {
         // Collections the transaction cached before the lens are read again
         // from what it wrote.
         crate::definition::patch::forget_cached_collections(txn);
-        // A caller that commits this transaction itself has nothing else to
-        // tell the committed collections of the lens: the destination may be an
-        // earlier version than the cached one, and a transform anywhere in the
-        // history is one a trained index may no longer write nodes without
-        // their vector for. Awaited by the commit, as the registry's is.
-        let collections = std::sync::Arc::clone(&self.collections);
-        let collection_id = outcome.updated_destination.collection_id.clone();
-        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-            collections.rcu(|old| {
-                let mut cache = old.clone();
-                cache.note_lens(&collection_id);
-                cache
-            });
-        })))?;
         Ok(outcome)
     }
 

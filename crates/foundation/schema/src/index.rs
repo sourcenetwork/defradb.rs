@@ -797,12 +797,20 @@ pub const DISKANN_INSERT_LIMIT: u64 = 512 << 20;
 
 impl DiskAnnParams {
     /// The most edges a record holds: `R` plus its slack, rounded up.
-    /// Saturates, so an absurd `R` reads as a bound too large to accept
-    /// rather than wrapping below the limit.
-    pub fn slack_limit(&self) -> usize {
-        (self.r as usize)
-            .saturating_mul(DISKANN_SLACK_PERCENT)
+    ///
+    /// Computed in `u64`, so a 32-bit `usize` does not saturate it below `R`
+    /// before the division: an absurd `R` reads as a bound too large to
+    /// accept, not as a small one.
+    pub fn slack_edges(&self) -> u64 {
+        u64::from(self.r)
+            .saturating_mul(DISKANN_SLACK_PERCENT as u64)
             .div_ceil(100)
+    }
+
+    /// [`slack_edges`](Self::slack_edges) as a `usize`, for the code that
+    /// counts the edges a record holds.
+    pub fn slack_limit(&self) -> usize {
+        usize::try_from(self.slack_edges()).unwrap_or(usize::MAX)
     }
 
     /// The largest `m` that divides the width and keeps subvectors at least 2
@@ -824,13 +832,13 @@ impl DiskAnnParams {
     /// validated against them before it is validated on its own, so a value
     /// far past any limit must come out over the limit, not wrap or panic.
     pub fn record_bound(&self, m: usize) -> u64 {
-        let edges = self.slack_limit() as u64;
+        let edges = self.slack_edges();
         let m = m as u64;
         let body = if self.resident_codes {
             edges.saturating_mul(8).saturating_add(4)
         } else {
             edges
-                .saturating_mul(8 + m)
+                .saturating_mul(m.saturating_add(8))
                 .saturating_add(m)
                 .saturating_add(4)
         };
@@ -841,7 +849,9 @@ impl DiskAnnParams {
     /// record, and with resident codes its code.
     pub fn insert_bound(&self, m: usize) -> u64 {
         let code = if self.resident_codes {
-            DISKANN_WRITE_OVERHEAD + 8 + m as u64 + 8
+            (m as u64)
+                .saturating_add(DISKANN_WRITE_OVERHEAD)
+                .saturating_add(16)
         } else {
             0
         };
@@ -858,14 +868,31 @@ impl DiskAnnParams {
     /// Why an index named `index_name` over vectors of `dimensions` cannot be
     /// created with these parameters, empty when it can.
     pub fn creation_errors(&self, index_name: &str, dimensions: usize) -> Vec<String> {
+        let mut errs = self.shape_errors(index_name, dimensions);
+        if errs.is_empty() {
+            errs.extend(self.insert_bound_errors(index_name, dimensions));
+        }
+        errs
+    }
+
+    /// Why these parameters cannot describe an index over vectors of
+    /// `dimensions` at all, whenever it was created: `m` must divide them.
+    pub fn shape_errors(&self, index_name: &str, dimensions: usize) -> Vec<String> {
         let mut errs = Vec::new();
         let m = self.m as usize;
         if m != 0 && (m > dimensions || !dimensions.is_multiple_of(m)) {
             errs.push(format!(
                 "index '{index_name}' DiskANN m must divide the dimensions: {m} does not divide {dimensions}"
             ));
-            return errs;
         }
+        errs
+    }
+
+    /// Why one insert under these parameters could stage more than a merge can
+    /// write. An index stored before the bound existed may exceed it and
+    /// still opens and takes writes, so only a creation is judged by this.
+    pub fn insert_bound_errors(&self, index_name: &str, dimensions: usize) -> Vec<String> {
+        let mut errs = Vec::new();
         let worst = self.worst_insert_bytes(self.resolved_m(dimensions));
         if worst > DISKANN_INSERT_LIMIT {
             errs.push(format!(
@@ -1029,6 +1056,17 @@ impl VectorIndexDescription {
     /// The schema and the index API both call this, so an index the SDL
     /// refuses cannot be created through the CLI or HTTP instead.
     pub fn creation_errors(&self, index_name: &str) -> Vec<String> {
+        self.errors(index_name, true)
+    }
+
+    /// [`creation_errors`](Self::creation_errors) for an index a backup
+    /// restores: one the exporting node already held, so what bounds an insert
+    /// is not judged again, as it is not for an index that is already stored.
+    pub fn restore_errors(&self, index_name: &str) -> Vec<String> {
+        self.errors(index_name, false)
+    }
+
+    fn errors(&self, index_name: &str, judge_insert_bound: bool) -> Vec<String> {
         let mut errs = Vec::new();
         // Go required this from sourcenetwork/defradb#5188, which dropped
         // inferring the length from an `@embedding` on the same field. A
@@ -1053,11 +1091,13 @@ impl VectorIndexDescription {
             ));
         }
         if self.algorithm == VectorAlgorithm::DiskAnn && self.dimensions != 0 {
-            errs.extend(
-                self.diskann
-                    .unwrap_or_default()
-                    .creation_errors(index_name, self.dimensions as usize),
-            );
+            let params = self.diskann.unwrap_or_default();
+            let dimensions = self.dimensions as usize;
+            errs.extend(if judge_insert_bound {
+                params.creation_errors(index_name, dimensions)
+            } else {
+                params.shape_errors(index_name, dimensions)
+            });
         }
         errs
     }

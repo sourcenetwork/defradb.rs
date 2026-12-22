@@ -136,7 +136,7 @@ impl VectorField {
 
     /// [`prepare`](Self::prepare) of one vector as it arrived. Whether it has a
     /// direction is asked of those values, as the write asked it
-    /// (`VectorIndex::has_direction`): asked of the narrowed ones it can come
+    /// (`Metric::has_direction`): asked of the narrowed ones it can come
     /// out the other way for a vector at the edge of `f32`, and the node a
     /// write stored would read as a tombstone.
     fn prepared<T>(&self, vector: &[T]) -> Option<Vec<f32>>

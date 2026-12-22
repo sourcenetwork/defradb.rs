@@ -442,6 +442,31 @@ fn a_diskann_r_far_past_the_limit_is_refused_not_overflowed() {
     }
 }
 
+/// The bounds are public and saturate, whatever `R` and the code length: the
+/// slack is counted in `u64`, so a 32-bit `usize` does not clamp an enormous
+/// `R` to a small bound, and no sum of them wraps.
+#[test]
+fn the_diskann_bounds_saturate_instead_of_wrapping() {
+    for resident_codes in [true, false] {
+        let params = schema::DiskAnnParams {
+            r: u32::MAX,
+            resident_codes,
+            ..Default::default()
+        };
+        assert_eq!(params.slack_edges(), 5_583_457_484);
+        assert!(
+            params.record_bound(768) > 40 << 30,
+            "a record of {} edges is bounded at {} bytes",
+            params.slack_edges(),
+            params.record_bound(768)
+        );
+        for m in [0, 768, usize::MAX] {
+            assert!(params.insert_bound(m) >= params.record_bound(m));
+            assert!(params.worst_insert_bytes(m) >= params.insert_bound(m));
+        }
+    }
+}
+
 /// An index a collection already has, created when the rule did not exist, is
 /// not judged again by a change that leaves it alone; one that adds or changes
 /// the index is.
