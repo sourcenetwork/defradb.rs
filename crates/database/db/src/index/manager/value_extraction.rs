@@ -279,7 +279,7 @@ impl IndexManager {
 
     /// Fresh JSON and mixed numeric CBOR arrays can still be JSON-shaped.
     /// Leave native arrays and invalid values to `VectorIndex::vector_of`.
-    fn vector_value(value: &NormalValue) -> NormalValue {
+    pub(crate) fn vector_value(value: &NormalValue) -> NormalValue {
         let items = match value {
             NormalValue::Json(serde_json::Value::Array(items)) | NormalValue::JsonArray(items) => {
                 items

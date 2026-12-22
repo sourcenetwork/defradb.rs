@@ -7,7 +7,9 @@ use std::time::Duration;
 #[cfg(feature = "p2p")]
 use crate::assemble::check_access_hooks;
 use crate::assemble::{assemble, Extras};
-use crate::config::{NodeConfig, NodeSigning, Persistence, SigningKey, TransportConfig};
+use crate::config::{
+    CompiledQueryGateHandle, NodeConfig, NodeSigning, Persistence, SigningKey, TransportConfig,
+};
 #[cfg(feature = "p2p")]
 use crate::AccessHooks;
 #[cfg(feature = "vera")]
@@ -528,6 +530,16 @@ impl NodeBuilder {
         self
     }
 
+    /// Hold every compiled-query round at `gate` before it runs, so a test can watch a round in
+    /// flight while the node stops.
+    pub fn with_compiled_query_gate(
+        mut self,
+        gate: Arc<dyn db::compiled_queries::CompiledQueryGate>,
+    ) -> Self {
+        self.config.compiled_query_gate = Some(CompiledQueryGateHandle(gate));
+        self
+    }
+
     /// Ask `filter` whether to keep each replicated document before its
     /// commit stores anything.
     pub fn with_replication_filter(
@@ -906,6 +918,10 @@ impl NodeBuilder {
                     self.storage_profile == StoreProfile::Embedded,
                 )
                 .with_sharing(self.config.compiled_query_sharing.unwrap_or(true));
+                let options = match self.config.compiled_query_gate.take() {
+                    Some(gate) => options.with_query_gate(gate.0),
+                    None => options,
+                };
                 options.validate().map(|()| options)
             })
             .transpose()?;
@@ -1048,6 +1064,15 @@ impl NodeBuilder {
                 server.with_p2p_arc(p2p)
             } else {
                 server
+            };
+
+            #[cfg(feature = "p2p")]
+            let server = match node
+                .p2p_system()
+                .and_then(|system| system.manage_requester())
+            {
+                Some(requester) => server.with_manage_arc(Arc::clone(requester)),
+                None => server,
             };
 
             let server = match http_cfg.authenticated_routes {

@@ -123,6 +123,7 @@ document = { path = "../../building-blocks/document" }
 query = { path = "../../engine/query", features = ["testing"] }
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 edge = { path = "../../foundation/edge", features = ["testing"] }
+storage = { path = "../../engine/storage", features = ["testing"] }
 axum.workspace = true
 # The mock embedding server binds its listener through the HTTP crate.
 defra-http = { path = "../../surfaces/http" }
