@@ -168,7 +168,50 @@ async fn fed(h: &History, arrivals: &[Arrival], eager: bool) -> Peer {
         }
     }
     peer.node.db.drain_document_judgements().await.unwrap();
+    settle(&peer, h, arrivals).await;
+    peer.node.db.drain_document_judgements().await.unwrap();
     peer
+}
+
+/// Wait until every block that arrived is stored or held back. A release
+/// re-drives what it frees, but a re-drive another task started (after a
+/// judgement or a local commit) can take a freed block first and still be
+/// merging it when the release returns.
+async fn settle(peer: &Peer, h: &History, arrivals: &[Arrival]) {
+    let (b1, _) = writers_block(peer, h).await;
+    let mut sent = Vec::new();
+    for arrival in arrivals {
+        match arrival {
+            Arrival::Gf | Arrival::Rf => {}
+            Arrival::B1 => sent.push(b1),
+            Arrival::Old => sent.push(old_stamp(peer, h, &b1).await.0),
+            Arrival::New => sent.push(new_stamp(peer, h, &b1).await.0),
+            Arrival::Owner => sent.push(owners_stamp(peer, h, &b1).await.0),
+        }
+    }
+    workers::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let mut known = Vec::new();
+            for cid in &sent {
+                let stored = peer.state(&h.doc, cid).await.is_some();
+                let held = peer
+                    .handler
+                    .held_back()
+                    .await
+                    .iter()
+                    .any(|held| held.cid == cid.to_string());
+                known.push(stored || held);
+            }
+            if known.iter().all(|known| *known) {
+                return;
+            }
+            workers::sleep(std::time::Duration::from_millis(5))
+                .unwrap()
+                .await;
+        }
+    })
+    .await
+    .expect("a re-driven block never landed");
 }
 
 async fn after(h: &History, arrivals: &[Arrival], eager: bool) -> Value {
