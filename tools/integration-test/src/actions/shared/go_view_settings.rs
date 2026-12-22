@@ -33,7 +33,11 @@ pub fn view_setting_directive(sdl: &str) -> Option<&str> {
 /// `@materialized(if: false)`, `@storage(mode: Materialized)` is
 /// `@materialized(if: true)`, and a default `@headMerge` or `@sourceRetention`
 /// is dropped.
-pub fn sdl_for_go(sdl: &str) -> Result<String, Unmapped> {
+pub fn sdl_for_go(sdl: &str) -> crate::Result<String> {
+    Ok(map_sdl(sdl)?)
+}
+
+fn map_sdl(sdl: &str) -> Result<String, Unmapped> {
     let mut out = String::with_capacity(sdl.len());
     let mut copied = 0;
     for directive in directives(sdl).filter(|d| VIEW_DIRECTIVES.contains(&d.name)) {
@@ -94,7 +98,11 @@ fn name(sdl: &str, from: usize) -> Option<(&str, usize)> {
 /// `OnDemand` is `IsMaterialized` false and `Materialized` true, and a default
 /// `ViewHeadMerge` or `ViewSourceRetention` in a replaced object is dropped.
 /// A patch that is not JSON goes as it is, for Go to refuse.
-pub fn patch_for_go(patch: &str) -> Result<String, Unmapped> {
+pub fn patch_for_go(patch: &str) -> crate::Result<String> {
+    Ok(map_patch(patch)?)
+}
+
+fn map_patch(patch: &str) -> Result<String, Unmapped> {
     let Ok(mut ops) = serde_json::from_str::<Value>(patch) else {
         return Ok(patch.to_owned());
     };
