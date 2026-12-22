@@ -100,6 +100,8 @@ pub struct NodeSpec {
     /// The node's pinc key seed for every start, so its peer id is known
     /// before it starts: a Rust node under every client.
     pub peer_key: Option<[u8; 32]>,
+    /// The node names no hub and carries topic messages over direct sessions.
+    pub without_hub: bool,
     /// The pinc addresses the node dials at start, its `bootstrap_peers`
     /// (`net.peers`): a Rust node under every client.
     pub bootstrap_peers: Vec<String>,
@@ -324,6 +326,7 @@ impl NodeSpec {
             || self.replication_filter.is_some()
             || self.merge_hold.is_some()
             || self.relay_hub
+            || self.without_hub
             || self.pinc_bind.is_some()
             || self.cli_default_port
             || !self.pinc_allowed_peers.is_empty()
@@ -493,9 +496,11 @@ impl TestNode {
                 .as_deref()
                 .and_then(crate::action_gate::TestActionGate::go_dir)
                 .map(std::path::Path::to_owned),
-            hub: (binary == ProcessBinary::Rust).then(|| match spec.relay_hub {
-                true => RELAY_HUB.clone(),
-                false => PINC_HUB.clone(),
+            hub: (binary == ProcessBinary::Rust && !spec.without_hub).then(|| {
+                match spec.relay_hub {
+                    true => RELAY_HUB.clone(),
+                    false => PINC_HUB.clone(),
+                }
             }),
         })?);
         let url = process.url()?;
@@ -902,10 +907,11 @@ fn pinc_transport(
         false => held.or(configured),
     }
     .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
-    let hubs = match (spec.pinc_hubs.is_empty(), spec.relay_hub) {
-        (false, _) => spec.pinc_hubs.clone(),
-        (true, true) => vec![RELAY_HUB.clone()],
-        (true, false) => vec![PINC_HUB.clone()],
+    let hubs = match (spec.without_hub, spec.pinc_hubs.is_empty(), spec.relay_hub) {
+        (true, _, _) => Vec::new(),
+        (false, false, _) => spec.pinc_hubs.clone(),
+        (false, true, true) => vec![RELAY_HUB.clone()],
+        (false, true, false) => vec![PINC_HUB.clone()],
     };
     let builder = match spec.peer_key {
         Some(seed) => {
