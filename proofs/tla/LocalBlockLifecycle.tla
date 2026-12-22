@@ -7,6 +7,8 @@
 \* Rust: crates/database/db/src/block/cleanup.rs delete_unowned_dag,
 \* drop_dag_signature_owners, deny_dag; crates/database/db/src/block/attribution.rs;
 \* crates/database/db/src/collection/ops/delete.rs delete_one_collection;
+\* crates/database/db/src/collection/ops/version.rs delete_selected_versions;
+\* crates/database/db/src/collection/ops/local_history.rs clear_local_history;
 \* crates/database/db/src/merge/merge_handler/collection.rs
 \* record_collection_signature_ownership;
 \* crates/surfaces/p2p-adapter/src/read_gate.rs DbBlockClassifier::classify,
@@ -63,13 +65,14 @@ CommitSweep ==
   /\ deleted' = ~seenOwner /\ phase' = "done" \* One durable outcome.
   /\ UNCHANGED <<scopeMatches, local, doc, owner, revision, seen, seenOwner,
                   merged, attributed, served>>
-\* Collection deletion refuses existing documents and clears empty heads.
+\* Collection deletion refuses existing documents and clears the heads. Like
+\* delete_unowned_dag, it keeps a block another document still owns, and like
+\* deny_dag in clear_local_history it marks the local history denied.
 DeleteCollection ==
-  /\ phase = "idle" /\ (~doc \/ Bug = "nonempty_delete") \* Same transaction.
-  /\ (~owner \/ Bug = "nonempty_delete") \* Adopted blocks remain protected.
-  /\ parent' = FALSE /\ signature' = FALSE \* Empty history is removed.
+  /\ phase = "idle" /\ (~doc \/ Bug = "nonempty_delete") \* Documents are checked in the same transaction.
+  /\ parent' = owner /\ signature' = owner \* Only unowned history is removed.
   /\ head' = (Bug = "deleted_heads") \* Re-creation must inherit no dead head.
-  /\ denied' = (denied /\ Bug # "signature_marker") \* Preserve, never grant or blacklist shared CIDs.
+  /\ denied' = ((denied \/ local) /\ Bug # "signature_marker") \* Mark local history, never grant or blacklist shared CIDs.
   /\ deleted' = TRUE /\ phase' = "done" \* The definition is now gone.
   /\ UNCHANGED <<scopeMatches, local, doc, owner, revision, seen, seenOwner,
                   merged, attributed, served>>

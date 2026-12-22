@@ -262,12 +262,37 @@ fn branchable_purge_keeps_local_auxiliary_blocks_private() {
 #[test]
 #[mantra_macros::req_test("defra.net.local_only.lifecycle")]
 fn local_delete_refuses_documents_and_recreation_has_no_dead_heads() {
-    run(async {
+    run(async { local_delete(false).await });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.local_only.lifecycle")]
+fn local_batch_delete_removes_history_and_recreation_has_no_dead_heads() {
+    run(async { local_delete(true).await });
+}
+
+/// Deletes the local collection by name, or through the batch path GraphQL,
+/// HTTP and the CLI use, and checks no history survives either way.
+async fn local_delete(by_batch: bool) {
+    let delete = |db: Arc<DB>| async move {
+        if by_batch {
+            db.delete_collections(vec!["User".to_owned()], false).await
+        } else {
+            db.delete_collection("User").await
+        }
+    };
+    {
         let db = database_with(true, true).await;
         let created = document(&db, true).await;
         let before = held(&db).await;
         without_deny_markers(&db, &before).await;
-        let error = db.delete_collection("User").await.unwrap_err().to_string();
+        let short_id = db
+            .get_collection("User")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .resolved_root_id();
+        let error = delete(db.clone()).await.unwrap_err().to_string();
         assert!(
             error.contains("cannot delete a collection that has documents"),
             "{error}"
@@ -279,8 +304,30 @@ fn local_delete_refuses_documents_and_recreation_has_no_dead_heads() {
             !held(&db).await.is_empty(),
             "purge leaves history the delete must remove"
         );
-        db.delete_collection("User").await.unwrap();
+        delete(db.clone()).await.unwrap();
         assert!(held(&db).await.is_empty());
+        {
+            use storage::corekv::Key as _;
+            let txn = db.new_txn(true).await.unwrap();
+            let systemstore = txn.systemstore().unwrap();
+            for (cid, _) in &before {
+                assert!(
+                    db::block::attribution::is_denied(&systemstore, cid)
+                        .await
+                        .unwrap(),
+                    "deleted history {cid} is denied"
+                );
+            }
+            assert!(
+                txn.headstore()
+                    .unwrap()
+                    .get(&storage::keys::HeadstoreColSetKey::new(short_id).bytes())
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "the collection head set is gone"
+            );
+        }
         let cids: Vec<_> = before.iter().map(|(cid, _)| *cid).collect();
         fetch(db.clone(), AccessMode::Open, &cids, false).await;
         db.add_collection(
@@ -301,7 +348,7 @@ fn local_delete_refuses_documents_and_recreation_has_no_dead_heads() {
                 }
             }
         }
-    });
+    }
 }
 
 #[test]

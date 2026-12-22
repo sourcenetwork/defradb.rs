@@ -496,7 +496,6 @@ fn delete_collections_dedupes_repeated_names() {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.net.local_only.lifecycle")]
 fn deleting_a_truncated_local_collection_leaves_no_blocks() {
     workers::block_on(async {
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
