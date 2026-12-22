@@ -449,6 +449,21 @@ pub(crate) async fn merge_due(store: &RegolithStore, index: &VectorIndex) -> boo
     true
 }
 
+/// [`merge_due`], with what the merge did.
+pub(crate) async fn merge_due_outcome(
+    store: &RegolithStore,
+    index: &VectorIndex,
+) -> Option<db::index::vector::engine::diskann::MergeOutcome> {
+    let mut snapshot = store.new_txn(true).await.unwrap();
+    let plan = index.merge_plan(&mut snapshot).await.unwrap();
+    snapshot.discard();
+    let plan = plan?;
+    let mut write = store.new_txn(false).await.unwrap();
+    let outcome = index.merge(&mut write, plan).await.unwrap();
+    write.commit().await.unwrap();
+    Some(outcome)
+}
+
 /// A trained index on regolith with nothing pending.
 pub(crate) async fn trained_store() -> (RegolithStore, VectorIndex) {
     let (store, index) = saved_store().await;

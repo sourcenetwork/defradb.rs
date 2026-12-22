@@ -797,8 +797,12 @@ pub const DISKANN_INSERT_LIMIT: u64 = 512 << 20;
 
 impl DiskAnnParams {
     /// The most edges a record holds: `R` plus its slack, rounded up.
+    /// Saturates, so an absurd `R` reads as a bound too large to accept
+    /// rather than wrapping below the limit.
     pub fn slack_limit(&self) -> usize {
-        (self.r as usize * DISKANN_SLACK_PERCENT).div_ceil(100)
+        (self.r as usize)
+            .saturating_mul(DISKANN_SLACK_PERCENT)
+            .div_ceil(100)
     }
 
     /// The largest `m` that divides the width and keeps subvectors at least 2
@@ -816,16 +820,21 @@ impl DiskAnnParams {
 
     /// The most bytes writing one graph record stages for codes `m` bytes
     /// long: the record at its slack limit, which is as many edges as a
-    /// write leaves it with, and its key.
+    /// write leaves it with, and its key. These bounds saturate: `R` is
+    /// validated against them before it is validated on its own, so a value
+    /// far past any limit must come out over the limit, not wrap or panic.
     pub fn record_bound(&self, m: usize) -> u64 {
         let edges = self.slack_limit() as u64;
         let m = m as u64;
         let body = if self.resident_codes {
-            4 + 8 * edges
+            edges.saturating_mul(8).saturating_add(4)
         } else {
-            m + 4 + edges * (8 + m)
+            edges
+                .saturating_mul(8 + m)
+                .saturating_add(m)
+                .saturating_add(4)
         };
-        DISKANN_WRITE_OVERHEAD + 12 + body
+        body.saturating_add(DISKANN_WRITE_OVERHEAD + 12)
     }
 
     /// The most bytes linking one new node stages before its back-edges: its
@@ -836,13 +845,14 @@ impl DiskAnnParams {
         } else {
             0
         };
-        self.record_bound(m) + code
+        self.record_bound(m).saturating_add(code)
     }
 
     /// The most bytes one insert stages with the record of each of its `R`
     /// out-edges patched for the back-edge it owes.
     pub fn worst_insert_bytes(&self, m: usize) -> u64 {
-        self.insert_bound(m) + u64::from(self.r) * self.record_bound(m)
+        self.insert_bound(m)
+            .saturating_add(u64::from(self.r).saturating_mul(self.record_bound(m)))
     }
 
     /// Why an index named `index_name` over vectors of `dimensions` cannot be

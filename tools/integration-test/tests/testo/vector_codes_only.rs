@@ -22,12 +22,15 @@ use serde_json::json;
 
 /// Go carries HNSW only, so its HTTP client cannot create a DiskANN index.
 const LIGHT: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
-/// A scenario that trains an index inside one write. That write builds the
-/// graph, and on a busy machine it outlasts an HTTP client's 30 s timeout, so
-/// the scenarios whose subject is the node's own bytes run in process, where
-/// every check is as strong, and a few run over HTTP as well.
+/// A scenario that trains an index inside one write. Training builds the
+/// graph in that write, as it does on main for any DiskANN index: about 0.1 s
+/// in a release build and 6-10 s in the unoptimized one the testo shards run,
+/// where a busy shard stretches it past an HTTP client's 30 s timeout (it
+/// failed so on rust-http, in the two scenarios that kept it). The merge
+/// budget is not involved: a merge runs in the background sweep, never in a
+/// write. So these scenarios run in process, where every check is as strong
+/// and nothing times out; the HTTP clients run the ones that train nothing.
 const TRAINED: &[ClientType] = &[ClientType::InProcess];
-const TRAINED_OVER_HTTP: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp];
 
 /// Dimensions of the indexed vector: its copy in a node is 256 bytes, so a
 /// node value far below that is a node with no copy.
@@ -133,7 +136,7 @@ fn a_trained_diskann_index_answers_from_the_documents_alone() {
             }
             .into(),
         ],
-        client_types: Some(TRAINED_OVER_HTTP),
+        client_types: Some(TRAINED),
         ..Default::default()
     }
     .execute();
@@ -465,7 +468,7 @@ fn a_lens_ranks_by_the_migrated_vector() {
         after: 10,
         layout: false,
         index_after: false,
-        clients: TRAINED_OVER_HTTP,
+        clients: TRAINED,
     }
     .execute();
 }

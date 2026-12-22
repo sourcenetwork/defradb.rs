@@ -428,6 +428,20 @@ fn a_new_collection_whose_diskann_insert_cannot_fit_a_write_is_refused() {
         .unwrap();
 }
 
+/// The insert bound is checked before `R` is checked on its own, so an `R`
+/// far past any limit reaches it. It must come out over the limit, as a
+/// refusal, rather than overflow: a panic where overflow checks are on and a
+/// wrap below the limit where they are off.
+#[test]
+fn a_diskann_r_far_past_the_limit_is_refused_not_overflowed() {
+    for (r, m) in [(2_000_000_000, 0), (u32::MAX, 0), (u32::MAX, 768)] {
+        let error =
+            schema::definition_validation::validate_new_collections(&[diskann_collection(r, m)])
+                .unwrap_err();
+        assert!(error.to_string().contains("lower R or m"), "R {r}: {error}");
+    }
+}
+
 /// An index a collection already has, created when the rule did not exist, is
 /// not judged again by a change that leaves it alone; one that adds or changes
 /// the index is.

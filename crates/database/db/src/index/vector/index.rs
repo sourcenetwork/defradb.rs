@@ -418,7 +418,7 @@ impl VectorIndex {
         if self.vector.algorithm != VectorAlgorithm::DiskAnn {
             return Ok(None);
         }
-        let plan = self.diskann(txn)?.merge_plan().await?;
+        let plan = self.budgeted_diskann(txn)?.merge_plan().await?;
         Ok((!plan.is_empty()).then_some(plan))
     }
 
@@ -426,11 +426,22 @@ impl VectorIndex {
     /// stop short of the whole plan to keep the transaction's writes within
     /// the merge budget; the outcome says how far it got.
     pub async fn merge(&self, txn: &mut dyn ReaderWriter, plan: MergePlan) -> Result<MergeOutcome> {
-        let mut engine = self.diskann(txn)?;
-        if let Some(bytes) = self.merge_budget {
-            engine = engine.with_merge_budget(bytes);
-        }
-        engine.merge(plan).await
+        self.budgeted_diskann(txn)?.merge(plan).await
+    }
+
+    /// The DiskANN engine on `txn`, holding the merge budget this index was
+    /// given. A plan sizes its reads by the budget and a merge stops at it, so
+    /// both must see the same one: a plan made under the default budget names
+    /// more than a smaller budget's merge can link.
+    fn budgeted_diskann<'txn>(
+        &self,
+        txn: &'txn mut dyn ReaderWriter,
+    ) -> Result<DiskAnn<KvNodeStore<'txn>>> {
+        let engine = self.diskann(txn)?;
+        Ok(match self.merge_budget {
+            Some(bytes) => engine.with_merge_budget(bytes),
+            None => engine,
+        })
     }
 
     fn diskann<'txn>(&self, txn: &'txn mut dyn ReaderWriter) -> Result<DiskAnn<KvNodeStore<'txn>>> {

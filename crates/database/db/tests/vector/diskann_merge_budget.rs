@@ -5,13 +5,15 @@
 
 use crate::diskann_engine::{all, built, corpus, count, pending, recall, CORPUS, K};
 use crate::diskann_engine::{params, SEED};
-use crate::diskann_streaming::fresh;
+use crate::diskann_streaming::{fresh, merge_due_outcome, trained_store, value};
 use db::index::vector::engine::ann::VectorIndexEngine;
 use db::index::vector::engine::diskann::codec;
 use db::index::vector::engine::diskann::MergeOutcome;
 use db::index::vector::engine::diskann::{DiskAnn, DiskAnnParams};
 use db::index::vector::store::{MemoryNodeStore, NodeId};
 use defra_core::vector::Metric;
+use storage::corekv::Store;
+use storage::index::CollectionIndex;
 
 /// Small enough that the backlogs below take a dozen merges, and above what
 /// one insert stages here (a record of 24 neighbours is about 600 bytes), so
@@ -309,4 +311,48 @@ fn a_conflicting_merge_is_counted_as_a_conflict_and_any_other_as_failed() {
     let failure = db::Error::Other("the write is too large".into());
     assert_eq!(report_merge_failure("Item", "idx", &failure), "failed");
     assert_eq!(telemetry::vector_merge_error_count() - before, 2);
+}
+
+/// A plan reads at most what the merge budget lets its merge truncate, so a
+/// small budget with a long backlog of re-embeddings plans a few entries a
+/// round rather than all of them. Planned under the default budget, the same
+/// backlog names thousands of log entries, the merge reserves their deletes
+/// before it links anything, and every round links one vector and stages far
+/// past the budget.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann_merge_bounded")]
+fn a_plan_made_through_a_vector_index_respects_its_merge_budget() {
+    workers::block_on(async {
+        let (store, index) = trained_store().await;
+        let index = index.with_merge_budget(BUDGET);
+        let (vectors, _) = corpus();
+        // Re-embeds: one log entry each, over the same few vectors.
+        let mut write = store.new_txn(false).await.unwrap();
+        for i in 0..3_000usize {
+            let id = (i % 1_024) as u64 + 1;
+            index
+                .save(&mut write, id, &value(&vectors[(i + 1) % vectors.len()]))
+                .await
+                .unwrap();
+        }
+        write.commit().await.unwrap();
+
+        let mut rounds = 0;
+        while let Some(outcome) = merge_due_outcome(&store, &index).await {
+            assert!(
+                outcome.staged_bytes <= BUDGET + 1024,
+                "a round staged {} bytes against a budget of {BUDGET}",
+                outcome.staged_bytes
+            );
+            assert!(
+                outcome.consumed > 1,
+                "a round linked {} vectors: its plan outgrew the budget",
+                outcome.consumed
+            );
+            rounds += 1;
+            assert!(rounds < 1_000, "the merge is not making progress");
+        }
+        assert!(rounds > 1, "the backlog fit one round: it tests nothing");
+    })
+    .unwrap();
 }
