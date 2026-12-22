@@ -3,6 +3,7 @@
 
 mod cache_replace;
 mod client;
+mod lens_scope;
 pub(crate) mod ops;
 mod selection;
 

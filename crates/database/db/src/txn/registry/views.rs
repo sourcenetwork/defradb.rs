@@ -558,6 +558,8 @@ impl DbTransactionRegistry {
                                 .stage_view(owned.alone()?, &request, collections, creator.clone())
                                 .await?;
                             let txn = owned.lend()?;
+                            db.check_view_lens_scopes(&txn, &created, owned.lens_store().as_ref())
+                                .await?;
                             txn.prepare_view_collection_registrations(&registered.inputs)
                                 .await?;
                             db.materialize_view(
@@ -630,6 +632,8 @@ impl DbTransactionRegistry {
                 let actions = actions.clone();
                 Box::pin(async move {
                     let created = db.stage_view(txn, &request, collections, creator).await?;
+                    db.check_view_lens_scopes(txn, &created, db.lens_store().as_ref())
+                        .await?;
                     db.materialize_view(
                         txn,
                         &request,

@@ -1,0 +1,13 @@
+[package]
+name = "rust-wasm32-scope-all"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+scope-passthrough = { path = "../scope_passthrough" }
+
+[lints]
+workspace = true

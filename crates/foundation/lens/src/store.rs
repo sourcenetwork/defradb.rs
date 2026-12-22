@@ -11,7 +11,7 @@ use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::RapidHashMap;
 
-use crate::{Error, LensConfig, LensDoc, Result};
+use crate::{Error, LensConfig, LensDoc, ModuleScope, Result};
 
 /// Unique identifier for a registered transform.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -104,6 +104,17 @@ pub trait TransformStore: Send + Sync {
             self.transform(id, input)?
         };
         first_output(output).await
+    }
+
+    /// What each module of lens `id` declares through its `shared_state`
+    /// export, in pipeline order, read once per module from a fresh instance
+    /// before its `set_param`. A store that runs no WASM reads nothing, and
+    /// reports one module that declares nothing: the lens is `All`.
+    async fn module_scopes(&self, id: &TransformId) -> Result<Arc<[ModuleScope]>> {
+        if !self.has_transform(id) {
+            return Err(Error::TransformNotFound(id.to_string()));
+        }
+        Ok(Arc::from([ModuleScope::UNDECLARED]))
     }
 
     /// Check if a transform exists.
