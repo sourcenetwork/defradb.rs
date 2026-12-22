@@ -30,8 +30,8 @@ fn user(doc: Value, encrypt_doc: bool, encrypted_fields: &[&str]) -> Actions {
 
 fn view(field: &str, kind: &str) -> Actions {
     AddView {
-        query: format!("Users {{ {field} }}"),
-        sdl: format!("type Output @storage(mode: Materialized) {{ {field}: {kind} }}"),
+        query: format!("Users {{ {field} }}").into(),
+        sdl: format!("type Output @storage(mode: Materialized) {{ {field}: {kind} }}").into(),
         ..Default::default()
     }
     .into()
@@ -39,16 +39,16 @@ fn view(field: &str, kind: &str) -> Actions {
 
 fn output(field: &str, rows: Value) -> Actions {
     Request {
-        request: format!("query {{ Output(order: {{{field}: ASC}}) {{ {field} }} }}"),
+        request: format!("query {{ Output(order: {{{field}: ASC}}) {{ {field} }} }}").into(),
         expected_data: json!({ "Output": rows }),
         ..Default::default()
     }
     .into()
 }
 
-fn run(actions: Vec<Actions>) {
+fn run(id: &'static str, actions: Vec<Actions>) {
     TestCase {
-        id: integration_test::scenario_id!(),
+        id,
         client_types: Some(RUST_CLIENTS),
         actions: actions.into_iter().map(Into::into).collect(),
         ..Default::default()
@@ -59,35 +59,44 @@ fn run(actions: Vec<Actions>) {
 #[test]
 #[mantra_macros::req_test("defra.view.encrypted_skip")]
 fn a_view_skips_a_document_whose_read_field_is_encrypted() {
-    run(vec![
-        users(),
-        user(json!({"name": "John", "age": 21}), false, &[]),
-        user(json!({"name": "Fred", "age": 30}), false, &["name"]),
-        view("name", "String"),
-        output("name", json!([{"name": "John"}])),
-    ]);
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            users(),
+            user(json!({"name": "John", "age": 21}), false, &[]),
+            user(json!({"name": "Fred", "age": 30}), false, &["name"]),
+            view("name", "String"),
+            output("name", json!([{"name": "John"}])),
+        ],
+    );
 }
 
 #[test]
 #[mantra_macros::req_test("defra.view.encrypted_skip")]
 fn a_view_skips_a_document_encrypted_as_a_whole() {
-    run(vec![
-        users(),
-        user(json!({"name": "John", "age": 21}), false, &[]),
-        user(json!({"name": "Fred", "age": 30}), true, &[]),
-        view("age", "Int"),
-        output("age", json!([{"age": 21}])),
-    ]);
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            users(),
+            user(json!({"name": "John", "age": 21}), false, &[]),
+            user(json!({"name": "Fred", "age": 30}), true, &[]),
+            view("age", "Int"),
+            output("age", json!([{"age": 21}])),
+        ],
+    );
 }
 
 #[test]
 #[mantra_macros::req_test("defra.view.encrypted_skip")]
 fn a_view_reads_a_document_whose_unread_field_is_encrypted() {
-    run(vec![
-        users(),
-        user(json!({"name": "John", "age": 21}), false, &[]),
-        user(json!({"name": "Fred", "age": 30}), false, &["name"]),
-        view("age", "Int"),
-        output("age", json!([{"age": 21}, {"age": 30}])),
-    ]);
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            users(),
+            user(json!({"name": "John", "age": 21}), false, &[]),
+            user(json!({"name": "Fred", "age": 30}), false, &["name"]),
+            view("age", "Int"),
+            output("age", json!([{"age": 21}, {"age": 30}])),
+        ],
+    );
 }
