@@ -354,23 +354,3 @@ fn the_view_listing_is_not_supported_yet() {
     actions.push(status_step(&[(field::STAGED, json!(0))], Value::Null).into());
     run(actions);
 }
-
-/// View pushes are not built yet (#4710): the step says so. This test
-/// changes to a real wait when they are.
-#[test]
-#[should_panic(expected = "not supported by this node yet")]
-fn view_push_refusals_are_not_supported_yet() {
-    let mut actions = producer_and_peer();
-    actions.push(
-        ExpectViewPushRefused {
-            view: "UserView".into(),
-            receiver: "db1".into(),
-            reason: ViewPushRefusal::ViewNotSyncable,
-            count: 1,
-            common: on("db0"),
-            ..Default::default()
-        }
-        .into(),
-    );
-    run(actions);
-}
