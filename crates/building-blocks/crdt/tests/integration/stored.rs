@@ -9,6 +9,9 @@ use schema::CollectionVersion;
 
 const MAGIC: &[u8; 4] = b"DFV\x01";
 
+/// The projection type of a read that keeps every field.
+type NoProjection = fn(&str) -> bool;
+
 /// Whether two values of one register store the same state. An absent field
 /// stores nothing, as nil does.
 fn stores_same(
@@ -281,7 +284,7 @@ fn a_projected_read_does_not_decode_the_fields_it_leaves() {
         &bytes,
         test_collection(),
         &Crdts::default(),
-        None::<fn(&str) -> bool>,
+        None::<NoProjection>,
     );
     assert!(whole.is_err(), "no projection reads every field");
 }
