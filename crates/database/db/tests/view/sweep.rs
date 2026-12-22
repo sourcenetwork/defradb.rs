@@ -3,6 +3,7 @@ use crate::index::pages::PAGE_ITEMS;
 use crate::DB;
 use storage::corekv::{IterOptions, Key};
 use storage::keys::datastore::ViewCacheKey;
+use storage::keys::view::{ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey};
 use storage::RegolithStore;
 use views::generation::{self, row_place, Generation, RowPlace};
 
@@ -186,6 +187,85 @@ fn rows_stored_before_generations_are_swept() {
         );
         assert_eq!(sweep(&db, PAGE_ITEMS).await, 1);
         assert_eq!(generations(&db, VIEW).await, vec![(Some(1), 2)]);
+    })
+    .unwrap();
+}
+
+/// Writes the local keys a generation holds: two groups' heads and
+/// positions, and its entry count.
+async fn write_local_keys(db: &DB, view: u32, id: u64) {
+    let txn = db.new_txn(false).await.unwrap();
+    let (headstore, datastore) = (txn.headstore().unwrap(), txn.datastore().unwrap());
+    for group in [[1u8; 32], [2u8; 32]] {
+        let head = ViewGroupHeadKey::new(view, id, group).bytes();
+        headstore.set(&head, b"head").await.unwrap();
+        let position = ViewPositionKey::new(view, id, group, 0).bytes();
+        datastore.set(&position, b"item").await.unwrap();
+    }
+    let count = ViewEntryCountKey::new(view, id).bytes();
+    headstore.set(&count, b"2").await.unwrap();
+    drop((headstore, datastore));
+    txn.commit().await.unwrap();
+}
+
+/// The generations whose local keys of each family are left, in key order:
+/// positions, group heads, entry counts.
+async fn local_generations(db: &DB) -> [Vec<(u32, u64)>; 3] {
+    let txn = db.new_txn(true).await.unwrap();
+    let (headstore, datastore) = (txn.headstore().unwrap(), txn.datastore().unwrap());
+    let keys = |store: datastore::NamespaceView, prefix: &'static [u8]| async move {
+        let options = IterOptions::new()
+            .with_prefix(prefix.to_vec())
+            .with_keys_only(true);
+        let mut iter = store.iterator(options).await.unwrap();
+        let mut keys = Vec::new();
+        while let Some(pair) = iter.next().await.unwrap() {
+            keys.push(pair.key.to_vec());
+        }
+        iter.close().await.unwrap();
+        keys
+    };
+    let mut positions: Vec<(u32, u64)> = keys(datastore, ViewPositionKey::START)
+        .await
+        .iter()
+        .map(|key| ViewPositionKey::parse(key).unwrap())
+        .map(|key| (key.view_collection, key.generation))
+        .collect();
+    let mut heads: Vec<(u32, u64)> = keys(headstore.clone(), ViewGroupHeadKey::START)
+        .await
+        .iter()
+        .map(|key| ViewGroupHeadKey::parse(key).unwrap())
+        .map(|key| (key.view_collection, key.generation))
+        .collect();
+    let counts: Vec<(u32, u64)> = keys(headstore, ViewEntryCountKey::START)
+        .await
+        .iter()
+        .map(|key| ViewEntryCountKey::parse(key).unwrap())
+        .map(|key| (key.view_collection, key.generation))
+        .collect();
+    positions.dedup();
+    heads.dedup();
+    [positions, heads, counts]
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.gc.replaced_output")]
+fn a_swept_generation_takes_its_local_keys_with_it() {
+    workers::block_on(async {
+        let db = open().await;
+        for (view, id) in [(VIEW, 1), (OTHER_VIEW, 2), (VIEW, 3), (OTHER_VIEW, 4)] {
+            refresh(&db, view, id, 2).await;
+            write_local_keys(&db, view, id).await;
+        }
+        start(&db, VIEW, 5, 1).await;
+        write_local_keys(&db, VIEW, 5).await;
+        let kept = vec![(VIEW, 3), (VIEW, 5), (OTHER_VIEW, 4)];
+        assert_eq!(sweep(&db, 1).await, 2 * 2 + 2 * (2 + 2 + 1));
+        assert_eq!(
+            local_generations(&db).await,
+            [kept.clone(), kept.clone(), kept]
+        );
+        assert_eq!(sweep(&db, PAGE_ITEMS).await, 0);
     })
     .unwrap();
 }
