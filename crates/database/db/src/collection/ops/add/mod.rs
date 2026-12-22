@@ -76,7 +76,7 @@ impl crate::database::DB {
                 }
                 other => AddCollectionError::Parse(other.to_string()),
             })?;
-        schema::definition_validation::validate_new_collections(&collections)
+        schema::definition_validation::validate_new_collections_beside(&collections, &kept)
             .map_err(AddCollectionError::Validation)?;
         self.check_policies(context, &collections, &kept).await?;
         self.check_policy_bindings(&collections).await?;

@@ -573,6 +573,11 @@ impl crate::database::DB {
         let collections = std::sync::Arc::clone(&self.collections);
         let registered_name = actual_name.to_string();
         let active = new_schema.is_active;
+        let lens_in_new_version = new_schema
+            .previous_version
+            .as_ref()
+            .is_some_and(|source| source.transform.is_some());
+        let lensed_collection_id = new_schema.collection_id.clone();
         let cached_collection = if active {
             Some(Collection::load_index_actions(new_schema.clone(), &txn.systemstore()?).await?)
         } else {
@@ -587,6 +592,16 @@ impl crate::database::DB {
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
             if let Some(collection) = cached_collection {
                 collections.publish_named(&registered_name, collection, &[]);
+            }
+            if lens_in_new_version {
+                // Whichever version is cached, a transform on this one is a
+                // lens in its collection's history, and a collection that
+                // reads none from its stored versions is told here.
+                collections.rcu(|old| {
+                    let mut cache = old.clone();
+                    cache.note_lens(&lensed_collection_id);
+                    cache
+                });
             }
         })))?;
         if new_schema.is_active {

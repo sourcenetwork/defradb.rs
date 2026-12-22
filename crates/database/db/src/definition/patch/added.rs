@@ -51,6 +51,12 @@ impl crate::database::DB {
             }
         }
 
+        let lens_collection = version
+            .previous_version
+            .as_ref()
+            .is_some_and(|source| source.transform.is_some())
+            .then(|| version.collection_id.clone());
+
         if version.is_active {
             let registered_name = version.name.clone();
             let cached_collection =
@@ -66,6 +72,18 @@ impl crate::database::DB {
         } else {
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                 report_added(&version)
+            })))?;
+        }
+        if let Some(collection_id) = lens_collection {
+            // The cached version may be another one: a transform anywhere in
+            // the history puts a lens in it.
+            let collections = std::sync::Arc::clone(&self.collections);
+            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                collections.rcu(|old| {
+                    let mut cache = old.clone();
+                    cache.note_lens(&collection_id);
+                    cache
+                });
             })))?;
         }
         Ok(())
