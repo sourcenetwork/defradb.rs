@@ -3,7 +3,7 @@
 - **Parents:** ["defra"]
 - **Scenarios:** ["owned_document_rendering_is_byte_identical", "owned_rendering_refuses_unrenderable_json_like_borrowed_rendering", "a_large_read_makes_a_bounded_number_of_whole_value_allocations"]
 
-A simple planner query moves the selected document through projection and rendering instead of deep-cloning its field values. The response remains byte-identical to rendering a borrowed document, and stored JSON nested too deeply to render is refused with the same error. With compiled queries disabled, a 20 MiB String read makes at most three allocations at least half the value's size, including stored-value read buffers. This bound covers a scan without wrapper nodes; it does not promise the same allocation count for limits, joins, ordering or ACP wrappers. This is a speedup with identical response behavior, exempt from adding a new behavioral testo scenario.
+A simple query returns the same JSON bytes for each selected field and its aliases. Stored JSON deeper than 128 containers fails with `stored JSON exceeds 128 containers; replace the whole field`. With compiled queries disabled, a 20 MiB String read makes at most three allocations at least half the value's size, including stored-value read buffers. This bound covers a scan without limits, joins, ordering or ACP wrappers.
 
 # `go.query.simple.select.unknown-field`: Selecting an undefined field is rejected
 

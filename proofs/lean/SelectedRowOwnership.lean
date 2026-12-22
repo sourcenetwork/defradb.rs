@@ -3,7 +3,7 @@
 -- source can give it up) or copied (when it cannot). A rejected row is skipped.
 -- What must never happen: a rejected row gets copied, or a kept row is copied
 -- when the source could have moved it. The values returned never change.
--- Rust: crates/engine/query/src/plan/select.rs SelectNode::next.
+/- Rust: `crates/engine/query/src/plan/select.rs` implements `SelectNode::next`. -/
 namespace SelectedRowOwnership -- Keep these names out of other proofs.
 
 -- One step's outcome: the row handed on (if any) and how many copies it cost.

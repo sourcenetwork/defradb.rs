@@ -524,7 +524,7 @@ pub(crate) fn build_plan(
 /// Convert a plan Doc to JSON for output.
 pub(crate) fn doc_to_json(doc: &Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
     check_renderable(doc)?;
-    Ok(render_fields(doc.is_deleted(), mapping, |_, index| {
+    Ok(render_fields(doc.is_deleted(), mapping, &mut |_, index| {
         doc.get(index).cloned()
     }))
 }
@@ -534,17 +534,21 @@ pub(crate) fn doc_to_json_owned(doc: Doc, mapping: &DocumentMapping) -> Result<J
     check_renderable(&doc)?;
     let is_deleted = doc.is_deleted();
     let mut fields = doc.into_fields();
-    Ok(render_fields(is_deleted, mapping, |position, index| {
-        let field = fields.get_mut(index)?;
-        let shared_later = mapping.render_keys[position + 1..]
-            .iter()
-            .any(|later| later.index == index);
-        if shared_later {
-            field.clone()
-        } else {
-            field.take()
-        }
-    }))
+    Ok(render_fields(
+        is_deleted,
+        mapping,
+        &mut |position, index| {
+            let field = fields.get_mut(index)?;
+            let shared_later = mapping.render_keys[position + 1..]
+                .iter()
+                .any(|later| later.index == index);
+            if shared_later {
+                field.clone()
+            } else {
+                field.take()
+            }
+        },
+    ))
 }
 
 fn check_renderable(doc: &Doc) -> Result<()> {
@@ -554,15 +558,18 @@ fn check_renderable(doc: &Doc) -> Result<()> {
     Ok(())
 }
 
+type RenderField<'row> = dyn FnMut(usize, usize) -> Option<JsonValue> + 'row;
+
 /// Builds the response object, reading each stored field through `field`, which
 /// gets the render key's position and its field index.
 ///
 /// Special handling for `__typename`: if the mapping has type_info set and the
 /// render_key index matches the __typename field index, the stored type name is used.
-fn render_fields<F>(is_deleted: bool, mapping: &DocumentMapping, mut field: F) -> JsonValue
-where
-    F: FnMut(usize, usize) -> Option<JsonValue>,
-{
+fn render_fields(
+    is_deleted: bool,
+    mapping: &DocumentMapping,
+    field: &mut RenderField<'_>,
+) -> JsonValue {
     let mut obj = Map::new();
     let typename_info = mapping
         .first_index_of_name("__typename")

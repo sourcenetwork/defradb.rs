@@ -12,7 +12,6 @@ fn owned_document_rendering_is_byte_identical() {
     mapping.add(0, "_docID");
     mapping.add(1, "body");
     mapping.add(2, "_deleted");
-    mapping.add(3, "__typename");
     mapping.set_type_name("Blob");
     mapping.add_render_key(0, "_docID");
     mapping.add_render_key(1, "body");
