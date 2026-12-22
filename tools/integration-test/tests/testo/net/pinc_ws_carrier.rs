@@ -154,15 +154,13 @@ fn a_hub_with_ws_serves_its_carrier_and_its_members_replicate_through_it() {
 }
 
 /// The control: a node naming the hub at a carrier address nothing listens
-/// on never joins, so it never starts. The failure is the carrier's doing: it
-/// is the node's only route to the hub.
+/// on starts but joins no topic. The failure is the carrier's doing: it is
+/// the node's only route to the hub.
 #[test]
 #[mantra_macros::req_test("defra.cli.hub.ws")]
 fn a_dead_carrier_ticket_carries_no_document() {
-    // `NewNode` starts the KMS, which joins its topic at start and fails
-    // without a hub confirming it, naming the node by peer id.
     let refused = format!(
-        "no pinc hub confirmed the join of encryption within 12s: the hubs may be unreachable, \
+        " within 12s: the hubs may be unreachable, \
          or a closed hub may not list this node (peer id {}); if so, ask its operator to list \
          it with --member, or run the hub with --open",
         integration_test::scenario::identity::peer_id(2)
@@ -176,6 +174,18 @@ fn a_dead_carrier_ticket_carries_no_document() {
                 Text::from("@ws://127.0.0.1:1"),
             ])],
             peer_key_seed: Some(2),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: "type Users { name: String }".into(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        AddCollectionSubscription {
+            collections: vec!["Users".into()],
             expected_error: Some(refused),
             common: on("db1"),
             ..Default::default()

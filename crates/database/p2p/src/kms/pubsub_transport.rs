@@ -89,9 +89,9 @@ pub struct PubsubKeyTransport {
 }
 
 impl PubsubKeyTransport {
-    /// Subscribe to both request topics and the local reply topic, and register
-    /// them for raw routing. Requests that arrive before a handler is installed
-    /// are replayed on `edge`.
+    /// Register both request topics and the local reply topic for raw routing.
+    /// The caller joins them ([`topics`](Self::topics)). Requests that arrive
+    /// before a handler is installed are replayed on `edge`.
     pub async fn new<T>(
         transport: T,
         identity_resolver: Arc<dyn PeerIdentityResolver>,
@@ -115,6 +115,16 @@ impl PubsubKeyTransport {
         if topic == HYBRID_ENCRYPTION_TOPIC {
             self.subscribed.notify_waiters();
         }
+    }
+
+    /// The topics this transport needs joined: both request topics and the
+    /// local reply topic.
+    pub fn topics(&self) -> [String; 3] {
+        [
+            ENCRYPTION_TOPIC.to_string(),
+            HYBRID_ENCRYPTION_TOPIC.to_string(),
+            self.self_response_topic.clone(),
+        ]
     }
 
     /// The `encryption/<self>/_response` sub-topic this transport owns. The
@@ -374,27 +384,15 @@ impl PubsubKeyTransport {
         let self_response_topic = format!("{ENCRYPTION_TOPIC}/{local_peer_id}/_response");
 
         transport
-            .subscribe(DefraTopic::Encryption)
-            .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe encryption topic: {e}")))?;
-        transport
             .register_pubsub_rpc_topic(ENCRYPTION_TOPIC.to_string())
             .await
             .map_err(|e| kms::Error::Internal(format!("register raw routing: {e}")))?;
-        transport
-            .subscribe_raw(HYBRID_ENCRYPTION_TOPIC.to_string())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe hybrid encryption: {e}")))?;
         transport
             .register_pubsub_rpc_topic(HYBRID_ENCRYPTION_TOPIC.to_string())
             .await
             .map_err(|e| {
                 kms::Error::Internal(format!("register hybrid encryption routing: {e}"))
             })?;
-        transport
-            .subscribe_raw(self_response_topic.clone())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe encryption _response: {e}")))?;
         transport
             .register_pubsub_rpc_topic(self_response_topic.clone())
             .await

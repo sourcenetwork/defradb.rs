@@ -40,7 +40,7 @@
 \*   the same purge_documents in its own attempt),
 \*   purge_documents (values, index entries, primary key, heads, mappings;
 \*   the collection's @branchable flag picks how the history is treated),
-\*   crate::block::cleanup::delete_owned_dag_for_owners (outside a branchable
+\*   crate::block::cleanup::delete_owned_dags (outside a branchable
 \*   collection: a validated owner scan decides each delete) and
 \*   crate::block::cleanup::drop_dag_owners (a branchable collection: blind
 \*   deletes of the purged owner edges, every block kept).

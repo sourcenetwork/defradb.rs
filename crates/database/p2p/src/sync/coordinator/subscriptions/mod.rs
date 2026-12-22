@@ -19,6 +19,7 @@
 //! and not live.
 
 mod reconcile;
+mod start_topics;
 #[cfg(test)]
 mod tests;
 
