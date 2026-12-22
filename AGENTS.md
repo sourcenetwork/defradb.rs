@@ -552,14 +552,15 @@ How a PR reaches main, stacks included, is "Getting a Change to Main"; these rul
 - A fix a stack needs is a new commit on the PR it belongs to, then merged up through the PRs above it, and a
   comment on that PR says what changed. A merge-up moves every head above it: a PR whose own diff changed
   gets a full review again before the stack is queued. After a merge-up a `ci:`-labelled run at the stack
-  top waits for `ci-approval` again; lower entries start no suite and wait for none. Every stack member
-  still needs its own run started so its `Validate title` and `Merge gate` report; `Build & Test` skips on
-  lower members, and full CI runs only on a `ci:full`-labelled top or in the queue.
+  top, or at its bottom when based on main, waits for `ci-approval` again; middle entries start no suite
+  and wait for none. Every stack member still needs its own run started so its `Validate title` and
+  `Merge gate` report; `Build & Test` skips on middle members, and full CI runs on a `ci:full`-labelled
+  top or bottom (a bottom is based on main) or in the queue.
 - A failed queue run can name the lowest entry while the failure is in the combined tree: read the top
   entry's run before blaming a PR.
-- Keep CI on a PR to what answers a question: a `ci:full` or `ci:<job>` label on the top of a stack (or an
-  unstacked PR) only when asked for, or to bisect a failed stack as "Stacks" describes, never a rerun or
-  repeated push just to see a run pass.
+- Keep CI on a PR to what answers a question: a `ci:full` or `ci:<job>` label on the top of a stack, on its
+  bottom when based on main, or on an unstacked PR, only when asked for, or to bisect a failed stack as
+  "Stacks" describes, never a rerun or repeated push just to see a run pass.
 
 ## 10. Reviewing Pull Requests
 
@@ -580,12 +581,13 @@ How a PR reaches main, stacks included, is "Getting a Change to Main"; these rul
   `.github/testo/known-failures/<client>.txt` is a gap on our side: it carries an open issue, and it is not
   a place to record a difference. `tools/defra-harness/src/divergences.rs` holds only the harness's own
   process, CLI and log differences.
-- A `ci:<job>` label on the top of a stack (or an unstacked PR) runs one queue job on the PR for a
-  question the default PR checks cannot answer (see the "On the pull request" section). A PR below the
-  top of a stack ignores its `ci:` labels: they start no suite and no `ci-approval` wait, so put `ci:`
-  labels on the top; `c-api:break` is honoured on any PR. Adding or removing a label cancels the CI run
-  in progress and starts a new one, whose `approval` job waits for `ci-approval` only when the PR is the
-  top of its stack (or unstacked) and carries a `ci:` label (or is a `fredcarle/chore/batch-` branch).
+- A `ci:<job>` label on the top of a stack, on its bottom when based on main, or on an unstacked PR runs
+  one queue job on the PR for a question the default PR checks cannot answer (see the "On the pull
+  request" section). A middle PR of a stack ignores its `ci:` labels: they start no suite and no
+  `ci-approval` wait, so put `ci:` labels on the top or on the bottom when based on main; `c-api:break`
+  is honoured on any PR. Adding or removing a label cancels the CI run in progress and starts a new one,
+  whose `approval` job waits for `ci-approval` only when the PR is the top of its stack, its bottom when
+  based on main, or unstacked, and carries a `ci:` label (or is a `fredcarle/chore/batch-` branch).
   Check the labels first: `.github/workflows/queue-failure-labels.yml` adds the label of a job that
   failed in the merge queue, but a label added with `GITHUB_TOKEN` starts no workflow, so it does not
   mean that job has run on the PR.
@@ -784,13 +786,17 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   the macOS unit tests. `cache:kache` compiles the PR's Linux jobs through kache
   instead of sccache (the `COMPILER_CACHE` repository variable switches every
   run); it adds no jobs, so it leaves a single PR single.
-- **Only the top of a stack runs CI.** A PR below the top of its stack runs as
-  a single PR whatever its labels, on every push and label event: the single
-  PR's own checks, no suite, no quick benchmark, no native consumer, no macOS
-  tests, and no `ci-approval` wait. The top's run holds every commit below it,
-  and the native consumer at the top reads the whole stack's diff against main,
-  so a Vera provider change low in the stack is still qualified once. Put `ci:`
-  labels on the top.
+- **Only the top of a stack and its bottom (based on main) run CI.** A middle PR
+  of a stack, one based on the branch below it, runs as a single PR whatever its
+  labels, on every push and label event: the single PR's own checks, no suite,
+  no quick benchmark, no native consumer, no macOS tests, and no `ci-approval`
+  wait. The top's run holds every commit below it, and the native consumer at
+  the top reads the whole stack's diff against main, so a Vera provider change
+  low in the stack is still qualified once. The bottom's base is main, so its PR
+  run tests its head merged with main, the tree the queue builds when it is
+  queued alone; `ci:full` there runs the suite and stamps that tree for the
+  queue to reuse. Put `ci:` labels on the top, or on the bottom when its base is
+  main.
 - **Follow-ups ride on the open PR.** A small follow-up to a PR that is still
   open (a test, an edge case, a review fix; roughly under 50 lines) is a new
   commit on that PR, not a new stacked PR. A stacked PR is for a real next

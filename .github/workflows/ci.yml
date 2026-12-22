@@ -282,9 +282,11 @@ jobs:
   # ci-approval environment, a fork's included: GitHub's own fork approval may
   # already have been given for an earlier push, and a label added later starts
   # RunsOn jobs running the fork's code. A single pull request runs only jobs
-  # on GitHub's hosted runners, so it starts at once, as does one below the top
-  # of its stack, which runs no suite whatever its labels (ci-scope's `lower`).
-  # Main and the queue never wait here.
+  # on GitHub's hosted runners, so it starts at once, as does a pull request in
+  # the middle of a stack, which runs no suite whatever its labels (ci-scope's
+  # `lower`). The bottom of a stack is based on main and honours its labels like
+  # an unstacked pull request, so it waits here too. Main and the queue never
+  # wait here.
   approval:
     name: Approve run
     needs: path-labels
@@ -296,7 +298,7 @@ jobs:
     if: >-
       !cancelled() &&
       github.event_name == 'pull_request' &&
-      (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size) &&
+      (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size || github.event.pull_request.base.ref == 'main') &&
       (startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') ||
       contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:') ||
       needs.path-labels.outputs.status != 'ok' ||
@@ -462,13 +464,18 @@ jobs:
           retries: 3
           script: |
             const pr = context.eventName === 'pull_request';
-            // Only the top of a stack runs CI: a pull request below it is tested by
-            // the top's run, which holds its commits. Its labels count for nothing
-            // there, so a ci: label, or one queue-failure-labels.yml added, starts no
-            // suite on a lower pull request, whichever push or label event started it.
+            // Only the top of a stack runs CI, and the bottom when its base is main:
+            // a pull request in the middle is tested by the top's run, which holds its
+            // commits. Its labels count for nothing there, so a ci: label, or one
+            // queue-failure-labels.yml added, starts no suite on a middle pull request,
+            // whichever push or label event started it. The bottom's base is main, so
+            // its pull request run tests its head merged with main, the tree the queue
+            // builds when it is queued alone; ci:full there runs the suite and stamps
+            // that tree for the queue to reuse.
             const stack = pr ? context.payload.pull_request.stack : null;
-            const lower = !!stack && stack.position < stack.size;
-            if (lower) core.info(`stack #${stack.number} pos ${stack.position}/${stack.size}: below the top, runs no suite`);
+            const baseRef = pr ? context.payload.pull_request.base?.ref : null;
+            const lower = !!stack && stack.position < stack.size && baseRef !== 'main';
+            if (lower) core.info(`stack #${stack.number} pos ${stack.position}/${stack.size} base ${baseRef}: not the top or a main-based bottom, runs no suite`);
             // A ci:<job> label on a pull request runs that merge-queue job alone, with
             // only the builds it needs; ci:fast runs the fast checks on a single pull
             // request; ci:full runs the whole suite, heavy jobs included.
@@ -489,8 +496,9 @@ jobs:
             // A pull request runs Merge gate's own review checks and the cheap hosted
             // checks every pull request gets, plus the jobs its ci:<job> labels name.
             // The merge queue runs the suite for it, once per stack; ci:full brings it
-            // back on the pull request, at the top of its stack or in none. perf-pr.yml
-            // and native-consumer.yml repeat this predicate for their own suites.
+            // back on the pull request, at the top of its stack, at the bottom when it
+            // is based on main, or in none. perf-pr.yml and native-consumer.yml repeat
+            // this predicate for their own suites.
             const single = pr && (lower || !labels.includes('ci:full'));
             // The tree this run tests. A pull request run tests its head merged with
             // its base, which is not always the head's own tree.
@@ -577,9 +585,10 @@ jobs:
             core.setOutput('mirror', mirror ? String(mirror) : '');
             const heavy = !reused && (!pr || labels.includes('ci:full'));
             const want = (job) => heavy || labels.includes(`ci:${job}`);
-            // A pull request at the top of its stack, or in none, runs the suite for
-            // ci:full. A single pull request runs no suite, only the jobs its labels
-            // name; one below the top of a stack reads no labels at all.
+            // A pull request at the top of its stack, at its bottom when based on
+            // main, or in none, runs the suite for ci:full. A single pull request runs
+            // no suite, only the jobs its labels name; a middle pull request reads no
+            // labels at all.
             const full = !reused && !single;
             // Every gate below is a plain boolean, so a skipped job is a job the
             // scope did not ask for, whenever it was skipped. `fast` is the suite's
@@ -590,8 +599,8 @@ jobs:
             // A single pull request asks for none of them: besides Merge gate's own
             // checks, Format and scripts, C API compatibility and the cheap CAR
             // format check, it runs only the jobs its ci:<job> labels name. A pull
-            // request below the top of a stack reads no labels, so it runs those
-            // same checks and nothing else. `ci:fast` turns the fast checks on for
+            // request in the middle of a stack reads no labels, so it runs those same
+            // checks and nothing else. `ci:fast` turns the fast checks on for
             // a single pull request; its ci: label still waits for approval.
             const fast = !reused && (!single || labels.includes('ci:fast'));
             const codeShape = !codeShapeReused && !single;
@@ -607,7 +616,7 @@ jobs:
             // instead of sccache; the COMPILER_CACHE variable switches every run.
             core.setOutput('compiler_cache', labels.includes('cache:kache') ? 'kache' : (process.env.COMPILER_CACHE || 'sccache'));
             core.setOutput('heavy', heavy ? 'true' : 'false');
-            // Every pull request, including one below the top of its stack, checks
+            // Every pull request, including one in the middle of its stack, checks
             // the CAR backup sample on a hosted runner, so a stale sample fails the
             // pull request rather than ejecting a queue group.
             const run = {
@@ -2248,7 +2257,7 @@ jobs:
           # A single pull request runs none of the suite, so the gate says so
           # rather than leaving the skipped checks unexplained.
           if [ "$failed" = 0 ] && [ "$SINGLE" = true ]; then
-            echo "::notice title=Single pull request::the suite runs in the merge queue, once for the stack carrying this pull request; add ci:full to the top of its stack, or here when it is in none, to run it"
+            echo "::notice title=Single pull request::the suite runs in the merge queue, once for the stack carrying this pull request; add ci:full to the top of its stack, to its bottom when based on main, or here when it is in none, to run it"
           fi
           # The notice names the tree this run tested; a queue entry with that tree skips the heavy suite.
           if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ]; then

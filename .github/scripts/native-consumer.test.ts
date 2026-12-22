@@ -8,7 +8,7 @@ ${decide.with.script}
 
 type Stack = { number: number; position: number; size: number };
 
-type Options = { labels?: string[]; headRef?: string; action?: string; label?: string; stack?: Stack; stackFiles?: File[] };
+type Options = { labels?: string[]; headRef?: string; action?: string; label?: string; stack?: Stack; baseRef?: string; stackFiles?: File[] };
 
 type File = string | { filename: string; patch?: string };
 
@@ -18,7 +18,7 @@ const listed = (files: File[]) =>
 let lastOutputs: Record<string, string> = {};
 
 async function scope(files: File[], options: Options = {}): Promise<string> {
-  const { labels = [], headRef = "fredcarle/feat/a-change", action = "opened", label = "", stack, stackFiles = files } = options;
+  const { labels = [], headRef = "fredcarle/feat/a-change", action = "opened", label = "", stack, baseRef = "main", stackFiles = files } = options;
   const outputs: Record<string, string> = {};
   await runScope(
     {
@@ -30,7 +30,7 @@ async function scope(files: File[], options: Options = {}): Promise<string> {
           number: 1,
           labels: labels.map((name) => ({ name })),
           head: { ref: headRef, sha: "head" },
-          base: { repo: { default_branch: "main" } },
+          base: { ref: baseRef, repo: { default_branch: "main" } },
           stack,
         },
       },
@@ -53,21 +53,33 @@ async function scope(files: File[], options: Options = {}): Promise<string> {
   return outputs.run;
 }
 
-test("a pull request below the top of its stack qualifies nothing, labels and provider changes included", async () => {
+test("a middle pull request of a stack qualifies nothing, labels and provider changes included", async () => {
   for (const position of [1, 2]) {
     const stack = { number: 9, position, size: 3 };
-    expect(await scope(["crates/engine/vera/src/lib.rs"], { stack })).toBe("false");
-    expect(await scope(["crates/db/src/lib.rs"], { stack, labels: ["ci:full"] })).toBe("false");
-    expect(await scope(["crates/db/src/lib.rs"], { stack, labels: ["ci:lean"], action: "labeled", label: "ci:lean" })).toBe("false");
+    const baseRef = "fredcarle/feat/below";
+    expect(await scope(["crates/engine/vera/src/lib.rs"], { stack, baseRef })).toBe("false");
+    expect(await scope(["crates/db/src/lib.rs"], { stack, baseRef, labels: ["ci:full"] })).toBe("false");
+    expect(await scope(["crates/db/src/lib.rs"], { stack, baseRef, labels: ["ci:lean"], action: "labeled", label: "ci:lean" })).toBe("false");
   }
+});
+
+test("the bottom of a stack, based on main, qualifies only with ci:full", async () => {
+  const stack = { number: 9, position: 1, size: 3 };
+  expect(await scope(["crates/db/src/lib.rs"], { stack, labels: ["ci:full"] })).toBe("true");
+  expect(await scope(["crates/db/src/lib.rs"], { stack, labels: ["ci:full"], action: "labeled", label: "ci:full" })).toBe("true");
+  expect(await scope(["docs/README.md"], { stack, labels: ["ci:full"] })).toBe("false");
+  // Unlabelled, the top qualifies a provider change in the bottom: once.
+  expect(await scope(["crates/engine/vera/src/lib.rs"], { stack })).toBe("false");
+  expect(await scope(["crates/engine/vera/src/lib.rs"], { stack, labels: ["ci:lean"] })).toBe("false");
 });
 
 test("the top of a stack qualifies a provider change made below it", async () => {
   const stack = { number: 9, position: 3, size: 3 };
+  const baseRef = "fredcarle/feat/below";
   // The top's own diff is docs only; the stack's diff against main holds the provider.
-  expect(await scope(["docs/README.md"], { stack, stackFiles: ["docs/README.md", "crates/engine/vera/src/lib.rs"] })).toBe("true");
-  expect(await scope(["docs/README.md"], { stack, stackFiles: ["docs/README.md", "crates/db/src/lib.rs"] })).toBe("false");
-  expect(await scope(["docs/README.md"], { stack, labels: ["ci:full"], stackFiles: ["docs/README.md", "crates/db/src/lib.rs"] })).toBe("true");
+  expect(await scope(["docs/README.md"], { stack, baseRef, stackFiles: ["docs/README.md", "crates/engine/vera/src/lib.rs"] })).toBe("true");
+  expect(await scope(["docs/README.md"], { stack, baseRef, stackFiles: ["docs/README.md", "crates/db/src/lib.rs"] })).toBe("false");
+  expect(await scope(["docs/README.md"], { stack, baseRef, labels: ["ci:full"], stackFiles: ["docs/README.md", "crates/db/src/lib.rs"] })).toBe("true");
 });
 
 test("a single pull request that changes the Vera provider is still qualified", async () => {
