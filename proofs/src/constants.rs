@@ -61,6 +61,27 @@ pub const CONSTANTS: &[Constant] = &[
         models: &[Exact("proofs/tla/StreamApplicationCode.tla", "AppCodeMin")],
     },
     Constant {
+        file: "crates/database/pinc/src/services.rs",
+        name: "MAX_TOPIC_NAME",
+        value: Count(255),
+        models: &[Exact("proofs/lean/DirectTopicEnvelope.lean", "maxTopic")],
+    },
+    Constant {
+        file: "crates/database/pinc/src/services.rs",
+        name: "MAX_TOPIC_MESSAGE",
+        value: Count(65536),
+        models: &[Exact("proofs/lean/DirectTopicEnvelope.lean", "maxPayload")],
+    },
+    Constant {
+        file: "crates/database/pinc/src/services.rs",
+        name: "DIRECT_TOPIC_ENVELOPE_ALLOWANCE",
+        value: Count(32),
+        models: &[Exact(
+            "proofs/lean/DirectTopicEnvelope.lean",
+            "envelopeAllowance",
+        )],
+    },
+    Constant {
         file: "crates/database/pinc/src/stream_protocols.rs",
         name: "DEFAULT_MAX_STREAMS_PER_PEER",
         value: Count(16),
