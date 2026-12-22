@@ -511,10 +511,19 @@ fn field_to_delta_with_priority(
         FieldKind::ScalarArray(k) => {
             delta = delta.with_scalar_kind(*k as u8);
         }
-        FieldKind::Relation { collection_id, .. } => {
-            delta = delta.with_collection_id(collection_id);
+        FieldKind::Relation {
+            collection_id,
+            is_array,
+        } => {
+            delta = delta
+                .with_collection_id(collection_id)
+                .with_is_array(*is_array);
         }
-        FieldKind::SelfRef { relative_id, .. } => {
+        FieldKind::SelfRef {
+            relative_id,
+            is_array,
+        } => {
+            delta = delta.with_is_array(*is_array);
             if !relative_id.is_empty() {
                 let rel_id = relative_id.parse::<i32>().map_err(|e| {
                     crate::SchemaError::CidGeneration(format!(

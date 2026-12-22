@@ -425,6 +425,7 @@ impl TryFrom<&Ipld> for FieldDefinitionDeltaPayload {
             scalar_kind: parse_optional_u8(map, "scalarKind")?,
             collection_id: parse_optional_string(map, "collectionID")?,
             relative_id: parse_optional_i32(map, "relativeID")?,
+            is_array: parse_flag(map, "isArray")?,
             immutable: parse_flag(map, "immutable")?,
             policy_relation: parse_optional_string(map, "policyRelation")?,
             pieces: parse_optional_pieces(map, "pieces")?,
