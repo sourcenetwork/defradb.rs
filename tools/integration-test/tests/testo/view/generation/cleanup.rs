@@ -100,7 +100,7 @@ fn refreshes_leave_one_generation_of_rows() {
     TestCase {
         id: integration_test::scenario_id!(),
         client_types: Some(&[ClientType::RustHttp, ClientType::Cli]),
-        actions,
+        actions: actions.into_iter().map(Into::into).collect(),
         ..Default::default()
     }
     .execute();
