@@ -73,6 +73,9 @@ pub struct DbOptions {
     pub replication_filter: Option<Arc<dyn crate::replication_filter::ReplicationFilter>>,
     /// How often maintenance retries deferred indexes and owed reindexes. `None` is five seconds.
     pub deferred_index_sweep: Option<std::time::Duration>,
+    /// How often the vector index sweep looks for HNSW rebuilds and DiskANN
+    /// merges. `None` is sixty seconds; zero disables the sweep.
+    pub vector_index_sweep: Option<std::time::Duration>,
     /// The gate every index backfill passes before each batch. `None` lets
     /// every batch run.
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
@@ -137,6 +140,7 @@ impl std::fmt::Debug for DbOptions {
             .field("pool", &self.pool)
             .field("replication_filter", &self.replication_filter.is_some())
             .field("deferred_index_sweep", &self.deferred_index_sweep)
+            .field("vector_index_sweep", &self.vector_index_sweep)
             .field("index_build_gate", &self.index_build_gate.is_some())
             .field("backup_export_gate", &self.backup_export_gate.is_some())
             .field("action_start_gate", &self.action_start_gate.is_some())
@@ -219,6 +223,20 @@ impl DbOptions {
     pub fn deferred_index_sweep(&self) -> std::time::Duration {
         self.deferred_index_sweep
             .unwrap_or(std::time::Duration::from_secs(5))
+    }
+
+    /// Sets how often the vector index sweep looks for HNSW rebuilds and
+    /// DiskANN merges.
+    pub fn with_vector_index_sweep(mut self, every: std::time::Duration) -> Self {
+        self.vector_index_sweep = Some(every);
+        self
+    }
+
+    /// How often the vector index sweep looks for HNSW rebuilds and DiskANN
+    /// merges. Zero disables the sweep.
+    pub fn vector_index_sweep(&self) -> std::time::Duration {
+        self.vector_index_sweep
+            .unwrap_or(crate::index::vector::rebuild_task::DEFAULT_VECTOR_INDEX_SWEEP)
     }
 
     /// Replaces the `@chunk` cutters this node cuts with. The builder with

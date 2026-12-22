@@ -498,6 +498,15 @@ When a synced patch numbers a field the previous version held with no ID — a p
 
 A migration transform registered on one node stays attached to the definition a second node syncs, so a document at the source version read through that synced definition has the destination version's transformed fields.
 
+# `defra.net.sync.branchable_definition`: A synced definition keeps `@branchable`
+
+- **Parents:** ["go.net.sync.collection_version"]
+- **Scenarios:** ["net::sync::collection_version::branchable_definition::a_peer_that_only_syncs_a_branchable_definition_holds_it_branchable"]
+
+A node that declares no SDL for a `@branchable` collection learns it from the definition block alone (`SyncCollectionVersions`), and holds it branchable once the version is activated: its collection description reads `IsBranchable: true`, and the definition block it received carries the flag whether or not the schema has a governance root. Holding it so lets the node sync that collection's history: `SyncBranchableCollection` succeeds and its collection-level `_commits` list the source's blocks, not blocks of its own.
+
+A definition block records the flag in its identity, so a `@branchable` schema's collection and version IDs differ from those of the same schema without the directive, and from the IDs this node gave that schema before it recorded the flag. Go's definition block carries no such entry at all, so its collection IDs for a `@branchable` schema differ from these; this node records the flag because a peer holding only the block cannot otherwise tell a branchable collection from a flat one.
+
 # `defra.net.sync.exact_fetch`: A DAG fetch is sent only what the receiver lacks
 
 - **Parents:** ["defra"]

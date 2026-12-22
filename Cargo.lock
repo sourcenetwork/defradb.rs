@@ -2676,6 +2676,7 @@ dependencies = [
  "ciborium",
  "defra-core",
  "document",
+ "half",
  "proptest",
  "rapidhash",
  "schema",

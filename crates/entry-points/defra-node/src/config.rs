@@ -455,6 +455,8 @@ pub struct NodeConfig {
     pub max_txn_retries: Option<u32>,
     /// Interval for the deferred index and owed reindex maintenance sweep.
     pub deferred_index_sweep: Option<Duration>,
+    /// Interval for the vector index rebuild and merge sweep; zero disables it.
+    pub vector_index_sweep: Option<Duration>,
     /// Bytes per block chunk; `None` keeps the database default.
     pub chunk_size: Option<usize>,
     /// Bytes vector indexes may keep in memory between searches, across

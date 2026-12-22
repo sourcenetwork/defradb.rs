@@ -618,3 +618,10 @@ This also applies inside explicit transactions. Malformed GraphQL still reports
 `Syntax Error GraphQL` when the request contains variables. Rust reports the
 first variable-position mismatch; Go may report several. The Go baseline
 does not recognize the executable `@skip` directive.
+
+# `defra.query.simple.similarity.stored_values`: `SIMILARITY` scores the 32-bit values a `[Float32!]` field stores
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_stored_values::a_filtered_score_is_the_stored_value", "query::simple::with_similarity_stored_values::selecting_the_vector_does_not_change_the_score", "query::simple::with_similarity_stored_values::a_search_the_index_answers_scores_the_stored_value", "query::simple::with_similarity_stored_values::a_filter_on_the_vector_matches_its_decimal_values"]
+
+`SIMILARITY` over a `[Float32!]` field reads each element as the 32-bit value the field stores, as Go does (`float64` of the `float32`), not as the shortest decimal that value renders as. A `[0.1, 0, 0]` embedding scored against `[1, 0, 0]` under `DOT` is `0.10000000149011612`, not `0.1`. The score is the same whether the query filters (so the scan scores it), is answered by the vector index, or also selects the vector, which still renders as `[0.1, 0, 0]`; a filter on the vector's elements still compares them as the decimals they render as (`embedding: {_any: {_eq: 0.3}}` matches a stored `0.3`). The same holds for a chunked embedding, for the article ranked by its chunks and for each passage (`defra.chunk.rank.stored_values`).
