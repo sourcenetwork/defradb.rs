@@ -88,6 +88,7 @@ mod dac {
         mod regrant;
         mod replicator;
         mod revoked_finalizer;
+        mod share;
         mod subscribe;
         mod subscribe_denied_doc;
         mod sync_shared_field;

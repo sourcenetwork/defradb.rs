@@ -66,6 +66,7 @@ fn test_context_with_admission(
         send_timeout,
         peer_state: Arc::new(crate::sync::peer_state::PeerStateTracker::new()),
         head_provider: Arc::new(crate::sync::NoOpHeadProvider),
+        serve_acp: Arc::new(crate::access::LateBoundServeAcp::new()),
     });
     (context, rx)
 }

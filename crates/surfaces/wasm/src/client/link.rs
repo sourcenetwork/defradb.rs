@@ -184,7 +184,7 @@ impl DefraClient {
                 .await
             {
                 return Err(WasmError::Refused(format!(
-                    "document {doc_id} is not served to {peer}: it may not read it here"
+                    "document {doc_id} is not served to {peer}: it does not hold share on it here"
                 )));
             }
             creator = self
@@ -277,7 +277,8 @@ impl DefraClient {
     }
 
     /// Whether this node serves `doc_id` to `peer`, as its block read gate
-    /// decides for a peer that asks for the document's blocks.
+    /// decides for a peer that asks for the document's blocks: whether the
+    /// peer holds `share` on it in the policy's log.
     async fn may_serve(
         &self,
         policy: &schema::PolicyDescription,
@@ -288,6 +289,14 @@ impl DefraClient {
         let Ok(peer) = identity::Did::new(peer) else {
             return false;
         };
+        if let Ok(db) = self.ensure_open() {
+            if db.relationships_logged() {
+                return db
+                    .may_share(&policy.id, doc_id, Some(peer.as_str()))
+                    .await
+                    .unwrap_or(false);
+            }
+        }
         let peer = acp::Identity::Authenticated(peer);
         let checker = acp::read_access::DirectChecker {
             acp: self.document_acp.as_ref(),

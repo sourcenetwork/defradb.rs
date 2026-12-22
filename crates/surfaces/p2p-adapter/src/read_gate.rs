@@ -204,26 +204,127 @@ where
     }
 }
 
+/// Who a document judged with its policy's relationship log may be sent to:
+/// the database's answer (`DB::may_share`).
+#[async_trait]
+trait Shares: Send + Sync {
+    /// Whether the database judges its policies with relationship logs.
+    fn logged(&self) -> bool;
+
+    async fn may_share(&self, policy_id: &str, doc_id: &str, peer: Option<&str>) -> bool;
+
+    /// The metadata of document `doc_id` of `collection_id`, a chunk's being
+    /// its parent's.
+    async fn document_meta(&self, collection_id: &str, doc_id: &str) -> Option<BlockAcpMeta>;
+}
+
+#[async_trait]
+impl<S> Shares for DbBlockClassifier<S>
+where
+    S: Store + 'static,
+{
+    fn logged(&self) -> bool {
+        self.db.relationships_logged()
+    }
+
+    async fn may_share(&self, policy_id: &str, doc_id: &str, peer: Option<&str>) -> bool {
+        match self.db.may_share(policy_id, doc_id, peer).await {
+            Ok(shared) => shared,
+            Err(error) => {
+                tracing::debug!(policy_id, doc_id, %error, "share undecided: not sent");
+                false
+            }
+        }
+    }
+
+    async fn document_meta(&self, collection_id: &str, doc_id: &str) -> Option<BlockAcpMeta> {
+        let collection = self.db.find_collection_by_id(collection_id).ok()??;
+        let governed = collection.schema().chunk_of.is_some()
+            || self
+                .db
+                .effective_policy_for_version(collection.schema())
+                .ok()
+                .flatten()
+                .is_some();
+        if !governed {
+            return None;
+        }
+        let txn = self.db.new_txn(true).await.ok()?;
+        let meta = self
+            .attribute(&txn, collection.schema(), vec![doc_id.to_owned()])
+            .await;
+        let _ = txn.discard();
+        meta
+    }
+}
+
 pub struct DbBlockReadGate {
     acp: Arc<dyn acp::DocumentACP>,
+    shares: Option<Arc<dyn Shares>>,
 }
 
 impl DbBlockReadGate {
+    /// A gate that asks `acp` whether a peer may read.
     pub fn new(acp: Arc<dyn acp::DocumentACP>) -> Self {
-        Self { acp }
+        Self { acp, shares: None }
     }
 
     pub fn new_arc(acp: Arc<dyn acp::DocumentACP>) -> Arc<dyn BlockReadGate> {
         Arc::new(Self::new(acp))
     }
+
+    /// A gate for `db`: a document `db` judges with its policy's
+    /// relationship log is sent only to a peer whose identity holds `share`
+    /// on it there (`defra.acp.exchange.share`); anything else is asked of
+    /// `acp` as [`Self::new`] does.
+    pub fn for_db<S>(acp: Arc<dyn acp::DocumentACP>, db: Arc<db::DB<S>>) -> Arc<dyn BlockReadGate>
+    where
+        S: Store + 'static,
+    {
+        Arc::new(Self {
+            acp,
+            shares: Some(Arc::new(DbBlockClassifier::new(db))),
+        })
+    }
+
+    fn shares_for(&self, meta: &BlockAcpMeta) -> Option<&Arc<dyn Shares>> {
+        self.shares
+            .as_ref()
+            .filter(|shares| meta.policy.is_some() && !meta.doc_ids.is_empty() && shares.logged())
+    }
 }
 
 #[async_trait]
 impl BlockReadGate for DbBlockReadGate {
+    fn decides_alone(&self, meta: &BlockAcpMeta) -> bool {
+        self.shares_for(meta).is_some()
+    }
+
+    async fn document_meta(&self, collection_id: &str, doc_id: &str) -> Option<BlockAcpMeta> {
+        let meta = self
+            .shares
+            .as_ref()?
+            .document_meta(collection_id, doc_id)
+            .await?;
+        self.decides_alone(&meta).then_some(meta)
+    }
+
     async fn may_read(&self, identity: &acp::Identity, meta: &BlockAcpMeta) -> bool {
         let Some((policy_id, resource_name)) = meta.policy.as_ref() else {
             return true;
         };
+        if let Some(shares) = self.shares_for(meta) {
+            let peer = match identity {
+                acp::Identity::Authenticated(did) => Some(did.to_string()),
+                _ => None,
+            };
+            for doc_id in &meta.doc_ids {
+                if shares.may_share(policy_id, doc_id, peer.as_deref()).await {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         let checker = acp::read_access::DirectChecker {
             acp: self.acp.as_ref(),

@@ -354,6 +354,9 @@ where
     /// Where the database's P2P work (pushes, replays, retries) runs its
     /// network waits: the node's network runtime. Set once at startup.
     network: regolith::sync::OnceCell<p2p::network::Network>,
+    /// Who the node's pushes, replays and retries may send a document to:
+    /// the serve gate its P2P peer binds. Set once at startup.
+    send_gate: regolith::sync::OnceCell<Arc<p2p::access::LateBoundServeAcp>>,
     /// Owning handle to the KMS durable blockstore. The KMS adapter
     /// (`DbEncBlockStore`) references this weakly to avoid the
     /// DB→KMS→`KeyStore`→adapter→blockstore→store Arc cycle that would pin the
@@ -459,6 +462,7 @@ where
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
             network: regolith::sync::OnceCell::new(),
+            send_gate: regolith::sync::OnceCell::new(),
             kms_blockstore: regolith::sync::OnceCell::new(),
             nac_manager: regolith::sync::OnceCell::new(),
             node_access_writes: regolith::sync::OnceCell::new(),
@@ -539,6 +543,7 @@ where
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
             network: regolith::sync::OnceCell::new(),
+            send_gate: regolith::sync::OnceCell::new(),
             kms_blockstore: regolith::sync::OnceCell::new(),
             nac_manager: regolith::sync::OnceCell::new(),
             node_access_writes: regolith::sync::OnceCell::new(),
@@ -713,6 +718,17 @@ where
 
     pub fn document_acp(&self) -> Option<&Arc<dyn acp::DocumentACP>> {
         self.document_acp.get()
+    }
+
+    /// Bind the serve gate the node's pushes, replays and retries ask
+    /// whether a document may be sent to a peer. First call wins.
+    pub fn set_send_gate(&self, gate: Arc<p2p::access::LateBoundServeAcp>) {
+        let _ = self.send_gate.set(gate);
+    }
+
+    /// The serve gate bound by [`Self::set_send_gate`], once it is set.
+    pub fn send_gate(&self) -> Option<&p2p::access::ServeAcp> {
+        self.send_gate.get().and_then(|gate| gate.get())
     }
 
     /// Install the KMS service. First call wins (OnceCell); subsequent calls

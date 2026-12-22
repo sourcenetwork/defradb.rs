@@ -7,6 +7,7 @@ use cid::Cid;
 use defra_core::{is_lens_block, Block as DefraBlock, Signature};
 
 use crate::peer_identity::PeerIdentityResolver;
+use crate::transport::PeerId;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockAcpMeta {
@@ -41,12 +42,54 @@ pub trait BlockClassifier: defra_core::thread_bounds::MaybeSendSync {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait BlockReadGate: defra_core::thread_bounds::MaybeSendSync {
+    /// Whether the blocks `meta` attributes may be sent to the peer that
+    /// proved `identity`: under a policy judged with a relationship log,
+    /// whether that identity holds `share` on one of the documents.
     async fn may_read(&self, identity: &acp::Identity, meta: &BlockAcpMeta) -> bool;
+
+    /// Whether this gate alone decides who is sent the blocks `meta`
+    /// attributes, so that being a registered replicator, or holding a
+    /// rooted grant, sends nothing the gate refuses.
+    fn decides_alone(&self, _meta: &BlockAcpMeta) -> bool {
+        false
+    }
+
+    /// What the gate decides document `doc_id` of `collection_id` by, when
+    /// it alone decides who is sent that document; `None` otherwise.
+    async fn document_meta(&self, _collection_id: &str, _doc_id: &str) -> Option<BlockAcpMeta> {
+        None
+    }
 }
 
 pub struct ServeAcp {
     pub resolver: Arc<dyn PeerIdentityResolver>,
     pub gate: Arc<dyn BlockReadGate>,
+}
+
+impl ServeAcp {
+    /// The identity `peer_id` proves, or anonymous.
+    pub async fn identity_of(&self, peer_id: &PeerId) -> acp::Identity {
+        match self.resolver.resolve(peer_id).await {
+            Some(did) => acp::Identity::Authenticated(did),
+            None => acp::Identity::Anonymous,
+        }
+    }
+
+    /// Whether document `doc_id` of `collection_id` may be pushed to
+    /// `peer_id`: always, unless the gate alone decides who is sent it, and
+    /// then as it decides for the identity the peer proves.
+    pub async fn may_send_document(
+        &self,
+        peer_id: &PeerId,
+        collection_id: &str,
+        doc_id: &str,
+    ) -> bool {
+        let Some(meta) = self.gate.document_meta(collection_id, doc_id).await else {
+            return true;
+        };
+        let identity = self.identity_of(peer_id).await;
+        self.gate.may_read(&identity, &meta).await
+    }
 }
 
 pub struct LateBoundServeAcp(regolith::sync::OnceCell<ServeAcp>);
@@ -68,6 +111,23 @@ impl LateBoundServeAcp {
 
     pub fn get(&self) -> Option<&ServeAcp> {
         self.0.get()
+    }
+
+    /// [`ServeAcp::may_send_document`], or `true` before the gate is bound.
+    pub async fn may_send_document(
+        &self,
+        peer_id: &PeerId,
+        collection_id: &str,
+        doc_id: &str,
+    ) -> bool {
+        match self.get() {
+            Some(serve) => {
+                serve
+                    .may_send_document(peer_id, collection_id, doc_id)
+                    .await
+            }
+            None => true,
+        }
     }
 }
 

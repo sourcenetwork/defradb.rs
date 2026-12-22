@@ -13,6 +13,7 @@ pub mod push_docs_common;
 pub mod push_docs_creator;
 mod push_docs_network;
 pub mod push_docs_replay;
+mod push_docs_share;
 pub mod redriven_sink;
 pub mod replication;
 pub mod replication_ack;

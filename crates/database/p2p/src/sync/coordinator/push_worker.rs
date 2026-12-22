@@ -29,6 +29,8 @@ pub(super) struct PushWorkerContext<T> {
     pub(super) peer_state: Arc<PeerStateTracker>,
     /// The local heads of a scope, read before an ack may clear its marker.
     pub(super) head_provider: Arc<dyn DocumentHeadProvider>,
+    /// Decides whether a document may be pushed to its replicator at all.
+    pub(super) serve_acp: Arc<crate::access::LateBoundServeAcp>,
 }
 
 /// Hand a failed/rejected push to the persisted retry ladder. Losslessly:
@@ -276,6 +278,32 @@ where
             .backlog
             .park_peer_offline(job, Arc::clone(&context.peer_state));
         return JobCompletion::Parked;
+    }
+
+    // A replicator that may not be sent the document under its policy is
+    // sent nothing of it. The head stays owed on the retry ladder, which
+    // sends it once this node's log gives the replicator share.
+    if !job.doc_id.is_empty()
+        && !context
+            .serve_acp
+            .may_send_document(&job.peer_id, &job.collection_id, &job.doc_id)
+            .await
+    {
+        tracing::debug!(
+            peer_id = %job.peer_id,
+            doc_id = %job.doc_id,
+            "Head not pushed: the replicator does not hold share on the document"
+        );
+        report_push_failure(
+            &context.failure_tx,
+            &job.peer_id,
+            job.doc_id.clone(),
+            job.collection_id.clone(),
+            Some(job.root_cid),
+            job.head_priority(),
+        )
+        .await;
+        return JobCompletion::Failed;
     }
 
     // The recorder reads the persisted peer floor, so replay-installed hints

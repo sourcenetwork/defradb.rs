@@ -250,6 +250,7 @@ where
                 send_timeout: push_send_timeout,
                 peer_state: Arc::clone(&peer_state),
                 head_provider: Arc::clone(&head_provider),
+                serve_acp: Arc::clone(&serve_acp),
             }),
             &shutdown,
         );

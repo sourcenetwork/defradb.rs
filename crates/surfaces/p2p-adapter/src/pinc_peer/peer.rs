@@ -216,9 +216,10 @@ where
 
         // Inbound events queue in the endpoint's channel until the handler
         // below drains them, so binding ACP here precedes every merge and serve.
+        database.set_send_gate(Arc::clone(&serve_acp));
         serve_acp.set(ServeAcp {
             resolver: Arc::new(defra_pinc::PincPeerIdentityResolver::new(transport.clone())),
-            gate: DbBlockReadGate::new_arc(Arc::clone(&document_acp)),
+            gate: DbBlockReadGate::for_db(Arc::clone(&document_acp), Arc::clone(&database)),
         });
         coordinator.set_document_acp(Arc::clone(&document_acp));
         replication

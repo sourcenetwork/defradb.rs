@@ -245,6 +245,9 @@ where
     result
 }
 
+/// Why a document was not pushed to a peer that may not be sent it.
+const NOT_SHARED: &str = "not sent: the peer does not hold share on the document here";
+
 #[allow(clippy::too_many_arguments)]
 async fn push_existing_docs_owned<S, T>(
     transport: &T,
@@ -265,6 +268,7 @@ where
     T: P2PTransport,
 {
     let selected = allowlist.is_some();
+    let mut send_check = super::push_docs_share::SendCheck::new(db, peer_id);
     let network = db.network().map_err(|error| error.to_string())?;
     super::push_docs_network::wait_for_peer(&network, transport, peer_id, stop).await?;
 
@@ -431,6 +435,24 @@ where
                 } else {
                     None
                 };
+
+                // A peer that may not be sent the document under its policy
+                // is pushed nothing of it; the document stays owed, so the
+                // retry sends it once this node's log gives the peer share.
+                if !send_check.allows(collection.collection_id(), doc_id).await {
+                    failures.insert(
+                        (col_name.clone(), doc_id.clone()),
+                        NOT_SHARED.to_owned(),
+                    );
+                    if let Some(marker_generation) = marker_generation {
+                        owned_replay_failures.push(OwnedReplayDocumentFailure {
+                            doc_id: doc_id.clone(),
+                            collection_id: collection.collection_id().to_string(),
+                            marker_generation,
+                        });
+                    }
+                    continue 'documents;
+                }
 
                 let waits_for = match waits_for {
                     Some((parent_id, Some(landing))) => Some((parent_id, landing)),
@@ -1215,6 +1237,14 @@ where
                     .map_err(crate::Error::from);
             }
         }
+    }
+    // Still owed: the next retry sends it once this node's log gives the
+    // peer share.
+    if !super::push_docs_share::SendCheck::new(db, peer_id)
+        .allows(collection_id, doc_id)
+        .await
+    {
+        return Err(format!("document {doc_id}: {NOT_SHARED}").into());
     }
     let creator = resolve_push_creator(document_acp, &collection, doc_id, &local_peer_id).await;
     let attempted_heads = heads

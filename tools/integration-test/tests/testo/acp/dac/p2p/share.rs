@@ -1,0 +1,404 @@
+//! `share`: who a document's blocks are sent to. Each node acts as its own
+//! node identity; the owner publishes the same policy and collection on
+//! every node. A replicator is sent a note only while its identity holds
+//! `share` on it in the sender's log; a relay that holds `share` and not
+//! `read` stores and forwards a note it cannot query.
+
+use integration_test::actions::{
+    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
+    ConnectPeers, DeleteDACActorRelationship, GetRelationshipOperations, NewNode,
+    ObserveDocumentBlocks, Request, UpdateDoc, WaitForPeersEvents,
+};
+use integration_test::m;
+use integration_test::scenario::identity::{node_did, NODE_IDENTITY_BASE};
+use integration_test::scenario::{captures, Common, Eventually, Text};
+use integration_test::test_case::TestCase;
+use integration_test::ClientType;
+use serde_json::{json, Value};
+
+/// A policy that names neither `share` nor `decrypt`.
+const POLICY: &str = r#"
+name: notes
+resources:
+- name: note
+  relations:
+  - name: writer
+    types:
+    - actor
+  - name: reader
+    types:
+    - actor
+  permissions:
+  - name: read
+    expr: writer + reader
+  - name: update
+    expr: writer
+  - name: delete
+"#;
+
+/// The same notes, sent to readers and to relays.
+const RELAYED: &str = r#"
+name: notes
+resources:
+- name: note
+  relations:
+  - name: writer
+    types:
+    - actor
+  - name: reader
+    types:
+    - actor
+  - name: relay
+    types:
+    - actor
+  permissions:
+  - name: read
+    expr: writer + reader
+  - name: update
+    expr: writer
+  - name: share
+    expr: reader + relay
+  - name: delete
+"#;
+
+const OWNER: &str = "owner";
+
+/// Each node's identity seed.
+fn seed(node: &str) -> u64 {
+    match node {
+        OWNER => 30,
+        "relay" => 31,
+        "reader" => 32,
+        _ => 33,
+    }
+}
+
+fn on(node: &str) -> Common {
+    Common {
+        node: Some(node.into()),
+        ..Default::default()
+    }
+}
+
+/// `node` acting as its own node identity.
+fn as_node(node: &str) -> Common {
+    Common {
+        identity_seed: Some(NODE_IDENTITY_BASE + seed(node)),
+        ..on(node)
+    }
+}
+
+/// The owner's identity acting on `node`.
+fn as_owner_on(node: &str) -> Common {
+    Common {
+        identity_seed: Some(NODE_IDENTITY_BASE + seed(OWNER)),
+        ..on(node)
+    }
+}
+
+fn eventually(common: Common) -> Common {
+    Common {
+        eventually: Some(Eventually {
+            timeout_millis: Some(90_000),
+            interval_millis: Some(100),
+        }),
+        ..common
+    }
+}
+
+fn start(node: &str) -> Actions {
+    NewNode {
+        node_identity_seed: Some(seed(node)),
+        network: true,
+        with_identity: true,
+        enable_signing: true,
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// The owner publishes `policy` and defines `Notes` on `node`: the same
+/// records, and so the same policy and collection, on every node.
+fn notes_on(node: &str, policy: &str) -> Vec<Actions> {
+    let captured = format!("policy_{node}");
+    vec![
+        AddDACPolicy {
+            policy: policy.into(),
+            expected_data: json!({ "policyID": m::nonempty_string() }),
+            common: Common {
+                capture: captures([(captured.as_str(), "/policyID")]),
+                ..as_owner_on(node)
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Notes @policy(id: ""#),
+                Text::reference(&captured),
+                Text::from(r#"", resource: "note") { text: String }"#),
+            ]),
+            common: as_owner_on(node),
+            ..Default::default()
+        }
+        .into(),
+        WaitForPeersEvents {
+            start: true,
+            common: on(node),
+            ..Default::default()
+        }
+        .into(),
+    ]
+}
+
+/// The nodes, each with the owner's policy and collection.
+fn nodes(names: &[&str], policy: &str) -> Vec<Actions> {
+    let mut actions: Vec<Actions> = names.iter().map(|name| start(name)).collect();
+    for name in names {
+        actions.extend(notes_on(name, policy));
+    }
+    actions
+}
+
+/// The owner adds a note on its node, captured as `name`.
+fn add_note(name: &str, text: &str) -> Actions {
+    AddDoc {
+        collection: "Notes".into(),
+        doc_map: Some(json!({ "text": text })),
+        common: Common {
+            capture: captures([(name, "/docID")]),
+            retry: true,
+            ..as_node(OWNER)
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+fn write(note: &str, text: &str) -> Actions {
+    UpdateDoc {
+        collection: "Notes".into(),
+        doc_id: Text::reference(note),
+        doc_map: json!({ "text": text }),
+        common: Common {
+            retry: true,
+            ..as_node(OWNER)
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+/// The owner grants `relation` on `note` to `node`'s identity.
+fn grant(note: &str, relation: &str, node: &str) -> Actions {
+    AddDACActorRelationship {
+        collection: "Notes".into(),
+        doc_id: Text::reference(note),
+        relation: relation.into(),
+        target_identity_node: Some(node.into()),
+        expected_data: json!({ "existedAlready": false }),
+        common: as_node(OWNER),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn revoke(note: &str, relation: &str, node: &str) -> Actions {
+    DeleteDACActorRelationship {
+        collection: "Notes".into(),
+        doc_id: Text::reference(note),
+        relation: relation.into(),
+        target_identity_seed: Some(NODE_IDENTITY_BASE + seed(node)),
+        expected_data: json!({ "recordFound": true }),
+        common: as_node(OWNER),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn connect(from: &str, to: &str) -> Actions {
+    ConnectPeers {
+        target: to.into(),
+        common: on(from),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn replicate(from: &str, to: &str) -> Actions {
+    AddReplicator {
+        target: to.into(),
+        common: on(from),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `common` reads exactly `texts` among the notes, waiting until it does.
+fn reads(common: Common, texts: &[&str]) -> Actions {
+    let notes: Vec<Value> = texts.iter().map(|text| json!({ "text": text })).collect();
+    Request {
+        request: "query { Notes(order: {text: ASC}) { text } }".into(),
+        expected_data: json!({ "Notes": notes }),
+        common: eventually(common),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `node` holds `count` operations of the policy, waiting until it does.
+fn holds_operations(node: &str, count: u64) -> Actions {
+    GetRelationshipOperations {
+        policy_id: Text::reference(&format!("policy_{node}")),
+        expected_data: json!({ "operations": m::length(count) }),
+        common: eventually(as_owner_on(node)),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// The DIDs of `nodes`' identities, in order.
+fn dids(nodes: &[&str]) -> Value {
+    let mut dids: Vec<String> = nodes.iter().map(|node| node_did(seed(node))).collect();
+    dids.sort();
+    json!(dids)
+}
+
+/// Who holds `read`, `share` and `decrypt` on `note` on `node`.
+fn holders(node: &str, note: &str, read: &[&str], share: &[&str], decrypt: &[&str]) -> Actions {
+    ObserveDocumentBlocks {
+        collection: "Notes".into(),
+        doc_id: Text::reference(note),
+        expected_data: m::object(json!({
+            "holders": { "read": dids(read), "share": dids(share), "decrypt": dids(decrypt) },
+        })),
+        common: eventually(on(node)),
+    }
+    .into()
+}
+
+fn run(actions: Vec<Actions>) {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        without_db: true,
+        client_types: Some(&[ClientType::InProcess]),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// A policy that names neither `share` nor `decrypt` gives both to its
+/// readers and writers, and replicates as before: a reader's node is sent
+/// the notes it reads; once its `reader` is revoked it is sent nothing
+/// more of that note and stays at the text it last held, while a note it
+/// still reads keeps arriving.
+#[test]
+#[mantra_macros::req_test("defra.acp.policy_language.share_decrypt")]
+#[mantra_macros::req_test("defra.wasm.acp.inspect")]
+#[mantra_macros::req_test("defra.acp.exchange.share")]
+fn an_existing_policy_names_its_readers_as_its_sharers() {
+    let mut actions = nodes(&[OWNER, "reader"], POLICY);
+    actions.extend([
+        add_note("a", "a1"),
+        add_note("b", "b1"),
+        grant("a", "reader", "reader"),
+        grant("b", "reader", "reader"),
+        holders(
+            OWNER,
+            "a",
+            &[OWNER, "reader"],
+            &[OWNER, "reader"],
+            &[OWNER, "reader"],
+        ),
+        connect("reader", OWNER),
+        replicate(OWNER, "reader"),
+        reads(as_node("reader"), &["a1", "b1"]),
+        revoke("a", "reader", "reader"),
+        holds_operations("reader", 5),
+        holders("reader", "a", &[OWNER], &[OWNER], &[OWNER]),
+        write("a", "a2"),
+        write("b", "b2"),
+        reads(as_owner_on("reader"), &["a1", "b2"]),
+        reads(as_node("reader"), &["b2"]),
+    ]);
+    run(actions);
+}
+
+/// A registered replicator whose identity holds no `share` is sent nothing
+/// of a note, as it is written or when the replicator is added, while a
+/// note shared with it arrives: the owner itself reads only that one there.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.share")]
+fn a_replicator_without_share_is_sent_nothing() {
+    let mut actions = nodes(&[OWNER, "other"], POLICY);
+    actions.extend([
+        add_note("a", "a1"),
+        connect("other", OWNER),
+        replicate(OWNER, "other"),
+        add_note("b", "b1"),
+        add_note("c", "c1"),
+        grant("c", "reader", "other"),
+        write("a", "a2"),
+        write("c", "c2"),
+        reads(as_owner_on("other"), &["c2"]),
+        reads(as_node(OWNER), &["a2", "b1", "c2"]),
+    ]);
+    run(actions);
+}
+
+/// The owner replicates to a relay, which holds `share` and not `read`; the
+/// relay replicates to a reader the owner never meets. The relay stores the
+/// note and forwards each write, and answers its own identity nothing.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.relay")]
+#[mantra_macros::req_test("defra.acp.exchange.share")]
+fn a_relay_receives_and_forwards_a_note_it_cannot_query() {
+    let mut actions = nodes(&[OWNER, "relay", "reader"], RELAYED);
+    actions.extend([
+        add_note("n", "first"),
+        grant("n", "relay", "relay"),
+        grant("n", "reader", "reader"),
+        connect("relay", OWNER),
+        connect("reader", "relay"),
+        replicate(OWNER, "relay"),
+        replicate("relay", "reader"),
+        reads(as_owner_on("relay"), &["first"]),
+        holders(
+            "relay",
+            "n",
+            &[OWNER, "reader"],
+            &[OWNER, "reader", "relay"],
+            &[OWNER, "reader"],
+        ),
+        reads(as_node("reader"), &["first"]),
+        write("n", "second"),
+        reads(as_node("reader"), &["second"]),
+        reads(as_owner_on("relay"), &["second"]),
+        reads(as_node("relay"), &[]),
+    ]);
+    run(actions);
+}
+
+/// Under `share: reader + relay`, a node that loses `reader` and keeps
+/// `relay` is still sent every write: it holds what the owner holds, and
+/// answers its own identity nothing.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.relay")]
+fn a_node_that_loses_read_and_keeps_share_converges() {
+    let mut actions = nodes(&[OWNER, "relay"], RELAYED);
+    actions.extend([
+        add_note("n", "first"),
+        grant("n", "reader", "relay"),
+        grant("n", "relay", "relay"),
+        connect("relay", OWNER),
+        replicate(OWNER, "relay"),
+        reads(as_node("relay"), &["first"]),
+        revoke("n", "reader", "relay"),
+        holds_operations("relay", 4),
+        write("n", "second"),
+        reads(as_owner_on("relay"), &["second"]),
+        reads(as_node("relay"), &[]),
+    ]);
+    run(actions);
+}

@@ -210,13 +210,14 @@ where
         let peer_str = peer_id.to_string();
         let serve = self.serve_acp.get();
         let mut identity: Option<acp::Identity> = None;
-        let rooted_grant = self
+        let rooted_grant = (self
             .runtime
             .selective_car_access
             .allows_root(peer_id, root_cid)
             || self
                 .has_restart_safe_root_authority(peer_id, root_cid)
-                .await;
+                .await)
+            && self.root_still_sent(peer_id, root_cid).await;
         let granted_cids = if rooted_grant {
             match self
                 .rooted_authorization
@@ -244,6 +245,8 @@ where
             None
         };
 
+        // The blocks of one document share their metadata: decide it once.
+        let mut decided: Vec<(crate::access::BlockAcpMeta, bool)> = Vec::new();
         let candidates = std::mem::take(&mut blocks.blocks)
             .into_iter()
             .map(|(cid, data)| (cid, Some(data), None))
@@ -316,10 +319,12 @@ where
                     {
                         continue;
                     }
-                    if self
-                        .access
-                        .replicators
-                        .is_replicator(&meta.collection_id, &peer_str)
+                    let decides_alone = serve.is_some_and(|serve| serve.gate.decides_alone(&meta));
+                    if !decides_alone
+                        && self
+                            .access
+                            .replicators
+                            .is_replicator(&meta.collection_id, &peer_str)
                     {
                         true
                     } else {
@@ -327,15 +332,17 @@ where
                             continue;
                         };
                         if identity.is_none() {
-                            identity = Some(match serve.resolver.resolve(peer_id).await {
-                                Some(did) => acp::Identity::Authenticated(did),
-                                None => acp::Identity::Anonymous,
-                            });
+                            identity = Some(serve.identity_of(peer_id).await);
                         }
-                        serve
-                            .gate
-                            .may_read(identity.as_ref().expect("identity set"), &meta)
-                            .await
+                        let identity = identity.as_ref().expect("identity set");
+                        match decided.iter().find(|(seen, _)| *seen == meta) {
+                            Some((_, allowed)) => *allowed,
+                            None => {
+                                let allowed = serve.gate.may_read(identity, &meta).await;
+                                decided.push((meta, allowed));
+                                allowed
+                            }
+                        }
                     }
                 }
             };
@@ -381,10 +388,15 @@ where
         // are valid head-hint scopes. The exact root and the reachability walk
         // below constrain the capability; requiring a document ID here would
         // strand every durably registered collection obligation after restart.
-        let configured_replicator = self
-            .authorizer
-            .peer_authorized_for_collection(peer_id.as_str(), &meta.collection_id)
-            .await;
+        let decides_alone = self
+            .serve_acp
+            .get()
+            .is_some_and(|serve| serve.gate.decides_alone(&meta));
+        let configured_replicator = !decides_alone
+            && self
+                .authorizer
+                .peer_authorized_for_collection(peer_id.as_str(), &meta.collection_id)
+                .await;
         // Match Go's block-serving filter: a durable replicator grant is a
         // complete authorization decision. Do not delay a CAR response behind
         // the optional reverse identity challenge when this branch already
@@ -405,10 +417,7 @@ where
         // durable ACP boundary using the root's document/collection metadata,
         // exactly as Go's per-block serving filter does.
         let acp_authorized = if let Some(serve) = self.serve_acp.get() {
-            let identity = match serve.resolver.resolve(peer_id).await {
-                Some(did) => acp::Identity::Authenticated(did),
-                None => acp::Identity::Anonymous,
-            };
+            let identity = serve.identity_of(peer_id).await;
             serve.gate.may_read(&identity, &meta).await
         } else {
             false
@@ -429,6 +438,24 @@ where
             );
         }
         acp_authorized
+    }
+
+    /// Whether a rooted grant on `root_cid` still sends the root's blocks to
+    /// `peer_id`: unless the serve gate alone decides who is sent the root's
+    /// document, and refuses this peer. A grant made when the push was
+    /// decided can outlive the peer's `share`.
+    async fn root_still_sent(&self, peer_id: &PeerId, root_cid: &Cid) -> bool {
+        let Some(serve) = self.serve_acp.get() else {
+            return true;
+        };
+        let Some(meta) = self.root_authorization_meta(root_cid).await else {
+            return true;
+        };
+        if !serve.gate.decides_alone(&meta) {
+            return true;
+        }
+        let identity = serve.identity_of(peer_id).await;
+        serve.gate.may_read(&identity, &meta).await
     }
 
     /// Attribute the requested root for restart-safe authority. An oversized
