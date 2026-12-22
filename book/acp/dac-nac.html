@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-abcfe43b.js";
+            window.path_to_searchindex_js = "../searchindex-0c96e498.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -231,7 +231,9 @@ node’s own identity passes every check.</p>
 <p>Two properties worth knowing:</p>
 <ul>
 <li><strong>While temporarily disabled, nothing is gated but NAC itself is frozen</strong>: every node
-operation is allowed, as when NAC is not configured, but adding or removing NAC
+operation is allowed, as when NAC is not configured, except managing the node over P2P,
+which is refused outside development mode because any peer can make up an identity
+(<code>defra.net.management_channel.nac_off</code>). Adding or removing NAC
 relationships is refused, even for the node’s own identity (<code>operation requires ACP, but ACP not available</code>, <code>go.acp.nac.relationship.add</code>, <code>go.acp.nac.relationship.delete</code>),
 and re-enabling still needs <code>re-enable-nac</code> (<code>go.acp.nac.lifecycle.disable</code>,
 <code>go.acp.nac.lifecycle.re-enable</code>). A disabled NAC that still accepted relationship
