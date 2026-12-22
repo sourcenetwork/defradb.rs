@@ -1,7 +1,8 @@
 //! The sweep: removes the rows of every view generation that is neither
 //! served nor building, a replaced, failed or abandoned build's, with the
 //! local keys that generation holds (its position keys `d/vi/`, group heads
-//! `h/vh/` and entry count `h/vn/`), a bounded page per transaction
+//! `h/vh/`, entry count `h/vn/` and view-level tree root `h/vp/`, whose
+//! nodes the prolly-node reclaim then drops), a bounded page per transaction
 //! (`defra.view.gc.replaced_output`).
 //!
 //! A page reads each view's `h/vg/` with a validated get, so a switch that
@@ -15,7 +16,7 @@ use datastore::NamespaceView;
 use storage::corekv::IterOptions;
 use storage::keys::datastore::ViewCacheKey;
 use storage::keys::utils::decode_uvarint_ascending;
-use storage::keys::view::{ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey};
+use storage::keys::view::{ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewTreeRootKey};
 
 use super::record::{read_record, GenerationRecord};
 use crate::error::Result;
@@ -110,14 +111,17 @@ enum Family {
     GroupHeads,
     /// Entry counts, `h/vn/`, one key per generation.
     EntryCounts,
+    /// View-level tree roots, `h/vp/`, one key per generation.
+    TreeRoots,
 }
 
 impl Family {
-    const ALL: [Family; 4] = [
+    const ALL: [Family; 5] = [
         Family::Rows,
         Family::Positions,
         Family::GroupHeads,
         Family::EntryCounts,
+        Family::TreeRoots,
     ];
 
     fn tag(self) -> u8 {
@@ -125,7 +129,7 @@ impl Family {
             .iter()
             .position(|family| *family == self)
             .and_then(|tag| u8::try_from(tag).ok())
-            .expect("four families")
+            .expect("five families")
     }
 
     fn of_tag(tag: u8) -> Option<Self> {
@@ -137,7 +141,10 @@ impl Family {
     }
 
     fn in_headstore(self) -> bool {
-        matches!(self, Family::GroupHeads | Family::EntryCounts)
+        matches!(
+            self,
+            Family::GroupHeads | Family::EntryCounts | Family::TreeRoots
+        )
     }
 
     fn prefix(self) -> Vec<u8> {
@@ -146,6 +153,7 @@ impl Family {
             Family::Positions => ViewPositionKey::START.to_vec(),
             Family::GroupHeads => ViewGroupHeadKey::START.to_vec(),
             Family::EntryCounts => ViewEntryCountKey::START.to_vec(),
+            Family::TreeRoots => ViewTreeRootKey::START.to_vec(),
         }
     }
 
@@ -163,6 +171,9 @@ impl Family {
             Family::EntryCounts => {
                 ViewEntryCountKey::parse(key).map(|key| (key.view_collection, key.generation))?
             }
+            Family::TreeRoots => {
+                ViewTreeRootKey::parse(key).map(|key| (key.view_collection, key.generation))?
+            }
         };
         Some(RowPlace {
             view,
@@ -178,7 +189,7 @@ impl Family {
             Family::Rows => ViewCacheKey::generation_prefix(view, generation),
             Family::Positions => ViewPositionKey::generation_prefix(view, generation),
             Family::GroupHeads => ViewGroupHeadKey::generation_prefix(view, generation),
-            Family::EntryCounts => return None,
+            Family::EntryCounts | Family::TreeRoots => return None,
         };
         if let Some(separator) = past.last_mut() {
             *separator += 1;
