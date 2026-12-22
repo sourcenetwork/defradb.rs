@@ -39,7 +39,10 @@ never happen:
 - the decision reading anything but the node's own definitions;
 - two checks of the same definitions naming different sources;
 - a version admitted by a node on which the view is not eligible, because only the sender
-  checked.
+  checked;
+- a node that maintains the view taking another node's version of it while admission on
+  maintaining nodes is not built: until then only a view-only peer takes versions from peers
+  (`defra.view.sync.admission.maintained_refusal`).
 
 The proofs:
 - `eligible_iff`: the rule, as the issue states it;
@@ -60,12 +63,13 @@ The proofs:
   RED witness `red_send_only_check_admits_ineligible`: with the check on the sender only, a
   receiver whose source has a policy admits a version of a view not eligible on it;
 - `receive_take_needs_all`, `receive_ineligible_never_taken`, `receive_maintained_never_taken`,
-  `receive_invalid_last`: the receive gate's verdict, with its refusals in the order the user
+  `receive_invalid_last`, `receive_precedence`: the receive gate's verdict, with its refusals in the order the user
   chose: a view not held here is not served, a held view not eligible here is not syncable, a
   view this node maintains takes no other node's versions yet (only a view-only peer takes
   versions until admission on maintaining nodes is built), then the pushed definition must be
   served or building, and last the pushed blocks must be valid, since checking a header needs
-  its view definition.
+  its view definition. `receive_precedence` pins that order: each verdict is given exactly
+  when every check before it passes.
 
 Rust this stands for:
 - `crates/foundation/schema/src/definition_validation/global_validators.rs`
@@ -605,11 +609,13 @@ def receive (held eligibleHere maintained servedOrBuilding valid : Bool) : Verdi
   -- Maintained here: this node serves only the versions it writes, until admission on
   -- maintaining nodes is built.
   else if maintained then .maintainedHere
-  -- Eligible, but the pushed definition is not the one served or being built.
+  -- Eligible and not maintained here, but the pushed definition is not the one served or
+  -- being built.
   else if !servedOrBuilding then .notServed
-  -- Served, but a block it carries is invalid: the whole push is refused.
+  -- Eligible, not maintained here and served, but a block it carries is invalid: the whole
+  -- push is refused.
   else if !valid then .invalid
-  -- Eligible, served and valid: take it.
+  -- Eligible, not maintained here, served and valid: take it.
   else .take
 
 -- A push is taken only when the view is held and eligible here, not maintained here, its
@@ -635,5 +641,20 @@ theorem receive_invalid_last (held e m s v : Bool) (h : receive held e m s v = .
     held = true ∧ e = true ∧ m = false ∧ s = true ∧ v = false := by
   -- Every combination, checked.
   cases held <;> cases e <;> cases m <;> cases s <;> cases v <;> simp_all [receive]
+
+-- The refusals come in one fixed order, and the first that applies is the answer: a view not
+-- held is not served whatever else holds; a held view not eligible here is not syncable,
+-- even on a node that maintains it or for a definition it does not serve; a held, eligible
+-- view maintained here is refused for that, even for a definition it does not serve or an
+-- invalid block; only then come the definition and, last, the blocks.
+theorem receive_precedence (e m s v : Bool) :
+    receive false e m s v = .notServed ∧
+      receive true false m s v = .notSyncable ∧
+      receive true true true s v = .maintainedHere ∧
+      receive true true false false v = .notServed ∧
+      receive true true false true false = .invalid ∧
+      receive true true false true true = .take := by
+  -- Every combination, checked.
+  cases e <;> cases m <;> cases s <;> cases v <;> simp [receive]
 
 end ViewEligibilityRule
