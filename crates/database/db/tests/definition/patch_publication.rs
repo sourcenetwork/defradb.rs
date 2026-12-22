@@ -167,3 +167,34 @@ fn a_rename_carries_an_index_to_the_new_name() {
     })
     .unwrap()
 }
+
+/// A transaction that stages a binding and aborts before it publishes it
+/// leaves the entry another transaction published for the collection.
+#[test]
+fn an_abort_before_publishing_leaves_another_transactions_binding() {
+    workers::block_on(async {
+        let db = std::sync::Arc::new(
+            crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap(),
+        );
+        let users = db
+            .add_collection(
+                &defra_core::RequestContext::ambient(),
+                r#"type Users @governed(root: "users-root") { name: String }"#,
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        let foreign = schema::PolicyDescription::new("foreign", "users");
+        db.binding_policies
+            .insert(users.collection_id.clone(), foreign.clone());
+        let mut binds = users.clone();
+        binds.policy = Some(schema::PolicyDescription::new("mine", "users"));
+
+        let txn = db.new_txn(false).await.unwrap();
+        db.stage_pending_binding(&txn, &binds).unwrap();
+        txn.discard().unwrap();
+
+        assert_eq!(db.binding_policies.get(&users.collection_id), Some(foreign));
+    })
+    .unwrap();
+}

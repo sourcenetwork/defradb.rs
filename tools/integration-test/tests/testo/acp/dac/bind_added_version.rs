@@ -145,7 +145,8 @@ fn an_inactive_added_version_cannot_bind_a_policy() {
 
 /// An active added version registers the retained documents when it binds the
 /// policy: the identity that did not create them reads none, and the binder
-/// still reads its own.
+/// still reads its own. It retires the version it copies, so the collection
+/// has one active version and patches again.
 #[test]
 #[mantra_macros::req_test("defra.acp.bind_existing")]
 fn an_added_active_version_binding_a_policy_protects_the_retained_documents() {
@@ -163,6 +164,20 @@ fn an_added_active_version_binding_a_policy_protects_the_retained_documents() {
         )
         .into(),
         read(3, json!({ "Users": [] })).into(),
+        // The added version is the only active `Users` version, so the
+        // collection can be patched again.
+        PatchCollection {
+            patch: r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"extra","Kind":11}}]"#
+                .into(),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        read(
+            1,
+            json!({ "Users": [{ "_docID": m::r("doc"), "name": "Alice" }] }),
+        )
+        .into(),
     ]);
     TestCase {
         client_types: Some(CLIENTS),
