@@ -526,15 +526,11 @@ impl Indexable<'_> {
 
     /// Whether the metric can rank this vector at all.
     fn has_direction(&self, metric: Metric) -> bool {
-        if metric != Metric::Cosine {
-            return true;
+        match self {
+            Indexable::Narrow(v) => metric.has_direction(v),
+            Indexable::Wide(v) => metric.has_direction(v),
+            Indexable::Integral(v) => metric.has_direction(v),
         }
-        let squared = match self {
-            Indexable::Narrow(v) => defra_core::vector::squared_norm(v),
-            Indexable::Wide(v) => defra_core::vector::squared_norm(v),
-            Indexable::Integral(v) => defra_core::vector::squared_norm(v),
-        };
-        squared.is_finite() && squared >= defra_core::vector::NORM_THRESHOLD
     }
 
     fn prepare(&self, metric: Metric) -> Vec<f32> {

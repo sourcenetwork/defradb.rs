@@ -435,6 +435,12 @@ fn rerank_latency() {
         let version = Arc::new(collection.schema().clone());
         let short_id = version.resolved_root_id();
         let desc = collection.schema().indexes[0].clone();
+        // A code is one byte per subquantizer, however many the width resolves to.
+        let code_len = desc
+            .vector()
+            .and_then(|vector| vector.diskann.as_ref())
+            .expect("a DiskANN index")
+            .resolved_m(dimensions);
         let (vectors, queries) = corpus(dimensions, documents, rounds);
         populate(&db, &version, &vectors).await;
         settle(&db).await;
@@ -442,7 +448,7 @@ fn rerank_latency() {
         let txn = db.new_txn(true).await.unwrap();
         let data = txn.datastore().unwrap();
         println!("-- codes-only layout");
-        kind_breakdown(&data, short_id, documents, dimensions / 8).await;
+        kind_breakdown(&data, short_id, documents, code_len).await;
         drop(data);
         txn.force_discard().unwrap();
 
@@ -457,7 +463,7 @@ fn rerank_latency() {
         let txn = db.new_txn(true).await.unwrap();
         let data = txn.datastore().unwrap();
         println!("-- vectors-in-nodes layout");
-        kind_breakdown(&data, short_id, documents, dimensions / 8).await;
+        kind_breakdown(&data, short_id, documents, code_len).await;
         drop(data);
         txn.force_discard().unwrap();
         let _ = time_searches(&db, &index, &queries[..20.min(rounds)]).await;
