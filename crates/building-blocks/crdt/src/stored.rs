@@ -162,6 +162,31 @@ impl Part<'_> {
         Some(value)
     }
 
+    /// Whether the part reads as a value in a document: its kind is one the
+    /// node has, and its state is not a nil. An empty state, and a legacy CBOR
+    /// null in a kind that reads CBOR, are nils without decoding the state. A
+    /// JSON state is a frontier, and one whose edits delete the root is a nil
+    /// too, which only reading it shows. A custom kind's state is read by its
+    /// CRDT, since its nonempty state can materialize to a nil as well.
+    pub fn reads_as_value<R>(self, crdts: &R) -> bool
+    where
+        R: PartCrdts + ?Sized,
+    {
+        let Some(crdt) = crdts.part_crdt(self.kind).registered() else {
+            return false;
+        };
+        if self.value.is_empty() {
+            return false;
+        }
+        match self.kind {
+            ValueKind::Lww | ValueKind::Text => self.value != [0xf6],
+            ValueKind::Json | ValueKind::Custom(_) => {
+                !matches!(crdt.materialize(self), Some(value) if value.is_nil())
+            }
+            _ => true,
+        }
+    }
+
     /// The part as an owned field, its bytes copied.
     pub fn to_field(self) -> StoredField {
         StoredField {
@@ -255,6 +280,31 @@ impl<'a> StoredParts<'a> {
         R: PartCrdts + ?Sized,
     {
         materialize(self.fields.values().copied(), collection, crdts)
+    }
+
+    /// [`materialize`](Self::materialize), decoding only the fields `keep`
+    /// accepts. The fields it leaves are counted on the document
+    /// ([`Document::unread_fields`]) when they would have read as a value.
+    pub fn materialize_where<C, R, K>(&self, collection: C, crdts: &R, keep: K) -> Option<Document>
+    where
+        C: Into<Arc<CollectionVersion>>,
+        R: PartCrdts + ?Sized,
+        K: KeepField,
+    {
+        let mut unread = 0;
+        let mut doc = materialize(
+            self.fields.values().copied().filter(|part| {
+                let kept = keep(part.name);
+                if !kept && part.reads_as_value(crdts) {
+                    unread += 1;
+                }
+                kept
+            }),
+            collection,
+            crdts,
+        )?;
+        doc.set_unread_fields(unread);
+        Some(doc)
     }
 
     /// The value as an owned document, every part's bytes copied.
@@ -460,6 +510,37 @@ where
     (if StoredDocument::is_field_format(bytes) {
         StoredParts::decode_inner(bytes, false)
             .and_then(|parts| parts.materialize(collection, crdts))
+            .ok_or_else(|| Error::CborDecode("invalid local document value".into()))
+    } else {
+        Document::from_cbor(bytes, collection)
+    })
+    .map_err(Into::into)
+}
+
+/// Decides, from a field's name, whether a projected read decodes it.
+pub trait KeepField: Fn(&str) -> bool {}
+
+impl<F> KeepField for F where F: Fn(&str) -> bool {}
+
+/// [`document_from_storage`] decoding only the fields `keep` accepts, when
+/// given. A legacy whole-CBOR value is always read whole.
+pub fn document_from_storage_projected<C, R, K>(
+    bytes: &[u8],
+    collection: C,
+    crdts: &R,
+    keep: Option<K>,
+) -> crate::Result<Document>
+where
+    C: Into<Arc<CollectionVersion>>,
+    R: PartCrdts + ?Sized,
+    K: KeepField,
+{
+    let Some(keep) = keep else {
+        return document_from_storage(bytes, collection, crdts);
+    };
+    (if StoredDocument::is_field_format(bytes) {
+        StoredParts::decode_inner(bytes, false)
+            .and_then(|parts| parts.materialize_where(collection, crdts, keep))
             .ok_or_else(|| Error::CborDecode("invalid local document value".into()))
     } else {
         Document::from_cbor(bytes, collection)
