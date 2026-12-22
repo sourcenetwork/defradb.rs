@@ -9,6 +9,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use integration_test::USER_ACP_POLICY;
 use serde_json::{json, Value};
 
@@ -19,6 +20,15 @@ const BOB: u64 = 2;
 
 /// Every query uses the dot-product direction of `[1, 0, 0]`.
 const VECTOR: &str = "[1, 0, 0]";
+
+/// The scenarios of this file cover behaviour of ours: the vector index routing
+/// a protected similarity query, and its explain. Go routes none of it, so they
+/// run on every client but go-http.
+fn protected_case(actions: Vec<Actions>) -> TestCase {
+    let mut case = TestCase::from_actions(actions);
+    case.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
+    case
+}
 
 /// The notes under a flat (exact) index, the default shape.
 fn notes() -> Vec<Actions> {
@@ -250,7 +260,7 @@ fn a_protected_page_is_the_readers_nearest_notes() {
         )
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    protected_case(actions).execute();
 }
 
 #[test]
@@ -281,7 +291,7 @@ fn a_revoked_grant_leaves_the_page_at_the_next_query() {
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    protected_case(actions).execute();
 }
 
 #[test]
@@ -310,7 +320,7 @@ fn a_protected_page_after_an_offset_is_the_readers_next_rows() {
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    protected_case(actions).execute();
 }
 
 #[test]
@@ -335,7 +345,7 @@ fn a_page_wider_than_the_readers_rows_comes_from_the_collection_read() {
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    protected_case(actions).execute();
 }
 
 /// A note with no vector is never in the index, so only the collection read
@@ -379,7 +389,7 @@ fn a_protected_fallback_returns_a_readable_note_the_index_never_held() {
         }
         .into(),
     );
-    TestCase::from_actions(actions).execute();
+    protected_case(actions).execute();
 }
 
 #[test]
@@ -406,7 +416,7 @@ fn an_hnsw_index_returns_the_same_page_as_the_exhaustive_scan() {
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    protected_case(actions).execute();
 }
 
 #[test]
@@ -444,7 +454,7 @@ fn an_anonymous_explain_reveals_nothing_about_hidden_documents() {
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    protected_case(actions).execute();
 }
 
 /// The app read validator half of the requirement: a node whose validator
@@ -655,7 +665,7 @@ fn a_protected_root_join_drains_without_waiting_on_a_hidden_page() {
         }
         .into(),
     );
-    TestCase::from_actions(actions).execute();
+    protected_case(actions).execute();
 }
 
 /// A `_join` selection reads the protected root through a general join, which
@@ -728,7 +738,7 @@ fn a_joined_explain_counts_only_the_rows_the_reader_may_read() {
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    protected_case(actions).execute();
 }
 
 /// What a reader's execute explain reports for a routed similarity query whose
@@ -814,7 +824,7 @@ fn fallen_back_explain(hidden: usize, public: usize) -> TestCase {
         }
         .into(),
     );
-    TestCase::from_actions(actions)
+    protected_case(actions)
 }
 
 #[test]
@@ -922,7 +932,7 @@ fn point_read_explain(hidden: usize) -> TestCase {
         }
         .into(),
     );
-    TestCase::from_actions(actions)
+    protected_case(actions)
 }
 
 #[test]
