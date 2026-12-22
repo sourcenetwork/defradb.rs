@@ -53,18 +53,34 @@
 \* keeping their order and equalities (Norm). Versions of different
 \* definitions are never compared, so sharing one numbering is harmless.
 \*
-\* Code it models (planned code is marked so; the rest exists today and changes):
+\* Code it models (planned code is marked so; the rest exists today):
 \*   crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta
 \*                                                    (a synced definition arrives inactive)
 \*   crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version (activation)
-\*   crates/database/db/src/view/ops.rs               DB::refresh_views (refresh on a view-only peer)
+\*   crates/database/db/src/view/ops.rs               DB::refresh_views (refresh on a view-only peer,
+\*                                                    waiting through DB::wait_view_switches)
+\*   crates/database/db/src/view/switch.rs            DB::start_view_switch (SwitchTo, Refresh: one
+\*                                                    transaction that starts or joins the switch)
+\*   crates/database/views/src/generation/switch.rs   start_switch (latest wins, a refresh joins),
+\*                                                    complete_switch (SwitchRead/SwitchCommit: one
+\*                                                    validated write of h/vg/)
+\*   crates/database/views/src/generation/record.rs   GenerationRecord (h/vg/, with each generation's role)
+\*   crates/database/views/src/sync/admit.rs          admit_versions (AdmitRead/AdmitCommit: validated
+\*                                                    admission of a pulled version)
+\*   crates/database/db/src/view/switch_run.rs        DB::complete_view_switch (the switch transaction),
+\*                                                    DB::view_switch_local (the building generation's
+\*                                                    tree, so every snapshot entry it lacks is fetched),
+\*                                                    DB::set_view_switch_status (the listing's Reason
+\*                                                    and Pending)
+\*   crates/surfaces/p2p-adapter/src/view_pull/switch.rs SwitchPull (the single-flight loop at the
+\*                                                    edge: Follow, Attempt, Tick, Interrupt, its capped
+\*                                                    jittered backoff, the wake a start or join sends)
+\*   crates/surfaces/p2p-adapter/src/view_pull/puller.rs ViewPuller::pull_switch (one attempt: the
+\*                                                    answered snapshot, Covered as PeerPull::complete)
+\*   crates/building-blocks/telemetry/src/view_switch.rs set_view_switch_pending (the gauge
+\*                                                    defradb.view.switch.pending)
 \*   crates/database/p2p/src/sync/receive_gate.rs     ArrivalRefusal (a push under a definition not served)
 \* Planned code, named by module path as no file exists yet:
-\*   planned: db::view::generation::record::ViewGenerationRecord (h/vg/)
-\*   planned: db::view::generation::switch::switch_to_pulled (the completion test and the switch)
-\*   planned: db::view::sync::admit::admit_pulled_version (validated admission of a pulled version)
-\*   planned: p2p_adapter::view_sync::switch_pull::SwitchPull (the single-flight retry loop at the
-\*            edge, its backoff, the defradb.view.switch.pending gauge)
 \*   planned: db::view::generation::sweep::sweep_generation
 EXTENDS Naturals, Integers, FiniteSets
 

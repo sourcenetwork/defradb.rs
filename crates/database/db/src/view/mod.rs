@@ -12,6 +12,8 @@ mod output;
 mod paged;
 mod pull;
 mod switch;
+mod switch_run;
 
 pub use client::ViewError;
 pub use pull::{LocalTree, PulledView};
+pub use switch_run::{RunningSwitch, ViewSwitchDriver};

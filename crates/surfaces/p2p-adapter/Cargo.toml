@@ -41,6 +41,7 @@ query = { path = "../../engine/query", optional = true }
 replication-filter = { path = "../../database/replication-filter", optional = true }
 schema = { path = "../../foundation/schema", optional = true }
 storage = { path = "../../engine/storage", optional = true }
+telemetry = { path = "../../building-blocks/telemetry", optional = true }
 views = { path = "../../database/views", optional = true }
 
 bytes = { workspace = true, optional = true }
@@ -104,6 +105,7 @@ pinc = [
     "dep:serde_ipld_dagcbor",
     "dep:sha2",
     "dep:storage",
+    "dep:telemetry",
     "dep:tracing",
     "dep:views",
     "dep:web-time",

@@ -12,6 +12,7 @@
 
 mod puller;
 mod source;
+mod switch;
 
 use std::sync::Arc;
 
@@ -22,6 +23,7 @@ use p2p::message::{ViewPullAnswer, ViewPullRequest};
 
 pub use puller::{PeerPull, ViewPuller};
 pub use source::ViewPullSource;
+pub use switch::SwitchPull;
 
 /// The view pull's stream tag.
 pub const VIEW_PULL_TAG: &[u8] = b"/defra/view-pull/1";

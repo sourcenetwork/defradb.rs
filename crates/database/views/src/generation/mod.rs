@@ -4,12 +4,13 @@
 
 mod build;
 mod record;
+mod switch;
 
 pub use build::{
     abandon_build, activate, building_record, complete_build, delete_generation_rows, fail_build,
-    owes_build, pages, start_build, start_switch, truncate, write_page, SwitchStart,
-    PAGE_MAX_BYTES, PAGE_MAX_ROWS,
+    owes_build, pages, start_build, truncate, write_page, PAGE_MAX_BYTES, PAGE_MAX_ROWS,
 };
 pub use record::{
     delete_record, read_record, serving_generation, write_record, Generation, GenerationRecord,
 };
+pub use switch::{complete_switch, running_switch, start_switch, switch_abandoned, SwitchStart};

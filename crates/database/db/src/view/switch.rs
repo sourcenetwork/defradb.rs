@@ -1,9 +1,9 @@
 //! A build on a view-only peer: a switch (`defra.view.sync.view_only.role`,
 //! `defra.view.sync.view_only.switch`). The role is decided in the
 //! transaction that starts the build, from the definitions this node holds;
-//! a switch never runs the view's query. Its full pull is #4708's: here it
-//! starts, is listed with what it waits on, and the view keeps serving what
-//! it served.
+//! a switch never runs the view's query. Here it starts, is listed with what
+//! it waits on, and the view keeps serving what it served; once it commits,
+//! the network edge's pull loop fills and completes it (`switch_run`).
 
 use std::sync::Arc;
 
@@ -72,6 +72,7 @@ impl crate::database::DB {
         let started =
             views::generation::start_switch(&headstore, &datastore, view.root_id, generation)
                 .await?;
+        self.on_switch_committed(txn, view, started.generation())?;
         let SwitchStart::Started(id) = started else {
             return Ok(());
         };
@@ -107,6 +108,34 @@ impl crate::database::DB {
                 bus.publish(events::Message::action_execution(execution));
             })))?;
         }
+        Ok(())
+    }
+
+    /// Once `txn` commits, records the switch filling `generation` of `view`
+    /// as running, so a refresh can wait on it, and has the network edge's
+    /// pull loop run it.
+    fn on_switch_committed(
+        self: &Arc<Self>,
+        txn: &LentTxn,
+        view: &CollectionVersion,
+        generation: u64,
+    ) -> Result<()> {
+        let db = Arc::clone(self);
+        let replaced = views::Error::Abandoned {
+            view: view.name.clone(),
+            reason: views::AbandonReason::Activated(view.version_id.clone()),
+        }
+        .to_string();
+        let (id, definition, root) = (
+            view.collection_id.clone(),
+            view.version_id.clone(),
+            view.root_id,
+        );
+        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+            db.view_switches
+                .started(&id, generation, &definition, &replaced);
+            db.drive_view_switch(root);
+        })))?;
         Ok(())
     }
 }

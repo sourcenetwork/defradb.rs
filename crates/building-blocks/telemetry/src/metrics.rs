@@ -528,6 +528,7 @@ pub(crate) fn install(provider: &opentelemetry_sdk::metrics::SdkMeterProvider) -
     });
 
     crate::engine_tickers::register(&meter);
+    crate::view_switch::register(&meter);
 
     let installation = NEXT_INSTALLATION.fetch_add(1, Ordering::Relaxed) + 1;
     let registry = INSTRUMENTS.get_or_init_racy(|| Atom::new(Vec::new()));

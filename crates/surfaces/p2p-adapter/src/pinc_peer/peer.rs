@@ -363,6 +363,10 @@ impl PincPeer {
             transport.clone(),
             transport.message_signer(),
         ));
+        let switch_pull = crate::view_pull::SwitchPull::new(Arc::clone(&view_puller), edge.clone());
+        if let Err(error) = database.set_view_switch_driver(Arc::new(switch_pull)).await {
+            tracing::warn!(%error, "could not resume the view switches that run");
+        }
         let mut adapter = PincP2PAdapter::with_full_context(
             transport.clone(),
             Arc::clone(&coordinator),
