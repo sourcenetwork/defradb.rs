@@ -51,8 +51,9 @@ fn refused(bytes: &[u8]) -> ViewBlockError {
 
 /// Two parents whose binary order differs from their base32 string order.
 fn two_parents() -> (Cid, Cid) {
-    let (a, b) = (cid(1), cid(200));
+    let (a, b) = (cid(1), cid(26));
     assert!(a.to_bytes() < b.to_bytes());
+    assert!(a.to_string() > b.to_string());
     (a, b)
 }
 
@@ -113,6 +114,8 @@ fn parents_sort_by_binary_bytes_not_strings() {
     let sorted = crate::view_block::sort_parents(&parents);
     let bytes: Vec<Vec<u8>> = sorted.iter().map(Cid::to_bytes).collect();
     assert!(bytes.windows(2).all(|pair| pair[0] < pair[1]));
+    let strings: Vec<String> = sorted.iter().map(Cid::to_string).collect();
+    assert!(!strings.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
 #[test]
