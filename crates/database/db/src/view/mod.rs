@@ -13,6 +13,7 @@ mod paged;
 mod pull;
 mod switch;
 mod switch_run;
+mod sync_eligibility;
 
 pub use client::ViewError;
 pub use pull::{LocalTree, PulledView};

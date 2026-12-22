@@ -5,7 +5,7 @@
 
 use crate::database::action::ActionExecutionLease;
 use crate::error::{Error, Result};
-use crate::txn::LentTxn;
+use crate::txn::DbTxn;
 use rapidhash::RapidHashSet;
 use schema::CollectionSelector;
 use schema::CollectionVersion;
@@ -69,7 +69,7 @@ pub(crate) async fn owns_refresh(
             == generation)
 }
 
-pub(super) async fn registered_version_ids(txn: &LentTxn) -> Result<RapidHashSet<String>> {
+pub(super) async fn registered_version_ids(txn: &DbTxn) -> Result<RapidHashSet<String>> {
     let systemstore = txn.systemstore()?;
     let registered = crate::collection::ops::registered_collection_names(&systemstore).await?;
     Ok(registered.values().cloned().collect())

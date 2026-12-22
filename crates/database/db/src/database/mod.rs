@@ -488,6 +488,8 @@ pub struct DB {
     /// What runs switches' pulls, once the network edge has set it.
     pub(crate) view_switch_driver:
         regolith::sync::Atom<Option<Arc<dyn crate::view::ViewSwitchDriver>>>,
+    /// Each view's last seen cause not to sync, so becoming ineligible logs once.
+    pub(crate) view_sync_watch: views::eligibility::SyncWatch,
     /// Names one live ACP cleanup so stale durable claims cannot be mistaken
     /// for it.
     replication_runtime: Arc<replication::ReplicationRuntime>,
@@ -671,6 +673,7 @@ impl DB {
             view_builds: views::queue::BuildQueue::new(),
             view_switches: views::switch_wait::SwitchWaits::new(),
             view_switch_driver: regolith::sync::Atom::new(None),
+            view_sync_watch: views::eligibility::SyncWatch::default(),
             replication_runtime: Arc::default(),
         })
     }

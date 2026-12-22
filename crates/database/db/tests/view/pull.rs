@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use cid::Cid;
-use db::{AutoCommitMutator, DB};
+use db::{AutoCommitMutator, CollectionSelector, DB};
 use defra_core::block::generate_cid_from_bytes;
 use defra_core::view_block::{GroupHeader, ViewItem};
 use document::Document;
@@ -15,7 +15,7 @@ use query::mutator::DocMutator;
 use schema::CollectionVersion;
 use serde_json::Value;
 use storage::RegolithStore;
-use views::sync::{Admitted, Assembly, Refusal};
+use views::sync::{Admitted, Assembly, ReceivedVersion, Refusal};
 
 const USERS: &str = "type Users { name: String }";
 
@@ -52,6 +52,38 @@ async fn add_user(db: &Arc<DB>, name: &str) {
         .unwrap();
 }
 
+/// A view-only peer of the view: a node that built the view over an empty
+/// `Users`, then dropped `Users`, so its refresh is a switch and it takes
+/// other nodes' versions (`defra.view.sync.admission.maintained_refusal`).
+async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
+    let (db, view) = node(&[]).await;
+    db.delete_collection("Users").await.unwrap();
+    db.refresh_views(CollectionSelector::all()).await.unwrap();
+    assert!(
+        !db.view_to_pull("UserView")
+            .await
+            .unwrap()
+            .unwrap()
+            .maintained_here
+    );
+    (db, view)
+}
+
+/// The view-level tree of the generation `db` serves, as its answer to a
+/// pull walks it.
+async fn served_tree(db: &DB, view: &CollectionVersion) -> (prolly::MemStore, prolly::Tree) {
+    let txn = db.new_txn(true).await.unwrap();
+    let generation = views::generation::serving_generation(&txn.headstore().unwrap(), view.root_id)
+        .await
+        .unwrap()
+        .expect("the responder serves a generation");
+    let tree = views::tree::build_in_memory(&txn.datastore().unwrap(), view.root_id, generation)
+        .await
+        .unwrap();
+    let _ = txn.discard();
+    tree
+}
+
 /// Every name the view serves, sorted.
 async fn served(db: &DB, view: &CollectionVersion) -> Vec<String> {
     let txn = db.new_txn(true).await.unwrap();
@@ -79,9 +111,39 @@ struct Pulled {
     refused: Vec<(Cid, Refusal)>,
 }
 
+/// What a pull fetched: the answer's definition, the versions it assembled
+/// whole, and what was refused.
+struct Fetched {
+    definition: Cid,
+    versions: Vec<ReceivedVersion>,
+    refused: Vec<(Cid, Refusal)>,
+}
+
 /// Pulls `into`'s view from `from`, as a pull over the network does, with
 /// `tamper` changing the blocks `from` sends first.
 async fn pull<T>(from: &DB, into: &Arc<DB>, view: &CollectionVersion, tamper: T) -> Pulled
+where
+    T: Tamper,
+{
+    let fetched = fetch(from, into, view, tamper).await;
+    let admitted = into
+        .admit_view_versions(
+            view.root_id,
+            fetched.definition.to_string(),
+            Arc::new(fetched.versions),
+            Arc::new(Vec::new()),
+        )
+        .await
+        .unwrap();
+    Pulled {
+        admitted,
+        refused: fetched.refused,
+    }
+}
+
+/// Fetches the versions `into` lacks of `from`'s view, as a pull over the
+/// network does, with `tamper` changing the blocks `from` sends first.
+async fn fetch<T>(from: &DB, into: &Arc<DB>, view: &CollectionVersion, tamper: T) -> Fetched
 where
     T: Tamper,
 {
@@ -91,17 +153,13 @@ where
         .unwrap()
         .expect("the responder serves the view");
     let definition = answer.definition;
-    let remote = from
-        .view_pull_local(view.root_id, definition.to_string())
-        .await
-        .unwrap()
-        .unwrap();
+    let (remote_nodes, remote_tree) = served_tree(from, view).await;
     let local = into
         .view_pull_local(view.root_id, definition.to_string())
         .await
         .unwrap()
         .expect("the puller serves the answer's definition");
-    let differences = prolly::diff(&local.nodes, &local.tree, &remote.nodes, &remote.tree)
+    let differences = prolly::diff(&local.nodes, &local.tree, &remote_nodes, &remote_tree)
         .await
         .unwrap();
     let shape = into.view_to_pull("UserView").await.unwrap().unwrap().shape;
@@ -118,17 +176,9 @@ where
         wanted = assembly.blocks(blocks);
     }
     let versions = assembly.complete();
-    let admitted = into
-        .admit_view_versions(
-            view.root_id,
-            definition.to_string(),
-            Arc::new(versions),
-            Arc::new(Vec::new()),
-        )
-        .await
-        .unwrap();
-    Pulled {
-        admitted,
+    Fetched {
+        definition,
+        versions,
         refused: assembly.finish(),
     }
 }
@@ -181,7 +231,7 @@ impl Tamper for WrongKind {
 fn a_pull_brings_every_version_whole_and_the_trees_then_agree() {
     workers::block_on(async {
         let (producer, view) = node(&["Fred", "John"]).await;
-        let (puller, _) = node(&[]).await;
+        let (puller, _) = view_only_peer().await;
         assert!(served(&puller, &view).await.is_empty());
         let pulled = pull(&producer, &puller, &view, Untouched).await;
         assert!(pulled.refused.is_empty(), "{:?}", pulled.refused);
@@ -200,7 +250,7 @@ fn a_pull_brings_every_version_whole_and_the_trees_then_agree() {
 fn an_item_that_does_not_match_its_cid_refuses_its_version() {
     workers::block_on(async {
         let (producer, view) = node(&["John"]).await;
-        let (puller, _) = node(&[]).await;
+        let (puller, _) = view_only_peer().await;
         let pulled = pull(&producer, &puller, &view, WrongBytes).await;
         assert!(pulled.admitted.is_empty());
         assert!(pulled
@@ -218,7 +268,7 @@ fn an_item_that_does_not_match_its_cid_refuses_its_version() {
 fn a_header_whose_group_the_view_cannot_have_is_refused() {
     workers::block_on(async {
         let (producer, view) = node(&["John"]).await;
-        let (puller, _) = node(&[]).await;
+        let (puller, _) = view_only_peer().await;
         let pulled = pull(&producer, &puller, &view, WrongKind).await;
         assert!(pulled.admitted.is_empty());
         assert!(
@@ -268,15 +318,60 @@ fn a_header_naming_its_parent_twice_is_refused() {
 #[mantra_macros::req_test("defra.view.sync.pull.absence")]
 fn a_pull_never_drops_a_group_the_peer_lacks() {
     workers::block_on(async {
-        let (producer, view) = node(&["John"]).await;
-        let (puller, _) = node(&["Fred"]).await;
-        let pulled = pull(&producer, &puller, &view, Untouched).await;
+        let (john, view) = node(&["John"]).await;
+        let (fred, _) = node(&["Fred"]).await;
+        let (puller, _) = view_only_peer().await;
+        let pulled = pull(&fred, &puller, &view, Untouched).await;
         assert_eq!(pulled.admitted, [Admitted::New]);
+        let pulled = pull(&john, &puller, &view, Untouched).await;
+        assert_eq!(pulled.admitted, [Admitted::New], "only John is new to it");
         assert_eq!(served(&puller, &view).await, ["Fred", "John"]);
+    })
+    .unwrap();
+}
 
-        let back = pull(&puller, &producer, &view, Untouched).await;
-        assert_eq!(back.admitted, [Admitted::New], "only Fred is new to it");
-        assert_eq!(served(&producer, &view).await, ["Fred", "John"]);
+#[test]
+#[mantra_macros::req_test("defra.view.sync.admission.maintained_refusal")]
+fn a_maintaining_node_takes_no_other_nodes_versions() {
+    workers::block_on(async {
+        let (john, view) = node(&["John"]).await;
+        let (fred, _) = node(&["Fred"]).await;
+        assert!(
+            fred.view_to_pull("UserView")
+                .await
+                .unwrap()
+                .unwrap()
+                .maintained_here
+        );
+        let definition = john
+            .view_pull_answer(&view.collection_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+            .definition;
+        assert!(
+            fred.view_pull_local(view.root_id, definition.to_string())
+                .await
+                .unwrap()
+                .is_none(),
+            "a maintaining node compares with no tree, so it fetches nothing"
+        );
+
+        let (puller, _) = view_only_peer().await;
+        let fetched = fetch(&john, &puller, &view, Untouched).await;
+        assert_eq!(fetched.versions.len(), 1);
+        let admitted = fred
+            .admit_view_versions(
+                view.root_id,
+                fetched.definition.to_string(),
+                Arc::new(fetched.versions),
+                Arc::new(Vec::new()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(admitted, [Admitted::NoGeneration]);
+        assert_eq!(served(&fred, &view).await, ["Fred"]);
     })
     .unwrap();
 }
