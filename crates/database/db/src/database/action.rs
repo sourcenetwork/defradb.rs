@@ -248,19 +248,7 @@ impl ActionExecutionLease {
             subject: subject.to_string(),
             refresh,
         };
-        // A refresh claimed through `register_action` names no definition and
-        // holds the whole collection, so it and a view build's claim exclude
-        // each other. Builds of two definitions do not: an activation fences
-        // the older one, which ends at its next check.
-        let other_refresh = action == Action::REFRESH_DATASTORE
-            && !collection_id.is_empty()
-            && registry.active.keys().any(|other| {
-                other.collection_id.as_ref() == collection_id
-                    && other.action == action
-                    && other.subject != subject
-                    && (other.subject.is_empty() || subject.is_empty())
-            });
-        if other_refresh || registry.active.insert_if_absent(key.clone(), ()).is_some() {
+        if registry.active.insert_if_absent(key.clone(), ()).is_some() {
             return Err(Error::ActionInProgress {
                 collection_id: collection_id.to_string(),
                 action: action.value(),
@@ -418,6 +406,16 @@ async fn refresh_records(
     systemstore: &datastore::NamespaceView,
     collection_id: &str,
 ) -> Result<Vec<(String, Option<ActionStatus>)>> {
+    // The empty subject's key ends at the action, outside the subject prefix.
+    let unnamed = ActionStatusKey::with_subject(collection_id, Action::REFRESH_DATASTORE, "");
+    let mut records = Vec::new();
+    if let Some(value) = systemstore
+        .get(&unnamed.bytes())
+        .await
+        .map_err(Error::from)?
+    {
+        records.push((String::new(), decode_status(&value)));
+    }
     let mut iter = systemstore
         .iterator(
             IterOptions::new().with_prefix(ActionStatusKey::action_prefix(
@@ -429,14 +427,11 @@ async fn refresh_records(
         .map_err(Error::from)?;
     let pairs = iter.collect_all().await.map_err(Error::Storage)?;
     iter.close().await.map_err(Error::Storage)?;
-    Ok(pairs
-        .into_iter()
-        .filter_map(|pair| {
-            let key = ActionStatusKey::parse(&pair.key)?;
-            (key.action == Action::REFRESH_DATASTORE)
-                .then(|| (key.subject, decode_status(&pair.value)))
-        })
-        .collect())
+    records.extend(pairs.into_iter().filter_map(|pair| {
+        let key = ActionStatusKey::parse(&pair.key)?;
+        (key.action == Action::REFRESH_DATASTORE).then(|| (key.subject, decode_status(&pair.value)))
+    }));
+    Ok(records)
 }
 
 /// Write the build record of `view` in the transaction that asks for its
@@ -736,6 +731,7 @@ impl crate::database::DB {
     ) -> Result<ActionExecutionLease> {
         let generation = self.selected_view_generation(systemstore, view).await?;
         view_recovery::check_view_action_available(systemstore, &view.collection_id).await?;
+        self.check_no_collection_refresh(systemstore, view).await?;
         let lease = ActionExecutionLease::acquire(
             Arc::clone(&self.active_actions),
             &view.collection_id,
@@ -756,6 +752,40 @@ impl crate::database::DB {
         )
         .await?;
         Ok(lease)
+    }
+
+    /// A refresh claimed through `register_action` names no definition and
+    /// holds the whole collection, so a view build waits for it while its
+    /// owner is current. A stale claim, retired by a patch or a delete, does
+    /// not block the build.
+    async fn check_no_collection_refresh(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        view: &schema::CollectionVersion,
+    ) -> Result<()> {
+        let claims: Vec<ActionKey> = self
+            .active_actions
+            .active
+            .keys()
+            .filter(|other| {
+                other.collection_id.as_ref() == view.collection_id
+                    && other.action == Action::REFRESH_DATASTORE
+                    && other.subject.is_empty()
+            })
+            .collect();
+        for claim in claims {
+            let current = match &claim.refresh {
+                Some(owner) => owner.is_current(systemstore, &view.collection_id).await?,
+                None => true,
+            };
+            if current {
+                return Err(Error::ActionInProgress {
+                    collection_id: view.collection_id.clone(),
+                    action: Action::REFRESH_DATASTORE.value(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Register and commit an unowned refresh action for a view created in an
