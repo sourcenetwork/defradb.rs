@@ -786,8 +786,14 @@ fn join_filters_resolve_slots_before_pushdown() {
         "SELECT a.name AS account, COUNT(*) FROM Accounts a JOIN Entries e ON a.id = e.owner \
                       WHERE e.amount > 5 AND a.amount < 4 GROUP BY account",
     );
+    let bound = BoundJoin::bind(&mut query, &schemas).unwrap();
+    let rendered: Vec<_> = bound
+        .filters
+        .iter()
+        .map(|slot| slot.iter().map(Filter::render).collect::<Vec<_>>())
+        .collect();
     assert_eq!(
-        BoundJoin::bind(&mut query, &schemas).unwrap().filters,
+        rendered,
         [vec!["amount: {_lt: 4}"], vec!["amount: {_gt: 5}"]]
     );
     for (join, predicate, code) in [
