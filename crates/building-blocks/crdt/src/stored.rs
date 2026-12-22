@@ -289,7 +289,7 @@ impl<'a> StoredParts<'a> {
     where
         C: Into<Arc<CollectionVersion>>,
         R: PartCrdts + ?Sized,
-        K: Fn(&str) -> bool,
+        K: KeepField,
     {
         let mut unread = 0;
         let mut doc = materialize(
@@ -517,6 +517,11 @@ where
     .map_err(Into::into)
 }
 
+/// Decides, from a field's name, whether a projected read decodes it.
+pub trait KeepField: Fn(&str) -> bool {}
+
+impl<F> KeepField for F where F: Fn(&str) -> bool {}
+
 /// [`document_from_storage`] decoding only the fields `keep` accepts, when
 /// given. A legacy whole-CBOR value is always read whole.
 pub fn document_from_storage_projected<C, R, K>(
@@ -528,7 +533,7 @@ pub fn document_from_storage_projected<C, R, K>(
 where
     C: Into<Arc<CollectionVersion>>,
     R: PartCrdts + ?Sized,
-    K: Fn(&str) -> bool,
+    K: KeepField,
 {
     let Some(keep) = keep else {
         return document_from_storage(bytes, collection, crdts);
