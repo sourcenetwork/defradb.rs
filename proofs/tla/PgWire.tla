@@ -76,7 +76,7 @@
 \*   | pc = "peek", Peek  | serve_with_tls: timeout_at(deadline, socket.peek); a      |
 \*   |                    | first byte 0x16 (TLS_HANDSHAKE) starts direct TLS        |
 \*   | pc = "tls",        | serve_with_tls and negotiate_tls: acceptor.accept on the  |
-\*   | DirectTls          | direct socket or the socket after SSLResponse::Accept    |
+\*   | DirectTls          | direct socket or the socket after SslResponse::Accept    |
 \*   | pc = "ssl", SslStep| negotiate_tls: timeout_at(deadline,                       |
 \*   |                    | connection.next); SSLRequest is accepted or refused and   |
 \*   |                    | GSS is refused                                            |

@@ -40,20 +40,24 @@ fn pg_wire_tls_negotiates_hybrid_and_requires_tls() {
 async fn check_pg_wire_tls(edge: edge::Edge) {
     let root = tempfile::tempdir().unwrap();
     let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-    let cert_path = root.path().join("cert.pem");
-    let key_path = root.path().join("key.pem");
+    let certs = root.path().join("certs");
+    std::fs::create_dir(&certs).unwrap();
+    let cert_path = certs.join("server.crt");
+    let key_path = certs.join("server.key");
     std::fs::write(&cert_path, cert.cert.pem()).unwrap();
     std::fs::write(&key_path, cert.signing_key.serialize_pem()).unwrap();
 
     let (address, shutdown, task) =
-        start_node(&edge, root.path(), &cert_path, &key_path, false).await;
+        start_node(&edge, root.path(), Some((&cert_path, &key_path)), false).await;
     assert_hybrid_tls(&address, cert.cert.der()).await;
     assert_direct_hybrid_tls(&address, cert.cert.der()).await;
     assert_plaintext_ready(&address).await;
     stop_node(shutdown, task).await;
 
-    let (address, shutdown, task) =
-        start_node(&edge, root.path(), &cert_path, &key_path, true).await;
+    // The node finds the same pair under its rootdir, which satisfies the
+    // requirement without configured paths.
+    let (address, shutdown, task) = start_node(&edge, root.path(), None, true).await;
+    assert_hybrid_tls(&address, cert.cert.der()).await;
     assert_plaintext_refused(&address).await;
     stop_node(shutdown, task).await;
 }
@@ -61,8 +65,7 @@ async fn check_pg_wire_tls(edge: edge::Edge) {
 async fn start_node(
     edge: &edge::Edge,
     root: &std::path::Path,
-    cert_path: &std::path::Path,
-    key_path: &std::path::Path,
+    certificate: Option<(&std::path::Path, &std::path::Path)>,
     require_tls: bool,
 ) -> (
     SocketAddr,
@@ -76,8 +79,10 @@ async fn start_node(
     config.datastore.store = cli::config::DatastoreType::Memory;
     config.net.p2p_disabled = true;
     config.keyring.disabled = true;
-    config.api.pubkey_path = cert_path.display().to_string();
-    config.api.privkey_path = key_path.display().to_string();
+    if let Some((cert, key)) = certificate {
+        config.api.pubkey_path = cert.display().to_string();
+        config.api.privkey_path = key.display().to_string();
+    }
     config.api.pg_require_tls = require_tls;
     let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let pg_reservation = TcpListener::bind("127.0.0.1:0").unwrap();

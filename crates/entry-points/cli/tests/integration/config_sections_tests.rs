@@ -187,16 +187,32 @@ fn pg_require_tls_in_config_file_is_checked_on_the_effective_start_config() {
         "api:\n  pg_require_tls: true\n",
     )
     .unwrap();
-    let cli = cli::cli::Cli::try_parse_from([
-        "defradb",
-        "--rootdir",
-        root.path().to_str().unwrap(),
-        "start",
-    ])
-    .unwrap();
-    let config =
-        cli::config::Config::load(&cli).expect("start flags or certs/ may still supply TLS");
-    assert!(config.api.validate_pg_tls().is_err());
+    let effective = |flags: &[&str]| {
+        let mut argv = vec![
+            "defradb",
+            "--rootdir",
+            root.path().to_str().unwrap(),
+            "start",
+        ];
+        argv.extend_from_slice(flags);
+        let cli = cli::cli::Cli::try_parse_from(argv).unwrap();
+        let mut config =
+            cli::config::Config::load(&cli).expect("start flags or certs/ may still supply TLS");
+        let cli::cli::Command::Start(args) = cli.command else {
+            panic!("expected start command");
+        };
+        args.apply_to_config(&mut config).unwrap();
+        config
+    };
+
+    assert!(effective(&[]).api.validate_pg_tls().is_err());
+    assert!(effective(&["--pg-require-tls=false"])
+        .api
+        .validate_pg_tls()
+        .is_ok());
+    let with_certificates = effective(&["--pubkeypath=server.crt", "--privkeypath=server.key"]);
+    assert!(with_certificates.api.pg_require_tls);
+    assert!(with_certificates.api.validate_pg_tls().is_ok());
 }
 
 #[test]

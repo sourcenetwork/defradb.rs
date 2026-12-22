@@ -239,6 +239,7 @@ impl ApiConfig {
         if has_pub != has_priv {
             return Err(Error::IncompleteTlsConfig);
         }
+
         query::QueryLimits {
             max_fragment_nesting: self.query_max_fragment_nesting,
             ..query::QueryLimits::default()

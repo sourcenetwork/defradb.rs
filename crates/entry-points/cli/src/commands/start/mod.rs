@@ -376,6 +376,7 @@ pub struct StartArgs {
         value_parser = crate::cli::bool_value_parser()
     )]
     pub pg_require_tls: Option<bool>,
+
     /// Working memory per Postgres JOIN in bytes (default: 64 MiB). Zero allows no working memory, not unlimited.
     #[cfg(feature = "postgres")]
     #[arg(long, env = "DEFRA_PG_JOIN_MEMORY_BYTES")]
