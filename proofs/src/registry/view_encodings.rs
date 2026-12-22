@@ -23,7 +23,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "View encodings (#3647 stage 1)",
-        name: "encodeHeader_parents_set / acceptHeader_canonical / acceptHeader_rejects_unsorted / acceptHeader_rejects_repeated / red_sort_only_takes_repeats / accepted_same_content_same_bytes / cid_names_one_header / acceptItem_encodeItem / acceptItem_canonical / acceptItem_rejects_reordered / ofCbor_rejects_non_map_output / green_typed_output_round_trips / red_unsorted_output_taken",
+        name: "encodeHeader_parents_set / acceptHeader_canonical / acceptHeader_rejects_unsorted / acceptHeader_rejects_repeated / red_sort_only_takes_repeats / accepted_same_content_same_bytes / cid_names_one_header / acceptItem_encodeItem / acceptItem_canonical / acceptItem_rejects_reordered / ofCbor_rejects_non_map_output / green_typed_output_round_trips / red_unsorted_output_taken / writeFloat_keeps / writeFloat_one_form / green_neg_zero_written_as_zero / acceptItem_rejects_unwritten / red_neg_zero_two_forms",
         axis: Lean,
         anchor: "crates/foundation/defra-core/src/view_block/header.rs GroupHeader::encode/GroupHeader::decode/GroupHeader::accept/sort_parents; crates/foundation/defra-core/src/view_block/item.rs ViewItem::encode/ViewItem::decode/ViewItem::accept; crates/foundation/defra-core/src/view_block/cbor.rs; crates/foundation/defra-core/src/block.rs generate_cid_from_bytes",
         model_ref: "ViewBlockEncoding (lake build)",
