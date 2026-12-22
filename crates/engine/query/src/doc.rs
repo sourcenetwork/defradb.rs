@@ -100,6 +100,26 @@ impl Doc {
         self.clone()
     }
 
+    /// Clone the document with the field at `index` left unset.
+    ///
+    /// For a field that is large (a vector) and no longer needed downstream.
+    pub fn clone_without_field(&self, index: usize) -> Self {
+        let fields = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, field)| if i == index { None } else { field.clone() })
+            .collect();
+        Self {
+            hidden: self.hidden,
+            fields,
+            status: self.status,
+            collection_version_id: self.collection_version_id.clone(),
+            stored_field_count: self.stored_field_count,
+            unrenderable_json: self.unrenderable_json,
+        }
+    }
+
     /// Mark as deleted
     pub fn mark_deleted(&mut self) {
         self.status = DocStatus::Deleted;

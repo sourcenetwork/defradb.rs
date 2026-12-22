@@ -5,6 +5,7 @@ mod completion_lane;
 mod disjoint_groups;
 mod gossip_admission;
 mod hub_members;
+mod hubless;
 mod large_update;
 mod multipart_car;
 mod nac_bootstrap;
@@ -122,6 +123,7 @@ mod sync {
         mod versions;
     }
     mod collection_version {
+        mod branchable_definition;
         mod field_mutation;
         mod migration_transform;
         mod patch;
