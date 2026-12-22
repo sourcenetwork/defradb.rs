@@ -18,8 +18,7 @@ mod generation {
     mod truncate;
 }
 mod sync {
-    mod pull;
-    mod switch;
+    mod eligibility;
     mod view_only;
 }
 mod settings {

@@ -16,12 +16,12 @@ use views::role::{view_role, ViewRole};
 
 use crate::database::action::{delete_refresh_records, stage_action_start};
 use crate::error::Result;
-use crate::txn::LentTxn;
+use crate::txn::{DbTxn, LentTxn};
 
 impl crate::database::DB {
     /// The collection versions that resolve a view's query on this node, read
     /// in `txn`: the active versions bound to a registered name.
-    pub(crate) async fn held_collections(&self, txn: &LentTxn) -> Result<Vec<CollectionVersion>> {
+    pub(crate) async fn held_collections(&self, txn: &DbTxn) -> Result<Vec<CollectionVersion>> {
         let registered = super::ops::registered_version_ids(txn).await?;
         Ok(self
             .get_all_collection_versions_with_txn(txn)
