@@ -13,6 +13,7 @@ require (
 	github.com/sourcenetwork/acp_core v0.8.2
 	github.com/sourcenetwork/defradb v1.2.0
 	github.com/sourcenetwork/immutable v0.3.0
+	github.com/sourcenetwork/lens/host-go v0.11.0
 	github.com/sourcenetwork/raccoondb v0.2.1-0.20260514175348-017fdf639300
 	github.com/syndtr/goleveldb v1.0.1-0.20220721030215-126854af5e6d
 	gopkg.in/yaml.v3 v3.0.1
@@ -335,7 +336,6 @@ require (
 	github.com/sourcenetwork/goji v0.0.10 // indirect
 	github.com/sourcenetwork/goleveldb v0.0.0-20251217012629-27249d06b81b // indirect
 	github.com/sourcenetwork/graphql-go v0.7.10-0.20260603160416-fba12ae14d3b // indirect
-	github.com/sourcenetwork/lens/host-go v0.11.0 // indirect
 	github.com/sourcenetwork/raccoondb/v2 v2.0.0 // indirect
 	github.com/sourcenetwork/vera v0.4.1-0.20260827134642-8c1a760f2f83 // indirect
 	github.com/sourcenetwork/zanzi v0.3.1-0.20260731133738-53cb4f16fe3e // indirect

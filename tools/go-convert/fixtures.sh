@@ -249,6 +249,25 @@ stop_node() {
 
 cli() { "$go_bin" client "$@" --url "127.0.0.1:$port"; }
 
+# graphql <request> <jq path>: the value at the path in the node's answer to the
+# request. An answer with errors, or none at the path, stops the script: a fill
+# that asked for a field the node does not know would otherwise carry on with
+# a fixture that lacks what it was made to hold.
+graphql() {
+    local answer value
+    answer="$(cli query "$1")"
+    if ! jq -e '.errors == null and .data != null' <<<"$answer" >/dev/null; then
+        echo "error: the node refused a fixture request: $1: $answer" >&2
+        return 1
+    fi
+    value="$(jq -r "$2" <<<"$answer")"
+    if [[ -z "$value" || "$value" == "null" ]]; then
+        echo "error: the node's answer to a fixture request has nothing at $2: $answer" >&2
+        return 1
+    fi
+    printf '%s\n' "$value"
+}
+
 fill() {
     local root="$1"
     cli collection add 'type User { name: String age: Int }' >/dev/null
@@ -416,13 +435,13 @@ fill_relations() {
 
 
     cli document add --collection-name User '{"name":"Ada"}' >/dev/null
-    local dog
-    read -r dog <<<"$(cli query 'mutation { add_Dog(input: {name: "Rex"}) { _docID } }' |
-        jq -r '.data.add_Dog[0]._docID')"
-    cli query 'mutation { update_Dog(filter: {}, input: {parent_id: "'"$dog"'"}) { _docID } }' >/dev/null
-    local user
-    read -r user <<<"$(cli query 'query { User { _docID } }' | jq -r '.data.User[0]._docID')"
-    cli query 'mutation { update_Dog(filter: {}, input: {owner_id: "'"$user"'"}) { _docID } }' >/dev/null
+    local dog user
+    dog="$(graphql 'mutation { add_Dog(input: {name: "Rex"}) { _docID } }' '.data.add_Dog[0]._docID')"
+    graphql 'mutation { update_Dog(filter: {}, input: {_parentID: "'"$dog"'"}) { _docID } }' \
+        '.data.update_Dog[0]._docID' >/dev/null
+    user="$(graphql 'query { User { _docID } }' '.data.User[0]._docID')"
+    graphql 'mutation { update_Dog(filter: {}, input: {_ownerID: "'"$user"'"}) { _docID } }' \
+        '.data.update_Dog[0]._docID' >/dev/null
 
     # What the Go node reported, which the Rust oracle compares against.
     cli collection describe > "$root/collections.json"
@@ -442,6 +461,10 @@ fill_migrated() {
         "$(printf '{"lenses":[{"path":"file://%s","arguments":{"dst":"body","value":"migrated"}}]}' "$lens_wasm")" \
         >/dev/null
 
+    # `Before` is written while the source version is active, so its commits
+    # name that version and a restored node migrates its values; `After` is
+    # written at the active one.
+    cli collection set-active "$v1" >/dev/null
     cli document add --collection-name Note '{"title":"Before"}' >/dev/null
     cli collection set-active "$v2" >/dev/null
     cli document add --collection-name Note '{"title":"After"}' >/dev/null

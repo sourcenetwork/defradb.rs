@@ -149,6 +149,14 @@ func (s *Store) Documents(visit func(DocRef) error) error {
 		if err != nil {
 			return err
 		}
+		if len(own) == 0 {
+			// An absent reverse mapping is not an alias: a document the store
+			// holds but cannot name would be lost from the backup silently.
+			return fmt.Errorf(
+				"document %s (short ID %d) has no entry in the store's short-ID index, "+
+					"so it cannot be told from an alias: the store is damaged",
+				ref.DocID, ref.DocShortID)
+		}
 		if string(own) != ref.DocID {
 			continue
 		}
@@ -240,6 +248,13 @@ func (s *Store) FieldValues(collection, doc uint64) (map[uint64][]byte, error) {
 		return nil
 	})
 	return values, err
+}
+
+// DocumentVersion returns the collection version the document's stored values
+// are at, as Go's lens cache last wrote it, or empty when the store holds none.
+func (s *Store) DocumentVersion(collection, doc uint64) (string, error) {
+	value, err := s.get(append(append(dataKey(collection, "v", doc), '/'), 'v'))
+	return string(value), err
 }
 
 // ReadEncryptionBlock returns the bytes of the encryption block the CID names,

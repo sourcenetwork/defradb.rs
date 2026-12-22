@@ -278,10 +278,10 @@ fn run(actions: Vec<Actions>) {
 }
 
 /// A converted backup verifies with no node, inspects as a full backup of every
-/// collection with no documents, and imports into an empty node that then
-/// reports each collection as the Go node did: the same names, version and
-/// collection IDs, active and branchable flags, indexes, encrypted-index
-/// fields, and policy references.
+/// collection with the number of documents the Go node held for it, and imports
+/// into an empty node that then reports each collection as the Go node did: the
+/// same names, version and collection IDs, active and branchable flags,
+/// indexes, encrypted-index fields, and policy references.
 #[test]
 #[mantra_macros::req_test("defra.backup.convert.go.definitions")]
 #[mantra_macros::req_test("defra.backup.convert.go.indexes")]

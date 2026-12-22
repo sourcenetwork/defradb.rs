@@ -40,7 +40,11 @@ Before writing anything it also checks every unique index of each active
 version over the live documents, as the restored node's index keys them: the import
 rebuilds every index, so two documents sharing a unique value (which Go allows
 when the index was added over them) would restore a node that cannot build it.
-Such a store is refused naming the collection, the index, both documents and
+A document stored at an older collection version is read through the lens
+migrations to the active one first, run on the wasm the backup carries, as the
+restored node will index it; one a lens cannot be run for refuses the store,
+naming the document and its version. Such a store is refused naming the
+collection, the index, the first two documents holding each shared value and
 the value; make the values differ on the Go node or drop the index.
 
 Document access control is carried from the node's local document ACP store

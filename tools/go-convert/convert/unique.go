@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ipfs/go-cid"
 	"github.com/sourcenetwork/defradb/client"
 
 	"github.com/sourcenetwork/defradb-rs/tools/go-convert/car"
@@ -20,14 +19,19 @@ import (
 // rebuilds every index from the documents, and that one would not build. Go
 // lets this happen when the index was added over documents that already
 // collided: its build over them does not refuse the shared value. Every
-// colliding pair is named, one per index and value, in DocID order.
+// colliding value is named once, with its first two holders, per index and in
+// DocID order.
 //
 // A document's values are the ones Go's store holds for it now, each read as
 // the index sees it: an array is each of its elements, a JSON value each of
 // its leaves with its path, and a nil, a missing field or an empty array is in
-// no unique check, as on both nodes.
-func checkUnique(s *store.Store, collections []collection, documents []document) error {
+// no unique check, as on both nodes. A document stored at another version than
+// the active one is read through the lens migrations between them first, as
+// Go reads it, so the check sees what the restored node indexes; one a lens
+// cannot migrate refuses the store.
+func checkUnique(s *store.Store, collections []collection, documents []document, lenses []lensBlock) error {
 	var collisions []string
+	var lens *migrator
 	for i := range collections {
 		owner := &collections[i]
 		indexes := uniqueIndexes(owner.active)
@@ -44,15 +48,15 @@ func checkUnique(s *store.Store, collections []collection, documents []document)
 				indexed[field.Name] = true
 			}
 		}
-		fields := make(map[string]client.CollectionFieldDescription, len(indexed))
+		byID := make(map[string]client.CollectionFieldDescription, len(owner.active.Fields))
 		for _, field := range owner.active.Fields {
-			if field.FieldID != "" && indexed[field.Name] {
-				fields[field.FieldID] = field
+			if field.FieldID != "" {
+				byID[field.FieldID] = field
 			}
 		}
-		holders := make([]map[string]string, len(indexes))
+		holders := make([]map[string]*holder, len(indexes))
 		for i := range holders {
-			holders[i] = make(map[string]string)
+			holders[i] = make(map[string]*holder)
 		}
 		for _, doc := range documents {
 			if doc.collection != owner {
@@ -65,26 +69,28 @@ func checkUnique(s *store.Store, collections []collection, documents []document)
 			if deleted {
 				continue
 			}
-			// A document last written at another version holds that version's
-			// values, which the restored node migrates before it indexes them:
-			// the conversion runs no migration, so it leaves such a document to
-			// the import's own check rather than refuse on values the index
-			// would never hold.
-			current, err := atVersion(s, doc.heads, owner.active.VersionID)
-			if err != nil {
-				return fmt.Errorf("document %s: %w", doc.ref.DocID, err)
-			}
-			if !current {
-				continue
-			}
 			stored, err := s.FieldValues(owner.shortID, doc.ref.DocShortID)
 			if err != nil {
 				return err
 			}
+			version, err := s.DocumentVersion(owner.shortID, doc.ref.DocShortID)
+			if err != nil {
+				return err
+			}
+			// A document at another version holds that version's values, which
+			// the restored node migrates before it indexes them.
+			off := version != "" && version != owner.active.VersionID
 			values := make(map[string]any, len(stored))
 			for short, raw := range stored {
-				field, held := fields[fieldIDs[short]]
-				if !held {
+				fieldID, mapped := fieldIDs[short]
+				if !mapped {
+					return fmt.Errorf(
+						"document %s of collection %s holds a value under field short ID %d, "+
+							"which the store maps to no field: the store is damaged",
+						doc.ref.DocID, owner.name, short)
+				}
+				field, held := byID[fieldID]
+				if !held || (!off && !indexed[field.Name]) {
 					continue
 				}
 				value, err := car.Decode(raw)
@@ -94,23 +100,28 @@ func checkUnique(s *store.Store, collections []collection, documents []document)
 				}
 				values[field.Name] = value
 			}
+			if off {
+				if lens == nil {
+					lens = newMigrator(collections, lenses)
+				}
+				values, err = lens.migrate(doc.ref.DocID, version, owner.active, values)
+				if err != nil {
+					return fmt.Errorf("document %s, stored at version %s, cannot be migrated to "+
+						"version %s: %w", doc.ref.DocID, version, owner.active.VersionID, err)
+				}
+			}
 			for i, index := range indexes {
 				keys, err := indexKeys(index, owner.active, values)
 				if err != nil {
 					return fmt.Errorf("document %s: %w", doc.ref.DocID, err)
 				}
 				for _, key := range keys {
-					holder, held := holders[i][key]
-					if !held {
-						holders[i][key] = doc.ref.DocID
-						continue
+					first, report := claim(holders[i], key, doc.ref.DocID)
+					if report {
+						collisions = append(collisions, fmt.Sprintf(
+							"collection %s, unique index %s: documents %s and %s both hold %s",
+							owner.name, index.Name, first, doc.ref.DocID, key))
 					}
-					if holder == doc.ref.DocID {
-						continue
-					}
-					collisions = append(collisions, fmt.Sprintf(
-						"collection %s, unique index %s: documents %s and %s both hold %s",
-						owner.name, index.Name, holder, doc.ref.DocID, key))
 				}
 			}
 		}
@@ -122,6 +133,30 @@ func checkUnique(s *store.Store, collections []collection, documents []document)
 				"then convert again", strings.Join(collisions, "; "))
 	}
 	return nil
+}
+
+// holder is the first document to hold a key of a unique index, and whether
+// the key's collision has been reported.
+type holder struct {
+	doc      string
+	reported bool
+}
+
+// claim records that docID holds key. It returns the first holder and true
+// when docID is the second to hold it, and false for the first holder, a
+// repeat by the same document, and every holder after the second: a value is
+// named once.
+func claim(held map[string]*holder, key, docID string) (string, bool) {
+	first, ok := held[key]
+	if !ok {
+		held[key] = &holder{doc: docID}
+		return "", false
+	}
+	if first.doc == docID || first.reported {
+		return "", false
+	}
+	first.reported = true
+	return first.doc, true
 }
 
 // uniqueIndexes is the version's unique ordered indexes.
@@ -360,34 +395,4 @@ func jsonValue(value any) any {
 	default:
 		return v
 	}
-}
-
-// atVersion says whether every head of a document was written at the version.
-func atVersion(s *store.Store, heads []cid.Cid, version string) (bool, error) {
-	for _, head := range heads {
-		raw, err := s.ReadBlock(head)
-		if err != nil {
-			return false, err
-		}
-		value, err := car.Decode(raw)
-		if err != nil {
-			return false, err
-		}
-		block, _ := value.(map[string]any)
-		delta, _ := block["delta"].(map[string]any)
-		composite, _ := delta["composite"].(map[string]any)
-		var written string
-		switch held := composite["collectionVersionID"].(type) {
-		case string:
-			written = held
-		case cid.Cid:
-			written = held.String()
-		default:
-			return false, fmt.Errorf("head %s names no collection version", head)
-		}
-		if written != version {
-			return false, nil
-		}
-	}
-	return true, nil
 }

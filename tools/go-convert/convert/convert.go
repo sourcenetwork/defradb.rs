@@ -72,7 +72,13 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkUnique(s, collections, documents); err != nil {
+	// Read before the file's first byte, and before the unique check, which
+	// runs the migrations a document stored at an older version reads through.
+	lenses, err := lensBlocks(s, collections)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkUnique(s, collections, documents, lenses); err != nil {
 		return nil, err
 	}
 	access, err := planAccess(s, collections, documents, branches)
@@ -91,10 +97,6 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 
 	report := &Report{}
 	written := make(map[string]bool)
-	lenses, err := lensBlocks(s, collections)
-	if err != nil {
-		return nil, err
-	}
 	for _, collection := range collections {
 		// The definitions come first, oldest version first, each after the
 		// blocks it links.
