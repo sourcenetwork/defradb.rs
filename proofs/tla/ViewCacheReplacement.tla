@@ -2,7 +2,7 @@
 \* A refresh evaluates the source before replacing the view cache. Readers
 \* can keep reading the old cache while it runs. If evaluation fails, the
 \* old cache stays available.
-\* Rust correspondence: crates/database/db/src/view/paged.rs DB::view_rows;
+\* Rust correspondence: crates/database/db/src/view/paged.rs DB::view_output;
 \* crates/database/views/src/cache.rs replace_cache_rows.
 \* Each switch removes one check that keeps the visible cache complete.
 CONSTANTS ClearFirst, ClearOnFailure, SkipValidation
