@@ -1,12 +1,9 @@
 //! This server's request path for a write that is not a GraphQL request: a
-//! document route's write, or each write of a backup import.
+//! document route's write.
 
 use axum::http::HeaderMap;
-use db::backup::{DbJob, ImportHost};
-use defra_core::thread_bounds::MaybeBoxFuture;
 use query::executor::{QueryRequest, QueryResponse};
 use query::txn::TransactionHandle;
-use workers::Target;
 
 use crate::error::{pool_failure, HttpError};
 use crate::handlers::txn_header::txn_id_from_headers;
@@ -42,15 +39,6 @@ impl Server {
         })
     }
 
-    /// The path of a request outside any transaction.
-    pub(crate) fn autocommit(state: AppState, identity: ExtractIdentity) -> Self {
-        Self {
-            state,
-            identity,
-            txn: None,
-        }
-    }
-
     pub(crate) async fn run(&self, mutation: String) -> QueryResponse {
         self.run_request(QueryRequest::new(mutation)).await
     }
@@ -68,19 +56,5 @@ impl Server {
         })
         .await
         .unwrap_or_else(|error| QueryResponse::error(pool_failure("documents", error).to_string()))
-    }
-}
-
-impl ImportHost for Server {
-    fn run(&self, request: QueryRequest) -> MaybeBoxFuture<'_, QueryResponse> {
-        Box::pin(self.run_request(request))
-    }
-
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
-        Box::pin(async move {
-            workers::run_on(self.state.pool.as_ref(), Target::LeastLoaded, job)
-                .await
-                .map_err(|error| db::Error::Other(pool_failure("backup", error).to_string()))?
-        })
     }
 }

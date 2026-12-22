@@ -243,9 +243,12 @@ Over pinc, after node A runs `DisconnectPeers` for node B, neither node dials th
 # `defra.net.peers.sticky_disconnect.pinc_inbound_refused`: Over pinc, the disconnected peer cannot connect back
 
 - **Parents:** ["defra.net.peers.sticky_disconnect"]
-- **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_cannot_connect_back"]
+- **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_cannot_connect_back", "net::pinc_sticky_disconnect::a_peer_that_dialed_in_cannot_connect_back_after_being_disconnected"]
+- **Scope:** "The admission-response-before-close window is forced by the crate regression a_close_while_the_connected_event_waits_does_not_fail_the_admitted_dial. Testo cannot hold the endpoint's event queue full to force that window."
 
-Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, which fails with `failed to connect: transport error: dial: connection closed: the peer closed during the handshake`, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. A's active peers do not list B meanwhile.
+Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. A failed `ConnectPeers` reports `failed to connect:` followed by its actual cause. A known remote `DENIED` close is an authorization error naming `dial: peer refused the connection`; a transport that reports only a handshake close keeps that cause rather than inventing a denial reason. A's active peers do not list B meanwhile. An explicit new dial is reported connected only after the remote application answers; elapsed time without a refusal is not admission.
+
+Once the remote application has answered with a valid admission response, a later close is a disconnect, not a failed `ConnectPeers`. Waiting for room to deliver the connected event does not change the admitted dial's result.
 
 # `defra.net.peers.sticky_disconnect.pinc_lift`: Over pinc, an explicit connect or a replicator lifts the disconnect
 
@@ -261,12 +264,27 @@ Over pinc, after node A runs `DisconnectPeers` for node B, A's `ConnectPeers` to
 
 Over pinc, only `DisconnectPeers` keeps a peer away. When a link ends any other way (the peer restarts, stops or times out), peer exchange dials the peer again as soon as a list names it. A restart forgets every disconnect the restarted node ran.
 
+# `defra.net.peers.sticky_disconnect.operator_revocation`: Disconnects do not grant revoke authority
+
+- **Parents:** ["defra.net.peers.sticky_disconnect"]
+- **Scenarios:** ["net::pinc_revocation::a_connect_after_disconnect_then_deny_keeps_the_denial", "net::pinc_revocation::a_connect_after_deny_then_disconnect_keeps_the_denial"]
+- **Scope:** "In-process: the allow and deny operations are embedder APIs"
+
+A disconnect does not revoke the peer. Disconnecting before or after an operator denial, explicitly reconnecting, and evicting an old disconnect do not lift that denial. An explicit connect to the locally denied peer fails with `the peer is revoked`; an authorized allow lets it connect again. Disconnect entries do not consume space in the separate operator revocation table.
+
+# `defra.net.peers.pinc_hybrid_identity`: Pinc peer authentication is hybrid
+
+- **Parents:** ["go.net.peers"]
+- **Scenarios:** ["net::pinc_hybrid_identity::two_hybrid_identity_peers_replicate", "net::pinc_hybrid_identity::a_hybrid_peer_with_one_invalid_signature_half_is_refused"]
+
+A node's pinc identity is Ed25519 plus ML-DSA-65, and neither half alone authenticates it: a peer signature whose Ed25519 or ML-DSA-65 half does not verify is refused through DefraDB's signed-sender verification. Its peer ID is pinc's tagged hybrid node ID, `04.` followed by 64 lowercase hex digits. Two hybrid-identity nodes connect and replicate a document. An existing 32-byte Ed25519 peer seed is migrated deterministically to the hybrid seed on every start, so the same store keeps the same identity from one start to the next. The first start on this release changes the node's peer ID from the legacy 64-hex Ed25519 ID to the `04.` hybrid ID, so peer IDs stored in replica configuration, allowlists and hub tickets must be updated once. A hybrid node accepts an older node's Ed25519 origins and signed senders that still identify themselves by the legacy key; an older node cannot verify a hybrid node's tagged signatures or origins, so mixed-version connectivity is one-way during the upgrade. A relayed hybrid origin must carry `SourcePublicKey`, because the tagged node ID is a digest rather than the public key.
+
 # `defra.net.peers.pinc_address`: Peer addresses are pinc addresses, not multiaddrs
 
 - **Parents:** ["go.net.peers"]
 - **Scenarios:** ["net::info::pinc_address::peer_info_and_active_peers_list_pinc_addresses"]
 
-A node's peer info lists its addresses as pinc writes them, `<peer id>@<ip>:<port>`, one per address it can be reached at, where the peer ID is the 64 lowercase hex digits of the node's 32-byte Ed25519 public key and `<ip>:<port>` is one socket address (an IPv6 address in brackets, `[::1]:9171`). Its active peers list each connected peer the same way, at the address it was dialed at or the one it connected from (the bare peer ID when neither is known). None of them is a libp2p multiaddr (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`), which a Go node lists. A Go node speaks libp2p and a Rust node speaks pinc, so the two cannot connect and documents do not replicate between them.
+A node's peer info lists its addresses as pinc writes them, `<peer id>@<ip>:<port>`, one per address it can be reached at, where a hybrid peer ID is `04.` followed by 64 lowercase hex digits and `<ip>:<port>` is one socket address (an IPv6 address in brackets, `[::1]:9171`). Its active peers list each connected peer the same way, at the address it was dialed at or the one it connected from (the bare peer ID when neither is known). None of them is a libp2p multiaddr (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`), which a Go node lists. A Go node speaks libp2p and a Rust node speaks pinc, so the two cannot connect and documents do not replicate between them.
 
 # `defra.replicator_filter`: A replicator that pushes only matching documents
 
@@ -455,6 +473,13 @@ The increment changes the counter alone. A field the lens wrote, such as a defau
 
 A receiving node that still stores the document at the source version, as it does while the collection has no index, has nothing to translate: it adds the increment to the stored value, and each read migrates the whole document, the counter and the fields the lens writes alike.
 
+# `defra.net.sync.collection_version_field_kind`: A synced patch keeps an unnumbered self-reference's shape
+
+- **Parents:** ["go.net.sync"]
+- **Scenarios:** ["net::sync::collection_version::field_mutation::a_synced_patch_keeps_an_unnumbered_self_references_shape"]
+
+When a synced patch numbers a field the previous version held with no ID — a primary self-reference whose shape no definition block states — the receiving node merges the patch's block onto the same-name unnumbered field, keeping the field's kind, CRDT type, relation name and primary flag; the patched version's field is the source's.
+
 # `defra.net.sync.migration_transform_is_kept`: A synced migration transform stays attached
 
 - **Parents:** ["go.net.sync"]
@@ -465,6 +490,7 @@ A migration transform registered on one node stays attached to the definition a 
 # `defra.net.sync.exact_fetch`: A DAG fetch is sent only what the receiver lacks
 
 - **Parents:** ["defra"]
+- **Scope:** "The provider-rotation shed path and the 10,000-block reply cap are covered by crate tests in `crates/database/p2p/tests/unit/dag_fetch_haves.rs`: `a_busy_first_provider_leaves_the_root_named_for_the_alternate`, `a_partial_rooted_response_moves_later_requests_to_the_frontier`, `a_doc_sync_fetch_past_the_reply_cap_advances_to_the_frontier`, and `a_deferred_root_named_window_leaves_the_flag_clear`. Testo cannot force overlapping CAR serves to shed a request deterministically (whether a serve waits depends on request overlap), and the reply cap needs a history of over 4,000 updates (over 10,000 blocks) whose merge through a testo scenario is impractical; the crate tests drive the production fetch path directly on such a DAG."
 
 A node fetching a document's DAG from a defradb.rs peer names the composite heads it holds, and a few of their ancestors. The peer leaves out every block those heads reach, so the fetch carries the blocks the node is missing and not the history both already hold. A Go peer, or an older defradb.rs one, keeps today's messages and today's answers.
 
@@ -488,6 +514,13 @@ Two nodes share 20 updates of a document, then lose touch. One makes 40 more upd
 - **Scenarios:** ["net::sync::exact_fetch::a_receiver_holding_nothing_still_gets_the_whole_document"]
 
 A node that holds none of a document with 31 updates, told of its next head, fetches the whole DAG and converges on it. It is sent no block it holds besides the head it asked for (`car_received_already_held` zero), however many of the writer's heads gossip delivered before the fetch.
+
+# `defra.net.sync.exact_fetch.burst`: A burst of heads for one document is fetched without overlap
+
+- **Parents:** ["defra.net.sync.exact_fetch"]
+- **Scenarios:** ["net::sync::exact_fetch::a_burst_of_heads_for_one_document_is_fetched_without_overlap"]
+
+A node holding none of a document with 31 updates hears of five new heads of it back to back, while its first fetch is still bringing the history. It fetches them one at a time, each fetch naming the heads the fetch before it completed, and names blocks it holds without their history as present, so it is sent no block it already holds (`car_received_already_held` zero).
 
 # `defra.net.sync.documents_complete`: A document sync returns once every asked document merged
 
@@ -817,3 +850,10 @@ If an older JSON value itself exceeds the limit, the stored edits remain intact.
 An unrelated local or replicated update keeps the field's existing index entries, moving them under the new values of any other fields in a composite index. An older index record naming entries outside that document and index does not hide, move or remove those entries. A local or replicated delete, or a purge, releases the document's own entries, including unique entries.
 
 An indexed field can reuse its old entries only while its stored edits are unchanged. If a peer's valid patch changes them but leaves the field too deep to index, neither the document nor its index changes. The same patch can be retried after a whole-field replacement, whether the index is unique or deferred. A block whose own edits exceed the limit is rejected permanently.
+
+# `defra.net.head_hint.parked_until_routable`: A relayed head hint waits until its origin connects
+
+- **Parents:** ["go.net.peer.collection_topic"]
+- **Scenarios:** ["net::parked_head_hint::a_hint_from_an_unroutable_origin_is_replayed_when_it_connects"]
+
+A collection-topic head hint relayed from a signed origin that has no direct or relayed CAR route yet is kept bounded and advisory: it creates no durable fetch obligation while the origin stays disconnected. A parked hint ages out after its TTL without a full table: an expired hint is dropped, counted as an eviction in sync status and never replayed. When the origin connects, each parked hint for it that is still retained and unexpired is replayed through the ordinary gossip path and the receiver fetches and merges the head. A full parked table evicts its oldest hint first and counts the eviction in sync status.

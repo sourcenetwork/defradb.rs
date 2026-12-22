@@ -16,7 +16,7 @@ use query::fetcher::{DocFetcher, DocumentReader, DocumentUpdateOptions, Document
 
 use super::merge_handler_tests::{create_doc_locally, make_handler_with_schema_and_bus};
 
-type Handler = DbMergeHandler<DefraBlockstore>;
+type Handler = DbMergeHandler;
 
 /// The first page of the `Users` journal, read by anyone.
 pub(super) async fn journal(db: &Arc<DB>) -> DocumentUpdatePage {

@@ -533,7 +533,7 @@ impl Source {
 /// identity of its own.
 pub(crate) struct Receiver {
     collection_id: String,
-    handler: AcpMergeHandler<Blocks>,
+    handler: AcpMergeHandler,
     blocks: Arc<Blocks>,
     pub(crate) db: Arc<DB>,
     pub(crate) identity: Did,

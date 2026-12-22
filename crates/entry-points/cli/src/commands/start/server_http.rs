@@ -49,7 +49,6 @@ impl Node {
     ) -> Arc<dyn db::Client> {
         let client = db::DbClient::new(
             query_setup.registry.clone(),
-            query_setup.runner.clone(),
             acp_setup.document_acp.clone(),
             query_limits(config),
         );
@@ -198,6 +197,9 @@ impl Node {
         edge: &edge::Edge,
     ) -> Result<Option<pg_compat::PgServer>> {
         if config.api.pg_address.is_empty() {
+            if config.api.pg_require_tls {
+                tracing::warn!("api.pg_require_tls is set but api.pg_address is empty; no Postgres endpoint runs");
+            }
             return Ok(None);
         }
 
@@ -220,6 +222,7 @@ impl Node {
             Some(pg_schema_manager),
             edge.clone(),
         )
+        .with_join_memory_bytes(config.api.pg_join_memory_bytes)
         .require_tls(config.api.pg_require_tls);
         if config.api.tls_enabled() {
             server = server

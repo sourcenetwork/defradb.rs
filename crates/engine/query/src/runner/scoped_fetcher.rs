@@ -328,6 +328,12 @@ impl DocFetcher for ScopedFetcher {
         self.inner.transaction_outbox(provider).await
     }
 
+    fn transaction_collection_provider(
+        &self,
+    ) -> Result<Option<Arc<dyn crate::CollectionProvider>>> {
+        self.inner.transaction_collection_provider()
+    }
+
     async fn transaction_collection(
         &self,
         name: &str,
@@ -432,6 +438,17 @@ impl DocFetcher for ScopedFetcher {
         self.allowed(collection_name)?;
         self.inner
             .get_by_ids_projected(collection_name, doc_ids, fields)
+            .await
+    }
+
+    async fn get_candidates_by_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> Result<Option<Vec<Document>>> {
+        self.allowed(collection_name)?;
+        self.inner
+            .get_candidates_by_ids(collection_name, doc_ids)
             .await
     }
 
@@ -613,6 +630,13 @@ impl DocFetcher for ScopedFetcher {
     /// view or a `@chunk` collection gets no wrapper at all: under the wrapper
     /// there is no view this request was decided for, so the read is refused.
     async fn get_view_cache_items(&self, _collection_id: u32) -> Result<Vec<Bytes>> {
+        Err(Self::refused())
+    }
+
+    async fn open_view_cache_stream(
+        &self,
+        _collection_id: u32,
+    ) -> Result<Option<Box<dyn crate::fetcher::ViewCacheStream>>> {
         Err(Self::refused())
     }
 

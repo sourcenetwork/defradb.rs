@@ -48,7 +48,7 @@ fn test_api_config_defaults() {
 #[test]
 fn test_api_config_reads_compiled_queries_from_yaml() {
     let config: ApiConfig =
-        serde_yaml::from_str(
+        serde_saphyr::from_str(
             "compiled_queries: false\ncompiled_query_sharing: false\ncompiled_query_cache_bytes: 33554432\n",
         )
             .expect("api config loads");
@@ -57,10 +57,20 @@ fn test_api_config_reads_compiled_queries_from_yaml() {
     assert_eq!(config.compiled_query_cache_bytes, 33_554_432);
 }
 
+#[cfg(feature = "postgres")]
+#[test]
+fn test_api_config_reads_pg_join_memory_bytes_from_yaml() {
+    for bytes in [0, 131072] {
+        let config: ApiConfig =
+            serde_saphyr::from_str(&format!("pg_join_memory_bytes: {bytes}\n")).unwrap();
+        assert_eq!(config.pg_join_memory_bytes, bytes);
+    }
+}
+
 #[test]
 fn test_api_config_reads_query_max_join_rows_from_yaml() {
     let config: ApiConfig =
-        serde_yaml::from_str("query_max_join_rows: 5000\n").expect("api config loads");
+        serde_saphyr::from_str("query_max_join_rows: 5000\n").expect("api config loads");
     assert_eq!(config.query_max_join_rows, 5000);
 }
 
@@ -158,12 +168,35 @@ fn test_api_config_require_postgres_tls_needs_certificates() {
         pg_require_tls: true,
         ..Default::default()
     };
-    let result = config.validate();
+    assert!(config.validate().is_ok());
+    let result = config.validate_pg_tls();
     assert!(matches!(
         result,
         Err(Error::InvalidConfig(message))
             if message.contains("api.pg_require_tls") && message.contains("api.pubkey_path")
     ));
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn pg_require_tls_in_config_file_is_checked_on_the_effective_start_config() {
+    use clap::Parser;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.yaml"),
+        "api:\n  pg_require_tls: true\n",
+    )
+    .unwrap();
+    let cli = cli::cli::Cli::try_parse_from([
+        "defradb",
+        "--rootdir",
+        root.path().to_str().unwrap(),
+        "start",
+    ])
+    .unwrap();
+    let config =
+        cli::config::Config::load(&cli).expect("start flags or certs/ may still supply TLS");
+    assert!(config.api.validate_pg_tls().is_err());
 }
 
 #[test]
@@ -301,7 +334,7 @@ no_searchable_encryption: false
 no_signing: false
 default_key_type: secp256k1
 "#;
-    let config: DatastoreConfig = serde_yaml::from_str(yaml).expect("legacy config still loads");
+    let config: DatastoreConfig = serde_saphyr::from_str(yaml).expect("legacy config still loads");
     assert_eq!(
         config.valuelogfilesize, None,
         "a value written by an older binary must not be mistaken for an operator setting it"
@@ -311,7 +344,7 @@ default_key_type: secp256k1
 /// And the key must no longer be written, so the ambiguity cannot recur.
 #[test]
 fn valuelogfilesize_is_not_serialized_into_generated_config() {
-    let yaml = serde_yaml::to_string(&DatastoreConfig::default()).expect("serializes");
+    let yaml = serde_saphyr::to_string(&DatastoreConfig::default()).expect("serializes");
     assert!(
         !yaml.contains("valuelogfilesize"),
         "generated config.yaml must not carry the key:\n{yaml}"
@@ -320,7 +353,7 @@ fn valuelogfilesize_is_not_serialized_into_generated_config() {
 
 #[test]
 fn generated_config_documents_store_tuning_keys() {
-    let yaml = serde_yaml::to_string(&DatastoreConfig::default()).expect("serializes");
+    let yaml = serde_saphyr::to_string(&DatastoreConfig::default()).expect("serializes");
     for key in [
         "store_profile: server",
         "memory_budget: null",
@@ -337,7 +370,7 @@ fn generated_config_documents_store_tuning_keys() {
 #[test]
 fn test_api_config_reads_query_max_fragment_nesting_from_yaml() {
     let config: ApiConfig =
-        serde_yaml::from_str("query_max_fragment_nesting: 64\n").expect("api config loads");
+        serde_saphyr::from_str("query_max_fragment_nesting: 64\n").expect("api config loads");
     assert_eq!(config.query_max_fragment_nesting, 64);
 }
 

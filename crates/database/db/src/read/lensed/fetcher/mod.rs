@@ -17,6 +17,7 @@
 //! This allows schema updates without rewriting all existing documents.
 //! The migrated values and new version are cached in the datastore.
 
+mod candidates;
 mod fetch;
 pub mod migration;
 mod scan;
@@ -31,6 +32,7 @@ use document::Document;
 use lens::{TargetedHistoryLink, TransformStore};
 use query::runner::{DocFetcher, FetchByIdsResult};
 
+use crate::collection::provider::TxnCollectionProvider;
 use crate::database::DB;
 use crate::txn::held::Held;
 use crate::txn::{DbTxn, LentTxn};
@@ -496,6 +498,16 @@ impl DocFetcher for LensedDocFetcher {
         Ok(provider.transaction_outbox(&view, txn.owed_staged()))
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn transaction_collection_provider(
+        &self,
+    ) -> query::error::Result<Option<Arc<dyn query::CollectionProvider>>> {
+        Ok(Some(Arc::new(TxnCollectionProvider::new(
+            self.db.clone(),
+            &self.shared_txn()?,
+        ))))
+    }
+
     async fn transaction_collection(
         &self,
         name: &str,
@@ -628,6 +640,16 @@ impl DocFetcher for LensedDocFetcher {
     ) -> query::error::Result<Option<FetchByIdsResult>> {
         self.get_by_ids_projected_impl(collection_name, doc_ids, fields)
             .await
+    }
+
+    async fn get_candidates_by_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> query::error::Result<Option<Vec<Document>>> {
+        self.get_candidates_by_ids_impl(collection_name, doc_ids)
+            .await
+            .map(Some)
     }
 
     async fn get_by_field_value(
@@ -908,6 +930,16 @@ impl DocFetcher for LensedDocFetcher {
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
         self.get_view_cache_items_impl(collection_id).await
+    }
+
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::ViewCacheStream>>> {
+        let txn = self.shared_txn()?;
+        let stream =
+            crate::read::view_cache::DbViewCacheStream::open_lent(txn, collection_id).await?;
+        Ok(Some(Box::new(stream)))
     }
 
     async fn open_raw_collection_stream(

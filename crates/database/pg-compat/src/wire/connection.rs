@@ -3,6 +3,7 @@
 //! pgwire's handlers read and change.
 
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -13,13 +14,19 @@ use futures::io::{AsyncRead, AsyncWrite};
 use futures::Sink;
 use net::tls::ServerTlsStream;
 use nuclei::net::TcpStream;
-use pgwire::api::{ClientInfo, ClientPortalStore, DefaultClient, PgWireConnectionState};
-use pgwire::error::PgWireResult;
+use pgwire::api::portal::PortalExecutionState;
+use pgwire::api::store::PortalStore;
+use pgwire::api::{
+    ClientInfo, ClientPortalStore, DefaultClient, PgWireConnectionState, DEFAULT_NAME,
+};
+use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
+use pgwire::messages::extendedquery::Execute;
 use pgwire::messages::response::TransactionStatus;
 use pgwire::messages::startup::SecretKey;
 use pgwire::messages::{
     DecodeContext, PgWireBackendMessage, PgWireFrontendMessage, ProtocolVersion,
 };
+use rapidhash::{HashMapExt, RapidHashMap};
 use rustls::pki_types::CertificateDer;
 
 /// How much a read asks the socket for at once.
@@ -28,6 +35,18 @@ const READ_CHUNK: usize = 16 * 1024;
 /// Pending output past which a send waits for the socket to take some.
 const WRITE_HIGH_WATER: usize = 64 * 1024;
 
+// Bound both the number of saved counters and the bytes retained by their keys.
+const MAX_SUSPENDED: usize = 128;
+const MAX_PORTAL_NAME_BYTES: usize = 1024;
+
+/// pgwire counts only the rows in the current Execute, even when it
+/// completes a suspended mutation with RETURNING.
+struct Page {
+    rows: usize,
+    resumed: bool,
+    suspended: bool,
+}
+
 pub(crate) struct Connection<S> {
     socket: ConnectionStream,
     read: BytesMut,
@@ -35,6 +54,9 @@ pub(crate) struct Connection<S> {
     write: BytesMut,
     client: DefaultClient<S>,
     decode: DecodeContext,
+    pub(super) suspended_rows: RapidHashMap<String, usize>,
+    paging_refusals: u64,
+    page: Option<Page>,
     closed: bool,
 }
 
@@ -100,14 +122,91 @@ impl<S> Connection<S> {
             write: BytesMut::with_capacity(READ_CHUNK),
             client: DefaultClient::new(peer, secure),
             decode: DecodeContext::default(),
+            suspended_rows: RapidHashMap::new(),
+            paging_refusals: 0,
+            page: None,
             closed: false,
         }
     }
 
-    pub(crate) fn into_plain(self) -> Option<TcpStream> {
+    /// The plaintext socket, for a TLS upgrade. Bytes the client sent after
+    /// its SSLRequest and before the handshake would be lost, so they fail
+    /// the upgrade, as PostgreSQL refuses them.
+    pub(crate) fn into_plain(self) -> io::Result<TcpStream> {
+        if !self.read.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "received unencrypted data after SSLRequest",
+            ));
+        }
         match self.socket {
-            ConnectionStream::Plain(socket) => Some(socket),
-            ConnectionStream::Tls(_) => None,
+            ConnectionStream::Plain(socket) => Ok(socket),
+            ConnectionStream::Tls(_) => Err(io::Error::other("TLS is already active")),
+        }
+    }
+
+    /// Only named portals survive Execute. Reuse the saved key on resume;
+    /// an ordinary unlimited execution needs neither a name copy nor a counter.
+    pub(super) fn begin_execute(&mut self, execute: &Execute) -> PgWireResult<Option<String>>
+    where
+        S: Clone + Send + Sync,
+    {
+        let Some(name) = execute.name.as_deref().filter(|&name| name != DEFAULT_NAME) else {
+            return Ok(None);
+        };
+        let (name, rows) = match self.suspended_rows.remove_entry(name) {
+            // pgwire resumes the stream directly, bypassing execute_sql's
+            // transaction check. Fresh executions may still end the block.
+            Some(_) if self.transaction_status() == TransactionStatus::Error => {
+                return Err(crate::DefraQueryHandler::aborted_transaction());
+            }
+            Some(entry) => entry,
+            None if execute.max_rows <= 0 => return Ok(None),
+            // Refuse before a mutation could commit. Evicting an existing
+            // counter would silently corrupt that portal's final command tag.
+            None if self.suspended_rows.len() >= MAX_SUSPENDED
+                || name.len() > MAX_PORTAL_NAME_BYTES =>
+            {
+                // Only an initial Execute can need a new slot. Let pgwire
+                // answer a missing portal or send NoData for a finished one.
+                let Some(portal) = self.portal_store().get_portal(name) else {
+                    return Ok(None);
+                };
+                if portal
+                    .state
+                    .try_lock()
+                    .is_ok_and(|state| matches!(*state, PortalExecutionState::Finished))
+                {
+                    return Ok(None);
+                }
+                self.paging_refusals = self.paging_refusals.saturating_add(1);
+                tracing::warn!(
+                    refusals = self.paging_refusals,
+                    suspended = self.suspended_rows.len(),
+                    name_bytes = name.len(),
+                    "portal paging limit exceeded"
+                );
+                return Err(PgWireError::UserError(Box::new(ErrorInfo::new(
+                    "ERROR".into(),
+                    "54000".into(),
+                    "portal paging limit exceeded".into(),
+                ))));
+            }
+            None => (name.to_owned(), 0),
+        };
+        self.page = Some(Page {
+            rows,
+            resumed: rows != 0,
+            suspended: false,
+        });
+        Ok(Some(name))
+    }
+
+    pub(super) fn end_execute(&mut self, name: Option<String>, success: bool) {
+        if let (Some(name), Some(page)) = (name, self.page.take()) {
+            if success && page.suspended {
+                self.suspended_rows.insert(name, page.rows);
+            }
         }
     }
 
@@ -165,10 +264,25 @@ impl<S> Sink<PgWireBackendMessage> for Connection<S> {
         Poll::Ready(Ok(()))
     }
 
-    fn start_send(self: Pin<&mut Self>, message: PgWireBackendMessage) -> io::Result<()> {
-        message
-            .encode(&mut self.get_mut().write)
-            .map_err(io::Error::other)
+    fn start_send(self: Pin<&mut Self>, mut message: PgWireBackendMessage) -> io::Result<()> {
+        let this = self.get_mut();
+        if let Some(page) = &mut this.page {
+            match &mut message {
+                PgWireBackendMessage::DataRow(_) => page.rows += 1,
+                PgWireBackendMessage::PortalSuspended(_) => page.suspended = true,
+                PgWireBackendMessage::CommandComplete(command) if page.resumed => {
+                    if let Some(prefix) = ["INSERT 0 ", "UPDATE ", "DELETE "]
+                        .into_iter()
+                        .find(|prefix| command.tag.starts_with(prefix))
+                    {
+                        command.tag.truncate(prefix.len());
+                        write!(command.tag, "{}", page.rows).expect("writing to a String");
+                    }
+                }
+                _ => {}
+            }
+        }
+        message.encode(&mut this.write).map_err(io::Error::other)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

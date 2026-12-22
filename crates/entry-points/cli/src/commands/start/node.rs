@@ -209,6 +209,7 @@ impl Node {
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
         node_identity: Option<Arc<identity::RawIdentity>>,
         se_key: Option<[u8; 32]>,
+        store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
         edge: &edge::Edge,
     ) -> Result<ServerSetup> {
@@ -226,6 +227,7 @@ impl Node {
             zanzibar_store,
             node_identity,
             se_key,
+            store_backups,
             pool,
             edge,
         )
@@ -254,6 +256,8 @@ impl Node {
     ) -> Result<Self> {
         config.discover_api_certificates();
         config.api.validate()?;
+        #[cfg(feature = "postgres")]
+        config.api.validate_pg_tls()?;
         #[cfg(feature = "vera")]
         super::server_acp::require_vera_identity_key(&config, user_identity.as_deref())?;
         // Reject invalid TLS before starting stores or background tasks.
@@ -311,6 +315,7 @@ impl Node {
                     true,
                 )?;
                 let backend = storage::RegolithStore::open_with_options("memory", options)?;
+                let backups = Arc::new(storage::StoreBackups::in_memory());
                 let store = storage::DynStore::new(Arc::new(backend));
                 let store = Arc::new(store);
                 let acp_store: Arc<dyn acp::AcpStore> =
@@ -327,6 +332,7 @@ impl Node {
                     zanzibar_store,
                     node_identity.clone(),
                     se_key,
+                    backups,
                     &pool,
                     &edge,
                 )
@@ -345,6 +351,10 @@ impl Node {
                         true,
                     )?,
                 )?;
+                let backups = Arc::new(storage::StoreBackups::on_disk(
+                    &backend,
+                    config.backup_path(),
+                )?);
                 let store = storage::DynStore::new(Arc::new(backend));
                 Self::init_persistent_store_and_server(
                     Arc::new(store),
@@ -353,6 +363,7 @@ impl Node {
                     user_identity.clone(),
                     node_identity.clone(),
                     se_key,
+                    backups,
                     &pool,
                     &edge,
                 )
@@ -435,6 +446,34 @@ pub(crate) fn regolith_options(config: &Config) -> Result<storage::RegolithStore
 /// Stores `generated` under `name` unless a key is already there, and returns
 /// the key the keyring then holds: `generated`, or the one another process
 /// (the wizard, another start) stored first, which is never replaced.
+/// The embedding credential, from the environment variable the config
+/// names: a warning when the variable is named, requested by a URL or a
+/// model, and missing or not UTF-8, since requests then carry no credential.
+pub(crate) fn embedding_api_key(config: &Config) -> String {
+    if config.embedding.api_key_env.is_empty() {
+        return String::new();
+    }
+    match std::env::var(&config.embedding.api_key_env) {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => {
+            if !config.embedding.url.is_empty() || !config.embedding.model.is_empty() {
+                warn!(
+                    env_var = %config.embedding.api_key_env,
+                    "embedding API key env var is not set; requests will be sent without Authorization header"
+                );
+            }
+            String::new()
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            warn!(
+                env_var = %config.embedding.api_key_env,
+                "embedding API key env var is not valid Unicode; requests will be sent without Authorization header"
+            );
+            String::new()
+        }
+    }
+}
+
 fn create_or_load(
     keyring: &dyn keyring::Keyring,
     name: &str,

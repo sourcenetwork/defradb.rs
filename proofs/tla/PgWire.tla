@@ -81,52 +81,53 @@
 \*   |                    | connection.next); SSLRequest is accepted or refused and   |
 \*   |                    | GSS is refused                                            |
 \*   | pc = "loop"        | run's loop                                                |
-\*   | LoopStep           | one turn: the read (process.rs:95-107), the extended     |
-\*   |                    | flag (108-111), dispatch (112-121, 164-239), report on   |
-\*   |                    | an error (122-125, 244-271), the close check (126-128)   |
+\*   | LoopStep           | one turn: the read (process.rs:174-194), the extended    |
+\*   |                    | flag (195-198), dispatch (202-211, 319-409), report on   |
+\*   |                    | an error (218-221, 414-449), the close check (222-224)   |
 \*   | TimeOut            | a timeout_at wait finds the deadline passed: `else       |
-\*   |                    | { return Ok(()) }` (process.rs:44-46, 86-88) and         |
-\*   |                    | `.ok().flatten()` (process.rs:101)                       |
-\*   | st                 | the client's PgWireConnectionState (connection.rs:152-   |
-\*   |                    | 158): "ssl" AwaitingSslRequest, "startup"                |
+\*   |                    | { return Ok(()) }` (process.rs:75-77, 93-96, 124-129)   |
+\*   |                    | and `.and_then(Result::ok).flatten()` (process.rs:181-  |
+\*   |                    | 184)                                                     |
+\*   | st                 | the client's PgWireConnectionState (connection.rs:327-   |
+\*   |                    | 334): "ssl" AwaitingSslRequest, "startup"                |
 \*   |                    | AwaitingStartup, "auth" AuthenticationInProgress,        |
 \*   |                    | "ready" ReadyForQuery and QueryInProgress, "sync"        |
 \*   |                    | AwaitingSync, "copyS" CopyInProgress(false), "copyE"     |
 \*   |                    | CopyInProgress(true)                                     |
-\*   | closed             | Connection::closed (connection.rs:37), set by poll_close |
-\*   |                    | (connection.rs:119-124), read by is_closed (54-56)       |
+\*   | closed             | Connection::closed (connection.rs:60), set by poll_close |
+\*   |                    | (connection.rs:294-299), read by is_closed (214-216)    |
 \*   | inbox, eof         | what the client sent and has not been read yet, and its  |
-\*   |                    | close: Connection::next returns None (connection.rs:77)  |
+\*   |                    | close: Connection::next returns None (connection.rs:237) |
 \*   | started            | history: the startup handler finished the startup        |
 \*   |                    | (finish_authentication in DIDAuthHandler::on_startup)    |
 \*   | skipping, fin      | history: what Postgres's protocol says (skip until Sync; |
 \*   |                    | the connection is over); nothing in the Rust             |
 \*   | broke              | history of violations, to state the invariants           |
-\*   | DeadlineAtAccept   | the deadline read before the peek (process.rs:42-46)     |
+\*   | DeadlineAtAccept   | the deadline read before the peek (process.rs:67-77)     |
 \*   |                    | (RED: read after it, the reviewed bug)                   |
 \*   | SslArmed           | timeout_at around negotiate_tls and acceptor.accept      |
 \*   |                    | (RED: no deadline)                                       |
-\*   | StartupArmed       | timeout_at around a startup read (process.rs:100-101)    |
+\*   | StartupArmed       | timeout_at around a startup read (process.rs:180-181)    |
 \*   |                    | (RED: a plain read)                                      |
 \*   | OneDeadline        | one `deadline` for every wait (RED: a new timeout per    |
 \*   |                    | wait, as a fresh sleep per read would give)              |
-\*   | StartupOnly        | the `starting` check (process.rs:95-99) (RED: reads of a |
+\*   | StartupOnly        | the `starting` check (process.rs:174-180) (RED: reads of|
 \*   |                    | started connection also under the deadline)              |
-\*   | WaitForSync        | report's `if wait_for_sync` (process.rs:253-255) (RED:   |
+\*   | WaitForSync        | report's `if wait_for_sync` (process.rs:434-435) (RED:   |
 \*   |                    | always ReadyForQuery)                                    |
-\*   | SyncOnly           | AwaitingSync handles only Sync (process.rs:191-196)      |
+\*   | SyncOnly           | AwaitingSync handles only Sync (process.rs:346-352)      |
 \*   |                    | (RED: handles every message)                             |
-\*   | SyncResumes        | set_state(ReadyForQuery) after on_sync (process.rs:194)  |
+\*   | SyncResumes        | set_state(ReadyForQuery) after on_sync (process.rs:350)  |
 \*   |                    | (RED: stays AwaitingSync)                                |
-\*   | CopyFlagFromState  | the extended flag from CopyInProgress (process.rs:108-   |
-\*   |                    | 111) (RED: from the message alone)                       |
+\*   | CopyFlagFromState  | the extended flag from CopyInProgress (process.rs:195-   |
+\*   |                    | 198) (RED: from the message alone)                       |
 \*   | CopyDoneLeaves     | set_state(ReadyForQuery) on every CopyDone               |
-\*   |                    | (process.rs:199-205) (RED: stays in the copy)            |
-\*   | CloseOnEnd         | report closes on a fatal error (process.rs:264-266),     |
-\*   |                    | dispatch closes after a cancel (process.rs:181-185)      |
+\*   |                    | (process.rs:355-365) (RED: stays in the copy)            |
+\*   | CloseOnEnd         | report closes on a fatal error (process.rs:445-447),     |
+\*   |                    | dispatch closes after a cancel (process.rs:336-340)      |
 \*   |                    | (RED: neither closes)                                    |
 \*   | StopOnClose        | `if connection.is_closed() { return Ok(()) }`            |
-\*   |                    | (process.rs:126-128) (RED: the loop reads on, the CI bug)|
+\*   |                    | (process.rs:222-224) (RED: the loop reads on, the CI bug)|
 \*   | StartupErrorsFatal | contract: DIDAuthHandler::on_startup's errors are FATAL  |
 \*   |                    | (handler/auth.rs:41-118; pgwire error.rs ErrorInfo)      |
 \*   | SimpleCopy,        | whether a query handler may start a copy from a Query or |
@@ -152,16 +153,18 @@
 \*   * The client's framing is honest: before its startup message it sends
 \*     only the opening packets, and typed messages only after it. A
 \*     malformed packet makes Connection::next return an error, and the loop
-\*     ends (process.rs:105-107), which ends the task sooner.
+\*     ends (process.rs:192-194), which ends the task sooner.
 \*   * One extended-protocol message ("ext") stands for Parse, Bind, Describe,
 \*     Execute, Close and Flush: they share their handling here.
 \*   * A message that is not a copy message during a copy is dropped, as in
-\*     pgwire (process.rs:217); Postgres would end the copy with an error.
+\*     pgwire (process.rs:373); Postgres would end the copy with an error.
 \*   * Terminate is dropped like any message with no handler; the client
 \*     closes after it.
 \*   * Time zero is when serve starts, in the task the listener spawned for
 \*     the connection (crates/database/pg-compat/src/lib.rs, the accept loop); the
 \*     moment between the accept and that task's first poll is not counted.
+\*   * Bytes pipelined after an SSLRequest fail the upgrade at once
+\*     (Connection::into_plain), which only ends the task sooner.
 \*   * TLS cryptography and malformed handshakes are not modeled. The message
 \*     "tls" stands for a successful direct ClientHello, and an accepted SSL
 \*     request moves to "tls" before the next loop read. A failed handshake

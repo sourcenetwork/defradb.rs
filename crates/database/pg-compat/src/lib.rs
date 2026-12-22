@@ -18,8 +18,14 @@ use tracing::{error, info};
 
 use handler::{DefraHandlerFactory, DefraQueryHandler};
 
+/// The ALPN protocol PostgreSQL clients offer on a direct TLS connection.
+pub const POSTGRES_ALPN: &[u8] = b"postgresql";
+
 pub use error::{PgCompatError, Result};
 pub use handler::SchemaManager;
+
+/// Working memory available to one SQL join, in bytes.
+pub const DEFAULT_JOIN_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Postgres wire protocol compatibility server for DefraDB.
 ///
@@ -27,7 +33,7 @@ pub use handler::SchemaManager;
 /// executing them through the existing query engine.
 pub struct PgServer {
     address: SocketAddr,
-    factory: Arc<DefraHandlerFactory>,
+    handler: DefraQueryHandler,
     edge: Edge,
     tls: Option<TlsAcceptor>,
     require_tls: bool,
@@ -42,15 +48,9 @@ impl PgServer {
         schema_manager: Option<Arc<dyn SchemaManager>>,
         edge: Edge,
     ) -> Self {
-        let handler = Arc::new(DefraQueryHandler::new(
-            executor,
-            collections,
-            schema_manager,
-        ));
-        let factory = Arc::new(DefraHandlerFactory::new(handler, address.to_string()));
         Self {
             address,
-            factory,
+            handler: DefraQueryHandler::new(executor, collections, schema_manager),
             edge,
             tls: None,
             require_tls: false,
@@ -69,9 +69,13 @@ impl PgServer {
         Ok(self.with_tls_config(config))
     }
 
-    /// Serve TLS using an already built server configuration.
+    /// Serve TLS using an already built server configuration, advertising
+    /// the `postgresql` ALPN protocol that libpq requires on direct TLS.
+    /// Clients that offer no ALPN still connect.
     pub fn with_tls_config(mut self, config: Arc<net::tls::ServerConfig>) -> Self {
-        self.tls = Some(TlsAcceptor::from(config));
+        let mut config = Arc::unwrap_or_clone(config);
+        config.alpn_protocols = vec![POSTGRES_ALPN.to_vec()];
+        self.tls = Some(TlsAcceptor::from(Arc::new(config)));
         self
     }
 
@@ -79,6 +83,12 @@ impl PgServer {
     /// [`with_tls`](Self::with_tls).
     pub fn require_tls(mut self, required: bool) -> Self {
         self.require_tls = required;
+        self
+    }
+
+    /// Limit each join on this listener independently, including its result rows.
+    pub fn with_join_memory_bytes(mut self, bytes: usize) -> Self {
+        self.handler.join_memory_bytes = bytes;
         self
     }
 
@@ -100,6 +110,10 @@ impl PgServer {
             self.address
         );
 
+        let factory = Arc::new(DefraHandlerFactory::new(
+            Arc::new(self.handler),
+            self.address.to_string(),
+        ));
         let mut connections = TaskSet::new(self.edge.clone());
         let mut closing = pin!(self.edge.closing());
         loop {
@@ -111,7 +125,7 @@ impl PgServer {
             let (socket, peer) = accepted?;
             info!("PG connection from {}", peer);
 
-            let factory = self.factory.clone();
+            let factory = factory.clone();
             let edge = self.edge.clone();
             let tls = self.tls.clone();
             let require_tls = self.require_tls;

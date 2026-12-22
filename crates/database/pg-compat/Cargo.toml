@@ -11,6 +11,7 @@ repository.workspace = true
 bench = false
 
 [dependencies]
+defra-core = { path = "../../foundation/defra-core", default-features = false }
 # Internal crates
 query = { path = "../../engine/query" }
 schema = { path = "../../foundation/schema" }
@@ -28,6 +29,7 @@ nuclei.workspace = true
 edge = { path = "../../foundation/edge" }
 async-trait = { workspace = true }
 bytes.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # CertificateDer in pgwire's ClientInfo
 rustls.workspace = true
 
@@ -59,6 +61,7 @@ identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
 rcgen = "0.14"
 storage = { path = "../../engine/storage" }
+workers = { path = "../../foundation/workers" }
 
 [lints]
 workspace = true

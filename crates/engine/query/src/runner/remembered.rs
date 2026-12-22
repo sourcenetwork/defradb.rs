@@ -14,7 +14,7 @@ use super::{CollectionProvider, DocFetcher, QueryRunner};
 use crate::executor::{QueryRequest, QueryResponse, QueryResponseError};
 use crate::mapper::Select;
 use crate::sagax_bridge::remembered::{RememberedQuery, RequestView};
-use crate::txn::{TransactionRegistry, TxnTurn};
+use crate::txn::TxnTurn;
 
 fn response_of(remembered: &RememberedQuery, value: JsonValue) -> QueryResponse {
     let mut data = serde_json::Map::with_capacity(1);
@@ -22,11 +22,7 @@ fn response_of(remembered: &RememberedQuery, value: JsonValue) -> QueryResponse 
     QueryResponse::success(JsonValue::Object(data))
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// `Some` when `request` ends here on `turn`, answered from `remembered`
     /// or refused by node access control; `None` to run it the usual way.
     pub(super) async fn answer_remembered(
