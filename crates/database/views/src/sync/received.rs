@@ -18,6 +18,7 @@ use storage::keys::view::{GroupingIdBytes, ViewPositionKey};
 
 use super::refusal::Refusal;
 use crate::tree::parse_tree_key;
+use crate::Error;
 
 /// A version received whole and checked, ready to admit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,18 +327,14 @@ impl Assembly {
 /// (`defra.view.sync.admission.ancestry_fetch`): its bytes match its CID, are
 /// canonical, name their parents once and in order, and fit the view. An
 /// invalid one is treated as missing.
-pub fn check_ancestor(
-    cid: &Cid,
-    bytes: &[u8],
-    shape: &GroupShape,
-) -> Result<GroupHeader, Box<Refusal>> {
+pub fn check_ancestor(cid: &Cid, bytes: &[u8], shape: &GroupShape) -> crate::Result<GroupHeader> {
     if generate_cid_from_bytes(bytes).ok().as_ref() != Some(cid) {
-        return Err(Box::new(Refusal::CidMismatch { cid: *cid }));
+        return Err(Error::Refused(Box::new(Refusal::CidMismatch { cid: *cid })));
     }
     GroupHeader::admit(bytes, shape).map_err(|error| {
-        Box::new(Refusal::Header {
+        Error::Refused(Box::new(Refusal::Header {
             cid: *cid,
             reason: error.to_string(),
-        })
+        }))
     })
 }
