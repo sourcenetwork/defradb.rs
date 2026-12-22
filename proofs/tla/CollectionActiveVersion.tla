@@ -59,8 +59,8 @@ Init == /\ active = {2}
         /\ next = 3
         \* Versions 1 and 2 exist; the next one is 3.
         /\ refusedOmit = FALSE
-        /\ lostCopy = FALSE  \* No copy has been made yet.
         \* Nothing has been refused yet.
+        /\ lostCopy = FALSE  \* No copy has been made yet.
 \* The start: an inactive version 1 and an active, selected version 2.
 
 Default(p) == IF InheritParent THEN p \in active ELSE TRUE
@@ -103,9 +103,9 @@ After(p, d, drop) ==
 
 Patch(p, w, drop) ==
   /\ next <= MaxVersion
+  \* There is room to derive another version.
   /\ (w = "copy" => active /= {})  \* Copy true only from an active source.
   /\ (drop => selected \in active /\ selected /= p)  \* A separate version is switched off.
-  \* There is room to derive another version.
   /\ next' = next + 1
   \* The version number is spent either way.
   /\ IF Cardinality(Proposed(p, w, drop)) <= 1
