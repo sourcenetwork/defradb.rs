@@ -5,9 +5,9 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use super::{Pool, Submit, Target};
+use super::{Pool, PoolShared, Target};
 use crate::completion::Completion;
-use crate::worker::Job;
+use crate::worker::{Admitted, Job};
 
 impl Pool {
     /// Runs the future each `make` of `jobs` builds on the worker its target
@@ -16,39 +16,53 @@ impl Pool {
     /// for one worker reach its inbox together, in order, with one wake.
     /// While a worker is full it waits, having handed over what it admitted
     /// so far, so a batch never holds the room it waits for.
-    pub async fn submit_batch<F, Fut>(
+    #[track_caller]
+    pub fn submit_batch<I, F, Fut>(
         &self,
-        jobs: impl IntoIterator<Item = (Target, F)>,
-    ) -> Vec<crate::Result<Completion<Fut::Output>>>
+        jobs: I,
+    ) -> impl Future<Output = Vec<crate::Result<Completion<Fut::Output>>>> + use<'_, I, F, Fut>
     where
+        I: IntoIterator<Item = (Target, F)>,
         F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
-        let shared = &self.handle.shared;
-        let bytes = std::mem::size_of::<F>();
-        let mut admitted = Vec::new();
-        let mut completions = Vec::new();
-        for (target, make) in jobs {
-            let room = match shared.admit_now(target, bytes) {
-                Ok(Some(room)) => Ok(room),
-                Ok(None) => {
-                    hand_over(&mut admitted);
-                    match shared.route(target) {
-                        Ok(worker) => Ok(worker.admit(bytes).await),
-                        Err(error) => Err(error),
-                    }
-                }
-                Err(error) => Err(error),
-            };
-            completions.push(room.map(|room| {
-                let (job, completion) = Self::job(target, Submit::default(), room, make);
-                admitted.push(job);
-                completion
-            }));
+        let name = std::panic::Location::caller().file();
+        async move {
+            let shared = &self.handle.shared;
+            let bytes = std::mem::size_of::<F>();
+            let mut admitted = Vec::new();
+            let mut completions = Vec::new();
+            for (target, make) in jobs {
+                let room = admit_batch_item(shared, target, bytes, &mut admitted).await;
+                completions.push(room.map(|room| {
+                    let (start, fail, completion) = Job::prepare(make);
+                    admitted.push(Self::build_job(target, name, room, start, fail));
+                    completion
+                }));
+            }
+            hand_over(&mut admitted);
+            completions
         }
-        hand_over(&mut admitted);
-        completions
+    }
+}
+
+/// Non-generic admission for one item of [`Pool::submit_batch`]; flushes
+/// already-admitted jobs before waiting so a batch never holds room it waits
+/// for.
+#[inline(never)]
+async fn admit_batch_item(
+    shared: &PoolShared,
+    target: Target,
+    bytes: usize,
+    admitted: &mut Vec<Job>,
+) -> crate::Result<Admitted> {
+    match shared.admit_now(target, bytes)? {
+        Some(room) => Ok(room),
+        None => {
+            hand_over(admitted);
+            Ok(shared.route(target)?.admit(bytes).await)
+        }
     }
 }
 

@@ -202,6 +202,9 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/purge", POST, Dynamic),
     // A Rust-only route: the handler asks the core for `read-document`.
     row("/api/v0/storage/stats", GET, Dynamic),
+    row("/api/v0/storage/backups", POST, Dynamic),
+    row("/api/v0/storage/backups", GET, Dynamic),
+    row("/api/v0/storage/backups/purge", POST, Dynamic),
     row("/api/v0/node/options", GET, Dynamic),
     row("/api/v0/node/identity", GET, Dynamic),
 ];

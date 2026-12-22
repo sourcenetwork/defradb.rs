@@ -17,6 +17,9 @@ pub enum DocumentAcpConfig {
     /// Document ACP via a vera.rs node.
     #[cfg(feature = "vera")]
     Vera(crate::VeraConfig),
+    /// Document ACP with an operator-pinned ML-DSA finality transition.
+    #[cfg(feature = "vera")]
+    VeraTransition(crate::VeraConfig, crate::Mldsa65FinalityConfig),
     /// Document ACP via a provider the host built.
     #[cfg(feature = "vera")]
     Provider(crate::DocumentAcpProvider),
@@ -39,6 +42,8 @@ impl DocumentAcpConfig {
             #[cfg(feature = "vera")]
             Self::Vera(_) => "NodeBuilder::with_vera",
             #[cfg(feature = "vera")]
+            Self::VeraTransition(..) => "NodeBuilder::with_vera_transition",
+            #[cfg(feature = "vera")]
             Self::Provider(_) => "NodeBuilder::with_document_acp_provider",
             #[cfg(feature = "embedded-vera")]
             Self::EmbeddedVera(_) => "NodeBuilder::with_embedded_vera",
@@ -59,6 +64,7 @@ pub struct HttpConfig {
     pub(crate) router_transform: Option<defra_http::RouterTransform>,
     pub(crate) listener: Option<std::net::TcpListener>,
     pub(crate) collection_management: bool,
+    pub(crate) max_backup_size: u64,
 }
 
 #[cfg(feature = "http")]
@@ -83,6 +89,7 @@ impl HttpConfig {
             router_transform: None,
             listener: None,
             collection_management: false,
+            max_backup_size: defra_http::ServerConfig::default().max_backup_size,
         }
     }
 
@@ -113,6 +120,15 @@ impl HttpConfig {
     /// bound passes keeps running.
     pub fn with_commit_timeout(mut self, timeout: Duration) -> Self {
         self.commit_timeout = timeout;
+        self
+    }
+
+    /// Set the largest backup file a backup import over HTTP accepts, in
+    /// bytes.
+    ///
+    /// `0` sets no cap. With a cap, an import must send a Content-Length.
+    pub fn with_max_backup_size(mut self, bytes: u64) -> Self {
+        self.max_backup_size = bytes;
         self
     }
 
@@ -304,6 +320,11 @@ pub struct SyncTuning {
     /// request past it waits briefly, then is answered busy. Each serve holds
     /// up to 32 MiB. Default: 16.
     pub max_active_car_serves: usize,
+    /// Maximum completion events (fetch completions, replies, peer lifecycle)
+    /// handled at once by the event dispatcher. Values below 1 are normalized
+    /// to 1, values above `regolith::sync::Semaphore::MAX_PERMITS`
+    /// (`usize::MAX >> 6`) to that limit. Default: 16.
+    pub max_active_completions: usize,
     /// Maximum document IDs accepted in a single DocSync request. Default: 1000.
     pub max_doc_sync_request_doc_ids: usize,
     /// Per-peer rate limit burst capacity (max tokens in bucket). Default: 500.
@@ -343,6 +364,7 @@ impl Default for SyncTuning {
             max_concurrent_dag_fetches: defaults.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: defaults.max_concurrent_push_tasks,
             max_active_car_serves: defaults.max_active_car_serves,
+            max_active_completions: defaults.max_active_completions,
             max_doc_sync_request_doc_ids: defaults.max_doc_sync_request_doc_ids,
             rate_limit_burst: defaults.rate_limit_burst,
             rate_limit_rate: defaults.rate_limit_rate,
@@ -364,6 +386,7 @@ impl SyncTuning {
             max_concurrent_dag_fetches: self.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: self.max_concurrent_push_tasks,
             max_active_car_serves: self.max_active_car_serves,
+            max_active_completions: self.max_active_completions,
             max_doc_sync_request_doc_ids: self.max_doc_sync_request_doc_ids,
             rate_limit_burst: self.rate_limit_burst,
             rate_limit_rate: self.rate_limit_rate,
@@ -465,12 +488,18 @@ pub struct NodeConfig {
     pub index_build_gate: Option<IndexBuildGateHandle>,
     /// The gate collection actions pass after committing their start record.
     pub action_start_gate: Option<ActionStartGateHandle>,
+    /// The gate a backup export passes before it checks each document, and
+    /// tells when its task ends; `None` holds none.
+    pub backup_export_gate: Option<BackupExportGateHandle>,
     /// Documents an index backfill may index in one transaction; `None`
     /// uses the built-in page size.
     pub backfill_batch_docs: Option<usize>,
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner.
     pub commit_gate: Option<CommitGateHandle>,
+    /// The directory store backups go into (`defra.backup.store`); `None`
+    /// refuses them. Unused by a node whose store is in memory.
+    pub backup_dir: Option<std::path::PathBuf>,
 }
 
 impl NodeConfig {
@@ -515,6 +544,24 @@ impl std::fmt::Debug for IndexBuildGateHandle {
 }
 
 impl PartialEq for IndexBuildGateHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// An embedder's [`db::backup::ExportGate`], compared by identity.
+#[derive(Clone)]
+pub struct BackupExportGateHandle(pub Arc<dyn db::backup::ExportGate>);
+
+impl std::fmt::Debug for BackupExportGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BackupExportGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for BackupExportGateHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -572,5 +619,32 @@ impl std::fmt::Debug for ReplicationFilterHandle {
 impl PartialEq for ReplicationFilterHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(all(test, feature = "p2p"))]
+mod sync_tuning_tests {
+    use super::SyncTuning;
+
+    #[test]
+    fn default_sync_tuning_sets_max_active_completions() {
+        let tuning = SyncTuning::default();
+        assert_eq!(
+            tuning.max_active_completions,
+            p2p::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS
+        );
+        assert_eq!(tuning.max_active_completions, 16);
+        assert_eq!(tuning.sync_config().max_active_completions, 16);
+    }
+
+    #[test]
+    fn custom_max_active_completions_flows_into_sync_config() {
+        for value in [0, 2, 32] {
+            let tuning = SyncTuning {
+                max_active_completions: value,
+                ..SyncTuning::default()
+            };
+            assert_eq!(tuning.sync_config().max_active_completions, value);
+        }
     }
 }

@@ -99,6 +99,20 @@ pub trait CollectionProvider: MaybeSendSync {
     }
 }
 
+/// Keep the selected fields but use the policy governing the collection at
+/// the provider's snapshot. The cached version must keep its own policy.
+pub(crate) async fn with_effective_policy(
+    provider: &dyn CollectionProvider,
+    mut pinned: Arc<CollectionVersion>,
+) -> Result<Arc<CollectionVersion>> {
+    if let Some(effective) = provider.effective_policy_for_version(&pinned).await? {
+        if pinned.policy.as_ref() != Some(&effective) {
+            Arc::make_mut(&mut pinned).policy = Some(effective);
+        }
+    }
+    Ok(pinned)
+}
+
 /// Static collection provider for tests and backward compatibility.
 pub struct StaticCollectionProvider {
     collections: RapidHashMap<String, Arc<CollectionVersion>>,

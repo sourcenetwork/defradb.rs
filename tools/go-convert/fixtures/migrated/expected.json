@@ -1,0 +1,109 @@
+[
+  {
+    "CollectionID": "bafyreig226u7gfueiztcop7pl354rit7qzc7fxn6rdg6a3z3nxoarfursi",
+    "Fields": [
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreihqzhiz3iwro4jozp6kphq4sosg6ccoqcbiaf7rg5dmvea7aux55a",
+        "IsPrimary": false,
+        "Kind": 1,
+        "Name": "_docID",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 0
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreidmtc735xkhtnk4k43fy6anmytxcrayebfdomnijjbumbweck27zm",
+        "IsPrimary": false,
+        "Kind": 11,
+        "Name": "label",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 1
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreif5htlielylwpuixvzz3wrvgxfhhh57jwtnroutdjn6fe32z6jk4y",
+        "IsPrimary": false,
+        "Kind": 9,
+        "Name": "vec",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 1
+      }
+    ],
+    "Indexes": [
+      {
+        "Fields": [
+          {
+            "Descending": false,
+            "Name": "vec"
+          }
+        ],
+        "Kind": 1,
+        "KindDescription": {
+          "Algorithm": "HNSW",
+          "Dimensions": 3,
+          "HNSW": {
+            "EfConstruction": 128,
+            "EfSearch": 64,
+            "M": 16
+          },
+          "Metric": "COSINE"
+        },
+        "Name": "Embedding_vec_ASC",
+        "Unique": false
+      }
+    ],
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "Embedding",
+    "VersionID": "bafyreig226u7gfueiztcop7pl354rit7qzc7fxn6rdg6a3z3nxoarfursi"
+  },
+  {
+    "CollectionID": "bafyreibujlltmitpyjl7u66ayu2v5hro6lubfyeugcrkslrj33nginfu34",
+    "Fields": [
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreihqzhiz3iwro4jozp6kphq4sosg6ccoqcbiaf7rg5dmvea7aux55a",
+        "IsPrimary": false,
+        "Kind": 1,
+        "Name": "_docID",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 0
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreihfb2izf5akjuua5jkijrgsgievsspboopupjq2its25owgle5pzm",
+        "IsPrimary": false,
+        "Kind": 11,
+        "Name": "title",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 1
+      },
+      {
+        "DefaultValue": null,
+        "FieldID": "bafyreiabz5siac5dzwjbztprenswcvi72x54mvw6kka3plsehd7hpxmr6y",
+        "IsPrimary": false,
+        "Kind": 11,
+        "Name": "body",
+        "RelationName": null,
+        "Size": 0,
+        "Typ": 1
+      }
+    ],
+    "IsActive": true,
+    "IsBranchable": false,
+    "IsMaterialized": true,
+    "Name": "Note",
+    "PreviousVersion": {
+      "SourceCollectionID": "bafyreibujlltmitpyjl7u66ayu2v5hro6lubfyeugcrkslrj33nginfu34",
+      "Transform": "bafyreiheuoxeopqqzkply7ligo4eqfh6yuths25gqclbllsvmuxkpwnbh4"
+    },
+    "VersionID": "bafyreif7ewznf4jtlugl3tsjan7aiykzkkoctnypror5mpajwx54jpcp3a"
+  }
+]
