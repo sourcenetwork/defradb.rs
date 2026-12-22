@@ -12,7 +12,6 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 use relationship_log::{
     Action, Context, DocBlock, Document, DocumentJudgement, Log, LogState, Operation, Outcome,
-    Subject,
 };
 
 use super::policy::{context, Rules, CO, DO, RELATIONS, VERSION_2};
