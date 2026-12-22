@@ -18,6 +18,7 @@ mod inbound_admission;
 mod local_link;
 mod mux;
 mod peer_identity;
+mod prolly_pull;
 mod protocol_streams;
 mod redial;
 mod relay;

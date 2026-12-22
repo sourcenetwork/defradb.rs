@@ -57,6 +57,21 @@ pub enum Error {
     #[error("file path not allowed: {0}")]
     PathNotAllowed(String),
 
+    /// A module's `shared_state` export is not `0`, `1` or `2`, or is not a
+    /// function `() -> i32`.
+    #[error("invalid lens shared_state: module {position} of lens {transform} returned {value}, expected 0 (All), 1 (Single) or 2 (Fn)")]
+    InvalidSharedState {
+        position: usize,
+        transform: String,
+        value: String,
+    },
+
+    /// A module declares `Fn` but exports no `group`.
+    #[error(
+        "lens {transform} module {position} declares shared_state Fn but does not export group"
+    )]
+    MissingGroup { position: usize, transform: String },
+
     /// Lens WASM runtime is not compiled in.
     #[error("lens runtime unavailable: rebuild with the wasmtime-runtime feature")]
     RuntimeUnavailable,
