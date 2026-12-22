@@ -34,7 +34,7 @@ fn access(name: &str) -> Option<GenesisReadAccess> {
 }
 
 /// The Zanzibar ACP is what a transaction binds the merge to.
-fn zanzibar() -> ZanzibarDocumentACP<MemoryZanzibarStore> {
+fn zanzibar() -> ZanzibarDocumentACP {
     ZanzibarDocumentACP::new(Arc::new(MemoryZanzibarStore::new()))
 }
 

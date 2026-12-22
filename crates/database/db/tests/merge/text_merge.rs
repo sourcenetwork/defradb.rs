@@ -28,7 +28,7 @@ const NOTES_SDL: &str = r#"type Notes { body: String @crdt(type: "text") title: 
 struct Node {
     db: Arc<DB>,
     blocks: Arc<DefraBlockstore>,
-    handler: DbMergeHandler<DefraBlockstore>,
+    handler: DbMergeHandler,
 }
 
 impl Node {

@@ -5,7 +5,7 @@
 use integration_test::actions::shared::KeyType;
 use integration_test::actions::Actions;
 use integration_test::actions::{
-    AddCollection, AddDoc, DeleteDoc, GetCollections, ImportBackup, NewNode, Request, UpdateDoc,
+    AddCollection, AddDoc, DeleteDoc, GetCollections, NewNode, Request, UpdateDoc,
     VerifyBlockSignature, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::scenario::{captures, Common, Text};
@@ -316,35 +316,6 @@ fn signature_in_process_branchable_collection_block_signs_with_the_callers_key()
         .into(),
         verify("collectionHead", Some(1), None).into(),
         verify("collectionHead", None, Some(OTHER_KEY)).into(),
-    ]);
-    TestCase {
-        id: integration_test::scenario_id!(),
-        actions,
-        client_types: Some(&[ClientType::InProcess]),
-        ..Default::default()
-    }
-    .execute();
-}
-
-#[test]
-#[mantra_macros::req_test("defra.signature.embedded_caller_key")]
-fn signature_in_process_backup_import_signs_with_the_callers_key() {
-    let mut actions = signing_node("type Users { name: String age: Int }");
-    actions.extend([
-        ImportBackup {
-            import_content: r#"{"Users":[{"age":21,"name":"John"}]}"#.into(),
-            common: Common {
-                identity_seed: Some(1),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-        .into(),
-        commits(["first", "second", "third"]).into(),
-        verify("first", Some(1), None).into(),
-        verify("second", Some(1), None).into(),
-        verify("third", Some(1), None).into(),
-        verify("first", None, Some(OTHER_KEY)).into(),
     ]);
     TestCase {
         id: integration_test::scenario_id!(),

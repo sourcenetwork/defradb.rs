@@ -116,8 +116,10 @@ pub(crate) async fn own(
             }),
         ))
         .with_embedded_vera(EmbeddedVeraConfig {
+            transport: Default::default(),
             data_dir: spec.home.join("vera"),
             deployment: EmbeddedVeraDeployment {
+                sealed_bulletin: false,
                 chain_id,
                 threshold: 1,
                 operator_keys: vec![ACCOUNT_KEY.to_string()],
@@ -126,7 +128,7 @@ pub(crate) async fn own(
                 devices: Vec::new(),
             },
             device: defra_node::EmbeddedVeraDevice::Alone,
-            listen: "127.0.0.1:0".parse().expect("address"),
+            listen: edge::testing::reserved_loopback(),
             dialable: None,
             start_deadline: Duration::from_secs(60),
             stop_deadline: Duration::from_secs(30),
@@ -171,8 +173,9 @@ pub(crate) async fn shared(spec: &PeerSpec, rpc: SocketAddr, trust: &EmbeddedVer
     builder(spec)
         .with_vera(VeraConfig {
             rpc_address: format!("http://{rpc}"),
-            consensus_key: trust.consensus_key.clone(),
+            consensus_key: String::new(),
             genesis_id: None,
+            home: Some(trust.home.clone()),
             deployment_id: trust.chain_id,
             actor: VeraActor::Signer(signer(spec)),
             worker_dir: spec.home.join("worker"),
@@ -198,13 +201,9 @@ pub(crate) async fn outside(spec: &PeerSpec) -> Node {
 /// A peer on a deployment of its own that serves its JSON-RPC methods, and
 /// the loopback address it serves them on.
 pub(crate) async fn own_serving(spec: &PeerSpec, chain_id: u64) -> (Node, SocketAddr) {
-    let node = own(
-        spec,
-        chain_id,
-        Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
-    )
-    .await
-    .expect("hosted node");
+    let node = own(spec, chain_id, Some(edge::testing::reserved_loopback()))
+        .await
+        .expect("hosted node");
     let rpc = node.embedded_vera_rpc_addr().expect("bound RPC listener");
     (node, rpc)
 }

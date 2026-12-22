@@ -11,9 +11,11 @@
 
 use std::future::Future;
 use std::hash::Hash;
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use defra_core::thread_bounds::{MaybeBoxFuture, MaybeSend};
 use edge::{EdgeError, TaskSet};
 use futures::future::Fuse;
 use futures::FutureExt;
@@ -107,15 +109,12 @@ const MAX_ACTIVE_GOSSIP_REFUSALS: usize = 8;
 const GOSSIP_REFUSAL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(test)]
 const GOSSIP_REFUSAL_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
-// Receiver fetch admission is bounded below this value (four by default).
-// The extra slots cover terminal and reply events without allowing transport
-// tasks to grow with the event stream.
-const MAX_ACTIVE_COMPLETIONS: usize = 16;
 
 /// Instance-local diagnostics for the shared transport scheduler.
 #[derive(Debug)]
 pub struct DispatchDiagnostics {
     recovery_capacity: usize,
+    completion_capacity: usize,
     active_requests: AtomicUsize,
     active_requests_high_water: AtomicUsize,
     active_recovery: AtomicUsize,
@@ -141,7 +140,10 @@ pub struct DispatchDiagnostics {
 
 impl Default for DispatchDiagnostics {
     fn default() -> Self {
-        Self::new(crate::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES)
+        Self::new(
+            crate::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES,
+            crate::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS,
+        )
     }
 }
 
@@ -182,10 +184,13 @@ pub struct DispatchSnapshot {
 
 impl DispatchDiagnostics {
     /// Diagnostics for a dispatcher whose CAR-serve lane runs
-    /// `recovery_capacity` serves at once (at least one).
-    pub fn new(recovery_capacity: usize) -> Self {
+    /// `recovery_capacity` serves at once (at least one) and whose completion
+    /// lane runs `completion_capacity` completions at once (at least one, at
+    /// most [`Semaphore::MAX_PERMITS`]).
+    pub fn new(recovery_capacity: usize, completion_capacity: usize) -> Self {
         Self {
             recovery_capacity: recovery_capacity.max(1),
+            completion_capacity: completion_capacity.clamp(1, Semaphore::MAX_PERMITS),
             active_requests: AtomicUsize::new(0),
             active_requests_high_water: AtomicUsize::new(0),
             active_recovery: AtomicUsize::new(0),
@@ -208,6 +213,10 @@ impl DispatchDiagnostics {
             #[cfg(test)]
             serve_release_expiries: AtomicUsize::new(0),
         }
+    }
+
+    pub(crate) fn completion_capacity(&self) -> usize {
+        self.completion_capacity
     }
 
     #[cfg(test)]
@@ -245,7 +254,7 @@ impl DispatchDiagnostics {
             rejection_capacity: MAX_ACTIVE_REJECTIONS,
             active_rejections: self.active_rejections.load(Ordering::Relaxed),
             active_rejections_high_water: self.active_rejections_high_water.load(Ordering::Relaxed),
-            completion_capacity: MAX_ACTIVE_COMPLETIONS,
+            completion_capacity: self.completion_capacity,
             active_completions: self.active_completions.load(Ordering::Relaxed),
             active_completions_high_water: self
                 .active_completions_high_water
@@ -321,17 +330,70 @@ type ServeRequest<E> = (E, Option<Lease>);
 
 /// Returns a CAR-serve slot to the drain when its serve ends, a panic or a
 /// cancellation included, so the lane never loses a slot.
-struct ServeSlot<K: 'static> {
+struct ServeSlot<K>
+where
+    K: 'static,
+{
     peer: Option<K>,
     released: regolith::sync::UnboundedSender<K>,
 }
 
-impl<K: 'static> Drop for ServeSlot<K> {
+impl<K> Drop for ServeSlot<K>
+where
+    K: 'static,
+{
     fn drop(&mut self) {
         if let Some(peer) = self.peer.take() {
             let _ = self.released.try_send(peer);
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type DynDispatchHandler<'a, E> = dyn ErasedDispatchHandler<E> + Send + 'a;
+#[cfg(target_arch = "wasm32")]
+type DynDispatchHandler<'a, E> = dyn ErasedDispatchHandler<E> + 'a;
+
+trait ErasedDispatchHandler<E>: MaybeSend {
+    fn handle(&mut self, event: E, admission: DispatchAdmission) -> MaybeBoxFuture<'static, ()>;
+}
+
+struct BoxedDispatchHandler<Handler, HandlerFuture> {
+    handler: Handler,
+    _future: PhantomData<fn() -> HandlerFuture>,
+}
+
+impl<E, Handler, HandlerFuture> ErasedDispatchHandler<E>
+    for BoxedDispatchHandler<Handler, HandlerFuture>
+where
+    E: DispatchEvent + MaybeSend + 'static,
+    Handler: RunEventDispatcherCallback<E, HandlerFuture> + Clone + MaybeSend + 'static,
+    HandlerFuture: Future<Output = ()> + MaybeSend + 'static,
+{
+    fn handle(&mut self, event: E, admission: DispatchAdmission) -> MaybeBoxFuture<'static, ()> {
+        let handler = self.handler.clone();
+        Box::pin(async move {
+            handler(event, admission).await;
+        })
+    }
+}
+
+#[inline(never)]
+fn spawn_dispatched(
+    tasks: &mut TaskSet<()>,
+    work: MaybeBoxFuture<'static, ()>,
+    permit: Option<regolith::sync::OwnedSemaphorePermit>,
+    slot: Option<Lease>,
+    activity: Option<DispatchActivity>,
+    lease: Option<Lease>,
+) {
+    tasks.spawn(async move {
+        let _permit = permit;
+        let _slot = slot;
+        let _activity = activity;
+        let _lease = lease;
+        work.await;
+    });
 }
 
 type ServeSleep = Fuse<defra_core::thread_bounds::MaybeBoxFuture<'static, ()>>;
@@ -427,18 +489,31 @@ impl<E> GossipRefusal<E> {
 
 /// Drain transport events without ever waiting for a request-worker slot.
 pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
-    mut events: Source,
+    events: Source,
     edge: edge::Edge,
     diagnostics: Arc<DispatchDiagnostics>,
     handler: Handler,
 ) where
-    E: DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
+    E: DispatchEvent + MaybeSend + 'static,
     Source: DispatchSource<E>,
-    Handler: RunEventDispatcherCallback<E, HandlerFuture>
-        + Clone
-        + defra_core::thread_bounds::MaybeSend
-        + 'static,
-    HandlerFuture: Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
+    Handler: RunEventDispatcherCallback<E, HandlerFuture> + Clone + MaybeSend + 'static,
+    HandlerFuture: Future<Output = ()> + MaybeSend + 'static,
+{
+    let mut handler = BoxedDispatchHandler {
+        handler,
+        _future: PhantomData,
+    };
+    run_event_dispatcher_erased(events, edge, diagnostics, &mut handler).await;
+}
+
+async fn run_event_dispatcher_erased<E, Source>(
+    mut events: Source,
+    edge: edge::Edge,
+    diagnostics: Arc<DispatchDiagnostics>,
+    handler: &mut DynDispatchHandler<'_, E>,
+) where
+    E: DispatchEvent + MaybeSend + 'static,
+    Source: DispatchSource<E>,
 {
     let request_slots = Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS));
     let mut serves: ServeAdmission<
@@ -449,7 +524,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
     let (serve_released, serve_releases) = regolith::sync::unbounded::<Option<E::ServePeer>>();
     let rejection_slots = Arc::new(Semaphore::new(MAX_ACTIVE_REJECTIONS));
     let gossip_refusal_slots = Arc::new(regolith::sync::Semaphore::new(MAX_ACTIVE_GOSSIP_REFUSALS));
-    let completion_slots = Arc::new(Semaphore::new(MAX_ACTIVE_COMPLETIONS));
+    let completion_slots = Arc::new(Semaphore::new(diagnostics.completion_capacity));
     let mut tasks = TaskSet::new(edge);
     let mut serve_wait = ServeWait::new();
     let mut gossip_refusal = GossipRefusal::new();
@@ -477,7 +552,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                     refuse(
                         &mut tasks,
                         &diagnostics,
-                        &handler,
+                        handler,
                         &rejection_slots,
                         &diagnostics.recovery_saturated_total,
                         event,
@@ -486,7 +561,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                 });
                 if let Some((peer, (event, lease))) = granted {
                     diagnostics.recovery_waited_total.fetch_add(1, Ordering::Relaxed);
-                    spawn_serve(&mut tasks, &diagnostics, &handler, &serve_released, peer, event, lease);
+                    spawn_serve(&mut tasks, &diagnostics, handler, &serve_released, peer, event, lease);
                 }
                 diagnostics.set_waiting_recovery(serves.waiting());
             }
@@ -497,7 +572,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                     refuse(
                         &mut tasks,
                         &diagnostics,
-                        &handler,
+                        handler,
                         &rejection_slots,
                         &diagnostics.recovery_saturated_total,
                         event,
@@ -508,14 +583,9 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
             }
             (permit, event, lease) = gossip_refusal.wait().fuse() => match permit {
                 Some(permit) => {
-                    let refusal_handler = handler.clone();
                     let activity = diagnostics.enter(DispatchActivityKind::Rejection);
-                    tasks.spawn(async move {
-                        let _permit = permit;
-                        let _activity = activity;
-                        let _lease = lease;
-                        refusal_handler(event, DispatchAdmission::Saturated).await;
-                    });
+                    let work = handler.handle(event, DispatchAdmission::Saturated);
+                    spawn_dispatched(&mut tasks, work, Some(permit), None, Some(activity), lease);
                 }
                 None => {
                     diagnostics
@@ -528,11 +598,8 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                     // The report names the peer and root as a node event. At
                     // most one per deadline: the head waited the whole
                     // deadline for a worker.
-                    let report_handler = handler.clone();
-                    tasks.spawn(async move {
-                        let _lease = lease;
-                        report_handler(event, DispatchAdmission::Dropped).await;
-                    });
+                    let work = handler.handle(event, DispatchAdmission::Dropped);
+                    spawn_dispatched(&mut tasks, work, None, None, None, lease);
                 }
             },
             queued = if refusal_waiting {
@@ -550,16 +617,11 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                     // the set is full; then wait for an owner to finish before
                     // retaining more work outside the transport queue.
                     let permit = completion_slots.acquire_owned(1).await;
-                    let completion_handler = handler.clone();
                     let activity = diagnostics.enter(DispatchActivityKind::Completion);
-                    tasks.spawn(async move {
-                        let _permit = permit;
-                        let _activity = activity;
-                        let _lease = lease;
-                        completion_handler(event, DispatchAdmission::Admitted).await;
-                    });
+                    let work = handler.handle(event, DispatchAdmission::Admitted);
+                    spawn_dispatched(&mut tasks, work, Some(permit), None, Some(activity), lease);
                 } else if class == DispatchClass::Inline {
-                    handler.clone()(event, DispatchAdmission::Admitted).await;
+                    handler.handle(event, DispatchAdmission::Admitted).await;
                     drop(lease);
                 } else if class == DispatchClass::Recovery {
                     let peer = event.serve_peer();
@@ -569,7 +631,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                             spawn_serve(
                                 &mut tasks,
                                 &diagnostics,
-                                &handler,
+                                handler,
                                 &serve_released,
                                 peer,
                                 event,
@@ -580,7 +642,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                         ServeOffer::Shed((event, lease)) => refuse(
                             &mut tasks,
                             &diagnostics,
-                            &handler,
+                            handler,
                             &rejection_slots,
                             &diagnostics.recovery_saturated_total,
                             event,
@@ -588,14 +650,9 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                         ),
                     }
                 } else if let Some(permit) = request_slots.acquire_owned(1).now_or_never() {
-                    let task_handler = handler.clone();
                     let activity = diagnostics.enter(DispatchActivityKind::Request);
-                    tasks.spawn(async move {
-                        let _permit = permit;
-                        let _activity = activity;
-                        let _lease = lease;
-                        task_handler(event, DispatchAdmission::Admitted).await;
-                    });
+                    let work = handler.handle(event, DispatchAdmission::Admitted);
+                    spawn_dispatched(&mut tasks, work, Some(permit), None, Some(activity), lease);
                 } else if event.kept_when_refused() {
                     diagnostics.saturated_total.fetch_add(1, Ordering::Relaxed);
                     diagnostics
@@ -610,7 +667,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                     refuse(
                         &mut tasks,
                         &diagnostics,
-                        &handler,
+                        handler,
                         &rejection_slots,
                         &diagnostics.admission_saturated_total,
                         event,
@@ -629,32 +686,32 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
 
 /// Run an admitted CAR serve; its [`ServeSlot`] hands the slot back to the
 /// drain when the handler returns.
-fn spawn_serve<E, K, Handler, HandlerFuture>(
+fn spawn_serve<E, K>(
     tasks: &mut TaskSet<()>,
     diagnostics: &Arc<DispatchDiagnostics>,
-    handler: &Handler,
+    handler: &mut DynDispatchHandler<'_, E>,
     released: &regolith::sync::UnboundedSender<K>,
     peer: K,
     event: E,
     lease: Option<Lease>,
 ) where
-    E: DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
-    K: defra_core::thread_bounds::MaybeSend + 'static,
-    Handler: RunEventDispatcherCallback<E, HandlerFuture> + Clone,
-    HandlerFuture: Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
+    E: DispatchEvent + MaybeSend + 'static,
+    K: MaybeSend + 'static,
 {
     let slot = ServeSlot {
         peer: Some(peer),
         released: released.clone(),
     };
     let activity = diagnostics.enter(DispatchActivityKind::Recovery);
-    let serve = handler.clone()(event, DispatchAdmission::Admitted);
-    tasks.spawn(async move {
-        let _slot = slot;
-        let _activity = activity;
-        let _lease = lease;
-        serve.await;
-    });
+    let serve = handler.handle(event, DispatchAdmission::Admitted);
+    spawn_dispatched(
+        tasks,
+        serve,
+        None,
+        Some(Box::new(slot)),
+        Some(activity),
+        lease,
+    );
 }
 
 /// Answer a request its lane could not take, counted against `lane_saturated`.
@@ -663,30 +720,23 @@ fn spawn_serve<E, K, Handler, HandlerFuture>(
 /// response stream. Keep those writes off the sole event drain. A stalled
 /// write keeps its bounded slot; subsequent excess tokens are dropped, closing
 /// the stream as an actionable transport failure for durable retry.
-fn refuse<E, Handler, HandlerFuture>(
+fn refuse<E>(
     tasks: &mut TaskSet<()>,
     diagnostics: &Arc<DispatchDiagnostics>,
-    handler: &Handler,
+    handler: &mut DynDispatchHandler<'_, E>,
     rejection_slots: &Arc<Semaphore>,
     lane_saturated: &AtomicU64,
     event: E,
     lease: Option<Lease>,
 ) where
-    E: DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
-    Handler: RunEventDispatcherCallback<E, HandlerFuture> + Clone,
-    HandlerFuture: Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
+    E: DispatchEvent + MaybeSend + 'static,
 {
     diagnostics.saturated_total.fetch_add(1, Ordering::Relaxed);
     lane_saturated.fetch_add(1, Ordering::Relaxed);
     if let Some(permit) = rejection_slots.acquire_owned(1).now_or_never() {
         let activity = diagnostics.enter(DispatchActivityKind::Rejection);
-        let rejection = handler.clone()(event, DispatchAdmission::Saturated);
-        tasks.spawn(async move {
-            let _permit = permit;
-            let _activity = activity;
-            let _lease = lease;
-            rejection.await;
-        });
+        let rejection = handler.handle(event, DispatchAdmission::Saturated);
+        spawn_dispatched(tasks, rejection, Some(permit), None, Some(activity), lease);
     } else {
         diagnostics
             .rejection_dropped_total
@@ -1199,11 +1249,12 @@ mod tests {
             ))
         };
 
-        for _ in 0..MAX_ACTIVE_COMPLETIONS {
+        let default_completions = crate::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS;
+        for _ in 0..default_completions {
             tx.send(TestEvent::Completion).await.unwrap();
         }
         completions_started
-            .acquire(MAX_ACTIVE_COMPLETIONS)
+            .acquire(default_completions)
             .await
             .forget();
         tx.send(TestEvent::Completion).await.unwrap();
@@ -1214,9 +1265,137 @@ mod tests {
             .expect("busy completion workers must not hold up a request")
             .forget();
 
-        release_completions.add_permits(MAX_ACTIVE_COMPLETIONS + 1);
+        release_completions.add_permits(default_completions + 1);
         drop(tx);
         dispatcher.join().await.unwrap();
+    }
+
+    #[test]
+    fn default_completion_capacity_matches_default_constant() {
+        let snapshot = DispatchDiagnostics::default().snapshot();
+        assert_eq!(snapshot.completion_capacity, 16);
+        assert_eq!(
+            snapshot.completion_capacity,
+            crate::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS
+        );
+    }
+
+    #[nuclei::test(threads = 0)]
+    async fn custom_completion_capacity_bounds_concurrent_completions() {
+        for (configured, expected) in [(0, 1), (2, 2), (32, 32)] {
+            let (tx, rx) = crate::sync::dispatch_queue(expected + 8);
+            let diagnostics = Arc::new(DispatchDiagnostics::new(
+                crate::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES,
+                configured,
+            ));
+            assert_eq!(diagnostics.completion_capacity(), expected);
+            assert_eq!(diagnostics.snapshot().completion_capacity, expected);
+
+            let completions_started = Arc::new(regolith::sync::Semaphore::new(0));
+            let release_completions = Arc::new(regolith::sync::Semaphore::new(0));
+            let request_observed = Arc::new(regolith::sync::Semaphore::new(0));
+
+            let dispatcher = {
+                let completions_started = Arc::clone(&completions_started);
+                let release_completions = Arc::clone(&release_completions);
+                let request_observed = Arc::clone(&request_observed);
+                crate::rt::spawn(run_event_dispatcher(
+                    rx,
+                    edge::testing::edge(),
+                    Arc::clone(&diagnostics),
+                    move |event, _admission| {
+                        let completions_started = Arc::clone(&completions_started);
+                        let release_completions = Arc::clone(&release_completions);
+                        let request_observed = Arc::clone(&request_observed);
+                        async move {
+                            match event {
+                                TestEvent::Completion => {
+                                    completions_started.add_permits(1);
+                                    release_completions.acquire(1).await.forget();
+                                }
+                                TestEvent::Request(_) => request_observed.add_permits(1),
+                                TestEvent::Recovery(_) | TestEvent::Gossip(_) => {}
+                            }
+                        }
+                    },
+                ))
+            };
+
+            for _ in 0..expected + 1 {
+                tx.send(TestEvent::Completion).await.unwrap();
+            }
+            crate::rt::time::timeout(
+                Duration::from_secs(2),
+                completions_started.acquire(expected),
+            )
+            .await
+            .expect("completion workers should fill to configured capacity")
+            .forget();
+
+            tx.send(TestEvent::Request(0)).await.unwrap();
+            crate::rt::time::timeout(Duration::from_secs(2), request_observed.acquire(1))
+                .await
+                .expect("full completion workers must not hold up requests")
+                .forget();
+
+            let full = diagnostics.snapshot();
+            assert_eq!(full.completion_capacity, expected);
+            assert_eq!(full.active_completions, expected);
+            assert_eq!(full.active_completions_high_water, expected);
+
+            release_completions.add_permits(1);
+            crate::rt::time::timeout(Duration::from_secs(2), completions_started.acquire(1))
+                .await
+                .expect("queued completion should run once a slot frees")
+                .forget();
+            let replaced = diagnostics.snapshot();
+            assert_eq!(replaced.active_completions, expected);
+            assert_eq!(replaced.active_completions_high_water, expected);
+
+            release_completions.add_permits(expected);
+            drop(tx);
+            dispatcher.join().await.unwrap();
+
+            let done = diagnostics.snapshot();
+            assert_eq!(done.active_completions, 0);
+            assert_eq!(done.active_completions_high_water, expected);
+        }
+    }
+
+    #[nuclei::test(threads = 0)]
+    async fn completion_capacity_above_the_semaphore_limit_is_clamped() {
+        let limit = regolith::sync::Semaphore::MAX_PERMITS;
+        for configured in [limit, limit + 1, usize::MAX] {
+            let diagnostics = Arc::new(DispatchDiagnostics::new(
+                crate::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES,
+                configured,
+            ));
+            assert_eq!(diagnostics.completion_capacity(), limit);
+            assert_eq!(diagnostics.snapshot().completion_capacity, limit);
+
+            let (tx, rx) = crate::sync::dispatch_queue(4);
+            let handled = Arc::new(regolith::sync::Semaphore::new(0));
+            let dispatcher = {
+                let handled = Arc::clone(&handled);
+                crate::rt::spawn(run_event_dispatcher(
+                    rx,
+                    edge::testing::edge(),
+                    diagnostics,
+                    move |_event: TestEvent, _admission| {
+                        let handled = Arc::clone(&handled);
+                        async move { handled.add_permits(1) }
+                    },
+                ))
+            };
+
+            tx.send(TestEvent::Completion).await.unwrap();
+            crate::rt::time::timeout(Duration::from_secs(2), handled.acquire(1))
+                .await
+                .expect("the dispatcher should run a completion")
+                .forget();
+            drop(tx);
+            dispatcher.join().await.unwrap();
+        }
     }
 
     #[nuclei::test(threads = 0)]

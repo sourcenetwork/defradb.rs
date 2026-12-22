@@ -27,9 +27,8 @@ const ADD_FIELD: &str =
     r#"[{"op":"add","path":"/Item/Fields/-","value":{"Name":"city","Kind":"String"}}]"#;
 const QUERY: &str = "query { Item(filter: {age: {_gt: 3}}, order: {name: ASC}) { name age } }";
 
-type Fetcher = LensedAutoCommitFetcher;
-type Node = QueryRunner<Fetcher, DbTransactionRegistry>;
-type Embedded = QueryRunner<Fetcher>;
+type Node = QueryRunner;
+type Embedded = QueryRunner;
 
 async fn seeded(docs: i64) -> Arc<DB> {
     let store = Arc::new(RegolithStore::in_memory().unwrap());

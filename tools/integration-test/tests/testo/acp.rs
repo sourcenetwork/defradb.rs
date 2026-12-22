@@ -94,6 +94,7 @@ mod dac {
     mod query {
         mod with_cid_shared_field;
     }
+    mod foreign_home_trust;
     mod owed_drain_retry;
     mod query_fast_path;
     mod register_and_delete;
@@ -103,6 +104,7 @@ mod dac {
     mod relation_objects;
     mod remote_dac_cli;
     mod similarity;
+    mod vera03;
     mod vera_revocation_visibility;
     mod relationship {
         mod doc_actor {

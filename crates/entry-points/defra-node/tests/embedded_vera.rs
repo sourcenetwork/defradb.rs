@@ -30,6 +30,8 @@ mod projection;
 
 #[path = "embedded_vera/archive.rs"]
 mod archive;
+#[path = "embedded_vera/bound_registration.rs"]
+mod bound_registration;
 #[path = "embedded_vera/registration_batch.rs"]
 mod registration_batch;
 #[path = "embedded_vera/transfer.rs"]
@@ -47,6 +49,8 @@ mod rpc_port;
 #[path = "embedded_vera/strict_reads.rs"]
 mod strict_reads;
 
+#[path = "embedded_vera/home.rs"]
+mod home;
 #[path = "embedded_vera/switching.rs"]
 mod switching;
 
@@ -127,9 +131,14 @@ async fn node_serving(
     actor: EmbeddedVeraActor,
     policies: Vec<EmbeddedVeraPolicy>,
 ) -> (Node, std::net::SocketAddr) {
-    let node = starting(directory, actor, policies, Some(([127, 0, 0, 1], 0).into()))
-        .await
-        .expect("hosted node");
+    let node = starting(
+        directory,
+        actor,
+        policies,
+        Some(edge::testing::reserved_loopback()),
+    )
+    .await
+    .expect("hosted node");
     let rpc = node.embedded_vera_rpc_addr().expect("bound RPC listener");
     (node, rpc)
 }
@@ -163,8 +172,10 @@ async fn starting_with(
     );
     customize(Node::builder())
         .with_embedded_vera(EmbeddedVeraConfig {
+            transport: Default::default(),
             data_dir: directory.join("vera"),
             deployment: EmbeddedVeraDeployment {
+                sealed_bulletin: false,
                 chain_id: 9403,
                 threshold: 1,
                 operator_keys: vec![ACCOUNT_KEY.to_string()],
@@ -173,7 +184,7 @@ async fn starting_with(
                 devices: Vec::new(),
             },
             device: defra_node::EmbeddedVeraDevice::Alone,
-            listen: "127.0.0.1:0".parse().expect("address"),
+            listen: edge::testing::reserved_loopback(),
             dialable: None,
             start_deadline: Duration::from_secs(60),
             stop_deadline: Duration::from_secs(30),
@@ -464,8 +475,9 @@ fn a_second_node_shares_the_first_nodes_vera_deployment() {
         let second = Node::builder()
             .with_vera(VeraConfig {
                 rpc_address: format!("http://{rpc}"),
-                consensus_key: trust.consensus_key,
+                consensus_key: String::new(),
                 genesis_id: None,
+                home: Some(trust.home),
                 deployment_id: trust.chain_id,
                 actor: VeraActor::Signer(second_signer),
                 worker_dir: second_dir.join("worker"),
@@ -539,8 +551,10 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
                 })),
             ))
             .with_embedded_vera(EmbeddedVeraConfig {
+                transport: Default::default(),
                 data_dir: directory.path().join("vera"),
                 deployment: EmbeddedVeraDeployment {
+                    sealed_bulletin: false,
                     chain_id: 9404,
                     threshold: 1,
                     operator_keys: vec![ACCOUNT_KEY.to_string()],
@@ -549,7 +563,7 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
                     devices: Vec::new(),
                 },
                 device: defra_node::EmbeddedVeraDevice::Alone,
-                listen: "127.0.0.1:0".parse().expect("address"),
+                listen: edge::testing::reserved_loopback(),
                 dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),
@@ -1121,8 +1135,9 @@ fn a_restart_settles_a_change_the_chain_could_not_take() {
                         .data_path(home.join("data"))
                         .with_vera(VeraConfig {
                             rpc_address: format!("http://{rpc}"),
-                            consensus_key: trust.consensus_key,
+                            consensus_key: String::new(),
                             genesis_id: Some(genesis_id),
+                            home: Some(trust.home),
                             deployment_id: trust.chain_id,
                             actor: VeraActor::Signer(signer),
                             worker_dir: home.join("worker"),
@@ -1244,8 +1259,9 @@ fn an_idle_node_settles_a_staged_grant_once_its_deployment_is_back() {
             .data_path(home.join("data"))
             .with_vera(VeraConfig {
                 rpc_address: format!("http://{rpc}"),
-                consensus_key: trust.consensus_key,
+                consensus_key: String::new(),
                 genesis_id: None,
+                home: Some(trust.home),
                 deployment_id: trust.chain_id,
                 actor: VeraActor::Signer(Arc::clone(&signer)),
                 worker_dir: home.join("worker"),

@@ -23,8 +23,8 @@ use crate::error::{Error, Result};
 use identity::Identity;
 use storage::backends::DurabilityMode;
 
-pub(crate) use node::regolith_options;
 pub use node::Node;
+pub(crate) use node::{embedding_api_key, regolith_options};
 pub use pool_args::{StartCommand, WorkerArgs};
 
 const DEV_MODE_BANNER: &str = r#"
@@ -226,7 +226,8 @@ pub struct StartArgs {
     #[arg(long)]
     pub max_schema_size: Option<u64>,
 
-    /// Max backup import body size in bytes (0 = unlimited, default: 100 MiB)
+    /// Max bytes a backup import may upload over HTTP, counted as it streams;
+    /// a larger upload is refused before it is read (0 = unlimited, default)
     #[arg(long)]
     pub max_backup_size: Option<u64>,
 
@@ -319,6 +320,15 @@ pub struct StartArgs {
     #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_CAR_SERVES")]
     pub p2p_max_active_car_serves: Option<usize>,
 
+    /// Max completion events handled at once by the P2P event dispatcher, and
+    /// peers asked at once by a document or branchable collection sync. A value
+    /// below 1 counts as 1 and one above 2^58 - 1 (2^26 - 1 on a 32-bit node)
+    /// as that limit. Replies to management requests
+    /// use the same slots, so a low value can hold one past its 30-second
+    /// timeout although the peer applied the request. Default: 16.
+    #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_COMPLETIONS")]
+    pub p2p_max_active_completions: Option<usize>,
+
     /// Seconds an unacknowledged pending-DAG entry lives before eviction; an
     /// acknowledged entry does not expire. Default: 300.
     #[arg(long, env = "DEFRA_P2P_PENDING_DAG_TTL_SECS")]
@@ -356,6 +366,11 @@ pub struct StartArgs {
     #[cfg(feature = "postgres")]
     #[arg(long)]
     pub pg_address: Option<String>,
+
+    /// Working memory per Postgres JOIN in bytes (default: 64 MiB). Zero allows no working memory, not unlimited.
+    #[cfg(feature = "postgres")]
+    #[arg(long, env = "DEFRA_PG_JOIN_MEMORY_BYTES")]
+    pub pg_join_memory_bytes: Option<usize>,
 
     /// ACP request timeout in seconds for vera.rs calls (default: 5)
     #[arg(long, env = "DEFRA_ACP_REQUEST_TIMEOUT")]
@@ -733,6 +748,9 @@ impl StartArgs {
         if let Some(max) = self.p2p_max_active_car_serves {
             config.net.p2p_max_active_car_serves = max;
         }
+        if let Some(max) = self.p2p_max_active_completions {
+            config.net.p2p_max_active_completions = max;
+        }
         if let Some(secs) = self.p2p_pending_dag_ttl_secs {
             config.net.p2p_pending_dag_ttl_secs = secs;
         }
@@ -817,6 +835,10 @@ impl StartArgs {
         #[cfg(feature = "postgres")]
         if let Some(ref addr) = self.pg_address {
             config.api.pg_address = addr.clone();
+        }
+        #[cfg(feature = "postgres")]
+        if let Some(bytes) = self.pg_join_memory_bytes {
+            config.api.pg_join_memory_bytes = bytes;
         }
         if let Some(timeout) = self.acp_request_timeout {
             config.acp.request_timeout = timeout;

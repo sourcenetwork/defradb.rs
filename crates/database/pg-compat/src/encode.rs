@@ -4,9 +4,10 @@ use futures::stream;
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response, Tag};
 use pgwire::api::Type;
 use pgwire::error::{PgWireError, PgWireResult};
-use schema::{CollectionVersion, FieldKind, ScalarKind};
+use schema::{CollectionVersion, FieldKind};
 use serde_json::Value as JsonValue;
 
+use crate::bridge::Cell;
 use crate::types::field_kind_to_pg_type;
 
 /// Build a PG response from a GraphQL JSON result and collection schema.
@@ -51,73 +52,6 @@ pub fn encode_empty_query_response() -> Response {
     Response::Query(QueryResponse::new(schema, stream::iter(vec![])))
 }
 
-/// Build a zero-row SELECT response with proper column headers.
-///
-/// Parses the SQL to extract column names/aliases and returns a RowDescription
-/// with those columns but zero DataRows. This matches real Postgres behavior
-/// where an empty result still includes column metadata.
-pub fn encode_empty_select_with_columns(sql: &str) -> Response {
-    let columns = extract_select_columns(sql);
-    if columns.is_empty() {
-        return encode_empty_query_response();
-    }
-    let field_infos: Vec<FieldInfo> = columns.iter().map(|name| text_field(name)).collect();
-    let schema = Arc::new(field_infos);
-    Response::Query(QueryResponse::new(schema, stream::iter(vec![])))
-}
-
-/// Build a single-row, single-column response with a text value.
-///
-/// Used for synthetic responses like `SELECT current_schema()`.
-pub fn encode_single_value_response(column_name: &str, value: &str) -> PgWireResult<Response> {
-    let field_info = FieldInfo::new(
-        column_name.to_string(),
-        None,
-        None,
-        Type::TEXT,
-        FieldFormat::Text,
-    );
-    let schema = Arc::new(vec![field_info]);
-    let mut encoder = DataRowEncoder::new(schema.clone());
-    encoder.encode_field(&value)?;
-    let row = encoder.take_row();
-    Ok(Response::Query(QueryResponse::new(
-        schema,
-        stream::iter(vec![Ok(row)]),
-    )))
-}
-
-/// Build a multi-row response where all columns are TEXT.
-///
-/// Each row is a Vec of (column_name, value) pairs. Column names come from
-/// the first row (all rows must have the same columns).
-pub fn encode_text_rows(rows: &[Vec<(String, String)>]) -> PgWireResult<Response> {
-    if rows.is_empty() {
-        return Ok(encode_empty_query_response());
-    }
-
-    let col_names: Vec<&str> = rows[0].iter().map(|(name, _)| name.as_str()).collect();
-    let field_infos: Vec<FieldInfo> = col_names
-        .iter()
-        .map(|name| FieldInfo::new(name.to_string(), None, None, Type::TEXT, FieldFormat::Text))
-        .collect();
-    let schema = Arc::new(field_infos);
-
-    let mut encoded_rows = Vec::with_capacity(rows.len());
-    for row in rows {
-        let mut encoder = DataRowEncoder::new(schema.clone());
-        for (_name, value) in row {
-            encoder.encode_field(&value.as_str())?;
-        }
-        encoded_rows.push(Ok(encoder.take_row()));
-    }
-
-    Ok(Response::Query(QueryResponse::new(
-        schema,
-        stream::iter(encoded_rows),
-    )))
-}
-
 /// Build a response for a synthetic query (SELECT without FROM).
 pub fn encode_synthetic_response(columns: &[(String, String)]) -> PgWireResult<Response> {
     if columns.is_empty() {
@@ -142,12 +76,91 @@ pub fn encode_synthetic_response(columns: &[(String, String)]) -> PgWireResult<R
     )))
 }
 
-/// Return basic pg_type rows for type discovery queries.
-///
-/// postgres.js queries pg_catalog.pg_type on connect to discover type OIDs.
-/// We return a minimal set of common types.
-pub fn encode_pg_types() -> Response {
-    let types = vec![
+/// Encode a planned catalog answer: the plan's own schema, over the rows its
+/// predicates, ordering and window left.
+pub fn encode_planned_rows(
+    plan: &crate::bridge::CatalogPlan,
+    rows: Vec<Vec<(String, Cell)>>,
+) -> PgWireResult<Response> {
+    let rows = plan.apply(rows);
+    let schema = Arc::new(
+        plan.schema()
+            .into_iter()
+            .map(|(output, _)| text_field(&output))
+            .collect::<Vec<_>>(),
+    );
+    let mut encoded = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let mut encoder = DataRowEncoder::new(schema.clone());
+        for output in &plan.projection {
+            let value = row
+                .iter()
+                .find(|(slot, _)| *slot == output.slot)
+                .map(|(_, cell)| cell.text());
+            encoder.encode_field(&value)?;
+        }
+        encoded.push(Ok(encoder.take_row()));
+    }
+    Ok(Response::Query(QueryResponse::new(
+        schema,
+        stream::iter(encoded),
+    )))
+}
+
+/// The fixed `pg_type` rows, before any window or projection.
+pub fn pg_type_rows() -> Vec<Vec<(String, Cell)>> {
+    pg_types()
+        .into_iter()
+        .map(|(oid, name)| {
+            vec![
+                (
+                    "pg_type.oid".to_string(),
+                    Cell::Int(oid.parse().unwrap_or_default()),
+                ),
+                ("pg_type.typname".to_string(), Cell::Text(name.to_string())),
+            ]
+        })
+        .collect()
+}
+
+/// The array-type bootstrap's rows: each array category's element type and the
+/// type of an array of it. The registry is fixed, and only the categories the
+/// statement asks for are emitted.
+pub fn pg_type_array_rows() -> Vec<Vec<(String, Cell)>> {
+    // (element oid, element category, array oid) over the registry above: the
+    // scalar types that have an array type, plus `text`.
+    let arrays: &[(i32, &str, i32)] = &[
+        (16, "A", 1000),   // bool[]
+        (20, "A", 1016),   // int8[]
+        (21, "A", 1005),   // int2[]
+        (23, "A", 1007),   // int4[]
+        (25, "A", 1009),   // text[]
+        (114, "A", 199),   // json[]
+        (700, "A", 1021),  // float4[]
+        (701, "A", 1022),  // float8[]
+        (1043, "A", 1015), // varchar[]
+        (1114, "A", 1115), // timestamp[]
+        (1184, "A", 1185), // timestamptz[]
+        (3802, "A", 3807), // jsonb[]
+    ];
+    arrays
+        .iter()
+        .map(|(element, category, array)| {
+            vec![
+                ("a.typelem".to_string(), Cell::Int(i64::from(*element))),
+                (
+                    "a.typcategory".to_string(),
+                    Cell::Text((*category).to_string()),
+                ),
+                ("b.typarray".to_string(), Cell::Int(i64::from(*array))),
+                ("b.oid".to_string(), Cell::Int(i64::from(*element))),
+            ]
+        })
+        .collect()
+}
+
+fn pg_types() -> Vec<(&'static str, &'static str)> {
+    vec![
         ("16", "bool"),
         ("20", "int8"),
         ("21", "int2"),
@@ -160,86 +173,24 @@ pub fn encode_pg_types() -> Response {
         ("1114", "timestamp"),
         ("1184", "timestamptz"),
         ("3802", "jsonb"),
-    ];
-
-    let field_infos = vec![
-        FieldInfo::new("oid".to_string(), None, None, Type::TEXT, FieldFormat::Text),
-        FieldInfo::new(
-            "typname".to_string(),
-            None,
-            None,
-            Type::TEXT,
-            FieldFormat::Text,
-        ),
-    ];
-    let schema = Arc::new(field_infos);
-
-    let mut rows = Vec::new();
-    for (oid, name) in types {
-        let mut encoder = DataRowEncoder::new(schema.clone());
-        let _ = encoder.encode_field(&oid);
-        let _ = encoder.encode_field(&name);
-        rows.push(Ok(encoder.take_row()));
-    }
-
-    Response::Query(QueryResponse::new(schema, stream::iter(rows)))
+    ]
 }
 
-/// Return field infos for describe responses on system catalog queries.
+/// Return field infos for describe responses on system catalog queries: the
+/// same columns the catalog handler answers with, chosen from the parsed
+/// statement's kind so a comment or an alias cannot steer it.
 pub fn describe_system_catalog(sql: &str) -> Vec<FieldInfo> {
-    let lower = sql.to_lowercase();
+    // A planned statement describes its own projection, which is exactly what
+    // its Execute emits, rows or no rows.
+    crate::bridge::catalog_shape(sql)
+        .map(|plan| catalog_fields(&plan))
+        .unwrap_or_default()
+}
 
-    if lower.contains("current_schema") && !lower.contains("information_schema") {
-        return vec![text_field("current_schema")];
-    }
-
-    if lower.contains("information_schema.tables") {
-        return vec![
-            text_field("table_schema"),
-            text_field("table_name"),
-            text_field("table_type"),
-        ];
-    }
-
-    if lower.contains("information_schema.columns") {
-        return vec![
-            text_field("table_schema"),
-            text_field("table_name"),
-            text_field("column_name"),
-            text_field("ordinal_position"),
-            text_field("data_type"),
-            text_field("is_nullable"),
-        ];
-    }
-
-    if lower.contains("pg_indexes") {
-        return vec![
-            text_field("schemaname"),
-            text_field("tablename"),
-            text_field("indexname"),
-        ];
-    }
-
-    if lower.contains("table_constraints") && lower.contains("constraint_column_usage") {
-        return vec![
-            text_field("table_name"),
-            text_field("constraint_name"),
-            text_field("foreign_table_name"),
-        ];
-    }
-
-    if lower.contains("pg_index") && lower.contains("pg_attribute") {
-        return vec![text_field("attname")];
-    }
-
-    if lower.contains("pg_type") {
-        return vec![text_field("oid"), text_field("typname")];
-    }
-
-    // Fallback: extract column names from the SELECT clause
-    extract_select_columns(sql)
-        .iter()
-        .map(|name| text_field(name))
+pub(crate) fn catalog_fields(plan: &crate::bridge::CatalogPlan) -> Vec<FieldInfo> {
+    plan.schema()
+        .into_iter()
+        .map(|(output, _)| text_field(&output))
         .collect()
 }
 
@@ -283,21 +234,23 @@ pub fn describe_synthetic_query(sql: &str) -> Vec<FieldInfo> {
     vec![]
 }
 
-/// Map a DefraDB FieldKind to a PostgreSQL type name string.
+/// Catalog metadata presents non-scalar fields as text.
 pub fn field_kind_to_pg_type_name(kind: &FieldKind) -> String {
     match kind {
-        FieldKind::Scalar(scalar) => match scalar.base_kind() {
-            ScalarKind::NillableBool => "boolean".to_string(),
-            ScalarKind::NillableInt => "bigint".to_string(),
-            ScalarKind::NillableFloat64 => "double precision".to_string(),
-            ScalarKind::NillableFloat32 => "real".to_string(),
-            ScalarKind::NillableString | ScalarKind::DocID | ScalarKind::None => "text".to_string(),
-            ScalarKind::NillableDateTime => "timestamp with time zone".to_string(),
-            ScalarKind::NillableBlob => "bytea".to_string(),
-            ScalarKind::NillableJson => "jsonb".to_string(),
-            _ => unreachable!(),
-        },
+        FieldKind::Scalar(_) => pg_type_name(&field_kind_to_pg_type(kind)).to_owned(),
         _ => "text".to_string(),
+    }
+}
+
+/// Use SQL names rather than internal PostgreSQL names such as `int8`.
+pub(crate) fn pg_type_name(ty: &Type) -> &str {
+    match *ty {
+        Type::BOOL => "boolean",
+        Type::INT8 => "bigint",
+        Type::FLOAT8 => "double precision",
+        Type::FLOAT4 => "real",
+        Type::TIMESTAMPTZ => "timestamp with time zone",
+        _ => ty.name(),
     }
 }
 
@@ -420,6 +373,9 @@ fn resolve_fields(collection: &CollectionVersion, requested: &[String]) -> Vec<(
         requested
             .iter()
             .filter_map(|name| {
+                if name == "_docID" {
+                    return Some((name.clone(), Type::TEXT));
+                }
                 collection
                     .field_by_name(name)
                     .map(|f| (f.name.clone(), field_kind_to_pg_type(&f.kind)))

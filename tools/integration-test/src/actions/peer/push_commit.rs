@@ -35,7 +35,10 @@ pub struct PushCommit {
     /// Composite priority before signing. Ordinary genesis commits use one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u64>,
-    /// Check the target's blockstore for the pushed CID as soon as it replies.
+    /// Announce the signature CID instead of the composite's own CID.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mismatch_cid: bool,
+    /// Check that neither the actual nor the announced root was stored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expect_root_absent: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -107,22 +110,33 @@ impl Op for PushCommit {
             &author(0x11),
             self.priority.unwrap_or(1),
         );
+        let root = fragment.root;
+        let announced = if self.mismatch_cid {
+            fragment.signature
+        } else {
+            root
+        };
         let collection_id = self.collection_id.as_str().to_owned();
-        let (peer, reply, root) = edge::testing::edge()
+        let (peer, reply) = edge::testing::edge()
             .block_on(async move {
                 let peer = HostilePeer::dial(&addresses).await;
-                let reply = peer.push_root(&fragment, &collection_id).await;
-                (peer, reply, fragment.root)
+                let reply = peer.push_root(&fragment, announced, &collection_id).await;
+                (peer, reply)
             })
             .map_err(|e| Failure::operation(format!("push did not run: {e}")))?;
         let peer_id = peer.peer_id();
         // Dropping the pusher closes its connection and the requests it
         // holds, and the target's fetch then settles and frees its slot.
         state.pushers.keep(peer);
-        // Expected errors don't yield captures, so check the exact root here.
+        // Expected errors don't yield captures, so check the CIDs here.
         if self.expect_root_absent {
+            let mut cids = Vec::with_capacity(if self.mismatch_cid { 2 } else { 1 });
+            cids.push(root.to_string().into());
+            if self.mismatch_cid {
+                cids.push(announced.to_string().into());
+            }
             BlocksAbsent {
-                cids: vec![root.to_string().into()],
+                cids,
                 common: Common {
                     node: Some(self.target.clone()),
                     ..Default::default()

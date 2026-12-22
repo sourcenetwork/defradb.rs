@@ -158,7 +158,7 @@ fn merge_work() -> SyncEvent {
 /// A receiver whose merge-loop channel holds one event, with a coordinator
 /// that has acknowledged one head whose field block is missing.
 async fn acked_head_behind_full_channel() -> (
-    SyncCoordinator<DefraBlockstore, TestTransport>,
+    SyncCoordinator,
     crate::sync::SyncEventReceiver,
     Cid,
     Cid,
