@@ -169,13 +169,10 @@ impl Planner {
                 relation_field_index,
             )?;
 
-            let child_side = JoinSide::new(
+            let child_side = JoinSide::target(
                 (*target_collection).clone(),
-                target_relation_field.cloned().unwrap_or_else(|| {
-                    let mut field = relation_field.clone();
-                    field.is_primary = false;
-                    field
-                }),
+                target_relation_field,
+                relation_field,
                 child_relation_index,
             )?;
 

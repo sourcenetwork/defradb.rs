@@ -17,6 +17,15 @@ const SDL: &str = r#"type Article {
 #[test]
 #[mantra_macros::req_test("defra.chunk.source_filter")]
 fn source_doc_id_filters_use_the_source_index_and_parent_fields_join() {
+    let scan = m::object(json!({"indexName": "Article__body_chunk__sourceID_ASC"}));
+    // Execute explain wraps a direct FK scan in a root-only typeIndexJoin.
+    let select = m::object(json!({"typeIndexJoin": {"root": {"scanNode": scan}}}));
+    let operation = ["selectNode", "permissionFilterNode", "selectTopNode"]
+        .into_iter()
+        .fold(select, |child, key| m::object(json!({key: child})));
+    let indexed = json!({"explain": m::object(json!({
+        "executionSuccess": true, "operationNode": [operation],
+    }))});
     TestCase::from_actions(vec![
         AddCollection {
             sdl: SDL.into(),
@@ -65,24 +74,32 @@ fn source_doc_id_filters_use_the_source_index_and_parent_fields_join() {
         Request {
             request: Text::concat([
                 Text::from(format!(
-                    r#"query @explain(type: debug) {{ {CHUNKS}(filter: {{source: {{_docID: {{_in: [""#
+                    r#"query @explain(type: execute) {{ {CHUNKS}(filter: {{source: {{_docID: {{_in: [""#
                 )),
                 Text::reference("public"),
                 Text::from(r#""]}}}) { _docID } }"#),
             ]),
-            expected_data: json!(m::explain_pattern(json!({
-                "explain": {
-                    "operationNode": [{
-                        "selectTopNode": {
-                            "permissionFilterNode": {
-                                "selectNode": {
-                                    "scanNode": {},
-                                },
-                            },
-                        },
-                    }],
-                },
-            }))),
+            expected_data: indexed.clone(),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: Text::concat([
+                Text::from(format!(r#"query {{ {CHUNKS}(filter: {{source: {{_docID: {{_eq: ""#)),
+                Text::reference("public"),
+                Text::from(r#""}}}) { _docID } }"#),
+            ]),
+            expected_data: json!({ CHUNKS: m::length(3) }),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: Text::concat([
+                Text::from(format!(r#"query @explain(type: execute) {{ {CHUNKS}(filter: {{source: {{_docID: {{_eq: ""#)),
+                Text::reference("public"),
+                Text::from(r#""}}}) { _docID } }"#),
+            ]),
+            expected_data: indexed,
             ..Default::default()
         }
         .into(),

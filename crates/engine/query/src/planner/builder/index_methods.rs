@@ -36,12 +36,25 @@ impl super::Planner {
         select: &Select,
         collection: &CollectionVersion,
     ) -> Option<(IndexScanParams, bool)> {
+        let filter = select.filter.as_ref();
+        let normalized =
+            filter.and_then(|f| super::filter_prep::chunk_source_filter(f, collection));
+        self.index_for_filter(select, collection, normalized.as_ref().or(filter))
+    }
+
+    pub(super) fn index_for_filter(
+        &self,
+        select: &Select,
+        collection: &CollectionVersion,
+        filter: Option<&Filter>,
+    ) -> Option<(IndexScanParams, bool)> {
         if select.show_deleted || collection.indexes.is_empty() {
             return None;
         }
 
         // Rows dropped or merged after the scan would end the page short.
-        let page_follows_scan = select.filter.is_none() && select.group_by.is_none();
+        let page_follows_scan =
+            filter.is_none() && select.filter.is_none() && select.group_by.is_none();
         let (limit, offset) = match &select.limit {
             Some(page) if page_follows_scan => (page.limit, page.offset),
             _ => (None, 0),
@@ -54,7 +67,7 @@ impl super::Planner {
         // leaf-level conditions with operator values, so relation sub-objects
         // naturally map to their field names (not index field names) and won't
         // match any index. This means `select_best_index` safely ignores them.
-        if let Some(filter) = select.filter.as_ref() {
+        if let Some(filter) = filter {
             let no_estimates = IndexEstimates::default();
             let estimates = self
                 .index_estimates
@@ -114,7 +127,7 @@ impl super::Planner {
         }
 
         // Try OR filter index selection (e.g., {_or: [{age: {_eq: 55}}, {age: {_eq: 19}}]})
-        if let Some(filter) = select.filter.as_ref() {
+        if let Some(filter) = filter {
             if let Some(params) =
                 or_filter_to_index_scan(filter, &collection.indexes, &collection.fields)
             {

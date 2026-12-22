@@ -188,6 +188,13 @@ fn a_many_to_one_filter_matches_only_readable_related_documents() {
             Text::from(r#""}}}) { name } }"#),
         ])
     };
+    let by_company_ids = || {
+        Text::concat([
+            Text::from(r#"query { Employee(filter: {company: {_docID: {_in: [""#),
+            Text::reference("private"),
+            Text::from(r#""]}}}) { name } }"#),
+        ])
+    };
     let mut actions = employees_and_companies(EMPLOYEE, COMPANY);
     for reader in [None, Some(OTHER)] {
         actions.push(query(
@@ -201,6 +208,7 @@ fn a_many_to_one_filter_matches_only_readable_related_documents() {
             names("Employee", &["PubEmp in PubCompany"]),
         ));
         actions.push(query_text(reader, by_company_id(), names("Employee", &[])));
+        actions.push(query_text(reader, by_company_ids(), names("Employee", &[])));
     }
     let private_company_employees = names(
         "Employee",
@@ -214,6 +222,11 @@ fn a_many_to_one_filter_matches_only_readable_related_documents() {
     actions.push(query_text(
         Some(OWNER),
         by_company_id(),
+        private_company_employees.clone(),
+    ));
+    actions.push(query_text(
+        Some(OWNER),
+        by_company_ids(),
         private_company_employees,
     ));
     run(integration_test::scenario_id!(), actions);

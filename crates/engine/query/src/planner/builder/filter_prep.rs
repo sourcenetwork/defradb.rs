@@ -79,12 +79,8 @@ impl super::Planner {
             filter_for_plan
         };
 
-        // A relation _docID condition on the side holding the foreign key is
-        // exactly a condition on that local FK field. Normalize it before the
-        // filter is split, indexed or planned so it does not also create an
-        // unnecessary TypeJoin.
         let filter_for_plan = filter_for_plan
-            .map(|filter| local_relation_id_conditions(&filter, collection).unwrap_or(filter));
+            .map(|filter| chunk_source_filter(&filter, collection).unwrap_or(filter));
 
         // Check if filter is complex (has relation conditions inside logical operators)
         // or has multi-level relation paths (e.g., {author: {published: {rating: ...}}}),
@@ -203,37 +199,30 @@ impl super::Planner {
     }
 }
 
-/// Replace top-level `{relation: {_docID: condition}}` with the local foreign
-/// key condition when the relation is primary and the FK is carried locally.
-fn local_relation_id_conditions(filter: &Filter, collection: &CollectionVersion) -> Option<Filter> {
-    let mut conditions = filter.conditions().clone();
-    let mut changed = false;
+/// Only generated chunks inherit the target's read gate. Ordinary relations
+/// must retain the join even when the stored foreign key matches.
+pub(super) fn chunk_source_filter(
+    filter: &Filter,
+    collection: &CollectionVersion,
+) -> Option<Filter> {
+    use schema::{CHUNK_SOURCE_FIELD, CHUNK_SOURCE_ID_FIELD};
 
-    for (field_name, condition) in filter.conditions() {
-        let Some(field) = collection.field_by_name(field_name) else {
-            continue;
-        };
-        if !field.kind.is_relation() || !field.is_primary {
-            continue;
-        }
-
-        let fk_field_name = CollectionVersion::relation_id_field_name(field_name);
-        if collection.field_by_name(&fk_field_name).is_none()
-            || conditions.contains_key(&fk_field_name)
-        {
-            continue;
-        }
-        let Some(doc_id_condition) = condition
-            .as_object()
-            .and_then(|obj| (obj.len() == 1).then(|| obj.get("_docID")).flatten())
-        else {
-            continue;
-        };
-
-        conditions.remove(field_name);
-        conditions.insert(fk_field_name, doc_id_condition.clone());
-        changed = true;
+    collection.chunk_of.as_ref()?;
+    let conditions = filter.conditions();
+    let source = conditions.get(CHUNK_SOURCE_FIELD)?.as_object()?;
+    if source.len() != 1 || conditions.contains_key(CHUNK_SOURCE_ID_FIELD) {
+        return None;
     }
-
-    changed.then(|| Filter::from_conditions_with_max_depth(conditions, filter.max_depth()))
+    let id = source.get("_docID")?;
+    let predicate = id.as_object()?;
+    if predicate.len() != 1 || !(predicate.contains_key("_eq") || predicate.contains_key("_in")) {
+        return None;
+    }
+    let mut normalized = conditions.clone();
+    normalized.remove(CHUNK_SOURCE_FIELD);
+    normalized.insert(CHUNK_SOURCE_ID_FIELD.into(), id.clone());
+    Some(Filter::from_conditions_with_max_depth(
+        normalized,
+        filter.max_depth(),
+    ))
 }
