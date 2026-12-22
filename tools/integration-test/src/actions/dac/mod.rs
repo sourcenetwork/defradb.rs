@@ -16,5 +16,5 @@ pub use observe_access::ObserveDocumentAccess;
 pub use policy_revision::{GetDACPolicyRevisions, PublishDACPolicyRevision};
 pub use relationship_log::{
     AwaitJudgements, BumpCollection, FinalizeDocument, GetRelationshipOperations,
-    ObserveAccessWaits,
+    ObserveAccessWaits, ObserveDocumentBlocks,
 };

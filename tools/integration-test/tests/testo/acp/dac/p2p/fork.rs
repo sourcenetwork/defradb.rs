@@ -4,14 +4,17 @@
 //! bumps to it and makes an editor, who writes the note; db2 takes db1's
 //! side in. When they meet, every node holds both sides and, whichever side
 //! won and wherever it arrived late, shows the same revisions, the same
-//! relationship log and the same note. Here the editors' side wins, so
-//! db0's bump stops having effect and its viewer stops reading.
+//! relationship log and the same note. In the first test the editors' side
+//! wins, so db0's bump stops having effect and its viewer stops reading. In
+//! the second it loses: the editor's write is kept, refused, on every node,
+//! whether the node counted it first or not, and the owner writes and stamps
+//! the note on the nodes that counted it.
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
     AwaitJudgements, BumpCollection, ConnectPeers, DeleteReplicator, DisconnectPeers,
-    GetDACPolicyRevisions, GetRelationshipOperations, NewNode, PublishDACPolicyRevision, Request,
-    UpdateDoc, WaitForPeersEvents,
+    FinalizeDocument, GetDACPolicyRevisions, GetRelationshipOperations, NewNode,
+    ObserveDocumentBlocks, PublishDACPolicyRevision, Request, UpdateDoc, WaitForPeersEvents,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Eventually, Text};
@@ -351,10 +354,9 @@ fn shows_what_db0_shows(node: &str) -> Vec<Actions> {
     ]
 }
 
-#[test]
-#[mantra_macros::req_test("defra.acp.exchange.fork")]
-#[mantra_macros::req_test("defra.acp.policy_store.fork_rule")]
-fn nodes_that_learn_a_fork_in_different_orders_converge() {
+/// The fork, up to the nodes meeting again and holding every record: db1
+/// publishes `editors`, and its editor writes the note.
+fn forked(editors: &str) -> Vec<Actions> {
     let mut actions = vec![node("db0", 10), node("db1", 11), node("db2", 12)];
     for name in NODES {
         actions.extend(notes_on(name));
@@ -420,7 +422,7 @@ fn nodes_that_learn_a_fork_in_different_orders_converge() {
         .into(),
     ]);
     actions.extend(side("db0", VIEWERS, "viewer", VIEWER));
-    actions.extend(side("db1", EDITORS, "editor", EDITOR));
+    actions.extend(side("db1", editors, "editor", EDITOR));
     actions.extend([
         reads("db1", EDITOR, "draft"),
         UpdateDoc {
@@ -446,6 +448,14 @@ fn nodes_that_learn_a_fork_in_different_orders_converge() {
     for name in NODES {
         actions.extend([holds_revisions(name, 3), holds_operations(name, 7)]);
     }
+    actions
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.fork")]
+#[mantra_macros::req_test("defra.acp.policy_store.fork_rule")]
+fn nodes_that_learn_a_fork_in_different_orders_converge() {
+    let mut actions = forked(EDITORS);
     // With these keys and texts the editors' revision has the lower CID:
     // db0 learns the winning side after its own bump to the other one.
     for name in NODES {
@@ -459,6 +469,93 @@ fn nodes_that_learn_a_fork_in_different_orders_converge() {
     actions.extend(shown_on_db0());
     actions.extend(shows_what_db0_shows("db1"));
     actions.extend(shows_what_db0_shows("db2"));
+    TestCase {
+        id: integration_test::scenario_id!(),
+        without_db: true,
+        client_types: Some(&[ClientType::InProcess]),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// The blocks `node` holds of the note, one of them refused: `count` of
+/// them, captured as `name`, or the ones captured as `name` before.
+fn holds_blocks(node: &str, name: &str, count: Option<u64>) -> Actions {
+    ObserveDocumentBlocks {
+        collection: "Notes".into(),
+        doc_id: Text::reference("n"),
+        expected_data: json!({
+            "blocks": count.map_or_else(|| m::r(name), m::length),
+            "refused": 1,
+        }),
+        common: Common {
+            capture: if count.is_some() {
+                captures([(name, "/blocks")])
+            } else {
+                Default::default()
+            },
+            ..eventually(on(node))
+        },
+    }
+    .into()
+}
+
+/// The editors' side loses: its text, with this comment, has the higher CID.
+/// The editor's write counted on db1 and db2 before they learnt the viewers'
+/// side, and reaches db0, which knew it, refused. Every node then holds it,
+/// refused, and nothing else differs. The owner writes the note on db1 and
+/// stamps it on db2, and both count everywhere.
+#[test]
+#[mantra_macros::req_test("defra.acp.documents.refused_kept")]
+#[mantra_macros::req_test("defra.acp.exchange.fork")]
+fn a_write_refused_under_the_winning_side_is_kept_everywhere_and_the_owner_writes_on() {
+    let editors = format!("{EDITORS}# variant 2\n");
+    let mut actions = forked(&editors);
+    for name in NODES {
+        actions.extend([
+            judged(name),
+            reads(name, OWNER, "draft"),
+            reads_nothing(name, EDITOR),
+            reads(name, VIEWER, "draft"),
+        ]);
+    }
+    actions.push(holds_blocks("db0", "met", Some(2)));
+    actions.extend([
+        holds_blocks("db1", "met", None),
+        holds_blocks("db2", "met", None),
+    ]);
+    actions.extend([
+        UpdateDoc {
+            collection: "Notes".into(),
+            doc_id: Text::reference("n"),
+            doc_map: json!({ "text": "by the owner" }),
+            common: Common {
+                retry: true,
+                ..as_on("db1", OWNER)
+            },
+            ..Default::default()
+        }
+        .into(),
+        FinalizeDocument {
+            collection: "Notes".into(),
+            doc_id: Text::reference("n"),
+            expected_data: m::object(json!({ "CID": m::cid() })),
+            common: as_on("db2", OWNER),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    for name in NODES {
+        actions.extend([judged(name), reads(name, OWNER, "by the owner")]);
+    }
+    actions.extend(shown_on_db0());
+    actions.extend(shows_what_db0_shows("db1"));
+    actions.extend(shows_what_db0_shows("db2"));
+    actions.push(holds_blocks("db0", "written", Some(4)));
+    actions.extend([
+        holds_blocks("db1", "written", None),
+        holds_blocks("db2", "written", None),
+    ]);
     TestCase {
         id: integration_test::scenario_id!(),
         without_db: true,

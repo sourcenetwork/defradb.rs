@@ -386,3 +386,68 @@ impl Action for ObserveAccessWaits {
         crate::scenario::execute(self, state);
     }
 }
+
+/// In process only: the blocks a node holds of a document under a policy,
+/// each as `{"CID", "state", "stamp"}` in CID order (`state` is `valid`,
+/// `void`, `refused` or `waiting`), and how many are refused, as
+/// `{"blocks": [...], "refused": n}`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserveDocumentBlocks {
+    pub collection: String,
+    #[serde(rename = "docID")]
+    pub doc_id: Text,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_data: Value,
+    #[serde(flatten)]
+    pub common: Common,
+}
+
+impl Op for ObserveDocumentBlocks {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn expected_data(&self) -> &Value {
+        &self.expected_data
+    }
+
+    fn expected_error(&self) -> Option<&str> {
+        None
+    }
+
+    fn run(&self, state: &State) -> crate::Result<Value> {
+        let db = state.node_on(self.common.node())?.database().clone();
+        let policy = db
+            .get_collection(&self.collection)
+            .map_err(|e| Failure::operation(e.to_string()))?
+            .and_then(|collection| collection.schema().policy.clone())
+            .ok_or_else(|| {
+                Failure::operation(format!("collection {} has no policy", self.collection))
+            })?;
+        let doc_id = self.doc_id.as_str().to_owned();
+        let explained = state
+            .block_on(async move { db.explain_document(&policy.id, &doc_id).await })
+            .map_err(|e| Failure::operation(e.to_string()))?;
+        let mut blocks: Vec<Value> = explained
+            .blocks
+            .iter()
+            .map(|block| json!({ "CID": block.cid, "state": block.state, "stamp": block.stamp }))
+            .collect();
+        blocks.sort_by_key(|block| block["CID"].to_string());
+        let refused = explained
+            .blocks
+            .iter()
+            .filter(|block| block.state == "refused")
+            .count();
+        Ok(json!({ "blocks": blocks, "refused": refused }))
+    }
+}
+
+impl Action for ObserveDocumentBlocks {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}

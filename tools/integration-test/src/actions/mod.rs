@@ -255,6 +255,7 @@ client_actions! {
         NodeVersion,
         ObserveAccessWaits,
         ObserveDocumentAccess,
+        ObserveDocumentBlocks,
         HoldCommit,
         Kill,
         ReleaseCommit,

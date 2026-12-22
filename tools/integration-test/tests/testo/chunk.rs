@@ -75,6 +75,7 @@ mod replicate_filtered;
 mod replicate_late_node;
 mod replicate_parent_only;
 mod replicate_protected;
+mod replicate_protected_kept;
 mod replicate_same_ids;
 mod replicate_saturated;
 mod replicate_signed;
