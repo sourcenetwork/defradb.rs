@@ -175,6 +175,9 @@ fn a_one_group_change_rewrites_one_path() {
     workers::block_on(async {
         let (db, view) = node(&names(300), "Materialized").await;
         let generation = serving(&db, &view).await;
+        // A build of two pages edits the tree twice; the first page's
+        // replaced path is garbage before this test's edit.
+        reclaim(&db).await;
         let total = stored_nodes(&db).await;
         assert!(total >= 8, "a tree of several leaves: {total} nodes");
 
@@ -289,6 +292,7 @@ fn a_refresh_and_a_truncate_leave_one_kept_tree() {
             .unwrap();
         let after = serving(&db, &view).await;
         assert_ne!(before, after);
+        assert!(db.drain_view_sweep().await.unwrap() > 0);
         assert_eq!(kept_root(&db, &view, before).await, PersistedRoot::None);
         assert_eq!(
             kept_root(&db, &view, after).await,
