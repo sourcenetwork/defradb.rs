@@ -255,6 +255,8 @@ fn nodes_that_learn_a_regrant_in_different_orders_converge() {
         .into(),
         grant("reader", None, Some("db1")),
         grant("reader", None, Some("db2")),
+        // The owner's own node is sent the note only while it holds share.
+        grant("reader", None, Some("db0")),
         grant("writer", Some(WRITER), None),
     ]);
     actions.extend(meet("db0", "db1"));
@@ -271,8 +273,8 @@ fn nodes_that_learn_a_regrant_in_different_orders_converge() {
         );
     }
     actions.extend([
-        holds_operations("db1", 4),
-        holds_operations("db2", 4),
+        holds_operations("db1", 5),
+        holds_operations("db2", 5),
         reads("db1", "draft"),
         reads("db2", "draft"),
     ]);
@@ -306,21 +308,21 @@ fn nodes_that_learn_a_regrant_in_different_orders_converge() {
             ..Default::default()
         }
         .into(),
-        holds_operations("db2", 5),
+        holds_operations("db2", 6),
     ]);
 
     // Cut off from db2 as well, the owner grants the writer again.
     actions.extend(cut(&[("db0", "db2")]));
     actions.extend([
         grant("writer", Some(WRITER), None),
-        holds_operations("db0", 6),
+        holds_operations("db0", 7),
     ]);
 
     // db1 and db2 meet: each holds the revocation and not the second grant,
     // and judges the write void.
     actions.extend(meet("db2", "db1"));
     actions.extend([
-        holds_operations("db1", 5),
+        holds_operations("db1", 6),
         judged("db1"),
         judged("db2"),
         reads("db2", "draft"),
@@ -332,7 +334,7 @@ fn nodes_that_learn_a_regrant_in_different_orders_converge() {
     actions.extend(meet("db0", "db1"));
     actions.extend(meet("db0", "db2"));
     for name in NODES {
-        actions.extend([holds_operations(name, 6), judged(name)]);
+        actions.extend([holds_operations(name, 7), judged(name)]);
     }
     for name in NODES {
         actions.push(reads(name, "by the writer"));

@@ -384,6 +384,9 @@ fn a_stamp_reaches_a_replica_without_a_later_write() {
         add_note("db0", "draft"),
         grant("db0", "writer", Some(WRITER), None),
         grant("db0", "reader", None, Some("db1")),
+        // The owner's own node is sent the writer's update only while it
+        // holds share.
+        grant("db0", "reader", None, Some("db0")),
         connect("db1", "db0"),
         replicate("db0", "db1"),
         replicate("db1", "db0"),

@@ -375,6 +375,8 @@ fn forked(editors: &str) -> Vec<Actions> {
         .into(),
         grant("db0", "reader", None, Some("db1")),
         grant("db0", "reader", None, Some("db2")),
+        // The owner's own node is sent the note only while it holds share.
+        grant("db0", "reader", None, Some("db0")),
         connect("db0", "db1"),
         connect("db0", "db2"),
         connect("db2", "db1"),
@@ -397,8 +399,8 @@ fn forked(editors: &str) -> Vec<Actions> {
         );
     }
     actions.extend([
-        holds_operations("db1", 3),
-        holds_operations("db2", 3),
+        holds_operations("db1", 4),
+        holds_operations("db2", 4),
         reads("db1", OWNER, "draft"),
         reads("db2", OWNER, "draft"),
         unreplicate("db0", "db1"),
@@ -436,7 +438,7 @@ fn forked(editors: &str) -> Vec<Actions> {
             ..Default::default()
         }
         .into(),
-        holds_operations("db2", 5),
+        holds_operations("db2", 6),
         reads("db2", OWNER, "by the editor"),
         connect("db0", "db1"),
         connect("db0", "db2"),
@@ -446,7 +448,7 @@ fn forked(editors: &str) -> Vec<Actions> {
         replicate("db2", "db0"),
     ]);
     for name in NODES {
-        actions.extend([holds_revisions(name, 3), holds_operations(name, 7)]);
+        actions.extend([holds_revisions(name, 3), holds_operations(name, 8)]);
     }
     actions
 }

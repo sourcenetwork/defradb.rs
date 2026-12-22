@@ -482,6 +482,21 @@ fn a_deleted_documents_history_stays_hidden_after_peer_replication() {
             ..Default::default()
         }
         .into(),
+        // The replica is sent the document only while its node holds share.
+        AddDACActorRelationship {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            relation: "reader".into(),
+            target_identity_node: Some("db1".into()),
+            expected_data: json!({ "existedAlready": false }),
+            common: Common {
+                node: Some("db0".into()),
+                identity_seed: Some(OWNER),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
         WaitForSync {
             doc_id: Some(Text::reference("doc")),
             common: Common {

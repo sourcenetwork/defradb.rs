@@ -188,6 +188,18 @@ fn a_chunk_a_revoked_writer_replaced_is_shown_again_on_the_writing_node_and_a_pe
             ..Default::default()
         }
         .into(),
+        // The owner's own node is sent the writer's chunks only while it
+        // holds share.
+        AddDACActorRelationship {
+            collection: "Article".into(),
+            doc_id: Text::reference("article"),
+            relation: "reader".into(),
+            target_identity_node: Some("db0".into()),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_on("db0", Some(OWNER)),
+            ..Default::default()
+        }
+        .into(),
         writer(true),
         ConnectPeers {
             target: "db1".into(),

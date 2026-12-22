@@ -15,7 +15,7 @@ use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
     AwaitJudgements, BumpCollection, ConnectPeers, DeleteDACActorRelationship, DeleteReplicator,
     DisconnectPeers, FinalizeDocument, GetCollections, GetDACPolicyRevisions,
-    GetRelationshipOperations, NewNode, ObserveAccessWaits, PublishDACPolicyRevision, Request,
+    GetRelationshipOperations, NewNode, PublishDACPolicyRevision, Request,
     SetActiveCollectionVersion, SyncCollectionVersions, UpdateDoc, WaitForPeersEvents,
 };
 use integration_test::m;
@@ -464,30 +464,6 @@ fn converged() -> Vec<Actions> {
     actions
 }
 
-/// How many received blocks `node` has held back so far, captured as
-/// `held`.
-fn held_so_far(node: &str) -> Actions {
-    ObserveAccessWaits {
-        common: Common {
-            capture: captures([("held", "/held")]),
-            ..on(node)
-        },
-        ..Default::default()
-    }
-    .into()
-}
-
-/// `node` held back more received blocks since `held_so_far`: something
-/// arrived before what it depends on, waited, and was let go once that came.
-fn waited(node: &str) -> Actions {
-    ObserveAccessWaits {
-        expected_data: json!({ "held": m::not(m::r("held")) }),
-        common: on(node),
-        ..Default::default()
-    }
-    .into()
-}
-
 fn run(actions: Vec<Actions>) {
     TestCase {
         id: integration_test::scenario_id!(),
@@ -498,19 +474,19 @@ fn run(actions: Vec<Actions>) {
     .execute();
 }
 
-/// W meets F first: F's write, pinning O's grant to F, reaches W before
-/// O's operations do, and waits for them.
+/// W meets F first: F's write, pinning O's grant to F, and O's operations,
+/// which F holds, reach W from F. Which arrives first is not fixed: F asks
+/// W to prove its identity before it pushes the write (W must hold `share`),
+/// so the policy exchange usually wins, and the write waits only when it
+/// does not.
 #[test]
 #[mantra_macros::req_test("defra.acp.exchange.converge")]
-#[mantra_macros::req_test("defra.acp.exchange.waiting")]
 fn eventually_consistent_demo_writer_meets_the_finalizer_first() {
     let mut actions = apart();
-    actions.push(held_so_far(W));
     actions.extend(meet(F));
     actions.push(reads(W, "f1"));
     actions.extend(meet(O));
     actions.extend(converged());
-    actions.push(waited(W));
     run(actions);
 }
 

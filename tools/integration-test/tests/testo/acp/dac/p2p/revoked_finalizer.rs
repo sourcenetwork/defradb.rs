@@ -113,6 +113,8 @@ fn a_stamp_made_before_the_revocation_counts_on_every_node() {
         }
         .into(),
         grant("reader", None, Some("db1")),
+        // The owner's own node is sent the note only while it holds share.
+        grant("reader", None, Some("db0")),
         grant("writer", Some(WRITER), None),
         grant("finalizer", Some(FINALIZER), None),
     ]);
@@ -127,7 +129,7 @@ fn a_stamp_made_before_the_revocation_counts_on_every_node() {
             .into(),
         );
     }
-    actions.extend([holds_operations("db1", 4), reads("db1", "draft")]);
+    actions.extend([holds_operations("db1", 5), reads("db1", "draft")]);
 
     // db1, alone, takes the writer's update and the finalizer's stamp on it,
     // both pinning the grants.
@@ -153,7 +155,7 @@ fn a_stamp_made_before_the_revocation_counts_on_every_node() {
     actions.extend([
         revoke("finalizer", FINALIZER),
         revoke("writer", WRITER),
-        holds_operations("db0", 6),
+        holds_operations("db0", 7),
         finalize("db0", OWNER, false),
         finalize("db0", FINALIZER, true),
         reads("db0", "draft"),
@@ -163,7 +165,7 @@ fn a_stamp_made_before_the_revocation_counts_on_every_node() {
     // keeps the writer's update, beside the owner's stamp.
     actions.extend(meet("db0", "db1"));
     for name in NODES {
-        actions.extend([holds_operations(name, 6), judged(name)]);
+        actions.extend([holds_operations(name, 7), judged(name)]);
     }
     for name in NODES {
         actions.push(reads(name, "by the writer"));
