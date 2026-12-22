@@ -28,6 +28,7 @@ pub(super) fn spawn_event_handler(
     application_topics: ApplicationTopics,
     manage_hooks: ManageHooksCell,
     se_correlator: p2p::SeQueryCorrelator,
+    view_pusher: Arc<crate::view_push::ViewPusher>,
     edge: &edge::Edge,
 ) -> edge::Service {
     edge.spawn_service(async move {
@@ -42,8 +43,26 @@ pub(super) fn spawn_event_handler(
                 let application_topics = application_topics.clone();
                 let manage_hooks = manage_hooks.clone();
                 let se_correlator = se_correlator.clone();
+                let view_pusher = Arc::clone(&view_pusher);
                 async move {
                     publish_peer_lifecycle(&event, event_bus.as_ref(), &retry_peers).await;
+
+                    let view_broadcast = match &event {
+                        TransportEvent::GossipRawMessage {
+                            source,
+                            topic,
+                            data,
+                            ..
+                        } if crate::view_push::ViewPusher::is_view_topic(topic) => {
+                            Some((source.clone(), data.clone()))
+                        }
+                        _ => None,
+                    };
+                    if let Some((source, data)) = view_broadcast {
+                        drop(event);
+                        view_pusher.receive_broadcast(&source, &data).await;
+                        return;
+                    }
 
                     let Some(event) = application_topics.route(event) else {
                         return;

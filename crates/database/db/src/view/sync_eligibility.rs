@@ -41,7 +41,7 @@ impl crate::database::DB {
         status
     }
 
-    async fn view_sync_refusal_in(
+    pub(super) async fn view_sync_refusal_in(
         &self,
         txn: &DbTxn,
         collection: &str,
