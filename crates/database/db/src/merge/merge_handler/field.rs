@@ -26,8 +26,8 @@ pub struct FieldMergeResult {
     /// The custom CRDT type of a block this node lacks: the block changed
     /// nothing, and its composite parks it.
     pub(crate) parked: Option<schema::CrdtName>,
-    /// A state that lost to a different state already stored: the field keeps
-    /// the value it had. A repeat of the stored state is not superseded.
+    /// A state that lost to a different register value. Materializing that
+    /// winner may still repair the document. A repeat is not superseded.
     pub(crate) superseded: bool,
     /// The value is already in the active collection's representation, even
     /// though the block named another version. Its composite must store it
@@ -59,10 +59,7 @@ fn undeclared(name: &str, ctype: CType) -> FieldDescription {
     FieldDescription::new("", name, FieldKind::Scalar(ScalarKind::None), ctype)
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Merge one standalone field block within the caller's transaction,
     /// through the CRDT that wrote it. An operation on a document with no
     /// value on the block's schema version is deferred to its composite.
@@ -141,6 +138,9 @@ where
                 std::mem::discriminant(delta)
             )));
         };
+        if field_delta.priority == u64::MAX {
+            return Err(MergeError::UnadvanceablePriority);
+        }
         tracing::debug!(
             cid = %cid,
             field_name = %field_delta.field_name,

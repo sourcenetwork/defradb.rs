@@ -153,5 +153,20 @@ impl NodeIdentity {
     }
 }
 
+/// The genesis receiver a node with `genesis_readers` follows: the DID in the
+/// node's own identity record, the one `defra_node_set_identity` swaps, so the
+/// receiver and the identity the host sees are one value.
+pub struct IdentityReceiver(pub Arc<kovan::Atom<Option<NodeIdentity>>>);
+
+impl db::GenesisReceiver for IdentityReceiver {
+    fn receiver_did(&self) -> Option<identity::Did> {
+        self.0.peek(|node_identity| {
+            node_identity
+                .as_ref()
+                .and_then(|node_identity| identity::Did::new(node_identity.did.clone()).ok())
+        })
+    }
+}
+
 /// Global IDENTITIES registry.
 pub static IDENTITIES: Lazy<IdentityRegistry> = Lazy::new(IdentityRegistry::new);

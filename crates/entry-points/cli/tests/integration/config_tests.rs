@@ -237,7 +237,7 @@ fn rootdir_selects_config_file() {
     stored.datastore.path = "selected-data".into();
     fs::write(
         rootdir.path().join("config.yaml"),
-        serde_yaml::to_string(&stored).unwrap(),
+        serde_saphyr::to_string(&stored).unwrap(),
     )
     .unwrap();
     let cli = Cli::try_parse_from([
@@ -394,6 +394,22 @@ fn test_data_path_absolute() {
     assert_eq!(config.data_path(), PathBuf::from("/custom/data"));
 }
 
+/// The backup directory is read from the root directory when relative, as
+/// the store's is, and an empty one is no backup directory.
+#[test]
+#[mantra_macros::req_test("defra.backup.store.directory")]
+fn the_backup_path_is_read_from_the_root_directory_and_empty_is_none() {
+    let mut config = Config {
+        rootdir: PathBuf::from("/root"),
+        ..Default::default()
+    };
+    assert_eq!(config.backup_path(), Some(PathBuf::from("/root/backups")));
+    config.datastore.backup_path = "/custom/backups".to_string();
+    assert_eq!(config.backup_path(), Some(PathBuf::from("/custom/backups")));
+    config.datastore.backup_path = String::new();
+    assert_eq!(config.backup_path(), None);
+}
+
 #[test]
 fn test_keyring_path_relative() {
     let mut config = Config {
@@ -408,8 +424,8 @@ fn test_keyring_path_relative() {
 #[test]
 fn test_config_serialization_roundtrip() {
     let original = Config::default();
-    let yaml = serde_yaml::to_string(&original).unwrap();
-    let deserialized: Config = serde_yaml::from_str(&yaml).unwrap();
+    let yaml = serde_saphyr::to_string(&original).unwrap();
+    let deserialized: Config = serde_saphyr::from_str(&yaml).unwrap();
 
     assert_eq!(original.log.level, deserialized.log.level);
     assert_eq!(original.datastore.store, deserialized.datastore.store);

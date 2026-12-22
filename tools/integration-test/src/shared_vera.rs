@@ -4,11 +4,11 @@
 //!
 //! The node runs in the test process (`vera_embedded::HostedNode`) and serves
 //! its JSON-RPC methods on a loopback port; each DefraDB node reaches it there
-//! through vera.rs document ACP and verifies every read against its consensus
-//! key, so a policy, document or relationship one node writes is what every
+//! through vera.rs document ACP and verifies every read against the home's
+//! committee schedule, which the fixture supplies as the node's home trust, so a policy, document or relationship one node writes is what every
 //! other node decides on.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,7 +50,7 @@ pub struct SharedVera {
     /// Whether the deployment was stopped, which `config` reports without
     /// waiting on the lock it is not allowed to take from a sync context.
     stopped: std::sync::atomic::AtomicBool,
-    consensus_key: String,
+    home: vera::vera_rs::HomeTrust,
     deployment_id: u64,
     rpc: SocketAddr,
     _directory: TempDir,
@@ -76,8 +76,10 @@ impl SharedVera {
         let directory = tempfile::tempdir().map_err(VeraStartError::Directory)?;
         let node = HostedNode::start_serving(
             HostConfig {
+                transport: Default::default(),
                 data_dir: directory.path().join("vera"),
                 deployment: Deployment {
+                    sealed_bulletin: false,
                     chain_id: DEPLOYMENT,
                     threshold: 1,
                     operator_keys: vec![OPERATOR.to_owned()],
@@ -89,18 +91,18 @@ impl SharedVera {
                     devices: Vec::new(),
                 },
                 device: HostDevice::Alone,
-                listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                listen: edge::testing::reserved_loopback(),
                 dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),
             },
-            Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+            Some(edge::testing::reserved_loopback()),
             edge,
         )
         .await?;
         let rpc = node.rpc_addr().ok_or(VeraStartError::NoListener)?;
         Ok(Self {
-            consensus_key: node.consensus_key().to_owned(),
+            home: node.home_trust_root()?,
             deployment_id: node.chain_id(),
             stopped: std::sync::atomic::AtomicBool::new(false),
             node: regolith::sync::Mutex::new(Some(node)),
@@ -140,10 +142,11 @@ impl SharedVera {
         );
         Ok(defra_node::VeraConfig {
             rpc_address: format!("http://{}", self.rpc),
-            consensus_key: self.consensus_key.clone(),
+            consensus_key: String::new(),
             genesis_id: None,
+            home: Some(self.home.clone()),
             deployment_id: self.deployment_id,
-            actor: defra_node::VeraActor::Secp256k1Key(actor_key.to_vec()),
+            actor: defra_node::VeraActor::Secp256k1Key(actor_key.to_vec().into()),
             worker_dir: home.join("worker"),
             keyring,
             tuning: vera::AcpTuning::default(),

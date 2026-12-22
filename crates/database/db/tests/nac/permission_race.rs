@@ -34,7 +34,7 @@ enum Change {
 /// The other caller's write, run while the racing add stages its collection.
 struct Script {
     db: OnceCell<std::sync::Weak<DB>>,
-    nac: OnceCell<std::sync::Weak<NacManager<PersistentZanzibarStore>>>,
+    nac: OnceCell<std::sync::Weak<NacManager>>,
     change: std::sync::Mutex<Option<Change>>,
     running: AtomicBool,
 }
@@ -90,7 +90,9 @@ impl Store for RacingStore {
     }
 
     async fn allocate(&self, key: &[u8], count: u64) -> storage::Result<std::ops::Range<u64>> {
-        self.script.run().await;
+        if key == b"s/seq/document-part" {
+            self.script.run().await;
+        }
         self.inner.allocate(key, count).await
     }
 
@@ -115,7 +117,7 @@ impl Store for RacingStore {
 /// another caller's change while an add stages.
 struct Racing {
     db: Arc<DB>,
-    nac: Arc<NacManager<PersistentZanzibarStore>>,
+    nac: Arc<NacManager>,
     script: Arc<Script>,
 }
 

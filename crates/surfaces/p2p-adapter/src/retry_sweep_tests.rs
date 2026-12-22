@@ -23,7 +23,7 @@ use storage::stores::{Peerstore, RetryInfo};
 
 use crate::retry::run_retry_pass;
 use crate::transport_doc_pusher::TransportDocPusher;
-use crate::{P2PError, P2PErrorExt as _, P2PResult};
+use crate::{P2PError, P2PResult};
 
 const PEER: &str = "peer-a";
 const OTHER_PEER: &str = "peer-b";

@@ -25,7 +25,7 @@ where
     pub async fn live_count(&self) -> Result<u64> {
         let mut count = 0u64;
         self.store()
-            .iterate_nodes(|_| {
+            .iterate_nodes(&mut |_| {
                 count += 1;
                 Ok(())
             })
@@ -48,7 +48,7 @@ where
         let mut count = 0u64;
         match self
             .store()
-            .iterate_nodes(|_| {
+            .iterate_nodes(&mut |_| {
                 count += 1;
                 if count < wanted {
                     Ok(())
@@ -86,7 +86,7 @@ where
         let mut dimensions = 0;
         let mut reservoir = None;
         self.store()
-            .iterate_nodes(|node| {
+            .iterate_nodes(&mut |node| {
                 if node.vector.is_empty() {
                     return Err(Error::Other(
                         "vector index: stored vector has no dimensions".into(),
@@ -148,7 +148,7 @@ where
         let mut residual = vec![0.0f32; dimensions];
         let indexed = self
             .store_mut()
-            .write_aux_from_nodes(codec::LIST, |node| {
+            .write_aux_from_nodes(codec::LIST, &mut |node| {
                 let (list, _) = coarse.nearest(&node.vector);
                 subtract_into(&node.vector, coarse.get(list), &mut residual);
                 quantizer.encode(&residual, &mut code);

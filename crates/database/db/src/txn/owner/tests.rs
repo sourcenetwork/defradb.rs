@@ -588,3 +588,115 @@ fn a_commit_that_may_have_landed_leaves_a_final_indeterminate_outcome() {
         Ok(Outcome::Indeterminate)
     );
 }
+
+/// Graceful pool shutdown drains an in-flight `Owners::run` request to
+/// completion before stopping the daemon actor that holds the transaction.
+#[test]
+fn pool_shutdown_drains_an_in_flight_request_before_stopping_the_actor() {
+    let pool = pool(1);
+    let owners = Arc::new(Probes::new(pool.clone()));
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let id = begin(&owners, "alice", &dropped);
+    let entered = Arc::new(Event::new());
+    let release = Arc::new(Event::new());
+
+    let request = {
+        let (owners, entered, release) = (owners.clone(), entered.clone(), release.clone());
+        std::thread::spawn(move || {
+            block_on(owners.run(id, &"alice", move |probe| {
+                Box::pin(async move {
+                    entered.set();
+                    release.wait().await;
+                    probe.log.push("drained".into());
+                    probe.log.len()
+                })
+            }))
+        })
+    };
+    block_on(entered.wait()).unwrap();
+
+    let shutdown_done = Arc::new(Event::new());
+    let shutdown = {
+        let pool = pool.clone();
+        let shutdown_done = shutdown_done.clone();
+        std::thread::spawn(move || {
+            let result = pool.shutdown_blocking();
+            shutdown_done.set();
+            result
+        })
+    };
+    // Give the shutdown message time to reach the worker while the request is
+    // still waiting on `release`; the worker must wait for the request.
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(
+        !shutdown_done.is_set(),
+        "pool shutdown finished while a transaction request was still running"
+    );
+
+    release.set();
+    assert_eq!(request.join().unwrap().unwrap(), Ok(1));
+    shutdown.join().unwrap().unwrap();
+}
+
+/// Dropping a cancelled caller's reply whose `Drop` panics must not unwind
+/// the transaction actor: subsequent requests on the same transaction still
+/// succeed.
+#[test]
+fn a_cancelled_caller_panicking_reply_drop_does_not_kill_the_actor() {
+    struct PanicOnDrop(Arc<Event>);
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            self.0.set();
+            panic!("reply destructor panicked");
+        }
+    }
+
+    let owners = Arc::new(Probes::new(pool(1)));
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let id = begin(&owners, "alice", &dropped);
+    let entered = Arc::new(Event::new());
+    let release = Arc::new(Event::new());
+    let reply_dropped = Arc::new(Event::new());
+
+    let waiter = {
+        let (owners, entered_signal, entered_wait, release, reply_dropped) = (
+            owners.clone(),
+            entered.clone(),
+            entered.clone(),
+            release.clone(),
+            reply_dropped.clone(),
+        );
+        std::thread::spawn(move || {
+            block_on(async {
+                let run = owners.run(id, &"alice", move |_| {
+                    Box::pin(async move {
+                        entered_signal.set();
+                        release.wait().await;
+                        PanicOnDrop(reply_dropped)
+                    })
+                });
+                let _ = futures::future::select(
+                    std::pin::pin!(run),
+                    std::pin::pin!(entered_wait.wait()),
+                )
+                .await;
+            })
+        })
+    };
+    block_on(entered.wait()).unwrap();
+    waiter.join().unwrap().unwrap();
+
+    release.set();
+    block_on(workers::timeout(
+        Duration::from_secs(5),
+        reply_dropped.wait(),
+    ))
+    .unwrap()
+    .expect("the cancelled reply was dropped on the worker");
+
+    let follow_up = block_on(owners.run(id, &"alice", |probe| {
+        Box::pin(async move { probe.opened_on })
+    }))
+    .unwrap();
+    assert_eq!(follow_up, Ok(id.owner(1)));
+}
