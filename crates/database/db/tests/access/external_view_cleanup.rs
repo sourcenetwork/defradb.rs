@@ -326,9 +326,12 @@ impl LostCommitAnswer {
     }
 
     /// A key only a paged view build's start or page writes: its
-    /// generation record and its rows, or a Single view's positions.
+    /// generation record and its rows, or a Single view's positions, its
+    /// view-level tree's root and nodes.
     fn is_build_step_key(key: &[u8]) -> bool {
         key.starts_with(b"h/vg/")
+            || key.starts_with(b"h/vp/")
+            || storage::stores::prolly_nodes::is_node_key(key)
             || key.strip_prefix(b"d").is_some_and(|key| {
                 key.starts_with(&ViewCacheKey::view_cache_prefix())
                     || key.starts_with(ViewPositionKey::START)
