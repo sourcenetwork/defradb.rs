@@ -3,7 +3,7 @@
 //! This module contains operations for refreshing and managing
 //! materialized view caches.
 
-use crate::database::action::{ActionExecutionLease, ViewActionOutcome, ViewCleanupCheckpoint};
+use crate::database::action::ActionExecutionLease;
 use crate::error::{Error, Result};
 use crate::txn::LentTxn;
 use rapidhash::RapidHashSet;
@@ -14,7 +14,7 @@ use storage::corekv::Key;
 
 pub use views::is_refreshable_view;
 
-fn refresh_targets<'c>(
+pub(crate) fn refresh_targets<'c>(
     collections: &'c [CollectionVersion],
     options: &CollectionSelector,
 ) -> Result<Vec<&'c CollectionVersion>> {
@@ -27,7 +27,6 @@ pub(crate) async fn registered_view(
     systemstore: &datastore::NamespaceView,
     view: &CollectionVersion,
 ) -> Result<bool> {
-    use storage::corekv::Key;
     use storage::keys::systemstore::CollectionNameKey;
 
     if !view.is_active || !is_refreshable_view(view) {
@@ -90,127 +89,46 @@ impl crate::database::DB {
         context: Option<&defra_core::RequestContext>,
         options: CollectionSelector,
     ) -> Result<()> {
-        let (targets, actions) = self.register_refresh_actions(context, &options).await?;
-        let checkpoint = self
-            .checkpoint_view_action_attempt(&actions, true, ViewCleanupCheckpoint::None)
-            .await;
-        let actions = Arc::new(actions);
-        let attempt_actions = actions.clone();
-        let targets = Arc::new(targets);
-        let attempt_targets = targets.clone();
-        let db = self.clone();
-        let context = context.cloned();
-        let result = async move {
-            checkpoint?;
-            Box::pin(db.paged_refresh(context, attempt_targets, attempt_actions)).await
-        }
-        .await;
-        let actions = Arc::into_inner(actions).expect("view refresh attempt released its actions");
-        if actions.is_empty() {
-            return result;
-        }
-        if let Err(error) = &result {
-            match self
-                .reconcile_view_actions(&actions, &error.to_string())
-                .await
-            {
-                Ok(ViewActionOutcome::Busy) => {}
-                Ok(_) => self.finish_view_action_batch(&actions, false).await,
-                Err(action_error) => {
-                    tracing::error!(error = %action_error, "view refresh action outcome could not be reconciled")
-                }
-            }
-        } else {
-            self.finish_view_action_batch(&actions, false).await;
-        }
-        result
+        let targets = self.select_refresh_targets(context, &options).await?;
+        self.build_views(
+            context.cloned(),
+            targets.iter().map(super::builds::BuildAsk::of).collect(),
+        )
+        .await
     }
 
-    async fn register_refresh_actions(
-        self: &Arc<Self>,
+    /// The views a refresh rebuilds, checked against the caller's
+    /// `refresh-view` permission on one snapshot: a refused selection or
+    /// permission claims no action (`defra.view.atomic_materialization.actions.refusal`).
+    async fn select_refresh_targets(
+        &self,
         context: Option<&defra_core::RequestContext>,
         options: &CollectionSelector,
-    ) -> Result<(Vec<CollectionVersion>, Vec<ActionExecutionLease>)> {
-        let batch = self.allocate_view_action_batch().await?;
-        let db = self.clone();
-        let context = context.cloned();
-        let options = options.clone();
-        let (targets, actions) = self
-            .transact_db_with_txn(move |txn| {
-                let db = db.clone();
-                let context = context.clone();
-                let options = options.clone();
-                Box::pin(async move {
-                    if let Some(context) = &context {
-                        db.check_node_access_in_txn(
-                            context,
-                            txn.acpstore()?,
-                            acp::nac::NodePermission::ViewRefresh,
-                        )
-                        .await?;
-                    }
-                    let collections = db.refresh_collections(txn, &options).await?;
-                    let targets: Vec<CollectionVersion> = refresh_targets(&collections, &options)?
-                        .into_iter()
-                        .cloned()
-                        .collect();
-                    let systemstore = txn.systemstore()?;
-                    let mut actions = Vec::new();
-                    for view in &targets {
-                        actions.push(db.stage_view_refresh(&systemstore, view).await?);
-                    }
-                    if !actions.is_empty() {
-                        db.stage_view_action_batch(&systemstore, batch, &mut actions)
-                            .await?;
-                    }
-                    Ok::<_, Error>((targets, actions))
-                })
-            })
-            .await?;
-        self.publish_refresh_actions(&actions).await;
-        Ok((targets, actions))
-    }
-
-    pub(crate) async fn register_refresh_actions_for(
-        self: &Arc<Self>,
-        ids: &[String],
-    ) -> Result<Vec<ActionExecutionLease>> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
+    ) -> Result<Vec<CollectionVersion>> {
+        let txn = self.new_txn(true).await?;
+        let targets = async {
+            if let Some(context) = context {
+                self.check_node_access_in_txn(
+                    context,
+                    txn.acpstore()?,
+                    acp::nac::NodePermission::ViewRefresh,
+                )
+                .await?;
+            }
+            let collections = self.refresh_collections(&txn, options).await?;
+            Ok::<_, Error>(
+                refresh_targets(&collections, options)?
+                    .into_iter()
+                    .cloned()
+                    .collect(),
+            )
         }
-
-        let batch = self.allocate_view_action_batch().await?;
-        let ids = Arc::new(ids.to_vec());
-        let db = self.clone();
-        let actions = self
-            .transact_db(move |txn| {
-                let db = db.clone();
-                let ids = ids.clone();
-                Box::pin(async move {
-                    let systemstore = txn.systemstore()?;
-                    let mut actions = Vec::new();
-                    for id in ids.iter() {
-                        actions.push(
-                            db.stage_view_action(
-                                &systemstore,
-                                id,
-                                crate::Action::REFRESH_DATASTORE,
-                                "",
-                            )
-                            .await?,
-                        );
-                    }
-                    db.stage_view_action_batch(&systemstore, batch, &mut actions)
-                        .await?;
-                    Ok(actions)
-                })
-            })
-            .await?;
-        self.publish_refresh_actions(&actions).await;
-        Ok(actions)
+        .await;
+        let _ = txn.discard();
+        targets
     }
 
-    async fn publish_refresh_actions(&self, actions: &[ActionExecutionLease]) {
+    pub(super) async fn publish_refresh_actions(&self, actions: &[ActionExecutionLease]) {
         for action in actions {
             self.publish_started_action(action);
         }
@@ -221,102 +139,9 @@ impl crate::database::DB {
         }
     }
 
-    pub(crate) async fn refresh_views_with_txn(
+    pub(crate) async fn refresh_collections(
         &self,
-        txn: &LentTxn,
-        targets: &[CollectionVersion],
-        claimed: &[ActionExecutionLease],
-        lenses: Arc<dyn lens::TransformStore>,
-    ) -> Result<()> {
-        let collections = self.get_all_collection_versions_with_txn(txn).await?;
-        let registered = registered_version_ids(txn).await?;
-        for view in targets {
-            let action = claimed
-                .iter()
-                .find(|action| action.collection_id() == view.collection_id.as_str())
-                .expect("claimed view has its action");
-            // Build against the definition selected at registration, then
-            // fence publication: a query error from a displaced refresh is
-            // reported as itself, while a successful build by a retired one
-            // names the selected version.
-            self.build_view_cache(txn, view, &collections, &registered, lenses.clone())
-                .await?;
-            if !action
-                .owns_view_refresh(&txn.systemstore()?, view.root_id, &view.version_id)
-                .await?
-            {
-                return Err(Error::CollectionVersionNotFound(view.version_id.clone()));
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn refresh_views_with_actions(
-        &self,
-        txn: &LentTxn,
-        options: &CollectionSelector,
-        lenses: Arc<dyn lens::TransformStore>,
-    ) -> Result<()> {
-        let collections = self.refresh_collections(txn, options).await?;
-        let targets = refresh_targets(&collections, options)?;
-        let registered = if targets.is_empty() {
-            Default::default()
-        } else {
-            registered_version_ids(txn).await?
-        };
-        for view in targets {
-            // The action reports the statement's outcome, independently of
-            // whether the caller later commits or discards the rebuilt cache.
-            let committed = {
-                let snapshot = self.new_txn(true).await?;
-                let stored = snapshot
-                    .systemstore()?
-                    .get(&storage::keys::systemstore::CollectionKey::new(&view.version_id).bytes())
-                    .await?;
-                snapshot.discard()?;
-                stored.is_some()
-            };
-            let action = if committed {
-                self.register_view_refresh(view).await?
-            } else {
-                self.register_staged_view_action(
-                    &view.collection_id,
-                    crate::Action::REFRESH_DATASTORE,
-                )
-                .await?
-            };
-            let result = match self
-                .build_view_cache(txn, view, &collections, &registered, lenses.clone())
-                .await
-            {
-                Ok(()) => {
-                    if action
-                        .owns_view_refresh(&txn.systemstore()?, view.root_id, &view.version_id)
-                        .await?
-                    {
-                        Ok(())
-                    } else {
-                        Err(Error::CollectionVersionNotFound(view.version_id.clone()))
-                    }
-                }
-                Err(error) => Err(error),
-            };
-            match result {
-                Ok(()) => self.complete_action(action).await?,
-                Err(error) => {
-                    if let Err(action_error) = self.fail_action(action, &error.to_string()).await {
-                        tracing::error!(error = %action_error, "Failed to record view refresh action error");
-                    }
-                    return Err(error);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    async fn refresh_collections(
-        &self,
-        txn: &LentTxn,
+        txn: &crate::txn::DbTxn,
         options: &CollectionSelector,
     ) -> Result<Vec<CollectionVersion>> {
         let mut collections = self.get_all_collection_versions_with_txn(txn).await?;
@@ -324,47 +149,6 @@ impl crate::database::DB {
             collections.retain(|collection| collection.is_active);
         }
         Ok(collections)
-    }
-
-    /// Build the view cache for a materialized view.
-    ///
-    /// This executes the view's underlying query and replaces the cached rows
-    /// with its results in `txn`, so a failing query leaves the previous rows.
-    async fn build_view_cache(
-        &self,
-        txn: &crate::txn::LentTxn,
-        collection: &CollectionVersion,
-        collections: &[CollectionVersion],
-        registered: &RapidHashSet<String>,
-        lenses: Arc<dyn lens::TransformStore>,
-    ) -> Result<()> {
-        if collection.query.is_none() {
-            return Ok(());
-        }
-        let fetcher = crate::read::doc::DbDocFetcher::lent(txn);
-        let rows = Box::pin(views::run_view_query(
-            fetcher,
-            collection,
-            collections,
-            registered,
-            lenses,
-        ))
-        .await?;
-        let generation = views::generation::Generation {
-            id: self.allocate_view_generation().await?,
-            version_id: collection.version_id.clone(),
-        };
-        let datastore = txn.datastore()?;
-        views::replace_cache_rows(
-            &txn.headstore()?,
-            &datastore,
-            collection.root_id,
-            &collection.name,
-            generation,
-            &rows,
-        )
-        .await?;
-        self.sweep_view_generations_on_commit(&datastore).await
     }
 
     /// Get all active collections as CollectionVersion objects (internal helper).

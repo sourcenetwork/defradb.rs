@@ -104,6 +104,8 @@ impl crate::database::DB {
             {
                 views::generation::abandon_build(&txn.headstore()?, new_schema.root_id, true)
                     .await?;
+                self.sweep_view_generations_on_commit(&txn.datastore()?)
+                    .await?;
             }
         }
         let has_transform = |schema: &CollectionVersion| {

@@ -385,6 +385,10 @@ pub enum Error {
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),
 
+    /// A view's lens declares a scope this node refuses.
+    #[error(transparent)]
+    ViewLensScope(lens::Error),
+
     #[error("refresh materialized views error: {0}")]
     ViewBuild(#[source] Box<Error>),
 
@@ -394,10 +398,6 @@ pub enum Error {
     #[doc(hidden)]
     #[error("view collection requires external ACP registration")]
     ViewCollectionAcpInput(crate::txn::ViewAcpRegistrationInput),
-
-    #[doc(hidden)]
-    #[error("view collection requires refresh action registration")]
-    ViewRefreshActionInput(Vec<String>),
 
     #[doc(hidden)]
     #[error("view ACP cleanup is in progress; retry the transaction after cleanup completes")]

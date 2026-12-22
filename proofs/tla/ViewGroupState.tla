@@ -55,7 +55,7 @@
 \* aborted attempt leaves a trace in a counter; a swept generation keeps a key.
 \*
 \* RUST CORRESPONDENCE. The code is planned (#3647, stage 1); today a view is a
-\* cache rebuilt whole by crates/database/db/src/view/ops.rs DB::build_view_cache.
+\* cache rebuilt whole by crates/database/db/src/view/paged.rs DB::view_rows.
 \* Planned: db::view::group::serve serve_winner (the
 \* serving-the-winner step, run by every transaction that changes a group's
 \* heads), db::view::group::heads choose_head (the

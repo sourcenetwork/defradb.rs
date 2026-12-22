@@ -219,3 +219,37 @@ fn a_truncated_view_patched_to_on_demand_runs_live_at_once() {
     }
     .execute();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.view.settings.storage.change")]
+#[mantra_macros::req_test("defra.view.generation")]
+fn a_view_patched_back_from_on_demand_is_built_again() {
+    let add = |name: &str| AddDoc {
+        collection: "User".into(),
+        doc_map: Some(json!({"name": name})),
+        ..Default::default()
+    };
+    let read = |names: &[&str]| Request {
+        request: "query { UserView(order: {name: ASC}) { name } }".into(),
+        expected_data: json!({
+            "UserView": names.iter().map(|name| json!({"name": name})).collect::<Vec<_>>()
+        }),
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: vec![
+            user().into(),
+            add("Ada").into(),
+            user_view().into(),
+            replace("/UserView/ViewStorage", "OnDemand", None).into(),
+            add("Bea").into(),
+            read(&["Ada", "Bea"]).into(),
+            replace("/UserView/ViewStorage", "Materialized", None).into(),
+            read(&["Ada", "Bea"]).into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}

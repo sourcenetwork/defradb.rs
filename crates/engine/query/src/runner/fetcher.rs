@@ -1,7 +1,6 @@
 //! FetcherWrapper for converting references to owned DocFetcher.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use document::Document;
 use rapidhash::RapidHashMap;
 use std::marker::PhantomData;
@@ -446,20 +445,6 @@ impl DocFetcher for FetcherWrapper {
                     ),
                     other,
                 ),
-            })
-    }
-
-    async fn get_view_cache_items(&self, collection_id: u32) -> Result<Vec<Bytes>> {
-        self.get_fetcher()
-            .get_view_cache_items(collection_id)
-            .await
-            .map_err(|e| {
-                planner_read_error(
-                    format!(
-                        "fetcher error during view cache retrieval for collection {collection_id}"
-                    ),
-                    e,
-                )
             })
     }
 

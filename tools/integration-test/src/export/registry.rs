@@ -108,6 +108,7 @@ registry! {
     AddDoc => [v("document.createManyEncrypted").all(&["documents", "encryptDoc"]), v("document.createMany").all(&["documents"]), v("document.createEncrypted").all(&["encryptDoc"]), v("document.save").all(&["upsert"]).implied(&[("upsert", "true")]), v("document.create")],
     AddDocumentSubscription => [v("peer.documents.add")],
     AddLens => [v("lens.add")],
+    ExpectLog => [v("node.expectLog")],
     LensFile => [v("lens.file")],
     AddNACActorRelationship => [v("nac.addActorRelationship")],
     AddNACCollectionRelationship => [v("nac.addCollectionRelationship")],
@@ -194,4 +195,10 @@ registry! {
     WaitForPeersEvents => [v("peer.events.start").all(&["start"]).implied(&[("start", "true")]), v("peer.awaitDisconnected").all(&["disconnected"]), v("peer.awaitReplicatorCompleted").all(&["replicatorCompleted"]), v("peer.awaitTopics")],
     WaitForSESync => [v("peer.awaitSESync")],
     WaitForSync => [v("peer.awaitMerge").all(&["docID", "blockCID"]), v("peer.awaitUpdateFields").all(&["updatedFields"]).implied(&[("updatedFields", "true")]), v("peer.awaitUpdates").all(&["docIDs"]), v("peer.awaitUpdate")],
+    AddViewToSync => [v("viewSync.addView")],
+    ExpectViewPushRefused => [v("viewSync.expectPushRefused")],
+    ExpectViewStatus => [v("viewSync.awaitStatus")],
+    ReceiveView => [v("viewSync.receiveView")],
+    SyncView => [v("viewSync.syncView")],
+    WaitForViewBuild => [v("viewSync.awaitBuild")],
 }

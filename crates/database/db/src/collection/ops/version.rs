@@ -177,6 +177,7 @@ impl crate::database::DB {
                         "Set active collection version"
                     );
                     self.settle_owed_reindexes_after_commit().await;
+                    self.build_owed_views().await;
                     return Ok(());
                 }
             }
@@ -487,6 +488,8 @@ impl crate::database::DB {
                     target_schema.view_storage,
                 )
                 .await?;
+                self.sweep_view_generations_on_commit(&txn.datastore()?)
+                    .await?;
             }
             target_schema.is_active = true;
 

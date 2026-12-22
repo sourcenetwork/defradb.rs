@@ -203,14 +203,24 @@ testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
 # Go clears the previous cache on a failed refresh. Rust restores it.
 testo txn::view_materialization::failed_autocommit_refresh_keeps_the_previous_cache
-# Go clears the previous cache outside the explicit transaction and can conflict at commit. Rust restores the statement savepoint.
+# Rust builds a stored view after the commit that asks for it, never inside the caller's
+# transaction (defra.view.atomic_materialization): a refresh in a transaction succeeds there,
+# its build fails after the commit and is listed as errored. Go refreshes inside the
+# transaction and fails the statement.
 testo txn::view_materialization::failed_refresh_in_txn_keeps_the_cache_and_earlier_writes
+testo txn::view_materialization::failed_refresh_in_txn_leaves_a_visible_action
 # Go rejects the missing source during query validation before starting a refresh.
-# Rust reaches the build, rolls back the view and records the failed refresh action.
+# Rust commits the view, its build fails after the commit, and the view stays with an errored action.
 testo txn::view_materialization::failed_autocommit_add_view_leaves_a_visible_action
 # Go's autocommit refresh waits on the collection lock the open transaction holds, so the request times out after 30s.
-# Rust refreshes from committed state at once, and the transaction's commit then conflicts and keeps the newer cache.
+# Rust's refresh in the transaction writes nothing there, so the transaction's later read returns
+# what the view returned before and its commit does not conflict.
 testo txn::view_materialization::explicit_refresh_conflict_preserves_the_newer_cache
+# Go builds a view an explicit transaction adds or refreshes inside that transaction, so its
+# later statements read the output. Rust builds it once the transaction commits: they read
+# what the view returned before, and the build includes the transaction's later writes.
+testo txn::view_materialization::add_view_builds_from_the_callers_pending_writes
+testo txn::view_materialization::refresh_replaces_the_cache_at_the_statement_and_can_be_discarded
 # Go's HNSW misses the only matching vector inserted after 100 identical vectors.
 testo query::simple::with_similarity_hnsw_repeated_vectors::hnsw_finds_a_distinct_match_beyond_the_search_breadth
 
@@ -304,3 +314,8 @@ testo collection_version::updates::replace::materialized::col_version_update_rep
 # Go stores a view version received over P2P as not materialized; defradb.rs gives a first
 # version the default ViewStorage, Materialized (defra.view.settings.local).
 testo net::sync::collection_version::view::sync_col_version_with_view
+
+# A view build's action names the definition it builds (its view CID) as its
+# Subject (defra.view.status.build_action); Go lists an empty Subject.
+testo collection::refresh::list_actions::refresh_collection_list_action_lists_uncompleted_refresh
+testo collection::refresh::list_actions::refresh_collection_list_action_records_error_against_refresh_action

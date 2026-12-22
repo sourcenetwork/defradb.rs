@@ -62,12 +62,17 @@ key is well-formed when each value has its position's kind (`Fits`). The theorem
 well-formed groups.
 
 Rust this stands for:
-- planned: `db::view::grouping` (planned) `GroupKey`, `grouping_id`
-  (planned) and the header's `kind`/`key` decoding (planned);
+- `crates/foundation/defra-core/src/view_block/grouping.rs`: `GroupKind` and its
+  `from_tag` (`kindTag`; `readKey`'s refusal of any other tag), `GroupKey` (whose `GroupBy`
+  holds the values already written by `encValue`, one after another, so `writeAll encValue`
+  here), `GroupKey::key_bytes` (`keyBytes`), and `GroupingId::derive` and
+  `GroupKey::grouping_id` (`groupingId`);
+- `crates/foundation/defra-core/src/view_block/header.rs` `GroupHeader::grouping_id`: the
+  grouping ID read from a header's `kind` and `key`;
 - `crates/engine/storage/src/field_value.rs` and `crates/engine/storage/src/encoding/`:
   the `groupBy` value encoding (`encValue`, `readValue` here; `norm v` is what
   `decode_field_value` returns for the bytes `encode_field_value` writes for `v`);
-- `crates/foundation/crypto/src/hash.rs` `sha256`: the hash, as its 32 raw bytes. Not a CID:
+- `sha2::Sha256`, as `GroupingId::derive` calls it: the hash, as its 32 raw bytes. Not a CID:
   `generate_cid_from_bytes` puts a CID's four numbers before the digest, 36 bytes in all, and
   the view keys hold exactly 32 (`ViewStateKeys.Gid`).
 
