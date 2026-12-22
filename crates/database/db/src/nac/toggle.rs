@@ -17,17 +17,20 @@ pub struct NacCaller {
     pub identity: Option<Did>,
     /// The node's own identity, when it has one.
     pub node: Option<Did>,
-    /// The request is refused while NAC is off, before anything else about
-    /// its state is said (`RequestContext::with_node_acp_required`).
-    pub requires_enabled: bool,
+    /// What the request is refused with while NAC is off, before anything
+    /// else about its state is said (`RequestContext::with_node_acp_required`);
+    /// `None` for one served then.
+    pub refused_while_off: Option<crate::DevelopmentOperation>,
 }
 
 impl NacCaller {
     /// Refuses this caller when it requires NAC enabled and `status` is not.
     pub(super) fn served_while(&self, status: NacStatus) -> crate::Result<()> {
-        match self.requires_enabled && status != NacStatus::Enabled {
-            true => Err(crate::access::nac::required_but_off()),
-            false => Ok(()),
+        match self.refused_while_off {
+            Some(operation) if status != NacStatus::Enabled => {
+                Err(crate::Error::DevelopmentModeRequired(operation))
+            }
+            _ => Ok(()),
         }
     }
 }

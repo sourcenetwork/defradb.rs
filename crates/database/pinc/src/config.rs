@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::local_link::LinkConfig;
-use super::stream_protocols::StreamRegistration;
+use super::stream_protocols::{DefraRegistration, StreamRegistration};
 
 /// Who may open a connection to this node. Revocation is separate and bars a
 /// peer in both directions whatever this says.
@@ -78,6 +78,8 @@ pub struct PincEndpointConfig {
     pub hub_ca: Option<std::path::PathBuf>,
     /// The embedder's stream protocols, each with its handler.
     pub stream_protocols: Vec<StreamRegistration>,
+    /// Defra's own stream protocols a crate above this one serves.
+    pub defra_protocols: Vec<DefraRegistration>,
     /// The embedder's local links (a phone's Bluetooth channels, say), each
     /// one more path to a nearby peer.
     #[cfg(not(target_arch = "wasm32"))]
@@ -154,6 +156,7 @@ impl PincEndpointConfig {
             hubs: Vec::new(),
             hub_ca: None,
             stream_protocols: Vec::new(),
+            defra_protocols: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             links: None,
             outbound_topic_bytes: Self::DEFAULT_OUTBOUND_TOPIC_BYTES,

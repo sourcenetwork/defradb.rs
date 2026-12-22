@@ -1,8 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
-/// The crates this family's models cover. The RPC is specified before its
-/// code (#3705, #3706): until its own functions exist, each model is anchored
-/// on the code it builds on.
+/// The crates this family's models cover. What is specified but not served yet
+/// (#3705, #3706) is anchored on the code it builds on.
 pub(super) const CRATES: &str = "pinc, db, identity, p2p-adapter, defra-node, http, cli, ffi";
 
 pub(super) const PROPERTIES: &[Property] = &[
@@ -10,7 +9,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "P2P RPC",
         name: "INV_ForwardedOnlyPermitted / INV_ServedOnlyUnderNac / INV_WritersHoldPermission / INV_CommitHoldsPermission / INV_RenewHoldsPermission / INV_RenewersNotDenied / INV_CommittedUnderNac / INV_RefusedOnlyWhenOff / INV_NoPeerClaimsNode / INV_AudienceIsTarget / INV_AnonNeverNode / INV_NodeNeverSigns / INV_EffectOnlyAllowed / INV_AllOrNothing / INV_CommitStands / INV_ReplyToOwnStream",
         axis: Tla,
-        anchor: "crates/database/pinc/src/stream_protocols.rs StreamProtocol, StreamHandler; crates/building-blocks/identity/src/auth/verify.rs verify_bearer_signing_key_only; crates/database/db/src/access/nac.rs check_required_node_permissions, require_node_acp_in_txn, check_node_permissions_as, check_node_permissions_in_txn; crates/database/db/src/nac/toggle.rs re_enable_as",
+        anchor: "crates/surfaces/p2p-adapter/src/rpc/dispatch.rs RpcService; crates/surfaces/p2p-adapter/src/rpc/serve.rs RpcSlot; crates/building-blocks/identity/src/auth/authenticate.rs authenticate_signing_key_only; crates/database/db/src/access/nac.rs check_required_node_permissions, require_node_acp_in_txn, check_node_permissions_as, check_node_permissions_in_txn; crates/database/db/src/nac/toggle.rs re_enable_as",
         model_ref: "MC_P2pRpcRequest_{Green,Green_Unset,Green_Off,Green_Dev,Green_DevOff,Green_DevSetup,Red_Split,Red_Startup,Red_StartupOff,Red_NodeFirst,Red_OpenSkips,Red_EnableSkips,Red_RenewSkips,Red_RenewByAnyone,Red_RenewByOwner,Red_StatusOnly,Red_IgnoreGrants,Red_AnyAudience,Red_AnonAsNode,Red_NodeSigns,Red_EdgeOnly,Red_EffectFirst,Red_PerPart,Red_Undo,Red_ReplyByPeer,Red_NoForward}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -37,7 +36,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "P2P RPC",
         name: "INV_PeerCap / INV_TotalCap / INV_PlacesExact / INV_LongNeverBlocksCalls",
         axis: Tla,
-        anchor: "crates/database/pinc/src/stream_protocols.rs StreamProtocol; crates/database/pinc/src/serve.rs serve_stream",
+        anchor: "crates/database/pinc/src/stream_protocols.rs DefraProtocol, Registered, StreamPlace; crates/database/pinc/src/serve.rs serve_stream",
         model_ref: "MC_P2pRpcStreamCaps_{Green,Red_NoPeerCap,Red_NoTotal,Red_KeepFirst,Red_Leak,Red_OneTag,Red_OneTotal}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -53,9 +52,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "P2P RPC",
-        name: "read4_prefix4 / readFrame_frame / readFrame_refuses_over_cap / decodeCall_encode / decodeCall_refuses_unknown / decodeCall_refuses_repeat / decodeFailure_refuses_unknown / decodeFailure_refuses_repeat / decodeAsk_encode / decodeFailure_encode / decodeReply_encode / pieces_bounded / large_result_arrives / cut_result_is_none",
+        name: "read4_prefix4 / readFrame_frame / readFrame_refuses_over_cap / decodeCall_encode / decodeCall_left_out / decodeCall_refuses_unknown / decodeCall_refuses_repeat / decodeFailure_refuses_unknown / decodeFailure_refuses_repeat / decodeAsk_encode / decodeFailure_encode / decodeFailure_left_out / decodeReply_encode / pieces_bounded / large_result_arrives / cut_result_is_none",
         axis: Lean,
-        anchor: "crates/database/pinc/src/wire.rs length_prefix, frame, read_length, encode, decode; crates/database/pinc/src/serve.rs admit",
+        anchor: "crates/surfaces/p2p-adapter/src/rpc/frame.rs Call, Reply, Failure, write, read; crates/surfaces/p2p-adapter/src/rpc/serve.rs write_result; crates/surfaces/p2p-adapter/src/rpc/client.rs RpcClient; crates/database/pinc/src/wire.rs length_prefix; crates/database/pinc/src/serve.rs admit",
         model_ref: "P2pRpcFrame (lake build)",
         tiers: &[Boundary],
         bound_by: "",

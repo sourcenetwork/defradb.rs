@@ -289,7 +289,7 @@ pub trait DocFetcher: MaybeSendSync {
     async fn require_node_acp(&self, context: &defra_core::RequestContext) -> Result<()> {
         match context.node_acp_required() {
             true => Err(crate::error::QueryError::access_refused(
-                defra_core::P2P_MANAGEMENT_REFUSED,
+                context.node_acp_refusal(),
             )),
             false => Ok(()),
         }

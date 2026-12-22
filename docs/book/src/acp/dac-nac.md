@@ -52,10 +52,11 @@ node's own identity passes every check.
 
 Two properties worth knowing:
 
-- **While temporarily disabled, nothing is gated but NAC itself is frozen**: every node
-  operation is allowed, as when NAC is not configured, except managing the node over P2P,
-  which is refused outside development mode because any peer can make up an identity
-  (`defra.net.management_channel.nac_off`). Adding or removing NAC
+- **While temporarily disabled, only what peers ask is gated, and NAC itself is frozen**:
+  every operation of the node's own clients is allowed, as when NAC is not configured. A
+  peer is refused the node API and managing the node outside development mode, because any
+  peer can make up an identity (`defra.net.p2p_rpc.serving`,
+  `defra.net.management_channel.nac_off`). Adding or removing NAC
   relationships is refused, even for the node's own identity (`operation requires ACP,
   but ACP not available`, `go.acp.nac.relationship.add`, `go.acp.nac.relationship.delete`),
   and re-enabling still needs `re-enable-nac` (`go.acp.nac.lifecycle.disable`,

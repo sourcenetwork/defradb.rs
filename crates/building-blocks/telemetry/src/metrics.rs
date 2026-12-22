@@ -216,6 +216,34 @@ pub fn p2p_rpc_transactions_refused_count() -> u64 {
     P2P_RPC_TRANSACTIONS_REFUSED.load(Ordering::Relaxed)
 }
 
+static P2P_RPC_STREAMS_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// Record a stream of the node API a peer opened past what it, or all peers
+/// together, may hold.
+pub fn record_p2p_rpc_stream_refused() {
+    P2P_RPC_STREAMS_REFUSED.fetch_add(1, Ordering::Relaxed);
+    emit_p2p_rpc_stream_refused();
+}
+
+/// Streams of the node API refused to peers, in this process.
+pub fn p2p_rpc_streams_refused_count() -> u64 {
+    P2P_RPC_STREAMS_REFUSED.load(Ordering::Relaxed)
+}
+
+static P2P_RPC_UNGUARDED_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+/// Record a request served to a peer in development mode while node access
+/// control is off.
+pub fn record_p2p_rpc_unguarded_request() {
+    P2P_RPC_UNGUARDED_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    emit_p2p_rpc_unguarded_request();
+}
+
+/// Requests served to peers without node access control, in this process.
+pub fn p2p_rpc_unguarded_requests_count() -> u64 {
+    P2P_RPC_UNGUARDED_REQUESTS.load(Ordering::Relaxed)
+}
+
 /// A vector memory budget's current values, for telemetry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VectorMemoryBudgetSnapshot {
@@ -478,6 +506,22 @@ fn emit_p2p_rpc_transaction_refused() {
     });
 }
 
+#[cfg(not(feature = "otlp"))]
+fn emit_p2p_rpc_stream_refused() {}
+
+#[cfg(feature = "otlp")]
+fn emit_p2p_rpc_stream_refused() {
+    with_instruments(|metrics: &Instruments| metrics.p2p_rpc_refused_streams.add(1, &[]));
+}
+
+#[cfg(not(feature = "otlp"))]
+fn emit_p2p_rpc_unguarded_request() {}
+
+#[cfg(feature = "otlp")]
+fn emit_p2p_rpc_unguarded_request() {
+    with_instruments(|metrics: &Instruments| metrics.p2p_rpc_unguarded_requests.add(1, &[]));
+}
+
 #[cfg(feature = "otlp")]
 struct Instruments {
     storage_conflicts: Counter<u64>,
@@ -485,6 +529,8 @@ struct Instruments {
     import_deferrals_forgotten: Counter<u64>,
     vector_merge_errors: Counter<u64>,
     p2p_rpc_refused_transactions: Counter<u64>,
+    p2p_rpc_refused_streams: Counter<u64>,
+    p2p_rpc_unguarded_requests: Counter<u64>,
     storage_events: Counter<u64>,
     storage_event_bytes: Counter<u64>,
     retry_attempts: Counter<u64>,
@@ -560,6 +606,16 @@ pub(crate) fn install(provider: &opentelemetry_sdk::metrics::SdkMeterProvider) -
             .u64_counter("defradb.p2p_rpc.refused_transactions")
             .with_description(
                 "Transactions peers were not let begin, having as many open as they may",
+            )
+            .build(),
+        p2p_rpc_refused_streams: meter
+            .u64_counter("defradb.p2p_rpc.refused_streams")
+            .with_description("Node API streams refused to peers holding as many as they may")
+            .build(),
+        p2p_rpc_unguarded_requests: meter
+            .u64_counter("defradb.p2p_rpc.unguarded_requests")
+            .with_description(
+                "Requests served to peers in development mode while node access control was off",
             )
             .build(),
         storage_events: meter

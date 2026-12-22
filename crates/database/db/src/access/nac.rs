@@ -30,8 +30,9 @@ pub(crate) struct CollectionTxnAuth {
     node_did: Option<Did>,
     identity: Option<Did>,
     permission: NodePermission,
-    /// The request is refused while NAC is off ([`DB::requires_node_acp`]).
-    required: bool,
+    /// What the request is refused with while NAC is off
+    /// ([`DB::refused_while_off`]).
+    refused_while_off: Option<crate::DevelopmentOperation>,
 }
 
 impl CollectionTxnAuth {
@@ -50,7 +51,7 @@ impl CollectionTxnAuth {
         collection_id: Option<&str>,
     ) -> Result<()> {
         let node = self.identity.is_some() && self.identity == self.node_did;
-        if node && !self.required {
+        if node && self.refused_while_off.is_none() {
             return Ok(());
         }
         let wildcard;
@@ -62,9 +63,11 @@ impl CollectionTxnAuth {
             }
         };
         let permissions = self.permission.go_order();
-        if self.required {
+        if let Some(operation) = self.refused_while_off {
             let asked: &[NodePermission] = if node { &[] } else { &permissions };
-            return decide_required(&*self.nac, Some(view), collection_id, identity, asked).await;
+            let view = Some(view);
+            return decide_required(&*self.nac, view, collection_id, identity, asked, operation)
+                .await;
         }
         let decision = match collection_id {
             Some(id) => {
@@ -107,7 +110,7 @@ impl DB {
             node_did: self.node_did(),
             identity: acting_did(context),
             permission,
-            required: self.requires_node_acp(context),
+            refused_while_off: self.refused_while_off(context),
         }))
     }
 
@@ -118,13 +121,37 @@ impl DB {
         context.node_acp_required() && !self.options().development
     }
 
+    /// What `context` is refused with while node access control is off; `None`
+    /// for one served then ([`Self::requires_node_acp`]).
+    pub(crate) fn refused_while_off(
+        &self,
+        context: &RequestContext,
+    ) -> Option<crate::DevelopmentOperation> {
+        self.requires_node_acp(context)
+            .then(|| crate::DevelopmentOperation::of_required(context))
+    }
+
     /// What node access control being off means for `context`: everyone may go
     /// on, except a request that requires it.
     pub(crate) fn allowed_while_off(&self, context: &RequestContext) -> Result<()> {
-        match self.requires_node_acp(context) {
-            true => Err(required_but_off()),
-            false => Ok(()),
+        match self.refused_while_off(context) {
+            Some(operation) => Err(Error::DevelopmentModeRequired(operation)),
+            None => Ok(()),
         }
+    }
+
+    /// Whether node access control decides this node's requests now.
+    pub async fn node_acp_enabled(&self) -> bool {
+        match self.nac_manager() {
+            Some(nac) => nac.is_enabled().await,
+            None => false,
+        }
+    }
+
+    /// Whether `context` requires node access control and is served without
+    /// it, which only development mode does.
+    pub async fn serves_unguarded(&self, context: &RequestContext) -> bool {
+        context.node_acp_required() && self.options().development && !self.node_acp_enabled().await
     }
 
     /// Refuses a request that requires node access control while it is off,
@@ -530,8 +557,9 @@ impl DB {
         collection: Option<&str>,
         permissions: &[NodePermission],
     ) -> Result<()> {
+        let operation = crate::DevelopmentOperation::of_required(context);
         let Some(nac) = self.nac_manager() else {
-            return Err(required_but_off());
+            return Err(Error::DevelopmentModeRequired(operation));
         };
         let resolved = acting_did(context);
         let asked = match resolved.is_some() && resolved == self.node_did() {
@@ -539,7 +567,7 @@ impl DB {
             false => permissions,
         };
         let did = resolved.unwrap_or_else(Did::wildcard);
-        decide_required(&*nac, view, collection, &did, asked).await
+        decide_required(&*nac, view, collection, &did, asked, operation).await
     }
 
     /// Whether the identity acting in a context that requires node access
@@ -656,20 +684,16 @@ impl DB {
     }
 }
 
-/// The refusal of a request that requires node access control while it is off.
-pub(crate) fn required_but_off() -> Error {
-    Error::DevelopmentModeRequired(crate::DevelopmentOperation::P2pManagement)
-}
-
 /// `permissions` in order for `identity`, on `collection` or on the node,
-/// refused while NAC is off: status and grants from one read, in the
-/// transaction `view` belongs to when NAC can bind it.
+/// refused as `operation` while NAC is off: status and grants from one read, in
+/// the transaction `view` belongs to when NAC can bind it.
 async fn decide_required(
     nac: &dyn crate::NacManagerApi,
     view: Option<datastore::NamespaceView>,
     collection: Option<&str>,
     identity: &Did,
     permissions: &[NodePermission],
+    operation: crate::DevelopmentOperation,
 ) -> Result<()> {
     let view = view.filter(|_| nac.binds_transactions());
     let decided = match (view, collection) {
@@ -688,7 +712,10 @@ async fn decide_required(
         (None, None) => nac.decide_while_enabled(identity, permissions).await,
     }
     .map_err(|error| Error::Acp(error.to_string()))?;
-    decided.map_or_else(|| Err(required_but_off()), authorized)
+    decided.map_or_else(
+        || Err(Error::DevelopmentModeRequired(operation)),
+        authorized,
+    )
 }
 
 /// `decided` as the access it allows: refused names the permission missing.

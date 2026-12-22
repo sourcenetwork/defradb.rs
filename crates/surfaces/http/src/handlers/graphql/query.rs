@@ -30,7 +30,8 @@ use query::subscription::{
     selected_operation_is_subscription_with_limits, subscription_collection_filter,
     subscription_collection_name_with_limits,
 };
-use query::{parse_request_with_limits, ParsedOperation, QueryLimits};
+pub(crate) use query::write_outcome::{graphql_is_write, mark_write_error_outcome};
+use query::{parse_request_with_limits, ParsedOperation};
 
 use crate::error::http_error_from_backend_message;
 use crate::error::{pool_failure, HttpError};
@@ -126,64 +127,6 @@ fn selects_mutation(query: &str, operation_name: Option<&str>) -> bool {
     })
 }
 
-/// Whether the operation a GraphQL request selects is a mutation, which may
-/// commit; a malformed one that starts as a mutation counts as one. A
-/// document holding several operations runs the one `operationName` names.
-pub(crate) fn graphql_is_write(
-    query: &str,
-    operation_name: Option<&str>,
-    limits: QueryLimits,
-) -> bool {
-    match parse_request_with_limits(query, None, operation_name, limits) {
-        Ok(ParsedOperation::Export(plan)) if plan.is_mutation() => true,
-        Ok(ParsedOperation::Mutation { .. }) => true,
-        Ok(_) => false,
-        Err(_) => query.trim_start().starts_with("mutation"),
-    }
-}
-
-pub(crate) fn mark_write_error_outcome(response: &mut QueryResponse, is_write: bool) {
-    if !is_write {
-        return;
-    }
-    for error in &mut response.errors {
-        // An outcome the engine already decided wins over the code's default:
-        // a latched refusal keeps `STORAGE_FULL` and reports `aborted`, since
-        // it applies nothing (`defra.txn.commit_outcome.not_committed`).
-        if error.has_commit_outcome() {
-            continue;
-        }
-        let outcome = match error.code() {
-            Some(
-                query::executor::TXN_CONFLICT_ERROR_CODE
-                | query::executor::TXN_RETRY_EXHAUSTED_ERROR_CODE
-                | query::executor::PERMISSION_DENIED_ERROR_CODE
-                | query::executor::DELEGATION_OUTSIDE_WINDOW_ERROR_CODE
-                | query::executor::WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE
-                | query::executor::SECONDARY_RELATION_ERROR_CODE
-                | query::executor::UNKNOWN_MUTATION_COLLECTION_ERROR_CODE
-                | query::executor::DOCUMENT_ALREADY_EXISTS_ERROR_CODE
-                | query::executor::DOCUMENT_DELETED_ERROR_CODE
-                | query::executor::UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE,
-            ) => Some(query::txn::WriteOutcome::Aborted),
-            Some(query::executor::STORAGE_FULL_ERROR_CODE) => {
-                Some(query::txn::WriteOutcome::Indeterminate)
-            }
-            Some(_) => None,
-            None if error.is_invalid_request() => Some(query::txn::WriteOutcome::Aborted),
-            None => None,
-        };
-        let Some(outcome) = outcome else {
-            continue;
-        };
-        let extensions = error.extensions.take().unwrap_or_default();
-        error.extensions = Some(query::executor::QueryResponseErrorExtensions {
-            outcome: Some(outcome),
-            ..extensions
-        });
-    }
-}
-
 /// GraphQL POST request handler.
 ///
 /// Accepts JSON body: { query, operationName?, variables? }
@@ -201,11 +144,7 @@ pub async fn graphql(
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &request.query)?;
 
-    let is_write = graphql_is_write(
-        &request.query,
-        request.operation_name.as_deref(),
-        state.query_limits,
-    );
+    let is_write = graphql_is_write(&request.query, request.operation_name.as_deref());
 
     // Wire identity from Authorization header into the request
     request.identity = identity.did().cloned();
@@ -323,11 +262,7 @@ pub async fn graphql_transactional(
     headers: HeaderMap,
     Json(request): Json<TransactionalQueryRequest>,
 ) -> crate::Result<Response> {
-    let is_write = graphql_is_write(
-        &request.query,
-        request.operation_name.as_deref(),
-        state.query_limits,
-    );
+    let is_write = graphql_is_write(&request.query, request.operation_name.as_deref());
 
     // Named selection can choose a subscription after a query in the document.
     // A subscription sent without SSE runs as a plain request, as Go's does,
@@ -566,7 +501,7 @@ impl DeliveryQuery for SubscriberQueries {
 mod tests {
     use std::sync::Arc;
 
-    use query::executor::QueryExecutor;
+    use query::{executor::QueryExecutor, QueryLimits};
 
     use super::*;
     use crate::{router::AppStateBuilder, MockQueryExecutor};
@@ -744,10 +679,15 @@ mod tests {
 
     #[test]
     fn a_malformed_mutation_is_still_a_write() {
+        assert!(graphql_is_write("mutation { add_User(", None));
+    }
+
+    #[test]
+    fn a_mutation_with_variables_is_a_write_wherever_it_starts() {
         assert!(graphql_is_write(
-            "mutation { add_User(",
-            None,
-            QueryLimits::default()
+            "# adds a user\nmutation Add($input: [UserMutationInputArg!]!) \
+             { add_User(input: $input) { _docID } }",
+            None
         ));
     }
 
@@ -755,16 +695,8 @@ mod tests {
     fn the_operation_a_request_names_decides_whether_it_writes() {
         let document =
             "query Read { User { name } } mutation Write { add_User(input: {}) { _docID } }";
-        assert!(graphql_is_write(
-            document,
-            Some("Write"),
-            QueryLimits::default()
-        ));
-        assert!(!graphql_is_write(
-            document,
-            Some("Read"),
-            QueryLimits::default()
-        ));
+        assert!(graphql_is_write(document, Some("Write")));
+        assert!(!graphql_is_write(document, Some("Read")));
     }
 
     #[test]

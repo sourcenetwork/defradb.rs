@@ -45,6 +45,8 @@ pub(crate) struct P2PSetup {
     /// agree on message_id correlation.
     pub manage_correlator: p2p::ManageCorrelator,
     pub manage_query_correlator: p2p::ManageQueryCorrelator,
+    /// Serves the node API to peers once it is opened.
+    pub rpc: defra_p2p_adapter::rpc::RpcSlot,
     /// Dials the configured bootstrap peers in the background. Called once
     /// node access control is wired, so no peer connects before it.
     pub connect_bootstrap: Option<ConnectBootstrapCallback>,

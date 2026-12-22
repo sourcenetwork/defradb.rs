@@ -8,7 +8,7 @@ use axum::{
 };
 use db::Error as DbError;
 use defra_core::CommitOutcome;
-use query::error::{QueryError, TransactionError};
+use query::error::{AnswerKind, ErrorAnswer, QueryError, TransactionError};
 use query::executor::TXN_CONFLICT_MESSAGE;
 use query::rest::RestError;
 use query::txn::WriteOutcome;
@@ -291,17 +291,6 @@ impl HttpError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ErrorStatus {
-    Unauthorized,
-    Forbidden,
-    NotFound,
-    Conflict,
-    TransactionConflict,
-    UnprocessableEntity,
-    ServiceUnavailable,
-}
-
 fn management_error_prefix(source: &defra_p2p_adapter::Error) -> &'static str {
     if crate::router::management_refused(&source.to_string()) {
         "forbidden"
@@ -310,181 +299,38 @@ fn management_error_prefix(source: &defra_p2p_adapter::Error) -> &'static str {
     }
 }
 
-fn http_error_from_status(status: ErrorStatus, message: String) -> HttpError {
-    match status {
-        ErrorStatus::Unauthorized => HttpError::Unauthorized(message),
-        ErrorStatus::Forbidden => HttpError::Forbidden(message),
-        ErrorStatus::NotFound => HttpError::NotFound(message),
-        ErrorStatus::Conflict => HttpError::Conflict(message),
-        ErrorStatus::TransactionConflict => HttpError::TransactionConflict,
-        ErrorStatus::UnprocessableEntity => HttpError::UnprocessableEntity(message),
-        ErrorStatus::ServiceUnavailable => HttpError::ServiceUnavailable(message),
+impl From<ErrorAnswer> for HttpError {
+    fn from(answer: ErrorAnswer) -> Self {
+        let ErrorAnswer {
+            kind,
+            message,
+            commit,
+        } = answer;
+        let error = match kind {
+            AnswerKind::BadRequest => Self::BadRequest(message),
+            AnswerKind::Refused(code) => Self::Refused { message, code },
+            AnswerKind::DocumentDeleted => Self::DocumentDeleted(message),
+            AnswerKind::Unauthorized => Self::Unauthorized(message),
+            AnswerKind::Forbidden => Self::Forbidden(message),
+            AnswerKind::NotFound => Self::NotFound(message),
+            AnswerKind::Conflict => Self::Conflict(message),
+            AnswerKind::TransactionConflict => Self::TransactionConflict,
+            AnswerKind::UniqueViolation => Self::UniqueViolation(message),
+            AnswerKind::DocumentAlreadyExists => Self::DocumentAlreadyExists(message),
+            AnswerKind::UnprocessableEntity => Self::UnprocessableEntity(message),
+            AnswerKind::Internal => Self::Internal(message),
+            AnswerKind::ServiceUnavailable => Self::ServiceUnavailable(message),
+            AnswerKind::StorageFull => Self::StorageFull(message),
+        };
+        match commit {
+            Some(outcome) => error.with_commit_outcome(outcome),
+            None => error,
+        }
     }
-}
-
-fn message_contains_any(message: &str, needles: &[&str]) -> bool {
-    needles.iter().any(|needle| message.contains(needle))
-}
-
-fn classify_backend_message(message: &str) -> Option<ErrorStatus> {
-    let message = message.to_ascii_lowercase();
-    if message == "transaction conflict. please retry"
-        || message.ends_with(": transaction conflict. please retry")
-    {
-        return Some(ErrorStatus::TransactionConflict);
-    }
-
-    // Fallback precedence is intentional: typed errors should be preferred,
-    // and ambiguous auth/not-found messages stay privacy-preserving 404s.
-    if message_contains_any(
-        &message,
-        &[
-            "p2p disabled",
-            "p2p is disabled",
-            "database is closed",
-            // a remote ACP provider that did not answer: the same call may be
-            // made again
-            "acp provider unavailable",
-            "while the acp provider is unavailable",
-        ],
-    ) {
-        return Some(ErrorStatus::ServiceUnavailable);
-    }
-
-    if message_contains_any(
-        &message,
-        &[
-            "not found",
-            "does not exist",
-            "does not exists",
-            "not registered",
-        ],
-    ) {
-        return Some(ErrorStatus::NotFound);
-    }
-
-    if message_contains_any(
-        &message,
-        &[
-            "already exists",
-            "already registered",
-            // enabling NAC that is temporarily disabled: the node's state, not
-            // the request, is what stands in the way
-            "re-enable it instead",
-            "multiple active collection versions",
-            "transaction conflict",
-            "unique constraint",
-            "violates unique index",
-        ],
-    ) {
-        return Some(ErrorStatus::Conflict);
-    }
-
-    if message_contains_any(
-        &message,
-        &[
-            "developer mode",
-            // an operation only a node in development mode serves
-            "development mode",
-            "nac is disabled",
-            "missing permission",
-            "missing required permission",
-            "permission denied",
-        ],
-    ) {
-        return Some(ErrorStatus::Forbidden);
-    }
-
-    if message_contains_any(
-        &message,
-        &[
-            "not authorized to perform operation",
-            "unauthorized",
-            "not authorized",
-            // the request carries no credential the node may act under later
-            "no authority to submit acp changes",
-        ],
-    ) {
-        return Some(ErrorStatus::Unauthorized);
-    }
-
-    if message_contains_any(
-        &message,
-        &[
-            "acp not available",
-            "already disabled",
-            "already enabled",
-            "can not have policy without acp",
-            "cannot delete",
-            "can not delete",
-            "has a policy",
-            "invalid collection name",
-            "invalid document",
-            "invalid entityset",
-            "no sets or deletes are allowed in a read-only transaction",
-            "invalid lens configuration",
-            "invalid patch",
-            "invalid policy",
-            "invalid relation",
-            "materialized view and acp",
-            "migration between non-adjacent",
-            "not materialized",
-            "subject restriction",
-            "unsafe policy transition",
-        ],
-    ) {
-        return Some(ErrorStatus::UnprocessableEntity);
-    }
-
-    None
 }
 
 fn http_error_from_query_error(err: &QueryError) -> HttpError {
-    let message = || err.to_string();
-
-    match err {
-        QueryError::Rest(source) => HttpError::from(source.as_ref().clone()),
-        QueryError::Transaction(source) => http_error_from_transaction_error(source),
-        QueryError::Documents(source) => write_refused(source),
-        QueryError::UnsupportedFieldType(refusals) => {
-            collection_status(Some(refusals.code()), message())
-        }
-        QueryError::CollectionNotFound(_) | QueryError::DocumentNotFound(_) => {
-            HttpError::NotFound(message())
-        }
-        QueryError::Storage(source) if source.is_not_found() => HttpError::NotFound(message()),
-        QueryError::Storage(source @ storage::Error::WalLatched(_)) if source.is_storage_full() => {
-            HttpError::StorageFull(message()).with_commit_outcome(CommitOutcome::NotCommitted)
-        }
-        QueryError::Storage(storage::Error::WalLatched(_)) => {
-            HttpError::Internal(message()).with_commit_outcome(CommitOutcome::NotCommitted)
-        }
-        QueryError::Storage(source) if source.is_storage_full() => {
-            HttpError::StorageFull(message())
-        }
-        QueryError::Storage(source) if source.is_txn_conflict() => HttpError::TransactionConflict,
-        QueryError::Storage(source) if source.is_unique_constraint_violation() => {
-            HttpError::UniqueViolation(message())
-        }
-        QueryError::TransactionConflict(_) => HttpError::TransactionConflict,
-        QueryError::UniqueViolation(_) => HttpError::UniqueViolation(message()),
-        QueryError::PermissionDenied(_)
-        | QueryError::AcpRegistrationFailed { .. }
-        | QueryError::AcpCheckFailed { .. }
-        | QueryError::AcpRegistrationCheckFailed { .. } => HttpError::Unauthorized(message()),
-        // The walk's words and the backstop's are one refusal: the same
-        // status, from the same classifier.
-        QueryError::AccessRefused(message) | QueryError::Execution(message) => {
-            http_error_from_backend_message(message.clone())
-        }
-        QueryError::DocumentAlreadyExists(_) => HttpError::DocumentAlreadyExists(message()),
-        QueryError::DocumentDeleted(_) => HttpError::DocumentDeleted(message()),
-        QueryError::VectorPendingLimit(_) => HttpError::Refused {
-            message: message(),
-            code: query::executor::VECTOR_PENDING_LIMIT_ERROR_CODE,
-        },
-        _ => HttpError::BadRequest(message()),
-    }
+    ErrorAnswer::from(err).into()
 }
 
 /// The status a store backup's refusal or failure answers with
@@ -607,46 +453,8 @@ fn collection_status(code: Option<&'static str>, message: String) -> HttpError {
     }
 }
 
-/// A document write's refusal, with Go's status, code and unmodified text.
-pub(crate) fn document_refused(error: &query::documents::Error) -> HttpError {
-    use query::documents::Error;
-
-    let message = || error.to_string();
-    match error {
-        Error::DocumentNotFound => HttpError::NotFound(message()),
-        Error::Conflict => HttpError::TransactionConflict,
-        Error::UniqueViolation(_) => HttpError::UniqueViolation(message()),
-        Error::VectorPendingLimit(_) => HttpError::Refused {
-            message: message(),
-            code: query::executor::VECTOR_PENDING_LIMIT_ERROR_CODE,
-        },
-        Error::Request(_)
-        | Error::SecondaryRelation(_)
-        | Error::CollectionNotFound
-        | Error::Backend(_) => http_error_from_backend_message(message()),
-        Error::StorageFull(_) => HttpError::StorageFull(message()),
-        Error::AlreadyExists(_) => HttpError::DocumentAlreadyExists(message()),
-        Error::Deleted(_) => HttpError::DocumentDeleted(message()),
-        Error::Commit(error, outcome) => document_refused(error).with_commit_outcome(*outcome),
-    }
-}
-
-/// Preserve a write's decision about whether its commit landed
-/// (`defra.txn.commit_outcome`).
-pub(crate) fn write_refused(error: &query::documents::Error) -> HttpError {
-    let mapped = document_refused(error);
-    if error.is_known_aborted() {
-        mapped.write_aborted()
-    } else {
-        mapped
-    }
-}
-
 pub(crate) fn http_error_from_backend_message(message: String) -> HttpError {
-    match classify_backend_message(&message) {
-        Some(status) => http_error_from_status(status, message),
-        None => HttpError::BadRequest(message),
-    }
+    ErrorAnswer::of_message(message).into()
 }
 
 #[cfg(feature = "server")]
@@ -688,39 +496,9 @@ impl From<DbError> for HttpError {
     }
 }
 
-fn http_error_from_transaction_error(err: &TransactionError) -> HttpError {
-    let message = || err.to_string();
-    let mapped = match err {
-        TransactionError::NotFound(_) => HttpError::NotFound(message()),
-        TransactionError::AlreadyFinalized(_) => HttpError::Conflict(message()),
-        TransactionError::Execution(message)
-        | TransactionError::CommitRefused(message)
-        | TransactionError::CommitUncertain(message)
-        | TransactionError::Operation(message) => http_error_from_backend_message(message.clone()),
-        TransactionError::Storage(cause) if cause.is_storage_full() => {
-            HttpError::StorageFull(message())
-        }
-        TransactionError::Storage(_) => HttpError::Internal(message()),
-        TransactionError::Conflict(_) => HttpError::TransactionConflict,
-        TransactionError::LockPoisoned(_) | TransactionError::NeedsInput(_) => {
-            HttpError::Internal(message())
-        }
-        TransactionError::NotSupported(_) => HttpError::BadRequest(message()),
-        TransactionError::UnsupportedFieldType(refusals) => {
-            collection_status(Some(refusals.code()), message())
-        }
-    };
-    match err.commit_outcome() {
-        Some(outcome) if WriteOutcome::of_commit(outcome).is_some() => {
-            mapped.with_commit_outcome(outcome)
-        }
-        _ => mapped,
-    }
-}
-
 impl From<TransactionError> for HttpError {
     fn from(err: TransactionError) -> Self {
-        http_error_from_transaction_error(&err)
+        ErrorAnswer::from(&err).into()
     }
 }
 
@@ -737,24 +515,7 @@ impl From<QueryError> for HttpError {
 
 impl From<RestError> for HttpError {
     fn from(err: RestError) -> Self {
-        match err {
-            RestError::TransactionConflict => HttpError::TransactionConflict,
-            RestError::CollectionNotFound(name) => {
-                HttpError::NotFound(format!("Collection '{}' not found", name))
-            }
-            RestError::DocumentNotFound(id) => {
-                HttpError::NotFound(format!("document not found or not authorized: {}", id))
-            }
-            RestError::InvalidDocId(id) => {
-                HttpError::BadRequest(format!("Invalid document ID: {}", id))
-            }
-            RestError::InvalidInput(msg) => HttpError::BadRequest(msg),
-            RestError::PermissionDenied(msg) => HttpError::Unauthorized(msg),
-            RestError::Internal(msg) => match classify_backend_message(&msg) {
-                Some(status) => http_error_from_status(status, msg),
-                None => HttpError::Internal(msg),
-            },
-        }
+        ErrorAnswer::from(&err).into()
     }
 }
 

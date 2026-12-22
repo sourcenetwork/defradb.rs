@@ -200,10 +200,6 @@ impl Node {
                 query_correlator: query_correlator.clone(),
             });
         }
-        // Only now, with NAC wired, does the node dial its bootstrap peers.
-        if let Some(connect) = p2p_setup.connect_bootstrap.take() {
-            connect();
-        }
 
         // Build + wire the KMS (mirrors crates/entry-points/defra-node/src/assemble.rs). The P2P
         // transport was created earlier; the NacDacPolicy needs document_acp +
@@ -325,6 +321,21 @@ impl Node {
 
         // Every server the node runs translates to one client API.
         let client = Self::core_client(config, &query_setup, &acp_setup);
+        if let Some(rpc) = &p2p_setup.rpc {
+            rpc.open(defra_p2p_adapter::rpc::RpcService {
+                database: database.clone(),
+                executor: query_setup.runner.clone(),
+                client: client.clone(),
+                local_peer_id: p2p_setup.local_peer_id.clone(),
+                signed_writes_only: config.acp.document_type.is_vera(),
+            })
+            .await;
+        }
+        // Only now, with NAC wired and the node able to serve them, does the
+        // node dial its bootstrap peers.
+        if let Some(connect) = p2p_setup.connect_bootstrap.take() {
+            connect();
+        }
         // The HTTP server runs in a scope of its own, so shutdown drains its
         // requests in flight apart from the rest of the network.
         let http_scope = edge.scope();

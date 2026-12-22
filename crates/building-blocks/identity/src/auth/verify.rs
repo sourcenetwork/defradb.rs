@@ -35,7 +35,16 @@ pub(super) fn check_bearer(token: &str, audiences: &[&str]) -> Result<Caller, Re
 /// identity-challenge answer and a P2P management actor token all answer
 /// `Bls12381 is not supported for identity operations` and not a time.
 pub fn verify_bearer_signing_key_only(token: &str, audiences: &[&str]) -> crate::Result<Caller> {
-    Ok(verify(token, audiences, VerifyOnlyKeys::Refused)?)
+    Ok(check_bearer_signing_key_only(token, audiences)?)
+}
+
+/// [`verify_bearer_signing_key_only`]'s check, answering why a token is
+/// refused.
+pub(super) fn check_bearer_signing_key_only(
+    token: &str,
+    audiences: &[&str],
+) -> Result<Caller, Rejection> {
+    verify(token, audiences, VerifyOnlyKeys::Refused)
 }
 
 /// Whether a surface accepts a verify-only key: only the HTTP API does.

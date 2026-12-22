@@ -21,10 +21,13 @@ The CBOR bytes of a value are serde's (`defra_core::cbor`). This proof models
 the value a message is written as, and takes serde's own round trip of that
 value as given.
 
-Rust anchors: `crates/database/pinc/src/wire.rs` `length_prefix`, `frame`,
-`read_length`, `encode`, `decode`; `read_length` checks no cap, its caller does,
-as `crates/database/pinc/src/serve.rs` `admit` does for a stream's first frame. The message types are specified here before
-their code (#3703, built in #3705).
+Rust anchors: `crates/surfaces/p2p-adapter/src/rpc/frame.rs` `Call`, `Reply`,
+`Failure`, `write`, `read`; `crates/surfaces/p2p-adapter/src/rpc/serve.rs`
+`write_result` (a result in pieces) and `client.rs` `RpcClient::call` (put back
+together). The first frame of a stream is written by
+`crates/database/pinc/src/wire.rs` `length_prefix` and read, under the same cap,
+by `crates/database/pinc/src/serve.rs` `admit`. The messages to sign with, of a
+subscription and of an upload are specified here before their code (#3705).
 -/
 
 namespace P2pRpcFrame
@@ -150,6 +153,15 @@ def readOptText : Value → Option (Option String)
   -- anything else is not such a field
   | _ => none
 
+/-- Read a text field that may be left out (`#[serde(default)]`): one that is not
+there is empty. -/
+def readOptField (fs : List (String × Value)) (name : String) : Option (Option String) :=
+  match field fs name with
+  -- left out: empty
+  | none => some none
+  -- there: read as it is
+  | some v => readOptText v
+
 /-! ## 4. The call -/
 
 /-- What a requester sends first. There is no field for who it is: that comes
@@ -161,29 +173,27 @@ structure Call where
   token : Option String
   -- the transaction it runs in
   txn : Option String
-  -- the operation's name
-  method : String
-  -- the operation's arguments
-  args : Value
+  -- the operation: its name with its arguments
+  operation : Value
 
 /-- The names a call's fields may have. -/
-def callFields : List String := ["version", "token", "txn", "method", "args"]
+def callFields : List String := ["version", "token", "txn", "operation"]
 
 /-- A call as a value. -/
 def encodeCall (c : Call) : Value :=
   -- each field under its name
   .map [("version", .nat c.version), ("token", optText c.token), ("txn", optText c.txn),
-    ("method", .text c.method), ("args", c.args)]
+    ("operation", c.operation)]
 
-/-- Read a call's five fields, wherever they are. -/
+/-- Read a call's four fields, wherever they are. -/
 def readCall (fs : List (String × Value)) : Option Call :=
   -- each field, of its kind
-  match field fs "version", (field fs "token").bind readOptText,
-      (field fs "txn").bind readOptText, field fs "method", field fs "args" with
-  -- all five are there
-  | some (.nat v), some t, some x, some (.text m), some a => some ⟨v, t, x, m, a⟩
+  match field fs "version", readOptField fs "token", readOptField fs "txn",
+      field fs "operation" with
+  -- all four are there
+  | some (.nat v), some t, some x, some o => some ⟨v, t, x, o⟩
   -- one is missing or of another kind
-  | _, _, _, _, _ => none
+  | _, _, _, _ => none
 
 /-- Read a call back; a field it does not know, or one given twice, refuses it. -/
 def decodeCall : Value → Option Call
@@ -200,8 +210,15 @@ theorem readOptText_optText (o : Option String) : readOptText (optText o) = some
 /-- A call reads back as the one sent. -/
 theorem decodeCall_encode (c : Call) : decodeCall (encodeCall c) = some c := by
   -- every field is found under its name and reads back
-  obtain ⟨v, t, x, m, a⟩ := c
-  simp [encodeCall, decodeCall, readCall, onlyKnown, noRepeat, callFields, field, List.find?, readOptText_optText]
+  obtain ⟨v, t, x, o⟩ := c
+  simp [encodeCall, decodeCall, readCall, readOptField, onlyKnown, noRepeat, callFields, field, List.find?, readOptText_optText]
+
+/-- A call that leaves out its token and its transaction is an anonymous one outside
+any transaction. -/
+theorem decodeCall_left_out (v : Nat) (o : Value) :
+    decodeCall (.map [("version", .nat v), ("operation", o)]) = some ⟨v, none, none, o⟩ := by
+  -- neither field is there, so both read as empty
+  simp [decodeCall, readCall, readOptField, onlyKnown, noRepeat, callFields, field, List.find?]
 
 /-- A call with a field it does not know, such as `identity`, is refused. -/
 theorem decodeCall_refuses_unknown (fs : List (String × Value)) (name : String) (v : Value)
@@ -221,7 +238,7 @@ theorem decodeCall_refuses_repeat (before between after : List (String × Value)
 
 /-- `identity` is not a field of a call. -/
 theorem identity_not_a_field : "identity" ∉ callFields := by
-  -- it is none of the five names
+  -- it is none of the four names
   decide
 
 /-! ## 5. The target's messages -/
@@ -299,11 +316,19 @@ def encodeFailure (f : Failure) : Value :=
 /-- The names an error's fields may have. -/
 def failureFields : List String := ["message", "code", "status", "outcome"]
 
-/-- Read an error's four fields, wherever they are. -/
+/-- Read an outcome that may be left out: one that is not there is none. -/
+def readOutcomeField (fs : List (String × Value)) : Option (Option Outcome) :=
+  match field fs "outcome" with
+  -- left out: none
+  | none => some none
+  -- there: read as it is
+  | some v => decodeOutcome v
+
+/-- Read an error's four fields, wherever they are; its code and outcome may be left out. -/
 def readFailure (fs : List (String × Value)) : Option Failure :=
     -- each field, of its kind
-    match field fs "message", (field fs "code").bind readOptText, field fs "status",
-        (field fs "outcome").bind decodeOutcome with
+    match field fs "message", readOptField fs "code", field fs "status",
+        readOutcomeField fs with
     -- all four are there
     | some (.text m), some c, some (.nat s), some o => some ⟨m, c, s, o⟩
     -- one is missing or of another kind
@@ -320,8 +345,15 @@ def decodeFailure : Value → Option Failure
 theorem decodeFailure_encode (f : Failure) : decodeFailure (encodeFailure f) = some f := by
   -- every field is found under its name and reads back
   obtain ⟨m, c, s, o⟩ := f
-  simp [encodeFailure, decodeFailure, readFailure, onlyKnown, noRepeat, failureFields, field,
+  simp [encodeFailure, decodeFailure, readFailure, readOptField, readOutcomeField, onlyKnown, noRepeat, failureFields, field,
     List.find?, readOptText_optText, decodeOutcome_encode]
+
+/-- An error that leaves out its code and its outcome has neither. -/
+theorem decodeFailure_left_out (m : String) (s : Nat) :
+    decodeFailure (.map [("message", .text m), ("status", .nat s)]) = some ⟨m, none, s, none⟩ := by
+  -- neither field is there, so both read as empty
+  simp [decodeFailure, readFailure, readOptField, readOutcomeField, onlyKnown, noRepeat,
+    failureFields, field, List.find?]
 
 /-- An error with a field it does not know is refused. -/
 theorem decodeFailure_refuses_unknown (fs : List (String × Value)) (name : String) (v : Value)
@@ -380,10 +412,9 @@ theorem decodeReply_encode (r : Reply) : decodeReply (encodeReply r) = some r :=
 
 /-! ## 6. The requester's messages -/
 
-/-- What the requester sends: the call, then what some calls need after it. -/
+/-- What the requester sends after the call, for the calls that need more. The call
+itself comes first and is sent as it is ([`encodeCall`]), under no name. -/
 inductive Ask where
-  -- the call, first
-  | call (c : Call)
   -- one piece of an upload
   | chunk (bytes : List Nat)
   -- the last piece was sent
@@ -394,7 +425,6 @@ inductive Ask where
 /-- A requester's message as a value, as a reply is written. -/
 def encodeAsk : Ask → Value
   -- a kind with a content is one field named after it
-  | .call c => .map [("Call", encodeCall c)]
   | .chunk b => .map [("Chunk", .bytes b)]
   | .signatures s => .map [("Signatures", s)]
   -- a kind without a content is its name
@@ -404,8 +434,7 @@ def encodeAsk : Ask → Value
 def decodeAsk : Value → Option Ask
   -- one field: its name is the kind
   | .map [(kind, v)] =>
-    if kind = "Call" then (decodeCall v).map .call
-    else if kind = "Chunk" then (match v with | .bytes b => some (.chunk b) | _ => none)
+    if kind = "Chunk" then (match v with | .bytes b => some (.chunk b) | _ => none)
     else if kind = "Signatures" then some (.signatures v)
     else none
   -- a name alone
@@ -416,7 +445,7 @@ def decodeAsk : Value → Option Ask
 /-- Every message of the requester reads back as the one sent. -/
 theorem decodeAsk_encode (a : Ask) : decodeAsk (encodeAsk a) = some a := by
   -- one kind at a time
-  cases a <;> simp [encodeAsk, decodeAsk, decodeCall_encode]
+  cases a <;> simp [encodeAsk, decodeAsk]
 
 /-! ## 7. A large result in pieces -/
 
@@ -530,19 +559,19 @@ theorem neg_unchecked_names_accept_identity :
     ∃ fs : List (String × Value), field fs "identity" = some (.text "node") ∧
       (readCall fs).isSome ∧ (decodeCall (.map fs)).isNone := by
   -- a whole call with one more field
-  exact ⟨[("version", .nat 1), ("token", .null), ("txn", .null), ("method", .text "Purge"),
-    ("args", .null), ("identity", .text "node")], by simp [field, List.find?],
-    by simp [readCall, field, List.find?, readOptText],
+  exact ⟨[("version", .nat 1), ("token", .null), ("txn", .null), ("operation", .text "Purge"),
+    ("identity", .text "node")], by simp [field, List.find?],
+    by simp [readCall, readOptField, field, List.find?, readOptText],
     by simp [decodeCall, onlyKnown, callFields]⟩
 
 /-- RED: a reader that does not look for repeats takes a call with two sets of arguments,
 which the real one refuses. -/
-theorem neg_unchecked_repeats_accept_two_args :
+theorem neg_unchecked_repeats_accept_two_operations :
     ∃ fs : List (String × Value), (readCall fs).isSome ∧ (decodeCall (.map fs)).isNone := by
   -- a whole call with its arguments twice
-  exact ⟨[("version", .nat 1), ("token", .null), ("txn", .null), ("method", .text "Purge"),
-    ("args", .null), ("args", .text "other")],
-    by simp [readCall, field, List.find?, readOptText],
+  exact ⟨[("version", .nat 1), ("token", .null), ("txn", .null), ("operation", .text "Purge"),
+    ("operation", .text "Dump")],
+    by simp [readCall, readOptField, field, List.find?, readOptText],
     by simp [decodeCall, noRepeat]⟩
 
 end P2pRpcFrame
@@ -553,11 +582,13 @@ end P2pRpcFrame
 #print axioms P2pRpcFrame.noRepeat_finds_repeat
 #print axioms P2pRpcFrame.readOptText_optText
 #print axioms P2pRpcFrame.decodeCall_encode
+#print axioms P2pRpcFrame.decodeCall_left_out
 #print axioms P2pRpcFrame.decodeCall_refuses_unknown
 #print axioms P2pRpcFrame.decodeCall_refuses_repeat
 #print axioms P2pRpcFrame.identity_not_a_field
 #print axioms P2pRpcFrame.decodeOutcome_encode
 #print axioms P2pRpcFrame.decodeFailure_encode
+#print axioms P2pRpcFrame.decodeFailure_left_out
 #print axioms P2pRpcFrame.decodeFailure_refuses_unknown
 #print axioms P2pRpcFrame.decodeFailure_refuses_repeat
 #print axioms P2pRpcFrame.decodeReply_encode
@@ -569,4 +600,4 @@ end P2pRpcFrame
 #print axioms P2pRpcFrame.cut_result_is_none
 #print axioms P2pRpcFrame.neg_cut_result_looks_whole
 #print axioms P2pRpcFrame.neg_unchecked_names_accept_identity
-#print axioms P2pRpcFrame.neg_unchecked_repeats_accept_two_args
+#print axioms P2pRpcFrame.neg_unchecked_repeats_accept_two_operations

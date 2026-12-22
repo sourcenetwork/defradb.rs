@@ -33,7 +33,6 @@ where
         protocol: StreamProtocol,
         request: Vec<u8>,
     ) -> Result<(ProtocolSendStream, ProtocolRecvStream)> {
-        protocol.validate()?;
         if request.len() > protocol.max_message {
             return Err(P2pError::RequestTooLarge {
                 tag: String::from_utf8_lossy(protocol.tag).into_owned(),

@@ -18,7 +18,7 @@
 \*
 \* Code this models:
 \*   crates/database/pinc/src/stream_protocols.rs StreamProtocol::validate,
-\*     Registered::acquire_stream, ProtocolStreams::acquire, ProtocolStreamLease;
+\*     Registered::acquire_stream, StreamCount::take, ProtocolStreamLease;
 \*   crates/database/pinc/src/serve.rs Node::serve_stream, serve_protocol.
 EXTENDS Naturals, FiniteSets
 

@@ -63,6 +63,8 @@ mod restore;
 #[cfg(feature = "pinc")]
 mod retry;
 #[cfg(feature = "pinc")]
+pub mod rpc;
+#[cfg(feature = "pinc")]
 mod schema_history;
 #[cfg(feature = "pinc")]
 mod transport_doc_pusher;

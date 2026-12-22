@@ -9,19 +9,20 @@ then on looks each incoming stream's tag up in it.
 
 What must never happen:
 * a protocol the node could not serve as declared gets into the table: a tag
-  outside 1 to 64 bytes, a tag under Defra's reserved `/defra-pinc/` prefix, a
+  outside 1 to 64 bytes, a tag under one of Defra's reserved prefixes, a
   request limit above one peer's share, a deadline of zero or past the cap, or
   a stream limit of zero (`register_all_valid`);
 * a protocol is accepted and then never served, because another one with the
   same tag answers its streams instead (`register_serves_each_as_given`);
-* a tag under the reserved prefix, which is where every Defra tag lives, finds
+* a tag under a reserved prefix, which is where every Defra tag lives, finds
   an embedder's protocol (`reserved_tags_find_nothing`);
 * a tag nobody registered finds a protocol (`unregistered_tags_find_nothing`).
 
 Rust anchors: `StreamProtocol::validate` and `StreamProtocols::new` /
 `StreamProtocols::get` in `crates/database/pinc/src/stream_protocols.rs`. A tag is
 modeled as its bytes; the per-priority share as one number, since each protocol
-names one priority.
+names one priority. The protocols Defra serves itself (`DefraProtocol`) join the
+table after these, all under a reserved prefix, so none of these shadows one.
 -/
 
 namespace StreamProtocols
@@ -41,8 +42,13 @@ structure Protocol where
   -- the most concurrent streams one peer may hold for this protocol
   maxStreamsPerPeer : Nat
 
--- Defra's reserved prefix, `/defra-pinc/`, as bytes.
-def reserved : Tag := "/defra-pinc/".toList.map Char.toNat
+-- Defra's reserved prefixes, as bytes.
+def reserved : List Tag :=
+  -- its own messages, its node API's calls and its node API's long streams
+  ["/defra-pinc/", "/defra/rpc/", "/defra/rpc-stream/"].map (fun p => p.toList.map Char.toNat)
+
+-- Whether a tag starts with one of them.
+def isReserved (t : Tag) : Bool := reserved.any (fun p => p.isPrefixOf t)
 
 -- The longest tag a tag frame carries.
 def maxTagLen : Nat := 64
@@ -51,8 +57,8 @@ def maxTagLen : Nat := 64
 def valid (share cap : Nat) (p : Protocol) : Bool :=
   -- the tag is 1 to 64 bytes,
   decide (1 ≤ p.tag.length) && decide (p.tag.length ≤ maxTagLen)
-  -- does not start with the reserved prefix,
-  && !reserved.isPrefixOf p.tag
+  -- does not start with a reserved prefix,
+  && !isReserved p.tag
   -- accepts no request larger than one peer's share,
   && decide (p.maxMessage ≤ share)
   -- has a deadline above zero and at most the cap,
@@ -215,13 +221,13 @@ theorem register_serves_each_as_given (share cap : Nat) (ps table : List Protoco
   obtain ⟨hs, _, hkept, _⟩ := register_from_empty share cap ps table h
   exact fun p hp => hs p (hkept p hp)
 
--- Promise: a tag under the reserved prefix finds nothing, so no embedder
+-- Promise: a tag under a reserved prefix finds nothing, so no embedder
 -- protocol answers a Defra tag, today's or a later one.
 theorem reserved_tags_find_nothing (share cap : Nat) (ps table : List Protocol) (t : Tag)
     -- registration succeeded with `table`
     (h : register share cap [] ps = some table)
-    -- and `t` starts with the reserved prefix:
-    (ht : reserved.isPrefixOf t = true) :
+    -- and `t` starts with a reserved prefix:
+    (ht : isReserved t = true) :
     -- the lookup finds nothing.
     get table t = none := by
   -- Every entry is valid, so none has a reserved tag.
