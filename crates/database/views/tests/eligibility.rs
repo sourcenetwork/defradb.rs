@@ -1,0 +1,262 @@
+//! Which views sync (`defra.view.sync.eligibility`): the first cause, in the
+//! order policy, scope, `OnDemand`, truncate, decided from the definitions
+//! this node holds (`ViewEligibilityRule`).
+
+use futures::executor::block_on;
+use lens::UnsupportedTransformStore;
+use schema::{
+    CType, CollectionVersion, FieldDescription, FieldKind, PolicyDescription, QuerySource,
+    ScalarKind, ViewStorage,
+};
+use serde_json::{json, Value};
+use views::eligibility::{view_sync_eligibility, SyncRefusal, SyncStatus, SyncWatch};
+use views::grouping::ViewScope;
+
+fn stored(source: &str) -> Value {
+    let wrapped = format!("query {{ {source} }}");
+    let select = query::parse_query_with_limits(&wrapped, None, query::QueryLimits::default())
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let bytes = schema::query_select_json_bytes(&query::select_to_go_json(&select)).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn scalar(name: &str) -> FieldDescription {
+    FieldDescription::new(
+        name,
+        name,
+        FieldKind::Scalar(ScalarKind::NillableString),
+        CType::LwwRegister,
+    )
+}
+
+fn relation(name: &str, target: &str) -> FieldDescription {
+    FieldDescription::new(
+        name,
+        name,
+        FieldKind::Relation {
+            collection_id: format!("id-{target}"),
+            is_array: true,
+        },
+        CType::None,
+    )
+}
+
+fn collection(name: &str, fields: Vec<FieldDescription>) -> CollectionVersion {
+    CollectionVersion::new(name, format!("v-{name}"), format!("id-{name}"), fields)
+}
+
+fn with_policy(mut collection: CollectionVersion) -> CollectionVersion {
+    collection.policy = Some(PolicyDescription {
+        id: "policy".into(),
+        resource_name: "users".into(),
+    });
+    collection
+}
+
+fn view(name: &str, source: &str) -> CollectionVersion {
+    let mut view = collection(name, vec![scalar("name")]);
+    view.query = Some(QuerySource::new(stored(source)));
+    view
+}
+
+fn user() -> CollectionVersion {
+    collection("User", vec![scalar("name")])
+}
+
+fn author() -> CollectionVersion {
+    collection("Author", vec![scalar("name"), relation("books", "Book")])
+}
+
+fn book() -> CollectionVersion {
+    collection("Book", vec![scalar("title"), relation("author", "Author")])
+}
+
+fn refusal(
+    view: &CollectionVersion,
+    held: &[CollectionVersion],
+    truncated: bool,
+) -> Option<SyncRefusal> {
+    block_on(view_sync_eligibility(
+        view,
+        held,
+        &UnsupportedTransformStore,
+        truncated,
+    ))
+    .unwrap()
+}
+
+fn text(view: &CollectionVersion, held: &[CollectionVersion], truncated: bool) -> String {
+    refusal(view, held, truncated)
+        .map(|refusal| refusal.to_string())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_single_view_over_public_sources_syncs() {
+    let view = view("UserView", "User { name }");
+    assert_eq!(refusal(&view, &[user()], false), None);
+    assert_eq!(
+        SyncStatus::of(None),
+        SyncStatus {
+            eligible: true,
+            reason: String::new()
+        }
+    );
+}
+
+#[test]
+fn a_source_under_a_policy_refuses_with_the_requirements_text() {
+    let view = view("UserView", "User { name }");
+    assert_eq!(
+        text(&view, &[with_policy(user())], false),
+        "view UserView cannot be synced yet: it reads User, which has a policy; syncing views \
+         over sources under a policy needs #3856"
+    );
+}
+
+#[test]
+fn the_policy_comes_before_scope_storage_and_truncate() {
+    let mut view = view("UserView", "Book { title author { name } }");
+    view.view_storage = ViewStorage::OnDemand;
+    let held = [with_policy(author()), with_policy(book())];
+    assert_eq!(
+        refusal(&view, &held, true),
+        Some(SyncRefusal::Policy {
+            view: "UserView".into(),
+            collection: "Author".into(),
+        })
+    );
+}
+
+#[test]
+fn a_source_reached_by_a_relation_filter_or_aggregate_is_read() {
+    let held = [author(), with_policy(book())];
+    for source in [
+        "Author { name books { title } }",
+        r#"Author(filter: {books: {title: {_eq: "x"}}}) { name }"#,
+        "Author { name COUNT(books: {}) }",
+    ] {
+        let refusal = refusal(&view("UserView", source), &held, false);
+        assert!(
+            matches!(&refusal, Some(SyncRefusal::Policy { collection, .. }) if collection == "Book"),
+            "{source}: {refusal:?}"
+        );
+    }
+}
+
+#[test]
+fn a_source_of_a_source_view_is_read() {
+    let inner = view("Inner", "User { name }");
+    let outer = view("Outer", "Inner { name }");
+    assert!(matches!(
+        refusal(&outer, &[with_policy(user()), inner], false),
+        Some(SyncRefusal::Policy { collection, .. }) if collection == "User"
+    ));
+}
+
+#[test]
+fn a_source_this_node_does_not_hold_has_no_policy_here() {
+    let view = view("UserView", "User { name }");
+    assert_eq!(refusal(&view, &[], false), None);
+}
+
+#[test]
+fn a_view_that_is_not_single_is_refused_for_its_scope() {
+    let view = view("UserView", "Author { name books { title } }");
+    assert_eq!(
+        text(&view, &[author(), book()], false),
+        "view UserView cannot be synced yet: its outputs are grouped by their root document; \
+         only views whose every output comes from one source document sync so far (#3647)"
+    );
+}
+
+#[test]
+fn every_scope_names_its_grouping() {
+    let cases = [
+        (ViewScope::All, "computed together (All scope)"),
+        (ViewScope::LensFn, "grouped by its lens's group export"),
+        (ViewScope::GroupBy, "grouped by their groupBy values"),
+        (
+            ViewScope::HostTuple { hosts: 2 },
+            "grouped by the documents their aggregates hang off",
+        ),
+        (
+            ViewScope::Host,
+            "grouped by the document their aggregate hangs off",
+        ),
+        (ViewScope::Root, "grouped by their root document"),
+    ];
+    for (scope, grouping) in cases {
+        let refusal = SyncRefusal::Scope {
+            view: "V".into(),
+            scope,
+        };
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "view V cannot be synced yet: its outputs are {grouping}; only views whose \
+                 every output comes from one source document sync so far (#3647)"
+            )
+        );
+    }
+}
+
+#[test]
+fn an_on_demand_view_comes_before_a_truncate() {
+    let mut view = view("UserView", "User { name }");
+    view.view_storage = ViewStorage::OnDemand;
+    assert_eq!(
+        text(&view, &[user()], true),
+        "view UserView is not materialized; only materialized views sync"
+    );
+}
+
+#[test]
+fn a_truncated_view_does_not_sync_but_is_added() {
+    let view = view("UserView", "User { name }");
+    let refusal = refusal(&view, &[user()], true).unwrap();
+    assert_eq!(
+        refusal.to_string(),
+        "view UserView is truncated; it syncs again once a refresh or an activation completes"
+    );
+    assert!(!refusal.refuses_add());
+    assert_eq!(
+        serde_json::to_value(SyncStatus::of(Some(&refusal))).unwrap(),
+        json!({"Eligible": false, "Reason": refusal.to_string()})
+    );
+}
+
+#[test]
+fn a_view_becoming_ineligible_is_logged_once() {
+    let watch = SyncWatch::default();
+    let policy = SyncRefusal::Policy {
+        view: "UserView".into(),
+        collection: "User".into(),
+    };
+    assert!(watch.observe(vec![("v".into(), None)]).is_empty());
+    assert!(watch.observe(vec![("v".into(), None)]).is_empty());
+    assert_eq!(
+        watch.observe(vec![("v".into(), Some(policy.clone()))]),
+        vec![policy.clone()]
+    );
+    assert!(watch
+        .observe(vec![("v".into(), Some(policy.clone()))])
+        .is_empty());
+    assert!(watch.observe(vec![("v".into(), None)]).is_empty());
+    assert!(watch
+        .observe(vec![("w".into(), Some(policy.clone()))])
+        .is_empty());
+}
+
+#[test]
+fn the_first_look_logs_nothing() {
+    let watch = SyncWatch::default();
+    let scope = SyncRefusal::Scope {
+        view: "UserView".into(),
+        scope: ViewScope::Root,
+    };
+    assert!(watch.observe(vec![("v".into(), Some(scope))]).is_empty());
+}

@@ -11,5 +11,6 @@ pub(crate) mod ops;
 mod output;
 mod paged;
 mod switch;
+mod sync_eligibility;
 
 pub use client::ViewError;

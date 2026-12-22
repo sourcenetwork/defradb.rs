@@ -11432,6 +11432,7 @@ dependencies = [
  "rapidhash",
  "regolith",
  "schema",
+ "serde",
  "serde_json",
  "storage",
  "thiserror 2.0.21",
