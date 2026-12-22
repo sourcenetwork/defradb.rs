@@ -68,6 +68,10 @@ impl From<datastore::Error> for Error {
 
 impl From<crate::Error> for Error {
     fn from(error: crate::Error) -> Self {
-        Self::Database(error.to_string())
+        match error {
+            crate::Error::Storage(source) => Self::Storage(source),
+            crate::Error::Datastore(source) => Self::from(source),
+            other => Self::Database(other.to_string()),
+        }
     }
 }

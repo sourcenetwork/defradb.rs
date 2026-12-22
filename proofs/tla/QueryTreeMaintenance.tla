@@ -444,8 +444,8 @@ FinishTruncate ==
      IN /\ present' = [d \in Docs |-> FALSE]                \* every document's data is gone
         /\ mapped' = [d \in Docs |-> FALSE]                 \* every mapping is dropped
         /\ logs' = [q \in Queries |->
-             IF q \in reg /\ ~removing[q] /\ noted /= {}
-             THEN logs[q] \o NoteSeq(noted)                 \* note them for each active query
+             IF noted /= {} /\ \E r \in Active : LogOf(r) = q
+             THEN logs[q] \o NoteSeq(noted)                 \* note them in the log of each active query
              ELSE logs[q]]
   /\ UNCHANGED <<matches, heads, reg, used, removing, cleanup, filling, tree, member, pending,
                  writes, gen, pages, migrations>>

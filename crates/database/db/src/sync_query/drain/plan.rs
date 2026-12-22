@@ -22,7 +22,7 @@ use super::resolve::{resolve, Matcher};
 use super::{Cleanup, FillStep, Plan, TreePage, Views, Work};
 
 /// How many documents a page reads before it lets the core's other tasks run.
-const YIELD_EVERY: u32 = 256;
+pub(super) const YIELD_EVERY: u32 = 256;
 
 /// Plans the next page of `query` on the collection `root_id`, or `None`
 /// when nothing is owed. `collection` is the collection's active version,

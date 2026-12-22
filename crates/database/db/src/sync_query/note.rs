@@ -30,6 +30,19 @@ pub(crate) async fn note(
     to: NoteTo<'_>,
     doc_short_id: u64,
 ) -> crate::Result<()> {
+    note_many(view, to, &[doc_short_id]).await
+}
+
+/// [`note`] for each of `doc_short_ids`: the registrations are read once,
+/// and one commit callback asks the drains.
+pub(crate) async fn note_many(
+    view: &NamespaceView,
+    to: NoteTo<'_>,
+    doc_short_ids: &[u64],
+) -> crate::Result<()> {
+    if doc_short_ids.is_empty() {
+        return Ok(());
+    }
     let collection = to.collection_root_id;
     let systemstore = view.sibling(Namespace::Systemstore);
     let registry = Registry::load(&systemstore, collection)
@@ -38,13 +51,12 @@ pub(crate) async fn note(
     let mut targets = Vec::new();
     let datastore = view.sibling(Namespace::Datastore);
     for query in registry.active() {
-        datastore
-            .append(
-                &sync_query_log(collection, query.short),
-                &crate::owed::item_bytes(doc_short_id),
-                None,
-            )
-            .await?;
+        let log = sync_query_log(collection, query.short);
+        for &doc_short_id in doc_short_ids {
+            datastore
+                .append(&log, &crate::owed::item_bytes(doc_short_id), None)
+                .await?;
+        }
         targets.push(target(collection, query.short));
     }
     if let (Some(requests), false) = (to.requests, targets.is_empty()) {

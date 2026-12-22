@@ -521,6 +521,12 @@ fn adding_an_active_version_backfills_again() {
     workers::block_on(async {
         let node = Node::open().await;
         let query = node.add(r#"{"age": {"_gte": 18}}"#).await;
+        node.drain().await;
+        let status = node.status(&query.id).await;
+        assert_eq!(
+            (status.state, status.complete),
+            (SyncQueryState::Live, true)
+        );
         let old = node.version();
         let block = schema::generate_collection_block_full(
             None,
@@ -747,22 +753,22 @@ fn a_document_created_during_a_truncate_leaves_the_tree() {
         let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let drained_during = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let created_id = Arc::new(std::sync::Mutex::new(None));
+        let created = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let race: RaceWrite = {
             let inner = Arc::clone(&inner);
             let drained_during = Arc::clone(&drained_during);
-            let created_id = Arc::clone(&created_id);
+            let created = Arc::clone(&created);
             Arc::new(move || {
                 let inner = Arc::clone(&inner);
                 let drained_during = Arc::clone(&drained_during);
-                let created_id = Arc::clone(&created_id);
+                let created = Arc::clone(&created);
                 Box::pin(async move {
                     let racer = Node::attach(
                         Arc::clone(&inner),
                         DB::open((*inner).clone()).await.unwrap(),
                     );
-                    let written = racer.create("created", 42).await;
-                    *created_id.lock().unwrap() = Some(written.doc_id);
+                    racer.create("created", 42).await;
+                    created.store(true, std::sync::atomic::Ordering::SeqCst);
                     racer.drain().await;
                     let listed = racer.db.list_sync_queries().await.unwrap();
                     let query = listed.first().expect("the query is registered");
@@ -799,7 +805,7 @@ fn a_document_created_during_a_truncate_leaves_the_tree() {
             .await
             .unwrap();
         assert!(
-            created_id.lock().unwrap().is_some(),
+            created.load(std::sync::atomic::Ordering::SeqCst),
             "a writer created a document during the truncate"
         );
         assert!(

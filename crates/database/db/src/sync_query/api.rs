@@ -75,19 +75,19 @@ impl DB {
         refuse_without_documents(found.schema())?;
         validate(&filter, found.schema())?;
         let id = QueryId::of(found.collection_id(), &filter).to_string();
-        let root_id = found.resolved_root_id();
         let name = collection.to_string();
         let collection_id = found.collection_id().to_string();
         let attempt_filter = filter.clone();
         let attempt_id = id.clone();
-        let (short, backfilling) = datastore::transact(
+        self.ready_to_begin().await?;
+        let registration = datastore::transact(
             self.store().as_ref(),
             self.options().retry_options(),
             move |txn| {
                 let (id, filter, name) = (attempt_id.clone(), attempt_filter.clone(), name.clone());
                 let collection_id = collection_id.clone();
                 Box::pin(async move {
-                    register(txn, root_id, &name, &collection_id, id, filter)
+                    register(txn, &name, &collection_id, id, filter)
                         .await
                         .map_err(datastore::Error::Abort)
                 })
@@ -95,13 +95,15 @@ impl DB {
         )
         .await
         .map_err(|error| error.into_abort().unwrap_or_else(Error::from))?;
-        self.owed.requests.request(target(root_id, short));
+        self.owed
+            .requests
+            .request(target(registration.root_id, registration.short));
         Ok(SyncQuery {
             id,
             collection: collection.to_string(),
             collection_id: found.collection_id().to_string(),
-            filter,
-            state: state(backfilling),
+            filter: registration.filter,
+            state: state(registration.backfilling),
         })
     }
 
@@ -140,6 +142,7 @@ impl DB {
     pub async fn remove_sync_query(&self, id: &str) -> Result<()> {
         let not_found = || Error::NotFound(id.to_string());
         let wanted = QueryId::parse(id).ok_or_else(not_found)?.to_string();
+        self.ready_to_begin().await?;
         let removed = datastore::transact(
             self.store().as_ref(),
             self.options().retry_options(),
@@ -202,31 +205,49 @@ fn find<'r>(registries: &'r [(u32, Registry)], id: &str) -> Option<(u32, &'r Reg
     })
 }
 
-/// One attempt of a registration: the query's short ID, and whether its
-/// backfill is owed. The filter is checked again against the active version
-/// read in the attempt, validated, so a schema change that commits first
-/// makes the registration run again against the new version.
+/// What a registration attempt settled: the collection and short ID of the
+/// query, whether its backfill is owed, and the filter it was registered
+/// with.
+struct Registration {
+    root_id: u32,
+    short: u32,
+    backfilling: bool,
+    filter: Value,
+}
+
+/// One attempt of a registration. The filter is checked again against the
+/// active version read in the attempt, validated, so a schema change that
+/// commits first makes the registration run again against the new version.
+/// The collection's root ID comes from the same attempt, so a collection
+/// deleted and added again under the same ID registers under its new root.
 async fn register(
     txn: &mut datastore::BasicTxn,
-    root_id: u32,
     name: &str,
     collection_id: &str,
     id: String,
     filter: Value,
-) -> Result<(u32, bool)> {
+) -> Result<Registration> {
     let datastore = txn.datastore();
     let systemstore = txn.systemstore();
-    let version = active_version(&systemstore, name)
+    let mut version = active_version(&systemstore, name)
         .await?
         .filter(|version| version.collection_id == collection_id)
         .ok_or_else(|| Error::CollectionNotFound(name.to_string()))?;
+    crate::collection::populate_collection_root_id(&systemstore, &mut version).await?;
+    let root_id = version.root_id;
     refuse_without_documents(&version)?;
     validate(&filter, &version)?;
     let mut registry = Registry::load(&systemstore, root_id).await?;
     if let Some(query) = registry.active().find(|query| query.id == id) {
         let short = query.short;
+        let filter = query.filter.clone();
         let fill = Fill::load(&datastore, root_id, short).await?;
-        return Ok((short, fill.is_some()));
+        return Ok(Registration {
+            root_id,
+            short,
+            backfilling: fill.is_some(),
+            filter,
+        });
     }
     if registry.queries.len() >= MAX_PER_COLLECTION {
         return Err(Error::TooManyOnCollection {
@@ -249,12 +270,17 @@ async fn register(
     registry.queries.push(Registered {
         short,
         id,
-        filter,
+        filter: filter.clone(),
         removing: false,
     });
     registry.store(&systemstore, root_id).await?;
     Fill::default().store(&datastore, root_id, short).await?;
-    Ok((short, true))
+    Ok(Registration {
+        root_id,
+        short,
+        backfilling: true,
+        filter,
+    })
 }
 
 /// One attempt of a removal: the removed query's collection and short ID, or

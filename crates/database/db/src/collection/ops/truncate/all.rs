@@ -177,11 +177,6 @@ impl crate::database::DB {
                 .delete(&crate::block::heads::document::set_key(doc_short_id))
                 .await
                 .map_err(Error::from)?;
-            let note = crate::sync_query::NoteTo {
-                collection_root_id: collection.resolved_root_id(),
-                requests: txn.owed_requests(),
-            };
-            crate::sync_query::note(&headstore, note, doc_short_id).await?;
             delete_prefix(
                 &headstore,
                 HeadstorePriorityKey::document_prefix(doc_short_id),
@@ -210,6 +205,11 @@ impl crate::database::DB {
             // does not trip the create duplicate check.
             crate::docid::map::delete_doc_id_mappings(&systemstore, doc_short_id).await?;
         }
+        let note = crate::sync_query::NoteTo {
+            collection_root_id: collection.resolved_root_id(),
+            requests: txn.owed_requests(),
+        };
+        crate::sync_query::note_many(&headstore, note, doc_short_ids).await?;
         Ok(())
     }
 
@@ -271,9 +271,7 @@ impl crate::database::DB {
             collection_root_id: collection.resolved_root_id(),
             requests: txn.owed_requests(),
         };
-        for doc_short_id in created {
-            crate::sync_query::note(&headstore, note, doc_short_id).await?;
-        }
+        crate::sync_query::note_many(&headstore, note, &created).await?;
         Ok(())
     }
 
