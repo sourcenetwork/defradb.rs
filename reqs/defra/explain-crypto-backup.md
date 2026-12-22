@@ -64,6 +64,13 @@ With `@index` on `age`, filtering `age: {_eq: 30}` over three docs reports `scan
 
 For a policy-backed collection, `@explain(type: execute)` reports `filterMatches`, `docFetches`, `fieldFetches`, `indexFetches` and scan `iterations` after the permission filter drops documents that matched the request filter and that document ACP hides. A caller with no relation to the only matching document sees zero matches and fetches; a caller whose request filter rejects every document still reports what the scan read. A one-to-many join over a policy-backed related collection counts the readable children its child plans read, including the index plan that decides a relation filter, and not the reads of children the caller may not read. An authenticated caller with the request's DAC bypass sees the document, its ordinary counters, and may read it or update or delete it through both plain and explained operations. An autocommit explained mutation runs as one batch attempt, so its DAC bypass and document checks use the attempt's transaction; an explained query or mutation in an explicit transaction uses that transaction and its bypass, and a mutation is discarded with it.
 
+# `defra.explain.execute.stored_field_fetches`: `fieldFetches` counts every stored field of a document a scan reads
+
+- **Parents:** ["go.explain.execute"]
+- **Scenarios:** ["query::unselected_fields::explain_counts_every_stored_field_of_a_partly_selected_document"]
+
+`fieldFetches` is the number of fields stored in the documents a scan read, as Go counts the key-value pairs it fetched, whether or not the query selects them: a `Memory { memory user_id embedding }` collection selecting only `user_id` over three documents reports `docFetches: 3` and `fieldFetches: 9`. A scan that decodes only the fields its query uses reports the same count.
+
 # `defra.explain.index_name`: Index scans name their index in Rust plans
 
 - **Parents:** ["defra"]

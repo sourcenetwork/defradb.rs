@@ -56,6 +56,11 @@ pub type PieceFailure = SharedFailure<
     crate::stores::piece_store::PieceError,
     (Discriminant<crate::stores::piece_store::PieceError>, String),
 >;
+/// A value range read refusal shared with its typed cause, equal by its kind and text.
+pub type RangeFailure = SharedFailure<
+    crate::stores::piece_range::RangeError,
+    (Discriminant<crate::stores::piece_range::RangeError>, String),
+>;
 
 #[cfg(test)]
 mod tests {

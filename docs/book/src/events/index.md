@@ -89,6 +89,7 @@ wakes nobody (`Red_CounterNoWake`).
 | Order within a collection | Commit-receipt order, for local writes and P2P merges alike: both register their events as ordered post-commit callbacks (`register_ordered_events`), which go out in receipt order. | `EventOrder.tla` `Ordered`, `INV_CommitOrder`; `crates/engine/storage/src/backends/regolith/event_order.rs` `a_later_receipt_waits_for_an_earlier_commit_still_in_flight`; `event_order.rs` `reversed_concurrent_receipts_dispatch_in_seq_order` |
 | Order across collections | Not stated: events carry no sequence number. | none |
 | Restart | Nothing survives: the bus is in memory and keeps no cursor. | `proofs/survey/events.md` (live-only) |
+| Shutdown | `Node::shutdown` closes the bus: a subscription an embedder still holds ends, so its `recv` returns `None`. | `crates/entry-points/defra-node/src/shutdown_bus_tests.rs` `shutdown_ends_a_subscription_the_embedder_still_holds` |
 | Resubscription | A new subscription sees only events published after it. Subscribe, then read state; reading first can miss an update. | `ChangeDelivery.tla` `Red_ReadBeforeSubscribe` |
 | Gap detection | The dropped counter, read with `check_and_reset_dropped()`. It is raised for every drop, but it wakes no reader: a reader that drained the buffer and read zero just before the count landed waits with nothing to wake it. | `crates/foundation/events/tests/unit/channel_bus.rs` `raw_overflow_recorded_after_a_drain_is_counted_but_wakes_no_reader`; `ChangeDelivery.tla` `Red_CounterNoWake` |
 | Combination | Not supported as the wake-up source of the pattern above. | `ChangeDelivery.tla` `Red_CounterNoWake` |
@@ -130,8 +131,8 @@ reads a client's own updates back. Go has no such header and ignores it.
 A GraphQL subscription whose root field is a plain collection selection reads one collection. When the stream
 opens it resolves that collection's stable ID, once, and from then on skips, before building the query, an
 update another collection published, so a node serving many idle streams pays no query for collections they do
-not read. A relation or `_join` selection still reads its root collection alone, and `_commits`, root aggregates
-and the journal's own fields name no collection, so they keep every update exactly as before. A view keeps every
+not read. A relation or nested `_join` selection still reads its root collection alone. An open `_commits`
+subscription keeps every update; query-only roots such as aggregates and journal fields are refused at open. A view keeps every
 update too: its rows come from its source query, whose writes carry the source's collection ID. The update's
 collection is read through `Update::observation_collection_id`; comparing `collection_id` would drop a chunk
 rebuild or a merge of the subscribed collection, whose `collection_id` is a version ID. Filtering needs the
