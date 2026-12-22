@@ -57,8 +57,10 @@ impl DbMergeHandler {
         }
         let mut metadata = context.metadata.clone();
         if metadata.is_explicit_replicator && metadata.explicit_replay_authorization.is_none() {
+            #[cfg(feature = "p2p")]
             let peerstore = systemstore.sibling(storage::namespace::Namespace::Peerstore);
-            metadata.is_explicit_replicator = match metadata.sender_peer {
+            #[cfg(feature = "p2p")]
+            let granted = match metadata.sender_peer {
                 Some(peer) => storage::stores::Peerstore::replicator_in(&peerstore, peer)
                     .await
                     .map_err(crate::Error::from)?
@@ -72,6 +74,9 @@ impl DbMergeHandler {
                     }),
                 None => false,
             };
+            #[cfg(not(feature = "p2p"))]
+            let granted = false;
+            metadata.is_explicit_replicator = granted;
         }
         if metadata.allows_explicit_replay_for(collection.collection_id()) {
             return Ok(None);

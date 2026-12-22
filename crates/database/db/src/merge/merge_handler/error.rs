@@ -36,6 +36,7 @@ pub enum MergeError {
     InvalidReplayAuthorization(String),
 
     /// The durable replicator configuration could not be decoded.
+    #[cfg(feature = "p2p")]
     #[error("replicator grant: {0}")]
     ReplicatorGrant(#[source] p2p::Error),
 
@@ -292,11 +293,12 @@ impl MergeError {
             // attempt of the same import must still be refused, and the
             // caller must see the refusal itself.
             Self::ImportRefused(_) | Self::ImportCheckFailed(_) => MergeErrorDisposition::Retryable,
+            #[cfg(feature = "p2p")]
+            Self::ReplicatorGrant(_) => MergeErrorDisposition::Retryable,
             Self::MissingMetadata(_)
             | Self::DroppedChunk(_)
             | Self::MergeFailed(_)
             | Self::SignedGenesisRegistration(_)
-            | Self::ReplicatorGrant(_)
             | Self::GrantInputEncode(_)
             | Self::Database(_)
             | Self::Storage(_)

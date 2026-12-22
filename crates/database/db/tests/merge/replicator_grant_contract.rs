@@ -27,6 +27,51 @@ impl CompositeMergeHook for Gate {
     }
 }
 
+#[cfg(not(feature = "p2p"))]
+#[test]
+fn a_peer_flag_without_a_grant_does_not_bypass_acp() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(crate::DB::from_arc(store.clone()).unwrap());
+        let blocks = Arc::new(blockstore::DefraBlockstore::new(store, true));
+        let handler = DbMergeHandler::new(db.clone(), blocks);
+        handler.set_composite_merge_hook(Arc::new(Gate(Arc::new(AtomicBool::new(false)))));
+        let definition = query::parse_sdl(
+            r#"type Users @policy(id: "policy", resource: "users") { name: String }"#,
+        )
+        .unwrap()
+        .remove(0);
+        let collection = Collection::new(definition, storage::Crdts::default());
+        let metadata = BlockMetadata::normal(
+            "doc",
+            collection.collection_id(),
+            "creator",
+            Some("sender"),
+            true,
+        );
+        let txn = db.new_txn(false).await.unwrap();
+        let outcome = handler
+            .check_replicator_grant(
+                &txn.systemstore().unwrap(),
+                ReplicatorDecision::new(
+                    Some(&collection),
+                    &metadata,
+                    "doc",
+                    false,
+                    &ReplicaStep::Gate,
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            Some(MergeOutcome::retryable_skip("ordinary ACP denied"))
+        );
+    })
+    .unwrap();
+}
+
+#[cfg(feature = "p2p")]
 #[test]
 fn a_revocation_after_the_grant_read_conflicts_the_mutation() {
     workers::block_on(async {
