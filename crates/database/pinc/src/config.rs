@@ -82,8 +82,15 @@ pub struct PincEndpointConfig {
     pub links: Option<LinkConfig>,
     /// The most bytes of topic payloads the endpoint holds for direct sends
     /// at once, shared by every peer of a publish. A hubless publish with no
-    /// room is refused instead of retaining more payloads.
+    /// room is refused instead of retaining more payloads, and a publish
+    /// larger than the whole budget runs alone, taking all of it. 0 refuses
+    /// every hubless publish.
     pub outbound_topic_bytes: usize,
+    /// The base of the pause before a direct topic send retries a receiver's
+    /// busy refusal: it doubles with each refusal and is jittered per peer,
+    /// like every retry of a capacity refusal
+    /// (`p2p::sync::capacity_cooldown`).
+    pub direct_send_retry_base: Duration,
 }
 
 impl PincEndpointConfig {
@@ -131,6 +138,7 @@ impl PincEndpointConfig {
             #[cfg(not(target_arch = "wasm32"))]
             links: None,
             outbound_topic_bytes: Self::DEFAULT_OUTBOUND_TOPIC_BYTES,
+            direct_send_retry_base: p2p::sync::DEFAULT_PEER_CAPACITY_COOLDOWN_BASE,
         }
     }
 }
@@ -147,6 +155,7 @@ impl std::fmt::Debug for PincEndpointConfig {
             .field("block_sync_timeout", &self.block_sync_timeout)
             .field("request_write_timeout", &self.request_write_timeout)
             .field("outbound_topic_bytes", &self.outbound_topic_bytes)
+            .field("direct_send_retry_base", &self.direct_send_retry_base)
             .field("hubs", &self.hubs)
             .field("hub_ca", &self.hub_ca)
             .field("stream_protocols", &self.stream_protocols.len());

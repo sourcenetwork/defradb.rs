@@ -1064,6 +1064,7 @@ impl NewNode {
             // `nodes.rs` names the harness's hub only for Rust, so a Go
             // process must not be told it may take one.
             default_hub: binary == ProcessBinary::Rust
+                && !self.without_hub
                 && !start.pinc_hubs_named
                 && !flag_named(&start_args, "--pinc-hubs"),
             // `defradb start` binds 9171, which holds one node, so a

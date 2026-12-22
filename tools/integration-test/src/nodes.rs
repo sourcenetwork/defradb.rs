@@ -496,9 +496,11 @@ impl TestNode {
                 .as_deref()
                 .and_then(crate::action_gate::TestActionGate::go_dir)
                 .map(std::path::Path::to_owned),
-            hub: (binary == ProcessBinary::Rust).then(|| match spec.relay_hub {
-                true => RELAY_HUB.clone(),
-                false => PINC_HUB.clone(),
+            hub: (binary == ProcessBinary::Rust && !spec.without_hub).then(|| {
+                match spec.relay_hub {
+                    true => RELAY_HUB.clone(),
+                    false => PINC_HUB.clone(),
+                }
             }),
         })?);
         let url = process.url()?;

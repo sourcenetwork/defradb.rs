@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures::future::join_all;
+use futures::stream::{self, StreamExt};
 use nuclei::sync::{OwnedSemaphorePermit, Semaphore};
 use pinc::{Event, Hosted, NodeId};
 use pinc_crypto::IdentityAlg;
@@ -53,7 +53,7 @@ use p2p::rt::oneshot;
 use p2p::transport::{MessageId, PeerId, TransportEvent};
 
 use super::addr::node_to_peer_id;
-use super::command::{Outbound, Reply};
+use super::command::Reply;
 use super::endpoint::{Node, MAX_TOPIC_MESSAGE};
 use super::services;
 use super::wire::{self, pinc_error};
@@ -75,10 +75,13 @@ pub(super) const FANOUT_TTL: Duration = Duration::from_secs(60);
 /// the rest is left to the engine's subscriptions.
 const MAX_FANOUT: usize = 64;
 
-/// How many times a direct topic send retries a receiver's busy refusal.
+/// How many times a direct topic send is attempted in all, the first included:
+/// a receiver's busy refusal is retried until they are used up.
 const DIRECT_SEND_ATTEMPTS: u32 = 3;
-/// How long a direct topic send backs off before retrying a busy refusal.
-const DIRECT_RETRY_BACKOFF: Duration = Duration::from_millis(100);
+
+/// Direct topic sends of one publish in flight at once, as many as a direct
+/// push of an update (`direct_push::FANOUT`).
+const DIRECT_FANOUT: usize = 8;
 
 /// The publishes that failed where no caller hears of it: a waiting publish
 /// answers before it is sent. Each is counted and logged at warn.
@@ -86,6 +89,8 @@ const DIRECT_RETRY_BACKOFF: Duration = Duration::from_millis(100);
 pub(super) struct PublishCounters {
     oversized: AtomicU64,
     failed_after_reply: AtomicU64,
+    budget_refused: AtomicU64,
+    busy_retried: AtomicU64,
 }
 
 impl PublishCounters {
@@ -93,6 +98,8 @@ impl PublishCounters {
         PublishStats {
             oversized: self.oversized.load(Ordering::Relaxed),
             failed_after_reply: self.failed_after_reply.load(Ordering::Relaxed),
+            budget_refused: self.budget_refused.load(Ordering::Relaxed),
+            busy_retried: self.busy_retried.load(Ordering::Relaxed),
         }
     }
 }
@@ -103,10 +110,18 @@ pub struct PublishStats {
     /// Refused, to their caller, as larger than one topic message
     /// (`MAX_TOPIC_MESSAGE`).
     pub oversized: u64,
-    /// Publishes whose send failed after their caller was answered. Direct
-    /// sends retry a receiver-busy refusal, then count a failure if the retries
-    /// end without delivery; they do not acknowledge engine delivery.
+    /// Publishes whose send failed after their caller was answered. A direct
+    /// publish counts once when any peer's send ends without the peer
+    /// confirming it, retries of a busy refusal spent: a refusal other than
+    /// busy, a session lost, or a peer that never ended its side. A confirmed
+    /// send does not acknowledge engine delivery: the receiver's subscription
+    /// filter may still drop the message.
     pub failed_after_reply: u64,
+    /// Hubless publishes refused, to their caller, because the outbound topic
+    /// budget (`PincEndpointConfig::outbound_topic_bytes`) had no room.
+    pub budget_refused: u64,
+    /// Direct sends repeated after a receiver refused them busy.
+    pub busy_retried: u64,
 }
 
 /// The endpoint's room for direct topic payloads retained by hubless sends.
@@ -119,7 +134,7 @@ pub(super) struct OutboundTopicBudget {
 
 impl OutboundTopicBudget {
     pub(super) fn new(bytes: usize) -> Self {
-        let capacity = bytes.clamp(1, Semaphore::MAX_PERMITS.min(u32::MAX as usize));
+        let capacity = bytes.min(Semaphore::MAX_PERMITS.min(u32::MAX as usize));
         Self {
             capacity,
             room: Arc::new(Semaphore::new(capacity)),
@@ -129,6 +144,9 @@ impl OutboundTopicBudget {
     /// Takes room for `bytes` without waiting: a hubless publish with no room
     /// is refused instead of retaining more payloads.
     fn try_reserve(&self, bytes: usize) -> Option<OwnedSemaphorePermit> {
+        if self.capacity == 0 {
+            return None;
+        }
         let permits = u32::try_from(bytes.clamp(1, self.capacity)).unwrap_or(u32::MAX);
         Arc::clone(&self.room).try_acquire_many_owned(permits).ok()
     }
@@ -379,6 +397,9 @@ where
                 }
             };
             let Some(room) = self.outbound_topics.try_reserve(encoded.len()) else {
+                self.publishes
+                    .budget_refused
+                    .fetch_add(1, Ordering::Relaxed);
                 let _ = reply.send(Err(Error::TopicPublish(format!(
                     "outbound topic budget of {} bytes is full",
                     self.outbound_topics.capacity()
@@ -478,33 +499,18 @@ where
             let publisher = Rc::clone(self);
             let body = body.clone();
             async move {
-                let mut attempt = 1;
-                loop {
-                    let (answer, replied) = oneshot::channel();
-                    Rc::clone(&publisher)
-                        .request(
-                            peer.clone(),
-                            services::STREAM_GOSSIP,
-                            body.clone(),
-                            Outbound::Tell,
-                            answer,
-                        )
-                        .await;
-                    match replied.await {
-                        Ok(Ok(_)) => return None,
-                        Ok(Err(error))
-                            if is_busy_refusal(&error) && attempt < DIRECT_SEND_ATTEMPTS =>
-                        {
-                            attempt += 1;
-                            p2p::rt::time::sleep(DIRECT_RETRY_BACKOFF).await;
-                        }
-                        Ok(Err(error)) => return Some(format!("{peer}: {error}")),
-                        Err(_) => return Some(format!("{peer}: response channel closed")),
-                    }
-                }
+                publisher
+                    .tell_peer(&peer, &body)
+                    .await
+                    .err()
+                    .map(|error| format!("{peer}: {error}"))
             }
         });
-        let failed: Vec<String> = join_all(sends).await.into_iter().flatten().collect();
+        let failed: Vec<String> = stream::iter(sends)
+            .buffer_unordered(DIRECT_FANOUT)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
         if failed.is_empty() {
             return Ok(());
         }
@@ -513,6 +519,32 @@ where
             failed.len(),
             failed.join("; ")
         )))
+    }
+
+    /// Send `body` to `peer` over the session this node holds with it, on a
+    /// fresh stream per attempt. A receiver's busy refusal is retried after the
+    /// shared capacity cooldown (`p2p::sync::capacity_cooldown`); any other
+    /// failure ends the send.
+    async fn tell_peer(self: &Rc<Self>, peer: &PeerId, body: &[u8]) -> Result<()> {
+        let mut attempt = 1;
+        loop {
+            match self
+                .tell_on_session(peer, services::STREAM_GOSSIP, body)
+                .await
+            {
+                Err(error) if is_busy_refusal(&error) && attempt < DIRECT_SEND_ATTEMPTS => {
+                    self.publishes.busy_retried.fetch_add(1, Ordering::Relaxed);
+                    p2p::rt::time::sleep(p2p::sync::capacity_cooldown(
+                        self.direct_send_retry_base,
+                        attempt,
+                        peer.as_str(),
+                    ))
+                    .await;
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
     }
 
     /// Turn the endpoint's topic events into transport events until it stops.
@@ -823,5 +855,52 @@ mod tests {
         broadcast.origin_signature = Some(key.sign(&bytes).to_bytes().to_vec());
 
         authenticate_origin(&mut broadcast, &PeerId::new("peer".into())).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::OutboundTopicBudget;
+
+    #[test]
+    fn the_budget_counts_each_payload_byte_until_its_permit_is_dropped() {
+        let budget = OutboundTopicBudget::new(100);
+        let first = budget.try_reserve(60).expect("60 of 100 bytes fit");
+        assert!(budget.try_reserve(60).is_none(), "60 more bytes do not fit");
+        let second = budget.try_reserve(40).expect("the last 40 bytes fit");
+        assert!(budget.try_reserve(1).is_none(), "the budget is spent");
+        drop(first);
+        let third = budget
+            .try_reserve(60)
+            .expect("a dropped permit gives its bytes back");
+        drop((second, third));
+        assert_eq!(budget.room.available_permits(), 100);
+    }
+
+    #[test]
+    fn a_payload_over_the_whole_budget_runs_alone() {
+        let budget = OutboundTopicBudget::new(100);
+        let alone = budget
+            .try_reserve(1000)
+            .expect("an idle budget takes it whole");
+        assert!(
+            budget.try_reserve(1).is_none(),
+            "it holds all of the budget"
+        );
+        drop(alone);
+        let held = budget.try_reserve(1).expect("room again");
+        assert!(
+            budget.try_reserve(1000).is_none(),
+            "not while another holds room"
+        );
+        drop(held);
+    }
+
+    #[test]
+    fn a_budget_of_no_bytes_takes_nothing() {
+        let budget = OutboundTopicBudget::new(0);
+        assert!(budget.try_reserve(0).is_none());
+        assert!(budget.try_reserve(1).is_none());
+        assert_eq!(budget.capacity(), 0);
     }
 }

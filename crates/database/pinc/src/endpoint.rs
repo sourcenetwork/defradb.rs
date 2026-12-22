@@ -359,6 +359,7 @@ async fn run(
         publishes,
         fetch_stats,
         outbound_topics: OutboundTopicBudget::new(config.outbound_topic_bytes),
+        direct_send_retry_base: config.direct_send_retry_base,
     });
     if let Some((bridge, queues)) = links {
         let linker = Rc::clone(&node);
@@ -437,6 +438,8 @@ where
     pub(super) fetch_stats: Arc<FetchStats>,
     /// Room for direct topic payloads retained by hubless publishes.
     pub(super) outbound_topics: OutboundTopicBudget,
+    /// The base pause before a direct topic send retries a busy refusal.
+    pub(super) direct_send_retry_base: Duration,
 }
 
 /// Reap finished endpoint tasks and check whether room remains for another.

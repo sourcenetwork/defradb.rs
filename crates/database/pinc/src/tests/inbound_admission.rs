@@ -134,6 +134,39 @@ fn an_oversized_message_is_stopped_before_its_body_is_read() {
     });
 }
 
+/// A refusal reaches a sender waiting on the reply too: a stopped request half
+/// alone reads as a clean end to a sender that has finished writing.
+#[test]
+fn a_refused_stream_also_resets_its_reply() {
+    run(async {
+        let node = TestNode::spawn().await;
+        let too_large = u32::try_from(services::MAX_MANAGE_MSG_SIZE + 1).unwrap();
+        assert_eq!(
+            stop_code_after(
+                &node.transport,
+                services::STREAM_MANAGE,
+                too_large.to_be_bytes().to_vec(),
+                Duration::ZERO,
+                StopSide::Reply
+            )
+            .await,
+            Some(RESET_MESSAGE_TOO_LARGE)
+        );
+        assert_eq!(
+            stop_code_after(
+                &node.transport,
+                b"/defra-pinc/nope/0.1",
+                16u32.to_be_bytes().to_vec(),
+                Duration::ZERO,
+                StopSide::Reply
+            )
+            .await,
+            Some(RESET_UNKNOWN_SERVICE)
+        );
+        node.shutdown().await;
+    });
+}
+
 #[test]
 fn a_direct_topic_payload_over_the_topic_limit_is_stopped() {
     run(async {

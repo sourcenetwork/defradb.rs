@@ -1,6 +1,7 @@
 //! The streams a peer opens: read under admission, then answered here or
 //! handed to the engine with a token for the reply.
 
+use std::cell::Cell;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -37,6 +38,17 @@ pub const RESET_DROPPED: u64 = 7;
 /// How long a reply may take to write before its stream is reset.
 const REPLY_WRITE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Refuse a stream with `code` on both halves. Stopping the receive half alone
+/// can look to the sender like a clean end once a small body arrived; the
+/// reset on the send half is what tells it the message was not served.
+async fn refuse<H>(send: &mut SendStream<H>, recv: &mut RecvStream<H>, code: u64)
+where
+    H: Hosted,
+{
+    recv.stop(code).await;
+    send.reset(code).await;
+}
+
 impl<H> Node<H>
 where
     H: Hosted + 'static,
@@ -52,11 +64,21 @@ where
             let server = Rc::clone(&self);
             let share = Arc::clone(&share);
             let conn = connection.clone();
+            // The streams stay with this loop until the task runs, so a task
+            // with no room can refuse them: dropped, they would end as a clean
+            // finish and the sender would take the message as served.
+            let streams = Rc::new(Cell::new(Some((send, recv))));
+            let task_streams = Rc::clone(&streams);
             let spawned = self.spawn_inline(async move {
-                server.serve_stream(conn, serial, &share, send, recv).await;
+                if let Some((send, recv)) = task_streams.take() {
+                    server.serve_stream(conn, serial, &share, send, recv).await;
+                }
             });
             if spawned.is_none() {
                 debug!(peer_id = %node_to_peer_id(&peer), "pinc stream refused: no room for its task");
+                if let Some((mut send, mut recv)) = streams.take() {
+                    refuse(&mut send, &mut recv, RESET_BUSY).await;
+                }
             }
         }
         debug!(peer_id = %node_to_peer_id(&peer), serial, "pinc connection ended");
@@ -91,11 +113,11 @@ where
             Ok(Ok(tag)) => tag,
             Ok(Err(error)) => {
                 debug!(%peer_id, %error, "unreadable pinc stream tag");
-                recv.stop(RESET_UNKNOWN_SERVICE).await;
+                refuse(&mut send, &mut recv, RESET_UNKNOWN_SERVICE).await;
                 return;
             }
             Err(_) => {
-                recv.stop(RESET_STALLED).await;
+                refuse(&mut send, &mut recv, RESET_STALLED).await;
                 return;
             }
         };
@@ -107,7 +129,7 @@ where
             (None, Some(registered)) => &registered.service,
             (None, None) => {
                 debug!(%peer_id, tag = %String::from_utf8_lossy(&tag), "unknown pinc stream tag");
-                recv.stop(RESET_UNKNOWN_SERVICE).await;
+                refuse(&mut send, &mut recv, RESET_UNKNOWN_SERVICE).await;
                 return;
             }
         };
@@ -120,8 +142,7 @@ where
                         tag = %String::from_utf8_lossy(&tag),
                         "stream protocol per-peer stream limit reached"
                     );
-                    recv.stop(RESET_BUSY).await;
-                    send.reset(RESET_BUSY).await;
+                    refuse(&mut send, &mut recv, RESET_BUSY).await;
                     return;
                 }
             },
@@ -183,13 +204,13 @@ where
                 return None;
             }
             Err(_) => {
-                recv.stop(RESET_STALLED).await;
+                refuse(send, recv, RESET_STALLED).await;
                 return None;
             }
         };
         if len > service.max_message {
             self.budget.record_oversized(service.priority);
-            recv.stop(RESET_MESSAGE_TOO_LARGE).await;
+            refuse(send, recv, RESET_MESSAGE_TOO_LARGE).await;
             return None;
         }
         let Ok(lease) = self
@@ -197,10 +218,7 @@ where
             .admit(share, service.priority, len, deadlines.admit)
             .await
         else {
-            // The sender must learn of the refusal: stopping the receive half
-            // alone can look like a clean end once the small body arrived.
-            recv.stop(RESET_BUSY).await;
-            send.reset(RESET_BUSY).await;
+            refuse(send, recv, RESET_BUSY).await;
             return None;
         };
         let payload = p2p::rt::time::timeout(
@@ -213,7 +231,7 @@ where
         .ok()?;
         let Some(payload) = payload else {
             drop(lease);
-            recv.stop(RESET_STALLED).await;
+            refuse(send, recv, RESET_STALLED).await;
             return None;
         };
         Some((payload, lease))

@@ -58,7 +58,8 @@
 \*   1. every pushed message is handled in the end, never left in flight
 \*      forever - LIVE_InflightDrains;
 \*   2. a message published to a node that stays subscribed to the topic and
-\*      linked while it is in flight reaches that node's engine - LIVE_Delivered.
+\*      on the mesh while it is in flight reaches that node's engine
+\*      - LIVE_Delivered.
 \*      This assumes weak fairness of Deliver: a handlable message is eventually
 \*      handled. An unsubscribe or unlink before delivery may drop it, as the
 \*      node's own subscription filter and mesh gate allow.
@@ -94,6 +95,8 @@
 \*   |                    | stays on a topic the node left)                          |
 \*   | EngineFilter       | messages of a topic not subscribed, and JOINED of one    |
 \*   |                    | neither subscribed nor held, are skipped (RED: on)       |
+\*   | Records            | a message the filters pass is handed to the engine      |
+\*   |                    | (RED: handled and forgotten)                             |
 \*
 \* Gaps, explained:
 \*   * One topic and one hub: topics never interact, and every node names the
@@ -110,14 +113,14 @@
 EXTENDS Naturals, FiniteSets
 \* Naturals gives the range 2..3; FiniteSets gives Cardinality.
 
-CONSTANTS Nodes, RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter, Direct
+CONSTANTS Nodes, RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter, Direct, Records
 \* Nodes: the nodes. RawTopic selects whether the topic is raw.
 \* Direct selects the topology: direct connections or a hub. It has no RED.
-\* The other six switches are guards: TRUE as written, and each RED breaks one.
+\* The other seven switches are guards: TRUE as written, and each RED breaks one.
 
 ASSUME /\ Cardinality(Nodes) \in 2..3
        \* two or three nodes;
-       /\ \A b \in {RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter, Direct} : b \in BOOLEAN
+       /\ \A b \in {RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter, Direct, Records} : b \in BOOLEAN
        \* and every switch is on or off.
 
 VARIABLES joined, engine, held, raw, links, inflight, delivered, reported
@@ -131,10 +134,10 @@ VARIABLES joined, engine, held, raw, links, inflight, delivered, reported
 vars == <<joined, engine, held, raw, links, inflight, delivered, reported>>
 \* Every variable, for the stuttering steps.
 
-Delivery == [decoded : BOOLEAN, onMesh : BOOLEAN, rawTopic : BOOLEAN, owned : BOOLEAN]
-\* A message the engine got: whether it was decoded as a PushLog, whether the
-\* node held a peer session then, whether its topic is raw, and whether the
-\* engine was subscribed to it then.
+Delivery == [from : Nodes, decoded : BOOLEAN, onMesh : BOOLEAN, rawTopic : BOOLEAN, owned : BOOLEAN]
+\* A message the engine got: who published it, whether it was decoded as a
+\* PushLog, whether the node held a peer session then, whether its topic is
+\* raw, and whether the engine was subscribed to it then.
 
 Report == [linked : BOOLEAN, member : BOOLEAN, heard : BOOLEAN]
 \* A JOINED event: whether, when it was made, the node held a session with the
@@ -278,7 +281,13 @@ Publish(n) ==
   /\ inflight' = inflight \cup {<<m, n>> : m \in PushedTo(n)}
   \* the hub pushes to every member but the publisher, linked or not, or a
   \* hubless publisher sends to every linked peer;
-  /\ UNCHANGED <<joined, engine, held, raw, links, delivered, reported>>
+  /\ delivered' = [m \in Nodes |->
+                    IF m \in PushedTo(n)
+                    THEN {d \in delivered[m] : d.from # n}
+                    ELSE delivered[m]]
+  \* what a receiver got of n's earlier publish is forgotten, so a record from
+  \* n at a node says that n's latest publish arrived there;
+  /\ UNCHANGED <<joined, engine, held, raw, links, reported>>
   \* The rest stays.
 
 Deliver(n, p) ==
@@ -292,10 +301,14 @@ Deliver(n, p) ==
   \* it is handled once;
   /\ delivered' = IF (n \in engine \/ ~EngineFilter) /\ (OnMesh(n) \/ ~Gate)
                   \* the engine subscribed and the node is on the mesh,
-                  THEN [delivered EXCEPT ![n] = @ \cup
-                         {[decoded |-> n \notin raw, onMesh |-> OnMesh(n),
-                           rawTopic |-> RawTopic, owned |-> n \in engine]}]
-                  \* so its engine gets it, decoded unless marked raw;
+                  THEN IF Records
+                       THEN [delivered EXCEPT ![n] = @ \cup
+                              {[from |-> p, decoded |-> n \notin raw,
+                                onMesh |-> OnMesh(n), rawTopic |-> RawTopic,
+                                owned |-> n \in engine]}]
+                       ELSE delivered
+                  \* so its engine gets it, decoded unless marked raw (RED:
+                  \* handled and forgotten, so the engine never gets it);
                   ELSE delivered
                   \* else it is dropped;
   /\ UNCHANGED <<joined, engine, held, raw, links, reported>>
@@ -365,14 +378,14 @@ LIVE_InflightDrains ==
   \A n, p \in Nodes : (<<n, p>> \in inflight) ~> (<<n, p>> \notin inflight)
 
 LIVE_Delivered ==
-  \* Under stable subscription and a stable link, a direct message in flight
-  \* reaches the engine of the node it was sent to. The assumption requires
-  \* the node to stay subscribed and linked to the publisher until delivery;
-  \* an unsubscribe or unlink first may legitimately drop the message.
+  \* A direct message in flight reaches the engine of the node it was sent to
+  \* when that node stays subscribed and on the mesh for as long as the
+  \* message is in flight; an unsubscribe or unlink first may legitimately
+  \* drop it. The outer [] makes the check hold from every state of the run,
+  \* not only the first.
   \A n, p \in Nodes :
-    ((Direct /\ n \in engine /\ p \in engine /\ Linked(n, p)
-      /\ <<n, p>> \in inflight
-      /\ [](<<n, p>> \in inflight => (n \in engine /\ Linked(n, p))))
-     => (<<n, p>> \in inflight ~> (<<n, p>> \notin inflight /\ delivered[n] # {})))
+    [](((Direct /\ (<<n, p>> \in inflight)
+         /\ [](<<n, p>> \in inflight => (n \in engine /\ OnMesh(n))))
+        => <>(\E d \in delivered[n] : d.from = p)))
 
 ====

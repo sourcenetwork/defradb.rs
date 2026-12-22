@@ -38,6 +38,27 @@ async fn hubless_node(identity: zeroize::Zeroizing<[u8; 32]>) -> TestNode {
     TestNode::with_config(config).await
 }
 
+/// A hubless node that retries a receiver's busy refusal after a pause too
+/// short to wait on.
+async fn quick_retry_node() -> TestNode {
+    let mut config = PincEndpointConfig::new(seed(), loopback());
+    config.max_connections = 8;
+    config.direct_send_retry_base = std::time::Duration::from_millis(10);
+    TestNode::with_config(config).await
+}
+
+/// Wait until `node` has counted `count` publishes failed after their caller
+/// was answered.
+async fn failures_counted(transport: &crate::PincTransport, count: u64) {
+    p2p::rt::time::timeout(IO_TIMEOUT, async {
+        while transport.publish_stats().failed_after_reply < count {
+            p2p::rt::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the failed direct publish was never counted");
+}
+
 async fn joined(node: &mut TestNode, topic: &str) -> PeerId {
     node.next(|event| match event {
         TransportEvent::PeerSubscribed { peer_id, topic: on } if on == topic => Some(peer_id),
@@ -338,7 +359,7 @@ fn a_direct_connection_carries_raw_kms_messages_without_a_hub() {
 #[test]
 fn a_hubless_publish_retries_a_receiver_busy_refusal() {
     run(async {
-        let a = hubless_node(seed()).await;
+        let a = quick_retry_node().await;
         let (_hold_tx, hold_rx) = oneshot::channel();
         let (_peer, bare, mut seen) = gossip_peer(
             &a.transport,
@@ -365,7 +386,40 @@ fn a_hubless_publish_retries_a_receiver_busy_refusal() {
             2
         );
         bare.await.unwrap();
-        assert_eq!(a.transport.publish_stats().failed_after_reply, 0);
+        let stats = a.transport.publish_stats();
+        assert_eq!(stats.failed_after_reply, 0);
+        assert_eq!(stats.busy_retried, 1);
+        a.shutdown().await;
+    });
+}
+
+/// A receiver that keeps refusing busy is retried a fixed number of times,
+/// then the publish counts as failed after its caller was answered.
+#[test]
+fn a_hubless_publish_a_receiver_keeps_refusing_busy_counts_as_failed() {
+    run(async {
+        let a = quick_retry_node().await;
+        let (_hold_tx, hold_rx) = oneshot::channel();
+        let (_peer, bare, mut seen) =
+            gossip_peer(&a.transport, vec![GossipAction::ResetBusy; 3], hold_rx).await;
+        a.transport
+            .publish(DefraTopic::document("doc-1"), broadcast(vec![7]))
+            .await
+            .unwrap();
+        for attempt in 1..=3 {
+            assert_eq!(
+                p2p::rt::time::timeout(IO_TIMEOUT, seen.recv())
+                    .await
+                    .expect("a refused direct send was not retried")
+                    .unwrap(),
+                attempt
+            );
+        }
+        bare.await.unwrap();
+        failures_counted(&a.transport, 1).await;
+        let stats = a.transport.publish_stats();
+        assert_eq!(stats.failed_after_reply, 1);
+        assert_eq!(stats.busy_retried, 2);
         a.shutdown().await;
     });
 }
@@ -380,8 +434,12 @@ fn a_hubless_publish_with_a_full_outbound_budget_is_refused() {
         config.outbound_topic_bytes = 1;
         let a = TestNode::with_config(config).await;
         let (hold_tx, hold_rx) = oneshot::channel();
-        let (_peer, bare, mut seen) =
-            gossip_peer(&a.transport, vec![GossipAction::Hold], hold_rx).await;
+        let (_peer, bare, mut seen) = gossip_peer(
+            &a.transport,
+            vec![GossipAction::Hold, GossipAction::Finish],
+            hold_rx,
+        )
+        .await;
         a.transport
             .publish(DefraTopic::document("doc-1"), broadcast(vec![7]))
             .await
@@ -402,9 +460,56 @@ fn a_hubless_publish_with_a_full_outbound_budget_is_refused() {
                 if message.contains("outbound topic budget")),
             "{refused:?}"
         );
+        assert_eq!(a.transport.publish_stats().budget_refused, 1);
+        // Once the held send ends, its room is back: a publish gets through.
         let _ = hold_tx.send(());
+        p2p::rt::time::timeout(IO_TIMEOUT, async {
+            while a
+                .transport
+                .publish(DefraTopic::document("doc-3"), broadcast(vec![9]))
+                .await
+                .is_err()
+            {
+                p2p::rt::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the room of the finished send was never given back");
+        assert_eq!(
+            p2p::rt::time::timeout(IO_TIMEOUT, seen.recv())
+                .await
+                .expect("the publish after the release never came")
+                .unwrap(),
+            2
+        );
         bare.await.unwrap();
         a.shutdown().await;
+    });
+}
+
+/// A budget of no bytes refuses every hubless publish.
+#[test]
+fn a_hubless_publish_with_no_outbound_budget_is_refused() {
+    run(async {
+        let mut config = PincEndpointConfig::new(seed(), loopback());
+        config.max_connections = 8;
+        config.outbound_topic_bytes = 0;
+        let a = TestNode::with_config(config).await;
+        let (_hold_tx, hold_rx) = oneshot::channel();
+        // The peer stays connected, waiting for a stream that never comes.
+        let (_peer, bare, _seen) =
+            gossip_peer(&a.transport, vec![GossipAction::Finish], hold_rx).await;
+        let refused = a
+            .transport
+            .publish(DefraTopic::document("doc-1"), broadcast(vec![7]))
+            .await;
+        assert!(
+            matches!(refused, Err(p2p::Error::TopicPublish(ref message))
+                if message.contains("outbound topic budget of 0 bytes")),
+            "{refused:?}"
+        );
+        a.shutdown().await;
+        drop(bare);
     });
 }
 

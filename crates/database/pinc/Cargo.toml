@@ -36,7 +36,6 @@ rapidhash = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
-serde_bytes = { workspace = true }
 # `Instant` the core can read on either target: std's where there is one, the
 # browser's clock where there is not. A re-export of std on native.
 web-time = { workspace = true }
@@ -60,6 +59,8 @@ nuclei = { workspace = true }
 # Tells a session pinc carries through a relay from a direct one.
 pinc-core = { workspace = true }
 bytes = { workspace = true }
+# The direct topic envelope's payload, a CBOR byte string.
+serde_bytes = { workspace = true }
 cid = { workspace = true }
 multihash-codetable = { workspace = true }
 hex = { workspace = true }
