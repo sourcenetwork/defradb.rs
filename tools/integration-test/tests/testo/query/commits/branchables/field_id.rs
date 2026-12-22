@@ -44,7 +44,7 @@ fn query_commits_branchables_with_field_name_filter() {
                 expected_data: json!({
                     "_commits": [
                         {
-                            "collectionVersionId": "bafyreihsneodeja4lfer5puptim3lkwvketyckrmkhfpgxm67ch5wenjwq",
+                            "collectionVersionId": "bafyreia2xlilxkrnxu6vlgbun534yxyruin2tegrcsowvyc5ik544alyp4",
                             "docID": null,
                             "fieldName": null,
                         },
