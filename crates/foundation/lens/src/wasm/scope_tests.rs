@@ -153,3 +153,25 @@ fn an_unknown_lens_has_no_scopes() {
         Err(Error::TransformNotFound(_))
     ));
 }
+
+#[test]
+fn a_declaration_waits_for_a_call_permit() {
+    let mut sandbox = WasmSandboxConfig::restrictive();
+    sandbox.max_concurrent_calls = Some(1);
+    let store = WasmTransformStore::with_sandbox(Some(sandbox)).unwrap();
+    let id = block_on(store.add(LensConfig::new(
+        "v1",
+        "v2",
+        LensModule::from_bytes(module(Export::Returns(1), false)),
+    )))
+    .unwrap();
+    let engine = store.engine.get().unwrap();
+    let held = block_on(engine.permit(1));
+    let mut read = Box::pin(store.module_scopes(&id));
+    assert!(
+        futures::FutureExt::now_or_never(read.as_mut()).is_none(),
+        "the only permit is held: the declaration waits for it"
+    );
+    drop(held);
+    assert_eq!(block_on(read).unwrap()[0].declared, Declared::Value(1));
+}
