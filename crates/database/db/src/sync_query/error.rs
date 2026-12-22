@@ -79,3 +79,31 @@ impl From<crate::Error> for Error {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A datastore that ran out of conflict retries is a storage failure of
+    /// the sync query, not a datastore one: a page's planner returns only
+    /// `Error::Storage` and records every other error against its document,
+    /// so the failure would be kept as a failed document instead of retrying
+    /// the page.
+    #[test]
+    fn an_exhausted_datastore_retry_is_a_storage_failure() {
+        let conflict = storage::corekv::TransactionConflict {
+            access: regolith::Access::ReadForUpdate,
+            winning_write: regolith::WriteKind::Delete,
+            observed_seq: 4,
+            latest_seq: 9,
+        };
+        let error = Error::from(datastore::Error::Exhausted(conflict));
+        assert!(
+            matches!(
+                error,
+                Error::Storage(storage::Error::TxnRetryExhausted(source)) if source == conflict
+            ),
+            "an exhausted retry was not a storage failure: {error:?}"
+        );
+    }
+}
