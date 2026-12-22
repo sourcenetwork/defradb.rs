@@ -2,7 +2,7 @@
 
 - **Parents:** ["defra.acp"]
 
-In a collection with a document policy, every block of a document is signed and carries the relationship operations its author held when writing it (its pin), and whether its data counts is decided from those operations and from what the node holds of the log and of the document, by fixed rules: a writer's data counts while the writer keeps the write permission, or once a stamp by a finalizer vouches for it; a stamp counts until a later stamp that saw its author's finalize revoked cuts it; nothing counts in a document whose create does not. A document's state is the merge of the blocks that count, and changes when the log does. Collections without a policy, and node access control, are unchanged: their blocks and CIDs are as before.
+In a collection with a document policy, every block of a document is signed and carries the relationship operations its author held when writing it (its pin), and whether its data counts is decided from those operations and from what the node holds of the log and of the document, by fixed rules: a writer's data counts while the writer keeps the write permission, or once a stamp by a finalizer vouches for it; a stamp counts when its author finalizes the document in what the stamp pins, and nothing learnt later takes it back; nothing counts in a document whose create does not. A document's state is the merge of the blocks that count, and changes when the log does. Collections without a policy, and node access control, are unchanged: their blocks and CIDs are as before.
 
 # `defra.acp.documents.signed`: Under a policy every block is signed, by its author or for it
 
@@ -62,6 +62,15 @@ An operation its own causal past refuses owes nothing (`defra.acp.exchange.refus
 
 The caller stamps a document of a collection with a policy, in process with `finalize_document(collection, docID)` and over HTTP with `POST /api/v0/acp/document/collection/{name}/document/{docID}/finalize`, which answers `{"CID": <cid>}`, and with `defradb client acp document finalize -c <name> --docID <docID>`, which prints the same: an empty block on the document's heads, pinning the log's heads. It is a stamp when its author holds `finalize` (the owner always does) in a document whose create is final, and then every block beneath it whose author its pin accepts as a writer counts from then on. A caller who does not hold `finalize` on the document in the relationship log the node holds, a writer of it included, is refused and nothing is written, with `the stamp of document <docID> by <caller> is refused: its author does not finalize the document in the relationship log`, where `<caller>` is the identity the block would be written as; the decision is made in the transaction that would write the stamp, so a revocation that commits first refuses it; a collection without a policy with `collection <name> has no document policy: only a document under one is finalized`.
 
+# `defra.acp.documents.finalize_revoked`: A stamp is judged on what it pins, and none is taken back
+
+- **Parents:** ["defra.acp.documents"]
+- **Scenarios:** ["access::revoked_finalizer::a_revoked_finalizer_is_refused_once_the_node_holds_the_revocation", "access::revoked_finalizer::a_stamp_from_before_the_revocation_keeps_counting_beside_the_owners", "access::revoked_finalizer::every_arrival_order_of_a_revoked_finalizer_gives_one_state", "acp::dac::p2p::revoked_finalizer::a_stamp_made_before_the_revocation_counts_on_every_node"]
+
+A block is a stamp when its document's create is final and its author finalizes the document in what the block pins; that pin alone decides it. A stamp makes final its own data when its author also writes the document in what it pins, and every block beneath it whose author writes the document in what the stamp pins: a stamp that pins a writer's revocation does not keep that writer's blocks. Nothing learnt later makes a stamp, or what it makes final, stop counting: not a revocation of its author's finalize or of a writer's write, nor a later stamp by the owner or by another finalizer, beside it or above it. Only what takes back any block takes back a stamp: a fork of the policy or of the collection's versions, under the rules a fork follows, a create that does not count, and a delete.
+
+So revoking a finalizer stops an honest one. Once a node holds the revocation, `finalize` by the revoked finalizer is refused as by anyone who does not finalize the document (`defra.acp.documents.finalize`), and a block from a peer that pins the revocation is no stamp: refused and kept apart when its author does not write the document either (`defra.acp.documents.refused_kept`). It does not stop a revoked finalizer who stamps from a pin that predates the revocation: that stamp counts, on every node, after the revocation has reached them all, with everything it makes final. This is an accepted caveat: the system does not protect against a malicious revoked finalizer, who can go on finalizing by backdating.
+
 # `defra.acp.documents.stamp_sent`: A stamp travels as a write does
 
 - **Parents:** ["defra.acp.documents"]
@@ -85,7 +94,7 @@ A node started with `defradb start --acp-auto-finalize` (config `acp.auto_finali
 
 - **Parents:** ["defra.acp.documents"]
 
-When a document's state changes because the blocks that count changed (a revocation judged, a stamp, a cut), its subscribers get an ordinary update event carrying the new state, not told apart from one caused by a new block.
+When a document's state changes because the blocks that count changed (a revocation judged, a stamp), its subscribers get an ordinary update event carrying the new state, not told apart from one caused by a new block.
 
 # `defra.acp.documents.encrypted_rebuild`: An encrypted field keeps its value through a rebuild
 
