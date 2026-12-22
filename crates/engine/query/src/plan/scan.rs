@@ -617,6 +617,12 @@ impl PlanNode for ScanNode {
                 self.initialized = true;
                 return Ok(());
             }
+            // The routed stream did not serve the page (a drain, an index that
+            // is exhausted or too wide for the budget, a search with nothing
+            // new), so whatever this scan reads below is the collection's: a
+            // point read, a chunk scope or the full stream. Marking it here
+            // covers every one of them.
+            self.vector_fell_back = self.vector_route.is_some();
             if let Some(ref fetcher) = self.fetcher {
                 // get_by_ids excludes deleted documents; showDeleted retains
                 // the existing stream so tombstones keep their deletion status.
@@ -662,7 +668,6 @@ impl PlanNode for ScanNode {
                             .await?
                     }
                 });
-                self.vector_fell_back = self.vector_route.is_some();
             } else {
                 // No docs provided and no fetcher - this is a programming error.
                 // Either pre-load docs with with_docs() or attach a fetcher with with_fetcher().

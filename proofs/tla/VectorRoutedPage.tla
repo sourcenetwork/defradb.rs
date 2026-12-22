@@ -57,7 +57,7 @@ CONSTANT Fault \* Which guard to break: "none", "countEmitted", "noDedup", "noPu
 VARIABLES
   phase, \* "route" while reading the index, "fallback" while reading the collection, "done".
   budget, \* How many nearest candidates the last successful index search was asked for.
-  stopped, \* Whether a widen request passed `MaxBudget`, so no search followed it.
+  stopped, \* Whether the index is done offering candidates: a widen request passed `MaxBudget` (no search followed it), or, under the "noWiden" fault, a same-width ask returned nothing new.
   pulled, \* How many index candidates the filter pulled from the scan (the scan's `emitted`).
   pending, \* The candidates pulled but not yet yielded, as a queue in pull order.
   ready, \* Which positions of `pending` have their answer; a later check may answer before an earlier one.

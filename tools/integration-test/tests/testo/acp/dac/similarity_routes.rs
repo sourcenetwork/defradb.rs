@@ -4,7 +4,7 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc,
-    DeleteDACActorRelationship, NewNode, Request,
+    DeleteDACActorRelationship, DeleteDoc, NewNode, Request,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -824,4 +824,110 @@ fn a_fallen_back_explain_does_not_count_the_hidden_index_entries() {
     // the readable rows are the same, so the explains must be identical.
     fallen_back_explain(1, 30).execute();
     fallen_back_explain(2, 30).execute();
+}
+
+/// What a reader's execute explain reports for a single-document similarity
+/// query (`docID` narrows the scan to a point read) on a protected collection
+/// whose Flat index also holds `hidden` deleted documents of another owner.
+fn point_read_explain(hidden: usize) -> TestCase {
+    let mut actions: Vec<Actions> = vec![
+        AddDACPolicy {
+            policy: USER_ACP_POLICY.into(),
+            expected_data: json!({ "policyID": m::nonempty_string() }),
+            common: Common {
+                identity_seed: Some(ALICE),
+                capture: captures([("policy", "/policyID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Note @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(
+                    r#"", resource: "users") {
+                        title: String
+                        vec: [Float32!] @index(vector: {dimensions: 3, flat: {metric: DOT}})
+                    }"#,
+                ),
+            ]),
+            ..Default::default()
+        }
+        .into(),
+        // Created with no identity, so every reader may read it.
+        AddDoc {
+            collection: "Note".into(),
+            doc_map: Some(json!({ "title": "pub" })),
+            common: Common {
+                capture: captures([("pub", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for n in 0..hidden {
+        let name = format!("hidden{n}");
+        actions.push(
+            AddDoc {
+                collection: "Note".into(),
+                doc_map: Some(json!({ "title": name, "vec": [10.0 - n as f64, 0, 0] })),
+                common: Common {
+                    identity_seed: Some(ALICE),
+                    capture: captures([(name.as_str(), "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+        actions.push(
+            DeleteDoc {
+                collection: "Note".into(),
+                doc_id: Text::reference(&name),
+                common: as_identity(ALICE),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.push(
+        Request {
+            request: Text::concat([
+                Text::from(r#"query @explain(type: execute) { Note(docID: ""#),
+                Text::reference("pub"),
+                Text::from(format!(
+                    r#"", limit: 1, order: {{_alias: {{sim: DESC}}}}) {{
+                        title sim: SIMILARITY(vec: {{vector: {VECTOR}}})
+                    }} }}"#
+                )),
+            ]),
+            // The scan read one document and no index entry is reported: the
+            // count must not depend on the documents the index held.
+            expected_data: m::explain_target(
+                "scanNode",
+                false,
+                0,
+                json!({
+                    "iterations": 2,
+                    "docFetches": 1,
+                    "fieldFetches": 1,
+                    "indexFetches": 0,
+                }),
+            ),
+            common: as_identity(BOB),
+            ..Default::default()
+        }
+        .into(),
+    );
+    TestCase::from_actions(actions)
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.protected_vector")]
+fn a_point_read_explain_does_not_count_a_hidden_index_entry() {
+    point_read_explain(0).execute();
+    point_read_explain(1).execute();
 }
