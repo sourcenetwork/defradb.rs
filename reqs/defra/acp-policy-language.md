@@ -79,6 +79,13 @@ Only a document's owner deletes it (`defra.acp.documents.delete_by_owner`), so a
 
 Whoever holds `update` or `finalize` on a document reads it: a resource's `read` is joined by union to its `update` and its `finalize`, when it declares them. An actor granted only a relation that `update` reads, or only one that `finalize` reads, gets the document from a query; an actor granted neither does not.
 
+# `defra.acp.policy_language.share_decrypt`: `share` and `decrypt` say where a document goes
+
+- **Parents:** ["defra.acp.policy_language"]
+- **Scenarios:** ["closure::share_and_decrypt_default_to_read", "closure::named_share_and_decrypt_are_joined_by_the_closure", "closure::losing_read_keeps_a_share_held_another_way", "acp::dac::p2p::share::an_existing_policy_names_its_readers_as_its_sharers"]
+
+A document resource may declare a `share` permission, the nodes a document's blocks may be sent to, and a `decrypt` permission, the nodes a document's key may be handed to, each with any expression an ordinary permission takes. A resource that declares neither behaves exactly as before: `share` and `decrypt` are then held by whoever holds `read`. Whatever their expressions say, whoever holds `decrypt` or `finalize` holds `share`, and whoever holds `update` or `read` holds `decrypt` (every identity being a node's); so `share` always includes the readers, writers and finalizers, and a relay granted only `share` holds neither `read` nor `decrypt`. The owner holds both. These rules are applied when a permission is evaluated, never written into the policy, so the policy's text, its genesis and its ID are what its owner wrote. `decrypt` gates nothing yet.
+
 # `defra.acp.policy_language.owner_holds_all`: The owner holds every permission
 
 - **Parents:** ["defra.acp.policy_language"]
