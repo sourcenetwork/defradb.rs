@@ -137,8 +137,8 @@ impl DB {
             .flatten()
             .any(|generation| generation.version_id == definition_id);
         let checked = check_pushed(pushed, definition, &shape);
-        if let Err(refusal) = &checked {
-            tracing::debug!(view = %version.name, %refusal, "a pushed view version is invalid");
+        if let Err(error) = &checked {
+            tracing::debug!(view = %version.name, %error, "a pushed view version is invalid");
         }
         let verdict = Arrival {
             held: true,
