@@ -36,10 +36,6 @@ fn exempt_routes() {
         RoutePermission::Exempt
     );
     assert_eq!(
-        route_permission("/api/v0/graphql/ws", &Method::GET),
-        RoutePermission::Exempt
-    );
-    assert_eq!(
         route_permission("/api/v0/batch/verify", &Method::POST),
         RoutePermission::Exempt
     );
@@ -116,20 +112,14 @@ fn all_registered_routes_return_expected_permission() {
     // rows are routes the router serves is
     // `every_listed_route_resolves_in_the_router` below.
     for row in ROUTES {
-        let methods = match &row.method {
-            Some(method) => vec![method.clone()],
-            // The one `any()` route: prove the wildcard rather than skip it.
-            None => vec![Method::GET, Method::DELETE],
-        };
-        for method in methods {
-            for candidate in mount_forms(row.path) {
-                let actual = route_permission(&candidate, &method);
-                assert_eq!(
-                    actual, row.permission,
-                    "Mismatch for {method} {candidate}: expected {:?}, got {:?}",
-                    row.permission, actual
-                );
-            }
+        let method = &row.method;
+        for candidate in mount_forms(row.path) {
+            let actual = route_permission(&candidate, method);
+            assert_eq!(
+                actual, row.permission,
+                "Mismatch for {method} {candidate}: expected {:?}, got {:?}",
+                row.permission, actual
+            );
         }
     }
 }
@@ -216,7 +206,6 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ("/openapi.json", "GET", "exempt"),
     ("/openapi.rs.json", "GET", "exempt"),
     ("/api/v0/version", "GET", "exempt"),
-    ("/api/v0/graphql/ws", "ANY", "exempt"),
     ("/api/v0/batch/verify", "POST", "exempt"),
     ("/api/v0/graphql/client-sign", "GET", "dynamic"),
     ("/api/v0/graphql", "GET", "dynamic"),
@@ -370,17 +359,10 @@ fn reviewed_permission(name: &str) -> RoutePermission {
 /// against a row: the two lists have to be the same set.
 #[test]
 fn the_table_matches_the_reviewed_permissions() {
-    let mut reviewed: BTreeSet<(&str, Option<Method>)> = BTreeSet::new();
+    let mut reviewed: BTreeSet<(&str, Method)> = BTreeSet::new();
     for (path, method, permission) in REVIEWED {
-        let method = if *method == "ANY" {
-            None
-        } else {
-            Some(Method::from_bytes(method.as_bytes()).expect("a method"))
-        };
-        let actual = match &method {
-            Some(method) => route_permission(path, method),
-            None => route_permission(path, &Method::GET),
-        };
+        let method = Method::from_bytes(method.as_bytes()).expect("a method");
+        let actual = route_permission(path, &method);
         assert_eq!(actual, reviewed_permission(permission), "{method:?} {path}");
         assert!(
             reviewed.insert((path, method.clone())),
@@ -388,7 +370,7 @@ fn the_table_matches_the_reviewed_permissions() {
         );
     }
 
-    let rows: BTreeSet<(&str, Option<Method>)> = ROUTES
+    let rows: BTreeSet<(&str, Method)> = ROUTES
         .iter()
         .map(|row| (row.path, row.method.clone()))
         .collect();

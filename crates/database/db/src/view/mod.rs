@@ -10,6 +10,7 @@ mod member_heads;
 pub(crate) mod ops;
 mod output;
 mod paged;
+pub(crate) mod sweep;
 mod switch;
 
 pub use client::ViewError;

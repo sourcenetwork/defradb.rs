@@ -1,7 +1,8 @@
 //! Definitions are content-addressed, so a change to how a definition encodes
 //! changes every collection ID that peers already share. These SDLs, between
 //! them every native CRDT type, relation kind and field flag, keep the IDs
-//! they had before custom CRDT types existed (aee81b327). `Registers` holds
+//! they had before custom CRDT types existed (aee81b327), except that
+//! `@branchable` joined the identity since (#4291). `Registers` holds
 //! the only `Blob` field, and a `Blob` field's identity carries its `@pieces`
 //! sizes, pinned here from the sizes every `Blob` field has.
 
@@ -47,9 +48,11 @@ const GOLDEN: &[(&str, &str, &str)] = &[
         "bafyreigrdu47o4gvfd6zjphfnrnwbsz43f6h7y2u7brfx7eaw2uuovd7au",
     ),
     (
+        // `@branchable` is in the identity, so this ID is not the one the
+        // schema had before a definition carried the flag (#4291).
         "Flagged",
-        "bafyreicimjcirob763amtb5woxbaz5ithv3hdagmmk3agz5ks6vgqihkye",
-        "bafyreicimjcirob763amtb5woxbaz5ithv3hdagmmk3agz5ks6vgqihkye",
+        "bafyreibtecq3glryixsoei7pmo7tz6ynbldy7g5ek5dkggvihukeswgpzq",
+        "bafyreibtecq3glryixsoei7pmo7tz6ynbldy7g5ek5dkggvihukeswgpzq",
     ),
     (
         "Author",

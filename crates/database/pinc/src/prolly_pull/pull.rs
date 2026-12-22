@@ -1,0 +1,215 @@
+//! The opener's side of a pull.
+
+use std::collections::VecDeque;
+use std::num::NonZeroUsize;
+
+use p2p::message::{decode_signed, encode_signed, ProllyNodeReply, ProllyNodeRequest};
+use p2p::transport::{PeerAddr, PeerId};
+use prolly::{Difference, Hash, Progress, RemoteWalk, Store, Tree};
+
+use super::frame::{read_frame, write_frame};
+use super::{
+    node_cid, node_hash, RootExchange, MAX_NODES_PER_REQUEST, MAX_PULL_REPLY, PULL_MESSAGE_DEADLINE,
+};
+use crate::message_signer::{verify_signed, MessageSigner};
+use crate::protocol_stream::{ProtocolRecvStream, ProtocolSendStream};
+use crate::stream_protocols::StreamProtocol;
+use crate::{Error, PincTransport, Result};
+
+/// A pull whose root request a peer answered. Dropping it unfinished resets
+/// its stream.
+pub struct Pull {
+    peer: PeerId,
+    signer: MessageSigner,
+    send: ProtocolSendStream,
+    recv: ProtocolRecvStream,
+    offered: Option<Option<Hash>>,
+    received: usize,
+}
+
+impl Pull {
+    /// Opens a pull of `protocol` to `peer`, dialing `addrs` if the two share
+    /// no connection, and asks for a root with `request`, signed as `signer`.
+    /// Returns the peer's answer and the pull, ready to walk.
+    ///
+    /// An answer that is not the peer's, signed, and well formed is taken as
+    /// no answer: the pull fails with [`Error::PullUnanswered`], so the caller
+    /// asks the next peer.
+    pub async fn open<E>(
+        transport: &PincTransport,
+        peer: &PeerId,
+        addrs: Vec<PeerAddr>,
+        protocol: &StreamProtocol,
+        signer: &MessageSigner,
+        mut request: E::Request,
+    ) -> Result<(E::Answer, Self)>
+    where
+        E: RootExchange,
+    {
+        signer.sign(&mut request)?;
+        let (send, recv) = transport
+            .open_stream(peer, addrs, protocol, encode_signed(&request)?)
+            .await?;
+        let mut pull = Self {
+            peer: peer.clone(),
+            signer: signer.clone(),
+            send,
+            recv,
+            offered: None,
+            received: 0,
+        };
+        let mut answer: E::Answer = pull.answer().await?;
+        verify_signed(peer, &mut answer).map_err(|error| pull.unanswered(error))?;
+        pull.offered = match E::offered(&answer) {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(cid)) => {
+                Some(Some(node_hash(&cid).ok_or_else(|| {
+                    pull.unanswered("its root is not a node CID")
+                })?))
+            }
+        };
+        Ok((answer, pull))
+    }
+
+    /// The root the peer offered: `None` when it serves no tree for the
+    /// request, `Some(None)` for an empty tree.
+    pub fn offered(&self) -> Option<Option<Hash>> {
+        self.offered
+    }
+
+    /// Ends the pull without walking, letting the peer go.
+    pub async fn finish(mut self) -> Result<()> {
+        self.send.finish().await
+    }
+
+    /// Starts the walk of `local`, read from `store`, against the offered
+    /// tree, holding at most `frontier` of the peer's nodes beyond the open
+    /// path (see [`RemoteWalk::new`]). Refused when the peer offered no tree:
+    /// absence is never taken as an empty tree.
+    pub async fn walk<'s, S>(
+        self,
+        store: &'s S,
+        local: &Tree,
+        frontier: NonZeroUsize,
+    ) -> Result<PullWalk<'s, S>>
+    where
+        S: Store,
+    {
+        let Some(remote) = self.offered else {
+            return Err(self.unanswered("it serves no tree for the request"));
+        };
+        let walk = RemoteWalk::new(store, local, remote, frontier).await?;
+        Ok(PullWalk { pull: self, walk })
+    }
+
+    /// How many of the peer's nodes the pull has taken.
+    pub fn nodes_received(&self) -> usize {
+        self.received
+    }
+
+    async fn answer<M>(&mut self) -> Result<M>
+    where
+        M: p2p::message::SignedMessage,
+    {
+        let frame = read_frame(&mut self.recv, MAX_PULL_REPLY, PULL_MESSAGE_DEADLINE)
+            .await
+            .map_err(|error| self.unanswered(error))?
+            .ok_or_else(|| self.unanswered("the stream ended"))?;
+        decode_signed(&frame).map_err(|error| self.unanswered(error))
+    }
+
+    /// Asks for `wanted` and hands each node to `walk`, asking again for
+    /// those a reply leaves out.
+    async fn fetch<S>(&mut self, walk: &mut RemoteWalk<'_, S>, wanted: Vec<Hash>) -> Result<()>
+    where
+        S: Store,
+    {
+        let mut wanted = VecDeque::from(wanted);
+        while !wanted.is_empty() {
+            let asked: Vec<_> = wanted
+                .iter()
+                .take(MAX_NODES_PER_REQUEST)
+                .map(node_cid)
+                .collect();
+            let count = asked.len();
+            let mut request = ProllyNodeRequest::new(asked);
+            self.signer.sign(&mut request)?;
+            write_frame(&mut self.send, &encode_signed(&request)?).await?;
+            let mut reply: ProllyNodeReply = self.answer().await?;
+            verify_signed(&self.peer, &mut reply).map_err(|error| self.unanswered(error))?;
+            if reply.nodes.is_empty() {
+                let hash = wanted.front().map(ToString::to_string).unwrap_or_default();
+                return Err(Error::PullNodeMissing {
+                    peer: self.peer.to_string(),
+                    hash,
+                });
+            }
+            if reply.nodes.len() > count {
+                return Err(self.unanswered("it sent more nodes than were asked for"));
+            }
+            for (cid, bytes) in reply.nodes {
+                if node_hash(&cid) != wanted.front().copied() {
+                    return Err(self.unanswered("it sent a node out of the order asked"));
+                }
+                if let Some(hash) = wanted.pop_front() {
+                    walk.accept(&hash, &bytes)?;
+                    self.received += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn unanswered<R>(&self, reason: R) -> Error
+    where
+        R: ToString,
+    {
+        Error::PullUnanswered {
+            peer: self.peer.to_string(),
+            reason: reason.to_string(),
+        }
+    }
+}
+
+/// A pull's walk: the differences between the local tree and the peer's,
+/// fetching the peer's nodes as the walk needs them.
+pub struct PullWalk<'s, S> {
+    pull: Pull,
+    walk: RemoteWalk<'s, S>,
+}
+
+impl<S> PullWalk<'_, S>
+where
+    S: Store,
+{
+    /// Adds differences to `out`, as [`RemoteWalk::advance`] does (`left` the
+    /// local side, `right` the peer's), fetching the nodes it waits on, until
+    /// `out` holds `page` of them or a slice of work is spent. Returns `true`
+    /// once every difference is out, after finishing the stream.
+    pub async fn next(&mut self, out: &mut Vec<Difference>, page: NonZeroUsize) -> Result<bool> {
+        loop {
+            match self.walk.advance(out, page).await? {
+                Progress::Done => {
+                    self.pull.send.finish().await?;
+                    return Ok(true);
+                }
+                Progress::Page => return Ok(false),
+                Progress::Nodes => {
+                    let wanted = self.walk.wants();
+                    if wanted.is_empty() {
+                        return Err(self.pull.unanswered(
+                            "the walk waits on a node it already asked for and never got",
+                        ));
+                    }
+                    self.pull.fetch(&mut self.walk, wanted).await?;
+                }
+            }
+        }
+    }
+
+    /// How many of the peer's nodes the pull has taken.
+    pub fn nodes_received(&self) -> usize {
+        self.pull.received
+    }
+}

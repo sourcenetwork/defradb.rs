@@ -159,4 +159,12 @@ theorem spend_exact (charges : List Nat) (remaining : Nat) : -- Start with any f
       split <;> split <;> first | omega | congr 1 <;> omega -- Compare the two totals.
     · rw [if_neg (by omega)] -- A single excessive charge already exceeds the total budget.
 
+-- handle_join reserves each request through collection, then releases it.
+-- Only the first input's rows remain when the second request is dispatched.
+theorem request_space (cap first rows second more : Nat) :
+    (first ≤ cap ∧ rows ≤ cap - first ∧ second ≤ cap - rows ∧ more ≤ cap - rows - second) ↔
+      max (first + rows) (rows + second + more) ≤ cap := by
+  rw [Nat.max_le] -- Compare the two fetch peaks, not the sum of both requests.
+  omega -- The request checks prevent truncated subtraction from admitting an oversized request.
+
 end PgGroupedJoin -- End of the receipt model.

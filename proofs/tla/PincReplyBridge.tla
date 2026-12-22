@@ -34,7 +34,8 @@
 \*
 \*   | Model             | Rust                                                      |
 \*   |-------------------|-----------------------------------------------------------|
-\*   | Arrive            | Node::token in serve.rs: ReplyTable::issue, or a reset    |
+\*   | Arrive            | Node::token in pinc/src/serve.rs:                         |
+\*   |                   | ReplyTable::issue, or a reset                             |
 \*   |                   | with RESET_BUSY when the table is full                    |
 \*   | table, deadline   | ReplyTable in reply_table.rs, REPLY_DEADLINE              |
 \*   | tok[s] = "live"   | the PincResponseToken (token.rs) the engine holds         |
