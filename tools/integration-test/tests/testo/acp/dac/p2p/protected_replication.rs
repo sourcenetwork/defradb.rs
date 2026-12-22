@@ -6,7 +6,6 @@ use integration_test::actions::{
     Request, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
-use integration_test::scenario::identity::NODE_IDENTITY_BASE;
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -14,7 +13,6 @@ use serde_json::json;
 
 const OWNER: u64 = 1;
 const RECEIVER: u64 = 1;
-const AS_RECEIVER: u64 = NODE_IDENTITY_BASE + RECEIVER;
 
 const POLICY: &str = r#"
 name: protected replication
@@ -153,7 +151,10 @@ fn a_protected_document_is_withheld_until_the_replicator_can_read_it() {
         .into(),
         WaitForSync {
             doc_id: Some(Text::reference("private")),
-            common: on("db0"),
+            common: Common {
+                capture: captures([("private_head", "/cid")]),
+                ..on("db0")
+            },
             ..Default::default()
         }
         .into(),
@@ -290,16 +291,18 @@ fn a_protected_document_is_withheld_until_the_replicator_can_read_it() {
             ..Default::default()
         }
         .into(),
+        WaitForSync {
+            doc_id: Some(Text::reference("private")),
+            cid: Some(Text::reference("private_head")),
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
         Request {
             request: Text::from(r#"query { Users(filter: {name: {_eq: "Alice"}}) { name } }"#),
             expected_data: json!({ "Users": [{ "name": "Alice" }] }),
-            common: Common {
-                eventually: Some(Eventually {
-                    timeout_millis: Some(10_000),
-                    interval_millis: Some(200),
-                }),
-                ..as_seed("db1", AS_RECEIVER)
-            },
+            common: as_seed("db1", OWNER),
             ..Default::default()
         }
         .into(),
