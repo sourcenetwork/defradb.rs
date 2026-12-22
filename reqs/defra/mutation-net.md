@@ -240,6 +240,17 @@ A refused connection that was never announced does not emit a peer-disconnected 
 
 Over pinc, after node A runs `DisconnectPeers` for node B, neither node dials the other again through peer exchange: when a third node hands A a peer list naming B, or B a list naming A, the two stay disconnected. A dial decided before the disconnect that lands after it does not reconnect them either. Each node keeps at most 4096 peers it disconnected and 4096 peers that disconnected it; past that the oldest leaves its set, is dialed and admitted again, and the node's sync status counts it.
 
+# `defra.net.pinc.hubless`: Directly connected pinc peers exchange topic messages
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["net::hubless::a_collection_subscription_delivers_a_peer_write_without_a_hub", "net::hubless::a_direct_peer_gets_an_encrypted_documents_key_without_a_hub", "net::hubless::an_unsubscribed_collection_is_not_delivered_without_a_hub"]
+
+Two pinc nodes that name no hub and hold a direct session carry their topic messages over that session. A publish goes to every connected peer and the receiver applies its subscription filter. Sending to connected peers that did not subscribe is accepted for this version. A collection subscription receives the other node's writes, and the KMS request and response deliver the key for an encrypted document. A connected peer that did not subscribe to the topic receives neither the topic's head hints nor its raw messages in its engine.
+
+A hubless node paired with a hub-backed node is unsupported: requests can reach the hub-backed side directly, but its replies leave through its hub rather than the direct session.
+
+The hubless topic peer list contains connected peers, not confirmed subscribers. A KMS request can therefore start before its key holder subscribes. It republishes during its five-second response window; if the key holder joins after that window, the attempt can return `KeyUnavailable`.
+
 # `defra.net.peers.sticky_disconnect.pinc_inbound_refused`: Over pinc, the disconnected peer cannot connect back
 
 - **Parents:** ["defra.net.peers.sticky_disconnect"]
@@ -486,6 +497,15 @@ When a synced patch numbers a field the previous version held with no ID — a p
 - **Scenarios:** ["net::sync::collection_version::migration_transform::a_synced_migration_transform_stays_attached_to_its_definition"]
 
 A migration transform registered on one node stays attached to the definition a second node syncs, so a document at the source version read through that synced definition has the destination version's transformed fields.
+
+# `defra.net.sync.branchable_definition`: A synced definition keeps `@branchable`
+
+- **Parents:** ["go.net.sync.collection_version"]
+- **Scenarios:** ["net::sync::collection_version::branchable_definition::a_peer_that_only_syncs_a_branchable_definition_holds_it_branchable"]
+
+A node that declares no SDL for a `@branchable` collection learns it from the definition block alone (`SyncCollectionVersions`), and holds it branchable once the version is activated: its collection description reads `IsBranchable: true`, and the definition block it received carries the flag whether or not the schema has a governance root. Holding it so lets the node sync that collection's history: `SyncBranchableCollection` succeeds and its collection-level `_commits` list the source's blocks, not blocks of its own.
+
+A definition block records the flag in its identity, so a `@branchable` schema's collection and version IDs differ from those of the same schema without the directive, and from the IDs this node gave that schema before it recorded the flag. Go's definition block carries no such entry at all, so its collection IDs for a `@branchable` schema differ from these; this node records the flag because a peer holding only the block cannot otherwise tell a branchable collection from a flat one.
 
 # `defra.net.sync.exact_fetch`: A DAG fetch is sent only what the receiver lacks
 
@@ -857,3 +877,30 @@ An indexed field can reuse its old entries only while its stored edits are uncha
 - **Scenarios:** ["net::parked_head_hint::a_hint_from_an_unroutable_origin_is_replayed_when_it_connects"]
 
 A collection-topic head hint relayed from a signed origin that has no direct or relayed CAR route yet is kept bounded and advisory: it creates no durable fetch obligation while the origin stays disconnected. A parked hint ages out after its TTL without a full table: an expired hint is dropped, counted as an eviction in sync status and never replayed. When the origin connects, each parked hint for it that is still retained and unexpired is replayed through the ordinary gossip path and the receiver fetches and merges the head. A full parked table evicts its oldest hint first and counts the eviction in sync status.
+
+# `defra.net.management_channel`: Who manages a node over P2P
+
+- **Parents:** ["defra.net"]
+
+A node that exposes only its P2P port is managed through another node: `defradb client p2p manage`, or `POST /api/v0/p2p/manage` and `/p2p/manage/query` on that other node, whether `defradb start` runs it or an application embeds it, relay an operation to it with a token its actor signed for the managed node's peer ID. The operations add, remove and list its replicators, P2P collections and P2P documents, and connect and disconnect its peers. A token proves only which DID signed it, and anyone can make a DID, so the managed node decides by its node ACP.
+
+# `defra.net.management_channel.nac_off`: A node without node ACP is not managed over P2P
+
+- **Parents:** ["defra.net.management_channel"]
+- **Scenarios:** ["net::manage_channel::a_node_that_never_set_up_access_control_refuses_every_actor", "net::manage_channel::disabling_access_control_closes_the_channel_to_its_owner_too"]
+
+While its node ACP was never set up or is disabled, a node outside development mode refuses every operation asked over the management channel, from every actor, the node ACP owner and the node's own identity included, with `P2P management refused: the managed node must have node access control enabled, or run in development mode`; the relaying node's HTTP API answers 403 with that text. Nothing changes on it. Its own HTTP, CLI and embedded clients are served as before. Disabling node ACP while an operation is being decided never lets it through.
+
+# `defra.net.management_channel.nac_on`: Node ACP decides who manages a node over P2P
+
+- **Parents:** ["defra.net.management_channel"]
+- **Scenarios:** ["net::manage_channel::access_control_decides_who_manages_the_node"]
+
+With node ACP enabled, an operation asked over the management channel runs only for an actor that holds the operation's node permission, as it would for that identity on the node's own API; the node's own identity holds them all. Anyone else is refused with `unauthorized`, and nothing changes.
+
+# `defra.net.management_channel.development`: A development node is managed by any actor
+
+- **Parents:** ["defra.net.management_channel"]
+- **Scenarios:** ["net::manage_channel::a_development_node_without_access_control_serves_any_actor"]
+
+A node in development mode with node ACP off serves the management channel to any actor, as its other operations are open to everyone.

@@ -15,7 +15,7 @@ use defra_core::thread_bounds::MaybeBoxFuture;
 use query::executor::{QueryRequest, QueryResponse};
 
 pub use event_bus::events;
-pub use graphql::{graphql, SubscriptionRequest};
+pub use graphql::{graphql, refused_open, SubscriptionRequest};
 
 /// One frame of a delivery stream.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,3 +55,7 @@ pub trait EventVisibility {
 #[cfg(test)]
 #[path = "../../../tests/stream/delivery.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../tests/stream/delivery_roots.rs"]
+mod root_tests;
