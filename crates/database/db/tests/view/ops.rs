@@ -166,9 +166,9 @@ fn get_inactive_is_allowed_when_no_inactive_view_is_selected() {
     .unwrap()
 }
 
-/// Refusing beats corrupting. `build_view_cache` resolves against the active
-/// schemas and matches by name, so refreshing an actually inactive version
-/// would clear the shared cache and rebuild it from the active definition.
+/// Refusing beats corrupting. A build resolves the view's active definition
+/// when it starts (`DB::run_view_builds`), so refreshing an inactive version
+/// would rebuild the view from another definition than the one asked for.
 #[test]
 fn refreshing_a_selected_inactive_view_is_refused() {
     workers::block_on(async {

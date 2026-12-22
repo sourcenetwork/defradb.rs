@@ -13,6 +13,9 @@ use regolith::sync::{Atom, Event, HopscotchMap, OnceCell};
 pub struct Ticket {
     done: Event,
     outcome: OnceCell<Result<(), String>>,
+    /// The definition (version ID) and refresh generation the build
+    /// registered under, once it has.
+    fence: OnceCell<(String, u64)>,
 }
 
 impl Ticket {
@@ -20,6 +23,7 @@ impl Ticket {
         Arc::new(Self {
             done: Event::new(),
             outcome: OnceCell::new(),
+            fence: OnceCell::new(),
         })
     }
 
@@ -32,14 +36,14 @@ impl Ticket {
         self.done.set();
     }
 
-    /// Waits for the build to end: `Ok`, or the text of the error it failed
-    /// with.
-    pub async fn outcome(&self) -> Result<(), String> {
+    /// Waits for the build to end: `Ok`, or the error it failed with.
+    pub async fn outcome(&self) -> crate::Result<()> {
         self.done.wait().await;
         self.outcome
             .get()
             .cloned()
             .unwrap_or_else(|| Err("the view build ended without an outcome".into()))
+            .map_err(crate::Error::BuildFailed)
     }
 }
 
@@ -126,6 +130,36 @@ impl BuildQueue {
         entry.expect("rcu ran its update at least once")
     }
 
+    /// Ends the running build of the view `view` at once with `reason` when
+    /// it registered under another definition or refresh generation than
+    /// `version_id` and `generation`: an activation or a patch fenced it, so
+    /// the build asked for next need not wait for it
+    /// (`defra.view.generation.latest_wins`). The fenced build goes on until
+    /// it notices; its own end changes nothing here.
+    pub fn abandon_fenced(&self, view: &str, version_id: &str, generation: u64, reason: &str) {
+        let Some(slot) = self.slots.get(view) else {
+            return;
+        };
+        let mut abandoned = None;
+        slot.rcu(|current| {
+            abandoned = current.running.clone().filter(|running| {
+                running.fence.get().is_some_and(|(version, registered)| {
+                    version != version_id || *registered != generation
+                })
+            });
+            if abandoned.is_none() {
+                return current.clone();
+            }
+            Slot {
+                running: None,
+                follow_up: current.follow_up.clone(),
+            }
+        });
+        if let Some(ticket) = abandoned {
+            ticket.finish(Err(reason.to_owned()));
+        }
+    }
+
     /// Whether a build of the view `view` runs or waits in this process.
     pub fn is_busy(&self, view: &str) -> bool {
         self.slots.get(view).is_some_and(|slot| {
@@ -174,6 +208,12 @@ impl Turn {
                 None => return,
             }
         }
+    }
+
+    /// Records the definition and refresh generation the build registered
+    /// under, which [`BuildQueue::abandon_fenced`] compares.
+    pub fn fence(&self, version_id: &str, generation: u64) {
+        let _ = self.ticket.fence.set((version_id.to_owned(), generation));
     }
 
     /// Ends the build with `outcome`, which every waiter on it receives.

@@ -209,7 +209,8 @@ impl ActiveAction {
                 other.refresh.is_some()
                     && other.collection_id == self.key.collection_id
                     && other.action == self.key.action
-                    && other.subject == self.key.subject
+                    && (other.subject == self.key.subject
+                        || self.key.action == Action::REFRESH_DATASTORE)
             })
     }
 
@@ -247,7 +248,16 @@ impl ActionExecutionLease {
             subject: subject.to_string(),
             refresh,
         };
-        if registry.active.insert_if_absent(key.clone(), ()).is_some() {
+        // A view runs one build at a time whichever definition its subject
+        // names, so another refresh claim of the collection is busy too.
+        let other_refresh = action == Action::REFRESH_DATASTORE
+            && !collection_id.is_empty()
+            && registry.active.keys().any(|other| {
+                other.collection_id.as_ref() == collection_id
+                    && other.action == action
+                    && other.subject != subject
+            });
+        if other_refresh || registry.active.insert_if_absent(key.clone(), ()).is_some() {
             return Err(Error::ActionInProgress {
                 collection_id: collection_id.to_string(),
                 action: action.value(),
@@ -269,6 +279,15 @@ impl ActionExecutionLease {
 
     pub(crate) fn subject(&self) -> &str {
         &self.claim.key.subject
+    }
+
+    /// The refresh generation a view's build registered under.
+    pub(crate) fn refresh_generation(&self) -> Option<u64> {
+        self.claim
+            .key
+            .refresh
+            .as_ref()
+            .map(|owner| owner.generation)
     }
 
     pub(super) fn forget_view_delivery(&self) {
@@ -360,7 +379,7 @@ pub(crate) async fn retire_active_refresh(
         .set(&generation_key(id), &next.to_be_bytes())
         .await?;
     systemstore.delete(&view_recovery::owner_key(id)).await?;
-    delete_action_record(systemstore, id, Action::REFRESH_DATASTORE, "").await
+    delete_refresh_records(systemstore, id).await
 }
 
 pub(crate) async fn retire_root_refresh(
@@ -369,7 +388,98 @@ pub(crate) async fn retire_root_refresh(
 ) -> Result<()> {
     systemstore.delete(&generation_key(id)).await?;
     systemstore.delete(&view_recovery::owner_key(id)).await?;
-    delete_action_record(systemstore, id, Action::REFRESH_DATASTORE, "").await
+    delete_refresh_records(systemstore, id).await
+}
+
+/// Delete every refresh record of `collection_id`, whichever definition its
+/// `Subject` names: a view lists at most one build
+/// (`defra.view.status.build_action`).
+pub(crate) async fn delete_refresh_records(
+    systemstore: &datastore::NamespaceView,
+    collection_id: &str,
+) -> Result<()> {
+    for (subject, _) in refresh_records(systemstore, collection_id).await? {
+        delete_action_record(
+            systemstore,
+            collection_id,
+            Action::REFRESH_DATASTORE,
+            &subject,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Every refresh record of `collection_id`: its subject and status.
+async fn refresh_records(
+    systemstore: &datastore::NamespaceView,
+    collection_id: &str,
+) -> Result<Vec<(String, Option<ActionStatus>)>> {
+    let mut iter = systemstore
+        .iterator(
+            IterOptions::new().with_prefix(ActionStatusKey::action_prefix(
+                collection_id,
+                Action::REFRESH_DATASTORE,
+            )),
+        )
+        .await
+        .map_err(Error::from)?;
+    let pairs = iter.collect_all().await.map_err(Error::Storage)?;
+    iter.close().await.map_err(Error::Storage)?;
+    Ok(pairs
+        .into_iter()
+        .filter_map(|pair| {
+            let key = ActionStatusKey::parse(&pair.key)?;
+            (key.action == Action::REFRESH_DATASTORE)
+                .then(|| (key.subject, decode_status(&pair.value)))
+        })
+        .collect())
+}
+
+/// Write the build record of `view` in the transaction that asks for its
+/// build: an `AddView` adding it, or an explicit transaction's
+/// `RefreshViews`. The build that runs after the commit takes the record
+/// over (`defra.view.atomic_materialization.actions`).
+pub(crate) async fn stage_view_build_record(
+    systemstore: &datastore::NamespaceView,
+    view: &schema::CollectionVersion,
+) -> Result<()> {
+    view_recovery::check_view_action_available(systemstore, &view.collection_id).await?;
+    delete_refresh_records(systemstore, &view.collection_id).await?;
+    stage_action_start(
+        systemstore,
+        &view.collection_id,
+        Action::REFRESH_DATASTORE,
+        &view.version_id,
+    )
+    .await
+}
+
+/// Drop the running record of a view whose build was asked for but has
+/// nothing to build any more (it is no longer active and stored). A failed
+/// build's record stays, and so does one a recovery batch owns.
+pub(crate) async fn drop_unbuilt_refresh_record(
+    systemstore: &datastore::NamespaceView,
+    collection_id: &str,
+) -> Result<()> {
+    if view_recovery::check_view_action_available(systemstore, collection_id)
+        .await
+        .is_err()
+    {
+        return Ok(());
+    }
+    for (subject, status) in refresh_records(systemstore, collection_id).await? {
+        if status == Some(ActionStatus::IN_PROGRESS) {
+            delete_action_record(
+                systemstore,
+                collection_id,
+                Action::REFRESH_DATASTORE,
+                &subject,
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 /// Start the durable action in the transaction that defines its work.
@@ -627,18 +737,19 @@ impl crate::database::DB {
             Arc::clone(&self.active_actions),
             &view.collection_id,
             Action::REFRESH_DATASTORE,
-            "",
+            &view.version_id,
             Some(RefreshOwner {
                 root: view.root_id,
                 generation,
                 target: RefreshTarget::View(Arc::from(view.version_id.as_str())),
             }),
         )?;
+        delete_refresh_records(systemstore, &view.collection_id).await?;
         stage_action_start(
             systemstore,
             &view.collection_id,
             Action::REFRESH_DATASTORE,
-            "",
+            &view.version_id,
         )
         .await?;
         Ok(lease)
@@ -763,10 +874,12 @@ impl crate::database::DB {
         action: Action,
         subject: &str,
     ) -> bool {
+        // A view's build names its definition as its subject, and a view runs
+        // one build at a time, so any refresh claim of the view is busy.
         self.active_actions.active.keys().any(|other| {
             other.collection_id.as_ref() == collection_id
                 && other.action == action
-                && other.subject == subject
+                && (other.subject == subject || action == Action::REFRESH_DATASTORE)
         })
     }
 
@@ -787,7 +900,7 @@ impl crate::database::DB {
     }
 
     pub fn publish_started_action(&self, lease: &ActionExecutionLease) {
-        if lease.action() == Action::REFRESH_DATASTORE && lease.subject().is_empty() {
+        if lease.action() == Action::REFRESH_DATASTORE && !lease.collection_id().is_empty() {
             // A committed start has already checked that the prior batch no longer owns this key.
             lease
                 .claim

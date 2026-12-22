@@ -26,12 +26,14 @@
 \* commits at once, so it is a behaviour of this model too.
 \*
 \* Code it models:
-\*   crates/database/db/src/txn/registry/views.rs  refresh_views_in_txn, add_view_attempt
-\*                                                 (they only record what to build at commit)
+\*   crates/database/db/src/txn/registry/views.rs  refresh_views_in_txn, add_view_attempt,
+\*                                                 stage_build_records (they write the build
+\*                                                 records and what to build at commit)
 \*   crates/database/db/src/view/builds.rs          DB::build_views_on_commit (the commit's callback
 \*                                                 hands the builds to the node), DB::build_views,
 \*                                                 DB::run_view_builds (the action and the build)
-\*   crates/database/db/src/database/action.rs     stage_view_refresh (the action record)
+\*   crates/database/db/src/database/action.rs     stage_view_refresh, stage_view_build_record
+\*                                                 (the action record)
 EXTENDS FiniteSets
 
 CONSTANTS
