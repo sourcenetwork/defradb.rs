@@ -147,7 +147,7 @@ const fn family(start: &'static [u8], entity: &'static [Part], class: Class) -> 
 /// stable as a key grows: a key still shorter than one of the longer starts
 /// falls to the shorter family, which names no entity in so few bytes (`b`
 /// names none, and `d/` needs six).
-static FAMILIES: [Family; 28] = [
+static FAMILIES: [Family; 29] = [
     // Block merge markers: decision keys, not blocks.
     family(b"bm", &[], Class::Ordinary),
     // Blocks, keyed by the CID of their bytes (`keys::BlockstoreKey`).
@@ -194,6 +194,9 @@ static FAMILIES: [Family; 28] = [
     // A view generation's entry count (`keys::ViewEntryCountKey`). The key
     // ends at the generation, so its entity is the view collection alone.
     family(b"h/vn/", &[Part::Uvarint], Class::Ordinary),
+    // A view generation's view-level tree root (`keys::ViewTreeRootKey`).
+    // Like the entry count, its entity is the view collection alone.
+    family(b"h/vp/", &[Part::Uvarint], Class::Ordinary),
     // A collection's document values, deletion markers and schema versions
     // (`keys::doc_key`, `keys::deleted_doc_key`, a collection's version key).
     family(b"d/d/", &[Part::Text], Class::Ordinary),

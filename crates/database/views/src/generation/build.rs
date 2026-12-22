@@ -220,7 +220,8 @@ fn abandoned(name: &str, reason: AbandonReason) -> Error {
 }
 
 /// Removes every row of one generation of a view: its cache rows, its
-/// position keys and its entry count.
+/// position keys, its entry count and its view-level tree's root key, after
+/// which the prolly-node reclaim drops the tree's nodes.
 pub async fn delete_generation_rows(
     headstore: &NamespaceView,
     datastore: &NamespaceView,
@@ -236,7 +237,7 @@ pub async fn delete_generation_rows(
     headstore
         .delete(&ViewEntryCountKey::new(view, generation).bytes())
         .await?;
-    Ok(())
+    crate::tree::delete_root(headstore, view, generation).await
 }
 
 async fn delete_prefix(datastore: &NamespaceView, prefix: Vec<u8>) -> Result<()> {

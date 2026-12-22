@@ -90,6 +90,13 @@ impl crate::database::DB {
                         },
                     )
                     .await?;
+                    views::tree::start(
+                        &headstore,
+                        build.view.root_id,
+                        build.generation,
+                        build.view.view_storage,
+                    )
+                    .await?;
                 }
                 Ok::<_, Error>(())
             })

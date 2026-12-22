@@ -16,7 +16,8 @@ use storage::keys::utils::decode_uvarint_ascending;
 
 /// Builds the view `name` (`view`) whole in the caller's transaction: a new
 /// `generation` holding `rows`, served from that transaction's commit, the
-/// one it replaces removed. A build inside an explicit transaction, and the
+/// one it replaces removed, with a view-level tree kept when `storage` is
+/// `Materialized`. A build inside an explicit transaction, and the
 /// build `AddView` runs, take this path; an autocommit refresh writes a page
 /// per transaction instead.
 pub async fn replace_cache_rows(
@@ -25,27 +26,31 @@ pub async fn replace_cache_rows(
     view: u32,
     name: &str,
     generation: Generation,
+    storage: schema::ViewStorage,
     rows: &[Vec<u8>],
 ) -> crate::Result<()> {
     let id = generation.id;
     generation::start_build(headstore, view, generation).await?;
+    crate::tree::start(headstore, view, id, storage).await?;
     generation::write_page(headstore, datastore, view, name, id, 0, rows).await?;
     generation::complete_build(headstore, datastore, view, name, id).await
 }
 
 /// [`replace_cache_rows`] for a Single view: `groups` are written into the
-/// new generation as a build page writes them, view blocks and position
-/// keys.
+/// new generation as a build page writes them, view blocks, position keys
+/// and, under `Materialized`, the view-level tree.
 pub async fn replace_single_groups(
     headstore: &NamespaceView,
     datastore: &NamespaceView,
     view: u32,
     name: &str,
     generation: Generation,
+    storage: schema::ViewStorage,
     groups: &[crate::single::SourceGroup],
 ) -> crate::Result<()> {
     let id = generation.id;
     generation::start_build(headstore, view, generation).await?;
+    crate::tree::start(headstore, view, id, storage).await?;
     Box::pin(crate::single::write_single_page(
         headstore, datastore, view, name, id, groups,
     ))

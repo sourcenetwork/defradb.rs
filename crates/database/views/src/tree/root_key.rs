@@ -1,0 +1,113 @@
+//! A generation's root key `h/vp/`: present only while the generation keeps
+//! a persisted tree, holding its root node's hash, or nothing for an empty
+//! tree. Every node a stored root reaches is kept by the prolly-node
+//! reclaim; removing the key lets the reclaim drop the tree's nodes.
+
+use datastore::NamespaceView;
+use prolly::Hash;
+use schema::ViewStorage;
+use storage::corekv::{IterOptions, Key};
+use storage::keys::view::ViewTreeRootKey;
+use storage::stores::prolly_nodes::node_key;
+
+use crate::error::{Error, Result};
+
+/// What a generation's root key says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersistedRoot {
+    /// The generation keeps no tree: its view is stored `MaterializedPerPull`.
+    None,
+    /// The generation keeps a tree with this root, `None` when it is empty.
+    Kept(Option<Hash>),
+}
+
+/// The root key of `generation` of the view `view`, read with a validated
+/// get: a decision on the whole tree, so an edit another transaction
+/// commits first aborts this one.
+pub async fn persisted_root(
+    headstore: &NamespaceView,
+    view: u32,
+    generation: u64,
+) -> Result<PersistedRoot> {
+    let key = ViewTreeRootKey::new(view, generation);
+    match headstore.get(&key.bytes()).await? {
+        None => Ok(PersistedRoot::None),
+        Some(bytes) => decode(&key, &bytes).map(PersistedRoot::Kept),
+    }
+}
+
+/// Starts `generation`'s tree, empty, when its view is stored
+/// `Materialized`; any other generation keeps none. Called with the build
+/// that fills the generation, in its first transaction.
+pub async fn start(
+    headstore: &NamespaceView,
+    view: u32,
+    generation: u64,
+    storage: ViewStorage,
+) -> Result<()> {
+    if storage == ViewStorage::Materialized {
+        write_root(headstore, view, generation, None).await?;
+    }
+    Ok(())
+}
+
+/// Removes the root key of every generation of the view `view`, so the
+/// reclaim drops their nodes.
+pub async fn drop_trees(headstore: &NamespaceView, view: u32) -> Result<()> {
+    let opts = IterOptions::new()
+        .with_prefix(ViewTreeRootKey::view_prefix(view))
+        .with_keys_only(true);
+    let mut iter = headstore.iterator(opts).await?;
+    let mut keys = Vec::new();
+    while let Some(pair) = iter.next().await? {
+        keys.push(pair.key.to_vec());
+    }
+    iter.close().await?;
+    for key in keys {
+        headstore.delete(&key).await?;
+    }
+    Ok(())
+}
+
+/// The encoding of the persisted node `hash` names, if the store holds it.
+pub async fn read_node(headstore: &NamespaceView, hash: &Hash) -> Result<Option<Vec<u8>>> {
+    Ok(headstore
+        .root_get(&node_key(hash))
+        .await?
+        .map(|bytes| bytes.to_vec()))
+}
+
+/// Sets `generation`'s root key to `root`.
+pub(crate) async fn write_root(
+    headstore: &NamespaceView,
+    view: u32,
+    generation: u64,
+    root: Option<Hash>,
+) -> Result<()> {
+    let value = root.map(|root| root.0.to_vec()).unwrap_or_default();
+    headstore
+        .set(&ViewTreeRootKey::new(view, generation).bytes(), &value)
+        .await?;
+    Ok(())
+}
+
+/// Removes `generation`'s root key.
+pub(crate) async fn delete_root(
+    headstore: &NamespaceView,
+    view: u32,
+    generation: u64,
+) -> Result<()> {
+    headstore
+        .delete(&ViewTreeRootKey::new(view, generation).bytes())
+        .await?;
+    Ok(())
+}
+
+fn decode(key: &ViewTreeRootKey, bytes: &[u8]) -> Result<Option<Hash>> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    Hash::from_slice(bytes)
+        .map(Some)
+        .map_err(|_| Error::CorruptTreeRoot(key.to_string()))
+}

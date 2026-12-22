@@ -196,6 +196,10 @@ name = "groupby"
 harness = false
 
 [[bench]]
+name = "view_build"
+harness = false
+
+[[bench]]
 name = "memory"
 harness = false
 

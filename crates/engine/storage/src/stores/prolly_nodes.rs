@@ -8,7 +8,10 @@
 //! [`prolly::Cached`] in front of this store, is never stale.
 //!
 //! Pending nodes and the root list commit together. Reclamation reads that
-//! same list with a validated read before deleting unmarked node keys.
+//! same list with a validated read before deleting unmarked node keys, and
+//! with it the root of every view generation's persisted view-level tree,
+//! which a view transaction writes with the tree's new nodes (`h/vp/`,
+//! [`ViewTreeRootKey`]).
 //! The `t` key family and `x/prolly-roots` are outside the namespaces
 //! traversed by namespace dump and purge operations.
 
@@ -20,9 +23,11 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use crate::corekv::{
     engine_retry_options, transact, IterOptions, MaybeSendSync, RetryAttemptFn, RetryAttemptFuture,
-    RetryAttemptValue, RetryOptions, RetryTxn, Store,
+    RetryAttemptIO, RetryAttemptValue, RetryOptions, RetryTxn, Store, TxnCallbacks,
 };
 use crate::dyn_store::DynStore;
+use crate::keys::view::ViewTreeRootKey;
+use crate::namespace::Namespace;
 use defra_core::thread_bounds::MaybeBoxFuture;
 
 mod publish;
@@ -242,12 +247,45 @@ async fn read_roots(txn: &dyn RetryTxn) -> crate::corekv::Result<Vec<Hash>> {
         .collect()
 }
 
+/// The stored live roots: the publication owner's list, and the root of
+/// every view generation's persisted view-level tree (`h/vp/`), read with a
+/// validated scan, so a view transaction that moves a root first aborts the
+/// page, and one that commits after it rewrites every node it names.
 struct StoredRoots;
 
 impl LiveRoots for StoredRoots {
     fn read<'txn>(&'txn self, txn: &'txn mut dyn RetryTxn) -> LiveRootsFuture<'txn> {
-        Box::pin(async move { read_roots(txn).await })
+        Box::pin(async move {
+            let mut roots = read_roots(txn).await?;
+            let io = txn.begin_attempt_io()?;
+            let scanned = view_tree_roots(io.as_ref(), &mut roots).await;
+            txn.finish_attempt_io(io, TxnCallbacks::default())?;
+            scanned?;
+            Ok(roots)
+        })
     }
+}
+
+/// Adds to `roots` the root of every persisted view-level tree. A key with
+/// no value is a generation whose tree is empty.
+async fn view_tree_roots(
+    io: &dyn RetryAttemptIO,
+    roots: &mut Vec<Hash>,
+) -> crate::corekv::Result<()> {
+    let prefix = [&[Namespace::Headstore.prefix()], ViewTreeRootKey::START].concat();
+    let options = IterOptions::new().with_prefix(prefix).with_validation(true);
+    let mut scan = io.iterator(options).await?;
+    let read = async {
+        while let Some(pair) = scan.next().await? {
+            if !pair.value.is_empty() {
+                roots.push(Hash::from_slice(&pair.value).map_err(node_error)?);
+            }
+        }
+        Ok(())
+    }
+    .await;
+    scan.close().await?;
+    read
 }
 
 fn node_error(error: prolly::Error) -> crate::corekv::Error {

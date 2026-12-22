@@ -17,6 +17,7 @@ mod generation {
 mod settings {
     mod directives;
     mod patches;
+    mod storage;
 }
 mod simple {
     mod downsample_background;

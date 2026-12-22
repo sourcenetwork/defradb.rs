@@ -43,10 +43,12 @@ We prove two halves.
 The Rust this models. Existing: the `i64` counter operand and its folds in
 `crates/engine/storage/src/backends/regolith/merge/mod.rs` (`counter_i64`,
 `add_legacy`, `DefraMergeOperator::partial_merge`,
-`DefraMergeOperator::full_merge`). Planned (#3647, "Local group state"): the
-`h/vs/` split count and `d/vn/` entry count keys, written by the
-serving-the-winner step in `crates/database/db/src/view/` (planned
-`serve_winner`).
+`DefraMergeOperator::full_merge`). The `h/vn/` entry count
+(`crates/engine/storage/src/keys/view/entry_count.rs` `ViewEntryCountKey`),
+moved by the serving-the-winner step,
+`crates/database/views/src/single/winner.rs` `serve_winner`, by one operand of
+the keys it puts less the keys it deletes. Planned (#3647, "Local group
+state"): the `h/vs/` split count.
 -/
 
 namespace ViewCounters

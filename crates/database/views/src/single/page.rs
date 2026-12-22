@@ -16,6 +16,7 @@ use super::group::SourceGroup;
 use super::winner::{choose_head, serve_winner, Head, Served};
 use crate::error::{Error, Result};
 use crate::generation::{self, Generation, PAGE_MAX_BYTES, PAGE_MAX_ROWS};
+use crate::tree::TreeEdits;
 
 /// The pages `groups` are written in: bounded by rows and by bytes as a
 /// row page is, a group never split, each page holding at least one group.
@@ -44,9 +45,10 @@ pub fn single_pages(groups: &[SourceGroup]) -> Vec<Range<usize>> {
 }
 
 /// Writes `groups` into `generation`, the build of view `name` (`view`)
-/// that must still be running: each group's version, its head key, and the
-/// position keys of the version it serves. A Single view writes no cache
-/// rows: its reads come from the position keys.
+/// that must still be running: each group's version, its head key, the
+/// position keys of the version it serves, and the generation's
+/// view-level tree edited to match, when it keeps one. A Single view writes
+/// no cache rows: its reads come from the position keys.
 ///
 /// When the view serves another generation of the same definition, a group
 /// whose current head has the member root the build computes keeps that
@@ -80,9 +82,11 @@ pub async fn write_single_page(
         earlier,
         definition,
     };
+    let mut tree = TreeEdits::new();
     for group in groups {
-        Box::pin(target.write_group(group)).await?;
+        Box::pin(target.write_group(group, &mut tree)).await?;
     }
+    tree.apply(headstore, view, generation).await?;
     Ok(())
 }
 
@@ -102,7 +106,7 @@ impl Target<'_> {
     /// Writes one group: its version or the heads it keeps, then the
     /// serving-the-winner step. The generation is new to the build and holds
     /// no heads for the group yet, so the step starts from serving nothing.
-    async fn write_group(&self, group: &SourceGroup) -> Result<()> {
+    async fn write_group(&self, group: &SourceGroup, tree: &mut TreeEdits) -> Result<()> {
         let grouping_id = group.grouping_id().0;
         let members = group.member_tree().await?;
         let current = match self.earlier {
@@ -158,6 +162,7 @@ impl Target<'_> {
             grouping_id,
             None,
             Some(&served),
+            tree,
         )
         .await
     }

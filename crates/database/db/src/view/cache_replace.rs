@@ -52,6 +52,7 @@ impl RetryAttemptFn for ReplaceViewCache {
                 self.collection_id,
                 &self.version_id,
                 generation,
+                schema::ViewStorage::Materialized,
                 &self.rows,
             )
             .await

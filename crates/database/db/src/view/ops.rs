@@ -356,6 +356,7 @@ impl crate::database::DB {
                     collection.root_id,
                     &collection.name,
                     generation,
+                    collection.view_storage,
                     &rows,
                 )
                 .await?
@@ -367,6 +368,7 @@ impl crate::database::DB {
                     collection.root_id,
                     &collection.name,
                     generation,
+                    collection.view_storage,
                     &groups,
                 )
                 .await?
