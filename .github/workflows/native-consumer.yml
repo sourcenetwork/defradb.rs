@@ -217,6 +217,9 @@ jobs:
           # The key includes the pinned vera.rs lockfile, so main saves its own;
           # the two profiles of the nightly share one key.
           save: ${{ github.ref == 'refs/heads/main' && matrix.profile == 'release' }}
+          # Its own group keeps the main-only prune of the default lockfile
+          # set from deleting this set's entry.
+          cache-group: native-consumer
           lockfiles: |
             Cargo.lock
             .native/vera/Cargo.lock
