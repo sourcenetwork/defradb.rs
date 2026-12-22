@@ -316,13 +316,7 @@ pub(super) async fn check_nac_scoped(
 pub(super) fn convert_variables(
     variables: &Option<JsonValue>,
 ) -> Option<RapidHashMap<String, JsonValue>> {
-    variables.as_ref().and_then(|v| {
-        if let JsonValue::Object(map) = v {
-            Some(map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        } else {
-            None // Non-object variables are ignored (invalid per GraphQL spec)
-        }
-    })
+    crate::subscription::variables_to_map(variables.as_ref())
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -700,14 +694,7 @@ impl QueryExecutor for QueryRunner {
         variables: Option<&serde_json::Value>,
         operation_name: Option<&str>,
     ) -> crate::Result<()> {
-        let vars = variables.and_then(|value| match value {
-            serde_json::Value::Object(map) => Some(
-                map.iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect::<RapidHashMap<String, serde_json::Value>>(),
-            ),
-            _ => None,
-        });
+        let vars = crate::subscription::variables_to_map(variables);
         let checks = match crate::query_parse::parse_request_with_limits(
             query,
             vars.as_ref(),

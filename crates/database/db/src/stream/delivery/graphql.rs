@@ -7,9 +7,9 @@ use futures::Stream;
 use identity::Did;
 use query::executor::{QueryRequest, QueryResponse, QueryResponseError};
 use query::subscription::{
-    open_failure, response_has_data, subscription_accepts_collection, subscription_accepts_doc_id,
-    subscription_accepts_origin, subscription_doc_ids_with_limits,
-    subscription_to_scoped_query_with_limits, validate_subscription_with_limits, OpenFailure,
+    open_failure, refuse_subscription_text, response_has_data, subscription_accepts_collection,
+    subscription_accepts_doc_id, subscription_accepts_origin, subscription_doc_ids_with_limits,
+    subscription_to_scoped_query_with_limits, OpenFailure,
 };
 use query::QueryLimits;
 
@@ -58,16 +58,43 @@ impl SubscriptionRequest {
     }
 }
 
+/// The frames that answer the subscription `query` when its text is refused
+/// (an unsupported root shape, a fragment chain nested too deep), or `None`
+/// when it may open. This
+/// needs no node state, so a caller asks it first, before it decides the
+/// request's access, subscribes to update events or looks anything up: the
+/// refusal sends its [`DeliveryFrame::Error`] then completes, without a query.
+/// What only a query can refuse (a missing collection, a filter naming an
+/// unknown field) is refused by the open query [`graphql`] runs.
+pub fn refused_open(
+    query: &str,
+    variables: Option<&serde_json::Value>,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> Option<impl Stream<Item = DeliveryFrame<QueryResponse>>> {
+    refuse_subscription_text(query, variables, operation_name, limits)
+        .err()
+        .map(|error| {
+            futures::stream::iter([
+                DeliveryFrame::Error(QueryResponse::error(QueryResponseError::from_query_error(
+                    error,
+                ))),
+                DeliveryFrame::Complete,
+            ])
+        })
+}
+
 /// Deliver `request` from `subscription`, which the caller subscribed to
 /// update events before it calls this, so no update committed after the
-/// subscription was registered is lost. Each update runs the subscription
+/// subscription was registered is lost. Dropping `subscription`, as the stream
+/// ending or its consumer going away does, takes it off the bus. The caller
+/// has asked [`refused_open`] first. Each update runs the subscription
 /// scoped to the changed document through `queries`, unless the update
 /// carries the subscriber's own origin tag or comes from a collection other
 /// than [`SubscriptionRequest::collection_id`]: those are skipped before any
 /// query.
 ///
-/// Unsupported root shapes send an error without invoking a query. Otherwise
-/// the request first runs once as a plain request: one it refuses as invalid
+/// The request first runs once as a plain request: one it refuses as invalid
 /// (a filter naming an unknown field) sends its [`DeliveryFrame::Error`] and
 /// completes; one that passes, or fails for a reason that may pass later,
 /// sends [`DeliveryFrame::Ready`]. A lost update ends the results with
@@ -97,14 +124,7 @@ where
     async_stream::stream! {
         let mut closing = std::pin::pin!(closing);
         let open = async {
-            match validate_subscription_with_limits(
-                &request.query,
-                request.operation_name.as_deref(),
-                request.limits,
-            ) {
-                Ok(()) => queries.run(request.request(request.query.clone())).await,
-                Err(error) => QueryResponse::error(QueryResponseError::from_query_error(error)),
-            }
+            queries.run(request.request(request.query.clone())).await
         };
         let ready = match unless_closing(closing.as_mut(), open).await {
             None => false,

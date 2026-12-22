@@ -11,16 +11,23 @@ use tower::ServiceExt;
 fn semantic_root_errors_keep_the_selected_subscription_on_sse() {
     edge::testing::edge()
         .block_on(async {
+            // A refused open answers before it subscribes: it leaves no
+            // subscriber on the bus.
+            let bus = Arc::new(ChannelBus::new());
             for (query, operation_name) in [
                 ("subscription { _join { label } }", None),
                 (
                     "query Read { Doc { label } } subscription Watch { _join { label } }",
                     Some("Watch"),
                 ),
+                (
+                    "subscription Watch { Doc { label } } subscription Bad { _join { label } }",
+                    Some("Watch"),
+                ),
             ] {
                 let state =
                     AppStateBuilder::new(Arc::new(MockQueryExecutor::new()), edge::testing::edge())
-                        .with_event_bus(Arc::new(ChannelBus::new()))
+                        .with_event_bus(bus.clone())
                         .build();
                 let response = defra_http::create_router_with_state(state)
                     .oneshot(
@@ -59,6 +66,7 @@ fn semantic_root_errors_keep_the_selected_subscription_on_sse() {
                     body["errors"][0]["message"],
                     "Cannot query field \"_join\" on type \"Subscription\".",
                 );
+                assert_eq!(bus.subscriber_count(), 0);
             }
         })
         .unwrap();

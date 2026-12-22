@@ -1,7 +1,7 @@
 /-!
 The root walker borrows fields, expands each named fragment once, and caches
-the longest named-spread suffix. Reusing a fragment must still check the
-new path's depth. Only a successful singleton is cloned for event scoping.
+the longest named-spread suffix and root count. Reusing a fragment must still
+check the new path's depth and count its roots again. Only a successful singleton is cloned for event scoping.
 Rust: subscription/root_fields.rs collect_root_fields and single_root_field;
 subscription.rs scope_root_selection; operation_kind.rs selects transport.
 -/
@@ -20,12 +20,12 @@ theorem child_is_covered (previous child : Nat) :
     child + 1 ≤ includeChild previous child := by
   -- Taking the maximum cannot shorten the child path.
   exact Nat.le_max_right _ _
--- Memo hits leave the once-expanded AST field list unchanged.
-def reuse (fields : List Nat) : List Nat := fields
--- Repeated references neither duplicate roots nor change their first order.
-theorem reuse_preserves_roots (fields : List Nat) : reuse fields = fields := by
-  -- Reuse performs only a depth check, not another field expansion.
-  rfl
+-- A memo hit adds the cached root count of the fragment to the running count.
+def reuse (counted cached : Nat) : Nat := counted + cached
+-- A repeated reference counts the fragment's roots again, as the parser does.
+theorem reuse_counts_each_path (roots : Nat) : reuse roots roots = 2 * roots := by
+  -- Two equal summands are twice the summand.
+  simp [reuse, Nat.two_mul]
 -- Each reference either reuses its memo slot or expands and records a new one.
 def expansions (requests completed : List Nat) : Nat :=
   match requests with

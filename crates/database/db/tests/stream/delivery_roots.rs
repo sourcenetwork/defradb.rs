@@ -1,20 +1,10 @@
-use events::{Bus, ChannelBus, EventName};
-use futures::{future::pending, StreamExt};
-use query::executor::{QueryRequest, QueryResponse};
+use futures::StreamExt;
 
-use super::{graphql, DeliveryFrame, DeliveryQuery, SubscriptionRequest};
-use defra_core::thread_bounds::MaybeBoxFuture;
-
-struct UnexpectedQuery;
-
-impl DeliveryQuery for UnexpectedQuery {
-    fn run(&self, _: QueryRequest) -> MaybeBoxFuture<'_, QueryResponse> {
-        panic!("an unsupported root must be refused before query execution")
-    }
-}
+use super::{refused_open, DeliveryFrame};
+use query::QueryLimits;
 
 #[test]
-fn unsupported_roots_send_one_graphql_error_then_complete_without_a_query() {
+fn unsupported_roots_are_refused_with_one_graphql_error_then_complete() {
     workers::block_on(async {
         for (root, query) in [
             ("COUNT", "subscription { COUNT(User: {}) }"),
@@ -23,25 +13,15 @@ fn unsupported_roots_send_one_graphql_error_then_complete_without_a_query() {
                 "encrypted_User",
                 "subscription { encrypted_User { docIDs } }",
             ),
+            (
+                "COUNT",
+                "subscription Watch { User { name } } subscription Bad { COUNT(User: {}) }",
+            ),
         ] {
-            let bus = ChannelBus::new();
-            let events = bus.subscribe_closing_on_overflow(&[EventName::Update]);
-            let frames = graphql(
-                events,
-                SubscriptionRequest {
-                    query: query.into(),
-                    operation_name: None,
-                    variables: None,
-                    identity: None,
-                    context: Default::default(),
-                    limits: Default::default(),
-                    collection_id: None,
-                },
-                pending(),
-                UnexpectedQuery,
-            )
-            .collect::<Vec<_>>()
-            .await;
+            let frames = refused_open(query, None, None, QueryLimits::default())
+                .unwrap_or_else(|| panic!("{root} must be refused"))
+                .collect::<Vec<_>>()
+                .await;
             let [DeliveryFrame::Error(response), DeliveryFrame::Complete] = frames.as_slice()
             else {
                 panic!("unexpected frames for {root}: {frames:?}");
@@ -55,4 +35,15 @@ fn unsupported_roots_send_one_graphql_error_then_complete_without_a_query() {
         }
     })
     .unwrap();
+}
+
+#[test]
+fn a_supported_root_is_not_refused() {
+    assert!(refused_open(
+        "subscription { User { name } }",
+        None,
+        None,
+        QueryLimits::default()
+    )
+    .is_none());
 }

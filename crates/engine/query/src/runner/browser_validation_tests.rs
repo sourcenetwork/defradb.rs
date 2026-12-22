@@ -7,7 +7,7 @@ use crate::executor::{QueryExecutor, QueryRequest};
 use crate::test_utils::MockFetcher;
 use crate::{limits::QueryLimits, StaticCollectionProvider};
 
-fn runner() -> QueryRunner<MockFetcher> {
+fn runner() -> QueryRunner {
     QueryRunner::with_provider(
         MockFetcher::new(),
         Arc::new(StaticCollectionProvider::new(vec![

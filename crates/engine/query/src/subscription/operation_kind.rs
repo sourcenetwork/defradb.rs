@@ -12,7 +12,6 @@ pub fn selected_operation_is_subscription_with_limits(
     let Ok(document) = graphql_parser::parse_query::<String>(query) else {
         return false;
     };
-    let document = document.into_static();
     let mut selected = None;
     for definition in &document.definitions {
         let Definition::Operation(operation) = definition else {
@@ -31,18 +30,33 @@ pub fn selected_operation_is_subscription_with_limits(
             return false;
         }
     }
-    let Some(OperationDefinition::Subscription(subscription)) = selected else {
+    if !matches!(selected, Some(OperationDefinition::Subscription(_))) {
         return false;
-    };
+    }
     if crate::query_parse::check_fragment_cycles(&document.definitions).is_err() {
         return false;
     }
-    super::single_root_field(
-        &subscription.selection_set,
-        &super::fragment_map(&document.definitions),
-        limits.max_fragment_nesting,
-    )
-    .is_ok()
+    // The open refuses the whole document, as the parser does, so one
+    // subscription of the wrong arity, selected or not, keeps the request on
+    // the plain path with its root-count error.
+    let fragments = super::fragment_map(&document.definitions);
+    document
+        .definitions
+        .iter()
+        .filter_map(|definition| match definition {
+            Definition::Operation(OperationDefinition::Subscription(subscription)) => {
+                Some(subscription)
+            }
+            _ => None,
+        })
+        .all(|subscription| {
+            super::single_root_field(
+                &subscription.selection_set,
+                &fragments,
+                limits.max_fragment_nesting,
+            )
+            .is_ok()
+        })
 }
 
 #[cfg(test)]

@@ -4,13 +4,14 @@ use std::convert::Infallible;
 
 use axum::{
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    http::HeaderMap,
     response::{
         sse::{Event, Sse},
         IntoResponse, Response,
     },
     Json,
 };
+use futures::future::Either;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
 
@@ -74,9 +75,6 @@ pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> crate::Re
             .iter()
             .find(|s| s.is_encrypted)
             .map(|select| select.collection_name.as_str()),
-        ParsedOperation::Subscription { select, .. } => select
-            .is_encrypted
-            .then_some(select.collection_name.as_str()),
         ParsedOperation::Export(plan) => plan.encrypted_collection(),
         _ => None,
     };
@@ -273,7 +271,6 @@ pub async fn graphql_get(
         context: Default::default(),
         parsed: None,
         filter_origin: Default::default(),
-        known_inputs: None,
     };
 
     let response = execute_with_context(&state, &identity, request).await;
@@ -343,16 +340,6 @@ pub async fn graphql_transactional(
             state.query_limits,
         );
     if subscription && wants_sse(&headers) {
-        state
-            .executor
-            .check_subscription_access_as(
-                &identity.context(),
-                &request.query,
-                request.variables.as_ref(),
-                request.operation_name.as_deref(),
-            )
-            .await
-            .map_err(|error| http_error_from_backend_message(error.to_string()))?;
         return graphql_sse(state, identity, request)
             .await
             .map(|sse| sse.into_response());
@@ -369,7 +356,6 @@ pub async fn graphql_transactional(
         context: Default::default(),
         parsed: None,
         filter_origin: Default::default(),
-        known_inputs: None,
     };
 
     // Check for transaction ID in header first (Go-compatible), then body
@@ -446,11 +432,32 @@ async fn graphql_sse(
     identity: ExtractIdentity,
     request: TransactionalQueryRequest,
 ) -> crate::Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>> {
+    // The text's refusal is a fact of the schema, not of the caller's access
+    // or the node's state, so it is answered first, as Go does: before the
+    // access check, which has no root to scope for an unsupported one, and
+    // before anything subscribes.
+    if let Some(refusal) = delivery::refused_open(
+        &request.query,
+        request.variables.as_ref(),
+        request.operation_name.as_deref(),
+        state.query_limits,
+    ) {
+        return Ok(sse(Either::Left(refusal)));
+    }
+    state
+        .executor
+        .check_subscription_access_as(
+            &identity.context(),
+            &request.query,
+            request.variables.as_ref(),
+            request.operation_name.as_deref(),
+        )
+        .await
+        .map_err(|error| http_error_from_backend_message(error.to_string()))?;
     let event_bus = state.event_bus.as_ref().ok_or_else(|| {
         HttpError::ServiceUnavailable("event bus is not available for subscriptions".to_string())
     })?;
 
-    let subscription = event_bus.subscribe_closing_on_overflow(&[events::EventName::Update]);
     let did = identity.did().cloned();
     let acting_did = did.as_ref().map(|d| d.as_str().to_string());
     // Every per-event query presents the subscriber's bearer; the delivery
@@ -478,6 +485,9 @@ async fn graphql_sse(
         limits: state.query_limits,
         collection_id,
     };
+    // Subscribed only now: the stream owns the handle, so a refusal by the
+    // open query or a client that goes away drops it and leaves the bus.
+    let subscription = event_bus.subscribe_closing_on_overflow(&[events::EventName::Update]);
     let closing = state.edge.closing();
     // Signing configuration is fixed; authorization is resolved for each event.
     let queries = SubscriberQueries {
@@ -486,12 +496,12 @@ async fn graphql_sse(
         state,
         identity,
     };
-    Ok(sse(delivery::graphql(
+    Ok(sse(Either::Right(delivery::graphql(
         subscription,
         subscriber,
         closing,
         queries,
-    )))
+    ))))
 }
 
 /// The stable ID of the collection a subscription's plain root selection
@@ -550,17 +560,6 @@ impl DeliveryQuery for SubscriberQueries {
             .await
         })
     }
-}
-
-/// GraphQL WebSocket handler for subscriptions.
-///
-/// Subscriptions over WebSocket are not yet implemented.
-/// This handler returns 501 Not Implemented.
-pub async fn graphql_ws_handler() -> impl IntoResponse {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        "GraphQL subscriptions over WebSocket are not yet implemented",
-    )
 }
 
 #[cfg(test)]

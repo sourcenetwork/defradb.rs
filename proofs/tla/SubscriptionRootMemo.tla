@@ -1,6 +1,7 @@
 ----------------------- MODULE SubscriptionRootMemo -----------------------
 \* Two root paths reach the same fragment: first shallow, then equally or
-\* more deeply. Its AST is visited once, but every path checks its suffix.
+\* more deeply. Its AST is visited once, but every path checks its suffix and
+\* counts its roots again, as the query parser's expansion does.
 \* Rust: subscription/root_fields.rs collect_root_fields and single_root_field;
 \* subscription.rs scope_root_selection, operation_kind.rs transport routing.
 EXTENDS Naturals, Sequences
@@ -18,7 +19,8 @@ Visit == /\ step < 2 /\ ~refused
             /\ refused' = IF step = 1 /\ Bypass = "suffix" THEN FALSE
                           ELSE depth + suffix > limit
             /\ expanded' = expanded + IF step = 0 \/ Bypass = "memo" THEN 1 ELSE 0
-            /\ count' = count + IF step = 0 \/ Bypass = "dedup" THEN roots ELSE 0
+            \* A memo hit adds the fragment's roots again; the dedup bug adds nothing.
+            /\ count' = count + IF step = 0 \/ Bypass /= "dedup" THEN roots ELSE 0
          /\ step' = step + 1 /\ UNCHANGED <<suffix, later, limit, roots, clones>>
 \* Only event scoping owns a field, and only after a singleton success.
 Finish == /\ step = 2 /\ step' = 3
@@ -28,10 +30,10 @@ Finish == /\ step = 2 /\ step' = 3
 Spec == Init /\ [][Visit \/ Finish]_<<suffix, later, limit, roots, step, expanded, count, clones, refused>>
 \* Repeated DAG edges cannot expand the same fragment AST twice.
 BoundedWork == expanded <= 1
-\* Successful reuse does not duplicate any field AST node.
-CountOnce == step >= 2 /\ ~refused => count = roots
+\* Every path to the fragment counts its roots, so routing agrees with the parser.
+CountEveryPath == step >= 2 /\ ~refused => count = 2 * roots
 \* The later path still observes the named-spread budget.
 CachedDepth == step >= 2 /\ ~refused => later + suffix <= limit
-\* A rejected multi-root selection never clones its payloads.
+\* A rejected multi-root selection never clones its payloads (two paths always repeat).
 CloneSingleton == clones <= 1
 =============================================================================

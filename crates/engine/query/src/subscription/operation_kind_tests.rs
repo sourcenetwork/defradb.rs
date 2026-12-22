@@ -69,6 +69,10 @@ fn routing_honors_fragment_cycles_and_the_nodes_nesting_limit() {
         "subscription { ...Loop } fragment Loop on Subscription { ...Loop }",
         None,
     ));
+    assert!(!routes_to_stream(
+        "subscription { Doc { ...A } } fragment A on Doc { ...B } fragment B on Doc { ...A }",
+        None,
+    ));
     let document = "subscription { ...Outer } fragment Outer on Subscription { ...Inner } fragment Inner on Subscription { Doc { label } }";
     assert!(routes_to_stream(document, None));
     assert!(!selected_operation_is_subscription_with_limits(
@@ -116,26 +120,29 @@ fn nested_fragment_depth_is_checked_after_routing() {
 }
 
 #[test]
-fn repeated_root_spreads_keep_stream_routing_and_shared_suffix_depth() {
+fn repeated_root_spreads_count_every_repeat_like_the_parser() {
     assert!(routes_to_stream(
+        "subscription { ...F } fragment F on Subscription { Doc { label } }",
+        None,
+    ));
+    assert!(!routes_to_stream(
         "subscription { ...F ...F } fragment F on Subscription { Doc { label } }",
         None,
     ));
-    let query = "subscription { ...Shared ...Outer } fragment Shared on Subscription { ...Leaf } fragment Leaf on Subscription { Doc { label } } fragment Outer on Subscription { ...Shared }";
-    assert!(!selected_operation_is_subscription_with_limits(
-        query,
+    assert!(!routes_to_stream(
+        "subscription { Doc { label } Doc { label } }",
         None,
-        crate::QueryLimits {
-            max_fragment_nesting: 2,
-            ..Default::default()
-        },
     ));
-    assert!(selected_operation_is_subscription_with_limits(
-        query,
-        None,
-        crate::QueryLimits {
-            max_fragment_nesting: 3,
-            ..Default::default()
-        },
+}
+
+#[test]
+fn a_subscription_of_the_wrong_arity_keeps_the_whole_document_on_the_plain_path() {
+    let document =
+        "subscription Watch { Doc { label } } subscription Bad { Doc { label } Other { label } }";
+    assert!(!routes_to_stream(document, Some("Watch")));
+    assert!(!routes_to_stream(document, Some("Bad")));
+    assert!(routes_to_stream(
+        "subscription Watch { Doc { label } } subscription Other { Other { label } }",
+        Some("Watch"),
     ));
 }

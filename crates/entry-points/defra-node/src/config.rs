@@ -228,7 +228,7 @@ pub enum TransportConfig {
 }
 
 /// The pinc transport's configuration: direct connections, and topics through
-/// the hubs it names.
+/// the hubs it names or directly over those connections when it names none.
 #[cfg(feature = "p2p")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PincConfig {
@@ -257,7 +257,7 @@ pub struct PincConfig {
     pub block_sync_timeout: std::time::Duration,
     /// The pinc hubs topics run through, as `<peer id>@<udp address>`, or
     /// with one stream carrier address (`tcp://`, `ws://`, `wss://`). With
-    /// none, gossip and the KMS key exchange reach no one.
+    /// none, gossip and the KMS key exchange go directly to connected peers.
     pub hubs: Vec<String>,
     /// The certificate the node trusts besides the system's roots when it
     /// dials a `wss://` hub carrier, as a PEM path.
@@ -484,6 +484,8 @@ pub struct NodeConfig {
     pub compiled_query_cache_bytes: Option<u64>,
     /// Telling peers the query shapes compiled and preparing theirs; `None` keeps it on.
     pub compiled_query_sharing: Option<bool>,
+    /// The gate every compiled-query round passes before it runs.
+    pub compiled_query_gate: Option<CompiledQueryGateHandle>,
     /// The embedder's check on replicated documents; `None` keeps them all.
     pub replication_filter: Option<ReplicationFilterHandle>,
     /// The gate index backfills pass before each batch; `None` holds none.
@@ -619,6 +621,24 @@ impl std::fmt::Debug for ReplicationFilterHandle {
 }
 
 impl PartialEq for ReplicationFilterHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// A [`db::compiled_queries::CompiledQueryGate`] the node was built with, compared by identity.
+#[derive(Clone)]
+pub struct CompiledQueryGateHandle(pub Arc<dyn db::compiled_queries::CompiledQueryGate>);
+
+impl std::fmt::Debug for CompiledQueryGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CompiledQueryGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CompiledQueryGateHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

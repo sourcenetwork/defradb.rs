@@ -12,15 +12,51 @@ fn multiple_root_subscriptions_keep_plain_json_transport() {
         ("subscription { ...Fields } fragment Fields on Subscription { Doc { label } Other { label } }", None),
         ("subscription { ... on Subscription { Doc { label } Other { label } } }", None),
         ("query Read { Doc { label } } subscription Watch { Doc { label } Other { label } }", Some("Watch")),
+        // The open refuses the whole document, so a subscription of the wrong
+        // arity that the request does not select still keeps it plain.
+        ("subscription Watch { Doc { label } } subscription Bad { Doc { label } Other { label } }", Some("Watch")),
     ];
     scenario(
         integration_test::scenario_id!(),
+        RUST_CLIENTS,
         cases.map(|(query, operation)| SubscriptionRequest {
             request: Some(query.into()),
             expected_http_error: Some(SubscriptionHttpError {
                 operation_name: operation.map(str::to_owned),
                 transport: SubscriptionTransport::Json,
                 message: "parse error: subscription must have exactly one root field".into(),
+            }),
+            ..Default::default()
+        }),
+    )
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.roots")]
+fn several_roots_with_an_unsupported_field_report_its_error_on_plain_json() {
+    let cases = [
+        "subscription { _join { label } Other { label } }",
+        "subscription { Other { label } SIMILARITY { label } }",
+        "subscription { ...F ...F } fragment F on Subscription { _join { label } }",
+    ];
+    scenario(
+        integration_test::scenario_id!(),
+        // Go streams these over SSE with the same field error.
+        RUST_CLIENTS,
+        cases.map(|query| SubscriptionRequest {
+            request: Some(query.into()),
+            expected_http_error: Some(SubscriptionHttpError {
+                operation_name: None,
+                transport: SubscriptionTransport::Json,
+                message: format!(
+                    "Cannot query field \"{}\" on type \"Subscription\".",
+                    if query.contains("SIMILARITY") {
+                        "SIMILARITY"
+                    } else {
+                        "_join"
+                    }
+                ),
             }),
             ..Default::default()
         }),
@@ -44,6 +80,7 @@ fn root_fragment_cycle_and_budget_errors_keep_plain_json_transport() {
     ));
     scenario(
         integration_test::scenario_id!(),
+        RUST_CLIENTS,
         [
             (
                 "subscription { ...Loop } fragment Loop on Subscription { ...Loop }".into(),
@@ -81,6 +118,7 @@ fn inline_depth_and_missing_roots_keep_sse_error_responses() {
     );
     scenario(
         integration_test::scenario_id!(),
+        SHARED_CLIENTS,
         [
             (deep, "_join"),
             ("subscription { _nope { label } }".into(), "_nope"),
@@ -112,6 +150,7 @@ fn nested_fragment_budget_errors_stay_on_sse() {
     document.push_str(&format!(" fragment F{limit} on Doc {{ label }}"));
     scenario(
         integration_test::scenario_id!(),
+        RUST_CLIENTS,
         [SubscriptionRequest {
             request: Some(document.into()),
             expected_http_error: Some(SubscriptionHttpError {
@@ -127,7 +166,7 @@ fn nested_fragment_budget_errors_stay_on_sse() {
 
 #[test]
 #[mantra_macros::req_test("defra.events.subscription.roots")]
-fn repeated_root_fragments_keep_sse_transport() {
+fn repeated_root_fragments_keep_plain_json_transport() {
     let mut dag = "subscription { ...F0 ...F0 }".to_owned();
     for level in 0..8 {
         dag.push_str(&format!(
@@ -136,23 +175,34 @@ fn repeated_root_fragments_keep_sse_transport() {
             level + 1,
         ));
     }
-    dag.push_str(" fragment F8 on Subscription { _nope { label } }");
+    dag.push_str(" fragment F8 on Subscription { Doc { label } }");
     scenario(
         integration_test::scenario_id!(),
-        [SubscriptionRequest {
-            request: Some(dag.into()),
+        // Go merges fields sharing a response key, so only the Rust parser counts the repeats.
+        RUST_CLIENTS,
+        [
+            "subscription { ...F ...F } fragment F on Subscription { Doc { label } }".to_owned(),
+            dag,
+        ]
+        .map(|query| SubscriptionRequest {
+            request: Some(query.into()),
             expected_http_error: Some(SubscriptionHttpError {
                 operation_name: None,
-                transport: SubscriptionTransport::Sse,
-                message: "Cannot query field \"_nope\" on type \"Subscription\".".into(),
+                transport: SubscriptionTransport::Json,
+                message: "parse error: subscription must have exactly one root field".into(),
             }),
             ..Default::default()
-        }],
+        }),
     )
     .execute();
 }
 
-fn scenario<I>(id: &'static str, requests: I) -> TestCase
+/// Go streams these over SSE, or reports its own budgets, so only the bare
+/// `Subscription` field error over SSE is a contract both servers share.
+const SHARED_CLIENTS: &[ClientType] = &[ClientType::RustHttp, ClientType::GoHttp];
+const RUST_CLIENTS: &[ClientType] = &[ClientType::RustHttp];
+
+fn scenario<I>(id: &'static str, clients: &'static [ClientType], requests: I) -> TestCase
 where
     I: IntoIterator<Item = SubscriptionRequest>,
 {
@@ -164,7 +214,7 @@ where
     actions.extend(requests.into_iter().map(Actions::from));
     TestCase {
         id,
-        client_types: Some(&[ClientType::RustHttp]),
+        client_types: Some(clients),
         ..TestCase::from_actions(actions)
     }
 }

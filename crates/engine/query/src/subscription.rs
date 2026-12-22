@@ -20,9 +20,11 @@ use crate::{QueryLimits, QueryResponse};
 mod operation_kind;
 mod root_fields;
 pub use operation_kind::selected_operation_is_subscription_with_limits;
+pub(crate) use root_fields::check_subscription_root;
 use root_fields::single_root_field;
 
-type FragmentMap<'a> = RapidHashMap<String, &'a FragmentDefinition<'static, String>>;
+type FragmentMap<'document, 'source> =
+    RapidHashMap<String, &'document FragmentDefinition<'source, String>>;
 
 /// The error a valid subscription gets when run as a plain request. The HTTP
 /// server reads it to answer Go's `invalid subscription transport`.
@@ -262,7 +264,9 @@ pub fn subscription_to_scoped_query_with_limits(
     Ok(graphql_parser::query::Document { definitions }.to_string())
 }
 
-fn fragment_map<'a>(definitions: &'a [Definition<'static, String>]) -> FragmentMap<'a> {
+fn fragment_map<'document, 'source>(
+    definitions: &'document [Definition<'source, String>],
+) -> FragmentMap<'document, 'source> {
     definitions
         .iter()
         .filter_map(|definition| match definition {
@@ -283,6 +287,27 @@ pub fn validate_subscription(subscription_query: &str, operation_name: Option<&s
     validate_subscription_with_limits(subscription_query, operation_name, QueryLimits::default())
 }
 
+/// What the text of a subscription request alone refuses, before any node
+/// state decides anything: [`validate_subscription_with_limits`], then the
+/// query parser's own refusals (a fragment chain nested past the node's
+/// limit, a missing variable). The error is the one the open query would
+/// report, so a caller may answer with it ahead of its access decision.
+pub fn refuse_subscription_text(
+    subscription_query: &str,
+    variables: Option<&JsonValue>,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> Result<()> {
+    validate_subscription_with_limits(subscription_query, operation_name, limits)?;
+    parse_request_with_limits(
+        subscription_query,
+        variables_to_map(variables).as_ref(),
+        operation_name,
+        limits,
+    )
+    .map(drop)
+}
+
 /// [`validate_subscription`] under the node's `limits`.
 pub fn validate_subscription_with_limits(
     subscription_query: &str,
@@ -300,18 +325,19 @@ pub fn validate_subscription_with_limits(
     crate::query_parse::check_fragment_cycles(&fragments)?;
     let fragment_map = fragment_map(&fragments);
 
-    let selected = matching_subscription(&operations, operation_name)?;
-    let Definition::Operation(OperationDefinition::Subscription(subscription)) =
-        &operations[selected]
-    else {
-        return Err(QueryError::parse("subscription operation not found"));
-    };
-    let root = single_root_field(
-        &subscription.selection_set,
-        &fragment_map,
-        limits.max_fragment_nesting,
-    )?;
-    root_shape(root).map(|_| ())
+    // Every subscription's roots are checked before one is selected, as the
+    // parser does, so an unsupported root in an unselected subscription is
+    // refused too.
+    for definition in &operations {
+        if let Definition::Operation(OperationDefinition::Subscription(subscription)) = definition {
+            check_subscription_root(
+                &subscription.selection_set,
+                &fragment_map,
+                limits.max_fragment_nesting,
+            )?;
+        }
+    }
+    matching_subscription(&operations, operation_name).map(drop)
 }
 
 /// Index of the one subscription operation a request selects.
@@ -341,7 +367,11 @@ fn matching_subscription(
     selected.ok_or_else(|| QueryError::parse("subscription operation not found"))
 }
 
-fn variables_to_map(variables: Option<&JsonValue>) -> Option<RapidHashMap<String, JsonValue>> {
+/// A request's variables as the query parser takes them: its object's
+/// entries, or none when they are not an object.
+pub(crate) fn variables_to_map(
+    variables: Option<&JsonValue>,
+) -> Option<RapidHashMap<String, JsonValue>> {
     variables.and_then(|value| {
         value.as_object().map(|map| {
             map.iter()
@@ -359,7 +389,7 @@ fn operation_matches(name: &Option<String>, operation_name: Option<&str>) -> boo
 
 fn scoped_subscription_query(
     subscription: Subscription<'static, String>,
-    fragments: &FragmentMap<'_>,
+    fragments: &FragmentMap<'_, 'static>,
     event_doc_id: &str,
     event_cid: &str,
     max_nesting: usize,
@@ -384,7 +414,7 @@ fn scoped_subscription_query(
 
 fn scope_root_selection(
     selection_set: &mut SelectionSet<'static, String>,
-    fragments: &FragmentMap<'_>,
+    fragments: &FragmentMap<'_, 'static>,
     event_doc_id: &str,
     event_cid: &str,
     max_nesting: usize,
@@ -408,7 +438,7 @@ enum SubscriptionRootShape {
 /// Classify a subscription root before either opening it or scoping it for an
 /// update. Both paths use this so a subscription cannot open for a shape that
 /// would fail every time an update runs it.
-fn root_shape(field: &Field<'static, String>) -> Result<SubscriptionRootShape> {
+fn root_shape(field: &Field<'_, String>) -> Result<SubscriptionRootShape> {
     root_shape_name(&field.name)
 }
 

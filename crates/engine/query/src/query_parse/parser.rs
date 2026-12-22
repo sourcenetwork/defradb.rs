@@ -653,6 +653,7 @@ pub(crate) fn parse_request_document(
 ) -> Result<ParsedOperation> {
     check_operation_names(&doc)?;
     super::fragment_depth::check_graph(&doc.definitions)?;
+    check_subscription_roots(&doc, limits)?;
     if query.contains("export") {
         if let Some(plan) = super::export::plan(&doc, operation_name, limits)? {
             return Ok(ParsedOperation::Export(std::sync::Arc::new(plan)));
@@ -672,6 +673,30 @@ fn check_operation_names(doc: &Document<'_, String>) -> Result<()> {
                     )));
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Like Go, check every subscription's roots before an operation is
+/// selected, and before the introspection and export shortcuts, so a root no
+/// subscription serves is refused with the Subscription type's field error
+/// ahead of every plan error and of the SSE transport check, whatever else
+/// the document holds.
+fn check_subscription_roots(doc: &Document<'_, String>, limits: QueryLimits) -> Result<()> {
+    let mut fragments = FragmentMap::new();
+    for def in &doc.definitions {
+        if let Definition::Fragment(frag) = def {
+            fragments.insert(frag.name.clone(), frag);
+        }
+    }
+    for def in &doc.definitions {
+        if let Definition::Operation(OperationDefinition::Subscription(s)) = def {
+            crate::subscription::check_subscription_root(
+                &s.selection_set,
+                &fragments,
+                limits.max_fragment_nesting,
+            )?;
         }
     }
     Ok(())
