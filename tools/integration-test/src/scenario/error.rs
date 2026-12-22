@@ -4,6 +4,8 @@ use std::borrow::Cow;
 pub enum ScenarioError {
     #[error("{0}")]
     Operation(#[from] OperationFailure),
+    #[error("{0}")]
+    GoSpelling(#[from] crate::actions::shared::Unmapped),
     #[error(transparent)]
     Node(#[from] defra_node::Error),
     #[error("{0}")]
