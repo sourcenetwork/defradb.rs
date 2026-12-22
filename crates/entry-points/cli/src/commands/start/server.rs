@@ -318,6 +318,11 @@ impl Node {
             None
         };
 
+        let peer_txn_cleanup_task = p2p_setup
+            .http_adapter
+            .is_some()
+            .then(|| query_setup.registry.start_peer_transaction_cleanup());
+
         // Every server the node runs translates to one client API.
         let client = Self::core_client(config, &query_setup, &acp_setup);
         // The HTTP server runs in a scope of its own, so shutdown drains its
@@ -375,6 +380,7 @@ impl Node {
             #[cfg(feature = "vera")]
             refused_create_cleanup,
             txn_cleanup_task,
+            peer_txn_cleanup_task,
             owed_drainer,
             http_server,
             http_scope,

@@ -222,8 +222,8 @@ impl QueryExecutor for PausedExecutor {
         self.inner.discard_txn(handle).await
     }
 
-    fn abandon_txn(&self, handle: &TransactionHandle) {
-        self.inner.abandon_txn(handle);
+    fn abandon_txn(&self, context: &defra_core::RequestContext, handle: &TransactionHandle) {
+        self.inner.abandon_txn(context, handle);
     }
 
     async fn schema(&self) -> query::Result<String> {

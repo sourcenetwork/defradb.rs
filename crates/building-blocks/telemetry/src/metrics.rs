@@ -202,6 +202,20 @@ pub fn vector_merge_error_count() -> u64 {
     VECTOR_MERGE_ERRORS.load(Ordering::Relaxed)
 }
 
+static P2P_RPC_TRANSACTIONS_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// Record a transaction a peer was not let begin, it or all peers together
+/// having as many open as they may.
+pub fn record_p2p_rpc_transaction_refused() {
+    P2P_RPC_TRANSACTIONS_REFUSED.fetch_add(1, Ordering::Relaxed);
+    emit_p2p_rpc_transaction_refused();
+}
+
+/// Transactions peers were not let begin, in this process.
+pub fn p2p_rpc_transactions_refused_count() -> u64 {
+    P2P_RPC_TRANSACTIONS_REFUSED.load(Ordering::Relaxed)
+}
+
 /// A vector memory budget's current values, for telemetry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VectorMemoryBudgetSnapshot {
@@ -454,12 +468,23 @@ fn emit_import_deferral_forgotten() {
 #[cfg(not(feature = "otlp"))]
 fn emit_vector_merge_error(_collection: &str, _index: &str, _reason: &'static str) {}
 
+#[cfg(not(feature = "otlp"))]
+fn emit_p2p_rpc_transaction_refused() {}
+
+#[cfg(feature = "otlp")]
+fn emit_p2p_rpc_transaction_refused() {
+    with_instruments(|metrics: &Instruments| {
+        metrics.p2p_rpc_refused_transactions.add(1, &[]);
+    });
+}
+
 #[cfg(feature = "otlp")]
 struct Instruments {
     storage_conflicts: Counter<u64>,
     storage_background_errors: Counter<u64>,
     import_deferrals_forgotten: Counter<u64>,
     vector_merge_errors: Counter<u64>,
+    p2p_rpc_refused_transactions: Counter<u64>,
     storage_events: Counter<u64>,
     storage_event_bytes: Counter<u64>,
     retry_attempts: Counter<u64>,
@@ -530,6 +555,12 @@ pub(crate) fn install(provider: &opentelemetry_sdk::metrics::SdkMeterProvider) -
         vector_merge_errors: meter
             .u64_counter("defradb.vector.merge.errors")
             .with_description("DiskANN background merges that did not commit, by index and reason")
+            .build(),
+        p2p_rpc_refused_transactions: meter
+            .u64_counter("defradb.p2p_rpc.refused_transactions")
+            .with_description(
+                "Transactions peers were not let begin, having as many open as they may",
+            )
             .build(),
         storage_events: meter
             .u64_counter("defradb.storage.events")

@@ -8,13 +8,20 @@ use crate::{QueryExecutor, TransactionHandle};
 /// Owns a transaction while its begin result or commit task is unobserved.
 pub(crate) struct OwnedTransaction {
     executor: Arc<dyn QueryExecutor>,
+    /// The request that began it.
+    opener: RequestContext,
     handle: Option<TransactionHandle>,
 }
 
 impl OwnedTransaction {
-    pub(crate) fn new(executor: Arc<dyn QueryExecutor>, handle: TransactionHandle) -> Self {
+    pub(crate) fn new(
+        executor: Arc<dyn QueryExecutor>,
+        opener: RequestContext,
+        handle: TransactionHandle,
+    ) -> Self {
         Self {
             executor,
+            opener,
             handle: Some(handle),
         }
     }
@@ -53,7 +60,7 @@ impl OwnedTransaction {
 impl Drop for OwnedTransaction {
     fn drop(&mut self) {
         if let Some(handle) = &self.handle {
-            self.executor.abandon_txn(handle);
+            self.executor.abandon_txn(&self.opener, handle);
         }
     }
 }

@@ -34,6 +34,7 @@ use crate::txn::fence::CommitFences;
 use crate::txn::owner::{Owners, PreparedRun, TxnId, Unavailable};
 
 mod blocks;
+mod caller;
 mod cleanup;
 mod collections;
 mod docs;
@@ -42,17 +43,24 @@ mod lenses;
 mod lifecycle;
 pub(crate) mod owned;
 mod patches;
+mod peers;
 mod purge;
 mod schemas;
 mod views;
 
+use caller::Caller;
 use owned::OwnedTxn;
+use peers::PeerTransactions;
 
 /// Default max idle age for explicit HTTP transactions.
 pub const DEFAULT_TRANSACTION_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Default interval between explicit HTTP transaction cleanup sweeps.
 pub const DEFAULT_TRANSACTION_CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How long a transaction a peer began may go unused.
+#[cfg(not(target_arch = "wasm32"))]
+const PEER_TRANSACTION_IDLE_TIMEOUT: Duration = DEFAULT_TRANSACTION_IDLE_TIMEOUT;
 
 /// Result of a stale transaction cleanup operation.
 ///
@@ -84,10 +92,11 @@ impl CleanupResult {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TxnOwnership {
     /// Only requests acting as the identity that began it, so one caller of a
-    /// shared node cannot reach another's transaction.
+    /// shared node cannot reach another's transaction. Peers' requests are
+    /// always kept apart by identity, or by peer without one.
     #[default]
     ByIdentity,
-    /// Every request: the process embedding the node is its only caller, and
+    /// Every request made on the node: the process embedding the node is its only caller, and
     /// the identity a request acts as names the user it serves, as in Go. That
     /// identity still decides access control inside the transaction.
     Embedder,
@@ -106,6 +115,7 @@ pub struct DbTransactionRegistry {
     owners: std::result::Result<Owners<OwnedTxn, Caller>, workers::Error>,
     broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
     ownership: TxnOwnership,
+    peers: PeerTransactions,
 }
 
 impl DbTransactionRegistry {
@@ -150,6 +160,7 @@ impl DbTransactionRegistry {
             db,
             broadcaster,
             ownership: TxnOwnership::default(),
+            peers: PeerTransactions::new(),
         }
     }
 
@@ -162,10 +173,7 @@ impl DbTransactionRegistry {
 
     /// The owner key of the request `context` serves.
     fn caller(&self, context: &RequestContext) -> Caller {
-        match self.ownership {
-            TxnOwnership::ByIdentity => context.identity().map(str::to_owned),
-            TxnOwnership::Embedder => None,
-        }
+        Caller::of(self.ownership, context)
     }
 
     /// Get the database instance.
@@ -447,10 +455,6 @@ fn finish_statement<T>(owned: &mut OwnedTxn, outcome: Result<T>) -> Result<T> {
     outcome
 }
 
-/// Who began a transaction, and so may use it: the request's identity, or
-/// nobody for every request of an [`TxnOwnership::Embedder`] registry.
-type Caller = Option<String>;
-
 /// Maps an owner-layer error from an internal `in_txn` call into a `db::Error`.
 fn map_in_txn_unavailable(txn_id: &str, error: Unavailable) -> Error {
     match error {
@@ -483,7 +487,7 @@ fn owners_on<T, K>(
 ) -> std::result::Result<Owners<T, K>, workers::Error>
 where
     T: defra_core::thread_bounds::MaybeSend + 'static,
-    K: Clone + PartialEq + Send + Sync + 'static,
+    K: crate::txn::owner::OwnerKey,
 {
     if let Err(error) = &pool {
         tracing::error!(%error, "no worker can own transactions; every transaction request will fail");
@@ -499,7 +503,7 @@ fn owners_on<T, K>(
 ) -> std::result::Result<Owners<T, K>, workers::Error>
 where
     T: 'static,
-    K: Clone + PartialEq + Send + Sync + 'static,
+    K: crate::txn::owner::OwnerKey,
 {
     Ok(Owners::here(Arc::clone(fences)))
 }

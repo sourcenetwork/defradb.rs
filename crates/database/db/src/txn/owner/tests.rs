@@ -12,7 +12,16 @@ use futures::future::join_all;
 use regolith::sync::Event;
 use workers::{block_on, Config, Placement, Pool, Workers};
 
-use super::{Outcome, OutcomeRecord, OutcomeStore, Owners, TxnId, Unavailable, OUTCOME_CAP};
+use super::{
+    Openers, Outcome, OutcomeRecord, OutcomeStore, OwnerKey, Owners, TxnId, Unavailable,
+    OUTCOME_CAP, PEER_OUTCOME_CAP,
+};
+
+impl OwnerKey for &'static str {
+    fn remote(&self) -> bool {
+        self.starts_with("peer")
+    }
+}
 
 /// A transaction that names its worker and records its drop.
 struct Probe {
@@ -158,7 +167,7 @@ fn the_sweep_never_takes_a_transaction_a_request_reached_first() {
     // The sweep's message queues behind the request that is running.
     let sweep = {
         let owners = owners.clone();
-        std::thread::spawn(move || block_on(owners.expire_idle(max_idle)))
+        std::thread::spawn(move || block_on(owners.expire_idle(Openers::All, max_idle)))
     };
     gate.set();
     assert_eq!(request.join().unwrap().unwrap(), Ok(()));
@@ -167,7 +176,10 @@ fn the_sweep_never_takes_a_transaction_a_request_reached_first() {
     assert_eq!(owners.len(), 1);
 
     std::thread::sleep(max_idle + Duration::from_millis(20));
-    assert_eq!(block_on(owners.expire_idle(max_idle)).unwrap(), Ok(1));
+    assert_eq!(
+        block_on(owners.expire_idle(Openers::All, max_idle)).unwrap(),
+        Ok(1)
+    );
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
     let after = block_on(owners.run(id, &"alice", |_| Box::pin(async {}))).unwrap();
     assert_eq!(after, Err(Unavailable::NotFound));
@@ -221,7 +233,7 @@ fn abandoning_or_dropping_the_registry_ends_the_transaction() {
     let owners = Probes::new(pool.clone());
     let dropped = Arc::new(AtomicUsize::new(0));
     let abandoned = begin(&owners, "alice", &dropped);
-    owners.abandon(abandoned);
+    owners.abandon(abandoned, &"alice");
     let after = block_on(owners.run(abandoned, &"alice", |_| Box::pin(async {}))).unwrap();
     assert_eq!(after, Err(Unavailable::NotFound), "the abandon came first");
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
@@ -402,7 +414,7 @@ fn an_id_from_another_start_names_neither_the_live_transaction_nor_its_outcome()
 #[test]
 fn outcome_retention_keeps_final_results_and_not_open_work() {
     let store: OutcomeStore<&'static str> =
-        OutcomeStore::new(Duration::from_millis(20), OUTCOME_CAP);
+        OutcomeStore::new("local", Duration::from_millis(20), OUTCOME_CAP);
     let now = std::time::Instant::now();
     let id = TxnId::new(1, 0, 1, 17).unwrap();
     let cell = Arc::new(std::sync::atomic::AtomicU8::new(Outcome::Open as u8));
@@ -428,7 +440,7 @@ fn outcome_retention_keeps_final_results_and_not_open_work() {
 
 #[test]
 fn outcome_records_stay_bounded_when_retention_is_disabled() {
-    let store: OutcomeStore<&'static str> = OutcomeStore::new(Duration::ZERO, 3);
+    let store: OutcomeStore<&'static str> = OutcomeStore::new("local", Duration::ZERO, 3);
     let now = std::time::Instant::now();
     let later = now + Duration::from_millis(1);
     let latest = now + Duration::from_millis(2);
@@ -468,7 +480,7 @@ fn outcome_records_stay_bounded_when_retention_is_disabled() {
 
 #[test]
 fn a_full_outcome_store_evicts_a_final_result_before_a_live_record() {
-    let store: OutcomeStore<&'static str> = OutcomeStore::new(Duration::ZERO, 3);
+    let store: OutcomeStore<&'static str> = OutcomeStore::new("local", Duration::ZERO, 3);
     let now = std::time::Instant::now();
     let record = |status: Outcome, age: u64| OutcomeRecord {
         status: Arc::new(std::sync::atomic::AtomicU8::new(status as u8)),
@@ -492,7 +504,7 @@ fn a_full_outcome_store_evicts_a_final_result_before_a_live_record() {
 
 #[test]
 fn a_full_outcome_store_frees_an_eighth_of_its_cap_in_one_pass() {
-    let store: OutcomeStore<&'static str> = OutcomeStore::new(Duration::ZERO, 16);
+    let store: OutcomeStore<&'static str> = OutcomeStore::new("local", Duration::ZERO, 16);
     let now = std::time::Instant::now();
     let record = |status: Outcome, age: u64| OutcomeRecord {
         status: Arc::new(std::sync::atomic::AtomicU8::new(status as u8)),
@@ -530,7 +542,7 @@ fn a_full_outcome_store_frees_an_eighth_of_its_cap_in_one_pass() {
 
 #[test]
 fn a_full_outcome_store_never_evicts_a_live_record() {
-    let store: OutcomeStore<&'static str> = OutcomeStore::new(Duration::ZERO, 4);
+    let store: OutcomeStore<&'static str> = OutcomeStore::new("local", Duration::ZERO, 4);
     let now = std::time::Instant::now();
     let cells: Vec<_> = (0..6)
         .map(|index| {
@@ -699,4 +711,182 @@ fn a_cancelled_caller_panicking_reply_drop_does_not_kill_the_actor() {
     }))
     .unwrap();
     assert_eq!(follow_up, Ok(id.owner(1)));
+}
+
+#[test]
+fn a_peer_filling_its_outcomes_evicts_none_of_the_nodes_own() {
+    let owners = Probes::new(pool(1));
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let end = |owner: &'static str| {
+        let id = begin(&owners, owner, &dropped);
+        owners.abandon(id, &owner);
+        id
+    };
+    let own = end("alice");
+    let first = end("peer 1");
+    // Past both caps, so a store shared with the node's own would have lost it.
+    for _ in 0..OUTCOME_CAP + PEER_OUTCOME_CAP {
+        end("peer 1");
+    }
+    let stores = &owners.shared.outcomes[0];
+    assert_eq!(owners.outcome(own, &"alice"), Some(Outcome::Aborted));
+    assert_eq!(owners.outcome(first, &"peer 1"), None);
+    assert_eq!(stores.local.evictions(), 0);
+    assert!(stores.peers.evictions() > 0);
+    assert!(stores.peers.records.len() <= PEER_OUTCOME_CAP);
+}
+
+#[test]
+fn a_sweep_ends_only_the_transactions_of_the_openers_it_names() {
+    let owners = Probes::new(pool(2));
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let sweep = |openers| block_on(owners.expire_idle(openers, Duration::ZERO)).unwrap();
+    let own = begin(&owners, "alice", &dropped);
+    let theirs = begin(&owners, "peer 1", &dropped);
+    assert_eq!(sweep(Openers::Peers), Ok(1));
+    assert_eq!(owners.outcome(theirs, &"peer 1"), Some(Outcome::Aborted));
+    assert_eq!(owners.outcome(own, &"alice"), Some(Outcome::Open));
+    begin(&owners, "peer 1", &dropped);
+    assert_eq!(sweep(Openers::Local), Ok(1));
+    assert_eq!(owners.outcome(own, &"alice"), Some(Outcome::Aborted));
+    assert_eq!(owners.len(), 1);
+}
+
+/// A condition a test waits for.
+trait Done: Fn() -> bool {}
+
+impl<Check> Done for Check where Check: Fn() -> bool {}
+
+fn until(done: impl Done) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "still open");
+        std::thread::yield_now();
+    }
+}
+
+/// The caller of `begin` leaves while its transaction opens, or once it is open.
+#[test]
+fn a_transaction_whose_caller_stopped_waiting_ends() {
+    let owners = Probes::new(pool(1));
+    for opened_first in [false, true] {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let (opening, go_on) = (Arc::new(Event::new()), Arc::new(Event::new()));
+        let probe = dropped.clone();
+        let (reached, resume) = (opening.clone(), go_on.clone());
+        let mut begun = Box::pin(owners.begin("peer 1", move |_| async move {
+            reached.set();
+            resume.wait().await;
+            Ok::<_, ()>(Probe {
+                opened_on: 0,
+                log: Vec::new(),
+                dropped: probe,
+            })
+        }));
+        block_on(async {
+            assert!(futures::poll!(&mut begun).is_pending());
+            opening.wait().await;
+        })
+        .unwrap();
+        if opened_first {
+            go_on.set();
+            until(|| owners.len() == 1);
+        }
+        drop(begun);
+        go_on.set();
+        until(|| dropped.load(Ordering::SeqCst) == 1);
+        assert_eq!(owners.len(), 0);
+    }
+}
+
+#[test]
+fn only_its_owner_abandons_a_transaction() {
+    let owners = Probes::new(pool(2));
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let id = begin(&owners, "peer 1", &dropped);
+    let kept = begin(&owners, "peer 2", &dropped);
+    owners.abandon(id, &"alice");
+    assert_eq!(owners.abandon_all_of(&"alice"), 0);
+    assert_eq!(owners.len(), 2);
+    assert_eq!(owners.abandon_all_of(&"peer 1"), 1);
+    assert_eq!(owners.outcome(kept, &"peer 2"), Some(Outcome::Open));
+    assert_eq!(owners.len(), 1);
+}
+
+#[test]
+fn an_abandon_queued_behind_a_request_marks_the_transaction_aborted() {
+    use std::sync::atomic::AtomicU8;
+
+    use regolith::sync::{unbounded, ArrayQueue};
+
+    use super::actor;
+    use super::table::{Entry, Table};
+    use super::{Outcomes, Shared};
+
+    let (mailbox, inbox) = unbounded();
+    let idle = Arc::new(ArrayQueue::new(1));
+    let dropped = Arc::new(AtomicUsize::new(0));
+    assert!(idle
+        .push(Probe {
+            opened_on: 0,
+            log: Vec::new(),
+            dropped,
+        })
+        .is_ok());
+    let id = TxnId::new(0, 0, 1, TxnId::start_token(17)).unwrap();
+    let table: Table<Probe, &'static str> = Table::new();
+    table.insert(
+        id,
+        Entry {
+            mailbox: mailbox.clone(),
+            idle: Arc::clone(&idle),
+            key: "peer 1",
+            ending: false,
+        },
+    );
+    let shared = Arc::new(Shared {
+        tables: Box::new([table]),
+        outcomes: Box::new([Outcomes::new()]),
+    });
+    let status = Arc::new(AtomicU8::new(Outcome::Open as u8));
+    shared.outcomes[0].of(true).insert(
+        id,
+        OutcomeRecord {
+            status: Arc::clone(&status),
+            owner: "peer 1",
+            finished: web_time::Instant::now(),
+        },
+    );
+    let work = actor::work(|probe: Probe, _: &ArrayQueue<Probe>| {
+        Box::pin(async move {
+            drop(probe);
+        })
+    });
+    assert!(shared.tables[0]
+        .send_request(id, &"peer 1", actor::Message::Run(work))
+        .is_ok());
+    // A disconnect takes the idle transaction before the actor reaches the
+    // queued request, and queues the abandon behind it.
+    shared.tables[0].abandon(id);
+    let mut actor = Box::pin(actor::own(
+        Arc::clone(&idle),
+        id,
+        0,
+        true,
+        inbox,
+        Arc::downgrade(&shared),
+        status,
+    ));
+    // One poll ends it: the abandon it dropped was the last message to come.
+    block_on(async {
+        assert!(futures::poll!(&mut actor).is_ready());
+    })
+    .unwrap();
+    assert_eq!(
+        shared.outcomes[0].of(true).status(id),
+        Some(Outcome::Aborted)
+    );
+    assert_eq!(shared.outcomes[0].of(true).records.len(), 1);
+    drop(actor);
+    drop(mailbox);
 }

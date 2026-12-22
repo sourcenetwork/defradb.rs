@@ -366,7 +366,8 @@ impl DefraQueryHandler {
             return;
         };
         if let Ok(handle) = txn_id.parse::<TransactionHandle>() {
-            self.executor.abandon_txn(&handle);
+            let owner = session_context(auth::session_caller(client).as_ref());
+            self.executor.abandon_txn(&owner, &handle);
         }
     }
 }

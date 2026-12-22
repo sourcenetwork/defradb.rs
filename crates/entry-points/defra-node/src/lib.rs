@@ -636,7 +636,7 @@ impl Node {
         let runner = Arc::clone(&self.runner);
         self.as_request(async move {
             let handle = runner.begin_txn_as(&context, readonly).await?;
-            Ok(transaction::OwnedTransaction::new(runner, handle))
+            Ok(transaction::OwnedTransaction::new(runner, context, handle))
         })
         .await
         .unwrap_or_else(|error| Err(refused_transaction(error, "begun").into()))

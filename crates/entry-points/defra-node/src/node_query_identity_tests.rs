@@ -37,7 +37,7 @@ impl IdentityRecordingExecutor {
 
 #[async_trait::async_trait]
 impl QueryExecutor for IdentityRecordingExecutor {
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     async fn execute(&self, request: QueryRequest) -> query::QueryResponse {
         self.record(&request);

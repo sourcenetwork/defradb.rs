@@ -27,7 +27,7 @@ impl QueryExecutor for ConflictExecutor {
         Ok(None)
     }
 
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     async fn execute(&self, _request: QueryRequest) -> QueryResponse {
         panic!("retry attempts must reuse prepared inputs")

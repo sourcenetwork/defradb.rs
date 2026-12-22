@@ -685,6 +685,10 @@ where
             move || crate::owed_drainer::redrive(gate),
         ));
     }
+    #[cfg(all(feature = "p2p", not(target_arch = "wasm32")))]
+    if p2p_setup.is_some() {
+        background_tasks.push(registry.start_peer_transaction_cleanup());
+    }
     // The sweep holds the registry, and through it the database and its
     // pool: held anywhere but the shutdown set, a node dropped without
     // shutdown would keep its pool's threads and the store alive forever.
