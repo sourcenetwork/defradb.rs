@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Review each pull request once when it opens. Later pushes, merge-ups
+# included, are not reviewed automatically: comment `@coderabbitai review`
+# for an incremental review, or `@coderabbitai full review` for a full one.
+# Every setting not named here comes from the organization's settings.
+inheritance: true
+reviews:
+  auto_review:
+    enabled: true
+    auto_incremental_review: false

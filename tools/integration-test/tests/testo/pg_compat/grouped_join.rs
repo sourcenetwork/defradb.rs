@@ -584,6 +584,8 @@ fn refusals(state: &mut State) {
     ];
     // Both execution and Describe must bind these, even with an empty left side.
     let bound = [
+        ("SELECT t.team FROM Rankings t JOIN Scores s ON t.team = s.team WHERE t.points = 'text' AND s.points = 'bad' LIMIT 0",
+         "42601", "unsupported SQL: invalid integer: bad"),
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT NULL::text",
          "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) OFFSET NULL::text",
@@ -713,7 +715,11 @@ fn refusals(state: &mut State) {
     ];
     let mut responses = run(
         state,
-        &SCHEMA,
+        &[
+            SCHEMA[0],
+            SCHEMA[1],
+            "CREATE TABLE Rankings (team TEXT, points TEXT)",
+        ],
         queries.iter().chain(&bound).map(|&(sql, _, _)| sql),
         bound.map(|(sql, _, _)| sql),
     );
