@@ -38,12 +38,16 @@ We prove:
 
 The Rust this models. Existing: the lens node that runs a view's lens,
 `crates/engine/query/src/plan/lens_node.rs` (`LensNode`), and the `groupBy`
-key, `crates/engine/query/src/plan/groupby/node.rs` (`generate_key`).
-Planned (#3647, #3650): `SharedState` and the `shared_state` export read in
-`crates/foundation/lens/src/` (planned `SharedState`, `net_shared_state`),
-the query scope derived in `crates/database/db/src/view/` (planned
-`query_scope`), and the group kind on the input group header (planned
-`GroupKind`, owned by the block model, `ViewBlockEncoding.lean`).
+key, `crates/engine/query/src/plan/groupby/node.rs` (`generate_key`). The
+lens half (#4695): `crates/foundation/lens/src/shared_state.rs`
+(`SharedState`, `Net` and `seq` as here, `net_shared_state` as `netScope`,
+`pipeline_scope`), the `shared_state` export read in
+`crates/foundation/lens/src/engine/call/declare.rs` (`declare`), and checked
+at `AddView` in `crates/database/db/src/view/lens_scope.rs`
+(`DB::check_view_lens_scopes`). Planned (#3647, #3650): the query scope
+derived in `crates/database/db/src/view/` (planned `query_scope`), and the
+group kind on the input group header (planned `GroupKind`, owned by the block
+model, `ViewBlockEncoding.lean`).
 -/
 
 namespace ViewInputScope
