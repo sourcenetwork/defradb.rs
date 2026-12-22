@@ -104,11 +104,19 @@ mod tests {
         use axum::{http::StatusCode, response::IntoResponse};
         use std::error::Error as _;
 
+        const NODE_ACP_OFF: &str = "P2P management refused: the managed node must have node \
+                                    access control enabled, or run in development mode";
+
         for (message, status, display) in [
             (
                 crate::router::MANAGE_UNAUTHORIZED,
                 StatusCode::FORBIDDEN,
                 "forbidden: unauthorized",
+            ),
+            (
+                NODE_ACP_OFF,
+                StatusCode::FORBIDDEN,
+                &format!("forbidden: {NODE_ACP_OFF}"),
             ),
             (
                 "remote operation failed",
