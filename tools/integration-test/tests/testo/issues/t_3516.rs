@@ -659,6 +659,97 @@ fn a_cid_read_of_a_relation_answers_function_fields_of_its_document() {
     .execute();
 }
 
+/// A CID read of a relation to a `@policy` collection computes the function
+/// fields of the related document once the caller is admitted to it, as a
+/// relation to an ungoverned collection does.
+#[test]
+#[mantra_macros::req_test("defra.query.function.compute")]
+fn a_cid_read_of_a_policy_relation_answers_function_fields_of_its_document() {
+    let owner = Common {
+        identity_seed: Some(1),
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(vec![
+            copy_lens("lens", "displayName", "name"),
+            AddDACPolicy {
+                policy: "description: test\nname: test\nresources:\n- name: authors\n  permissions:\n  - name: read\n    expr: reader\n  - name: update\n  - name: delete\n  relations:\n  - name: reader\n    types:\n    - actor\n".into(),
+                common: Common {
+                    capture: captures([("policy", "/policyID")]),
+                    ..owner.clone()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: Text::concat([
+                    Text::Plain("type Book { title: String author: Author } type Author @policy(id: \"".into()),
+                    Text::reference("policy"),
+                    Text::Plain("\", resource: \"authors\") { name: String displayName: String @function(transform: \"".into()),
+                    Text::reference("lens"),
+                    Text::Plain("\") }".into()),
+                ]),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Author".into(),
+                doc_map: Some(json!({ "name": "Ada" })),
+                common: Common {
+                    capture: captures([("author", "/docID")]),
+                    ..owner.clone()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Book".into(),
+                doc_map: Some(json!({ "title": "One", "_authorID": m::r("author") })),
+                common: Common {
+                    capture: captures([("book", "/docID")]),
+                    ..owner.clone()
+                },
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: Text::concat([
+                    Text::from(r#"query { Book(docID: ""#),
+                    Text::reference("book"),
+                    Text::from(r#"") { _version { cid } } }"#),
+                ]),
+                common: Common {
+                    capture: captures([("cid", "/data/Book/0/_version/0/cid")]),
+                    ..owner.clone()
+                },
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: Text::concat([
+                    Text::from(r#"query { Book(cid: ""#),
+                    Text::reference("cid"),
+                    Text::from(r#"", docID: ""#),
+                    Text::reference("book"),
+                    Text::from(r#"") { title author { name displayName } } }"#),
+                ]),
+                expected_data: json!({
+                    "Book": [{
+                        "title": "One",
+                        "author": { "name": "Ada", "displayName": "Ada" }
+                    }]
+                }),
+                common: owner,
+                ..Default::default()
+            }
+            .into(),
+        ])
+    }
+    .execute();
+}
+
 /// A create's and an upsert's response compute function fields from the
 /// document written, as an update's does.
 #[test]

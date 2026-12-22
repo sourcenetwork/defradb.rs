@@ -565,13 +565,22 @@ impl QueryRunner {
             AnchoredDocument::At(related) => *related,
             AnchoredDocument::Absent => return Ok(JsonValue::Null),
             // A parent version with no recorded cutoff reads the related
-            // document as it is now.
+            // document as it is now. A `@policy` collection's read computes
+            // no function field, since a scan of it has decided no access;
+            // this one was admitted above, so it computes here, as the
+            // anchored read does.
             AnchoredDocument::Unrecorded => {
                 let result = relations
                     .fetcher
                     .get_by_ids(&collection.name, std::slice::from_ref(&id))
                     .await?;
                 match result.into_docs().into_iter().next() {
+                    Some(related) if collection.policy.is_some() => {
+                        relations
+                            .fetcher
+                            .compute_function_fields(&collection.name, related)
+                            .await?
+                    }
                     Some(related) => related,
                     None => return Ok(JsonValue::Null),
                 }

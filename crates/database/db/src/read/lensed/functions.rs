@@ -27,9 +27,12 @@ pub(crate) async fn apply_function_fields(
     // the ones the caller may not read. A policy-gated collection therefore
     // computes nothing here: its plan computes inside the permission filter,
     // on the documents it admits, so a document nobody may read is never
-    // transformed. A read that decides access itself (a CID or anchored
-    // historical read, a top-level aggregate) computes on the admitted
-    // documents through the redacted variant below instead.
+    // transformed. A read that decides access itself computes on the
+    // admitted documents through `apply_function_fields_authorized` instead:
+    // a CID read (`runner/version.rs`) and a top-level aggregate
+    // (`runner/query/aggregate.rs`) in the query runner, through
+    // `compute_function_fields`, and an anchored historical read in
+    // `get_document_at_anchor`.
     if schema.policy.is_some() {
         return Ok(doc);
     }

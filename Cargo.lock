@@ -3090,6 +3090,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "wat",
  "web-time",
  "workers",
  "zanzibar",

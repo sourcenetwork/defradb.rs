@@ -136,6 +136,7 @@ proptest.workspace = true
 futures-lite.workspace = true
 blst.workspace = true
 tempfile = "3"
+wat = "=1.263.0"
 mantra-macros = "0.9"
 
 [lints]

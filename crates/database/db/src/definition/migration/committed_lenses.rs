@@ -529,9 +529,6 @@ impl DB {
         })))
     }
 
-    /// Registers a lens whose config this database has durably committed. The
-    /// commit stands whatever happens here: a registration that fails is
-    /// reported and owed, and runs again when the lens is next used.
     /// [`Self::register_committed_lens`], reporting a registration failure to
     /// the caller instead of leaving it owed: a path that gates something on
     /// the lens being usable must not treat a failed compile as registered.
@@ -546,6 +543,9 @@ impl DB {
             .map_err(|error| Error::Lens(error.to_string()))
     }
 
+    /// Registers a lens whose config this database has durably committed. The
+    /// commit stands whatever happens here: a registration that fails is
+    /// reported and owed, and runs again when the lens is next used.
     pub(crate) async fn register_committed_lens(&self, id: TransformId, config: LensConfig) {
         if let Err(error) = self.lens_store().add_with_id(id.clone(), config).await {
             tracing::warn!(

@@ -12,9 +12,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use db::{AutoCommitMutator, DbCollectionProvider, LensedAutoCommitFetcher, DB};
 use document::Document;
+use lens::{LensConfig, LensModule};
 use query::doc_stream::DocStream;
 use query::error::Result;
 use query::fetcher::{AnchoredDocument, CommitsQueryOptions, HistoricalAnchor};
+use query::function_fields::FunctionFields;
 use query::{DocFetcher, FetchByIdsResult, QueryExecutor, QueryRequest};
 use serde_json::{json, Value};
 use storage::RegolithStore;
@@ -24,10 +26,31 @@ const SDL: &str = "type Book { name: String rating: Float author: Author } \
 
 /// The database's fetcher, except that it has no recorded position for any
 /// parent version, as for a version written before positions were recorded.
-struct Unrecorded(LensedAutoCommitFetcher);
+struct Unrecorded<'a>(Box<dyn DocFetcher + 'a>);
+
+impl Unrecorded<'static> {
+    fn new(db: Arc<DB>) -> Self {
+        Self(Box::new(LensedAutoCommitFetcher::new(db)))
+    }
+}
 
 #[async_trait]
-impl DocFetcher for Unrecorded {
+impl DocFetcher for Unrecorded<'_> {
+    fn computing<'a>(&'a self, fields: &FunctionFields) -> Option<Box<dyn DocFetcher + 'a>> {
+        let scoped = self.0.computing(fields)?;
+        Some(Box::new(Unrecorded(scoped)))
+    }
+
+    async fn compute_function_fields(
+        &self,
+        collection_name: &str,
+        document: Document,
+    ) -> Result<Document> {
+        self.0
+            .compute_function_fields(collection_name, document)
+            .await
+    }
+
     async fn get_all(&self, collection_name: &str) -> Result<Vec<Document>> {
         self.0.get_all(collection_name).await
     }
@@ -201,13 +224,104 @@ fn a_version_without_a_recorded_cutoff_reads_the_current_related_document() {
         );
 
         let unrecorded_runner = query::QueryRunner::with_provider(
-            Unrecorded(LensedAutoCommitFetcher::new(db.clone())),
+            Unrecorded::new(db.clone()),
             DbCollectionProvider::new_arc(db.clone()),
         );
         assert_eq!(
             run(&unrecorded_runner, at_cid).await,
             json!({ "Book": [{ "rating": 4.9, "author": { "name": "John", "age": 66 } }] }),
             "a version without a recorded cutoff reads the current author, not null"
+        );
+    })
+    .unwrap()
+}
+
+/// A Lens module that sets `displayName` to "set" on every document it is
+/// given, whatever the document holds.
+fn set_display_name_module() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+      (import "lens" "next" (func $next (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 32) "\01\15\00\00\00{\22displayName\22:\22set\22}")
+      (func (export "alloc") (param i32) (result i32) i32.const 1024)
+      (func (export "transform") (result i32)
+        call $next i32.load8_u i32.const 127 i32.eq
+        if i32.const 0 return end
+        i32.const 32))"#,
+    )
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.function.compute")]
+fn a_version_without_a_recorded_cutoff_computes_a_policy_related_function_field() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let transform = db
+            .add_lens(LensConfig::new(
+                "",
+                "",
+                LensModule::from_bytes(set_display_name_module()),
+            ))
+            .await
+            .unwrap();
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            &format!(
+                r#"type Book {{ name: String author: Author }}
+                   type Author @policy(id: "p1", resource: "author") {{
+                       name: String
+                       displayName: String @function(transform: "{transform}")
+                   }}"#
+            ),
+        )
+        .await
+        .unwrap();
+        let runner = query::QueryRunner::with_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+        )
+        .with_mutator(Arc::new(AutoCommitMutator::new(db.clone())));
+
+        let author = run(
+            &runner,
+            r#"mutation { add_Author(input: {name: "Ada"}) { _docID } }"#.into(),
+        )
+        .await;
+        let author_id = author["add_Author"][0]["_docID"].as_str().unwrap().to_string();
+        let book = run(
+            &runner,
+            format!(
+                r#"mutation {{ add_Book(input: {{name: "Book", author: "{author_id}"}}) {{ _docID _version {{ cid }} }} }}"#
+            ),
+        )
+        .await;
+        let book_id = book["add_Book"][0]["_docID"].as_str().unwrap().to_string();
+        let book_cid = book["add_Book"][0]["_version"][0]["cid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let at_cid = format!(
+            r#"query {{ Book(cid: "{book_cid}", docID: "{book_id}") {{ name author {{ name displayName }} }} }}"#
+        );
+        let expected = json!({
+            "Book": [{ "name": "Book", "author": { "name": "Ada", "displayName": "set" } }]
+        });
+        assert_eq!(
+            run(&runner, at_cid.clone()).await,
+            expected,
+            "a recorded cutoff computes the author's function field"
+        );
+
+        let unrecorded_runner = query::QueryRunner::with_provider(
+            Unrecorded::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+        );
+        assert_eq!(
+            run(&unrecorded_runner, at_cid).await,
+            expected,
+            "a version without a recorded cutoff computes the admitted author's function field"
         );
     })
     .unwrap()
