@@ -79,6 +79,7 @@ pub const MAX_STREAMS_PER_CONNECTION: u16 = 100;
 /// [`RESET_CANCELLED`]: crate::RESET_CANCELLED
 /// [`STOP_HANDLED`]: crate::STOP_HANDLED
 /// [`APP_CODE_MIN`]: crate::APP_CODE_MIN
+/// [`APP_CODE_MAX`]: crate::APP_CODE_MAX
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamProtocol {
     /// Names the protocol in a stream's first frame: 1 to 64 bytes, not

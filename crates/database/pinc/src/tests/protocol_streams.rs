@@ -305,6 +305,8 @@ impl StreamHandler for StopUpload {
     async fn handle(&self, stream: &mut InboundStream) {
         stream.request.release();
         if stream.recv.stop(self.code).await.is_ok() {
+            stream.recv.stop(self.code + 1).await.unwrap();
+            assert!(stream.recv.stop(RESET_CANCELLED).await.is_err());
             let _ = self.stopped.send(()).await;
         }
     }
@@ -312,7 +314,7 @@ impl StreamHandler for StopUpload {
 
 /// Tries reserved and unencodable codes on both halves, reports each
 /// refusal, then echoes its request and finishes: a refused code leaves the
-/// halves usable. A second stop after a successful one is a no-op.
+/// halves usable.
 struct Refused {
     refusals: mpsc::Sender<Vec<String>>,
 }
@@ -379,9 +381,10 @@ impl StreamHandler for Hang {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.application_code")]
 fn a_handler_resets_a_stream_with_its_application_code() {
     run(async {
-        let code = APP_CODE_MIN + 1;
+        let code = APP_CODE_MAX;
         let tag: &'static [u8] = b"/test/reject/1";
         let deadline = Duration::from_secs(5);
         let server = serving(
@@ -410,6 +413,7 @@ fn a_handler_resets_a_stream_with_its_application_code() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.application_code")]
 fn a_handler_stops_an_upload_with_its_application_code() {
     run(async {
         let code = APP_CODE_MIN + 2;
@@ -454,6 +458,7 @@ fn a_handler_stops_an_upload_with_its_application_code() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.application_code")]
 fn reserved_and_unencodable_codes_are_refused_and_leave_the_stream_usable() {
     run(async {
         let tag: &'static [u8] = b"/test/refused/1";
@@ -502,6 +507,7 @@ fn reserved_and_unencodable_codes_are_refused_and_leave_the_stream_usable() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.application_code")]
 fn a_reset_abandons_a_write_blocked_on_the_stream_window() {
     run(async {
         let code = APP_CODE_MIN + 1;

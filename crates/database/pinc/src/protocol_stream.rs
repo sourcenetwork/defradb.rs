@@ -165,7 +165,7 @@ impl ProtocolSendStream {
     ///
     /// Codes below [`APP_CODE_MIN`] are reserved for the node and codes above
     /// [`APP_CODE_MAX`] cannot be encoded; both are refused with nothing sent,
-    /// and the half stays usable. A call after one that succeeded does
+    /// and the half stays usable. A valid call after one that succeeded does
     /// nothing and returns `Ok`. A call after the stream already ended
     /// reports the failure of a queued write, or
     /// [`Error::ConnectionClosed`].
@@ -177,11 +177,10 @@ impl ProtocolSendStream {
         let (Some(reset), Some(done)) = (self.reset.take(), self.reset_done.take()) else {
             return Err(Error::ConnectionClosed { source: None });
         };
-        // The code goes to the pump before the ops close: a pump that saw
-        // the ops end first would reset with RESET_CANCELLED instead.
-        let handed = reset.send(code).is_ok();
+        // The pump may already have polled reset before it checks the queue.
+        // Keep the queue open until it acknowledges the requested code.
+        let sent = reset.send(code).is_ok() && done.await.is_ok();
         self.ops = None;
-        let sent = handed && done.await.is_ok();
         if !sent {
             // The pump ended first: a write queued before says why.
             self.flush().await?;
@@ -343,7 +342,7 @@ impl ProtocolRecvStream {
     ///
     /// Codes below [`APP_CODE_MIN`] are reserved for the node and codes above
     /// [`APP_CODE_MAX`] cannot be encoded; both are refused with nothing sent,
-    /// and the half stays usable. A call after one that succeeded does
+    /// and the half stays usable. A valid call after one that succeeded does
     /// nothing and returns `Ok`. A call after the upload already ended
     /// returns [`Error::ConnectionClosed`].
     pub async fn stop(&mut self, code: u64) -> Result<()> {
@@ -578,6 +577,19 @@ fn finish_outcome(finished: pinc::Result<()>) -> Result<()> {
     }
 }
 
+async fn requested_stop(
+    stop: oneshot::Receiver<u64>,
+    cancel: oneshot::Receiver<()>,
+    done: oneshot::Sender<()>,
+) -> Option<(u64, oneshot::Sender<()>)> {
+    let cancelled = fired(cancel);
+    futures::pin_mut!(cancelled);
+    match futures::future::select(stop, cancelled).await {
+        futures::future::Either::Left((Ok(code), _)) => Some((code, done)),
+        _ => None,
+    }
+}
+
 async fn pump_recv<H>(
     mut recv: RecvStream<H>,
     chunks: mpsc::Sender<Result<Vec<u8>>>,
@@ -588,15 +600,9 @@ async fn pump_recv<H>(
 ) where
     H: Hosted,
 {
-    let cancelled = fired(cancel);
-    futures::pin_mut!(cancelled);
-    let mut stop = futures::future::select(stop, cancelled)
-        .map(|either| match either {
-            futures::future::Either::Left((code, _)) => code.unwrap_or(RESET_CANCELLED),
-            futures::future::Either::Right(_) => RESET_CANCELLED,
-        })
-        .fuse();
-    let code = loop {
+    let stop = requested_stop(stop, cancel, stop_done).fuse();
+    futures::pin_mut!(stop);
+    let request = loop {
         let mut chunk = Vec::new();
         let read = futures::select_biased! {
             code = stop => Err(code),
@@ -613,7 +619,7 @@ async fn pump_recv<H>(
                     sent = chunks.send(Ok(chunk)).fuse() => match sent {
                         Ok(()) => None,
                         // The half went, its stop code sent or dropped with it.
-                        Err(_) => Some((&mut stop).await),
+                        Err(_) => Some(stop.as_mut().await),
                     },
                 };
                 if let Some(code) = stopped {
@@ -630,9 +636,12 @@ async fn pump_recv<H>(
             }
         }
     };
-    recv.stop(code).await;
+    recv.stop(request.as_ref().map_or(RESET_CANCELLED, |(code, _)| *code))
+        .await;
     let _ = stopped.send(());
-    let _ = stop_done.send(());
+    if let Some((_, done)) = request {
+        let _ = done.send(());
+    }
 }
 
 fn validate_app_code(code: u64) -> Result<()> {
@@ -696,6 +705,37 @@ mod tests {
 
     fn stopped(code: u64) -> pinc::Result<()> {
         Err(pinc::Error::new(pinc::ErrorKind::Stopped(code), "stopped"))
+    }
+
+    #[test]
+    fn reset_keeps_the_queue_open_until_confirmed() {
+        futures::executor::block_on(async {
+            let (mut send, mut pump) = send_half(1024);
+            assert!(futures::poll!(&mut pump.reset).is_pending());
+            let reset = send.reset(APP_CODE_MIN);
+            futures::pin_mut!(reset);
+            assert!(futures::poll!(&mut reset).is_pending());
+            assert!(pump.ops.recv().now_or_never().is_none());
+            assert_eq!(pump.reset.await.unwrap(), APP_CODE_MIN);
+            pump.reset_done.send(()).unwrap();
+            reset.await.unwrap();
+            assert!(pump.ops.recv().await.is_none());
+        });
+    }
+
+    #[test]
+    fn cancellation_does_not_confirm_a_stop() {
+        futures::executor::block_on(async {
+            let (_sender, stop) = oneshot::channel();
+            let (cancel, cancelled) = oneshot::channel();
+            let (done, ack) = oneshot::channel();
+            let request = requested_stop(stop, cancelled, done);
+            futures::pin_mut!(request);
+            assert!(futures::poll!(&mut request).is_pending());
+            cancel.send(()).unwrap();
+            assert!(request.await.is_none());
+            assert!(ack.await.is_err());
+        });
     }
 
     #[test]

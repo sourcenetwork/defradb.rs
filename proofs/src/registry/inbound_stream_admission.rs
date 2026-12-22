@@ -70,6 +70,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
+        name: "QueueAlive / ExactReply: a reset keeps the queue open and cancellation cannot acknowledge a stop",
+        axis: Tla,
+        anchor: "crates/database/pinc/src/protocol_stream.rs ProtocolSendStream::reset, pump_recv",
+        model_ref: "MC_StreamCodeRace_{Green,Red_Close,Red_Cancel}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/pinc/src/protocol_stream.rs reset_keeps_the_queue_open_until_confirmed, cancellation_does_not_confirm_a_stop",
+    },
+    Property {
+        family: "Inbound stream admission",
         name: "INV_NoReservedOnWire / INV_AcceptedCodeExact / INV_OpenerSeesExactCode / INV_RefusalStaysLocal / ResetGoesOut: a handler's application reset or stop carries codes from 16 to 2^63 - 1 unchanged, even past a write in flight, while reserved and unencodable codes are refused locally",
         axis: Tla,
         anchor: "crates/database/pinc/src/protocol_stream.rs validate_app_code, APP_CODE_MIN, APP_CODE_MAX, ProtocolSendStream::reset, ProtocolRecvStream::stop, pump_send, pump_recv; crates/database/pinc/src/stream_protocols.rs StreamProtocol, StreamHandler",
