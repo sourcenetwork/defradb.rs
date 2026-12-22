@@ -60,7 +60,8 @@ fn every_row_in_order(storage: &str) {
                 query: "User(order: {score: ASC}) { name score }".into(),
                 sdl: format!(
                     "type UserView @storage(mode: {storage}) {{ name: String score: Int }}"
-                ),
+                )
+                .into(),
                 ..Default::default()
             }
             .into(),

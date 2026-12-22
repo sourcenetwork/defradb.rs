@@ -149,7 +149,7 @@ fn main() {
     );
     let view_rows = 2 * OPS;
     group = group.row(Row::new(
-        &format!("stored view query, {view_rows} rows"),
+        format!("stored view query, {view_rows} rows"),
         per_op(VIEW_QUERIES, || {
             for _ in 0..VIEW_QUERIES {
                 let response = rt.block_on(
