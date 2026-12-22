@@ -11,8 +11,8 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddView, ConnectPeers, DeleteCollection, DeleteDoc,
-    DisconnectPeers, GetCollections, NewNode, ReceiveView, RefreshViews, Request, SyncView,
-    ViewBuildStatus, ViewSyncRefusal, WaitForViewBuild,
+    DisconnectPeers, GetCollections, NewNode, ReceiveView, RefreshViews, Request,
+    SetActiveCollectionVersion, SyncView, ViewBuildStatus, ViewSyncRefusal, WaitForViewBuild,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -83,14 +83,17 @@ fn connect(from: &str, to: &str) -> Action {
     .into()
 }
 
-fn receive(node: &str) -> Action {
+fn receive_view(node: &str) -> ReceiveView {
     ReceiveView {
         from: "db0".into(),
         view: "UserView".into(),
         common: on(node),
         ..Default::default()
     }
-    .into()
+}
+
+fn receive(node: &str) -> Action {
+    receive_view(node).into()
 }
 
 fn build(node: &str, status: ViewBuildStatus) -> Action {
@@ -266,12 +269,30 @@ fn a_peer_serving_no_definition_of_the_view_pulls_nothing() {
         }
         .into(),
         connect("db0", "db1"),
-        receive("db1"),
+        ReceiveView {
+            inactive: true,
+            ..receive_view("db1")
+        }
+        .into(),
         new_node("db2"),
         connect("db0", "db2"),
-        receive("db2"),
+        ReceiveView {
+            inactive: true,
+            common: Common {
+                capture: captures([("cid", "/versionID")]),
+                ..on("db2")
+            },
+            ..receive_view("db2")
+        }
+        .into(),
         DisconnectPeers {
             targets: vec!["db0".into()],
+            common: on("db2"),
+            ..Default::default()
+        }
+        .into(),
+        SetActiveCollectionVersion {
+            version_id: Text::reference("cid"),
             common: on("db2"),
             ..Default::default()
         }

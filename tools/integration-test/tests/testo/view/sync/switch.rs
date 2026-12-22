@@ -261,6 +261,13 @@ fn a_switch_no_peer_serves_waits_and_completes_once_one_does() {
         .into(),
         connect("db0", "db1"),
         receive("db1", "first", true),
+        DisconnectPeers {
+            targets: vec!["db0".into()],
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        activate("db1", "first"),
         GetCollections {
             collection_name: Some("UserView".into()),
             filtered: true,
@@ -271,13 +278,6 @@ fn a_switch_no_peer_serves_waits_and_completes_once_one_does() {
             ..Default::default()
         }
         .into(),
-        DisconnectPeers {
-            targets: vec!["db0".into()],
-            common: on("db1"),
-            ..Default::default()
-        }
-        .into(),
-        activate("db1", "first"),
         WaitForViewBuild {
             subject: Some(Text::reference("first")),
             reason: Some("waiting for a peer that serves definition".into()),

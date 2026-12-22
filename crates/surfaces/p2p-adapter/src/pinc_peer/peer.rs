@@ -363,8 +363,10 @@ impl PincPeer {
             transport.clone(),
             transport.message_signer(),
         ));
-        let switch_pull = crate::view_pull::SwitchPull::new(Arc::clone(&view_puller), edge.clone());
-        if let Err(error) = database.set_view_switch_driver(Arc::new(switch_pull)).await {
+        let switch_pull: Arc<dyn db::ViewSwitchDriver> = Arc::new(
+            crate::view_pull::SwitchPull::new(Arc::clone(&view_puller), edge.clone()),
+        );
+        if let Err(error) = database.set_view_switch_driver(&switch_pull).await {
             tracing::warn!(%error, "could not resume the view switches that run");
         }
         let mut adapter = PincP2PAdapter::with_full_context(
@@ -375,7 +377,8 @@ impl PincPeer {
             Some(version_syncer),
             db::node_access_checker(database),
         )
-        .with_view_puller(view_puller);
+        .with_view_puller(view_puller)
+        .with_switch_pull(switch_pull);
         if let Some(options) = replicator_push_options {
             adapter = adapter.with_replicator_push_options_state(options);
         }
