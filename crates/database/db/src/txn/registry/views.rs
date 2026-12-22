@@ -406,7 +406,7 @@ fn stored_views(created: &[CollectionVersion]) -> Vec<crate::view::builds::Build
     created
         .iter()
         .filter(|view| crate::is_refreshable_view(view))
-        .map(crate::view::builds::BuildAsk::added)
+        .map(crate::view::builds::BuildAsk::of)
         .collect()
 }
 
