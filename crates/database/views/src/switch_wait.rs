@@ -3,11 +3,19 @@
 //! switch returns once the switch completes, and fails once another
 //! activation, a refresh's rebuild or a truncate replaces it
 //! (`defra.view.sync.view_only.second_activation`).
+//!
+//! Each view keeps the latest switch it has heard of, ended or not. Its
+//! start, its end and a refresh's lookup can arrive in any order: a switch's
+//! generation IDs only grow (they come from `Db::allocate`), so a start or
+//! an end of an older generation than the one kept changes nothing, an end
+//! heard before its start is kept, ended, for the start to find, and a
+//! refresh tells a switch it started or joined from one that ended before it
+//! by the [`SwitchMark`] it took first.
 
 use std::sync::Arc;
 
 use rapidhash::fast::RandomState;
-use regolith::sync::{Event, HopscotchMap, OnceCell};
+use regolith::sync::{Atom, Event, HopscotchMap, OnceCell};
 
 /// One switch's outcome, shared by every refresh that waits on it.
 pub struct SwitchWait {
@@ -37,6 +45,13 @@ impl SwitchWait {
         &self.definition
     }
 
+    /// Whether the switch has ended, completed or abandoned.
+    pub fn ended(&self) -> bool {
+        self.outcome.get().is_some()
+    }
+
+    /// Ends the switch with `outcome`, unless it has ended already: the
+    /// first outcome stands.
     fn finish(&self, outcome: Result<(), String>) {
         let _ = self.outcome.set(outcome);
         self.done.set();
@@ -54,15 +69,24 @@ impl SwitchWait {
     }
 }
 
-/// The running switches of every view, keyed by the view's collection ID.
+/// What a view's switches looked like when a refresh began: the latest
+/// switch's generation and whether it had ended. A switch the mark shows
+/// ended is not the refresh's to wait on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwitchMark(Option<(u64, bool)>);
+
+/// The latest switch of one view.
+type Latest = Atom<Option<Arc<SwitchWait>>>;
+
+/// The switches of every view, keyed by the view's collection ID.
 pub struct SwitchWaits {
-    running: HopscotchMap<String, Arc<SwitchWait>, RandomState>,
+    views: HopscotchMap<String, Arc<Latest>, RandomState>,
 }
 
 impl Default for SwitchWaits {
     fn default() -> Self {
         Self {
-            running: HopscotchMap::with_hasher(RandomState::new()),
+            views: HopscotchMap::with_hasher(RandomState::new()),
         }
     }
 }
@@ -73,44 +97,87 @@ impl SwitchWaits {
         Arc::new(Self::default())
     }
 
-    /// Records that the switch filling `generation`, to `definition`, runs
-    /// for the view `view`, once the transaction that started or joined it committed. A
-    /// switch of another generation recorded before it was replaced, and its
-    /// waiters fail with `replaced`.
-    pub fn started(&self, view: &str, generation: u64, definition: &str, replaced: &str) {
-        if let Some(current) = self.running.get(view) {
-            if current.generation == generation {
-                return;
-            }
-        }
-        let wait = SwitchWait::new(generation, definition);
-        if let Some(old) = self.running.insert(view.to_owned(), wait) {
-            if old.generation != generation {
-                old.finish(Err(replaced.to_owned()));
-            }
+    fn latest(&self, view: &str) -> Arc<Latest> {
+        match self.views.get(view) {
+            Some(latest) => latest,
+            None => self
+                .views
+                .get_or_insert(view.to_owned(), Arc::new(Atom::new(None))),
         }
     }
 
-    /// The switch running for the view `view`, if one does.
+    /// Records that the switch filling `generation`, to `definition`, runs
+    /// for the view `view`, once the transaction that started or joined it
+    /// committed. The older switch it replaced ends, and its waiters fail
+    /// with `replaced`. A start of a switch the view already knows, or of an
+    /// older one than it knows, changes nothing.
+    pub fn started(&self, view: &str, generation: u64, definition: &str, replaced: &str) {
+        let wait = SwitchWait::new(generation, definition);
+        let mut displaced = None;
+        self.latest(view).rcu(|current| {
+            displaced = None;
+            match current {
+                Some(known) if known.generation >= generation => current.clone(),
+                _ => {
+                    displaced = current.clone();
+                    Some(Arc::clone(&wait))
+                }
+            }
+        });
+        if let Some(old) = displaced {
+            old.finish(Err(replaced.to_owned()));
+        }
+    }
+
+    /// The latest switch of the view `view` this process heard of, ended or
+    /// not.
     pub fn running(&self, view: &str) -> Option<Arc<SwitchWait>> {
-        self.running.get(view)
+        self.views.get(view).and_then(|latest| latest.load_clone())
+    }
+
+    /// What the view's switches look like now, for a refresh about to start
+    /// or join one.
+    pub fn mark(&self, view: &str) -> SwitchMark {
+        SwitchMark(
+            self.running(view)
+                .map(|wait| (wait.generation, wait.ended())),
+        )
+    }
+
+    /// The switch a refresh that took `mark` first waits on: the view's
+    /// latest, unless it had ended before the mark was taken.
+    pub fn waited_on(&self, view: &str, mark: SwitchMark) -> Option<Arc<SwitchWait>> {
+        self.running(view)
+            .filter(|wait| mark.0 != Some((wait.generation, true)))
     }
 
     /// Ends the switch filling `generation` of the view `view`: its waiters
-    /// return `outcome`. A switch of another generation is left running.
+    /// return `outcome`. An end of an older switch than the view knows
+    /// changes nothing; an end heard before the switch's start is kept, so
+    /// the start finds the switch ended.
     pub fn end(&self, view: &str, generation: u64, outcome: Result<(), String>) {
-        let Some(current) = self.running.get(view) else {
-            return;
-        };
-        if current.generation != generation {
-            return;
-        }
-        match self.running.remove(view) {
-            Some(removed) if removed.generation != generation => {
-                self.running.insert_if_absent(view.to_owned(), removed);
+        let ended = SwitchWait::new(generation, "");
+        let mut displaced = None;
+        self.latest(view).rcu(|current| {
+            displaced = None;
+            match current {
+                Some(known) if known.generation >= generation => current.clone(),
+                _ => {
+                    displaced = current.clone();
+                    Some(Arc::clone(&ended))
+                }
             }
-            _ => {}
+        });
+        if let Some(old) = displaced {
+            old.finish(Err(format!(
+                "the switch to definition {} was replaced by a later one",
+                old.definition
+            )));
         }
-        current.finish(outcome);
+        if let Some(current) = self.running(view) {
+            if current.generation == generation {
+                current.finish(outcome);
+            }
+        }
     }
 }
