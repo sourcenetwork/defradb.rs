@@ -276,6 +276,15 @@ testo chunk::embed_input_limit::an_explicit_limit_cuts_the_text_before_it_is_sen
 testo chunk::embed_input_limit::an_ollama_refusal_is_cut_to_the_reported_limit
 # Go has no `create_` mutation, only `add_`; Rust still takes `create_` and answers under the name it was asked by.
 testo mutation::add::simple::a_create_mutation_answers_under_its_own_name
+# Rust records `@branchable` in a collection's definition, so a `@branchable`
+# schema's IDs differ from Go's, whose definition block has no such entry (#4291);
+# a peer that syncs only the block could not otherwise tell a branchable
+# collection from a flat one.
+testo collection_version::updates::add::branchable::branchable_collection_add_new_field_should_update_collection_definition
+testo collection_version::updates::replace::branchable::col_version_update_replace_is_branchable_updating_from_true_to_false_errors
+testo net::sync::collection_version::branchable_definition::a_peer_that_only_syncs_a_branchable_definition_holds_it_branchable
+testo query::commits::branchables::simple::query_commits_branchables_with_all_fields
+testo query::commits::branchables::field_id::query_commits_branchables_with_field_name_filter
 # Rust's indexed filter update decides on the documents its whole filter matches; Go reports a transaction conflict for a concurrent write of a document the index names and the filter rejects.
 testo index::update_filter_candidates::two_indexed_filter_updates_of_different_documents_both_commit
 testo index::update_filter_candidates::indexed_filter_updates_of_different_documents_all_commit

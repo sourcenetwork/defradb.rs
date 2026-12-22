@@ -79,6 +79,15 @@ without asking the validator or calling the truncator.
 
 Node options an embedder (`NodeBuilder`), a C caller (`NodeInitOptions`) and `defradb start` set the same way, read by the node itself rather than by one of its surfaces.
 
+# `defra.node.start.go_datastore`: A Go DefraDB datastore is refused at start with what to do
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::go_datastore::a_go_badger_datastore_is_refused_with_what_to_do", "crates/entry-points/cli/tests/integration/go_datastore.rs::the_binary_refuses_a_go_datastore_before_start_and_storage_stats"]
+
+A node whose data directory holds the Badger datastore Go DefraDB writes there (a `MANIFEST` that starts with Badger's magic text `Bdgr`, or a `KEYREGISTRY` file), as a rootdir Go DefraDB created does, does not start. It fails before the storage engine opens the directory, so nothing in it changes, with `` the data directory '<path>' holds a Badger datastore written by Go DefraDB, which defradb.rs cannot read; stop the Go node, convert its root directory to a block backup with `defradb-convert <go-root> -o <file.car>`, start this node on an empty data directory (another --rootdir or datastore.path), and import that backup with `defradb client backup import <file.car>` ``. The conversion carries the collections with the documents, so starting on an empty directory and importing the converted backup needs no schema step.
+
+`defradb start --rootdir <go rootdir>` opens `config.data_path()` in its own process, and `defradb storage stats` opens it read-only; `crates/entry-points/cli/tests/integration/go_datastore.rs` runs the binary for both commands against a rootdir whose `data` folder holds Badger's `MANIFEST` header: it asserts the non-zero exit, the message above on stderr, and that the folder still holds only that `MANIFEST` with its bytes unchanged.
+
 # `defra.node_options.development`: Development mode is a node option
 
 - **Parents:** ["defra.node_options"]

@@ -18,6 +18,7 @@ mod turn;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use collections::with_selected_version;
 pub use collections::TxnCollections;
 pub use context::{
     check_commit_read_access_as, check_doc_access_with_prepared_inputs,

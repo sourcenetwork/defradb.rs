@@ -7,8 +7,9 @@ use schema::{CollectionVersion, FieldKind, ScalarKind};
 use serde_json::Value;
 
 use super::{pg_error, predicate, JoinItem, JoinPlan};
+use crate::bridge::expr::Filter;
 use crate::bridge::join::{JoinColumn, JoinTable};
-use crate::bridge::AggFunc;
+use crate::bridge::{AggFunc, JoinType};
 use crate::encode::pg_type_name;
 use crate::error::PgCompatError;
 use crate::handler::translation_error;
@@ -32,7 +33,7 @@ pub(super) struct BoundJoin<'plan> {
     pub plan: &'plan JoinPlan,
     pub on: Vec<OnTypes>,
     pub projection: Projection<'plan>,
-    pub filters: Vec<Vec<String>>,
+    pub filters: Vec<Vec<Filter<'plan>>>,
 }
 
 pub(super) struct OnTypes {
@@ -73,7 +74,10 @@ impl OnTypes {
 
 // Expand before grouping so every occurrence has the same ordered slots in
 // Describe and Execute, even if its fetch returns no documents.
-fn expand_wildcards(plan: &mut JoinPlan, schemas: &[Arc<CollectionVersion>]) -> PgWireResult<()> {
+fn expand_wildcards(
+    projection: &mut Vec<JoinItem>,
+    schemas: &[Arc<CollectionVersion>],
+) -> PgWireResult<()> {
     // RowDescription and DataRow both carry a signed 16-bit field count.
     let check_width = |width: usize| {
         if width > i16::MAX as usize {
@@ -82,18 +86,17 @@ fn expand_wildcards(plan: &mut JoinPlan, schemas: &[Arc<CollectionVersion>]) -> 
             Ok(())
         }
     };
-    check_width(plan.projection.len())?;
-    if !plan
-        .projection
+    check_width(projection.len())?;
+    if !projection
         .iter()
         .any(|item| matches!(item, JoinItem::Wildcard(_)))
     {
         return Ok(());
     }
-    for item in std::mem::take(&mut plan.projection) {
+    for item in std::mem::take(projection) {
         let JoinItem::Wildcard(slot) = item else {
-            check_width(plan.projection.len() + 1)?;
-            plan.projection.push(item);
+            check_width(projection.len() + 1)?;
+            projection.push(item);
             continue;
         };
         for (table, schema) in schemas.iter().enumerate() {
@@ -101,8 +104,8 @@ fn expand_wildcards(plan: &mut JoinPlan, schemas: &[Arc<CollectionVersion>]) -> 
                 continue;
             }
             for field in schema.fields.iter().filter(|field| field.kind.is_scalar()) {
-                check_width(plan.projection.len() + 1)?;
-                plan.projection.push(JoinItem::Column {
+                check_width(projection.len() + 1)?;
+                projection.push(JoinItem::Column {
                     source: JoinColumn {
                         table: Some(JoinTable::Qualifier(table)),
                         field: field.name.clone(),
@@ -122,7 +125,7 @@ impl<'plan> BoundJoin<'plan> {
     ) -> PgWireResult<Self> {
         // Both Describe and Execute validate WHERE before any ON key, even
         // for an empty page and even when a later fetch can be skipped.
-        let filters = predicate::filters(plan, schemas)?;
+        let filters = predicate::filters(plan, plan.predicate.as_deref(), schemas)?;
         let mut on = Vec::with_capacity(plan.joins.len());
         for idx in 0..plan.joins.len() {
             let clause = &plan.joins[idx];
@@ -157,6 +160,10 @@ impl<'plan> BoundJoin<'plan> {
                 right: right.ty,
             };
             let clause = &mut plan.joins[idx];
+            // A pushed WHERE on this side has been checked to reject unmatched rows.
+            if clause.join_type == JoinType::Left && !filters[joined].is_empty() {
+                clause.join_type = JoinType::Inner;
+            }
             clause
                 .left
                 .table
@@ -172,7 +179,7 @@ impl<'plan> BoundJoin<'plan> {
             on.push(types);
         }
 
-        expand_wildcards(plan, schemas)?;
+        expand_wildcards(&mut plan.projection, schemas)?;
         let projection = if plan.grouped() {
             Projection::Grouped(GroupedJoin::bind(plan, schemas)?)
         } else {
