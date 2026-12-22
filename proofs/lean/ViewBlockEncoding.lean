@@ -81,8 +81,9 @@ Rust this stands for:
 - `crates/foundation/defra-core/src/block.rs` `generate_cid_from_bytes`: the CIDv1 of the bytes;
 - planned: `defra_core::view_block` (planned) `ViewItem`,
   `GroupHeader`, their `encode` and `decode`, and the receiver's re-encode check (planned);
-- planned: `defra_core::view_block` `output` (a JSON number to a float) and `cbor` `value`
-  (writing a float): both write `-0.0` as `0.0`, which `writeFloat` stands for.
+- planned: `defra_core::view_block::output` (a JSON number to a float) and
+  `defra_core::view_block::cbor` `value` (writing a float; not the existing `defra_core::cbor`,
+  which wraps `ciborium`): both write `-0.0` as `0.0`, which `writeFloat` stands for.
 
 RED witnesses: `red_unsorted_encoder_order_dependent` (an encoder that skips the sort writes
 two different byte forms for one merge), `red_sort_only_takes_repeats` (a writer and receiver
