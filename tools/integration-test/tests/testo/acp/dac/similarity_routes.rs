@@ -730,3 +730,98 @@ fn a_joined_explain_counts_only_the_rows_the_reader_may_read() {
     ]);
     TestCase::from_actions(actions).execute();
 }
+
+/// What a reader's execute explain reports for a routed similarity query whose
+/// index holds only `hidden` documents the reader may not read, while `public`
+/// vectorless documents are readable. The index cannot fill the page, so the
+/// scan falls back to reading the collection.
+fn fallen_back_explain(hidden: usize, public: usize) -> TestCase {
+    let mut actions: Vec<Actions> = vec![
+        AddDACPolicy {
+            policy: USER_ACP_POLICY.into(),
+            expected_data: json!({ "policyID": m::nonempty_string() }),
+            common: Common {
+                identity_seed: Some(ALICE),
+                capture: captures([("policy", "/policyID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Note @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(
+                    r#"", resource: "users") {
+                        title: String
+                        vec: [Float32!] @index(vector: {dimensions: 3, flat: {metric: DOT}})
+                    }"#,
+                ),
+            ]),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for n in 0..hidden {
+        actions.push(
+            AddDoc {
+                collection: "Note".into(),
+                doc_map: Some(
+                    json!({ "title": format!("hidden{n}"), "vec": [10.0 - n as f64, 0, 0] }),
+                ),
+                common: as_identity(ALICE),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    // Created with no identity, so every reader may read them.
+    for n in 0..public {
+        actions.push(
+            AddDoc {
+                collection: "Note".into(),
+                doc_map: Some(json!({ "title": format!("public{n}") })),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.push(
+        Request {
+            request: format!(
+                "query @explain(type: execute) {{ Note(limit: {}, order: {{_alias: {{sim: DESC}}}}) {{
+                    title sim: SIMILARITY(vec: {{vector: {VECTOR}}})
+                }} }}",
+                public + 1
+            )
+            .into(),
+            // The scan read the collection, so no index entry is reported: the
+            // count must not depend on how many hidden documents the index held.
+            expected_data: m::explain_target(
+                "scanNode",
+                false,
+                0,
+                json!({
+                    "iterations": public + 1,
+                    "docFetches": public,
+                    "fieldFetches": public,
+                    "indexFetches": 0,
+                }),
+            ),
+            common: as_identity(BOB),
+            ..Default::default()
+        }
+        .into(),
+    );
+    TestCase::from_actions(actions)
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.protected_vector")]
+fn a_fallen_back_explain_does_not_count_the_hidden_index_entries() {
+    // The same query against an index holding one hidden document and then two:
+    // the readable rows are the same, so the explains must be identical.
+    fallen_back_explain(1, 30).execute();
+    fallen_back_explain(2, 30).execute();
+}
