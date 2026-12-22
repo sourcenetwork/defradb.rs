@@ -83,7 +83,9 @@ pub use systemstore::{
     ViewAcpRegistrationKey,
 };
 pub use utils::{InstanceType, SEPARATOR};
-pub use view::{ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewTreeRootKey};
+pub use view::{
+    ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewStagingKey, ViewTreeRootKey,
+};
 
 #[cfg(test)]
 mod tests {

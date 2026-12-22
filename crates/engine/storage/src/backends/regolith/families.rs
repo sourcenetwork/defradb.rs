@@ -11,7 +11,7 @@
 //! cannot disagree on what one document or one collection is.
 //!
 //! Where an entity ends is decided by the bytes before its end, and the end
-//! is a separator, so every key that starts with an entity's prefix has that
+//! is a separator or a CID's own length, so every key that starts with an entity's prefix has that
 //! same entity. The prefix extractor relies on it: a prefix seek may pass
 //! over a table whose filter lacks the entity its prefix names. A key cut
 //! short, or malformed, has no entity.
@@ -71,6 +71,11 @@ enum Part {
     Text,
     /// These bytes exactly.
     Exactly(&'static [u8]),
+    /// A binary CID, which ends at its own length: no separator follows it
+    /// in the entity, so a key that ends at the CID has the same entity as
+    /// one that goes on after it (`ViewStateKeys`' `entity_vt_marker`,
+    /// `entity_vt_item`).
+    CidSelf,
 }
 
 impl Part {
@@ -82,7 +87,17 @@ impl Part {
             Self::Uvarint => uvarint_len(rest),
             Self::Text => text_len(rest),
             Self::Exactly(bytes) => rest.starts_with(bytes).then_some(bytes.len()),
+            Self::CidSelf => {
+                let mut read = rest;
+                cid::Cid::read_bytes(&mut read).ok()?;
+                Some(rest.len() - read.len())
+            }
         }
+    }
+
+    /// Whether a separator ends this part in an entity.
+    fn separated(self) -> bool {
+        !matches!(self, Self::CidSelf)
     }
 }
 
@@ -100,7 +115,8 @@ pub(super) struct Family {
     /// The bytes every key of the family starts with, namespace included.
     start: &'static [u8],
     /// The parts after `start` that name a key's entity, each ended by a
-    /// separator. Empty for a family nothing reads by entity.
+    /// separator unless it ends at its own length. Empty for a family
+    /// nothing reads by entity.
     entity: &'static [Part],
     /// How regolith validates the family's keys.
     class: Class,
@@ -126,6 +142,9 @@ impl Family {
         }
         self.entity.iter().try_fold(self.start.len(), |end, part| {
             let end = end + part.len(key.get(end..)?)?;
+            if !part.separated() {
+                return Some(end);
+            }
             (key.get(end) == Some(&SEPARATOR)).then_some(end + 1)
         })
     }
@@ -143,11 +162,11 @@ const fn family(start: &'static [u8], entity: &'static [Part], class: Class) -> 
 /// family whose start the key starts with is the key's family.
 ///
 /// Where one start begins another, the longer comes first: `bm` before `b`,
-/// and `d/d/`, `d/del/`, `d/v/` and `d/vi/` before `d/`. The order keeps an entity
+/// and `d/d/`, `d/del/`, `d/v/`, `d/vi/` and `d/vt/` before `d/`. The order keeps an entity
 /// stable as a key grows: a key still shorter than one of the longer starts
 /// falls to the shorter family, which names no entity in so few bytes (`b`
 /// names none, and `d/` needs six).
-static FAMILIES: [Family; 29] = [
+static FAMILIES: [Family; 30] = [
     // Block merge markers: decision keys, not blocks.
     family(b"bm", &[], Class::Ordinary),
     // Blocks, keyed by the CID of their bytes (`keys::BlockstoreKey`).
@@ -223,6 +242,10 @@ static FAMILIES: [Family; 29] = [
     // collection and generation. Before `d/`, or a generation's range delete
     // could reach document values.
     family(b"d/vi/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
+    // A staged view version's marker and its fetched items
+    // (`keys::ViewStagingKey`), scoped to the view collection and the
+    // version's header CID. Before `d/`, for the same reason.
+    family(b"d/vt/", &[Part::Uvarint, Part::CidSelf], Class::Ordinary),
     // One collection's field values of one instance (`keys::DataStoreKey`).
     family(b"d/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
     // One ACP object's relationship tuples, under their policy
