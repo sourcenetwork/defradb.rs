@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-f3225521.js";
+            window.path_to_searchindex_js = "../searchindex-957881af.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -263,14 +263,8 @@ leaving a field signature or the composite signature out of the CID (or adding o
 leaving the collection version ID out of the genesis; any path that re-signs a genesis or
 commits a document under an ID other than its precomputed one; removing the committed-ID
 check of <code>TxnNode::execute_verified_create</code> or of the Rust client’s signing conversation.</p>
-<p>There are two documented exceptions. Backup import is a stopgap: it creates each
-document again on the importing node, so the document gets its new genesis’s ID, and
-the ID the file names is kept as an alias of it (<code>set_doc_id_alias</code>). The ID is the
-file’s again only when the importing node rebuilds the same genesis: the same signing
-key with a signer that ignores its nonce (or no signing), the same collection version
-and the same field values; then there is no alias to keep. An ID-preserving
-migration built on collection configuration and the document DAG is meant to replace
-it. The store-upgrade re-key (<code>resolve_legacy_identities</code> in
+<p>There is one documented exception. The store-upgrade re-key
+(<code>resolve_legacy_identities</code> in
 <code>crates/database/db/src/definition/migration/shortid.rs</code>, run on every open) maps each
 legacy document to the ID of its genesis, and keeps a stored ID that differs as an
 alias. A document created under the current derivation already has its genesis’s ID,
