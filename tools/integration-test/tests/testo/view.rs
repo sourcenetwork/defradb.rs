@@ -21,6 +21,7 @@ mod sync {
     mod maintained;
     mod pull;
     mod push;
+    mod push_admission;
     mod switch;
     mod view_only;
 }

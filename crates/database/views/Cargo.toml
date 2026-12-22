@@ -32,6 +32,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 futures.workspace = true
+mantra-macros = "0.9"
 
 [lints]
 workspace = true

@@ -63,11 +63,20 @@
 \* crates/surfaces/p2p-adapter/src/view_push/receiver.rs
 \* ViewPushReceiver::receive, judged by DB::view_push_arrival, with every
 \* block checked before anything is stored by
-\* crates/database/views/src/sync/pushed.rs check_pushed. Planned, as
-\* modules not yet written (#4711): p2p sync::view::group_fetch
-\* fetch_deferred_group (Page: the ViewGroupRequest loop, its moved-on
-\* answer and its not-served answer); db view::staging stage_version and
-\* admit_version (the d/vt/ marker, its item records and Admit's check).
+\* crates/database/views/src/sync/pushed.rs check_pushed, and taken by
+\* crates/surfaces/p2p-adapter/src/view_push/intake.rs PushIntake::take: an
+\* inline version is admitted by crates/database/views/src/sync/admit.rs
+\* admit_versions, which also deletes any marker range it had (unstage); a
+\* deferred one is staged by crates/database/views/src/sync/staging.rs
+\* stage_version (the d/vt/ marker, keys/view/staging.rs ViewStagingKey).
+\* Page is PushIntake::round: the ViewGroupRequest of
+\* crates/surfaces/p2p-adapter/src/view_push/group.rs fetch_page, answered
+\* by crates/database/views/src/sync/group_page.rs group_page, each page
+\* checked by check_staged_page and recorded by record_staged_items under a
+\* validated read of the marker; its moved-on answer is
+\* PushIntake::take_served, its not-served and invalid answers end in
+\* drop_staged. Admit is PushIntake::fetch_step, which admits only
+\* Staged::whole, all items recorded, through admit_versions.
 
 \* Integers for positions and counts, FiniteSets for set sizes.
 EXTENDS Integers, FiniteSets

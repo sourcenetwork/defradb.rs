@@ -11433,6 +11433,7 @@ dependencies = [
  "defra-core",
  "futures",
  "lens",
+ "mantra-macros",
  "prolly",
  "query",
  "rapidhash",

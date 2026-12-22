@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use cid::Cid;
-use db::{AutoCommitMutator, CollectionSelector, DB};
+use db::{AutoCommitMutator, DB};
 use defra_core::block::generate_cid_from_bytes;
 use defra_core::view_block::{GroupHeader, ViewItem};
 use document::Document;
@@ -17,10 +17,10 @@ use serde_json::Value;
 use storage::RegolithStore;
 use views::sync::{Admitted, Assembly, ReceivedVersion, Refusal};
 
-const USERS: &str = "type Users { name: String }";
+pub(super) const USERS: &str = "type Users { name: String }";
 
 /// A node holding `names` as users and a Single view over their names.
-async fn node(names: &[&str]) -> (Arc<DB>, CollectionVersion) {
+pub(super) async fn node(names: &[&str]) -> (Arc<DB>, CollectionVersion) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS)
         .await
@@ -42,7 +42,7 @@ async fn node(names: &[&str]) -> (Arc<DB>, CollectionVersion) {
     (db, view)
 }
 
-async fn add_user(db: &Arc<DB>, name: &str) {
+pub(super) async fn add_user(db: &Arc<DB>, name: &str) {
     let schema = query::parse_sdl(USERS).unwrap().remove(0);
     let mut doc = Document::new(schema);
     doc.set("name", name).unwrap();
@@ -53,12 +53,28 @@ async fn add_user(db: &Arc<DB>, name: &str) {
 }
 
 /// A view-only peer of the view: a node that built the view over an empty
-/// `Users`, then dropped `Users`, so its refresh is a switch and it takes
-/// other nodes' versions (`defra.view.sync.admission.maintained_refusal`).
-async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
+/// `Users`, then dropped `Users`. A node that added a view keeps
+/// maintaining it when it loses a source, so the generation it serves is
+/// marked as one a switch filled, which takes other nodes' versions
+/// (`defra.view.sync.admission.maintained_refusal`).
+pub(super) async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
     let (db, view) = node(&[]).await;
     db.delete_collection("Users").await.unwrap();
-    db.refresh_views(CollectionSelector::all()).await.unwrap();
+    let txn = db.new_txn(false).await.unwrap();
+    let headstore = txn.headstore().unwrap();
+    let mut record = views::generation::read_record(&headstore, view.root_id)
+        .await
+        .unwrap();
+    record
+        .serving
+        .as_mut()
+        .expect("the view serves its first build")
+        .role = views::role::ViewRole::ViewOnly;
+    views::generation::write_record(&headstore, view.root_id, &record)
+        .await
+        .unwrap();
+    drop(headstore);
+    txn.commit().await.unwrap();
     assert!(
         !db.view_to_pull("UserView")
             .await
@@ -85,7 +101,7 @@ async fn served_tree(db: &DB, view: &CollectionVersion) -> (prolly::MemStore, pr
 }
 
 /// Every name the view serves, sorted.
-async fn served(db: &DB, view: &CollectionVersion) -> Vec<String> {
+pub(super) async fn served(db: &DB, view: &CollectionVersion) -> Vec<String> {
     let txn = db.new_txn(true).await.unwrap();
     let rows = views::read_cache_items(
         &txn.headstore().unwrap(),
@@ -113,10 +129,10 @@ struct Pulled {
 
 /// What a pull fetched: the answer's definition, the versions it assembled
 /// whole, and what was refused.
-struct Fetched {
-    definition: Cid,
-    versions: Vec<ReceivedVersion>,
-    refused: Vec<(Cid, Refusal)>,
+pub(super) struct Fetched {
+    pub(super) definition: Cid,
+    pub(super) versions: Vec<ReceivedVersion>,
+    pub(super) refused: Vec<(Cid, Refusal)>,
 }
 
 /// Pulls `into`'s view from `from`, as a pull over the network does, with
@@ -143,7 +159,12 @@ where
 
 /// Fetches the versions `into` lacks of `from`'s view, as a pull over the
 /// network does, with `tamper` changing the blocks `from` sends first.
-async fn fetch<T>(from: &DB, into: &Arc<DB>, view: &CollectionVersion, tamper: T) -> Fetched
+pub(super) async fn fetch<T>(
+    from: &DB,
+    into: &Arc<DB>,
+    view: &CollectionVersion,
+    tamper: T,
+) -> Fetched
 where
     T: Tamper,
 {
@@ -184,12 +205,12 @@ where
 }
 
 /// Changes a block on its way.
-trait Tamper {
+pub(super) trait Tamper {
     fn block(&self, cid: Cid, bytes: Vec<u8>) -> (Cid, Vec<u8>);
 }
 
 /// Sends every block as it is.
-struct Untouched;
+pub(super) struct Untouched;
 
 impl Tamper for Untouched {
     fn block(&self, cid: Cid, bytes: Vec<u8>) -> (Cid, Vec<u8>) {

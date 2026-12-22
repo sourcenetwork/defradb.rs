@@ -74,9 +74,12 @@ Rust this stands for:
 - `crates/database/p2p/src/message/view_push.rs` `ViewPush` (`ViewPush`), built by
   `ViewPush::of_version` (`mkPush`) within the inline budget `VIEW_PUSH_INLINE_BUDGET`
   (`inlineBudget`);
-- planned: in `crates/database/p2p/src/message/view.rs`, `ViewGroupRequest`, `ViewGroupReply`,
-  `ViewLeafSetRequest`, `ViewLeafSetReply`, and the responder's page reader over `d/vi/`
-  position keys (#4711, #4717).
+- `crates/database/p2p/src/message/view_group.rs` `ViewGroupRequest` (`GroupRequest`) and
+  `ViewGroupReply` (`GroupReply`, its page read back by `ViewGroupReply::into_page`), and
+  the responder's page reader over `d/vi/` position keys,
+  `crates/database/views/src/sync/group_page.rs` `group_page` (`pageOf`, within
+  `VIEW_GROUP_PAGE_BUDGET` of `crates/surfaces/p2p-adapter/src/view_push/group.rs`);
+- planned: `ViewLeafSetRequest`, `ViewLeafSetReply` (#4717).
 -/
 namespace ViewSyncMessages
 

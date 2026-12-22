@@ -34,6 +34,23 @@ pub fn choose_head(heads: &[Head]) -> Option<&Head> {
         .max_by(|a, b| (a.priority, a.cid.to_bytes()).cmp(&(b.priority, b.cid.to_bytes())))
 }
 
+/// Whether two heads of one group in one generation, and so under one
+/// definition, are equivalent: their member roots are equal, so they were
+/// computed from the same members' read heads, give the same output, and do
+/// not compete (`defra.view.sync.merge.equivalent`,
+/// `ViewGroupMergeEquivalence`'s `Equiv`).
+pub fn equivalent_heads(a: &Head, b: &Head) -> bool {
+    a.root == b.root
+}
+
+/// Whether the group whose heads are `heads` is split: two of its heads
+/// compete, with different members. Equivalent heads never split it.
+pub fn competing(heads: &[Head]) -> bool {
+    heads
+        .split_first()
+        .is_some_and(|(first, rest)| rest.iter().any(|head| !equivalent_heads(first, head)))
+}
+
 /// What a group serves: its winner's header CID and the CIDs of the
 /// winner's view items, in output order.
 #[derive(Clone, Debug, PartialEq, Eq)]

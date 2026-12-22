@@ -29,8 +29,11 @@ and unsigned, a shorter prefix first, as Rust compares byte slices. We prove:
   its binary bytes on some pair (`string_order_differs`), so comparing strings
   would break the rule's agreement with the parent order the blocks use.
 
-The Rust this models. Planned: the head-choice step of serving the winner,
-`crates/database/db/src/view/` (planned `serve_winner` and `choose_head`).
+The Rust this models: the head-choice step of serving the winner,
+`crates/database/views/src/single/winner.rs` (`choose_head`, which
+`serve_winner`'s callers use; `admit_versions` in
+`crates/database/views/src/sync/admit.rs` picks with it whichever order
+versions arrive in).
 Existing code it follows: the LWW tie-break in
 `crates/building-blocks/crdt/src/field/lww.rs` (`LwwField`), and the binary
 CID order the head set operand keeps in
