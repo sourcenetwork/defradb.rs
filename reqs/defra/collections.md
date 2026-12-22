@@ -703,7 +703,7 @@ Deleting, deactivating or dematerializing the active view removes its refresh ac
 
 An old refresh cannot block a new version's refresh or overwrite or clear its action record. This holds both for a replacement and when `PatchCollection` adds a field to a view, keeping the collection ID and making a new version active. If the selected version is no longer active at registration or publication, the refresh fails with `collection not found. collection version: <version ID>` naming the selected version.
 
-Activating a version retires the previous refresh even when the patch starts from an inactive sibling or the activated version is not materialized. If the displaced refresh queries a field absent from the sibling, it fails (for example, `Cannot query field "note" on type "UserView".`) without restoring its action. Deactivating and reactivating the same version also invalidates a refresh that already selected its generation but has not yet recorded its start.
+Activating a version retires the previous refresh even when the patch starts from an inactive sibling (by setting `IsActive: true` in the patch) or the activated version is not materialized. Patching an inactive sibling without writing `IsActive` keeps the derived version inactive and does not retire the active version's refresh. If the displaced refresh queries a field absent from the sibling, it fails (for example, `Cannot query field "note" on type "UserView".`) without restoring its action. Deactivating and reactivating the same version also invalidates a refresh that already selected its generation but has not yet recorded its start.
 
 # `defra.collection_version.transaction_branch_ids`: Branch IDs are stable inside a transaction
 
