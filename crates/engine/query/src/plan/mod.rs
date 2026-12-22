@@ -29,6 +29,7 @@ mod similarity;
 mod type_join;
 pub mod view;
 pub mod view_cache;
+mod view_rows;
 
 use crate::mapper::Filter;
 pub use aggregate::{
@@ -69,6 +70,7 @@ pub use type_join::{
     TypeJoinMany, TypeJoinOne,
 };
 pub use view::ViewNode;
+pub(crate) use view_rows::ViewRowsNode;
 
 /// Strip `_docID` conditions from filter for explain output.
 /// Go handles docIDs as prefix scans and strips them from filter display.

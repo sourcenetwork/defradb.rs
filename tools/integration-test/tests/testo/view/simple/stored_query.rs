@@ -12,6 +12,7 @@ use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
+use testo::action::ActionInstance;
 
 const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 
@@ -108,7 +109,7 @@ fn run_on(id: &'static str, clients: Option<&'static [ClientType]>, actions: Vec
         id,
         client_types: clients,
         without_db: clients.is_some(),
-        actions,
+        actions: actions.into_iter().map(ActionInstance::Sync).collect(),
         ..Default::default()
     }
     .execute();
@@ -367,7 +368,8 @@ fn nested_lists_are_ordered_by_docid_last() {
     );
 }
 
-/// A lens that passes on what it reads, in the order it reads it, returns
+/// A lens that passes on what it reads (it copies `name` onto itself), in
+/// the order it reads it, returns
 /// the users in the query's order, ties in docID order.
 #[test]
 #[mantra_macros::req_test("defra.view.order.lens_input")]
@@ -380,8 +382,8 @@ fn a_lens_reads_the_query_in_its_order() {
         AddLens {
             lens: Lens {
                 lenses: Some(vec![LensModule {
-                    path: "bin/lenses/scope_all.wasm".into(),
-                    arguments: Value::Null,
+                    path: "bin/lenses/copy.wasm".into(),
+                    arguments: json!({ "src": "name", "dst": "name" }),
                 }]),
             },
             common: Common {

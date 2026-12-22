@@ -6,12 +6,15 @@
 //! Ties are broken here, when the query runs, and never stored, so a view's
 //! definition holds the query as Go stores it.
 
+use rapidhash::RapidHashMap;
 use schema::CollectionVersion;
 use serde_json::Value;
 
 use crate::error::Result;
 use crate::mapper::{OrderBy, OrderCondition, OrderDirection, Requestable, Select};
-use crate::planner::Planner;
+use crate::plan::ViewRowsNode;
+use crate::planner::{PlanNode, Planner};
+use crate::runner::RelationRowFinish;
 use crate::select_decode::select_from_go_json;
 
 /// The key every view list is finally ordered by.
@@ -27,6 +30,31 @@ impl Planner {
         let root = self.get_collection(&select.collection_name);
         self.order_view_level(&mut select, root.as_deref(), true);
         Ok(select)
+    }
+
+    /// `plan`, the plan of a view's source `select`, with its rows finished
+    /// as a query's are: relation aggregates computed, nested `limit` and
+    /// `offset` applied. `aggregate_internal_keys` are the plan's.
+    pub(crate) fn finish_view_rows(
+        &self,
+        plan: Box<dyn PlanNode>,
+        select: Select,
+        aggregate_internal_keys: RapidHashMap<String, (String, String)>,
+    ) -> Box<dyn PlanNode> {
+        if !RelationRowFinish::needed(&select) {
+            return plan;
+        }
+        let Some(collection) = self.get_collection(&select.collection_name) else {
+            return plan;
+        };
+        let mapping = plan.document_map().clone();
+        let finish = RelationRowFinish::new(
+            select,
+            aggregate_internal_keys,
+            &collection,
+            &self.collections,
+        );
+        Box::new(ViewRowsNode::new(plan, mapping, finish))
     }
 
     /// Orders `select`, a selection of `collection`'s documents, by docID

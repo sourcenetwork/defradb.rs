@@ -58,6 +58,8 @@ mod prepare_fetcher;
 #[cfg(test)]
 mod prepare_parse_tests;
 mod query;
+pub(crate) use plan::doc_to_json;
+pub(crate) use query::RelationRowFinish;
 mod remembered;
 mod remote_authority;
 mod scoped_fetcher;
