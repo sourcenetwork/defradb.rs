@@ -820,7 +820,7 @@ mod tests {
     #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
     #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
     impl TransactionRegistry for RefusingRegistry {
-        fn abandon(&self, _handle: &TransactionHandle) {}
+        fn abandon(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
         async fn begin(&self, _readonly: bool) -> Result<TransactionHandle> {
             Err(TransactionError::not_supported("transactions are not supported").into())

@@ -572,7 +572,7 @@ mod access_tests {
 
     #[async_trait::async_trait]
     impl TransactionRegistry for RefusesOne {
-        fn abandon(&self, _handle: &TransactionHandle) {}
+        fn abandon(&self, _: &RequestContext, _handle: &TransactionHandle) {}
 
         async fn begin(&self, _readonly: bool) -> crate::Result<TransactionHandle> {
             Err(TransactionError::not_supported("no transactions").into())

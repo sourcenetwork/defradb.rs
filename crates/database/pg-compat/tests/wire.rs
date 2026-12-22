@@ -324,7 +324,7 @@ impl QueryExecutor for UnusedExecutor {
         unreachable!("the test statements never discard")
     }
 
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     async fn schema(&self) -> query::Result<String> {
         Ok(String::new())
@@ -1081,7 +1081,7 @@ impl QueryExecutor for GatedExecutor {
         unreachable!("no test rolls back")
     }
 
-    fn abandon_txn(&self, handle: &TransactionHandle) {
+    fn abandon_txn(&self, _: &defra_core::RequestContext, handle: &TransactionHandle) {
         assert_eq!(handle.as_str(), "txn");
         self.abandoned.store(true, Ordering::SeqCst);
     }
@@ -1443,7 +1443,7 @@ fn resumed_upsert_counts_all_returned_rows_in_each_portal() {
             panic!("unexpected rollback")
         }
 
-        fn abandon_txn(&self, _: &TransactionHandle) {
+        fn abandon_txn(&self, _: &defra_core::RequestContext, _: &TransactionHandle) {
             panic!("unexpected abandonment")
         }
 
@@ -1789,7 +1789,7 @@ fn failed_upsert_batch_never_commits_its_prefix() {
             Ok(())
         }
 
-        fn abandon_txn(&self, _: &TransactionHandle) {
+        fn abandon_txn(&self, _: &defra_core::RequestContext, _: &TransactionHandle) {
             assert!(!self.abandoned.swap(true, Ordering::SeqCst));
         }
 
@@ -2042,7 +2042,7 @@ impl QueryExecutor for PatchGate {
         Ok(())
     }
 
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     fn collections_in_txn(
         &self,
@@ -3283,7 +3283,7 @@ impl QueryExecutor for HooksInOrder {
         Ok(())
     }
 
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     fn collections_in_txn(
         &self,

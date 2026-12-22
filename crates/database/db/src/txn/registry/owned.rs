@@ -15,6 +15,7 @@ use defra_core::RequestContext;
 use query::txn::{TransactionContext, TxnTurn};
 use tracing::{error, warn};
 
+use super::peers::PeerLease;
 use crate::database::DB;
 use crate::error::{Error, Result};
 use crate::event::emission::TxnBroadcaster;
@@ -50,6 +51,8 @@ pub(crate) struct OwnedTxn {
     /// A failed statement could not be undone: only a discard may end the
     /// transaction, so none of its writes ever commit.
     statement_stuck: bool,
+    /// Its place among peers' transactions, given back when it ends.
+    peer_lease: Option<PeerLease>,
 }
 
 impl OwnedTxn {
@@ -71,7 +74,14 @@ impl OwnedTxn {
             statement_open: false,
             statement_lenses: None,
             statement_stuck: false,
+            peer_lease: None,
         })
+    }
+
+    /// This transaction holding `lease`, when a peer began it.
+    pub(super) fn holding(mut self, lease: Option<PeerLease>) -> Self {
+        self.peer_lease = lease;
+        self
     }
 
     /// Fails once a failed statement could not be undone.

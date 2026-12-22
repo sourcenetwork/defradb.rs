@@ -13,5 +13,6 @@ mod statement_savepoint;
 mod abort_callbacks;
 mod context_ownership;
 mod ownership;
+mod peers;
 mod store_release;
 mod view_statement;

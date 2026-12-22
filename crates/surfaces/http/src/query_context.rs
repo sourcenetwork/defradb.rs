@@ -247,7 +247,7 @@ mod tests {
             })))
         }
 
-        fn abandon_txn(&self, _handle: &TransactionHandle) {}
+        fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
         async fn execute(&self, _request: QueryRequest) -> QueryResponse {
             assert_eq!(self.preparations.load(Ordering::SeqCst), 1);
@@ -401,7 +401,7 @@ mod tests {
 
     #[async_trait]
     impl QueryExecutor for DacBypassRecorder {
-        fn abandon_txn(&self, _handle: &TransactionHandle) {}
+        fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
         async fn execute(&self, _request: QueryRequest) -> QueryResponse {
             self.observed
@@ -557,7 +557,7 @@ mod context_tests {
 
     #[async_trait]
     impl QueryExecutor for ContextRecorder {
-        fn abandon_txn(&self, _handle: &TransactionHandle) {}
+        fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
         async fn execute(&self, request: QueryRequest) -> QueryResponse {
             self.contexts.push(request.context);

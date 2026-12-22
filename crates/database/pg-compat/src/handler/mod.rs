@@ -425,7 +425,8 @@ impl DefraQueryHandler {
             return;
         };
         if let Ok(handle) = txn_id.parse::<TransactionHandle>() {
-            self.executor.abandon_txn(&handle);
+            let owner = session_context(auth::session_caller(client).as_ref());
+            self.executor.abandon_txn(&owner, &handle);
         }
     }
 }
@@ -648,7 +649,7 @@ mod tests {
 
         /// The transaction a commit was submitted for is the worker's now:
         /// abandoning it ends nothing.
-        fn abandon_txn(&self, _handle: &TransactionHandle) {
+        fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {
             if !self.submitted.load(std::sync::atomic::Ordering::SeqCst) {
                 self.abort();
             }

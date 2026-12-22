@@ -143,7 +143,7 @@ impl QueryExecutor for Counting {
         Err(TransactionError::not_supported("test executor").into())
     }
 
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     async fn schema(&self) -> query::error::Result<String> {
         Ok("type Query { ping: String }".into())

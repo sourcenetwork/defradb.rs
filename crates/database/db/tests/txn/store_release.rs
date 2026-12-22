@@ -6,6 +6,7 @@
 
 use db::database::DB;
 use db::txn::registry::DbTransactionRegistry;
+use defra_core::RequestContext;
 use query::txn::TransactionRegistry;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,7 +35,7 @@ async fn assert_store_released(name: &str, finish: Finish) {
     match finish {
         Finish::Commit => registry.commit(&handle).await.unwrap(),
         Finish::Discard => registry.discard(&handle).await.unwrap(),
-        Finish::Abandon => registry.abandon(&handle),
+        Finish::Abandon => registry.abandon(&RequestContext::default(), &handle),
     }
 
     assert_eq!(

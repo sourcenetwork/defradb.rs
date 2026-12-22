@@ -25,16 +25,22 @@
 \*     failed begin, or given back while its transaction lives on;
 \*   - the sweep for peers ends a transaction of the node's own clients: how long
 \*     those may idle is the HTTP server's setting, or their application's choice;
+\*   - a peer that disconnects ends a transaction someone can still reach: one
+\*     that belongs to an identity, or to another peer;
 \*   - a transaction a peer left behind stays open forever.
 \*
-\* Specified before its code (#3703; built in #3705). It builds on
+\* Models
+\*   crates/database/db/src/txn/registry/caller.rs Caller::of (Key);
+\*   crates/database/db/src/txn/registry/peers.rs PeerTransactions::lease (Room
+\*     and the lease in Begin) and PeerLease, which the transaction itself
+\*     holds (OwnedTxn::holding), so it goes back when that is dropped;
 \*   crates/database/db/src/txn/owner/mod.rs Owners::begin (Begin, Opened,
-\*     OpenFailed), Owners::run (Use), Owners::finish_unless (TakeOut, End, and
-\*     PutBack for Ending::Kept, which must keep the lease);
-\*   crates/database/db/src/txn/registry/cleanup.rs (Sweep), which today ends
-\*     idle transactions of every opener; here it ends only those of peers.
-\* New in #3705: the caps and leases, the local or remote side of an owner, and
-\* the owner check on Owners::abandon (Abandon).
+\*     OpenFailed) with Unclaimed (OpenFailed, for a caller that left),
+\*     Owners::run (Use), Owners::finish_unless (TakeOut, End, and PutBack for
+\*     Ending::Kept), Owners::abandon (Abandon) and Owners::abandon_all_of
+\*     (Disconnect);
+\*   crates/database/db/src/txn/registry/cleanup.rs
+\*     start_peer_transaction_cleanup (Sweep and Disconnect).
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -55,9 +61,10 @@ CONSTANTS
 \*   OpenToAll     an application's node keeps no owner, not even for peers
 \*   SweepsLocal   the sweep ends local transactions too
 \*   NoSweep       remote transactions are never ended for being idle
+\*   DropsNamed    a disconnect ends all a peer opened, also under an identity
 ASSUME Bug \in {"None", "IdentityOnly", "AnonShared", "CapByIdentity", "NoTotal",
                 "LeakOnFail", "FreeOnPutBack", "OpenFinish", "NoSweep",
-                "OpenToAll", "SweepsLocal"}
+                "OpenToAll", "SweepsLocal", "DropsNamed"}
 
 \* A caller: which side it is on, its peer ("-" for a local one), its identity ("none" without a token).
 Caller(side, peer, id) == [side |-> side, peer |-> peer, id |-> id]
@@ -129,7 +136,8 @@ Opened(t) ==
   /\ phase' = [phase EXCEPT ![t] = "open"]               \* now usable
   /\ UNCHANGED <<opener, lease, usedBy, putBack>>
 
-\* It could not be opened: nothing lives, so the lease goes back.
+\* It could not be opened, or whoever asked is gone and never learns its ID, so
+\* nobody could ever end it: nothing lives, and the lease goes back.
 OpenFailed(t) ==
   /\ phase[t] = "opening"                                \* it was opening
   /\ phase' = [phase EXCEPT ![t] = "done"]               \* it never existed
@@ -186,9 +194,27 @@ Sweep(t) ==
   /\ lease' = [lease EXCEPT ![t] = FALSE]                \* no longer counted
   /\ UNCHANGED <<opener, usedBy, putBack>>
 
+\* The transactions a peer's disconnect ends: those it opened without an
+\* identity, which nobody else can reach (RED DropsNamed: all it opened).
+LeftBy(p) == {t \in Ids : /\ phase[t] \in {"open", "kept"}                          \* alive, and nobody is finishing it
+                         /\ opener[t].side = "remote" /\ opener[t].peer = p        \* begun by the peer
+                         /\ (opener[t].id = "none" \/ Bug = "DropsNamed")}         \* without an identity
+
+\* A peer has no connection left. It is as if the peer itself, without an
+\* identity, let go of each transaction, so that is what is written down.
+Disconnect(p) ==
+  /\ LeftBy(p) # {}                                                               \* it left something behind
+  /\ phase' = [t \in Ids |-> IF t \in LeftBy(p) THEN "done" ELSE phase[t]]        \* each is over
+  /\ lease' = [t \in Ids |-> lease[t] /\ t \notin LeftBy(p)]                      \* and no longer counted
+  /\ usedBy' = [t \in Ids |-> IF t \in LeftBy(p)
+                              THEN usedBy[t] \cup {Caller("remote", p, "none")}   \* ended by the peer
+                              ELSE usedBy[t]]                                     \* the others are untouched
+  /\ UNCHANGED <<opener, putBack>>
+
 \* Any one step.
-Next == \E t \in Ids : \/ Opened(t) \/ OpenFailed(t) \/ End(t) \/ PutBack(t) \/ Sweep(t)
-                       \/ \E c \in Callers : Begin(c, t) \/ Use(c, t) \/ TakeOut(c, t) \/ Abandon(c, t)
+Next == \/ \E p \in {"p1", "p2", "p3"} : Disconnect(p)
+        \/ \E t \in Ids : \/ Opened(t) \/ OpenFailed(t) \/ End(t) \/ PutBack(t) \/ Sweep(t)
+                          \/ \E c \in Callers : Begin(c, t) \/ Use(c, t) \/ TakeOut(c, t) \/ Abandon(c, t)
 
 \* The node's own steps happen in the end: an opening ends, a finish ends, and the sweep comes round.
 Fair == \A t \in Ids : /\ WF_vars(Opened(t) \/ OpenFailed(t))   \* opening does not hang

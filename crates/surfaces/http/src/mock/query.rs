@@ -73,7 +73,7 @@ impl FailingMockExecutor {
 
 #[async_trait]
 impl QueryExecutor for FailingMockExecutor {
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     async fn add_collection_as(
         &self,
@@ -193,7 +193,7 @@ fn mock_collection_version(name: &str) -> schema::CollectionVersion {
 
 #[async_trait]
 impl QueryExecutor for MockQueryExecutor {
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     async fn check_node_access_as(
         &self,

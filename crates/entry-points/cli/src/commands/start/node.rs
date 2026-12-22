@@ -28,6 +28,7 @@ pub(super) struct ServerSetup {
     #[cfg(feature = "vera")]
     pub refused_create_cleanup: Option<db::Background>,
     pub txn_cleanup_task: Option<db::Background>,
+    pub peer_txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
     pub owed_drainer: Option<workers::Background>,
     pub http_server: defra_http::Server,
@@ -57,6 +58,7 @@ pub struct Node {
     #[cfg(feature = "vera")]
     pub(super) refused_create_cleanup: Option<db::Background>,
     pub(super) txn_cleanup_task: Option<db::Background>,
+    pub(super) peer_txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
     pub(super) owed_drainer: Option<workers::Background>,
     pub(super) http_server: Option<defra_http::Server>,
@@ -410,6 +412,7 @@ impl Node {
             #[cfg(feature = "vera")]
             refused_create_cleanup: servers.refused_create_cleanup,
             txn_cleanup_task: servers.txn_cleanup_task,
+            peer_txn_cleanup_task: servers.peer_txn_cleanup_task,
             owed_drainer: servers.owed_drainer,
             http_server: Some(servers.http_server),
             http_listener: None,
