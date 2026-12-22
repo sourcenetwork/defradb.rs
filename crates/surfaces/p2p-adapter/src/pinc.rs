@@ -118,6 +118,8 @@ pub struct PincP2PAdapter {
     network: p2p::network::Network,
     view_puller: Option<Arc<crate::view_pull::ViewPuller>>,
     view_pusher: Option<Arc<crate::view_push::ViewPusher>>,
+    /// The switch pull loops' driver, which the database holds only weakly.
+    switch_pull: Option<Arc<dyn db::ViewSwitchDriver>>,
 }
 
 impl PincP2PAdapter {
@@ -269,6 +271,7 @@ impl PincP2PAdapter {
             network,
             view_puller: None,
             view_pusher: None,
+            switch_pull: None,
         }
     }
 
@@ -276,6 +279,12 @@ impl PincP2PAdapter {
     /// lists its pushes' refusals in the sync status, with `pusher`.
     pub fn with_view_pusher(mut self, pusher: Arc<crate::view_push::ViewPusher>) -> Self {
         self.view_pusher = Some(pusher);
+        self
+    }
+
+    /// Keeps the driver of this node's switch pull loops alive with the adapter.
+    pub fn with_switch_pull(mut self, driver: Arc<dyn db::ViewSwitchDriver>) -> Self {
+        self.switch_pull = Some(driver);
         self
     }
 
@@ -423,6 +432,7 @@ impl P2POperations for PincP2PAdapter {
             network: self.network.clone(),
             view_puller: self.view_puller.clone(),
             view_pusher: self.view_pusher.clone(),
+            switch_pull: self.switch_pull.clone(),
         }))
     }
 
