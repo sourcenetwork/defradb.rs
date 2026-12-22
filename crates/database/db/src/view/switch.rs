@@ -16,12 +16,12 @@ use views::role::{view_role, ViewRole};
 
 use crate::database::action::{delete_refresh_records, stage_action_start};
 use crate::error::Result;
-use crate::txn::LentTxn;
+use crate::txn::{DbTxn, LentTxn};
 
 impl crate::database::DB {
     /// The collection versions that resolve a view's query on this node, read
     /// in `txn`: the active versions bound to a registered name.
-    pub(crate) async fn held_collections(&self, txn: &LentTxn) -> Result<Vec<CollectionVersion>> {
+    pub(crate) async fn held_collections(&self, txn: &DbTxn) -> Result<Vec<CollectionVersion>> {
         let registered = super::ops::registered_version_ids(txn).await?;
         Ok(self
             .get_all_collection_versions_with_txn(txn)
@@ -63,18 +63,18 @@ impl crate::database::DB {
         view: &CollectionVersion,
     ) -> Result<()> {
         let headstore = txn.headstore()?;
-        let datastore = txn.datastore()?;
         let generation = Generation {
             id: self.allocate_view_generation().await?,
             version_id: view.version_id.clone(),
             role: ViewRole::ViewOnly,
         };
-        let started =
-            views::generation::start_switch(&headstore, &datastore, view.root_id, generation)
-                .await?;
+        let started = views::generation::start_switch(&headstore, view.root_id, generation).await?;
         let SwitchStart::Started(id) = started else {
             return Ok(());
         };
+        // A build the switch replaced has no task left to end it.
+        self.sweep_view_generations_on_commit(&txn.datastore()?)
+            .await?;
         views::tree::start(&headstore, view.root_id, id, view.view_storage).await?;
         let systemstore = txn.systemstore()?;
         delete_refresh_records(&systemstore, &view.collection_id).await?;

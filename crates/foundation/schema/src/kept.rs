@@ -5,7 +5,7 @@ use std::borrow::Borrow;
 use rapidhash::{HashMapExt, RapidHashMap};
 
 use crate::same_definition::target_name;
-use crate::CollectionVersion;
+use crate::{CollectionVersion, VectorIndexDescription};
 
 /// The other side of a kept collection's relation, as it is stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,11 +23,14 @@ struct RelationSide {
 }
 
 /// The active stored collections an SDL may keep, by name: the ID each has,
-/// and the other side of each of its relations, which the SDL may leave out.
+/// the other side of each of its relations, which the SDL may leave out, and
+/// the settings of each of its vector indexes, which are not judged again when
+/// the SDL keeps them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeptCollections {
     ids: RapidHashMap<String, String>,
     counterparts: RapidHashMap<RelationSide, Counterpart>,
+    vector_indexes: RapidHashMap<String, Vec<(String, VectorIndexDescription)>>,
 }
 
 impl KeptCollections {
@@ -81,6 +84,17 @@ impl KeptCollections {
                 .map(|version| (version.name.clone(), version.collection_id.clone()))
                 .collect(),
             counterparts,
+            vector_indexes: active
+                .iter()
+                .map(|version| {
+                    let indexes = version
+                        .indexes
+                        .iter()
+                        .filter_map(|index| Some((index.name.clone(), *index.vector()?)))
+                        .collect();
+                    (version.name.clone(), indexes)
+                })
+                .collect(),
         }
     }
 
@@ -89,7 +103,24 @@ impl KeptCollections {
         self.ids.retain(|name, _| names.contains(name));
         self.counterparts
             .retain(|side, _| names.contains(&side.collection));
+        self.vector_indexes.retain(|name, _| names.contains(name));
         self
+    }
+
+    /// Whether the stored collection `collection` has a vector index called
+    /// `name` with exactly these settings: an index the SDL keeps rather than
+    /// creates.
+    pub fn keeps_vector_index(
+        &self,
+        collection: &str,
+        name: &str,
+        settings: &VectorIndexDescription,
+    ) -> bool {
+        self.vector_indexes.get(collection).is_some_and(|indexes| {
+            indexes
+                .iter()
+                .any(|(kept, held)| kept == name && held == settings)
+        })
     }
 
     /// The ID the stored collection `name` has, if there is one.
