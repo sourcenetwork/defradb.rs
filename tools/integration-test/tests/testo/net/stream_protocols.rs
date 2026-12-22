@@ -293,7 +293,8 @@ fn a_handler_gets_its_node_and_local_peer_id() {
             request: "query { Book { title } }".into(),
             expected_data: json!({
                 "reply": {
-                    "peer": "match",
+                    "context": "target",
+                    "stream": "target",
                     "data": { "Book": [{ "title": "Served over a stream" }] },
                 },
             }),

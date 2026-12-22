@@ -10,11 +10,38 @@ use regolith::sync::Atom;
 
 use crate::request_path::RequestPath;
 
+const STOPPED: &str = "the node is shutting down";
+
+/// Marks the node stopped when the node is dropped, so a handle a handler
+/// still holds refuses requests even when the node was never shut down.
+pub(crate) struct StopOnDrop(Arc<AtomicBool>);
+
+impl StopOnDrop {
+    pub(crate) fn new(stopped: Arc<AtomicBool>) -> Self {
+        Self(stopped)
+    }
+}
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// A weak-backed handle to a live node's request path.
 ///
 /// Obtain one from [`StreamContext::node`]. It does not keep the node alive;
 /// do not retain an `Arc<Node>` in a stream handler, because the node owns the
-/// endpoint that owns the handler.
+/// endpoint that owns the handler. A retained handle does keep clones of the
+/// node's query executor and request scope, and the worker pool and database
+/// handles behind them, until it is dropped, so a handler takes
+/// `context.node()` per stream and lets it go when the stream ends.
+///
+/// Queries run as the node: a request that names no identity runs under the
+/// node's own identity, with no trace of the peer that opened the stream. A
+/// handler that runs a remote peer's request sets [`QueryRequest::identity`]
+/// (or `context`) to the identity it has authenticated for that peer, and
+/// runs it through [`execute_request`](Self::execute_request).
 pub struct NodeHandle {
     runner: Arc<dyn QueryExecutor>,
     node_signs: bool,
@@ -47,7 +74,7 @@ impl NodeHandle {
         }
     }
 
-    /// Whether the node has started shutting down.
+    /// Whether the node has started shutting down or has been dropped.
     pub fn is_shutdown(&self) -> bool {
         self.shutdown.load(Ordering::SeqCst)
     }
@@ -57,8 +84,12 @@ impl NodeHandle {
         self.execute_request(QueryRequest::new(query_str)).await
     }
 
-    /// Execute a prepared request through the node's request path.
+    /// Execute a prepared request through the node's request path. A request
+    /// with no identity runs as the node.
     pub async fn execute_request(&self, request: QueryRequest) -> QueryResponse {
+        if self.is_shutdown() {
+            return QueryResponse::error(STOPPED);
+        }
         self.request_path().execute(request, None).await
     }
 

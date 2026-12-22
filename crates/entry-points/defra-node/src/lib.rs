@@ -291,6 +291,8 @@ pub struct Node {
     p2p: Option<Arc<ManagedP2PSystem>>,
     #[cfg(feature = "p2p")]
     stream_node: Arc<NodeHandle>,
+    #[cfg(feature = "p2p")]
+    _stream_node_stop: stream_protocols::StopOnDrop,
     /// Application-owned raw topics on the pinc peer.
     #[cfg(feature = "p2p")]
     application_topics: Option<defra_p2p_adapter::ApplicationTopics>,

@@ -91,7 +91,7 @@ pub enum Handler {
     /// Releases its request, writes four bytes and finishes before eight.
     Short,
     /// Runs its request on the context's node and replies with the query data
-    /// and `peer: "match"` when the stream and context name the serving node.
+    /// and the serving node's peer ID as the context and the stream name it.
     Local,
 }
 
@@ -299,11 +299,15 @@ impl StreamHandler for TestHandler {
             Handler::Local => {
                 let query = String::from_utf8_lossy(&stream.request.release()).into_owned();
                 let reply = match self.context.node() {
-                    Some(node) if self.context.local_peer_id() == &stream.local => {
+                    Some(node) => {
                         let response = node.execute(&query).await;
-                        serde_json::json!({ "peer": "match", "data": response.data })
+                        serde_json::json!({
+                            "context": self.context.local_peer_id().as_str(),
+                            "stream": stream.local.as_str(),
+                            "data": response.data,
+                        })
                     }
-                    _ => serde_json::json!({ "peer": "mismatch" }),
+                    None => serde_json::json!({ "node": "gone" }),
                 };
                 let reply = serde_json::to_vec(&reply).unwrap_or_default();
                 if stream.send.write_all(&reply).await.is_ok() {

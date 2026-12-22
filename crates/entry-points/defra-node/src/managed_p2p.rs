@@ -149,6 +149,19 @@ enum ShutdownKind {
     },
 }
 
+/// A node dropped without [`Node::shutdown`](crate::Node::shutdown) still
+/// stops its peer: closing the scope ends the endpoint's loops, which frees
+/// what they own (the embedder's stream handlers among them), also on a
+/// runtime the embedder owns.
+impl Drop for ShutdownHandle {
+    fn drop(&mut self) {
+        #[cfg(feature = "p2p")]
+        match &self.inner {
+            ShutdownKind::Pinc { scope, .. } => scope.close(),
+        }
+    }
+}
+
 impl ShutdownHandle {
     #[cfg(feature = "p2p")]
     pub(crate) fn pinc(peer: defra_p2p_adapter::PincPeerShutdown, scope: edge::Scope) -> Self {

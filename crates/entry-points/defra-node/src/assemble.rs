@@ -794,6 +794,8 @@ where
         #[cfg(feature = "p2p")]
         stream_node,
         #[cfg(feature = "p2p")]
+        _stream_node_stop: crate::stream_protocols::StopOnDrop::new(Arc::clone(&shutdown_started)),
+        #[cfg(feature = "p2p")]
         application_topics,
         #[cfg(not(target_arch = "wasm32"))]
         purge: crate::purge::PurgeGate::new(extras.purge_handler, extras.development),

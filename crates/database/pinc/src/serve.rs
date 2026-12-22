@@ -128,7 +128,6 @@ where
         let Some((payload, lease)) = self.admit(&peer_id, share, service, &mut recv).await else {
             return;
         };
-        let local = node_to_peer_id(&self.ep.id());
         // The reply leaves at the class of its request.
         let _ = send.set_urgency(service.priority.urgency()).await;
         match (defra, embedder) {
@@ -145,7 +144,7 @@ where
                     registered,
                     &self.edge,
                     &connection,
-                    local,
+                    node_to_peer_id(&self.ep.id()),
                     peer_id,
                     send,
                     recv,
