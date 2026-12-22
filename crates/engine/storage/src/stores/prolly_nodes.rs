@@ -146,7 +146,9 @@ impl ProllyNodes {
     /// that staged it committed. A node put after it was taken stays pending,
     /// even when the publication carried the same node. After a failed or
     /// dropped commit, skip this call: every node stays for the next
-    /// publication.
+    /// publication. Skip it too for a publication refused as stale: no commit
+    /// happened, and the call for the newer publication already dropped the
+    /// nodes the stale one carried.
     pub fn published(&mut self, publication: Publication) {
         let taken = publication.taken;
         drop(publication);

@@ -48,8 +48,9 @@ impl Publication {
     /// stored fails with [`prolly::Error::MissingNode`].
     ///
     /// The tree's roots are stored with the handle and put generation of the
-    /// publication that wrote them, read in the same validated read. A
-    /// publication taken earlier than the stored one, by the same handle,
+    /// publication that wrote them; both are read validated in the same
+    /// transaction. A publication taken earlier than the stored one, by the
+    /// same handle,
     /// would put back roots the newer one replaced, and a reclaim would then
     /// delete the nodes only the newer roots name: staging it fails with
     /// "stale publication", and a transaction that retries stages it again
@@ -74,7 +75,7 @@ impl Publication {
     }
 
     /// The bytes stored under [`Self::order`]: the handle, then the put
-    /// generation.
+    /// generation, each biggest byte first (`proofs/lean/PublicationOrder.lean`).
     fn order_value(&self) -> Vec<u8> {
         let mut order = Vec::with_capacity(ORDER_LEN);
         order.extend_from_slice(&self.owner.to_be_bytes());
