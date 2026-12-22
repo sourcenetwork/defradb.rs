@@ -16,11 +16,16 @@ pub struct ViewSwitchSnapshot {
 
 type Registry = Atom<Vec<(String, ViewSwitchSnapshot)>>;
 
+/// A change to one view's switch values.
+trait SnapshotChange: Fn(&mut ViewSwitchSnapshot) {}
+
+impl<F> SnapshotChange for F where F: Fn(&mut ViewSwitchSnapshot) {}
+
 static SWITCHES: OnceCell<Registry> = OnceCell::new();
 
 fn update<F>(view: &str, change: F)
 where
-    F: Fn(&mut ViewSwitchSnapshot),
+    F: SnapshotChange,
 {
     let switches = SWITCHES.get_or_init_racy(|| Atom::new(Vec::new()));
     switches.rcu(|current| {
