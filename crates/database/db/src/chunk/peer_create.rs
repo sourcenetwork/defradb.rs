@@ -4,7 +4,7 @@ use datastore::NamespaceView;
 use document::{Document, NormalValue};
 use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD};
 
-use crate::chunk::peer_delete::{parent_state, ParentState};
+use crate::chunk::peer_delete::{parent_presence, parent_state, ParentPresence, ParentState};
 use crate::chunk::sync::ChunkCollection;
 use crate::collection::Collection;
 use crate::database::DB;
@@ -20,14 +20,11 @@ pub(crate) async fn parent_deleted(
     chunks_col: &Collection,
     chunk: &Document,
 ) -> Result<bool> {
-    let (Some(NormalValue::String(parent_id)), Some(NormalValue::String(hash))) = (
-        chunk.get(CHUNK_SOURCE_ID_FIELD),
-        chunk.get(CHUNK_HASH_FIELD),
-    ) else {
+    let Some(NormalValue::String(parent_id)) = chunk.get(CHUNK_SOURCE_ID_FIELD) else {
         return Ok(false);
     };
-    let state = parent_state(db, datastore, systemstore, chunks_col, parent_id, hash).await?;
-    Ok(state == ParentState::Deleted)
+    let presence = parent_presence(db, datastore, systemstore, chunks_col, parent_id).await?;
+    Ok(presence == ParentPresence::Deleted)
 }
 
 /// Why a peer's new, unencrypted chunk is dropped, or `None` when it is stored.

@@ -42,16 +42,20 @@
 \* receiver already stores, which would change it after it was created. The
 \* merge guard refuses both before anything is stored.
 \*
-\* A peer may delete the article. That delete also deletes every chunk it
-\* stores, and each chunk delete travels on its own, so a chunk delete can reach
-\* a peer before the article's delete. A peer can also send a chunk delete no
-\* article delete made. A delete names its chunk only through the chunk's first
-\* block, so it can't merge on a peer before that block has merged there. It
-\* waits while the article here has not arrived, or is live and its text uses
-\* the chunk, and merges otherwise. A later edit or merge whose text uses a
-\* deleted chunk again makes a new document for it (ChunkCleanup.tla models
-\* its ID, which names the commit of the text), so a delete of an unused
-\* chunk is safe to take.
+\* A peer may delete the article. That delete removes every chunk it stores with
+\* it, and writes no chunk delete block: the article's own delete block is the
+\* only block it ships, and a peer that merges it removes the chunks it stores
+\* the same way (ChunkParentDelete.tla models that path). An edit that drops a
+\* chunk its new text no longer uses still writes that chunk's own delete, and
+\* only those chunk deletes travel. So a chunk delete can reach a peer before
+\* the text that drops the chunk, and a peer can also send a chunk delete no
+\* edit made. A delete names its chunk only through the chunk's first block, so
+\* it can't merge on a peer before that block has merged there. It waits while
+\* the article here has not arrived, or is live and its text uses the chunk,
+\* and merges otherwise. A later edit or merge whose text uses a deleted chunk
+\* again makes a new document for it (ChunkCleanup.tla models its ID, which
+\* names the commit of the text), so a delete of an unused chunk is safe to
+\* take.
 \*
 \* What must never happen:
 \*   - once every edit and chunk has reached both peers, they show different
@@ -59,8 +63,8 @@
 \*   - a peer stores a chunk whose hash does not match its text (INV_NoForgedChunk);
 \*   - a stored chunk is changed after it was created (INV_ChunksNeverChange);
 \*   - a live article loses a chunk its text uses (INV_UsedChunksStay);
-\*   - a peer that holds the article's delete refuses one of its chunk deletes
-\*     for good, so it keeps chunks the other peers deleted (INV_DeletesNotLost);
+\*   - a peer refuses a chunk delete an edit made for good, so it keeps a chunk
+\*     the other peers deleted (INV_DeletesNotLost);
 \*   - a live article's text has a chunk this peer does not store, other than
 \*     the chunks of an encrypted text still on their way (INV_TextChunksStored);
 \*   - a peer waits for chunks of a text that is not encrypted (INV_OwedIsEncrypted);
@@ -109,7 +113,7 @@ CONSTANTS
   MaxEdits,    \* how many edits each peer makes, at most
   CheckHash,   \* TRUE: the merge refuses a chunk whose hash does not match its text (the fix)
   Immutable,   \* TRUE: the merge refuses any change to a chunk that is already stored (the fix)
-  Deletes,     \* TRUE: the article and its chunks can be deleted (kept off where a model would be too big)
+  Deletes,     \* TRUE: the article's delete removes its chunks, and an edit deletes the chunks its text drops (kept off where a model would be too big)
   DeleteRule,  \* how a chunk delete is judged: "text" (the fix), "none" or "refuse"
   Regenerate,  \* TRUE: a text that uses a deleted chunk again makes a new document for it (the fix)
   GenesisFirst, \* TRUE: a chunk delete merges only after the chunk's first block (the fix)
@@ -196,7 +200,7 @@ VARIABLES
   forged,    \* forged[p]: chunks stored on p whose hash does not match their text
   changed,   \* changed[p]: chunks on p that were changed after they were stored
   dead,      \* dead[p]: whether peer p holds the article's delete
-  chunkDels, \* the chunks some article delete deleted, whose deletes now travel
+  chunkDels, \* the chunks an edit dropped, whose deletes now travel
   gone,      \* gone[p]: the chunks deleted on peer p
   refused,   \* refused[p]: the chunk deletes peer p refused for good
   ids,       \* ids[p]: the IDs of the chunk documents peer p stores
@@ -312,8 +316,15 @@ Edit(p, t, x) ==
   /\ count[p] < MaxEdits
   \* The new edit sits one above what p has seen.
   /\ LET e == [peer |-> p, height |-> NextHeight(p), text |-> t, enc |-> x]
+         \* The chunks p's text uses before this edit.
+         old == IF known[p] = {} THEN {} ELSE ChunksOf(TextOn(p))
+         \* The chunks the old text used that the new text no longer uses: the edit deletes them.
+         dropped == IF Deletes THEN old \ ChunksOf(t) ELSE {}
      IN /\ made' = made \cup {e}                            \* the edit exists
         /\ known' = [known EXCEPT ![p] = @ \cup {e}]         \* and p has it
+        \* The dropped chunks are gone on p, and each one's delete now travels.
+        /\ gone' = [gone EXCEPT ![p] = (@ \ Remade(p, t)) \cup dropped]
+        /\ chunkDels' = chunkDels \cup dropped               \* their deletes are on their way
   \* A Text CRDT field's encrypted write is refused before it changes anything.
   /\ ~(TextMerge /\ RefuseEncryptedText /\ x)
   /\ chunks' = [chunks EXCEPT ![p] = @ \cup ChunksOf(t)]    \* p stores t's chunks
@@ -321,8 +332,8 @@ Edit(p, t, x) ==
   /\ ids' = [ids EXCEPT ![p] = @ \cup {DocId(p, c, x) : c \in ChunksOf(t) \ chunks[p]}]
   /\ count' = [count EXCEPT ![p] = @ + 1]                  \* one more edit by p
   /\ ~dead[p]                                              \* p's article is not deleted
-  /\ gone' = [gone EXCEPT ![p] = @ \ Remade(p, t)]         \* a deleted chunk t uses is made again
-  /\ UNCHANGED <<owed, forged, changed, dead, chunkDels, refused>>  \* no lie or delete is involved
+  \* A deleted chunk t uses is made again, in gone above; nothing else changes.
+  /\ UNCHANGED <<owed, forged, changed, dead, refused>>    \* no lie or article delete is involved
 
 \* Peer p merges an edit another peer made. The text merges by its tie break.
 \* With the fix the merge then builds the chunks of the text that won that p
@@ -382,14 +393,14 @@ Rewrite(p) ==
        changed' = [changed EXCEPT ![p] = @ \cup {c}]    \* is now a different chunk
   /\ UNCHANGED <<owed, made, known, count, chunks, forged, dead, chunkDels, gone, refused, ids>>  \* nothing else changes
 
-\* Peer p deletes the article it holds, and every chunk it stores with it.
+\* Peer p deletes the article it holds, and every chunk it stores with it. It
+\* writes no chunk delete: the article's delete is the only block that travels.
 DeleteArticle(p) ==
   /\ Deletes                                              \* deletes are modelled
   /\ known[p] # {} /\ ~dead[p]                            \* p holds a live article
   /\ dead' = [dead EXCEPT ![p] = TRUE]                     \* p deletes it
-  /\ chunkDels' = chunkDels \cup chunks[p]                 \* its chunk deletes now travel
   /\ gone' = [gone EXCEPT ![p] = @ \cup chunks[p]]         \* and its chunks are gone on p
-  /\ UNCHANGED <<owed, made, known, chunks, count, forged, changed, refused, ids>>  \* nothing else changes
+  /\ UNCHANGED <<owed, made, known, chunks, count, forged, changed, chunkDels, refused, ids>>  \* no chunk delete is written
 
 \* The article's delete reaches peer p from a peer that holds it. Its merge
 \* deletes every chunk p stores, the ones only p built too.
@@ -399,8 +410,8 @@ MergeArticleDelete(p) ==
   /\ gone' = [gone EXCEPT ![p] = @ \cup chunks[p]]         \* and its chunks are gone on p
   /\ UNCHANGED <<owed, made, known, chunks, count, forged, changed, chunkDels, refused, ids>>  \* nothing else changes
 
-\* A delete of chunk c reaches peer p: an honest one an article delete made,
-\* or a forged one. DeleteRule decides what p does with it.
+\* A delete of chunk c reaches peer p: an honest one an edit made, or a forged
+\* one. DeleteRule decides what p does with it.
 ReceiveChunkDelete(p) ==
   /\ Deletes                                              \* deletes are modelled
   /\ \E c \in chunks[p] \ (gone[p] \cup refused[p]) :       \* a chunk p stores and still judges
@@ -450,8 +461,8 @@ INV_ChunksNeverChange == \A p \in Peers : changed[p] = {}  \* nothing changed an
 INV_UsedChunksStay ==
   \A p \in Peers : (known[p] # {} /\ ~dead[p]) => (Allowed(p) \cap chunks[p] \cap gone[p]) = {}  \* per live article
 
-\* A peer that holds the article's delete never refused one of its chunk deletes.
-INV_DeletesNotLost == \A p \in Peers : dead[p] => (refused[p] \cap chunkDels) = {}  \* per deleted article
+\* No peer ever refused a chunk delete an edit made for good.
+INV_DeletesNotLost == \A p \in Peers : (refused[p] \cap chunkDels) = {}  \* per peer
 
 \* Whether the text p holds is an encrypted one whose chunks are on their way.
 Owed(p) == Winner(known[p]) \in owed[p]

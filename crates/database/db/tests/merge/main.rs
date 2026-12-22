@@ -18,6 +18,7 @@ mod chunk_filter_support;
 mod chunk_forged;
 mod chunk_history;
 mod chunk_late_peer;
+mod chunk_parent_delete_events;
 mod chunk_parent_reads;
 mod chunk_query_row;
 mod chunk_query_shapes;

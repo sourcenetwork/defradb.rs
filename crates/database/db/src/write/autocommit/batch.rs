@@ -16,7 +16,9 @@ use crate::collection::loader::{
     get_collection_with_index_manager_query, get_collection_with_lazy_load_query,
 };
 use crate::database::DB;
-use crate::event::emission::register_update_event_callback;
+use crate::event::emission::{
+    register_purged_chunk_notices, register_update_event_callback, PurgedChunkNotice,
+};
 use crate::txn::held::Held;
 use crate::txn::{DbTxn, LentTxn};
 use crate::write::create as pipeline;
@@ -941,9 +943,29 @@ impl DocMutator for BatchMutator {
         .await?;
         {
             let txn = self.shared_txn()?;
-            self.chunk_writes(&txn, context)
+            let purged = self
+                .chunk_writes(&txn, context)
                 .delete_all(collection.schema(), &canonical_doc_id.to_string())
                 .await?;
+            register_purged_chunk_notices(
+                &txn,
+                self.db.event_bus(),
+                purged
+                    .iter()
+                    .map(|chunk| {
+                        PurgedChunkNotice::local(&chunk.collection, chunk.doc_id.to_string())
+                    })
+                    .collect(),
+                doc_cid,
+                doc_block.clone(),
+                context.origin().map(str::to_owned),
+            )
+            .map_err(|e| {
+                query::error::QueryError::execution(format!(
+                    "failed to register chunk update callbacks: {}",
+                    e
+                ))
+            })?;
         }
 
         let mut result = DeleteResult::with_commit(canonical_doc_id, existed, doc_cid, doc_block);

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use db::chunk::split::{split, ChunkConfig, SplitterVersion};
 use db::write::autocommit::batch::BatchMutator;
 use document::{DocID, Document, NormalValue};
+use events::{Bus, EventName};
 use query::mutator::{DocMutator, MutationBatchController};
 use rapidhash::RapidHashSet;
 
@@ -44,7 +45,7 @@ pub(super) fn text_of(paras: &[String]) -> String {
     body(&paras.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-pub(super) async fn setup() -> (db::AutoCommitMutator, Arc<db::DB>, impl Sized) {
+pub(super) async fn setup() -> (db::AutoCommitMutator, Arc<db::DB>, Arc<dyn Bus>) {
     let (db, bus) = make_test_db_with_bus().await;
     db.add_collection(&defra_core::RequestContext::ambient(), SDL)
         .await
@@ -280,6 +281,40 @@ fn deleting_the_parent_deletes_every_chunk_of_its_text() {
             let doc_id = DocID::from_string(doc_id).unwrap();
             assert!(!mutator.exists(CHUNKS, &doc_id).await.unwrap());
         }
+    })
+    .unwrap()
+}
+
+#[test]
+fn deleting_the_parent_tells_subscribers_each_chunk_is_gone() {
+    workers::block_on(async {
+        let (mutator, db, bus) = setup().await;
+        let text = text_of(&book());
+        let created = mutator
+            .create("Article", article("t", &text))
+            .await
+            .unwrap();
+        let live: RapidHashSet<String> = created
+            .derived
+            .iter()
+            .map(|write| write.doc_id.to_string())
+            .collect();
+        assert!(!live.is_empty());
+        let chunks = db.get_collection(CHUNKS).unwrap().unwrap();
+
+        let mut updates = bus.subscribe(&[EventName::Update]);
+        let deleted = mutator.delete("Article", &created.doc_id).await.unwrap();
+        assert!(deleted.derived.is_empty());
+
+        let mut seen = RapidHashSet::default();
+        while let Ok(message) = updates.try_recv() {
+            let update = message.as_update().expect("an update event");
+            if update.observation_collection_id() == chunks.collection_id() {
+                assert!(!update.is_relay, "a local delete is not a relay");
+                seen.insert(update.doc_id.clone());
+            }
+        }
+        assert_eq!(seen, live, "one event for each purged chunk");
     })
     .unwrap()
 }

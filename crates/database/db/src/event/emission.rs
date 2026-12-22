@@ -10,6 +10,7 @@ use events::{Bus, Message, Update};
 use std::sync::Arc;
 use storage::corekv::OnCommit;
 
+use crate::collection::Collection;
 use crate::error::Result;
 use crate::merge::governance::LocalCommitRelease;
 use crate::txn::DbTxn;
@@ -160,6 +161,72 @@ pub(crate) fn register_update_event_callback(
             Box::pin(async move { delivered.wait().await })
         })))?;
     }
+    Ok(())
+}
+
+/// A purged chunk's change notice. It reuses the parent delete's CID and block,
+/// since no chunk delete block is written.
+#[derive(Debug, Clone)]
+pub(crate) struct PurgedChunkNotice {
+    /// The chunk collection, as a chunk write names it.
+    pub(crate) collection_id: String,
+    /// The stable chunk collection a subscriber is scoped to, when they differ.
+    pub(crate) observation_collection_id: Option<String>,
+    pub(crate) doc_id: String,
+    /// Whether the purge came from a merge of a peer's parent delete.
+    pub(crate) is_relay: bool,
+}
+
+impl PurgedChunkNotice {
+    /// A chunk purged by a local parent delete.
+    pub(crate) fn local(collection: &Collection, doc_id: String) -> Self {
+        Self {
+            collection_id: collection.collection_id().to_string(),
+            observation_collection_id: None,
+            doc_id,
+            is_relay: false,
+        }
+    }
+}
+
+/// Publish one notice per purged chunk after the parent delete commits.
+/// Bus only: peers get only what a broadcaster is handed, so none sees a chunk delete.
+pub(crate) fn register_purged_chunk_notices(
+    txn: &DbTxn,
+    bus: Option<&Arc<dyn Bus>>,
+    notices: Vec<PurgedChunkNotice>,
+    parent_cid: Cid,
+    parent_block: Bytes,
+    origin: Option<String>,
+) -> Result<()> {
+    let Some(bus) = bus.map(Arc::clone) else {
+        return Ok(());
+    };
+    if notices.is_empty() {
+        return Ok(());
+    }
+    let messages: Vec<Message> = notices
+        .into_iter()
+        .map(|notice| {
+            let update = Update::new(
+                notice.doc_id,
+                parent_cid,
+                notice.collection_id,
+                parent_block.clone(),
+                false,
+                notice.is_relay,
+            )
+            .with_origin(origin.clone());
+            let update = match notice.observation_collection_id {
+                Some(collection_id) => update.with_observation_collection_id(collection_id),
+                None => update,
+            };
+            Message::update(update)
+        })
+        .collect();
+    txn.on_commit(OnCommit::Ordered(Box::new(move || {
+        bus.publish_batch(messages)
+    })))?;
     Ok(())
 }
 

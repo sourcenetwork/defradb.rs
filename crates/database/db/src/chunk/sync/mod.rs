@@ -29,6 +29,12 @@ use crate::event::emission::{FollowedParent, TxnBroadcaster};
 use crate::index::IndexManager;
 use crate::txn::DbTxn;
 
+/// A chunk document a parent's delete purged here, named for its change notice.
+pub(crate) struct PurgedChunk {
+    pub(crate) collection: Collection,
+    pub(crate) doc_id: document::DocID,
+}
+
 // As JSON, the form filtered replication matches against.
 fn json(doc: &Document) -> Option<serde_json::Value> {
     Some(serde_json::Value::Object(
@@ -300,31 +306,45 @@ impl ChunkWrites<'_> {
 
     /// Removes all chunk documents of `parent_doc_id` from this node's state,
     /// writing no chunk block: the parent's delete block is the only one
-    /// replicated (`defra.chunk.replicate.delete.parent_only`).
+    /// replicated (`defra.chunk.replicate.delete.parent_only`). It returns what
+    /// it purged, so the caller publishes one change notice per chunk.
     pub(crate) async fn delete_all(
         &self,
         parent: &CollectionVersion,
         parent_doc_id: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<PurgedChunk>> {
+        let mut purged = Vec::new();
         for chunked in &parent.chunked_fields {
             let owner = ChunkOwner {
                 collection: &parent.name,
                 field: &chunked.field_name,
                 doc_id: parent_doc_id,
             };
-            self.delete_field(&owner, &chunked.collection(&parent.name))
-                .await
-                .map_err(|error| owner.name_in(error))?;
+            purged.extend(
+                self.delete_field(&owner, &chunked.collection(&parent.name))
+                    .await
+                    .map_err(|error| owner.name_in(error))?,
+            );
         }
-        Ok(())
+        Ok(purged)
     }
 
-    async fn delete_field(&self, owner: &ChunkOwner<'_>, chunk_collection: &str) -> Result<()> {
+    async fn delete_field(
+        &self,
+        owner: &ChunkOwner<'_>,
+        chunk_collection: &str,
+    ) -> Result<Vec<PurgedChunk>> {
         let target = self.open(chunk_collection).await?;
+        let mut purged = Vec::new();
         for doc_short_id in target.chunks_of(owner.doc_id).await? {
-            purge(&target, doc_short_id).await?;
+            if let Some(doc_id) = purge(&target, doc_short_id).await? {
+                purged.push(PurgedChunk {
+                    collection: target.collection.clone(),
+                    doc_id,
+                });
+            }
         }
-        Ok(())
+        Ok(purged)
     }
 }
 

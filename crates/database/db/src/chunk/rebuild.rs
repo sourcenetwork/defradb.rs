@@ -137,15 +137,19 @@ pub(crate) async fn reconcile(
 }
 
 /// Removes every chunk of a parent whose delete merged, even ones only this node
-/// made. It writes no chunk delete block (`defra.chunk.replicate.delete.parent_only`).
+/// made. It writes no chunk delete block (`defra.chunk.replicate.delete.parent_only`);
+/// each purged chunk gets one change notice under the parent delete's CID and block.
 pub(crate) async fn remove_all(
     db: &DB,
     datastore: &NamespaceView,
     systemstore: &NamespaceView,
     parent: &Collection,
     parent_id: &str,
-) -> Result<(), MergeError> {
+    cid: Cid,
+    block: bytes::Bytes,
+) -> Result<Vec<Update>, MergeError> {
     let schema = parent.schema();
+    let mut events = Vec::new();
     for chunked in &schema.chunked_fields {
         let Some(target) = chunk_collection(
             db,
@@ -162,9 +166,11 @@ pub(crate) async fn remove_all(
             .flatten()
             .map(|doc| doc.short_id)
             .collect();
-        purge_all_of(&target, short_ids).await?;
+        for (collection, doc_id) in purge_all_of(&target, short_ids).await? {
+            events.push(merged_event(&collection, doc_id, cid, block.clone()));
+        }
     }
-    Ok(())
+    Ok(events)
 }
 
 fn chunk_collection(
@@ -365,11 +371,18 @@ fn doc_id_of(collection: &Collection, doc: &Document) -> Result<String, MergeErr
 }
 
 // A parent delete ships only its own block; an edit's superseded chunk ships its delete.
-async fn purge_all_of(target: &ChunkCollection, short_ids: Vec<u64>) -> Result<(), MergeError> {
+// Returns each purged chunk and its collection for the parent delete's notices.
+async fn purge_all_of(
+    target: &ChunkCollection,
+    short_ids: Vec<u64>,
+) -> Result<Vec<(Collection, String)>, MergeError> {
+    let mut purged = Vec::new();
     for doc_short_id in short_ids {
-        purge(target, doc_short_id).await.map_err(failed)?;
+        if let Some(doc_id) = purge(target, doc_short_id).await.map_err(failed)? {
+            purged.push((target.collection.clone(), doc_id.to_string()));
+        }
     }
-    Ok(())
+    Ok(purged)
 }
 
 async fn remove_all_of(
