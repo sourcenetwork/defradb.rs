@@ -109,7 +109,7 @@ fn a_merged_node_is_reachable_through_back_edges() {
         let limit = params().slack_limit();
         index
             .store()
-            .iterate_aux(codec::GRAPH, b"", |_, value| {
+            .iterate_aux(codec::GRAPH, b"", &mut |_, value| {
                 let record = codec::decode_record(value, m)?;
                 assert!(record.neighbors.len() <= limit);
                 pointed_at.extend(record.neighbors.into_iter().map(|(id, _)| id));

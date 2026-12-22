@@ -12,6 +12,7 @@ pub use chunk_validators::{
 mod global_validators;
 mod helpers;
 mod new_field_validators;
+mod pieces_validators;
 mod update_validators;
 
 use chunk_validators::*;
@@ -21,6 +22,7 @@ pub use field_mutation::{
 };
 use global_validators::*;
 use new_field_validators::*;
+use pieces_validators::*;
 use update_validators::*;
 
 use crate::{CollectionVersion, FieldKind};
@@ -118,6 +120,10 @@ const UPDATE_VALIDATORS: &[Validator] = &[
     validate_branchable_not_mutated,
     validate_chunks_not_modified,
     validate_docid_bitmap_consistent,
+    validate_pieces_not_modified,
+    // A version a patch makes can add a `Blob`, and nothing in the SDL ran
+    // for it, so the rules are checked on the new version itself too.
+    validate_pieces,
 ];
 
 /// Validators that run on both create and update.
@@ -162,6 +168,7 @@ pub fn validate_new_collections(new_collections: &[CollectionVersion]) -> crate:
         validate_embedding_provider_and_model,
         validate_relation_name_unique,
         validate_chunk_settings,
+        validate_pieces,
     ];
 
     let mut errors = Vec::new();

@@ -2,10 +2,8 @@
 //! deleted, and cleared when the DID's node `admin` relation is revoked.
 //!
 //! Requirement: `defra.acp.nac_collection_scope` (`create`, `owner_recorded`,
-//! `delete`, `batches`, `views`, `no_owner`, `owner_vs_admin`). A testo client
-//! cannot observe a collection's own relations yet (the collection arm of the
-//! check is #3883, and the grant call is #3884), so these assert the tuples at
-//! the store the NAC manager reads them from.
+//! `delete`, `batches`, `views`, `no_owner`, `owner_vs_admin`). Testo checks
+//! the permissions callers receive; these tests also inspect the stored tuples.
 
 use std::sync::Arc;
 
@@ -37,7 +35,7 @@ fn acting(value: &str) -> RequestContext {
 /// node wires it, so a write in a database transaction lands in it.
 struct Node {
     db: Arc<DB>,
-    nac: Arc<NacManager<PersistentZanzibarStore>>,
+    nac: Arc<NacManager>,
 }
 
 async fn node(config: NacConfig) -> Node {
@@ -837,6 +835,128 @@ fn a_batch_and_a_patch_take_a_removed_collections_relations_with_it() {
     .unwrap()
 }
 
+#[test]
+#[mantra_macros::req_test("defra.collection_version.patch_replacement")]
+fn replacement_patch_records_only_the_creator_in_the_patch_transaction() {
+    workers::block_on(async {
+        let node = node(NacConfig::new().with_enabled()).await;
+        node.grant(NodePermission::CollectionCreate, &did(ALICE))
+            .await;
+        let alice = acting(ALICE);
+        let mut version = node
+            .db
+            .add_collection(&alice, &sdl("Replaced"))
+            .await
+            .unwrap()
+            .remove(0);
+        node.grant_reader(&version.collection_id, &did(BOB)).await;
+        let old_id = version.version_id;
+        let block =
+            schema::generate_collection_block_full(None, &[], 2, &[old_id.parse().unwrap()])
+                .unwrap();
+        let txn = node.db.new_txn(false).await.unwrap();
+        txn.blockstore()
+            .unwrap()
+            .set(&block.cid.to_bytes(), &block.bytes)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        version.version_id = block.cid.to_string();
+        let patch = serde_json::json!([
+            {"op":"remove", "path":format!("/{old_id}")},
+            {"op":"add", "path":format!("/{}",block.cid), "value":version},
+        ]);
+        let registry = DbTransactionRegistry::new(node.db.clone());
+        let handle = registry.begin_as(&alice, false).await.unwrap();
+        registry
+            .patch_collection_in_txn_as(&alice, handle.as_str(), &patch.to_string(), None)
+            .await
+            .unwrap();
+        let selected = registry
+            .select_collections_in_txn_as(
+                &alice,
+                handle.as_str(),
+                &schema::CollectionSelector {
+                    version_id: Some(version.version_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("the creator can read the replacement before commit");
+        assert_eq!(selected[0].version_id, version.version_id);
+        assert_eq!(
+            node.tuples("reader", &did(BOB)).await,
+            vec![version.collection_id.clone()]
+        );
+        registry.commit_as(&alice, &handle).await.unwrap();
+        assert_eq!(node.owners(&did(ALICE)).await, vec![version.collection_id]);
+        assert!(node.tuples("reader", &did(BOB)).await.is_empty());
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.patch_replacement")]
+fn patching_a_surviving_sibling_preserves_every_relation() {
+    workers::block_on(async {
+        let node = node(NacConfig::new().with_enabled()).await;
+        node.grant(NodePermission::CollectionCreate, &did(ALICE))
+            .await;
+        let users = node
+            .db
+            .add_collection(&acting(ALICE), "type Users { name: String }")
+            .await
+            .unwrap()
+            .remove(0);
+        node.grant_reader(&users.collection_id, &did(BOB)).await;
+        let block = schema::generate_collection_block_full(
+            None,
+            &[],
+            2,
+            &[users.version_id.parse().unwrap()],
+        )
+        .unwrap();
+        let txn = node.db.new_txn(false).await.unwrap();
+        txn.blockstore()
+            .unwrap()
+            .set(&block.cid.to_bytes(), &block.bytes)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        // An admin other than the creator installs a second active definition,
+        // then removes only its inactive sibling in a separate patch.
+        let second = serde_json::json!([
+            {"op":"copy","from":"/Users","path":"/NewUsers"},
+            {"op":"replace","path":"/NewUsers/VersionID","value":block.cid.to_string()},
+            {"op":"replace","path":"/Users/IsActive","value":false},
+        ]);
+        let remove = serde_json::json!([
+            {"op":"remove","path":format!("/{}", users.version_id)}
+        ]);
+        for patch in [second, remove] {
+            node.db
+                .patch_collection(&acting(OWNER), &patch.to_string(), None)
+                .await
+                .unwrap();
+            assert_eq!(
+                node.db.require_collection("Users").unwrap().version_id(),
+                block.cid.to_string()
+            );
+            assert_eq!(
+                node.owners(&did(ALICE)).await,
+                [users.collection_id.as_str()]
+            );
+            assert!(node.owners(&did(OWNER)).await.is_empty());
+            assert_eq!(
+                node.tuples("reader", &did(BOB)).await,
+                [users.collection_id.as_str()]
+            );
+        }
+    })
+    .unwrap();
+}
+
 /// `.views`: a view's collections record the adder's owner like any add.
 #[test]
 #[mantra_macros::req_test("defra.acp.nac_collection_scope.views")]
@@ -852,30 +972,17 @@ fn a_views_collections_record_their_owner() {
             .await
             .unwrap();
 
-        let select = query::parse_query_with_limits(
-            "query { Orders { total } }",
-            None,
-            query::QueryLimits::default(),
-        )
-        .unwrap()
-        .remove(0);
-        let mut view = query::parse_sdl("type Totals { total: Int }")
-            .unwrap()
-            .remove(0);
-        view.query = Some(schema::QuerySource::new(query::select_to_go_json(&select)));
-
         // Through the view call the HTTP edge runs, not the low-level create.
         let registry = DbTransactionRegistry::new(Arc::clone(&node.db));
         let handle = registry.begin_as(&acting(ALICE), false).await.unwrap();
+        let context = acting(ALICE).with_txn(Some(handle.as_str().parse().unwrap()));
         let created = registry
-            .add_view_in_txn(
-                &acting(ALICE),
-                handle.as_str(),
-                vec![view],
+            .add_view(
+                &context,
+                "Orders { total }",
+                "type Totals { total: Int }",
                 None,
-                Some(did(ALICE)),
-                Vec::new(),
-                Vec::new(),
+                Default::default(),
             )
             .await
             .unwrap();

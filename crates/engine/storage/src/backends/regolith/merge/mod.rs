@@ -335,6 +335,40 @@ impl MergeOperator for DefraMergeOperator {
             left.fold(right, &self.crdts)?;
             return document_parts(&left);
         }
+        if let (Some((STATS, left)), Some((STATS, right))) = (decode(left), decode(right)) {
+            // Two counts add exactly, so a shard's operand run folds into one
+            // value however many writes it summarises. Without this every
+            // statistics read re-summed every write since the last flush, so a
+            // BM25 query got slower as the collection grew (#4335).
+            // The fold is modelled in `proofs/lean/StatsOperandFold.lean`.
+            if left.len() != 32 || right.len() != 32 {
+                return None;
+            }
+            let left = (
+                i128::from_be_bytes(left[..16].try_into().ok()?),
+                i128::from_be_bytes(left[16..].try_into().ok()?),
+            );
+            let right = (
+                i128::from_be_bytes(right[..16].try_into().ok()?),
+                i128::from_be_bytes(right[16..].try_into().ok()?),
+            );
+            // A fold must refuse wherever the unfolded merge would. Adding an
+            // increase to a decrease can cancel, and the folded total then
+            // never sees the intermediate sum the unfolded one would have
+            // overflowed on. Only like-directed operands fold, then, so no
+            // partial sum is further from zero than the sum folded.
+            // Zero adds nothing, so it cannot cancel anything either.
+            let same_direction = |a: i128, b: i128| a == 0 || b == 0 || (a > 0) == (b > 0);
+            if !same_direction(left.0, right.0) || !same_direction(left.1, right.1) {
+                return None;
+            }
+            let documents = left.0.checked_add(right.0)?;
+            let length = left.1.checked_add(right.1)?;
+            return Some(encode(
+                STATS,
+                &[documents.to_be_bytes(), length.to_be_bytes()].concat(),
+            ));
+        }
         let (INT64, left) = decode(left)? else {
             return None;
         };
@@ -346,8 +380,8 @@ impl MergeOperator for DefraMergeOperator {
             &add_legacy(ValueKind::Int64, left.to_vec(), right)?,
         ))
     }
-    // Floats and checked i128 stats retain their operand order. Folding a pair
-    // could change rounding or hide an overflow against a later-supplied base.
+    // Floats retain their operand order: folding a pair could change
+    // rounding.
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

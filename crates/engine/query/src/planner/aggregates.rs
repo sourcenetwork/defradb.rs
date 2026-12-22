@@ -12,6 +12,7 @@ use crate::plan::{
     MinNode, MinSourceMeta, SimilarityNode, SumNode, SumSourceMeta,
 };
 use crate::planner::PlanNode;
+use schema::{FieldKind, ScalarArrayKind};
 
 use super::builder::Planner;
 
@@ -67,6 +68,17 @@ impl Planner {
                         sim.metric,
                     )
                     .engine_metric(),
+                    collection
+                        .field_by_name(&sim.target_field)
+                        .is_some_and(|field| {
+                            matches!(
+                                field.kind,
+                                FieldKind::ScalarArray(
+                                    ScalarArrayKind::Float32Array
+                                        | ScalarArrayKind::NillableFloat32Array
+                                )
+                            )
+                        }),
                 ));
             }
         }
@@ -76,12 +88,15 @@ impl Planner {
     /// Add BM25Node(s) to the plan for each BM25 field in the select.
     ///
     /// Scores are pre-computed from the inverted index and injected here.
+    /// `reads_gated` is whether a permission filter below `plan` hides rows from
+    /// the reader, which decides what a node may report of its search.
     pub(super) fn add_bm25_nodes(
         &self,
         mut plan: Box<dyn PlanNode>,
         select: &Select,
         mapping: &DocumentMapping,
         scope_path: &[String],
+        reads_gated: bool,
     ) -> Result<Box<dyn PlanNode>> {
         for field in &select.fields {
             if let Requestable::FullTextSearch(fts) = field {
@@ -103,6 +118,7 @@ impl Planner {
                     score_index,
                     fts.query.clone(),
                     precomputed,
+                    reads_gated,
                 ));
             }
         }

@@ -123,11 +123,13 @@ impl DB {
             .map(|_| ())
     }
 
-    /// Rebuilds only the indexes `indexes` names, the same paged way.
+    /// Rebuild the named indexes together with any work already owed. An
+    /// encoding change must not resume a walk that wrote the old keys.
     pub(crate) async fn reindex_indexes(
         &self,
         collection_name: &str,
         indexes: Vec<u32>,
+        reset: bool,
     ) -> Result<()> {
         self.reindex_in_pages(
             collection_name,
@@ -135,7 +137,7 @@ impl DB {
             false,
             Some(indexes),
             true,
-            false,
+            reset,
             None,
         )
         .await
@@ -192,12 +194,17 @@ impl DB {
         let collection = self
             .get_collection(collection_name)?
             .ok_or_else(|| Error::CollectionNotFound(collection_name.to_string()))?;
-        let (token, mut owe, indexes) = match (settles, reset) {
+        let (token, mut owe, mut indexes) = match (settles, reset) {
             (Some(token), _) => (token, false, None),
-            (None, true) => (rand::random(), true, None),
-            (None, false) => match self.owed(collection.collection_id()).await? {
+            (None, true) if indexes.is_none() => (rand::random(), true, None),
+            (None, _) => match self.owed(collection.collection_id()).await? {
+                // Running a failed union here would make a unique clash fatal
+                // to open. Even a covering schema debt must be promoted: a
+                // format obligation cannot expire with a migration destination.
+                Some(owed) if indexes.is_some() && owed.failed() => (owed.token, false, indexes),
                 Some(owed)
-                    if !restamp_identity
+                    if !reset
+                        && !restamp_identity
                         && (owed.persists_migrations || !persist_migrations)
                         && covers(owed.indexes.as_deref(), indexes.as_deref()) =>
                 {
@@ -208,7 +215,11 @@ impl DB {
                 // writing them back, or, for a materialization, documents
                 // walked without moving their version
                 // (`proofs/tla/MaterializeResume.tla`).
-                Some(owed) => (rand::random(), true, union(owed.indexes, indexes)),
+                Some(owed) => (
+                    rand::random(),
+                    true,
+                    union(owed.indexes, indexes.as_deref()),
+                ),
                 None => (rand::random(), true, indexes),
             },
         };
@@ -220,7 +231,7 @@ impl DB {
                 collection: collection.clone(),
                 token,
                 owe,
-                indexes: indexes.clone(),
+                indexes: indexes.take(),
                 fence,
                 restamp_identity,
                 persist_migrations,
@@ -258,6 +269,7 @@ impl DB {
                     );
                     return Ok(materialized + count);
                 }
+                Step::Deferred => return Ok(0),
                 Step::Superseded => {
                     tracing::debug!(
                         collection = %collection_name,
@@ -287,13 +299,12 @@ fn covers(owed: Option<&[u32]>, wanted: Option<&[u32]>) -> bool {
     }
 }
 
-fn union(owed: Option<Vec<u32>>, wanted: Option<Vec<u32>>) -> Option<Vec<u32>> {
-    let (mut owed, wanted) = (owed?, wanted?);
-    owed.extend(
-        wanted
-            .into_iter()
-            .filter(|id| !owed.contains(id))
-            .collect::<Vec<_>>(),
-    );
+fn union(owed: Option<Vec<u32>>, wanted: Option<&[u32]>) -> Option<Vec<u32>> {
+    let mut owed = owed?;
+    for id in wanted? {
+        if !owed.contains(id) {
+            owed.push(*id);
+        }
+    }
     Some(owed)
 }

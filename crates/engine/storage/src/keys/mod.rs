@@ -47,6 +47,7 @@ pub mod headstore;
 pub mod peerstore;
 pub mod systemstore;
 pub mod utils;
+pub mod view_acp_cleanup;
 
 // Re-export commonly used types
 pub use blockstore::{BlockstoreKey, ToMergeIndexKey, MERGE_PREFIX};
@@ -78,6 +79,7 @@ pub use systemstore::{
     CollectionID, CollectionIDSequenceKey, CollectionKey, CollectionNameKey, CollectionVersionKey,
     FieldID, FieldIDSequenceKey, IndexIDSequenceKey, NodeACPKey, P2PCollectionKey, P2PDocumentKey,
     P2PPendingDagKey, P2PQuarantinedDagKey, ParkedCrdtBlockKey, StoredCrdtTypeKey,
+    ViewAcpRegistrationKey,
 };
 pub use utils::{InstanceType, SEPARATOR};
 

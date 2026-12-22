@@ -16,8 +16,10 @@ const ACCOUNT_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f
 
 fn config(directory: &Path) -> HostConfig {
     HostConfig {
+        transport: Default::default(),
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
+            sealed_bulletin: false,
             chain_id: DEPLOYMENT,
             threshold: 1,
             operator_keys: vec![ACCOUNT_KEY.to_string()],
@@ -26,7 +28,7 @@ fn config(directory: &Path) -> HostConfig {
             devices: Vec::new(),
         },
         device: vera_embedded::HostDevice::Alone,
-        listen: "127.0.0.1:0".parse().expect("address"),
+        listen: edge::testing::reserved_loopback(),
         dialable: None,
         start_deadline: Duration::from_secs(60),
         stop_deadline: Duration::from_secs(30),

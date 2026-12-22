@@ -1,77 +1,127 @@
 use super::*;
+use crate::access::nac::CollectionTxnAuth;
+use crate::collection::epoch::EpochedCollections;
+use crate::database::BasicWrite;
+use crate::index::vector::engine::diskann::CodeCaches;
+use crate::txn::load_collection_definition;
+use datastore::BasicTxn;
 use rapidhash::HashSetExt;
+use std::sync::Arc;
 use storage::corekv::OnCommit;
 
-impl crate::database::DB {
-    /// Delete a collection within an existing transaction.
-    ///
-    /// This removes:
-    /// 1. The collection schema from `/collection/id/{version_id}`
-    /// 2. The name mapping from `/collection/name/{name}`
-    /// 3. The version index entry from `/collection/version/{collection_id}/{version_id}`
-    ///
-    /// Note: This does NOT delete documents. Use `truncate_collection` first if needed.
-    ///
-    /// Its `@chunk` collections go with it. Returns each deleted collection's
-    /// name and short ID.
-    #[instrument(skip(self, txn), fields(collection = %name), name = "db.delete_collection")]
-    pub(crate) async fn delete_collection_with_txn(
+struct DeleteCollection {
+    name: String,
+    auth: Option<CollectionTxnAuth>,
+    collections: Arc<EpochedCollections>,
+    codes: Arc<CodeCaches>,
+}
+
+impl BasicWrite for DeleteCollection {
+    async fn run(&mut self, txn: &BasicTxn) -> Result<()> {
+        self.delete_collection_with_txn(txn).await
+    }
+}
+
+impl DeleteCollection {
+    async fn authorize(
         &self,
-        txn: &mut DbTxn,
-        name: &str,
-    ) -> Result<Vec<(String, u32)>> {
-        let chunk_collections: Vec<String> = match txn.get_collection(name).await? {
-            Some(collection) => collection
-                .schema()
-                .chunked_fields
-                .iter()
-                .map(|chunked| chunked.collection(name))
-                .collect(),
-            None => Vec::new(),
-        };
-        let mut deleted = vec![(
-            name.to_string(),
-            self.delete_one_collection(txn, name).await?,
-        )];
-        for chunks in chunk_collections {
-            if txn.get_collection(&chunks).await?.is_some() {
-                let short_id = self.delete_one_collection(txn, &chunks).await?;
-                deleted.push((chunks, short_id));
-            }
+        txn: &BasicTxn,
+        collection: Option<&CollectionVersion>,
+    ) -> Result<()> {
+        if let Some(auth) = &self.auth {
+            let id = collection
+                .map(|c| c.collection_id.as_str())
+                .filter(|id| !id.is_empty());
+            auth.check_target_in_txn(txn.acpstore(), id).await?;
         }
-        Ok(deleted)
+        Ok(())
     }
 
-    async fn delete_one_collection(&self, txn: &mut DbTxn, name: &str) -> Result<u32> {
-        // Get the collection to find its version_id and collection_id
-        let collection = txn
-            .get_collection(name)
-            .await?
-            .ok_or_else(|| Error::CollectionNotFound(name.to_string()))?;
-        if let Some(source) = &collection.schema().chunk_of {
-            if txn.get_collection(&source.collection).await?.is_some() {
-                crate::chunk::ensure_admin_changeable(collection.schema())?;
+    /// Truncate or purge ordinary documents first. Truncate a materialized
+    /// view to remove its cached rows.
+    #[instrument(skip_all, fields(collection = %self.name), name = "db.delete_collection")]
+    async fn delete_collection_with_txn(&self, txn: &BasicTxn) -> Result<()> {
+        // Resolve and authorize the entire removal set before deleting anything,
+        // including generated collections (`defra.acp.nac_collection_scope.batches`).
+        let systemstore = txn.systemstore();
+        let parent = load_collection_definition(&systemstore, &self.name).await?;
+        self.authorize(txn, parent.as_ref()).await?;
+        let parent = parent.ok_or_else(|| Error::CollectionNotFound(self.name.clone()))?;
+        let mut chunks = Vec::with_capacity(parent.chunked_fields.len());
+        for field in &parent.chunked_fields {
+            let name = field.collection(&self.name);
+            if let Some(chunk) = load_collection_definition(&systemstore, &name).await? {
+                self.authorize(txn, Some(&chunk)).await?;
+                chunks.push((name, chunk));
             }
         }
 
-        let version_id = collection.version_id().to_string();
-        let collection_id = collection.collection_id().to_string();
+        // The parent and its generated collections share one outbox per attempt.
+        let mut datastore = txn.datastore();
+        if crate::document_projection::has_document_projector(&datastore) {
+            datastore = datastore.with_projection_staged(acp::StagedCount::new().shared());
+        }
+        let mut deleted = Vec::with_capacity(1 + chunks.len());
+        for (name, schema) in std::iter::once((self.name.clone(), parent)).chain(chunks) {
+            self.delete_one_collection(txn, &datastore, &name, &schema)
+                .await?;
+            deleted.push((
+                name,
+                schema.resolved_root_id(),
+                schema.version_id,
+                schema.collection_id,
+            ));
+        }
+        let collections = Arc::clone(&self.collections);
+        let codes = Arc::clone(&self.codes);
+        txn.systemstore()
+            .on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                collections.rcu(|old| {
+                    let mut cache = old.clone();
+                    for (.., collection_id) in &deleted {
+                        cache.remove_id(collection_id);
+                    }
+                    cache
+                });
+                for (name, short_id, version_id, collection_id) in deleted {
+                    codes.evict_collection(short_id);
+                    tracing::info!(
+                        collection_name = %name,
+                        %version_id,
+                        %collection_id,
+                        "Deleted collection"
+                    );
+                }
+            })))
+            .await?;
+        Ok(())
+    }
 
-        let systemstore = txn.systemstore()?;
+    async fn delete_one_collection(
+        &self,
+        txn: &BasicTxn,
+        datastore: &NamespaceView,
+        name: &str,
+        schema: &CollectionVersion,
+    ) -> Result<()> {
+        let systemstore = txn.systemstore();
+        if let Some(source) = &schema.chunk_of {
+            if load_collection_definition(&systemstore, &source.collection)
+                .await?
+                .is_some()
+            {
+                crate::chunk::ensure_admin_changeable(schema)?;
+            }
+        }
+        version::ensure_collection_empty(datastore, schema).await?;
 
-        // 1. Delete the full schema from /collection/id/{version_id}
-        let collection_key = CollectionKey::new(&version_id);
+        let collection_id = &schema.collection_id;
         systemstore
-            .delete(&collection_key.bytes())
-            .await
-            .map_err(Error::from)?;
-
-        // 2. Delete the name mapping from /collection/name/{name}
-        let name_key = CollectionNameKey::new(name);
+            .delete(&CollectionKey::new(&schema.version_id).bytes())
+            .await?;
         systemstore
-            .delete(&name_key.bytes())
-            .await
-            .map_err(Error::from)?;
+            .delete(&CollectionNameKey::new(name).bytes())
+            .await?;
 
         // The last version of the collection goes with every relation on it,
         // in this transaction, so a collection added again under the same ID
@@ -82,140 +132,165 @@ impl crate::database::DB {
         // validated: a concurrent patch that adds a version inside the range
         // aborts this delete rather than letting it clear relations the new
         // version still needs.
-        let version_index_key = CollectionVersionKey::new(&collection_id, &version_id);
+        let version_index_key =
+            CollectionVersionKey::new(collection_id, &schema.version_id).bytes();
         let mut remaining = systemstore
             .iterator(
                 IterOptions::new()
                     .with_validation(true)
-                    .with_prefix(CollectionVersionKey::collection_prefix(&collection_id)),
+                    .with_keys_only(true)
+                    .with_prefix(CollectionVersionKey::collection_prefix(collection_id)),
             )
             .await
             .map_err(Error::from)?;
         let mut has_other_version = false;
         while let Some(pair) = remaining.next().await.map_err(Error::Storage)? {
-            if pair.key != version_index_key.bytes() {
+            if pair.key != version_index_key {
                 has_other_version = true;
                 break;
             }
         }
         remaining.close().await.map_err(Error::Storage)?;
-        if !has_other_version {
-            let ids = [collection_id.clone()];
-            self.clear_collection_relations_in_txn(txn.acpstore()?, &ids)
-                .await?;
-            // The root's bitmap and built marker go with its last version: the
-            // short ID comes from the collection ID, which comes from the name,
-            // so a later add of the same schema reuses the root.
-            crate::docid::bitmap::disable(
-                &txn.datastore()?,
-                collection.schema().resolved_root_id(),
-            )
-            .await?;
+        if has_other_version {
+            crate::database::action::retire_view_refresh(&systemstore, schema).await?;
+        } else {
+            version::retire_collection_root(&systemstore, collection_id).await?;
+            crate::docid::bitmap::disable(datastore, schema.resolved_root_id()).await?;
+            if let Some(auth) = &self.auth {
+                auth.clear_relations_in_txn(txn.acpstore(), std::slice::from_ref(collection_id))
+                    .await?;
+            }
         }
 
-        crate::document_projection::project_document(&(txn.datastore()?), name, "").await?;
-
-        // 3. Delete the version index entry from /collection/version/{collection_id}/{version_id}
-        systemstore
-            .delete(&version_index_key.bytes())
-            .await
-            .map_err(Error::from)?;
-
-        // Remove from transaction's cache
-        txn.uncache_collection(name);
-
-        tracing::info!(
-            collection_name = %name,
-            version_id = %version_id,
-            collection_id = %collection_id,
-            "Deleted collection"
-        );
-
-        Ok(collection.schema().resolved_root_id())
+        crate::document_projection::project_document(datastore, name, "").await?;
+        systemstore.delete(&version_index_key).await?;
+        Ok(())
     }
+}
 
+pub(super) enum DeleteTargets {
+    Names {
+        names: Vec<String>,
+        active_only: bool,
+    },
+    Versions(Vec<String>),
+}
+
+struct DeleteBatch {
+    versions: version::DeleteVersions,
+    targets: DeleteTargets,
+}
+
+impl BasicWrite for DeleteBatch {
+    async fn run(&mut self, txn: &BasicTxn) -> Result<()> {
+        let txn = version::DeleteTxn::autocommit(txn);
+        let all_versions = version::read_all_collection_versions(&txn.systemstore).await?;
+        let resolved;
+        let ids = match &self.targets {
+            DeleteTargets::Names { names, active_only } => {
+                resolved = self
+                    .resolve_names(&txn, &all_versions, names, *active_only)
+                    .await?;
+                &resolved
+            }
+            DeleteTargets::Versions(ids) => ids,
+        };
+        self.versions
+            .delete_selected_versions(&txn, ids, &all_versions, &[])
+            .await?;
+        Ok(())
+    }
+}
+
+impl DeleteBatch {
+    /// Resolve registered names again on every attempt. Authorize the whole
+    /// batch before reporting a missing name or deleting any version.
+    async fn resolve_names(
+        &self,
+        txn: &version::DeleteTxn<'_>,
+        all_versions: &[CollectionVersion],
+        names: &[String],
+        active_only: bool,
+    ) -> Result<Vec<String>> {
+        let mut version_ids = Vec::new();
+        let mut checked_collections = rapidhash::RapidHashSet::new();
+        let mut missing_name = None;
+        for name in names {
+            let mapped = txn
+                .systemstore
+                .get(&CollectionNameKey::new(name).bytes())
+                .await?;
+            // Legacy name keys contain the whole schema instead of its ID.
+            let legacy;
+            let id = match mapped
+                .as_deref()
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            {
+                Some(text) if text.starts_with('{') => {
+                    legacy = serde_json::from_str::<CollectionVersion>(text).ok();
+                    legacy.as_ref().map(|v| v.version_id.as_str())
+                }
+                other => other,
+            };
+            let active = id.and_then(|vid| {
+                all_versions
+                    .iter()
+                    .find(|v| v.version_id == vid && !v.is_placeholder)
+            });
+            let target_id = active.map(|v| v.collection_id.as_str());
+            if checked_collections.insert(target_id) {
+                self.versions
+                    .check_target(txn, target_id.filter(|id| !id.is_empty()))
+                    .await?;
+            } else if !active_only {
+                continue;
+            }
+            let Some(active) = active else {
+                missing_name.get_or_insert(name);
+                continue;
+            };
+            if active_only {
+                version_ids.push(active.version_id.clone());
+            } else {
+                version_ids.extend(
+                    all_versions
+                        .iter()
+                        .filter(|v| v.collection_id == active.collection_id)
+                        .map(|v| v.version_id.clone()),
+                );
+            }
+        }
+        if let Some(missing) = missing_name {
+            return Err(Error::CollectionNotFound(missing.clone()));
+        }
+        Ok(version_ids)
+    }
+}
+
+impl crate::database::DB {
     /// [`Self::delete_collection_as`] in [`defra_core::RequestContext::ambient`].
     pub async fn delete_collection(&self, name: &str) -> Result<()> {
         self.delete_collection_as(&defra_core::RequestContext::ambient(), name)
             .await
     }
 
-    /// Delete a collection.
+    /// Delete an empty collection and its generated `@chunk` collections.
     ///
-    /// This creates a new transaction, calls `delete_collection_with_txn`, commits,
-    /// and updates the process-wide cache.
-    ///
-    /// Note: This does NOT delete documents. Use `truncate_collection` first if needed.
+    /// Truncate or purge ordinary documents first. For a materialized view,
+    /// truncate the view to clear its cache; purging document IDs does not clear it.
     #[instrument(skip(self), fields(collection = %name), name = "db.delete_collection_auto")]
     pub async fn delete_collection_as(
         &self,
         context: &defra_core::RequestContext,
         name: &str,
     ) -> Result<()> {
-        let mut txn = self.new_txn(false).await?;
-        // Authorize the whole removal set before deleting anything: a delete
-        // takes the named collection's `@chunk` collections with it, so a
-        // caller that may patch the parent but not a chunk collection is
-        // refused here (`defra.acp.nac_collection_scope.batches`).
-        let mut targets: Vec<Option<String>> = Vec::new();
-        let named = txn.get_collection(name).await?;
-        targets.push(named.as_ref().map(|col| col.collection_id().to_owned()));
-        if let Some(collection) = &named {
-            for chunked in &collection.schema().chunked_fields {
-                let chunks = chunked.collection(collection.name());
-                targets.push(
-                    txn.get_collection(&chunks)
-                        .await?
-                        .map(|col| col.collection_id().to_owned()),
-                );
-            }
-        }
-        for target in &targets {
-            if let Err(error) = self
-                .check_collection_or_node_access_in_txn(
-                    context,
-                    txn.acpstore()?,
-                    target.as_deref(),
-                    acp::nac::NodePermission::CollectionPatch,
-                )
-                .await
-            {
-                let _ = txn.discard();
-                return Err(error);
-            }
-        }
-
-        match self.delete_collection_with_txn(&mut txn, name).await {
-            Ok(deleted) => {
-                let collections = std::sync::Arc::clone(&self.collections);
-                let codes = std::sync::Arc::clone(&self.vector_codes);
-                txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-                    collections.rcu(|old| {
-                        let mut cache = old.clone();
-                        for (name, _) in &deleted {
-                            cache.remove(name);
-                        }
-                        cache
-                    });
-                    for (_, short_id) in &deleted {
-                        codes.evict_collection(*short_id);
-                    }
-                })))?;
-                txn.commit().await?;
-
-                Ok(())
-            }
-            Err(e) => {
-                if let Err(discard_err) = txn.discard() {
-                    tracing::warn!(
-                        error = %discard_err,
-                        original_error = %e,
-                        "Transaction discard failed after delete_collection error"
-                    );
-                }
-                Err(e)
-            }
-        }
+        self.transact_basic(DeleteCollection {
+            name: name.to_owned(),
+            auth: self.collection_txn_auth(context, acp::nac::NodePermission::CollectionPatch),
+            collections: Arc::clone(&self.collections),
+            codes: Arc::clone(&self.vector_codes),
+        })
+        .await
     }
 
     /// [`Self::delete_collections_as`] in [`defra_core::RequestContext::ambient`].
@@ -234,7 +309,7 @@ impl crate::database::DB {
     /// Names are deduplicated. Name resolution happens up-front: if any name
     /// is unknown, no deletion is performed. Validation (no documents, no
     /// orphan child versions outside the batch, the `@chunk` rules) is
-    /// delegated to `delete_collection_versions_batch`.
+    /// delegated to `delete_selected_versions`.
     pub async fn delete_collections_as(
         &self,
         context: &defra_core::RequestContext,
@@ -254,102 +329,19 @@ impl crate::database::DB {
             return Err(Error::InvalidPatch("collection name can't be empty".into()));
         }
 
-        let mut seen_names = rapidhash::RapidHashSet::new();
-        let unique_names: Vec<String> = names
-            .into_iter()
-            .filter(|n| seen_names.insert(n.clone()))
-            .collect();
+        self.delete_batch(context, DeleteTargets::Names { names, active_only })
+            .await
+    }
 
-        let mut txn = self.new_txn(false).await?;
-        let outcome: Result<Vec<super::DeletedVersion>> = async {
-            let all_versions = self.get_all_collection_versions_with_txn(&txn).await?;
-            let mut version_ids: Vec<String> = Vec::new();
-            let mut seen_versions = rapidhash::RapidHashSet::new();
-            let mut checked_collections = rapidhash::RapidHashSet::new();
-            let mut missing_name: Option<String> = None;
-
-            // Check every collection named in the batch before mutating any of
-            // them (`defra.acp.nac_collection_scope.batches`). Resolve each
-            // target by its registered lookup name (`CollectionNameKey`) inside
-            // this transaction so renamed collections keep their registered
-            // lookup name just as `DB::get_collection` does.
-            for name in &unique_names {
-                let mapped = {
-                    let systemstore = txn.systemstore()?;
-                    systemstore
-                        .get(&CollectionNameKey::new(name).bytes())
-                        .await
-                        .map_err(Error::from)?
-                };
-                // A name key holds either a version ID (the current format) or,
-                // for a collection written before that format, the serialized
-                // schema itself; `DbTxn::get_collection` decodes both, so this
-                // does too (`crates/database/db/src/txn/mod.rs`).
-                let active_version_id = mapped
-                    .as_deref()
-                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                    .filter(|text| !text.starts_with('{'))
-                    .map(str::to_owned);
-                let legacy_version_id = mapped.as_deref().and_then(|bytes| {
-                    serde_json::from_slice::<schema::CollectionVersion>(bytes)
-                        .ok()
-                        .map(|stored| stored.version_id)
-                });
-                let active = active_version_id
-                    .as_deref()
-                    .or(legacy_version_id.as_deref())
-                    .and_then(|vid| {
-                        all_versions
-                            .iter()
-                            .find(|v| v.version_id == vid && !v.is_placeholder)
-                    });
-                let target_id = active.map(|v| v.collection_id.clone());
-                if checked_collections.insert(target_id.clone()) {
-                    self.check_collection_or_node_access_in_txn(
-                        context,
-                        txn.acpstore()?,
-                        target_id.as_deref(),
-                        acp::nac::NodePermission::CollectionPatch,
-                    )
-                    .await?;
-                }
-                let Some(active) = active else {
-                    missing_name.get_or_insert_with(|| name.clone());
-                    continue;
-                };
-                if active_only {
-                    if seen_versions.insert(active.version_id.clone()) {
-                        version_ids.push(active.version_id.clone());
-                    }
-                } else {
-                    for v in &all_versions {
-                        if v.collection_id == active.collection_id
-                            && seen_versions.insert(v.version_id.clone())
-                        {
-                            version_ids.push(v.version_id.clone());
-                        }
-                    }
-                }
-            }
-            if let Some(missing) = missing_name {
-                return Err(Error::CollectionNotFound(missing));
-            }
-            self.delete_collection_versions_batch_with_txn(&mut txn, context, version_ids)
-                .await
-        }
-        .await;
-        match outcome {
-            Ok(deleted) => {
-                txn.commit().await?;
-                deleted
-                    .iter()
-                    .for_each(|deleted| self.after_version_deleted(deleted));
-                Ok(())
-            }
-            Err(error) => {
-                let _ = txn.discard();
-                Err(error)
-            }
-        }
+    pub(super) async fn delete_batch(
+        &self,
+        context: &defra_core::RequestContext,
+        targets: DeleteTargets,
+    ) -> Result<()> {
+        self.transact_basic(DeleteBatch {
+            versions: self.version_deletion(context),
+            targets,
+        })
+        .await
     }
 }

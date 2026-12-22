@@ -8,16 +8,14 @@
 //! ride the next. Callers suspend on their flights' events until the answers
 //! come or their deadline passes; giving up cancels nothing others share.
 
-use std::hash::BuildHasher;
-use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fmt;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use futures::StreamExt;
-use futures_lite::FutureExt;
+use defra_core::thread_bounds::MaybeBoxFuture;
 use rapidhash::fast::{RandomState, RapidHashSet};
-use regolith::sync::{HopscotchMap, Semaphore};
+use regolith::sync::{HopscotchMap, SegQueue};
 
 use crate::cache::Cache;
 use crate::config::Config;
@@ -25,8 +23,10 @@ use crate::error::Error;
 use crate::flight::{Answer, Flight};
 use crate::lane::Lane;
 use crate::network::Runtime;
-use crate::retry::Jitter;
-use crate::source::Source;
+use crate::service_core::{
+    DriveState, Driving, InlineBatchFinished, RoundTripAttempt, RoundTripStep, ServiceCore,
+};
+use crate::source::{Answers, Source};
 use crate::stats::Stats;
 
 type ResultOf<S> = crate::Result<<S as Source>::Value, <S as Source>::Error>;
@@ -37,6 +37,8 @@ type OutcomeOf<S> =
     Result<Vec<Result<<S as Source>::Value, <S as Source>::Error>>, Error<<S as Source>::Error>>;
 /// One inline call's keys by group, each with its place in the call.
 type GroupsOf<S> = Vec<(<S as Source>::Group, Vec<(usize, <S as Source>::Key)>)>;
+/// One completed inline chunk before its caller records and settles it.
+type InlineChunkDone<S> = (Vec<<S as Source>::Key>, u64, OutcomeOf<S>);
 
 /// One input kind's service. Cloning shares it.
 pub struct Service<S>
@@ -62,15 +64,10 @@ where
     S: Source,
 {
     source: S,
-    config: Config,
-    runtime: Runtime,
+    core: Arc<ServiceCore>,
     flights: HopscotchMap<S::Key, FlightOf<S>, RandomState>,
     lanes: HopscotchMap<S::Group, LaneOf<S>, RandomState>,
     cache: Cache<S::Key, S::Value>,
-    in_flight: Semaphore,
-    trips: AtomicU64,
-    jitter: Jitter,
-    stats: Stats,
 }
 
 enum Slot<S>
@@ -86,21 +83,18 @@ where
     S: Source,
 {
     /// A service over `source`, running its round trips on `runtime`.
+    // `Runtime` holds `dyn Network`, which wasm32 does not require to be `Send + Sync`.
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub fn new(source: S, config: Config, runtime: Runtime) -> Self {
-        let config = config.normalized();
-        let seed = RandomState::default().hash_one(runtime.now());
+        let core = Arc::new(ServiceCore::new(config, runtime));
+        let cache = Cache::new(core.config.cache_bytes, core.config.ttl);
         Self {
             inner: Arc::new(Inner {
                 source,
-                cache: Cache::new(config.cache_bytes, config.ttl),
-                in_flight: Semaphore::new(config.max_in_flight),
-                config,
-                runtime,
+                core,
+                cache,
                 flights: HopscotchMap::with_hasher(RandomState::default()),
                 lanes: HopscotchMap::with_hasher(RandomState::default()),
-                trips: AtomicU64::new(0),
-                jitter: Jitter::new(seed),
-                stats: Stats::default(),
             }),
         }
     }
@@ -121,11 +115,11 @@ where
     /// go out together, in as few round trips as the batch cap allows.
     pub async fn get_many(&self, keys: Vec<S::Key>) -> Vec<crate::Result<S::Value, S::Error>> {
         let inner = &self.inner;
-        if inner.runtime.network.is_none() {
+        if inner.core.runtime.network.is_none() {
             return inner.inline(keys).await;
         }
-        let start = inner.runtime.now();
-        Stats::add(&inner.stats.requests, keys.len() as u64);
+        let start = inner.core.runtime.now();
+        Stats::add(&inner.core.stats.requests, keys.len() as u64);
         let mut touched: Vec<(S::Group, LaneOf<S>)> = Vec::new();
         let slots: Vec<Slot<S>> = keys
             .into_iter()
@@ -144,11 +138,11 @@ where
     /// the later call fetches them.
     pub fn prefetch(&self, keys: Vec<S::Key>) {
         let inner = &self.inner;
-        if inner.runtime.network.is_none() {
+        if inner.core.runtime.network.is_none() {
             return;
         }
-        let now = inner.runtime.now();
-        Stats::add(&inner.stats.requests, keys.len() as u64);
+        let now = inner.core.runtime.now();
+        Stats::add(&inner.core.stats.requests, keys.len() as u64);
         let mut touched: Vec<(S::Group, LaneOf<S>)> = Vec::new();
         for key in keys {
             inner.slot(key, now, &mut touched);
@@ -160,7 +154,7 @@ where
 
     /// `key`'s cached answer, without asking the remote side.
     pub fn cached(&self, key: &S::Key) -> Option<S::Value> {
-        self.inner.cache.get(key, self.inner.runtime.now())
+        self.inner.cache.get(key, self.inner.core.runtime.now())
     }
 
     /// Caches an answer learned another way (a key this node just made),
@@ -173,7 +167,7 @@ where
         let generation = inner.cache.generation();
         inner
             .cache
-            .insert(key, value, bytes, inner.runtime.now(), generation)
+            .insert(key, value, bytes, inner.core.runtime.now(), generation)
     }
 
     /// Drops every cached answer whose key matches, and keeps answers
@@ -187,12 +181,12 @@ where
 
     /// The service's metrics.
     pub fn stats(&self) -> &Stats {
-        &self.inner.stats
+        &self.inner.core.stats
     }
 
     /// The runtime its round trips run on.
     pub fn runtime(&self) -> &Runtime {
-        &self.inner.runtime
+        &self.inner.core.runtime
     }
 
     /// The bytes the cache holds now.
@@ -207,7 +201,7 @@ where
 
     /// The bounds the service runs with.
     pub fn config(&self) -> &Config {
-        &self.inner.config
+        &self.inner.core.config
     }
 }
 
@@ -219,7 +213,7 @@ where
     /// a new flight queued in its group's lane.
     fn slot(&self, key: S::Key, now: u64, touched: &mut Vec<(S::Group, LaneOf<S>)>) -> Slot<S> {
         if let Some(value) = self.cache.get(&key, now) {
-            Stats::add(&self.stats.cache_hits, 1);
+            Stats::add(&self.core.stats.cache_hits, 1);
             return Slot::Ready(Ok(value));
         }
         let fresh: FlightOf<S> = Arc::new(Flight::new(self.cache.generation()));
@@ -227,7 +221,7 @@ where
             .flights
             .insert_if_absent(key.clone(), Arc::clone(&fresh))
         {
-            Stats::add(&self.stats.joined, 1);
+            Stats::add(&self.core.stats.joined, 1);
             return Slot::Waiting(existing);
         }
         // Cached between the probe and the claim: settle the new flight
@@ -239,7 +233,7 @@ where
             });
             self.flights
                 .remove_if(&key, |flight| Arc::ptr_eq(flight, &fresh));
-            Stats::add(&self.stats.cache_hits, 1);
+            Stats::add(&self.core.stats.cache_hits, 1);
             return Slot::Ready(Ok(value));
         }
         let group = self.source.group(&key);
@@ -257,25 +251,19 @@ where
     /// and its batches allow. The keys a caller pushed are always driven:
     /// either here, or by a round trip in flight that takes them next.
     fn pump(self: &Arc<Self>, group: S::Group, lane: LaneOf<S>) {
-        let batches = lane.waiting().div_ceil(self.config.max_batch).max(1);
+        let batches = lane.waiting().div_ceil(self.core.config.max_batch).max(1);
         for _ in 0..batches {
-            if !lane.claim(self.config.flights_per_group) {
+            if !lane.claim(self.core.config.flights_per_group) {
                 return;
             }
-            let driving = Driving {
+            let state = Box::new(LaneDriveState {
                 inner: Arc::clone(self),
                 group: group.clone(),
                 lane: Arc::clone(&lane),
-                holding: true,
-                started: false,
                 batch: Vec::new(),
-            };
-            match &self.runtime.network {
-                Some(network) => network.spawn(Box::pin(driving.run())),
-                // Never reached: an inline service runs no lanes. Dropped, the
-                // claim settles its lane's keys as closed.
-                None => drop(driving),
-            }
+                outcome: None,
+            });
+            Driving::new(Arc::clone(&self.core), state).spawn();
         }
     }
 
@@ -286,75 +274,15 @@ where
         group: &S::Group,
         keys: &[S::Key],
     ) -> Result<Vec<Result<S::Value, S::Error>>, Error<S::Error>> {
-        let started = self.runtime.now();
-        let budget = micros(self.config.deadline);
-        Stats::add(&self.stats.fetched, keys.len() as u64);
-        self.stats.batch_sizes.record(keys.len() as u64);
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let remaining = budget.saturating_sub(self.runtime.now().saturating_sub(started));
-            if remaining == 0 {
-                return Err(Error::Deadline(self.config.deadline));
-            }
-            Stats::add(&self.stats.round_trips, 1);
-            if attempt > 1 {
-                Stats::add(&self.stats.retries, 1);
-            }
-            let sent = self.runtime.now();
-            let fetch = AssertUnwindSafe(self.source.fetch(group, keys)).catch_unwind();
-            let outcome = match &self.runtime.network {
-                Some(network) => {
-                    let timer = network.sleep(Duration::from_micros(remaining));
-                    async { Some(fetch.await) }
-                        .or(async {
-                            timer.await;
-                            None
-                        })
-                        .await
-                }
-                None => Some(fetch.await),
-            };
-            self.stats
-                .round_trip_micros
-                .record(self.runtime.now().saturating_sub(sent));
-            let error = match outcome {
-                None => return Err(Error::Deadline(self.config.deadline)),
-                Some(Err(_panic)) => {
-                    tracing::warn!(
-                        input = self.source.name(),
-                        "a remote input request panicked"
-                    );
-                    return Err(Error::Panicked);
-                }
-                Some(Ok(Ok(answers))) if answers.len() == keys.len() => return Ok(answers),
-                Some(Ok(Ok(answers))) => {
-                    return Err(Error::Answers {
-                        expected: keys.len(),
-                        got: answers.len(),
-                    })
-                }
-                Some(Ok(Err(error))) => error,
-            };
-            let left = budget.saturating_sub(self.runtime.now().saturating_sub(started));
-            if attempt >= self.config.attempts || !self.source.retryable(&error) || left == 0 {
-                return Err(Error::Source(error));
-            }
-            let wait = self
-                .jitter
-                .backoff(&self.config, attempt)
-                .min(Duration::from_micros(left));
-            tracing::debug!(
-                input = self.source.name(),
-                attempt,
-                wait_micros = wait.as_micros() as u64,
-                %error,
-                "remote input request failed; retrying"
-            );
-            if let Some(network) = &self.runtime.network {
-                network.sleep(wait).await;
-            }
-        }
+        let mut driver = BorrowedRoundTrip {
+            source: &self.source,
+            group,
+            keys,
+            in_flight: None,
+            outcome: None,
+        };
+        self.core.run_round_trip(&mut driver).await;
+        driver.outcome.unwrap_or(Err(Error::Closed))
     }
 
     /// Settles a round trip's keys in two passes: every answer is recorded
@@ -373,13 +301,7 @@ where
                 .map(|answer| answer.map_err(Error::Source))
                 .collect(),
             Err(error) => {
-                Stats::add(&self.stats.failures, 1);
-                tracing::debug!(
-                    input = self.source.name(),
-                    keys = count,
-                    %error,
-                    "remote input request ended without answers"
-                );
+                self.core.record_failure(self.source.name(), count, &error);
                 (0..count).map(|_| Err(error.clone())).collect()
             }
         }
@@ -396,7 +318,7 @@ where
                 .cache
                 .insert(key.clone(), value.clone(), bytes, now, generation)
             {
-                Stats::add(&self.stats.cached, 1);
+                Stats::add(&self.core.stats.cached, 1);
             }
         }
     }
@@ -405,9 +327,10 @@ where
     /// group, with nothing spawned and no timer read. A key another inline
     /// call is fetching is waited for, not asked again; if that call is
     /// dropped before its answer comes, the key is fetched here.
+    #[inline(never)]
     async fn inline(&self, keys: Vec<S::Key>) -> Vec<ResultOf<S>> {
-        let start = self.runtime.now();
-        Stats::add(&self.stats.requests, keys.len() as u64);
+        let start = self.core.runtime.now();
+        Stats::add(&self.core.stats.requests, keys.len() as u64);
         let mut results: Vec<Option<ResultOf<S>>> = (0..keys.len()).map(|_| None).collect();
         let mut pending: Vec<(usize, S::Key)> = keys.into_iter().enumerate().collect();
         let mut trips = 0u64;
@@ -421,7 +344,7 @@ where
             let mut groups: GroupsOf<S> = Vec::new();
             for (index, key) in pending.drain(..) {
                 if let Some(value) = self.cache.get(&key, start) {
-                    Stats::add(&self.stats.cache_hits, 1);
+                    Stats::add(&self.core.stats.cache_hits, 1);
                     results[index] = Some(Ok(value));
                     continue;
                 }
@@ -430,7 +353,7 @@ where
                     .flights
                     .insert_if_absent(key.clone(), Arc::clone(&fresh))
                 {
-                    Stats::add(&self.stats.joined, 1);
+                    Stats::add(&self.core.stats.joined, 1);
                     joined.push((index, key, existing));
                     continue;
                 }
@@ -441,34 +364,38 @@ where
                     None => groups.push((group, vec![(index, key)])),
                 }
             }
+            let max_batch = self.core.config.max_batch;
             for (group, members) in &groups {
+                if members.len() <= max_batch {
+                    let (keys, trip, outcome) = self.fetch_inline_batch(group, members).await;
+                    trips += 1;
+                    self.finish_inline_batch(members, keys, trip, outcome, &mut results);
+                    continue;
+                }
                 // A group's batches go out `flights_per_group` at a time, as
-                // its lane's do on a network. The round trips are built before
-                // the stream, so it holds futures, not a closure over borrowed
-                // batches, and stays Send.
-                let trips_of_group: Vec<_> = members
-                    .chunks(self.config.max_batch)
-                    .map(|batch| async move {
-                        let keys: Vec<S::Key> = batch.iter().map(|(_, key)| key.clone()).collect();
-                        let trip = self.trips.fetch_add(1, Ordering::Relaxed) + 1;
-                        let outcome = {
-                            let _permit = self.in_flight.acquire(1).await;
-                            self.round_trip(group, &keys).await
-                        };
-                        (batch, keys, trip, outcome)
+                // its lane's do on a network. Each completed chunk yields back
+                // to this task to record its answers and settle its flights.
+                let completed: SegQueue<(usize, InlineChunkDone<S>)> = SegQueue::new();
+                let batches: Vec<MaybeBoxFuture<'_, ()>> = members
+                    .chunks(max_batch)
+                    .enumerate()
+                    .map(|(chunk_index, batch)| {
+                        let completed = &completed;
+                        let work: MaybeBoxFuture<'_, ()> = Box::pin(async move {
+                            let done = self.fetch_inline_batch(group, batch).await;
+                            completed.push((chunk_index, done));
+                        });
+                        work
                     })
                     .collect();
-                let batches = futures::stream::iter(trips_of_group)
-                    .buffer_unordered(self.config.flights_per_group);
-                let mut batches = std::pin::pin!(batches);
-                while let Some((batch, keys, trip, outcome)) = batches.next().await {
-                    trips += 1;
-                    let answers = self.answers(keys.len(), outcome);
-                    for ((index, _), answer) in batch.iter().zip(&answers) {
-                        results[*index] = Some(answer.clone());
-                    }
-                    self.settle_all(keys, answers, trip);
-                }
+                let mut collector = InlineChunkCollector {
+                    inner: self,
+                    members,
+                    max_batch,
+                    completed: &completed,
+                    results: &mut results,
+                };
+                trips += self.core.run_inline_batches(batches, &mut collector).await;
             }
             drop(owned);
             for (index, key, flight) in joined {
@@ -480,10 +407,7 @@ where
                 }
             }
         }
-        self.stats
-            .wait_micros
-            .record(self.runtime.now().saturating_sub(start));
-        self.stats.trips_per_call.record(trips);
+        self.core.finish_wait(start, trips);
         results
             .into_iter()
             .map(|result| {
@@ -495,8 +419,37 @@ where
             .collect()
     }
 
+    async fn fetch_inline_batch(
+        &self,
+        group: &S::Group,
+        batch: &[(usize, S::Key)],
+    ) -> InlineChunkDone<S> {
+        let keys: Vec<S::Key> = batch.iter().map(|(_, key)| key.clone()).collect();
+        let trip = self.core.next_trip();
+        let outcome = {
+            let _permit = self.core.in_flight.acquire(1).await;
+            self.round_trip(group, &keys).await
+        };
+        (keys, trip, outcome)
+    }
+
+    fn finish_inline_batch(
+        &self,
+        batch: &[(usize, S::Key)],
+        keys: Vec<S::Key>,
+        trip: u64,
+        outcome: OutcomeOf<S>,
+        results: &mut [Option<ResultOf<S>>],
+    ) {
+        let answers = self.answers(keys.len(), outcome);
+        for ((index, _), answer) in batch.iter().zip(&answers) {
+            results[*index] = Some(answer.clone());
+        }
+        self.settle_all(keys, answers, trip);
+    }
+
     fn settle_all(&self, keys: Vec<S::Key>, answers: Vec<ResultOf<S>>, trip: u64) {
-        let now = self.runtime.now();
+        let now = self.core.runtime.now();
         let mut settled = Vec::with_capacity(keys.len());
         for (key, result) in keys.into_iter().zip(answers) {
             let Some(flight) = self.flights.get(&key) else {
@@ -523,32 +476,12 @@ where
     /// once per round trip, when the whole batch is settled, never once per
     /// key. A worker waiting here holds no thread and runs its other tasks.
     async fn wait(&self, slots: Vec<Slot<S>>, start: u64) -> Vec<ResultOf<S>> {
-        let mut timer = None;
-        let mut expired = false;
-        for slot in slots.iter().rev() {
-            let Slot::Waiting(flight) = slot else {
-                continue;
-            };
-            if expired || flight.answer().is_some() {
-                continue;
-            }
-            let Some(network) = &self.runtime.network else {
-                flight.settled().await;
-                continue;
-            };
-            let left = micros(self.config.deadline)
-                .saturating_sub(self.runtime.now().saturating_sub(start));
-            let timer = timer.get_or_insert_with(|| network.sleep(Duration::from_micros(left)));
-            let settled = async {
-                flight.settled().await;
-                true
-            }
-            .or(async {
-                timer.await;
-                false
-            })
-            .await;
-            expired = !settled;
+        {
+            let mut events = slots.iter().rev().filter_map(|slot| match slot {
+                Slot::Ready(_) => None,
+                Slot::Waiting(flight) => Some(flight.event()),
+            });
+            self.core.wait_events(&mut events, start).await;
         }
         let mut trips = RapidHashSet::default();
         let results = slots
@@ -563,93 +496,190 @@ where
                         answer.result.clone()
                     }
                     None => {
-                        Stats::add(&self.stats.deadlines, 1);
-                        Err(Error::Deadline(self.config.deadline))
+                        Stats::add(&self.core.stats.deadlines, 1);
+                        Err(Error::Deadline(self.core.config.deadline))
                     }
                 },
             })
             .collect();
-        self.stats
-            .wait_micros
-            .record(self.runtime.now().saturating_sub(start));
-        self.stats.trips_per_call.record(trips.len() as u64);
+        self.core.finish_wait(start, trips.len() as u64);
         results
     }
 }
 
-fn micros(duration: Duration) -> u64 {
-    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
+struct InlineChunkCollector<'a, S>
+where
+    S: Source,
+{
+    inner: &'a Inner<S>,
+    members: &'a [(usize, S::Key)],
+    max_batch: usize,
+    completed: &'a SegQueue<(usize, InlineChunkDone<S>)>,
+    results: &'a mut [Option<ResultOf<S>>],
 }
 
-/// One round-trip slot of a lane, claimed before its task is spawned.
-///
-/// Dropped mid-round-trip (its runtime stopping), it settles the batch it
-/// carried as [`Error::Closed`] and frees its slot. Dropped before it ever
-/// ran (a runtime that refused the task), it also settles the keys waiting in
-/// its lane, which no round trip would take. No waiter or lane is left
-/// behind.
-struct Driving<S>
+impl<S> InlineBatchFinished for InlineChunkCollector<'_, S>
+where
+    S: Source,
+{
+    fn on_finished(&mut self) {
+        while let Some((chunk_index, (keys, trip, outcome))) = self.completed.pop() {
+            let start = chunk_index * self.max_batch;
+            let end = (start + self.max_batch).min(self.members.len());
+            let batch = &self.members[start..end];
+            self.inner
+                .finish_inline_batch(batch, keys, trip, outcome, self.results);
+        }
+    }
+}
+
+struct BorrowedRoundTrip<'a, S>
+where
+    S: Source,
+{
+    source: &'a S,
+    group: &'a S::Group,
+    keys: &'a [S::Key],
+    in_flight: Option<MaybeBoxFuture<'a, Answers<S::Value, S::Error>>>,
+    outcome: Option<OutcomeOf<S>>,
+}
+
+impl<S> RoundTripAttempt for BorrowedRoundTrip<'_, S>
+where
+    S: Source,
+{
+    fn source_name(&self) -> &'static str {
+        self.source.name()
+    }
+
+    fn key_count(&self) -> usize {
+        self.keys.len()
+    }
+
+    fn start_attempt(&mut self) {
+        self.in_flight = Some(self.source.fetch(self.group, self.keys));
+    }
+
+    fn poll_attempt(&mut self, cx: &mut Context<'_>) -> Poll<RoundTripStep> {
+        let Some(fetch) = self.in_flight.as_mut() else {
+            return Poll::Ready(RoundTripStep::Finished);
+        };
+        let Poll::Ready(result) = fetch.as_mut().poll(cx) else {
+            return Poll::Pending;
+        };
+        self.in_flight = None;
+        let step = match result {
+            Ok(answers) if answers.len() == self.keys.len() => {
+                self.outcome = Some(Ok(answers));
+                RoundTripStep::Finished
+            }
+            Ok(answers) => {
+                self.outcome = Some(Err(Error::Answers {
+                    expected: self.keys.len(),
+                    got: answers.len(),
+                }));
+                RoundTripStep::Finished
+            }
+            Err(error) => {
+                self.outcome = Some(Err(Error::Source(error)));
+                RoundTripStep::Error
+            }
+        };
+        Poll::Ready(step)
+    }
+
+    fn clear_attempt(&mut self) {
+        self.in_flight = None;
+    }
+
+    fn is_retryable(&self) -> bool {
+        matches!(
+            &self.outcome,
+            Some(Err(Error::Source(error))) if self.source.retryable(error)
+        )
+    }
+
+    fn on_deadline(&mut self, deadline: Duration) {
+        self.outcome = Some(Err(Error::Deadline(deadline)));
+    }
+
+    fn on_panic(&mut self) {
+        self.outcome = Some(Err(Error::Panicked));
+    }
+
+    fn format_retry_error(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(Err(Error::Source(error))) = &self.outcome {
+            fmt::Display::fmt(error, f)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct LaneDriveState<S>
 where
     S: Source,
 {
     inner: Arc<Inner<S>>,
     group: S::Group,
     lane: LaneOf<S>,
-    holding: bool,
-    started: bool,
     batch: Vec<S::Key>,
+    outcome: Option<OutcomeOf<S>>,
 }
 
-impl<S> Driving<S>
+impl<S> DriveState for LaneDriveState<S>
 where
     S: Source,
 {
-    /// Takes the lane's oldest waiting keys, makes their round trip, settles
-    /// their flights, and goes on while keys wait.
-    async fn run(mut self) {
-        self.started = true;
-        let inner = Arc::clone(&self.inner);
-        loop {
-            self.batch = self.lane.take(inner.config.max_batch);
-            if self.batch.is_empty() {
-                self.holding = false;
-                self.lane.release();
-                // A key pushed after the take saw the slot taken and left
-                // its round trip to this one.
-                if self.lane.has_waiting() && self.lane.claim(inner.config.flights_per_group) {
-                    self.holding = true;
-                    continue;
-                }
-                if self.lane.is_idle() {
-                    let lane = &self.lane;
-                    inner.lanes.remove_if(&self.group, |current| {
-                        Arc::ptr_eq(current, lane) && lane.is_idle()
-                    });
-                }
-                return;
-            }
-            let trip = inner.trips.fetch_add(1, Ordering::Relaxed) + 1;
-            let outcome = {
-                let _permit = inner.in_flight.acquire(1).await;
-                inner.round_trip(&self.group, &self.batch).await
-            };
-            let batch = std::mem::take(&mut self.batch);
-            inner.deliver(batch, outcome, trip);
+    fn take_batch(&mut self, max_batch: usize) -> bool {
+        self.batch = self.lane.take(max_batch);
+        !self.batch.is_empty()
+    }
+
+    fn release_lane(&mut self) {
+        self.lane.release();
+    }
+
+    fn reclaim_if_waiting(&mut self, flights_per_group: usize) -> bool {
+        self.lane.has_waiting() && self.lane.claim(flights_per_group)
+    }
+
+    fn remove_lane_if_idle(&mut self) {
+        if self.lane.is_idle() {
+            let lane = &self.lane;
+            self.inner.lanes.remove_if(&self.group, |current| {
+                Arc::ptr_eq(current, lane) && lane.is_idle()
+            });
         }
     }
-}
 
-impl<S> Drop for Driving<S>
-where
-    S: Source,
-{
-    fn drop(&mut self) {
+    fn run_round_trip<'a>(&'a mut self, core: &'a ServiceCore) -> MaybeBoxFuture<'a, ()> {
+        Box::pin(async move {
+            let mut driver = BorrowedRoundTrip {
+                source: &self.inner.source,
+                group: &self.group,
+                keys: &self.batch,
+                in_flight: None,
+                outcome: None,
+            };
+            core.run_round_trip(&mut driver).await;
+            self.outcome = driver.outcome;
+        })
+    }
+
+    fn deliver(&mut self, trip: u64) {
+        let batch = std::mem::take(&mut self.batch);
+        let outcome = self.outcome.take().unwrap_or(Err(Error::Closed));
+        self.inner.deliver(batch, outcome, trip);
+    }
+
+    fn close_remaining(&mut self, drain_lane: bool) {
         let mut closed = std::mem::take(&mut self.batch);
-        if self.holding {
-            self.lane.release();
-        }
-        if !self.started {
+        if drain_lane {
             closed.extend(self.lane.take(usize::MAX));
+        }
+        if closed.is_empty() {
+            return;
         }
         let answers = closed.iter().map(|_| Err(Error::Closed)).collect();
         self.inner.settle_all(closed, answers, 0);

@@ -328,6 +328,12 @@ impl DocFetcher for ScopedFetcher {
         self.inner.transaction_outbox(provider).await
     }
 
+    fn transaction_collection_provider(
+        &self,
+    ) -> Result<Option<Arc<dyn crate::CollectionProvider>>> {
+        self.inner.transaction_collection_provider()
+    }
+
     async fn transaction_collection(
         &self,
         name: &str,
@@ -440,6 +446,17 @@ impl DocFetcher for ScopedFetcher {
         self.allowed(collection_name)?;
         self.inner
             .get_by_ids_projected(collection_name, doc_ids, fields)
+            .await
+    }
+
+    async fn get_candidates_by_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> Result<Option<Vec<Document>>> {
+        self.allowed(collection_name)?;
+        self.inner
+            .get_candidates_by_ids(collection_name, doc_ids)
             .await
     }
 
@@ -624,15 +641,34 @@ impl DocFetcher for ScopedFetcher {
         Err(Self::refused())
     }
 
-    async fn search_fulltext_scored(
+    async fn open_view_cache_stream(
+        &self,
+        _collection_id: u32,
+    ) -> Result<Option<Box<dyn crate::fetcher::ViewCacheStream>>> {
+        Err(Self::refused())
+    }
+
+    async fn index_candidate_short_ids(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+    ) -> Result<Option<Vec<u64>>> {
+        self.allowed(collection_name)?;
+        self.inner
+            .index_candidate_short_ids(collection_name, params)
+            .await
+    }
+
+    async fn search_fulltext_scored_within(
         &self,
         collection_name: &str,
         field_name: &str,
         query: &str,
+        candidates: Option<&[u64]>,
     ) -> Result<rapidhash::RapidHashMap<String, f64>> {
         self.allowed(collection_name)?;
         self.inner
-            .search_fulltext_scored(collection_name, field_name, query)
+            .search_fulltext_scored_within(collection_name, field_name, query, candidates)
             .await
     }
 

@@ -6,8 +6,8 @@
 //! 3. Replaying CRDT deltas forward to reconstruct document state
 
 use cid::Cid;
-use crdt::stored::StoredField;
-use crdt::{CausalBlock, TaggedBlock};
+use crdt::stored::{StoredField, ValueKind};
+use crdt::{CausalBlock, FieldCrdtError, JsonField, TaggedBlock};
 use defra_core::block::{Block, CrdtDelta, Encryption, FieldDelta};
 use document::Document;
 use query::fetcher::AnchoredDocument;
@@ -216,12 +216,7 @@ impl VersionedFetcher {
 
         let mut documents = Vec::with_capacity(members.len());
         for doc_id in members {
-            documents.push(replay_deltas(
-                txn.crdts(),
-                &collection,
-                &sorted_blocks,
-                &doc_id,
-            )?);
+            documents.push(replay_document(txn, &collection, &sorted_blocks, &doc_id).await?);
         }
         Ok(documents)
     }
@@ -347,7 +342,7 @@ impl VersionedFetcher {
             let mut sorted_blocks: Vec<(Cid, Block)> = blocks.into_iter().collect();
             sorted_blocks.sort_by_key(|(_, block)| block.delta.priority());
 
-            let document = replay_deltas(txn.crdts(), &collection, &sorted_blocks, &doc_id)?;
+            let document = replay_document(txn, &collection, &sorted_blocks, &doc_id).await?;
             documents.push(document);
         }
 
@@ -496,7 +491,8 @@ impl VersionedFetcher {
         self.decrypt_blocks(txn, &cid, &mut blocks).await?;
         let mut blocks: Vec<_> = blocks.into_iter().collect();
         blocks.sort_unstable_by_key(|(cid, block)| (block.delta.priority(), *cid));
-        replay_deltas(txn.crdts(), collection, &blocks, &doc_id)
+        replay_document(txn, collection, &blocks, &doc_id)
+            .await
             .map(|document| AnchoredDocument::At(Box::new(document)))
     }
 
@@ -899,6 +895,47 @@ impl VersionedFetcher {
     }
 }
 
+async fn replay_document(
+    txn: &DbTxn,
+    collection: &Arc<CollectionVersion>,
+    blocks: &[(Cid, Block)],
+    doc_id: &str,
+) -> Result<Document> {
+    let replay = |recorded: &defra_core::json_crdt::RecordedBlock<'_>| {
+        replay_deltas(txn.crdts(), collection, blocks, doc_id, recorded)
+    };
+    let error = match replay(&|_: &[u8]| false) {
+        Err(
+            error @ Error::Crdt(FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. })),
+        ) => error,
+        result => return result,
+    };
+    let systemstore = txn.systemstore()?;
+    let Some(doc) = crate::docid::map::get_doc_ref(&systemstore, doc_id).await? else {
+        return Err(error);
+    };
+    // The priority index can be backfilled from ancestors in the cache.
+    // Require an ownership edge as well as publication for this document.
+    // The normal replay path needs neither lookup.
+    let headstore = txn.headstore()?;
+    let mut recorded = RapidHashSet::new();
+    for (cid, block) in blocks {
+        if matches!(&block.delta, CrdtDelta::Json(_))
+            && crate::block::heads::document::is_published(
+                &headstore,
+                doc.doc_short_id,
+                block.delta.priority(),
+                cid,
+            )
+            .await?
+            && crate::docid::map::owns_block(&systemstore, &cid.to_string(), doc_id).await?
+        {
+            recorded.insert(cid.to_bytes());
+        }
+    }
+    replay(&|cid: &[u8]| recorded.contains(cid))
+}
+
 /// Replay CRDT deltas to reconstruct document state.
 ///
 /// Blocks should be sorted by priority (ascending) before calling this method.
@@ -907,6 +944,7 @@ fn replay_deltas(
     collection: &Arc<CollectionVersion>,
     blocks: &[(Cid, Block)],
     doc_id: &str,
+    recorded: &defra_core::json_crdt::RecordedBlock<'_>,
 ) -> Result<Document> {
     let mut fields: RapidHashMap<String, StoredField> = RapidHashMap::new();
     let mut histories: RapidHashMap<String, Vec<CausalBlock>> = RapidHashMap::new();
@@ -987,9 +1025,13 @@ fn replay_deltas(
         else {
             continue;
         };
-        let state = tagged
-            .replay(field, &history)
-            .map_err(|e| Error::Serialization(e.to_string()))?;
+        let state = if field.crdt_type == CType::Json {
+            JsonField::replay_recorded(field, &history, recorded).map_err(Error::from)?
+        } else {
+            tagged
+                .replay(field, &history)
+                .map_err(|e| Error::Serialization(e.to_string()))?
+        };
         if let Some(state) = state {
             fields.insert(name, state);
         }
@@ -1004,6 +1046,11 @@ fn replay_deltas(
         }
         match state.materialize(crdts) {
             Some(value) => document.set_unchecked(field_name, value),
+            None if state.kind == ValueKind::Json => {
+                return Err(Error::Serialization(format!(
+                    "invalid local JSON CRDT value for field '{field_name}'"
+                )));
+            }
             None => tracing::warn!(
                 field_name = %field_name,
                 "Undecodable field state during replay"
@@ -1130,7 +1177,7 @@ fn replay_field(
             &undeclared
         }
     };
-    let incoming = match crdt.block_state(field, field_delta.priority, field_delta.data) {
+    let incoming = match crate::collection::value::replay_block_state(crdt, field, field_delta) {
         Ok(incoming) => incoming,
         Err(error) => {
             tracing::warn!(field_name = %name, %error, "Undecodable field block during replay");
