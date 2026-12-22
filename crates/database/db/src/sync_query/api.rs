@@ -68,7 +68,11 @@ pub struct SyncQueryStatus {
 impl DB {
     /// Registers `filter` on the collection named `collection`, or returns
     /// the query already registered with the same ID.
-    pub async fn add_sync_query(&self, collection: &str, filter: Value) -> Result<SyncQuery> {
+    pub async fn add_sync_query(
+        &self,
+        collection: &str,
+        filter: Value,
+    ) -> crate::Result<SyncQuery> {
         let found = self
             .get_collection(collection)?
             .ok_or_else(|| Error::CollectionNotFound(collection.to_string()))?;
@@ -110,7 +114,7 @@ impl DB {
     /// Every registered query not being removed, ordered by ID. A query on
     /// a collection with no active version is listed under the name the
     /// collection had when it registered.
-    pub async fn list_sync_queries(&self) -> Result<Vec<SyncQuery>> {
+    pub async fn list_sync_queries(&self) -> crate::Result<Vec<SyncQuery>> {
         let names = collection_names(self)?;
         let snapshot = self.new_txn(true).await?;
         let read = async {
@@ -139,7 +143,7 @@ impl DB {
     }
 
     /// Removes the query `id` at once; the drain then deletes its tree.
-    pub async fn remove_sync_query(&self, id: &str) -> Result<()> {
+    pub async fn remove_sync_query(&self, id: &str) -> crate::Result<()> {
         let not_found = || Error::NotFound(id.to_string());
         let wanted = QueryId::parse(id).ok_or_else(not_found)?.to_string();
         self.ready_to_begin().await?;
@@ -159,7 +163,7 @@ impl DB {
     }
 
     /// How current the tree of the query `id` is.
-    pub async fn sync_query_status(&self, id: &str) -> Result<SyncQueryStatus> {
+    pub async fn sync_query_status(&self, id: &str) -> crate::Result<SyncQueryStatus> {
         let not_found = || Error::NotFound(id.to_string());
         let wanted = QueryId::parse(id).ok_or_else(not_found)?.to_string();
         let snapshot = self.new_txn(true).await?;
@@ -183,7 +187,7 @@ impl DB {
         };
         let status = read.await;
         let _ = snapshot.discard();
-        status?.ok_or_else(not_found)
+        Ok(status?.ok_or_else(not_found)?)
     }
 }
 
