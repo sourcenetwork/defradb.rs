@@ -100,7 +100,7 @@ CONSTANTS
   FilterAsked,   \* TRUE: reports for documents not asked for are ignored
   HeldDocs,      \* the documents a peer may answer for with heads the node already merged
   ReportHeld,    \* TRUE: a document already merged here is reported when a peer's answer names it
-  OutcomeMode    \* "Missing": report asked-minus-merged; "Empty": the bug that drops it
+  OutcomeMode    \* "Missing": report unconfirmed IDs; "Empty": drop the list.
 
 VARIABLES
   asked,      \* the documents the sync asked for (fixed for the run)
@@ -207,17 +207,22 @@ Finish ==
   /\ Done                                 \* the rule holds (at once when nothing was asked)
   /\ state' = "complete"                  \* complete
   /\ result' = "ok"                       \* the caller is told Ok
-  /\ missing' = IF OutcomeMode = "Missing" THEN asked \ merged ELSE {}  \* the unmerged asked documents
+  /\ missing' = IF OutcomeMode = "Missing" THEN asked \ seen ELSE {}  \* All asked reports were consumed.
   /\ UNCHANGED <<asked, holds, current, answered, arrived, merged, queue, published, seen, count>>  \* the rest stays
+
+\* Closing the subscription fixes the last reports the sync can consume.
+Drained == seen \cup (asked \cap {queue[i] : i \in DOMAIN queue})
 
 \* The idle timeout of its last round or the overall timeout fires, at any moment.
 Timeout ==
   /\ state = "waiting"                    \* still waiting
   /\ state' = "timedout"                  \* it stops waiting
-  /\ result' \in IF seen \cap asked = {}  \* nothing asked for merged: on pinc, with a peer
+  /\ result' \in IF Drained \cap asked = {}  \* nothing asked for merged: on pinc, with a peer
                  THEN {"ok", "error"}     \* that never answered, the timeout error; else Ok
                  ELSE {"ok"}              \* something merged: Ok, with or without the rest
-  /\ missing' = IF OutcomeMode = "Missing" THEN asked \ merged ELSE {}  \* the unmerged asked documents
+  /\ missing' = CASE OutcomeMode = "Empty" -> {}  \* Drop the result.
+                   [] OutcomeMode = "SkipDrain" -> asked \ seen  \* Ignore queued reports.
+                   [] OTHER -> asked \ Drained  \* Count reports already waiting.
   /\ UNCHANGED <<asked, holds, current, answered, arrived, merged, queue, published, seen, count>>  \* the rest stays
 
 Next ==                                   \* any of these, in any order:
@@ -252,9 +257,13 @@ TypeOK ==                                 \* every variable holds what it should
 INV_CompleteMeansEveryDocMerged ==
   state = "complete" => asked \subseteq merged
 
-\* The returned outcome names exactly the asked documents that had not merged.
+\* An asked ID is missing exactly when neither a consumed report nor a
+\* queued one confirms it. A repeated report of a held head counts too.
 INV_OutcomeNamesMissing ==
-  state # "waiting" => missing = asked \ merged
+  state # "waiting" =>
+    /\ missing \subseteq asked  \* No unrelated document can appear.
+    /\ \A d \in asked : (d \in missing) <=>  \* Check each requested ID.
+         (d \notin seen /\ \A i \in DOMAIN queue : queue[i] # d)  \* No report anywhere.
 
 \* A sync that has read a report for every document it asked for does not wait for more.
 INV_DoneOnceEveryDocReported ==

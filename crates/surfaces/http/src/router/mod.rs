@@ -17,7 +17,7 @@ pub(crate) use defra_p2p_adapter::{
 };
 #[cfg(any(test, feature = "test-utils"))]
 pub(crate) use defra_p2p_adapter::{
-    P2PResult, P2pDocumentInfo, P2pDocumentRequest, ReplicatorInfo,
+    DocSyncOutcome, P2PResult, P2pDocumentInfo, P2pDocumentRequest, ReplicatorInfo,
 };
 #[cfg(feature = "server")]
 pub use routes::{create_router, create_router_with_rest, create_router_with_state};

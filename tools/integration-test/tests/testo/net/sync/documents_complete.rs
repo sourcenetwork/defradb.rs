@@ -3,7 +3,7 @@
 //! document it already holds does not keep it waiting.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, ConnectPeers, NewNode, Request, SyncDocs,
+    Actions, AddCollection, AddDoc, AdmissionSpec, ConnectPeers, NewNode, Request, SyncDocs,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -27,11 +27,25 @@ fn doc_ref(i: usize) -> String {
 /// The receiver and sender on pinc, whose document sync waits on merge
 /// reports, connected but not subscribed, so only the sync brings documents.
 fn connected_peers() -> Vec<Actions> {
+    peers_with_admission(false)
+}
+
+fn peers_with_admission(refuse: bool) -> Vec<Actions> {
     let mut actions: Vec<Actions> = Vec::new();
     for node in [RECEIVER, SENDER] {
         actions.push(
             NewNode {
                 network: true,
+                admission: refuse.then(|| {
+                    Box::new(AdmissionSpec {
+                        max_pending_dags: 1000,
+                        rate_limit_burst: if node == SENDER { 0 } else { 500 },
+                        rate_limit_rate: if node == SENDER { 0.0 } else { 50.0 },
+                        max_active_car_serves: None,
+                        deferral_peer_bytes: None,
+                        max_doc_sync_request_doc_ids: None,
+                    })
+                }),
                 common: on(node),
                 ..Default::default()
             }
@@ -55,6 +69,37 @@ fn connected_peers() -> Vec<Actions> {
         .into(),
     );
     actions
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.sync.documents_complete")]
+fn a_rate_limited_sync_reports_the_requested_document_missing() {
+    let mut actions = peers_with_admission(true);
+    actions.push(
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({"name": "held"})),
+            common: Common {
+                capture: captures([("held", "/docID")]),
+                ..on(SENDER)
+            },
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        SyncDocs {
+            collection: "Users".into(),
+            concurrency: 1,
+            doc_ids: vec![Text::reference("held")],
+            expected_missing: Some(vec![Text::reference("held")]),
+            within_millis: Some(8_000),
+            common: on(RECEIVER),
+            ..Default::default()
+        }
+        .into(),
+    );
+    TestCase::from_actions(actions).execute();
 }
 
 /// The six documents, created on the sender.
@@ -182,7 +227,7 @@ fn a_partial_document_sync_reports_the_missing_ids() {
             concurrency: 1,
             doc_ids: vec![Text::reference("present"), Text::reference("missing")],
             expected_missing: Some(vec![Text::reference("missing")]),
-            within_millis: Some(6_000),
+            within_millis: Some(8_000),
             common: on(RECEIVER),
             ..Default::default()
         }

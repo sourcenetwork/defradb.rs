@@ -156,6 +156,7 @@ where
     }
 
     event_bus.unsubscribe(sub.id());
+    finish_reports(&mut sub, &doc_set, &mut merged)?;
 
     // Go errors when a peer it was waiting on never answered and nothing came
     // back (`sync_doc.go:155-158`).
@@ -168,6 +169,29 @@ where
         .filter(|doc_id| !merged.contains(doc_id) && missing_seen.insert(doc_id.clone()))
         .collect();
     Ok(DocSyncOutcome { missing })
+}
+
+// Unsubscribe first so concurrent publishers cannot extend the drain.
+fn finish_reports(
+    sub: &mut events::Subscription,
+    asked: &RapidHashSet<String>,
+    merged: &mut RapidHashSet<String>,
+) -> P2PResult<()> {
+    while merged.len() < asked.len() {
+        let Ok(message) = sub.try_recv() else { break };
+        if let Some(data) = message
+            .as_merge_complete()
+            .filter(|data| asked.contains(&data.doc_id))
+        {
+            merged.insert(data.doc_id.clone());
+        }
+    }
+    if merged.len() < asked.len() && sub.dropped_count() != 0 {
+        return Err(P2PError::transport(
+            "merge reports dropped while syncing documents",
+        ));
+    }
+    Ok(())
 }
 
 /// What one dispatch round achieved.
@@ -443,11 +467,35 @@ mod tests {
         assert_eq!(outcome.missing, vec!["bae-second".to_string()]);
     }
 
-    /// A refused request is answered with an error reply, which completes the
-    /// send without publishing a merge report. All asked documents must still
-    /// be reported as missing, rather than reported as successfully synced.
+    #[test]
+    fn queued_reports_can_confirm_a_sync_even_after_overflow() {
+        use events::Bus;
+        for first in ["asked", "unrelated"] {
+            let bus = events::ChannelBus::with_config(
+                events::ChannelBusConfig::default().with_event_buffer_size(1),
+            );
+            let mut sub = bus.subscribe(&[events::EventName::MergeComplete]);
+            bus.publish(merge_report(first));
+            bus.publish(merge_report("asked"));
+            bus.unsubscribe(sub.id());
+            assert_eq!(sub.dropped_count(), 1);
+            let asked = ["asked".to_owned()].into_iter().collect();
+            let mut merged = super::RapidHashSet::default();
+            let result = super::finish_reports(&mut sub, &asked, &mut merged);
+            if first == "asked" {
+                result.unwrap();
+                assert_eq!(merged, asked);
+            } else {
+                assert!(result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("merge reports dropped"));
+            }
+        }
+    }
+
     #[nuclei::test]
-    async fn refused_request_reports_every_asked_document_missing() {
+    async fn an_answer_without_reports_leaves_every_requested_document_missing() {
         let dispatch = Arc::new(MixedDispatch::new(1, 0));
         let bus = Arc::new(events::ChannelBus::default());
 
