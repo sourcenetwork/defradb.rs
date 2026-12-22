@@ -187,8 +187,7 @@ where
         } else {
             codec::encode_record(record)
         };
-        self.store_mut()
-            .put_aux(codec::GRAPH, &codec::graph_key(id, cluster), &bytes)
+        self.stage_put(codec::GRAPH, &codec::graph_key(id, cluster), &bytes)
             .await
     }
 
@@ -321,13 +320,12 @@ where
         code: &[u8],
         cluster: Option<u32>,
     ) -> Result<()> {
-        self.store_mut()
-            .put_aux(
-                codec::CODE,
-                &codec::record_key(id),
-                &codec::encode_code(code, cluster),
-            )
-            .await
+        self.stage_put(
+            codec::CODE,
+            &codec::record_key(id),
+            &codec::encode_code(code, cluster),
+        )
+        .await
     }
 }
 

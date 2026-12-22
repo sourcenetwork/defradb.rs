@@ -228,7 +228,7 @@ pub enum TransportConfig {
 }
 
 /// The pinc transport's configuration: direct connections, and topics through
-/// the hubs it names.
+/// the hubs it names or directly over those connections when it names none.
 #[cfg(feature = "p2p")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PincConfig {
@@ -257,7 +257,7 @@ pub struct PincConfig {
     pub block_sync_timeout: std::time::Duration,
     /// The pinc hubs topics run through, as `<peer id>@<udp address>`, or
     /// with one stream carrier address (`tcp://`, `ws://`, `wss://`). With
-    /// none, gossip and the KMS key exchange reach no one.
+    /// none, gossip and the KMS key exchange go directly to connected peers.
     pub hubs: Vec<String>,
     /// The certificate the node trusts besides the system's roots when it
     /// dials a `wss://` hub carrier, as a PEM path.
@@ -455,6 +455,8 @@ pub struct NodeConfig {
     pub max_txn_retries: Option<u32>,
     /// Interval for the deferred index and owed reindex maintenance sweep.
     pub deferred_index_sweep: Option<Duration>,
+    /// Interval for the vector index rebuild and merge sweep; zero disables it.
+    pub vector_index_sweep: Option<Duration>,
     /// Bytes per block chunk; `None` keeps the database default.
     pub chunk_size: Option<usize>,
     /// Bytes vector indexes may keep in memory between searches, across

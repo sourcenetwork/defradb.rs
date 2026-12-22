@@ -233,12 +233,15 @@ async fn apply_attempt(
             .iter()
             .find(|index| index.id == target.id)
             .cloned()
+            .map(|desc| (desc, collection))
     });
-    let Some(desc) = desc.filter(|desc| desc.vector().is_some_and(|v| v.maintenance.is_deferred()))
+    let Some((desc, collection)) =
+        desc.filter(|(desc, _)| desc.vector().is_some_and(|v| v.maintenance.is_deferred()))
     else {
         return Ok(None);
     };
-    let mut index = VectorIndex::try_new(target.collection_short_id, desc)?;
+    let mut index =
+        VectorIndex::try_new(target.collection_short_id, desc)?.over_collection(collection);
     index.share_quantizer(codes);
 
     Ok(Some(index.apply_planned(&mut datastore, planned).await?))

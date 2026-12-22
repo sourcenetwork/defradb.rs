@@ -432,7 +432,8 @@ async fn rebuild_indexes(
             collection.schema(),
             collection.write_indexes(),
             collection.crdts(),
-        )?;
+        )?
+        .over_collection(collection);
         let index_names = manager
             .get_indexes()
             .into_iter()

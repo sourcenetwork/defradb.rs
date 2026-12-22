@@ -564,9 +564,9 @@ fn an_export_refuses_a_document_the_downsample_gc_pruned() {
     .unwrap();
 }
 
-/// A `@branchable` collection's version records say so: without a governance
-/// root its definition block does not, so an import has nothing else to
-/// learn it from. A plain collection's records leave the key out.
+/// A `@branchable` collection's version records say so, as a file written
+/// before its definition block carried the flag needs. A plain collection's
+/// records leave the key out.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.format.state")]
 fn an_export_marks_a_branchable_collections_versions_branchable() {

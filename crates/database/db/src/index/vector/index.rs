@@ -11,8 +11,11 @@ use storage::corekv::{Reader, ReaderWriter};
 use storage::index::CollectionIndex;
 use storage::keys::datastore::vector_live_epoch_key;
 
+use super::documents::VectorField;
 use super::engine::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
-use super::engine::diskann::{CodeCache, CodeCaches, DiskAnn, DiskAnnParams, MergePlan};
+use super::engine::diskann::{
+    CodeCache, CodeCaches, DiskAnn, DiskAnnParams, MergeOutcome, MergePlan,
+};
 use super::engine::dispatch::Engine;
 use super::engine::flat::Flat;
 use super::engine::hnsw::Hnsw;
@@ -22,7 +25,8 @@ use super::engine::ssg::{Ssg, SsgParams};
 use super::params::Params;
 use super::pending::{self, Backlog, PendingEntry, PendingOp};
 use super::store::KvNodeStore;
-use super::store::NodeId;
+use super::store::{NodeId, VectorNodeStore};
+use crate::collection::Collection;
 use crate::index::error::{Error, Result};
 use defra_core::vector::Element;
 use defra_core::vector::Metric;
@@ -79,6 +83,12 @@ pub struct VectorIndex {
     /// Whether this index takes a peer's writes: a replicated write always
     /// lands, so a positive `pendingLimit` does not refuse it.
     replicated: bool,
+    /// Where a trained DiskANN index reads its full vectors from: the document
+    /// each node indexes. `None` until a caller that has the collection hands
+    /// it over, and for every other kind.
+    vector_field: Option<VectorField>,
+    /// What one DiskANN merge may stage, when not the default.
+    merge_budget: Option<u64>,
 }
 
 impl VectorIndex {
@@ -177,7 +187,18 @@ impl VectorIndex {
             backlog: None,
             owed: Arc::default(),
             replicated: false,
+            vector_field: None,
+            merge_budget: None,
         })
+    }
+
+    /// Bounds the bytes one [`merge`](Self::merge) stages to `bytes` rather
+    /// than [`MERGE_TXN_BYTES`](super::engine::diskann::MERGE_TXN_BYTES), so
+    /// a test can drive the splitting without a gigabyte of writes. Any other
+    /// index is unchanged.
+    pub fn with_merge_budget(mut self, bytes: u64) -> Self {
+        self.merge_budget = Some(bytes);
+        self
     }
 
     /// Lets a DiskANN index search with this node's shared caches: its copy of
@@ -190,12 +211,40 @@ impl VectorIndex {
         self
     }
 
+    /// Lets a trained DiskANN index read each node's full vector from the
+    /// document it indexes rather than from the node's own value.
+    ///
+    /// Only a caller holding the collection knows where its documents are, so
+    /// an index built without this keeps its vectors in its nodes. Any other
+    /// kind is unchanged.
+    pub fn reading_documents(mut self, field: Option<VectorField>) -> Self {
+        if self.vector.algorithm == VectorAlgorithm::DiskAnn {
+            self.vector_field = field;
+        }
+        self
+    }
+
+    /// [`reading_documents`](Self::reading_documents) with the collection the
+    /// documents are in: how every site that has one opens the index.
+    pub fn over_collection(self, collection: &Collection) -> Self {
+        let field = VectorField::on(collection, &self.desc);
+        self.reading_documents(field)
+    }
+
     /// Lets a DiskANN index's writes share this node's copy of its quantizer
     /// rather than rebuild it from the stored codebooks on every transaction.
     /// Any other index is unchanged.
     pub fn share_quantizer(&mut self, caches: &CodeCaches) {
         if self.vector.algorithm == VectorAlgorithm::DiskAnn {
             self.shared = Some(caches.get(self.collection_short_id, self.desc.id));
+        }
+    }
+
+    /// Says where a trained DiskANN index reads its full vectors from, for a
+    /// caller that had the collection after the index was built.
+    pub fn set_vector_field(&mut self, field: VectorField) {
+        if self.vector.algorithm == VectorAlgorithm::DiskAnn {
+            self.vector_field = Some(field);
         }
     }
 
@@ -388,21 +437,40 @@ impl VectorIndex {
         if self.vector.algorithm != VectorAlgorithm::DiskAnn {
             return Ok(None);
         }
-        let plan = self.diskann(txn).await?.merge_plan().await?;
+        let plan = self.budgeted_diskann(txn).await?.merge_plan().await?;
         Ok((!plan.is_empty()).then_some(plan))
     }
 
-    /// Applies a plan from [`merge_plan`](Self::merge_plan) on `txn`.
-    pub async fn merge(&self, txn: &mut dyn ReaderWriter, plan: MergePlan) -> Result<()> {
-        self.diskann(txn).await?.merge(plan).await
+    /// Applies a plan from [`merge_plan`](Self::merge_plan) on `txn`. It may
+    /// stop short of the whole plan to keep the transaction's writes within
+    /// the merge budget; the outcome says how far it got.
+    pub async fn merge(&self, txn: &mut dyn ReaderWriter, plan: MergePlan) -> Result<MergeOutcome> {
+        self.budgeted_diskann(txn).await?.merge(plan).await
+    }
+
+    /// The DiskANN engine on `txn`, holding the merge budget this index was
+    /// given. A plan sizes its reads by the budget and a merge stops at it, so
+    /// both must see the same one: a plan made under the default budget names
+    /// more than a smaller budget's merge can link.
+    async fn budgeted_diskann<'txn>(
+        &self,
+        txn: &'txn mut dyn ReaderWriter,
+    ) -> Result<DiskAnn<KvNodeStore<'txn>>> {
+        let engine = self.diskann(txn).await?;
+        Ok(match self.merge_budget {
+            Some(bytes) => engine.with_merge_budget(bytes),
+            None => engine,
+        })
     }
 
     async fn diskann<'txn>(
         &self,
         txn: &'txn mut dyn ReaderWriter,
     ) -> Result<DiskAnn<KvNodeStore<'txn>>> {
-        let store = self.store(txn).await?;
-        DiskAnn::try_new(store, self.metric, self.diskann, self.seed)
+        // `store` rather than a fresh store: a trained index reads a node's
+        // vector from its document, and a merge that encoded an empty one
+        // would write edges no search could rank.
+        DiskAnn::try_new(self.store(txn).await?, self.metric, self.diskann, self.seed)
     }
 
     async fn live_epoch<T>(&self, txn: &T) -> Result<u32>
@@ -414,6 +482,7 @@ impl VectorIndex {
 
     fn store_at<'txn>(&self, txn: &'txn mut dyn ReaderWriter, epoch: u32) -> KvNodeStore<'txn> {
         KvNodeStore::new(txn, self.collection_short_id, self.desc.id, epoch)
+            .reading_documents(self.vector_field.clone())
     }
 
     async fn store<'txn>(&self, txn: &'txn mut dyn ReaderWriter) -> Result<KvNodeStore<'txn>> {
@@ -507,15 +576,11 @@ impl Indexable<'_> {
 
     /// Whether the metric can rank this vector at all.
     fn has_direction(&self, metric: Metric) -> bool {
-        if metric != Metric::Cosine {
-            return true;
+        match self {
+            Indexable::Narrow(v) => metric.has_direction(v),
+            Indexable::Wide(v) => metric.has_direction(v),
+            Indexable::Integral(v) => metric.has_direction(v),
         }
-        let squared = match self {
-            Indexable::Narrow(v) => defra_core::vector::squared_norm(v),
-            Indexable::Wide(v) => defra_core::vector::squared_norm(v),
-            Indexable::Integral(v) => defra_core::vector::squared_norm(v),
-        };
-        squared.is_finite() && squared >= defra_core::vector::NORM_THRESHOLD
     }
 
     fn prepare(&self, metric: Metric) -> Vec<f32> {
