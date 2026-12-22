@@ -230,7 +230,7 @@ where
     /// inserts in slices, each slice's back-edges patched in before the next
     /// is linked.
     ///
-    /// It stages at most about the merge budget ([`MERGE_TXN_BYTES`]): past
+    /// It stages at most about the merge budget ([`MERGE_TXN_BYTES`](super::MERGE_TXN_BYTES)): past
     /// it a merge stops taking work, commits what it did, and leaves the rest
     /// to the next plan. A merge never stops mid-insert, so the graph and the
     /// log it commits agree: the log is truncated through the entries of the

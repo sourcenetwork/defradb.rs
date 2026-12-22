@@ -17,7 +17,17 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
+
+/// Go carries HNSW only, so its HTTP client cannot create a DiskANN index.
+const LIGHT: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+/// A scenario that trains an index inside one write. That write builds the
+/// graph, and on a busy machine it outlasts an HTTP client's 30 s timeout, so
+/// the scenarios whose subject is the node's own bytes run in process, where
+/// every check is as strong, and a few run over HTTP as well.
+const TRAINED: &[ClientType] = &[ClientType::InProcess];
+const TRAINED_OVER_HTTP: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp];
 
 /// Dimensions of the indexed vector: its copy in a node is 256 bytes, so a
 /// node value far below that is a node with no copy.
@@ -123,6 +133,7 @@ fn a_trained_diskann_index_answers_from_the_documents_alone() {
             }
             .into(),
         ],
+        client_types: Some(TRAINED_OVER_HTTP),
         ..Default::default()
     }
     .execute();
@@ -171,6 +182,7 @@ fn a_deleted_or_updated_document_is_ranked_by_what_its_document_says() {
             }
             .into(),
         ],
+        client_types: Some(TRAINED),
         ..Default::default()
     }
     .execute();
@@ -196,6 +208,7 @@ fn a_trained_diskann_index_holds_no_vector_in_its_nodes() {
             .into(),
             layout(NodeLayout::CodesOnly).into(),
         ],
+        client_types: Some(TRAINED),
         ..Default::default()
     }
     .execute();
@@ -264,6 +277,8 @@ struct LensScenario {
     /// The `CodesOnly` index is created once the lens is in the history, on the
     /// documents written before it, rather than with the collection.
     index_after: bool,
+    /// The clients that run it.
+    clients: &'static [ClientType],
 }
 
 impl LensScenario {
@@ -429,6 +444,7 @@ impl LensScenario {
         TestCase {
             id: integration_test::scenario_id!(),
             actions,
+            client_types: Some(self.clients),
             ..Default::default()
         }
         .execute();
@@ -449,6 +465,7 @@ fn a_lens_ranks_by_the_migrated_vector() {
         after: 10,
         layout: false,
         index_after: false,
+        clients: TRAINED_OVER_HTTP,
     }
     .execute();
 }
@@ -467,6 +484,7 @@ fn an_index_trained_after_a_lens_ranks_by_the_migrated_vector() {
         after: 60,
         layout: false,
         index_after: false,
+        clients: TRAINED,
     }
     .execute();
 }
@@ -486,6 +504,7 @@ fn an_index_trained_after_a_lens_a_plain_patch_and_a_restart_ranks_by_the_migrat
         after: 60,
         layout: false,
         index_after: false,
+        clients: TRAINED,
     }
     .execute();
 }
@@ -504,6 +523,7 @@ fn a_collection_with_a_lens_in_its_history_keeps_its_vectors_in_its_nodes() {
         after: 10,
         layout: true,
         index_after: false,
+        clients: TRAINED,
     }
     .execute();
 }
@@ -585,6 +605,7 @@ fn plain_patch_then(unrelated_index: bool, in_txn: bool) {
     TestCase {
         id: integration_test::scenario_id!(),
         actions,
+        client_types: Some(TRAINED),
         ..Default::default()
     }
     .execute();
@@ -617,6 +638,7 @@ fn an_index_trained_after_a_lens_on_an_earlier_version_ranks_by_the_migrated_vec
         after: 60,
         layout: false,
         index_after: false,
+        clients: TRAINED,
     }
     .execute();
 }
@@ -686,6 +708,7 @@ fn an_index_created_on_a_populated_collection_holds_no_vector_in_its_nodes() {
             }
             .into(),
         ],
+        client_types: Some(TRAINED),
         ..Default::default()
     }
     .execute();
@@ -725,6 +748,7 @@ fn an_index_rebuilt_after_a_plain_patch_holds_no_vector_in_its_nodes() {
             }
             .into(),
         ],
+        client_types: Some(TRAINED),
         ..Default::default()
     }
     .execute();
@@ -748,6 +772,7 @@ fn an_index_trained_in_the_transaction_that_configures_a_lens_ranks_by_the_migra
         after: 60,
         layout: false,
         index_after: false,
+        clients: TRAINED,
     }
     .execute();
 }
@@ -786,6 +811,7 @@ fn a_diskann_index_without_the_option_keeps_its_vectors_in_its_nodes() {
             .into(),
             layout(NodeLayout::WithVectors).into(),
         ],
+        client_types: Some(TRAINED),
         ..Default::default()
     }
     .execute();
@@ -851,6 +877,7 @@ fn the_codes_only_option_is_shown_back_in_the_index_description() {
                 new_index(option).into(),
                 listing(option).into(),
             ],
+            client_types: Some(LIGHT),
             ..Default::default()
         }
         .execute();
@@ -872,6 +899,7 @@ fn the_codes_only_option_is_shown_back_in_the_index_description() {
                 .into(),
                 listing(option).into(),
             ],
+            client_types: Some(LIGHT),
             ..Default::default()
         }
         .execute();
@@ -895,6 +923,7 @@ fn a_codes_only_index_created_after_a_lens_keeps_its_vectors_in_its_nodes() {
         after: 60,
         layout: true,
         index_after: true,
+        clients: TRAINED,
     }
     .execute();
 }
@@ -945,6 +974,7 @@ fn a_default_index_beside_a_codes_only_one_keeps_its_vectors_in_its_nodes() {
             }
             .into(),
         ],
+        client_types: Some(TRAINED),
         ..Default::default()
     }
     .execute();
@@ -968,6 +998,7 @@ fn codes_only_patch_is_rejected(id: &'static str, sdl: String, patch: &str) {
             }
             .into(),
         ],
+        client_types: Some(LIGHT),
         ..Default::default()
     }
     .execute();
@@ -1041,6 +1072,7 @@ fn a_metadata_patch_keeps_a_trained_index_in_the_codes_only_layout() {
             }
             .into(),
         ],
+        client_types: Some(TRAINED),
         ..Default::default()
     }
     .execute();

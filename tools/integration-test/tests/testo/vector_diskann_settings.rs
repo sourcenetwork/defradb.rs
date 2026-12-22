@@ -7,7 +7,11 @@ use integration_test::actions::shared::{IndexField, IndexSpec};
 use integration_test::actions::{AddCollection, AddView, NewIndex, Request};
 use integration_test::m;
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
+
+/// Go carries HNSW only, so its HTTP client cannot create a DiskANN index.
+const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 
 /// R at its 1,024 maximum over 1,536 dimensions with 768-byte codes: one
 /// insert could stage about 1.4 GB.
@@ -27,6 +31,7 @@ fn an_sdl_whose_diskann_insert_cannot_fit_a_merge_is_refused() {
             ..Default::default()
         }
         .into()],
+        client_types: Some(CLIENTS),
         ..Default::default()
     }
     .execute();
@@ -64,6 +69,7 @@ fn an_index_whose_diskann_insert_cannot_fit_a_merge_is_refused() {
             }
             .into(),
         ],
+        client_types: Some(CLIENTS),
         ..Default::default()
     }
     .execute();
@@ -83,6 +89,7 @@ fn an_m_that_does_not_divide_the_dimensions_is_refused_when_the_index_is_created
             ..Default::default()
         }
         .into()],
+        client_types: Some(CLIENTS),
         ..Default::default()
     }
     .execute();
@@ -123,6 +130,7 @@ fn a_wide_diskann_index_under_the_bound_takes_a_write() {
             }
             .into(),
         ],
+        client_types: Some(CLIENTS),
         ..Default::default()
     }
     .execute();
@@ -153,6 +161,7 @@ fn view(index: &str, expected_error: Option<&str>) -> TestCase {
             }
             .into(),
         ],
+        client_types: Some(CLIENTS),
         ..Default::default()
     }
 }
