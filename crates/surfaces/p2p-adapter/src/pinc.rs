@@ -407,6 +407,9 @@ impl PincP2PAdapter {
 #[async_trait]
 impl P2POperations for PincP2PAdapter {
     fn bind_request(&self, context: &defra_core::RequestContext) -> Option<Arc<dyn P2POperations>> {
+        if context.node_acp_required() && self.nac_checker.is_none() {
+            return None;
+        }
         Some(Arc::new(Self {
             transport: self.transport.clone(),
             sync_coordinator: self.sync_coordinator.clone(),
@@ -719,6 +722,9 @@ impl P2POperations for PincP2PAdapter {
         let addr_str = addr.ok_or_else(|| P2PError::invalid_input("address is required"))?;
         let (peer_id, direct_addrs) = parse_public_peer_addr(addr_str)
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+        if let Some(ref pusher) = self.doc_pusher {
+            pusher.refuse_unsyncable_views(&collections).await?;
+        }
 
         let effective_collections = if collections.is_empty() {
             if let Some(ref pusher) = self.doc_pusher {
@@ -1039,6 +1045,9 @@ impl P2POperations for PincP2PAdapter {
                     }
                 })
                 .collect::<P2PResult<Vec<_>>>()?;
+            if let Some(ref pusher) = self.doc_pusher {
+                pusher.refuse_unsyncable_views(&topic_ids).await?;
+            }
 
             coordinator
                 .subscribe_collections(&topic_ids)
@@ -1187,6 +1196,7 @@ impl P2POperations for PincP2PAdapter {
             .as_ref()
             .ok_or_else(|| P2PError::unsupported("no database context for sync"))?;
         pusher.validate_collection_exists(collection_name)?;
+        pusher.refuse_unsyncable_view_pull(collection_name).await?;
 
         let event_bus = self
             .event_bus

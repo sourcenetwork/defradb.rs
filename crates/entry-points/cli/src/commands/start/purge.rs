@@ -23,9 +23,9 @@ pub enum RunOutcome {
     Purged(Box<storage::WipeTarget>),
 }
 
-/// How a run ends once its teardown is over: a purge whose Vera stop or
-/// database close failed ends `defradb start` with that error and wipes
-/// nothing (the CliChecksVeraStop and CliChecksClose guards of
+/// How a run ends once its teardown is over: a teardown failure ends
+/// `defradb start` with that error, wiping nothing when a purge asked for the
+/// stop (the CliChecksVeraStop and CliChecksClose guards of
 /// `proofs/tla/StorePurge.tla`).
 pub(super) fn outcome(
     purge_requested: bool,
@@ -33,7 +33,8 @@ pub(super) fn outcome(
     target: &storage::WipeTarget,
 ) -> Result<RunOutcome> {
     match (purge_requested, teardown_failure) {
-        (false, _) => Ok(RunOutcome::Stopped),
+        (false, Some(reason)) => Err(Error::Shutdown(reason)),
+        (false, None) => Ok(RunOutcome::Stopped),
         (true, Some(reason)) => Err(Error::PurgeTeardown(reason)),
         (true, None) => Ok(RunOutcome::Purged(Box::new(target.clone()))),
     }
@@ -143,9 +144,23 @@ mod tests {
             Ok(RunOutcome::Purged(got)) if got.owned_dirs == target().owned_dirs
         ));
         assert!(matches!(
-            outcome(false, Some("busy".into()), &target()),
+            outcome(false, None, &target()),
             Ok(RunOutcome::Stopped)
         ));
+    }
+
+    #[test]
+    fn a_failed_teardown_ends_a_signal_stop_with_its_error() {
+        match outcome(
+            false,
+            Some("the compiled queries did not close: busy".into()),
+            &target(),
+        ) {
+            Err(Error::Shutdown(got)) => {
+                assert_eq!(got, "the compiled queries did not close: busy")
+            }
+            other => panic!("a failed teardown must end the run, got {other:?}"),
+        }
     }
 
     fn config(keyring_path: &str) -> Config {

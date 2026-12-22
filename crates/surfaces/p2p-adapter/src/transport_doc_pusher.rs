@@ -168,6 +168,23 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
 
     fn validate_collection_exists(&self, name: &str) -> P2PResult<()>;
 
+    /// Refuses adding `collection_ids`, names or collection IDs, to the P2P
+    /// or a replicator's collections when one is a view this node will not
+    /// sync, with the
+    /// first cause's text (`defra.view.sync.eligibility.policy_refusal`,
+    /// `.scope_refusal`, `defra.view.sync.on_demand`). A truncated view is
+    /// added: a refresh or an activation makes it sync again.
+    async fn refuse_unsyncable_views(&self, _collection_ids: &[String]) -> P2PResult<()> {
+        Ok(())
+    }
+
+    /// Refuses a `SyncDocuments` naming a view this node will not sync, with
+    /// the reason the view listing's `Sync` gives
+    /// (`defra.view.sync.eligibility.ineligible`).
+    async fn refuse_unsyncable_view_pull(&self, _collection: &str) -> P2PResult<()> {
+        Ok(())
+    }
+
     fn validate_branchable_collection(&self, collection_id: &str) -> P2PResult<()>;
 }
 
@@ -662,6 +679,27 @@ impl TransportDocPusher for DbTransportDocPusher {
             .require_collection(name)
             .map(|_| ())
             .map_err(|error| P2PError::not_found(error.to_string()))
+    }
+
+    async fn refuse_unsyncable_views(&self, collection_ids: &[String]) -> P2PResult<()> {
+        for collection_id in collection_ids {
+            match self.db.view_sync_refusal(collection_id).await {
+                Ok(Some(refusal)) if refusal.refuses_add() => {
+                    return Err(P2PError::invalid_input(refusal.to_string()))
+                }
+                Ok(_) => {}
+                Err(error) => return Err(P2PError::internal(error.to_string())),
+            }
+        }
+        Ok(())
+    }
+
+    async fn refuse_unsyncable_view_pull(&self, collection: &str) -> P2PResult<()> {
+        match self.db.view_sync_refusal(collection).await {
+            Ok(Some(refusal)) => Err(P2PError::invalid_input(refusal.to_string())),
+            Ok(None) => Ok(()),
+            Err(error) => Err(P2PError::internal(error.to_string())),
+        }
     }
 
     fn validate_branchable_collection(&self, collection_id: &str) -> P2PResult<()> {

@@ -186,6 +186,22 @@ pub fn import_deferral_forgotten_count() -> u64 {
     IMPORT_DEFERRALS_FORGOTTEN.load(Ordering::Relaxed)
 }
 
+static VECTOR_MERGE_ERRORS: AtomicU64 = AtomicU64::new(0);
+
+/// Record a DiskANN background merge that did not commit, by its collection,
+/// its index and why: `conflict` for a transaction conflict the next sweep
+/// retries, `failed` for anything else, which the next sweep plans again
+/// unchanged.
+pub fn record_vector_merge_error(collection: &str, index: &str, reason: &'static str) {
+    VECTOR_MERGE_ERRORS.fetch_add(1, Ordering::Relaxed);
+    emit_vector_merge_error(collection, index, reason);
+}
+
+/// DiskANN merges that did not commit, recorded in this process.
+pub fn vector_merge_error_count() -> u64 {
+    VECTOR_MERGE_ERRORS.load(Ordering::Relaxed)
+}
+
 /// A vector memory budget's current values, for telemetry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VectorMemoryBudgetSnapshot {
@@ -401,6 +417,20 @@ fn emit_storage_background_error(backend: &'static str, reason: &'static str) {
     });
 }
 
+#[cfg(feature = "otlp")]
+fn emit_vector_merge_error(collection: &str, index: &str, reason: &'static str) {
+    with_instruments(|metrics: &Instruments| {
+        metrics.vector_merge_errors.add(
+            1,
+            &[
+                KeyValue::new("collection", collection.to_owned()),
+                KeyValue::new("index", index.to_owned()),
+                KeyValue::new("reason", reason),
+            ],
+        );
+    });
+}
+
 #[cfg(not(feature = "otlp"))]
 fn emit_retry_attempt(_layer: RetryLayer) {}
 #[cfg(not(feature = "otlp"))]
@@ -421,11 +451,15 @@ fn emit_import_deferral_forgotten() {
     });
 }
 
+#[cfg(not(feature = "otlp"))]
+fn emit_vector_merge_error(_collection: &str, _index: &str, _reason: &'static str) {}
+
 #[cfg(feature = "otlp")]
 struct Instruments {
     storage_conflicts: Counter<u64>,
     storage_background_errors: Counter<u64>,
     import_deferrals_forgotten: Counter<u64>,
+    vector_merge_errors: Counter<u64>,
     storage_events: Counter<u64>,
     storage_event_bytes: Counter<u64>,
     retry_attempts: Counter<u64>,
@@ -492,6 +526,10 @@ pub(crate) fn install(provider: &opentelemetry_sdk::metrics::SdkMeterProvider) -
             .with_description(
                 "Peer-deferred blocks a running backup import's list was too full to keep",
             )
+            .build(),
+        vector_merge_errors: meter
+            .u64_counter("defradb.vector.merge.errors")
+            .with_description("DiskANN background merges that did not commit, by index and reason")
             .build(),
         storage_events: meter
             .u64_counter("defradb.storage.events")
@@ -611,45 +649,111 @@ mod tests {
     }
 
     #[cfg(feature = "otlp")]
-    #[test]
-    fn vector_budget_metrics_report_the_registered_values_and_prune_dead_budgets() {
-        use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics};
-        use opentelemetry_sdk::metrics::reader::MetricReader;
-        use opentelemetry_sdk::metrics::{
-            InstrumentKind, ManualReader, Pipeline, SdkMeterProvider, Temporality,
-        };
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics};
+    #[cfg(feature = "otlp")]
+    use opentelemetry_sdk::metrics::reader::MetricReader;
+    #[cfg(feature = "otlp")]
+    use opentelemetry_sdk::metrics::{
+        InstrumentKind, ManualReader, Pipeline, SdkMeterProvider, Temporality,
+    };
 
-        #[derive(Clone, Debug)]
-        struct SharedReader(Arc<ManualReader>);
+    /// The turn to install a provider: `install` adds to the process-global
+    /// instruments and a record goes to the last one installed, so tests that
+    /// install, record and collect cannot overlap under `cargo test`.
+    #[cfg(feature = "otlp")]
+    fn provider_turn() -> regolith::sync::MutexGuard<'static, ()> {
+        static TURN: regolith::sync::Mutex<()> = regolith::sync::Mutex::new(());
+        workers::block_on(TURN.lock()).expect("the turn to install a provider")
+    }
 
-        impl MetricReader for SharedReader {
-            fn register_pipeline(&self, pipeline: Weak<Pipeline>) {
-                self.0.register_pipeline(pipeline);
-            }
+    /// A reader the test keeps a handle to after the provider takes one.
+    #[cfg(feature = "otlp")]
+    #[derive(Clone, Debug)]
+    struct SharedReader(Arc<ManualReader>);
 
-            fn collect(
-                &self,
-                metrics: &mut ResourceMetrics,
-            ) -> opentelemetry_sdk::error::OTelSdkResult {
-                self.0.collect(metrics)
-            }
-
-            fn force_flush(&self) -> opentelemetry_sdk::error::OTelSdkResult {
-                self.0.force_flush()
-            }
-
-            fn shutdown_with_timeout(
-                &self,
-                timeout: std::time::Duration,
-            ) -> opentelemetry_sdk::error::OTelSdkResult {
-                self.0.shutdown_with_timeout(timeout)
-            }
-
-            fn temporality(&self, kind: InstrumentKind) -> Temporality {
-                self.0.temporality(kind)
-            }
+    #[cfg(feature = "otlp")]
+    impl MetricReader for SharedReader {
+        fn register_pipeline(&self, pipeline: Weak<Pipeline>) {
+            self.0.register_pipeline(pipeline);
         }
 
+        fn collect(
+            &self,
+            metrics: &mut ResourceMetrics,
+        ) -> opentelemetry_sdk::error::OTelSdkResult {
+            self.0.collect(metrics)
+        }
+
+        fn force_flush(&self) -> opentelemetry_sdk::error::OTelSdkResult {
+            self.0.force_flush()
+        }
+
+        fn shutdown_with_timeout(
+            &self,
+            timeout: std::time::Duration,
+        ) -> opentelemetry_sdk::error::OTelSdkResult {
+            self.0.shutdown_with_timeout(timeout)
+        }
+
+        fn temporality(&self, kind: InstrumentKind) -> Temporality {
+            self.0.temporality(kind)
+        }
+    }
+
+    #[cfg(feature = "otlp")]
+    #[test]
+    fn a_merge_error_is_counted_by_collection_index_and_reason() {
+        let _turn = provider_turn();
+        let reader = SharedReader(Arc::new(ManualReader::builder().build()));
+        let provider = SdkMeterProvider::builder()
+            .with_reader(reader.clone())
+            .build();
+        let installation = install(&provider);
+        let before = vector_merge_error_count();
+
+        record_vector_merge_error("Item", "embedding_idx", "conflict");
+        record_vector_merge_error("Item", "embedding_idx", "failed");
+        record_vector_merge_error("Item", "embedding_idx", "failed");
+        assert_eq!(vector_merge_error_count() - before, 3);
+
+        let mut metrics = ResourceMetrics::default();
+        reader.collect(&mut metrics).unwrap();
+        let metric = metrics
+            .scope_metrics()
+            .flat_map(|scope| scope.metrics())
+            .find(|metric| metric.name() == "defradb.vector.merge.errors")
+            .expect("the merge error counter is registered");
+        let AggregatedMetrics::U64(MetricData::Sum(counter)) = metric.data() else {
+            panic!("the merge error counter is not a u64 counter")
+        };
+        let total = |reason: &str| {
+            counter
+                .data_points()
+                .filter(|point| {
+                    let label = |key: &str| {
+                        point
+                            .attributes()
+                            .find(|attribute| attribute.key.as_str() == key)
+                            .map(|attribute| attribute.value.to_string())
+                    };
+                    label("collection").as_deref() == Some("Item")
+                        && label("index").as_deref() == Some("embedding_idx")
+                        && label("reason").as_deref() == Some(reason)
+                })
+                .map(|point| point.value())
+                .sum::<u64>()
+        };
+        assert_eq!(total("conflict"), 1);
+        assert_eq!(total("failed"), 2);
+
+        uninstall(installation);
+        provider.shutdown().unwrap();
+    }
+
+    #[cfg(feature = "otlp")]
+    #[test]
+    fn vector_budget_metrics_report_the_registered_values_and_prune_dead_budgets() {
+        let _turn = provider_turn();
         #[derive(Default)]
         struct TestBudget {
             used: AtomicU64,

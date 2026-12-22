@@ -13,10 +13,12 @@ mod one_to_one {
 }
 mod generation {
     mod activation;
+    mod cleanup;
     mod follow_up;
     mod truncate;
 }
 mod sync {
+    mod eligibility;
     mod pull;
     mod switch;
     mod view_only;

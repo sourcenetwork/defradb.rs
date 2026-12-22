@@ -214,7 +214,6 @@ impl DB {
             Box::pin(async move {
                 let completed = views::generation::complete_switch(
                     &txn.headstore()?,
-                    &txn.datastore()?,
                     switch.view,
                     switch.generation,
                 )
@@ -222,6 +221,8 @@ impl DB {
                 if !completed {
                     return Ok::<_, Error>(false);
                 }
+                db.sweep_view_generations_on_commit(&txn.datastore()?)
+                    .await?;
                 delete_refresh_records(&txn.systemstore()?, &switch.collection_id).await?;
                 db.publish_switch_action(
                     txn,

@@ -44,6 +44,7 @@ impl crate::database::DB {
         context: Option<defra_core::RequestContext>,
         mut asks: Vec<BuildAsk>,
     ) -> Result<()> {
+        self.observe_view_sync().await;
         if asks.is_empty() {
             return Ok(());
         }
@@ -116,9 +117,6 @@ impl crate::database::DB {
         txn: &LentTxn,
         asks: Vec<BuildAsk>,
     ) -> Result<()> {
-        if asks.is_empty() {
-            return Ok(());
-        }
         let db = self.clone();
         txn.on_commit(OnCommit::Async(Box::new(move || {
             Box::pin(async move {

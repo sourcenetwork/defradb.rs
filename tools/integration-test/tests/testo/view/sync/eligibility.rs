@@ -1,0 +1,514 @@
+//! Which views sync: a view whose sources are public on this node and whose
+//! scope is Single, stored and not truncated. Any other view is refused when
+//! it is added to the P2P or a replicator's collections, or named by
+//! `SyncDocuments`, with the first cause in the order the requirements give.
+
+use integration_test::actions::shared::{Lens, LensModule};
+use integration_test::actions::{
+    Actions, AddCollection, AddDACPolicy, AddLens, AddView, AddViewToSync, ExpectLog,
+    ListP2PCollections, ListReplicators, NewNode, PatchCollection, SyncView, Truncate,
+    ViewGrouping, ViewSyncRefusal,
+};
+use integration_test::m;
+use integration_test::scenario::{captures, Common, Text};
+use integration_test::test_case::TestCase;
+use integration_test::ClientType;
+use integration_test::USER_ACP_POLICY;
+use serde_json::json;
+
+const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+
+fn on(node: &str) -> Common {
+    Common {
+        node: Some(node.into()),
+        ..Default::default()
+    }
+}
+
+fn node(name: &str) -> Actions {
+    NewNode {
+        network: true,
+        common: on(name),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn collection(node: &str, sdl: impl Into<Text>) -> Actions {
+    AddCollection {
+        sdl: sdl.into(),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn view(node: &str, query: &str, sdl: &str) -> Actions {
+    AddView {
+        query: query.into(),
+        sdl: sdl.into(),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn user_view(node: &str) -> Actions {
+    view(node, "User { name }", "type UserView { name: String }")
+}
+
+/// Commits the user policy on `node` as identity 1, captured as `policy`.
+fn policy(node: &str) -> Actions {
+    AddDACPolicy {
+        policy: USER_ACP_POLICY.into(),
+        expected_data: json!({ "policyID": m::nonempty_string() }),
+        common: Common {
+            identity_seed: Some(1),
+            capture: captures([("policy", "/policyID")]),
+            ..on(node)
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+/// `type <name> @policy(<the captured policy>) { <fields> }`.
+fn under_policy(name: &str, fields: &str) -> Text {
+    Text::concat([
+        Text::from(format!(r#"type {name} @policy(id: ""#)),
+        Text::reference("policy"),
+        Text::from(format!(r#"", resource: "users") {{ {fields} }}"#)),
+    ])
+}
+
+fn add(node: &str, view: &str, refusal: Option<ViewSyncRefusal>) -> Actions {
+    AddViewToSync {
+        view: view.into(),
+        expected_refusal: refusal,
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn add_to_replicator(
+    node: &str,
+    target: &str,
+    view: &str,
+    refusal: Option<ViewSyncRefusal>,
+) -> Actions {
+    AddViewToSync {
+        view: view.into(),
+        replicator: Some(target.into()),
+        expected_refusal: refusal,
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn sync(node: &str, view: &str, refusal: ViewSyncRefusal) -> Actions {
+    SyncView {
+        view: view.into(),
+        expected_refusal: Some(refusal),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn p2p_collections(node: &str, count: usize) -> Actions {
+    ListP2PCollections {
+        expected_data: json!({ "collections": vec![m::nonempty_string(); count] }),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn no_replicators(node: &str) -> Actions {
+    ListReplicators {
+        expected_data: json!({ "peerIDs": [] }),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn scope(grouping: ViewGrouping) -> Option<ViewSyncRefusal> {
+    Some(ViewSyncRefusal::Scope { grouping })
+}
+
+fn run(id: &'static str, actions: Vec<Actions>) {
+    TestCase {
+        id,
+        client_types: Some(RUST_CLIENTS),
+        without_db: true,
+        actions: actions.into_iter().map(Into::into).collect(),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A view over `User { name }`, with `User` under a policy, is refused for
+/// the P2P and a replicator's collections, which it is not added to, and for
+/// `SyncDocuments`.
+#[test]
+#[mantra_macros::req_test("defra.view.sync")]
+#[mantra_macros::req_test("defra.view.sync.eligibility")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.policy_refusal")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.ineligible")]
+fn a_view_over_a_source_under_a_policy_is_refused() {
+    let refusal = ViewSyncRefusal::Policy {
+        collection: "User".into(),
+    };
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            node("db1"),
+            policy("db0"),
+            collection("db0", under_policy("User", "name: String")),
+            user_view("db0"),
+            add("db0", "UserView", Some(refusal.clone())),
+            p2p_collections("db0", 0),
+            add_to_replicator("db0", "db1", "UserView", Some(refusal.clone())),
+            no_replicators("db0"),
+            sync("db0", "UserView", refusal),
+        ],
+    );
+}
+
+/// The policy refusal names the first source under a policy in name order,
+/// not the root, and comes before a scope that does not sync and `OnDemand`
+/// storage.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.policy_refusal")]
+fn the_policy_refusal_comes_first_and_names_the_first_source_by_name() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            policy("db0"),
+            collection(
+                "db0",
+                Text::concat([
+                    under_policy("Author", "name: String books: [Book]"),
+                    Text::from(" "),
+                    under_policy("Book", "title: String author: Author"),
+                ]),
+            ),
+            view(
+                "db0",
+                "Book { title author { name } }",
+                "type BookView @storage(mode: OnDemand) { title: String author: AuthorOf } \
+                 interface AuthorOf { name: String }",
+            ),
+            add(
+                "db0",
+                "BookView",
+                Some(ViewSyncRefusal::Policy {
+                    collection: "Author".into(),
+                }),
+            ),
+        ],
+    );
+}
+
+/// Two authors and their books, with no policy.
+fn authors_and_books() -> Actions {
+    collection(
+        "db0",
+        "type Author { name: String books: [Book] } \
+         type Book { title: String tags: [String] author: Author }",
+    )
+}
+
+fn refused_for_scope(id: &'static str, query: &str, sdl: &str, grouping: ViewGrouping) {
+    run(
+        id,
+        vec![
+            node("db0"),
+            node("db1"),
+            authors_and_books(),
+            view("db0", query, sdl),
+            add("db0", view_name(sdl), scope(grouping)),
+            add_to_replicator("db0", "db1", view_name(sdl), scope(grouping)),
+            p2p_collections("db0", 0),
+            sync("db0", view_name(sdl), ViewSyncRefusal::Scope { grouping }),
+        ],
+    );
+}
+
+fn view_name(sdl: &str) -> &str {
+    sdl.trim_start_matches("type ")
+        .split([' ', '@'])
+        .next()
+        .unwrap_or_default()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+fn a_view_over_relations_is_refused_as_grouped_by_its_root_document() {
+    refused_for_scope(
+        integration_test::scenario_id!(),
+        "Author { name books { title } }",
+        "type UserView { name: String books: [BookOf] } interface BookOf { title: String }",
+        ViewGrouping::RootDocument,
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+fn a_view_with_one_aggregate_host_is_refused() {
+    refused_for_scope(
+        integration_test::scenario_id!(),
+        "Author { name bookCount: COUNT(books: {}) }",
+        "type CountView { name: String bookCount: Int }",
+        ViewGrouping::AggregateHost,
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+fn a_view_with_aggregates_on_two_selections_is_refused() {
+    refused_for_scope(
+        integration_test::scenario_id!(),
+        "Author { name bookCount: COUNT(books: {}) books { title tagCount: COUNT(tags: {}) } }",
+        "type CountsView @storage(mode: OnDemand) { name: String bookCount: Int books: [CountedBook] } \
+         interface CountedBook { title: String tagCount: Int }",
+        ViewGrouping::AggregateHosts,
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+fn a_view_over_the_whole_collection_is_refused_as_all_scope() {
+    refused_for_scope(
+        integration_test::scenario_id!(),
+        "Author(limit: 1) { name }",
+        "type FirstView { name: String }",
+        ViewGrouping::All,
+    );
+}
+
+/// Shinzo's event view follows a relation to its transaction, so its outputs
+/// are grouped by their root document (#4692).
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+fn shinzos_log_view_is_refused_as_grouped_by_its_root_document() {
+    let refusal = scope(ViewGrouping::RootDocument);
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            collection(
+                "db0",
+                "type Transaction { hash: String from: String to: String logs: [Log] } \
+                 type Log { address: String topics: [String] data: String \
+                 transactionHash: String blockNumber: Int transaction: Transaction }",
+            ),
+            view(
+                "db0",
+                "Log { address topics data transactionHash blockNumber transaction { hash from to } }",
+                "type LogView { address: String topics: [String] data: String \
+                 transactionHash: String blockNumber: Int transaction: LogTransaction } \
+                 interface LogTransaction { hash: String from: String to: String }",
+            ),
+            add("db0", "LogView", refusal),
+            p2p_collections("db0", 0),
+        ],
+    );
+}
+
+/// Commits a lens of the `tools/lenses` module `name`, captured as `lens0`.
+fn lens(name: &str) -> Actions {
+    AddLens {
+        lens: Lens {
+            lenses: Some(vec![LensModule {
+                path: format!("bin/lenses/{name}.wasm"),
+                arguments: serde_json::Value::Null,
+            }]),
+        },
+        common: Common {
+            capture: captures([("lens0", "/lensID")]),
+            ..on("db0")
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+fn lensed_user_view() -> Actions {
+    AddView {
+        query: "User { name }".into(),
+        sdl: "type UserView { name: String }".into(),
+        transform_cid: Some(Text::reference("lens0")),
+        common: on("db0"),
+        ..Default::default()
+    }
+    .into()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+fn a_view_over_an_fn_lens_is_refused_as_grouped_by_its_group_export() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            collection("db0", "type User { name: String }"),
+            lens("scope_fn"),
+            lensed_user_view(),
+            add("db0", "UserView", scope(ViewGrouping::LensGroup)),
+            p2p_collections("db0", 0),
+        ],
+    );
+}
+
+/// A Single view over `User { name }` through a Single lens is added to the
+/// P2P collections.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+fn a_single_view_over_a_single_lens_is_added() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            collection("db0", "type User { name: String }"),
+            lens("scope_single"),
+            lensed_user_view(),
+            add("db0", "UserView", None),
+            p2p_collections("db0", 1),
+        ],
+    );
+}
+
+/// A view stored `OnDemand` is refused for sync and for `SyncDocuments`.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.on_demand")]
+fn an_on_demand_view_is_never_synced() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            node("db1"),
+            collection("db0", "type User { name: String }"),
+            view(
+                "db0",
+                "User { name }",
+                "type UserView @storage(mode: OnDemand) { name: String }",
+            ),
+            add("db0", "UserView", Some(ViewSyncRefusal::NotMaterialized)),
+            add_to_replicator(
+                "db0",
+                "db1",
+                "UserView",
+                Some(ViewSyncRefusal::NotMaterialized),
+            ),
+            p2p_collections("db0", 0),
+            sync("db0", "UserView", ViewSyncRefusal::NotMaterialized),
+        ],
+    );
+}
+
+/// A truncated view stays in the P2P collections, and a `SyncDocuments` of
+/// it fails with the truncate's reason.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.truncated")]
+fn a_truncated_view_does_not_sync() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            collection("db0", "type User { name: String }"),
+            user_view("db0"),
+            Truncate {
+                collection: "UserView".into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            add("db0", "UserView", None),
+            p2p_collections("db0", 1),
+            sync("db0", "UserView", ViewSyncRefusal::Truncated),
+        ],
+    );
+}
+
+/// Each node decides from its own definitions: the view is refused where its
+/// source has a policy and added where it has none.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.own_definitions")]
+fn each_node_decides_from_its_own_definitions() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            node("db1"),
+            collection("db0", "type User { name: String }"),
+            user_view("db0"),
+            policy("db1"),
+            collection("db1", under_policy("User", "name: String")),
+            user_view("db1"),
+            add("db0", "UserView", None),
+            p2p_collections("db0", 1),
+            add(
+                "db1",
+                "UserView",
+                Some(ViewSyncRefusal::Policy {
+                    collection: "User".into(),
+                }),
+            ),
+            p2p_collections("db1", 0),
+        ],
+    );
+}
+
+/// Binding a policy to the source of a view in the P2P collections makes the
+/// view ineligible from that commit: the node logs the refusal once, a
+/// `SyncDocuments` of it fails with it, and the view stays in the P2P
+/// collections.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.becomes_ineligible")]
+fn a_view_whose_source_gains_a_policy_stops_syncing_at_that_commit() {
+    let refusal = ViewSyncRefusal::Policy {
+        collection: "User".into(),
+    };
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            policy("db0"),
+            collection(
+                "db0",
+                r#"type User @governed(root: "users-root") { name: String }"#,
+            ),
+            user_view("db0"),
+            add("db0", "UserView", None),
+            PatchCollection {
+                patch: Text::concat([
+                    Text::from(r#"[{"op":"add","path":"/User/Policy","value":{"ID":""#),
+                    Text::reference("policy"),
+                    Text::from(r#"","ResourceName":"users"}}]"#),
+                ]),
+                common: Common {
+                    identity_seed: Some(1),
+                    ..on("db0")
+                },
+                ..Default::default()
+            }
+            .into(),
+            ExpectLog {
+                level: "warn".into(),
+                contains: refusal.text("UserView").into(),
+                common: on("db0"),
+            }
+            .into(),
+            sync("db0", "UserView", refusal),
+            p2p_collections("db0", 1),
+        ],
+    );
+}

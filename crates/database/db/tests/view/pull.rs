@@ -11,6 +11,7 @@ use db::{AutoCommitMutator, DB};
 use defra_core::block::generate_cid_from_bytes;
 use defra_core::view_block::{GroupHeader, ViewItem};
 use document::Document;
+use query::fetcher::ViewCacheStream;
 use query::mutator::DocMutator;
 use schema::CollectionVersion;
 use serde_json::Value;
@@ -55,20 +56,31 @@ async fn add_user(db: &Arc<DB>, name: &str) {
 /// Every name the view serves, sorted.
 async fn served(db: &DB, view: &CollectionVersion) -> Vec<String> {
     let txn = db.new_txn(true).await.unwrap();
-    let rows = views::read_cache_items(
+    let mut stream = views::CacheStream::open(
         &txn.headstore().unwrap(),
         &txn.datastore().unwrap(),
         view.root_id,
     )
     .await
     .unwrap();
-    let mut names: Vec<String> = rows
-        .iter()
-        .map(|row| {
-            let row: Value = serde_json::from_slice(row).unwrap();
+    let mut names = Vec::new();
+    loop {
+        let page = stream
+            .next_page(
+                query::fetcher::VIEW_CACHE_PAGE_MAX_ITEMS,
+                query::fetcher::VIEW_CACHE_PAGE_MAX_BYTES,
+            )
+            .await
+            .unwrap();
+        names.extend(page.items.iter().map(|item| {
+            let row: Value = serde_json::from_slice(&item.bytes).unwrap();
             row["name"].as_str().unwrap().to_owned()
-        })
-        .collect();
+        }));
+        if page.exhausted {
+            break;
+        }
+    }
+    stream.close().await.unwrap();
     names.sort();
     names
 }
