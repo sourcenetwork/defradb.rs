@@ -1,9 +1,8 @@
 //! DocSync request and reply handling.
 
+use blockstore::Blockstore;
 use cid::Cid;
 use futures::future::join_all;
-
-use blockstore::Blockstore;
 
 use super::super::authorizer::AccessAuthorizer;
 use super::super::dag_context::{block_context_from_data, DagFetchContext};
@@ -15,17 +14,13 @@ use crate::sync::doc_sync_continuation::DocSyncExpectation;
 use crate::sync::doc_sync_ids::{
     check_doc_id_limit, page_with_followers, snapshot, with_followers, DocIdPage,
 };
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::{DynResponseToken, P2PTransport, PeerId};
 
-impl<B, T> SyncCoordinator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     async fn send_doc_sync_reply(
         &self,
         peer_id: &PeerId,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
         mut reply: DocSyncReply,
     ) -> Result<()> {
         sign_with_transport(&self.runtime.transport, &mut reply)?;
@@ -131,7 +126,7 @@ where
         &self,
         peer_id: PeerId,
         request: crate::message::DocSyncRequest,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
     ) -> Result<()> {
         self.check_peer_is_replicator(&peer_id).await?;
 
@@ -481,7 +476,7 @@ where
                         let missing = crate::sync::manager::links::frontier_or_unknown(
                             cid,
                             crate::sync::manager::links::find_all_missing_links(
-                                self.manager.blockstore().as_ref(),
+                                self.manager.blockstore().inner().as_ref(),
                                 &data,
                                 &self.manager.diagnostics(),
                             )

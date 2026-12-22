@@ -25,7 +25,7 @@ mod size_notice_tests;
 mod depth_tests;
 
 mod region;
-pub use region::{collect_missing_region, MAX_HAVE_CIDS};
+pub use region::{collect_missing_region, MAX_HAVE_CIDS, MAX_PRESENT_CIDS};
 
 #[cfg(test)]
 #[path = "../../tests/unit/doc_dag.rs"]
@@ -78,15 +78,12 @@ impl CarCollectOutcome {
         self.truncated_by_blocks || self.truncated_by_bytes
     }
 
-    async fn read_block<B>(
+    async fn read_block(
         &mut self,
-        blockstore: &B,
+        blockstore: &dyn Blockstore,
         cid: &Cid,
         remaining: usize,
-    ) -> Result<Option<Bytes>>
-    where
-        B: Blockstore,
-    {
+    ) -> Result<Option<Bytes>> {
         let size = blockstore.get_size(cid).await.map_err(|e| {
             Error::BlockstoreError(format!("failed to get block size {}: {}", cid, e))
         })?;
@@ -236,13 +233,10 @@ pub fn decode_car(data: &[u8]) -> Result<CarContents> {
 }
 
 #[cfg(test)]
-pub async fn collect_dag_blocks_from_roots<B>(
-    blockstore: &B,
+pub async fn collect_dag_blocks_from_roots(
+    blockstore: &dyn Blockstore,
     roots: &[Cid],
-) -> Result<CarCollectOutcome>
-where
-    B: Blockstore,
-{
+) -> Result<CarCollectOutcome> {
     collect_dag_blocks_within(blockstore, roots, None).await
 }
 
@@ -258,17 +252,29 @@ where
 ///
 /// `max_depth` cuts the walk that many links below the roots; breadth-first
 /// order means a block is first reached at its shortest distance from a root.
-pub async fn collect_dag_blocks_within<B>(
-    blockstore: &B,
+pub async fn collect_dag_blocks_within(
+    blockstore: &dyn Blockstore,
     roots: &[Cid],
     max_depth: Option<u32>,
-) -> Result<CarCollectOutcome>
-where
-    B: Blockstore,
-{
+) -> Result<CarCollectOutcome> {
+    collect_dag_blocks_within_excluding(blockstore, roots, max_depth, None).await
+}
+
+/// [`collect_dag_blocks_within`], walking `exclude` but keeping its blocks out
+/// of the reply. Excluded blocks do not count toward the reply's block or byte
+/// totals; their reachable links are still followed under the same depth cut.
+/// The walk still visits at most `CAR_MAX_BLOCKS + MAX_PRESENT_CIDS` blocks so a
+/// present chain cannot make the traversal unbounded.
+pub(super) async fn collect_dag_blocks_within_excluding(
+    blockstore: &dyn Blockstore,
+    roots: &[Cid],
+    max_depth: Option<u32>,
+    exclude: Option<&RapidHashSet<Cid>>,
+) -> Result<CarCollectOutcome> {
     let mut outcome = CarCollectOutcome::default();
     let mut visited = RapidHashSet::new();
     let mut total_bytes: usize = 0;
+    let mut reply_examined: usize = 0;
     let mut queue: VecDeque<(Cid, u32)> = roots.iter().map(|cid| (*cid, 0)).collect();
 
     while let Some((cid, depth)) = queue.pop_front() {
@@ -276,25 +282,39 @@ where
             continue;
         }
 
-        if visited.len() > CAR_MAX_BLOCKS {
+        let excluded = exclude.is_some_and(|set| set.contains(&cid));
+        if !excluded {
+            reply_examined += 1;
+            if reply_examined > CAR_MAX_BLOCKS {
+                outcome.truncated_by_blocks = true;
+                break;
+            }
+        }
+        if visited.len() > CAR_MAX_BLOCKS.saturating_add(MAX_PRESENT_CIDS) {
             outcome.truncated_by_blocks = true;
             break;
         }
 
-        let Some(data) = outcome
-            .read_block(blockstore, &cid, CAR_MAX_REPLY_BYTES - total_bytes)
-            .await?
-        else {
+        let remaining = if excluded {
+            CAR_MAX_REPLY_BYTES
+        } else {
+            CAR_MAX_REPLY_BYTES - total_bytes
+        };
+        let Some(data) = outcome.read_block(blockstore, &cid, remaining).await? else {
             continue;
         };
-        total_bytes += data.len();
+        if !excluded {
+            total_bytes += data.len();
+        }
 
         let refs = if max_depth.is_none_or(|max| depth < max) {
             extract_links(&data)
         } else {
             Vec::new()
         };
-        outcome.blocks.push((cid, data));
+        if !excluded {
+            outcome.blocks.push((cid, data));
+        }
 
         for child_cid in refs {
             if !visited.contains(&child_cid) {
@@ -308,10 +328,10 @@ where
 
 /// Collect exact requested blocks under the same limits as the recursive walk,
 /// without walking descendant links.
-pub async fn collect_exact_blocks<B>(blockstore: &B, cids: &[Cid]) -> Result<CarCollectOutcome>
-where
-    B: Blockstore,
-{
+pub async fn collect_exact_blocks(
+    blockstore: &dyn Blockstore,
+    cids: &[Cid],
+) -> Result<CarCollectOutcome> {
     let mut outcome = CarCollectOutcome::default();
     let mut visited = RapidHashSet::new();
     let mut total_bytes: usize = 0;

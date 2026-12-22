@@ -85,10 +85,7 @@ impl Register {
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Join the state of the document value into `state` when the headstore
     /// is ahead of the register.
     ///

@@ -121,7 +121,7 @@ where
     ));
     let application_topics = Some(peer.application_topics.clone());
 
-    let retry_transport = peer.transport.clone();
+    let retry_transport = peer.coordinator.transport().clone();
     let retry_doc_pusher: Arc<dyn TransportDocPusher> = Arc::clone(&peer.doc_pusher);
     let retry_se_repusher: Arc<dyn db::merge::SeArtifactRepusher> =
         peer.replication.broadcast_mutator.clone();

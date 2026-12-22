@@ -3,40 +3,57 @@
 //! dropped; shutdown stops accepting and drains, and the page's loop goes
 //! on. A panic aborts the module, so containment cannot catch it here.
 
+use std::any::Any;
 use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use futures_lite::FutureExt;
+
 pub(crate) use n0_future::time::{Instant, Sleep};
 
 use crate::config::EdgeConfig;
+use crate::contain::contain;
 use crate::error::EdgeError;
-use crate::gate::Gate;
+use crate::gate::{Gate, Permit};
 use crate::handle::{drain_gate, Drained};
 use crate::shared::Shared;
+
+pub(crate) type ErasedValue = Box<dyn Any>;
+pub(crate) type ErasedFuture = Pin<Box<dyn Future<Output = ErasedValue>>>;
+pub(crate) type ErasedBlocking = Box<dyn FnOnce() -> ErasedValue>;
 
 /// Where network work runs: the browser's event loop.
 #[derive(Clone)]
 pub(crate) struct Rt;
 
 impl Rt {
-    pub(crate) fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
-    where
-        F: Future + 'static,
-        F::Output: 'static,
-    {
-        JoinHandle(n0_future::task::spawn(future))
+    pub(crate) fn spawn(
+        &self,
+        shared: Arc<Shared>,
+        permit: Permit,
+        future: ErasedFuture,
+    ) -> JoinHandle {
+        JoinHandle(n0_future::task::spawn(async move {
+            let _permit = permit;
+            contain(&shared.stats, AssertUnwindSafe(future).catch_unwind().await)
+        }))
     }
 
     /// One thread runs everything, so blocking work runs as a task.
-    pub(crate) fn blocking<F, T>(&self, work: F) -> JoinHandle<T>
-    where
-        F: BlockingCallback<T> + 'static,
-        T: 'static,
-    {
-        JoinHandle(n0_future::task::spawn(async move { work() }))
+    pub(crate) fn blocking(
+        &self,
+        shared: Arc<Shared>,
+        permit: Permit,
+        work: ErasedBlocking,
+    ) -> JoinHandle {
+        JoinHandle(n0_future::task::spawn(async move {
+            let _permit = permit;
+            contain(&shared.stats, catch_unwind(AssertUnwindSafe(work)))
+        }))
     }
 
     pub(crate) fn sleep_until(&self, at: Instant) -> Sleep {
@@ -49,9 +66,9 @@ impl Rt {
 }
 
 /// A spawned task's completion. Dropping it leaves the task running.
-pub(crate) struct JoinHandle<T>(n0_future::task::JoinHandle<T>);
+pub(crate) struct JoinHandle(n0_future::task::JoinHandle<crate::Result<ErasedValue>>);
 
-impl<T> JoinHandle<T> {
+impl JoinHandle {
     pub(crate) fn abort(&self) {
         self.0.abort();
     }
@@ -61,8 +78,8 @@ impl<T> JoinHandle<T> {
     }
 }
 
-impl<T> Future for JoinHandle<T> {
-    type Output = crate::Result<T>;
+impl Future for JoinHandle {
+    type Output = crate::Result<crate::Result<ErasedValue>>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.0).poll(cx).map(|joined| {
@@ -109,17 +126,4 @@ impl Owner {
         self.request_stop();
         Ok(drain_gate(&self.gate, &self.shared, self.drain).await)
     }
-}
-
-pub(crate) trait BlockingCallback<T>: FnOnce() -> T
-where
-    T: 'static,
-{
-}
-
-impl<CallbackImplementation, T> BlockingCallback<T> for CallbackImplementation
-where
-    T: 'static,
-    CallbackImplementation: FnOnce() -> T + ?Sized,
-{
 }

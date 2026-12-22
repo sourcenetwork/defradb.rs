@@ -58,14 +58,6 @@ impl DdlMetadata {
         self.primary_keys.push(info);
     }
 
-    /// Return all FK relationships where the parent is `table_name` and cascade is enabled.
-    pub fn cascade_children_of(&self, table_name: &str) -> Vec<&ForeignKeyInfo> {
-        self.foreign_keys
-            .iter()
-            .filter(|fk| fk.to_table == table_name && fk.on_delete_cascade)
-            .collect()
-    }
-
     pub fn primary_key_for(&self, table_name: &str) -> Option<&PrimaryKeyInfo> {
         self.primary_keys
             .iter()

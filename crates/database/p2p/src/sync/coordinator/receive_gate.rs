@@ -11,28 +11,85 @@ use cid::Cid;
 use super::SyncCoordinator;
 use crate::error::Error;
 use crate::message::PushLogBroadcast;
+use crate::sync::manager::SyncManager;
 use crate::sync::receive_gate::{ArrivalRefusal, CarBlocks, GateBlocks, SharedReceiveGate};
-use crate::transport::P2PTransport;
 
 /// Blocks this node already stores.
-struct StoredBlocks<'a, B>(&'a B);
+struct StoredBlocks<'a>(&'a dyn Blockstore);
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B> GateBlocks for StoredBlocks<'_, B>
-where
-    B: Blockstore,
-{
+impl GateBlocks for StoredBlocks<'_> {
     async fn block(&self, cid: &Cid) -> Option<Bytes> {
         self.0.get(cid).await.ok().flatten()
     }
 }
 
-impl<B, T> SyncCoordinator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+/// Why a push is refused for good as it arrives, judged on its head alone
+/// before the arrival gate. Counted here; nothing stored or fetched.
+pub(super) async fn arrival_refusal(
+    manager: &SyncManager,
+    message: &PushLogBroadcast,
+) -> Option<Error> {
+    let gate = manager.receive_gate.get()?;
+    let head = Cid::try_from(message.cid.as_ref()).ok()?;
+    verify_replication_block_cid(&head, &message.block).ok()?;
+    let refusal = gate
+        .refusal(&message.collection_id, &message.doc_id, &message.block)
+        .await?;
+    match refusal {
+        ArrivalRefusal::UnsignedUnderPolicy => {
+            manager.diagnostics().record_unsigned_document_refused();
+            tracing::debug!(
+                head = %head,
+                doc_id = %message.doc_id,
+                collection_id = %message.collection_id,
+                "Pushed unsigned document of a collection under a policy refused"
+            );
+            Some(Error::UnsignedDocumentRefused {
+                collection_id: message.collection_id.clone(),
+                doc_id: message.doc_id.clone(),
+            })
+        }
+    }
+}
+
+/// The arrival check on a push, on its head and this node's store. `false`
+/// when the gate refused it: nothing stored and nothing fetched. A head whose
+/// bytes do not match its CID goes on so the ingest refuses it as before.
+pub(super) async fn gate_arrival(manager: &SyncManager, message: &PushLogBroadcast) -> bool {
+    let Some(gate) = manager.receive_gate.get() else {
+        return true;
+    };
+    let Ok(head) = Cid::try_from(message.cid.as_ref()) else {
+        return true;
+    };
+    if verify_replication_block_cid(&head, &message.block).is_err() {
+        return true;
+    }
+    let stored = StoredBlocks(manager.blockstore().inner().as_ref());
+    if gate
+        .allows(
+            &message.collection_id,
+            &message.doc_id,
+            &message.block,
+            &stored,
+        )
+        .await
+    {
+        return true;
+    }
+    tracing::debug!(
+        head = %head,
+        doc_id = %message.doc_id,
+        collection_id = %message.collection_id,
+        "Pushed document refused before anything was fetched"
+    );
+    manager.diagnostics().record_receive_gate_refusal();
+    false
+}
+
+impl SyncCoordinator {
     /// Check every pushed document with `gate` before its blocks are fetched
     /// or stored. The merge keeps its own check as the backstop.
     pub fn set_receive_gate(&self, gate: SharedReceiveGate) {
@@ -45,29 +102,7 @@ where
     /// A head whose bytes do not match its CID is not judged, so the ingest
     /// refuses it as before.
     pub(super) async fn arrival_refusal(&self, message: &PushLogBroadcast) -> Option<Error> {
-        let gate = self.manager.receive_gate.get()?;
-        let head = Cid::try_from(message.cid.as_ref()).ok()?;
-        verify_replication_block_cid(&head, &message.block).ok()?;
-        let refusal = gate
-            .refusal(&message.collection_id, &message.doc_id, &message.block)
-            .await?;
-        match refusal {
-            ArrivalRefusal::UnsignedUnderPolicy => {
-                self.manager
-                    .diagnostics()
-                    .record_unsigned_document_refused();
-                tracing::debug!(
-                    head = %head,
-                    doc_id = %message.doc_id,
-                    collection_id = %message.collection_id,
-                    "Pushed unsigned document of a collection under a policy refused"
-                );
-                Some(Error::UnsignedDocumentRefused {
-                    collection_id: message.collection_id.clone(),
-                    doc_id: message.doc_id.clone(),
-                })
-            }
-        }
+        arrival_refusal(&self.manager, message).await
     }
 
     /// The check on a push as it arrives, on its head and this node's
@@ -75,35 +110,7 @@ where
     /// nothing fetched. A head whose bytes do not match its CID goes on, so
     /// the ingest refuses it as before.
     pub(super) async fn gate_arrival(&self, message: &PushLogBroadcast) -> bool {
-        let Some(gate) = self.manager.receive_gate.get() else {
-            return true;
-        };
-        let Ok(head) = Cid::try_from(message.cid.as_ref()) else {
-            return true;
-        };
-        if verify_replication_block_cid(&head, &message.block).is_err() {
-            return true;
-        }
-        let stored = StoredBlocks(self.manager.blockstore().as_ref());
-        if gate
-            .allows(
-                &message.collection_id,
-                &message.doc_id,
-                &message.block,
-                &stored,
-            )
-            .await
-        {
-            return true;
-        }
-        tracing::debug!(
-            head = %head,
-            doc_id = %message.doc_id,
-            collection_id = %message.collection_id,
-            "Pushed document refused before anything was fetched"
-        );
-        self.manager.diagnostics.record_receive_gate_refusal();
-        false
+        gate_arrival(&self.manager, message).await
     }
 
     /// The check on a CAR fetched for `root`, before its blocks are
@@ -117,7 +124,7 @@ where
         let Some(pending) = self.manager.pending_dag_snapshot(root) else {
             return true;
         };
-        let stored = StoredBlocks(self.manager.blockstore().as_ref());
+        let stored = StoredBlocks(self.manager.blockstore().inner().as_ref());
         let car = CarBlocks::new(
             blocks
                 .iter()

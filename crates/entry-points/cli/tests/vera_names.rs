@@ -223,7 +223,7 @@ fn cli_rejects_a_trust_period_below_the_floor() {
     let configured = load(None, None);
     assert!(configured.status.success(), "{:?}", configured);
     let parsed: Config =
-        serde_yaml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        serde_saphyr::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
     assert_eq!(parsed.acp.vera_trust_period, 45);
 
     let invalid_flag = load(Some("0"), None);

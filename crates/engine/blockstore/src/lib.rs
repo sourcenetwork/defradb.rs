@@ -38,10 +38,12 @@
 //! let verified_data = blockstore.get(&cid).await?; // Will verify hash
 //! ```
 
+mod dyn_blockstore;
 mod error;
 mod traits;
 mod verify;
 
+pub use dyn_blockstore::DynBlockstore;
 pub use error::{Error, Result};
 pub use traits::Blockstore;
 pub use verify::{verify_block_cid, verify_dag_block_cid, verify_replication_block_cid};
@@ -59,6 +61,24 @@ use storage::stores::blockstore::BlockstoreTxn;
 use storage::stores::BlockWrite;
 use storage::stores::Blockstore as InternalBlockstore;
 use tracing::instrument;
+
+/// Runs `$body` on `$pool` on native; on wasm the browser page thread is the
+/// single worker so it runs in place.
+macro_rules! run_on_pool {
+    ($pool:expr, $body:expr) => {{
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            workers::run_on($pool, workers::Target::LeastLoaded, move || $body)
+                .await
+                .map_err(pool_error)?
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = $pool;
+            $body.await
+        }
+    }};
+}
 
 /// DefraDB blockstore implementation
 ///
@@ -117,43 +137,13 @@ impl DefraBlockstore {
         self
     }
 
-    /// Runs `call` with the store on the pool the blockstore is placed on: in
-    /// place on a worker, or without a pool.
-    #[cfg(not(target_arch = "wasm32"))]
-    async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
-    where
-        F: BlockstoreCall<Fut> + Send + 'static,
-        Fut: std::future::Future<Output = Result<T>> + 'static,
-        T: Send + 'static,
-    {
-        let store = self.store.clone();
-        workers::run_on(
-            self.pool.as_ref(),
-            workers::Target::LeastLoaded,
-            move || call(store),
-        )
-        .await
-        .map_err(|error| Error::Internal(error.report("block store call").to_string()))?
-    }
-
-    /// A browser's one worker is the page's thread: the call runs in place.
-    #[cfg(target_arch = "wasm32")]
-    async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
-    where
-        F: BlockstoreCall<Fut>,
-        Fut: std::future::Future<Output = Result<T>>,
-    {
-        call(self.store.clone()).await
-    }
-
     /// Writes `writes` in one engine transaction, on the pool.
     async fn write(&self, writes: Vec<BlockWrite>) -> Result<()> {
-        let retry = self.retry;
-        self.on_pool(move |store| async move {
+        let (store, retry) = (self.store.clone(), self.retry);
+        run_on_pool!(self.pool.as_ref(), async move {
             store.write_blocks(retry, writes).await?;
             Ok(())
         })
-        .await
     }
 
     /// Re-run a conflicting block write up to `max_txn_retries` times, the
@@ -223,13 +213,11 @@ impl DefraBlockstore {
 impl Blockstore for DefraBlockstore {
     #[instrument(level = "trace", skip(self))]
     async fn get(&self, cid: &Cid) -> Result<Option<Bytes>> {
-        let at = *cid;
-        let result = self
-            .on_pool(move |store| async move {
-                let txn = store.new_txn(true).await?;
-                Ok(block_txn(&*txn)?.get_block(&at).await?)
-            })
-            .await?;
+        let (store, at) = (self.store.clone(), *cid);
+        let result = run_on_pool!(self.pool.as_ref(), async move {
+            let txn = store.new_txn(true).await?;
+            Ok::<_, Error>(block_txn(&*txn)?.get_block(&at).await?)
+        })?;
 
         if self.rehash.load(Ordering::Acquire) {
             if let Some(ref data) = result {
@@ -264,20 +252,19 @@ impl Blockstore for DefraBlockstore {
     }
 
     async fn has(&self, cid: &Cid) -> Result<bool> {
-        let at = *cid;
-        self.on_pool(move |store| async move {
+        let (store, at) = (self.store.clone(), *cid);
+        run_on_pool!(self.pool.as_ref(), async move {
             let txn = store.new_txn(true).await?;
             Ok(block_txn(&*txn)?.has_block(&at).await?)
         })
-        .await
     }
 
     async fn has_many(&self, cids: &[Cid]) -> Result<Vec<bool>> {
         if cids.is_empty() {
             return Ok(Vec::new());
         }
-        let cids = cids.to_vec();
-        self.on_pool(move |store| async move {
+        let (store, cids) = (self.store.clone(), cids.to_vec());
+        run_on_pool!(self.pool.as_ref(), async move {
             let txn = store.new_txn(true).await?;
             let bs_txn = block_txn(&*txn)?;
             let mut present = Vec::with_capacity(cids.len());
@@ -286,7 +273,6 @@ impl Blockstore for DefraBlockstore {
             }
             Ok(present)
         })
-        .await
     }
 
     async fn delete(&self, cid: &Cid) -> Result<()> {
@@ -294,17 +280,16 @@ impl Blockstore for DefraBlockstore {
     }
 
     async fn get_size(&self, cid: &Cid) -> Result<Option<usize>> {
-        let block_key = BlockstoreKey::new(*cid);
-        self.on_pool(move |store| async move {
+        let (store, block_key) = (self.store.clone(), BlockstoreKey::new(*cid));
+        run_on_pool!(self.pool.as_ref(), async move {
             let txn = store.new_txn(true).await?;
             Ok(txn.get_size(&block_key.bytes()).await?)
         })
-        .await
     }
 
     async fn all_cids(&self) -> Result<Vec<Cid>> {
-        self.on_pool(|store| async move { all_cids(&store).await })
-            .await
+        let store = self.store.clone();
+        run_on_pool!(self.pool.as_ref(), async move { all_cids(&store).await })
     }
 
     fn hash_on_read(&self, enabled: bool) {
@@ -312,8 +297,8 @@ impl Blockstore for DefraBlockstore {
     }
 
     async fn is_merged(&self, cid: &Cid) -> Result<bool> {
-        let at = *cid;
-        self.on_pool(move |store| async move {
+        let (store, at) = (self.store.clone(), *cid);
+        run_on_pool!(self.pool.as_ref(), async move {
             let txn = store.new_txn(true).await?;
             let bs_txn = block_txn(&*txn)?;
             if !bs_txn.has_block(&at).await? {
@@ -321,7 +306,6 @@ impl Blockstore for DefraBlockstore {
             }
             Ok(bs_txn.is_merged(&at).await?)
         })
-        .await
     }
 
     async fn mark_as_merged(&self, cid: &Cid) -> Result<()> {
@@ -337,11 +321,11 @@ impl Blockstore for DefraBlockstore {
     }
 
     async fn get_unmerged(&self) -> Result<Vec<Cid>> {
-        self.on_pool(|store| async move {
+        let store = self.store.clone();
+        run_on_pool!(self.pool.as_ref(), async move {
             let txn = store.new_txn(true).await?;
             Ok(block_txn(&*txn)?.get_unmerged_cids().await?)
         })
-        .await
     }
 }
 
@@ -384,13 +368,11 @@ async fn all_cids(store: &InternalBlockstore) -> Result<Vec<Cid>> {
     Ok(cids)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn pool_error(error: workers::Error) -> Error {
+    Error::Internal(error.report("block store call").to_string())
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "placed_tests.rs"]
 mod placed_tests;
-
-trait BlockstoreCall<Output>: FnOnce(InternalBlockstore) -> Output {}
-
-impl<Call, Output> BlockstoreCall<Output> for Call where
-    Call: FnOnce(InternalBlockstore) -> Output + ?Sized
-{
-}

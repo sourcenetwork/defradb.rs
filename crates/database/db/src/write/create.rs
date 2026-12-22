@@ -271,9 +271,16 @@ pub(crate) async fn persist(
     context: &RequestContext,
     inputs: Option<&PreparedInputMemo>,
 ) -> query::error::Result<Created> {
-    db.validate_downsample_write(stores.datastore, stores.systemstore, collection, doc, None)
-        .await
-        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    db.validate_downsample_write(
+        stores.datastore,
+        stores.systemstore,
+        collection,
+        doc,
+        None,
+        stores.staged_downsamples,
+    )
+    .await
+    .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
     let proof_orders = if collection.schema().proof_history {
         if context.batch_session().is_some() {
             return Err(query::error::QueryError::execution(

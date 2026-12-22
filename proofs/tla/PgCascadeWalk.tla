@@ -1,7 +1,7 @@
 -------------------------- MODULE PgCascadeWalk --------------------------
 \* Deleting one row may lead back to it, or two paths may reach the same child.
-\* Keep a list of delete requests. Start with the user's request and add each
-\* new table and selection once, even when paths form a cycle. A null key
+\* Each entry models a logical key, not a wire request. Rust batches new
+\* keys from the same reference into one _in selection. A null key
 \* and a key from outside the user's selection must never add work. A child
 \* failure must reach the user. The transaction model covers only the
 \* autocommit branch of handle_delete_with_cascade, not a caller's explicit

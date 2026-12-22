@@ -224,18 +224,12 @@ fn acting(value: &str) -> RequestContext {
 }
 
 /// A node handle over `store`, with NAC owned by [`OWNER`].
-async fn node_over<S>(store: Arc<S>) -> (Arc<DB>, Arc<NacManager<S>>)
-where
-    S: ZanzibarStore + 'static,
-{
+async fn node_over(store: Arc<dyn ZanzibarStore>) -> (Arc<DB>, Arc<NacManager>) {
     node_with(store, NacConfig::new().with_enabled()).await
 }
 
 /// [`node_over`] with `config`.
-async fn node_with<S>(store: Arc<S>, config: NacConfig) -> (Arc<DB>, Arc<NacManager<S>>)
-where
-    S: ZanzibarStore + 'static,
-{
+async fn node_with(store: Arc<dyn ZanzibarStore>, config: NacConfig) -> (Arc<DB>, Arc<NacManager>) {
     let nac = Arc::new(NacManager::new(store, config));
     nac.initialize(Some(&did(OWNER))).await.unwrap();
     let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
@@ -462,9 +456,9 @@ impl<CallbackImplementation> NacRace for CallbackImplementation where
 {
 }
 
-trait PrepareNacRace: AsyncFnOnce(&DB, &NacManager<PersistentZanzibarStore>) {}
+trait PrepareNacRace: AsyncFnOnce(&DB, &NacManager) {}
 
 impl<CallbackImplementation> PrepareNacRace for CallbackImplementation where
-    CallbackImplementation: AsyncFnOnce(&DB, &NacManager<PersistentZanzibarStore>) + ?Sized
+    CallbackImplementation: AsyncFnOnce(&DB, &NacManager) + ?Sized
 {
 }

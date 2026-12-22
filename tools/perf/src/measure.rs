@@ -166,19 +166,29 @@ pub struct Allocs {
     pub peak_live_bytes: usize,
 }
 
+/// The live heap when the counters were last reset, the floor a phase's
+/// peak is measured above.
+static BASE_LIVE: AtomicUsize = AtomicUsize::new(0);
+
 pub fn reset() {
     ALLOCS.store(0, Ordering::SeqCst);
     BYTES.store(0, Ordering::SeqCst);
-    PEAK_LIVE.store(LIVE.load(Ordering::SeqCst), Ordering::SeqCst);
+    let live = LIVE.load(Ordering::SeqCst);
+    BASE_LIVE.store(live, Ordering::SeqCst);
+    PEAK_LIVE.store(live, Ordering::SeqCst);
 }
 
+/// The counters since [`reset`]. `peak_live_bytes` is the most heap live
+/// above what was live at the reset, so it is the peak itself: subtracting
+/// the live heap now would understate it by whatever the phase still
+/// retained when it was sampled.
 pub fn taken() -> Allocs {
     Allocs {
         count: ALLOCS.load(Ordering::SeqCst),
         bytes: BYTES.load(Ordering::SeqCst),
         peak_live_bytes: PEAK_LIVE
             .load(Ordering::SeqCst)
-            .saturating_sub(LIVE.load(Ordering::SeqCst)),
+            .saturating_sub(BASE_LIVE.load(Ordering::SeqCst)),
     }
 }
 

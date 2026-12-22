@@ -90,7 +90,11 @@ pub use external::{
 };
 pub use identity::Identity;
 pub use local::{LocalDocumentACP, MemoryAcpStore};
-pub use object_registration::{AcpObject, RegistrationFailure};
+pub use object_registration::{
+    AcpObject, AppAttemptId, RegistrationFailure, VeraRegistrationReceipt, ViewJournalId,
+    ViewRegistrationAnswer, ViewRegistrationAttempt, ViewRegistrationDispatch,
+    ViewRegistrationHandoff, ViewRegistrationLookup, ViewRegistrationPermit,
+};
 pub use outbox::{
     InFlight, NewOwedChange, OwedAuthority, OwedAuthorityKind, OwedChange, OwedChanges, OwedCount,
     OwedDenial, OwedDenials, OwedEntry, OwedFilter, OwedHold, OwedJournal, OwedOp, OwedOutcome,
@@ -137,6 +141,7 @@ pub use ::zanzibar::{
 // Re-export NAC types
 pub use nac::{
     create_node_policy, is_valid_nac_relation, validate_node_policy, NacStatus, NodeACP,
-    NodeAcpOperations, NodePermission, ADMIN_RELATION as NAC_ADMIN_RELATION, NODE_OBJECT_ID,
-    NODE_POLICY_ID, NODE_RESOURCE_NAME, OWNER_RELATION as NAC_OWNER_RELATION, VALID_NAC_RELATIONS,
+    NodeAcpOperations, NodePermission, TransactionNodeACP, ADMIN_RELATION as NAC_ADMIN_RELATION,
+    NODE_OBJECT_ID, NODE_POLICY_ID, NODE_RESOURCE_NAME, OWNER_RELATION as NAC_OWNER_RELATION,
+    VALID_NAC_RELATIONS,
 };

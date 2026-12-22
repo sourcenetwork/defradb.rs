@@ -16,10 +16,7 @@ use defra_core::block::FieldDelta;
 
 use super::field::FieldMergeResult;
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Merge the block `cid` of the causal `field` into its stored value, and
     /// write the result as the field's part of the document value. A block
     /// already among the field's heads changes nothing; a block merged before
@@ -363,10 +360,7 @@ where
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Whether `critical` is critical under `tips`, checked apart from the
     /// walk in [`critical_block`](Self::critical_block).
     async fn is_critical(

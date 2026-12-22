@@ -7,13 +7,9 @@ use super::cache::{CheckCache, NodeId, NodeTrail};
 use super::{EvaluationStep, EvaluationTrace, PermissionEngine, StepResult};
 use crate::error::{Error, Result};
 use crate::expression::RelationExpression;
-use crate::store::ZanzibarStore;
 use crate::types::Subject;
 
-impl<S> PermissionEngine<S>
-where
-    S: ZanzibarStore + ?Sized,
-{
+impl PermissionEngine {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_expr_with_trace<'a>(
         &'a self,

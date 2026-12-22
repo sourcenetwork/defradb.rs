@@ -18,10 +18,7 @@ use crate::message::PushLogBroadcast;
 use crate::sync::manager::events::SyncEvent;
 use crate::sync::pending_store::{record_footprint, Admission, PersistedPendingDag, Registration};
 
-impl<B> SyncManager<B>
-where
-    B: Blockstore + 'static,
-{
+impl SyncManager {
     /// Keep a refused gossip head as a durable-only pending record, owned by
     /// `origin` for recovery. Past a byte budget, with no durable store, or
     /// when a quarantined root would need a new paid admission, the head is

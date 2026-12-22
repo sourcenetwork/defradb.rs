@@ -16,9 +16,9 @@ use pgwire::messages::extendedquery::{Bind, BindComplete};
 use pgwire::messages::PgWireBackendMessage;
 use tracing::debug;
 
+use crate::bridge::dml::{describe_target, DescribeTarget};
 use crate::bridge::{
-    count_params, extract_table_from_statement, first_statement, is_select_or_returning,
-    is_system_catalog_query, is_transaction_control, substitute_params,
+    count_params, is_system_catalog_query, is_transaction_control, substitute_params,
 };
 use crate::encode;
 use crate::PgCompatError;
@@ -158,7 +158,7 @@ impl ExtendedQueryHandler for DefraQueryHandler {
 
     async fn do_describe_statement<C>(
         &self,
-        _client: &mut C,
+        client: &mut C,
         target: &StoredStatement<Self::Statement>,
     ) -> PgWireResult<DescribeStatementResponse>
     where
@@ -167,24 +167,17 @@ impl ExtendedQueryHandler for DefraQueryHandler {
         C::Error: Debug,
         PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
     {
+        self.check_session(client)?;
         let sql = &target.statement.sql;
         let param_types = self.parser.get_parameter_types(&target.statement)?;
 
-        if is_transaction_control(sql) {
-            return Ok(DescribeStatementResponse::new(param_types, vec![]));
-        }
-
-        if !is_select_or_returning(sql) && !is_system_catalog_query(sql) {
-            return Ok(DescribeStatementResponse::new(param_types, vec![]));
-        }
-
-        let fields = self.build_field_infos_for_describe(sql).await?;
+        let fields = self.build_field_infos_for_describe(client, sql).await?;
         Ok(DescribeStatementResponse::new(param_types, fields))
     }
 
     async fn do_describe_portal<C>(
         &self,
-        _client: &mut C,
+        client: &mut C,
         target: &Portal<Self::Statement>,
     ) -> PgWireResult<DescribePortalResponse>
     where
@@ -193,39 +186,58 @@ impl ExtendedQueryHandler for DefraQueryHandler {
         C::Error: Debug,
         PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
     {
+        self.check_session(client)?;
         let sql = &target.statement.statement.sql;
 
         if is_transaction_control(sql) {
             return Ok(DescribePortalResponse::new(vec![]));
         }
 
-        if !is_select_or_returning(sql) && !is_system_catalog_query(sql) {
-            return Ok(DescribePortalResponse::new(vec![]));
+        // Use the same concrete values as Execute, never statement placeholders.
+        let bound;
+        let sql = if target.parameters.is_empty() {
+            sql.as_str()
+        } else {
+            bound = substitute_params(sql, &extract_params(target));
+            &bound
+        };
+        if is_system_catalog_query(&target.statement.statement.sql) {
+            let fields = match crate::bridge::catalog_classification(sql) {
+                crate::bridge::CatalogStatement::Planned(plan) => encode::catalog_fields(&plan),
+                _ => vec![],
+            };
+            return Ok(DescribePortalResponse::new(fields));
         }
-
-        let fields = self.build_field_infos_for_describe(sql).await?;
+        let fields = self.build_field_infos_for_describe(client, sql).await?;
         Ok(DescribePortalResponse::new(fields))
     }
 }
 
 impl DefraQueryHandler {
-    pub(super) async fn build_field_infos_for_describe(
+    pub(super) async fn build_field_infos_for_describe<C>(
         &self,
+        client: &C,
         sql: &str,
-    ) -> PgWireResult<Vec<FieldInfo>> {
+    ) -> PgWireResult<Vec<FieldInfo>>
+    where
+        C: ClientInfo + Sync,
+    {
+        if is_transaction_control(sql) {
+            return Ok(vec![]);
+        }
         if is_system_catalog_query(sql) {
             return Ok(encode::describe_system_catalog(sql));
         }
 
-        let statement = first_statement(sql);
-        if let Some(sqlparser::ast::Statement::Query(query)) = &statement {
-            if let Some(select) = crate::bridge::join::joined_select(query.body.as_ref()) {
-                return self.describe_join(select).await;
+        let table_name = match describe_target(sql).map_err(super::translation_error)? {
+            DescribeTarget::NoData => return Ok(vec![]),
+            DescribeTarget::Synthetic => return Ok(encode::describe_synthetic_query(sql)),
+            DescribeTarget::Table(name) => name,
+            DescribeTarget::Join(plan) => {
+                let txn_id = client.metadata().get(super::TXN_ID_KEY).map(String::as_str);
+                let caller = super::auth::session_caller(client);
+                return self.describe_join(plan, txn_id, caller.as_ref()).await;
             }
-        }
-        let table_name = match statement.as_ref().and_then(extract_table_from_statement) {
-            Some(name) => name,
-            None => return Ok(encode::describe_synthetic_query(sql)),
         };
 
         let collection = match self.collections.get_collection(&table_name).await {

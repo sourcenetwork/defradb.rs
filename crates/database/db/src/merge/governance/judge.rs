@@ -1,3 +1,4 @@
+use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::{Block, CompositeDeltaPayload, CrdtDelta, IMMUTABLE_LINK_NAME};
 use defra_core::merge::{BlockMetadata, MergeBlock, MergeOutcome};
@@ -38,10 +39,7 @@ pub(crate) fn block_link_keys(block: &Block) -> impl Iterator<Item = WaitKey> + 
         .map(|link| WaitKey::Block(link.link))
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     pub(crate) fn is_governed(&self, collection: &CollectionVersion) -> bool {
         self.db
             .merge_governance()
@@ -281,7 +279,8 @@ where
                 if data.is_empty() {
                     continue;
                 }
-                let Ok(value) = ciborium::from_reader::<NormalValue, _>(data.as_slice()) else {
+                let Ok(value) = ciborium::from_reader::<NormalValue, _>(&mut data.as_slice())
+                else {
                     continue;
                 };
                 keys.push(

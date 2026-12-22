@@ -273,6 +273,9 @@ impl FieldCrdt for LwwField {
         if reader.is_empty() {
             return Some(NormalValue::Null);
         }
+        if let Some(floats) = decode_f64_array(reader) {
+            return Some(NormalValue::Float64Array(floats));
+        }
         let value = ciborium::from_reader(&mut reader).ok()?;
         if !reader.is_empty() {
             return None;
@@ -317,5 +320,169 @@ impl FieldCrdt for LwwField {
 
     fn folds_exactly(&self, _state: Part<'_>) -> bool {
         true
+    }
+}
+
+/// A non-empty CBOR array whose items are all half-, single- or double-precision
+/// floats, read straight into a `Vec<f64>`: the layout of an embedding (a
+/// `Float32` field stores each value in the narrowest width that holds it
+/// exactly, so `0.0`, `-0.0`, `0.5`, `1.0` and `2.0` are 3-byte binary16 items
+/// and most others are 5-byte binary32 items). The generic path builds a
+/// `ciborium::Value` per item, then a `Vec<Option<f64>>`, then this; the result
+/// is the same `Float64Array`. Anything else (nulls, integers, trailing bytes)
+/// is left to the generic path.
+fn decode_f64_array(bytes: &[u8]) -> Option<Vec<f64>> {
+    let (&head, mut rest) = bytes.split_first()?;
+    if head >> 5 != 4 {
+        return None;
+    }
+    let len = match head & 0x1f {
+        len @ 0..=23 => usize::from(len),
+        24 => {
+            let (&len, tail) = rest.split_first()?;
+            rest = tail;
+            usize::from(len)
+        }
+        25 => {
+            let (len, tail) = rest.split_at_checked(2)?;
+            rest = tail;
+            usize::from(u16::from_be_bytes(len.try_into().ok()?))
+        }
+        26 => {
+            let (len, tail) = rest.split_at_checked(4)?;
+            rest = tail;
+            u32::from_be_bytes(len.try_into().ok()?) as usize
+        }
+        _ => return None,
+    };
+    // Every item is at least three bytes, so a length the bytes cannot hold is
+    // refused before anything is allocated for it.
+    if len == 0 || rest.len() / 3 < len {
+        return None;
+    }
+    let mut floats = Vec::with_capacity(len);
+    for _ in 0..len {
+        let (&tag, tail) = rest.split_first()?;
+        match tag {
+            0xf9 => {
+                let (bits, tail) = tail.split_at_checked(2)?;
+                floats.push(f64::from(half::f16::from_be_bytes(bits.try_into().ok()?)));
+                rest = tail;
+            }
+            0xfa => {
+                let (bits, tail) = tail.split_at_checked(4)?;
+                floats.push(f64::from(f32::from_be_bytes(bits.try_into().ok()?)));
+                rest = tail;
+            }
+            0xfb => {
+                let (bits, tail) = tail.split_at_checked(8)?;
+                floats.push(f64::from_be_bytes(bits.try_into().ok()?));
+                rest = tail;
+            }
+            _ => return None,
+        }
+    }
+    rest.is_empty().then_some(floats)
+}
+
+#[cfg(test)]
+mod f64_array_fast_path_tests {
+    use super::decode_f64_array;
+    use document::encoding::cbor_to_normal_value;
+
+    fn generic(bytes: &[u8]) -> Option<document::NormalValue> {
+        let value: ciborium::Value = ciborium::from_reader(bytes).ok()?;
+        cbor_to_normal_value(value).ok()
+    }
+
+    /// An array header for `len` items, then the items: single-precision for
+    /// even indexes, double for odd ones, as a mixed-width embedding stores them.
+    fn mixed_width_array(len: usize) -> Vec<u8> {
+        let mut bytes = match len {
+            0..=23 => vec![0x80 | len as u8],
+            24..=255 => vec![0x98, len as u8],
+            256..=65535 => [vec![0x99], (len as u16).to_be_bytes().to_vec()].concat(),
+            _ => [vec![0x9a], (len as u32).to_be_bytes().to_vec()].concat(),
+        };
+        for i in 0..len {
+            let value = i as f32 * 0.37 - 5.0;
+            if i % 2 == 0 {
+                bytes.push(0xfa);
+                bytes.extend_from_slice(&value.to_be_bytes());
+            } else {
+                bytes.push(0xfb);
+                bytes.extend_from_slice(&(f64::from(value) * 1.000_000_1).to_be_bytes());
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn fast_path_matches_the_generic_decoder_for_every_header_width() {
+        for len in [1usize, 23, 24, 255, 256, 768, 70_000] {
+            let bytes = mixed_width_array(len);
+            let fast = decode_f64_array(&bytes).expect("all-float array takes the fast path");
+            assert_eq!(
+                generic(&bytes),
+                Some(document::NormalValue::Float64Array(fast)),
+                "len {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn half_float_arrays_take_the_fast_path() {
+        let values = [0.0_f32, -0.0, 0.5, 1.0, 2.0, -1.5, 0.1];
+        let mut bytes = vec![0x80 | values.len() as u8];
+        for value in values {
+            let bits = half::f16::from_f32(value).to_be_bytes();
+            bytes.push(0xf9);
+            bytes.extend_from_slice(&bits);
+        }
+        // `0.1` is not binary16-exact: half widening matches the generic path.
+        let fast = decode_f64_array(&bytes).expect("half-float array takes the fast path");
+        assert_eq!(
+            generic(&bytes),
+            Some(document::NormalValue::Float64Array(fast))
+        );
+    }
+
+    #[test]
+    fn a_stored_float32_vector_with_zeroes_takes_the_fast_path() {
+        let value =
+            document::encoding::normal_value_to_cbor(&document::NormalValue::Float32Array(vec![
+                0.1, 0.0, 0.0,
+            ]))
+            .unwrap();
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&value, &mut bytes).unwrap();
+        // The zeroes are binary16 and the decimal is binary32.
+        assert_eq!(
+            bytes,
+            vec![0x83, 0xfa, 0x3d, 0xcc, 0xcc, 0xcd, 0xf9, 0x00, 0x00, 0xf9, 0x00, 0x00]
+        );
+        let fast = decode_f64_array(&bytes).expect("mixed half-float array takes the fast path");
+        assert_eq!(fast, vec![f64::from(0.1_f32), 0.0, 0.0]);
+        assert_eq!(
+            generic(&bytes),
+            Some(document::NormalValue::Float64Array(fast))
+        );
+    }
+
+    #[test]
+    fn anything_else_is_left_to_the_generic_decoder() {
+        // null item, integer item, empty array, trailing byte, and a header
+        // promising more items than there are bytes.
+        let with_null = [vec![0x82, 0xfa], 1.5f32.to_be_bytes().to_vec(), vec![0xf6]].concat();
+        let with_int = [vec![0x82, 0xfa], 1.5f32.to_be_bytes().to_vec(), vec![0x02]].concat();
+        let empty = vec![0x80];
+        let mut trailing = mixed_width_array(3);
+        trailing.push(0);
+        let mut truncated = mixed_width_array(3);
+        truncated[0] = 0x84;
+        let huge = vec![0x9a, 0xff, 0xff, 0xff, 0xff, 0xf9, 0, 0];
+        for bytes in [&with_null, &with_int, &empty, &trailing, &truncated, &huge] {
+            assert_eq!(decode_f64_array(bytes), None);
+        }
     }
 }

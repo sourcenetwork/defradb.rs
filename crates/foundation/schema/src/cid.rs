@@ -32,14 +32,8 @@ pub struct BlockWithCid {
 /// whose history is verifiable when another's is not, is a different
 /// collection.
 ///
-/// A schema opts into carrying them by declaring a governance root. Without
-/// one, only the document history profile and `@chunk` settings reach the delta, and every
-/// identity is byte-identical to what it was before any of this existed,
-/// whatever `@immutable`, `@policy(relation:)` or `@branchable` the schema
-/// carries. The gate is the root because identity is
-/// derived from the schema: an opt-in that lived in node configuration would
-/// let two nodes running the same schema disagree about what a collection is,
-/// which is the failure the commitment exists to rule out.
+/// Branchability, proof history and chunk settings affect identity without a
+/// governance root. Policy and immutability commitments require one.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Commitments<'a> {
     /// The governance root claiming the collection, from `@governed`.
@@ -52,8 +46,8 @@ pub struct Commitments<'a> {
     ///
     /// **Version ID only.** The collection ID derivation leaves this unset, so
     /// attaching or amending a policy mints a new version without changing
-    /// which collection it is. Like the rest, it reaches the delta only for a
-    /// governed collection.
+    /// which collection it is. Like the rest but branchability, it reaches the
+    /// delta only for a governed collection.
     pub policy_cid: Option<Cid>,
     /// The `@chunk` settings. They reach the delta governed or not, because
     /// they decide how every node cuts the text.
@@ -231,13 +225,16 @@ pub fn generate_collection_cid_with_priority_and_heads(
     generate_collection_cid_governed(name, field_cids, priority, heads, Commitments::default())
 }
 
-/// Generate a collection CID, hashing in the governance root when there is one.
+/// Generate a collection CID, hashing in what the schema commits to.
 ///
-/// `None` builds exactly the delta this function built before governance
-/// existed, so an ungoverned collection keeps its CID byte for byte. A root
-/// changes the delta and so the identity: the same schema under two roots is
-/// two collections, and a node that does not know the root is not a replica
-/// of either.
+/// A root writes itself into the delta and so moves the identity: the same
+/// schema under two roots is two collections, and a node that does not know
+/// the root is not a replica of either. With no root and no `@branchable`, the
+/// delta is exactly what it was before any of this existed, so a collection
+/// nobody declared branchable keeps its CID byte for byte. `@branchable` is
+/// written either way: it decides how a peer that learns the collection from
+/// its definition block alone must replicate and store it (see
+/// [`Commitments`]).
 pub fn generate_collection_cid_governed(
     name: &str,
     field_cids: &[Cid],
@@ -306,11 +303,10 @@ pub fn generate_collection_cid_full_with_query(
     generate_block_cid(&block)
 }
 
-/// Helper to build a CollectionDefinitionDeltaPayload with optional fields.
 /// Build the delta a collection's identity is a CID over.
 ///
-/// Governance-specific commitments require a governance root. Chunk
-/// settings and an explicit proof history profile affect identity independently.
+/// Branchability, proof history and chunk settings affect identity without a
+/// governance root. Policy and immutability commitments require one.
 fn build_collection_delta(
     name: Option<&str>,
     priority: u64,
@@ -331,11 +327,14 @@ fn build_collection_delta(
     }
     if let Some(root) = commitments.governance_root {
         delta = delta.with_governance_root(root);
-        delta = delta.with_branchable(commitments.is_branchable);
         if let Some(policy) = commitments.policy_cid {
             delta = delta.with_policy_cid(policy);
         }
     }
+    // Outside the gate: a peer that holds only this block cannot otherwise
+    // tell a branchable collection from a flat one, and would replicate and
+    // store it as flat.
+    delta = delta.with_branchable(commitments.is_branchable);
     // Sorted, so the order fields appear in the SDL doesn't change the identity.
     let mut chunked: Vec<ChunkedFieldDelta> = commitments
         .chunked_fields
@@ -500,6 +499,9 @@ fn field_to_delta_with_priority(
         .with_crdt(field.crdt_type.to_u8())
         .with_immutable(governed && field.immutable)
         .with_policy_relation(field.policy_relation.clone().filter(|_| governed));
+    if let Some(ref pieces) = field.pieces {
+        delta = delta.with_pieces(pieces.into());
+    }
     if let Some(name) = field.crdt_type.custom_name() {
         delta = delta.with_custom_crdt(name.as_str());
     }

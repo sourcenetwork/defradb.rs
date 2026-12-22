@@ -21,7 +21,7 @@ fn tampered(bytes: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn open_coordinator() -> SyncCoordinator<TestBlockstore, NoopTransport> {
+fn open_coordinator() -> SyncCoordinator {
     let (coordinator, _events) = create_test_coordinator(
         AccessMode::Open,
         Arc::new(ReplicatorRegistry::new()),
@@ -30,7 +30,7 @@ fn open_coordinator() -> SyncCoordinator<TestBlockstore, NoopTransport> {
     coordinator
 }
 
-fn push_of(cid: Cid, block: Vec<u8>) -> TransportEvent<usize> {
+fn push_of(cid: Cid, block: Vec<u8>) -> TransportEvent {
     TransportEvent::TwoStreamRequest {
         peer_id: random_peer_id(),
         request: PushLogRequest::new(
@@ -46,7 +46,7 @@ fn push_of(cid: Cid, block: Vec<u8>) -> TransportEvent<usize> {
     }
 }
 
-async fn holds(coordinator: &SyncCoordinator<TestBlockstore, NoopTransport>, cid: &Cid) -> bool {
+async fn holds(coordinator: &SyncCoordinator, cid: &Cid) -> bool {
     coordinator.manager().blockstore().has(cid).await.unwrap()
 }
 

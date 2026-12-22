@@ -55,9 +55,18 @@ pub(crate) struct DagFetchContext {
     discovered_prefix: usize,
     /// The tracker a fetch looks providers up in, when its caller has one.
     peer_state: Option<Arc<crate::sync::peer_state::PeerStateTracker>>,
-    /// Merged blocks of this document held here, named to providers so
-    /// they leave out history this node already holds.
+    /// Blocks of this document held here with their whole closures, named to
+    /// providers so they leave out history this node already holds.
     haves: Vec<Cid>,
+    /// Blocks of this document held here without their whole closures,
+    /// named so providers walk through them without sending them.
+    present: Vec<Cid>,
+    /// Once a root-named reply lands Complete or Partial, later requests of
+    /// this fetch ask for the missing frontier at a cut instead: a capped
+    /// root-named reply would make them traverse the same prefix again. A
+    /// shed, deferred, size-limited or failed window leaves the flag clear so
+    /// the retry or next provider can still name the root.
+    rooted_frontier_only: bool,
 }
 
 impl DagFetchContext {
@@ -84,6 +93,8 @@ impl DagFetchContext {
             peer_state: None,
             discovered_prefix: 0,
             haves: Vec::new(),
+            present: Vec::new(),
+            rooted_frontier_only: false,
         }
     }
 
@@ -110,6 +121,31 @@ impl DagFetchContext {
 
     pub(crate) fn haves(&self) -> &[Cid] {
         &self.haves
+    }
+
+    pub(crate) fn with_held(mut self, held: crate::message::HeldCids) -> Self {
+        self.haves = held.haves;
+        self.present = held.present;
+        self
+    }
+
+    pub(crate) fn present(&self) -> &[Cid] {
+        &self.present
+    }
+
+    pub(crate) fn rooted_frontier_only(&self) -> bool {
+        self.rooted_frontier_only
+    }
+
+    pub(crate) fn set_rooted_frontier_only(&mut self) {
+        self.rooted_frontier_only = true;
+    }
+
+    pub(crate) fn held(&self) -> crate::message::HeldCids {
+        crate::message::HeldCids {
+            haves: self.haves.clone(),
+            present: self.present.clone(),
+        }
     }
 
     pub(crate) fn with_alternate_providers(mut self, providers: Vec<PeerId>) -> Self {

@@ -59,10 +59,7 @@ fn undeclared(name: &str, ctype: CType) -> FieldDescription {
     FieldDescription::new("", name, FieldKind::Scalar(ScalarKind::None), ctype)
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Merge one standalone field block within the caller's transaction,
     /// through the CRDT that wrote it. An operation on a document with no
     /// value on the block's schema version is deferred to its composite.

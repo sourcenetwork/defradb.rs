@@ -15,18 +15,13 @@ use crate::planner::index_selection::{
 };
 use crate::planner::Planner;
 use crate::query_parse::{parse_query_with_limits, ExplainType};
-use crate::txn::TransactionRegistry;
 
 use super::super::fetcher::FetcherWrapper;
 use super::super::plan;
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Execute the query with variables and return explain output with execution metrics.
     /// Format matches Go DefraDB's executeAndExplainRequest output.
     pub(crate) async fn execute_explain_with_vars(
@@ -336,6 +331,7 @@ where
                 .with_acp_registration_projection(self.acp_registration_projection.clone())
                 .with_retry_inputs(self.retry_inputs.clone())
                 .with_chunk_cut_cache(self.chunk_cuts.clone())
+                .with_cutters(self.cutters.clone())
                 .with_index_estimates(index_estimates);
             if !fts_scores.is_empty() {
                 planner = planner.with_fts_scores(fts_scores);

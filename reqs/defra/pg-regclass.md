@@ -1,11 +1,11 @@
 # `defra.pg_compat.regclass`: A primary-key lookup preserves the table literal
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["pg_compat::regclass::a_unicode_table_literal_keeps_the_catalog_session_usable", "handler::tests::regclass_preserves_the_original_table_literal"]
+- **Scenarios:** ["pg_compat::regclass::a_unicode_table_literal_keeps_the_catalog_session_usable", "bridge::tests::regclass_preserves_the_original_table_literal"]
 
 A primary-key query joining `pg_index` and `pg_attribute` matches `::regclass` regardless of ASCII case. The table name comes from a quoted literal (`'Stores'`, `E'Stores'` or `N'Stores'`), preserving case and non-ASCII characters. Parentheses and string casts such as `'Stores':: text` and `CAST('Stores' AS name)` preserve the literal on either side of the comparison. Supported types include `text`, `name`, `bpchar`, `varchar`, `char`, `character`, `char varying` and `character varying`. The lookup accepts length modifiers such as `varchar(10)` and catalog-qualified single-word names such as `pg_catalog.text`. It does not evaluate identifiers, function calls or compound expressions inside a cast.
 
-When a word immediately precedes the opening parenthesis, the lookup accepts only `SELECT`, `WHERE`, `FROM` (including `IS NOT DISTINCT FROM`), `BETWEEN`, `HAVING`, `AND`, `OR`, `ON`, `NOT`, `THEN`, `WHEN` and `ELSE` as operand boundaries. It checks that word alone and rejects any other word, including `DISTINCT` and `ALL`.
+The lookup uses the parsed equality on `pg_index.indrelid` together with the primary-index filter. A cast elsewhere does not select a table. Unsupported probes, including `IS NOT DISTINCT FROM`, `BETWEEN` and grouped `HAVING` in place of the required equality, return `0A000` rather than silently ignoring predicates and reporting keys.
 
 Text inside a comment or quoted literal does not start a cast. For example, `'Stores' /* ::regclass */ ::regclass` still names `Stores`.
 

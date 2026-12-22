@@ -16,20 +16,19 @@ use vera::checkpoint::{
     BlsSigner, CheckpointPublisher, ConsensusPublicKey, ProofClient, VeraClient,
 };
 
-#[tokio::test]
-async fn checkpoint_publication_returns_verified_evidence_on_retry() {
+#[test]
+fn checkpoint_publication_returns_verified_evidence_on_retry() {
+    workers::block_on(check_publication_retry()).unwrap();
+}
+
+async fn check_publication_retry() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().to_owned();
-    let (node, addr) = tokio::task::spawn_blocking(move || {
-        workers::block_on(super::node_serving(
-            &path,
-            EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),
-            Vec::new(),
-        ))
-        .unwrap()
-    })
-    .await
-    .unwrap();
+    let (node, addr) = super::node_serving(
+        directory.path(),
+        EmbeddedVeraActor::Secp256k1Key(vec![42; 32].into()),
+        Vec::new(),
+    )
+    .await;
     let rpc = format!("http://{addr}");
     let key = node.embedded_vera().unwrap().consensus_key();
     let trust =
@@ -43,9 +42,14 @@ async fn checkpoint_publication_returns_verified_evidence_on_retry() {
         .unwrap();
 
     let reply_dropped = Arc::new(AtomicBool::new(false));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let edge = edge::testing::edge();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy_url = format!("http://{}", listener.local_addr().unwrap());
-    let forward = reqwest::Client::new();
+    let forward = net::http::Client::builder(edge.clone())
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap();
     let proxy = Router::new().route(
         "/",
         post({
@@ -56,7 +60,7 @@ async fn checkpoint_publication_returns_verified_evidence_on_retry() {
                 let forward = forward.clone();
                 async move {
                     let response = forward
-                        .post(&rpc)
+                        .post(rpc)
                         .json(&request)
                         .send()
                         .await
@@ -75,7 +79,11 @@ async fn checkpoint_publication_returns_verified_evidence_on_retry() {
             }
         }),
     );
-    let proxy_task = tokio::spawn(async move { axum::serve(listener, proxy).await.unwrap() });
+    let proxy_task = edge.spawn(defra_http::server::serve_router(
+        listener,
+        proxy,
+        edge.clone(),
+    ));
     let client = VeraClient::new(proxy_url);
 
     let publisher = CheckpointPublisher::new("checkpoints", signer.did().into());

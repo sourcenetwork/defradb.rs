@@ -18,8 +18,8 @@ use crate::{
 };
 
 pub type PincBlockstore = blockstore::DefraBlockstore;
-pub type PincCoordinator = defra_pinc::PincSyncCoordinator<PincBlockstore>;
-pub type PincReplicationStack = db::merge::ReplicationStack<PincBlockstore, PincTransport>;
+pub type PincCoordinator = defra_pinc::PincSyncCoordinator;
+pub type PincReplicationStack = db::merge::ReplicationStack;
 
 #[cfg(feature = "kms")]
 pub trait KmsBinder: FnOnce(Arc<dyn kms::KmsService>) + Send + 'static {}
@@ -46,7 +46,7 @@ pub struct PincPeer {
     pub manage: PincManageChannel,
     /// KMS key exchange over the raw `encryption` topics.
     #[cfg(feature = "kms")]
-    pub kms_transport: Arc<p2p::kms::PubsubKeyTransport<PincTransport>>,
+    pub kms_transport: Arc<p2p::kms::PubsubKeyTransport>,
     pub local_peer_id: String,
     pub application_topics: ApplicationTopics,
     pub shutdown: PincPeerShutdown,
@@ -131,6 +131,7 @@ impl PincPeer {
         if let Some(handler) = &watermarks {
             handler.set_access(access_mode, Arc::clone(&replicators));
         }
+        let dyn_transport = p2p::DynTransport::from_transport(transport.clone());
         let endpoint_task = p2p::Completion::new(endpoint_task);
         let application_topics = ApplicationTopics::new(transport.clone());
         let local_peer_id = transport.local_peer_id().to_string();
@@ -150,7 +151,7 @@ impl PincPeer {
         }
         let (mut coordinator, sync_events) =
             match p2p::sync::SyncCoordinator::with_head_provider_and_serve_gate(
-                transport.clone(),
+                dyn_transport.clone(),
                 Arc::clone(&blockstore),
                 p2p::network::Network::on(edge.clone()),
                 sync,
@@ -195,7 +196,7 @@ impl PincPeer {
         // anonymous one is denied every policy-bound document.
         #[cfg(feature = "kms")]
         let kms_transport = match p2p::kms::PubsubKeyTransport::new(
-            transport.clone(),
+            dyn_transport.clone(),
             Arc::new(defra_pinc::PincPeerIdentityResolver::new(transport.clone())),
             edge.clone(),
         )
@@ -229,7 +230,7 @@ impl PincPeer {
         let doc_pusher_acp = Arc::new(
             DbTransportDocPusher::new(
                 Arc::clone(&database),
-                transport.clone(),
+                dyn_transport.clone(),
                 coordinator.head_hint_car_authority(),
             )
             .with_retry_schedule(retry_schedule.clone())
@@ -341,7 +342,7 @@ impl PincPeer {
             Arc::clone(&store),
             database.peerstore(),
             Arc::clone(&event_bus),
-            transport.clone(),
+            dyn_transport.clone(),
             application_topics.clone(),
             manage_hooks.clone(),
             se_correlator.clone(),
@@ -362,7 +363,7 @@ impl PincPeer {
             .set_se_repusher(se_repusher.clone());
         let retry_loop_task = crate::spawn_retry_loop(
             database.peerstore().with_retry_schedule(retry_schedule),
-            transport.clone(),
+            dyn_transport.clone(),
             Arc::clone(&doc_pusher),
             Some(se_repusher),
             &edge,
@@ -372,12 +373,12 @@ impl PincPeer {
             blockstore,
             Arc::clone(&replication.merge_handler_inner),
             Arc::clone(&database),
-            transport.clone(),
+            dyn_transport.clone(),
         );
         let restored_doc_ids = crate::restore_p2p_state(
             Arc::clone(&store),
             database.pool(),
-            &transport,
+            &dyn_transport,
             &coordinator,
             Some(&doc_pusher),
         )
@@ -410,7 +411,7 @@ impl PincPeer {
         let manage = PincManageChannel {
             hooks: manage_hooks,
             requester: Arc::new(crate::manage::client::ManageClient::new(
-                transport.clone(),
+                dyn_transport.clone(),
                 manage_correlator.clone(),
                 manage_query_correlator.clone(),
             )),
@@ -468,7 +469,7 @@ impl PincPeer {
         key: db::merge::SeKeyHandle,
     ) -> Arc<dyn query::SeQueryTransport> {
         Arc::new(db::merge::DbMergeSeQueryTransport::new(
-            self.transport.clone(),
+            self.coordinator.transport().clone(),
             self.se_correlator.clone(),
             Arc::clone(self.coordinator.replicators()),
             key,

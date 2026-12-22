@@ -289,6 +289,31 @@ pub struct FieldDefinitionDeltaPayload {
         skip_serializing_if = "Option::is_none"
     )]
     pub policy_relation: Option<String>,
+
+    /// A `Blob` field's `@pieces` settings. They decide how its content is
+    /// cut, so two nodes must not hold one field with different settings.
+    /// Skipped when absent, so a non-`Blob` field's delta keeps its bytes.
+    #[serde(rename = "pieces", default, skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<PieceSettingsDelta>,
+}
+
+/// A `Blob` field's `@pieces` settings in its field's delta.
+///
+/// The members keep the casing the definition lists them in, beside the
+/// field-delta members Go names. Sizes are KiB, the one unit the SDL, the
+/// definition and the listing state them in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PieceSettingsDelta {
+    #[serde(rename = "Cutter")]
+    pub cutter: String,
+    #[serde(rename = "Version")]
+    pub version: u32,
+    #[serde(rename = "MinKiB")]
+    pub min_kib: u32,
+    #[serde(rename = "AvgKiB")]
+    pub avg_kib: u32,
+    #[serde(rename = "MaxKiB")]
+    pub max_kib: u32,
 }
 
 /// `skip_serializing_if` for a flag whose absence means false.
@@ -309,6 +334,7 @@ impl FieldDefinitionDeltaPayload {
             relative_id: None,
             immutable: false,
             policy_relation: None,
+            pieces: None,
         }
     }
 
@@ -357,6 +383,12 @@ impl FieldDefinitionDeltaPayload {
     /// Bind the field's value to a policy relation, or leave it unbound.
     pub fn with_policy_relation(mut self, relation: Option<String>) -> Self {
         self.policy_relation = relation;
+        self
+    }
+
+    /// Set a `Blob` field's `@pieces` settings.
+    pub fn with_pieces(mut self, pieces: PieceSettingsDelta) -> Self {
+        self.pieces = Some(pieces);
         self
     }
 }
@@ -506,6 +538,21 @@ fn default_splitter_version() -> u32 {
     DEFAULT_SPLITTER_VERSION
 }
 
+/// The cutter a `@chunk` setting that names none is cut with.
+///
+/// Fixed for good, like the version: deltas made before cutters were named
+/// state none, and those were cut by the built-in text splitter.
+pub const DEFAULT_CUTTER: &str = "text";
+
+/// Whether `cutter` is the one a delta leaves unstated.
+pub fn is_default_cutter(cutter: &str) -> bool {
+    cutter == DEFAULT_CUTTER
+}
+
+fn default_cutter() -> String {
+    DEFAULT_CUTTER.to_string()
+}
+
 /// One `@chunk` field's settings in its collection's delta.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkedFieldDelta {
@@ -523,6 +570,14 @@ pub struct ChunkedFieldDelta {
         skip_serializing_if = "is_default_splitter_version"
     )]
     pub splitter_version: u32,
+    /// The cutter's name. Another cutter cuts other chunks, so it belongs in the
+    /// identity; skipped at the default, so definitions that name none keep their IDs.
+    #[serde(
+        rename = "cutter",
+        default = "default_cutter",
+        skip_serializing_if = "is_default_cutter"
+    )]
+    pub cutter: String,
 }
 
 /// A generated chunk collection's parent field in its delta.
