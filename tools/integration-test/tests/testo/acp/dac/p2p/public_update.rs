@@ -5,8 +5,8 @@
 //! signs every block it writes and refuses a write that asks for none.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDACPolicy, AddDoc, AddReplicator, NewNode, Request, UpdateDoc,
-    WaitForPeersEvents, WaitForSync,
+    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator, NewNode,
+    Request, UpdateDoc, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -129,13 +129,7 @@ fn synced(head: &str, node: &str) -> Actions {
 /// db1 with its update. `identity_seed` is `None` for an anonymous remote-DAC
 /// document and the owner's seed for a local-DAC document.
 fn replicate_update(mut actions: Vec<Actions>, identity_seed: Option<u64>) -> Vec<Actions> {
-    actions.extend([
-        AddReplicator {
-            target: "db1".into(),
-            common: on("db0"),
-            ..Default::default()
-        }
-        .into(),
+    actions.push(
         AddDoc {
             collection: "Users".into(),
             doc_map: Some(json!({ "name": "before" })),
@@ -148,7 +142,40 @@ fn replicate_update(mut actions: Vec<Actions>, identity_seed: Option<u64>) -> Ve
             ..Default::default()
         }
         .into(),
+    );
+    if identity_seed.is_some() {
+        actions.push(
+            WaitForSync {
+                doc_id: Some(Text::reference("doc")),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+        );
+        actions.push(
+            AddDACActorRelationship {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc"),
+                relation: "reader".into(),
+                target_identity_node: Some("db1".into()),
+                expected_data: json!({ "existedAlready": false }),
+                common: Common {
+                    identity_seed,
+                    ..on("db0")
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([
         synced("head0", "db0"),
+        AddReplicator {
+            target: "db1".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
         synced("head0", "db1"),
         UpdateDoc {
             collection: "Users".into(),

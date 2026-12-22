@@ -274,91 +274,82 @@ impl SyncCoordinator {
             // its authorization reads durable metadata, never the payload:
             // an ungranted peer must not be able to price a full disk read
             // and hash into every denial (#1729).
-            let meta = if granted {
-                if let Some(size) = oversized {
-                    blocks.oversized_blocks.push((cid, size));
-                    continue;
-                }
-                None
-            } else {
-                match data.as_ref() {
-                    Some(payload) => match self.classifier.classify(&cid, payload).await {
-                        BlockClass::Allow => {
-                            blocks
-                                .blocks
-                                .push((cid, data.expect("classified from its own payload")));
-                            continue;
-                        }
-                        BlockClass::Deny => {
-                            tracing::debug!(
-                                cid = %cid,
-                                peer_id = %peer_id,
-                                "CAR handler: dropping block denied by classifier"
-                            );
-                            continue;
-                        }
-                        BlockClass::Data(meta) => Some(meta),
-                    },
-                    None => match self.classifier.classify_indexed(&cid).await {
-                        Some(BlockClass::Data(meta)) => Some(meta),
-                        Some(BlockClass::Allow) => {
-                            blocks
-                                .oversized_blocks
-                                .push((cid, oversized.expect("oversized candidate")));
-                            continue;
-                        }
-                        _ => {
-                            tracing::debug!(
-                                cid = %cid,
-                                peer_id = %peer_id,
-                                "CAR handler: dropping oversized candidate without indexed metadata"
-                            );
-                            continue;
-                        }
-                    },
-                }
-            };
-            let allowed = match meta {
-                None => true,
-                Some(meta) => {
-                    if self
-                        .access
-                        .replicators
-                        .is_filtered_replicator(&meta.collection_id, &peer_str)
-                    {
+            let meta = match data.as_ref() {
+                Some(payload) => match self.classifier.classify(&cid, payload).await {
+                    BlockClass::Allow => {
+                        blocks
+                            .blocks
+                            .push((cid, data.expect("classified from its own payload")));
                         continue;
                     }
-                    if self
-                        .access
-                        .replicators
-                        .is_replicator(&meta.collection_id, &peer_str)
-                    {
-                        true
-                    } else {
-                        let Some(serve) = serve else {
-                            continue;
-                        };
-                        if identity.is_none() {
-                            identity = Some(match serve.resolver.resolve(peer_id).await {
-                                Some(did) => acp::Identity::Authenticated(did),
-                                None => acp::Identity::Anonymous,
-                            });
-                        }
-                        serve
-                            .gate
-                            .may_read(identity.as_ref().expect("identity set"), &meta)
-                            .await
+                    BlockClass::Deny => {
+                        tracing::debug!(
+                            cid = %cid,
+                            peer_id = %peer_id,
+                            "CAR handler: dropping block denied by classifier"
+                        );
+                        continue;
                     }
-                }
+                    BlockClass::Data(meta) => meta,
+                },
+                None => match self.classifier.classify_indexed(&cid).await {
+                    Some(BlockClass::Data(meta)) => meta,
+                    Some(BlockClass::Allow) => {
+                        blocks
+                            .oversized_blocks
+                            .push((cid, oversized.expect("oversized candidate")));
+                        continue;
+                    }
+                    _ => {
+                        tracing::debug!(
+                            cid = %cid,
+                            peer_id = %peer_id,
+                            "CAR handler: dropping oversized candidate without indexed metadata"
+                        );
+                        continue;
+                    }
+                },
             };
-            if allowed {
-                if let Some(size) = oversized {
-                    blocks.oversized_blocks.push((cid, size));
-                } else {
-                    blocks
-                        .blocks
-                        .push((cid, data.expect("in-memory payload for a served block")));
+            let replicator = self
+                .access
+                .replicators
+                .is_replicator(&meta.collection_id, &peer_str);
+            if !granted
+                && self
+                    .access
+                    .replicators
+                    .is_filtered_replicator(&meta.collection_id, &peer_str)
+            {
+                continue;
+            }
+            // A protected block always requires its policy's read decision.
+            // An unprotected block keeps the existing fallback: a rooted or
+            // replicator grant authorizes it, while any other requester must
+            // still pass the serve gate.
+            if meta.policy.is_some() || (!granted && !replicator) {
+                let Some(serve) = serve else {
+                    continue;
+                };
+                if identity.is_none() {
+                    identity = Some(match serve.resolver.resolve(peer_id).await {
+                        Some(did) => acp::Identity::Authenticated(did),
+                        None => acp::Identity::Anonymous,
+                    });
                 }
+                if !serve
+                    .gate
+                    .may_read(identity.as_ref().expect("identity set"), &meta)
+                    .await
+                {
+                    continue;
+                }
+            }
+            if let Some(size) = oversized {
+                blocks.oversized_blocks.push((cid, size));
+            } else {
+                blocks
+                    .blocks
+                    .push((cid, data.expect("in-memory payload for a served block")));
             }
         }
 
@@ -397,11 +388,9 @@ impl SyncCoordinator {
             .authorizer
             .peer_authorized_for_collection(peer_id.as_str(), &meta.collection_id)
             .await;
-        // Match Go's block-serving filter: a durable replicator grant is a
-        // complete authorization decision. Do not delay a CAR response behind
-        // the optional reverse identity challenge when this branch already
-        // permits the authenticated transport peer.
-        if configured_replicator {
+        // A durable replicator grant is enough for an unprotected block. A
+        // protected block still needs the requester's identity and read check.
+        if configured_replicator && meta.policy.is_none() {
             tracing::debug!(
                 peer_id = %peer_id,
                 root_cid = %root_cid,
