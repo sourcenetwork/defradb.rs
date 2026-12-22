@@ -121,6 +121,14 @@ impl ViewPusher {
     }
 
     async fn send(&self, written: db::WrittenVersions) {
+        match self.eligible(&written.collection_id).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                tracing::warn!(view = %written.name, %error, "could not read whether a view syncs; its versions are not pushed");
+                return;
+            }
+        }
         let replicators = match self.replicators(&written.collection_id).await {
             Ok(replicators) => replicators,
             Err(error) => {
@@ -159,6 +167,20 @@ impl ViewPusher {
                 }
             }
         }
+    }
+
+    /// Whether the view `collection_id` is eligible for sync here now, read
+    /// on a database worker.
+    async fn eligible(&self, collection_id: &str) -> P2PResult<bool> {
+        let db = Arc::clone(&self.db);
+        let collection_id = collection_id.to_owned();
+        let pool = db.pool().cloned();
+        Ok(workers::run_on(
+            pool.as_ref(),
+            workers::Target::LeastLoaded,
+            move || async move { db.view_versions_send(&collection_id).await },
+        )
+        .await??)
     }
 
     /// The replicators whose collections include the view `collection_id`.
