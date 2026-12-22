@@ -783,9 +783,7 @@ where
 /// A coordinator over an in-memory store, for the ordering tests of other
 /// modules.
 #[cfg(test)]
-pub(crate) async fn coordinator(
-    transport: NoopTransport,
-) -> SyncCoordinator<DefraBlockstore<RegolithStore>, NoopTransport> {
+pub(crate) async fn coordinator(transport: NoopTransport) -> SyncCoordinator {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let blockstore = Arc::new(DefraBlockstore::new(store.clone(), true));
     let collection_store = Arc::new(P2PCollectionStore::new(store));

@@ -147,6 +147,12 @@ pub struct NewNode {
     /// in place of the default limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiled_query_cache_bytes: Option<u64>,
+    /// A Rust node whose first compiled-query round waits at the test's gate until the job task
+    /// begins stopping, so the round is still in flight when the node closes; every later round
+    /// passes at once. `WaitCompiledQueryHeld` waits for a round to reach the gate, a `Close` is what
+    /// lets it go, and `ExpectHeldCompiledQueryRan` checks it ran.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compiled_query_gate: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_dir: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -245,6 +251,10 @@ pub struct NewNode {
     /// (`scenario::identity::peer_id`), so a hub can list it before it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_key_seed: Option<u8>,
+    /// A Rust node that names no hub, so topic messages use its direct peer
+    /// sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_hub: bool,
     /// A Rust node whose pinc endpoint binds where `defra-node` binds an
     /// embedder that names no bind, in place of the harness's loopback one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -357,6 +367,7 @@ impl Op for NewNode {
         probe.pinc_hub_ca = None;
         probe.peer_key_seed = None;
         probe.relay_hub = false;
+        probe.without_hub = false;
         probe.default_pinc_bind = false;
         probe.process = None;
         probe.no_purge_handler = false;
@@ -390,6 +401,7 @@ impl Op for NewNode {
         probe.compiled_queries = None;
         probe.compiled_query_sharing = None;
         probe.compiled_query_cache_bytes = None;
+        probe.compiled_query_gate = false;
         probe.query_max_join_rows = None;
         probe.query_max_fragment_nesting = None;
         probe.own_process = false;
@@ -552,6 +564,7 @@ impl Op for NewNode {
             peer_key: self
                 .peer_key_seed
                 .map(|seed| crate::scenario::identity::peer_key_seed(seed.into())),
+            without_hub: self.without_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.as_deref().cloned(),
             replay_pacing: self.replay_pacing.clone(),
@@ -595,6 +608,10 @@ impl Op for NewNode {
             compiled_queries: self.compiled_queries,
             compiled_query_sharing: self.compiled_query_sharing,
             compiled_query_cache_bytes: self.compiled_query_cache_bytes,
+            compiled_query_gate: self
+                .compiled_query_gate
+                .then(crate::compiled_query_gate::TestCompiledQueryGate::default)
+                .map(std::sync::Arc::new),
             max_join_rows: self.query_max_join_rows,
             max_fragment_nesting: self.query_max_fragment_nesting,
             vera: Self::shared_vera(state)?,
@@ -1067,6 +1084,7 @@ impl NewNode {
             // `nodes.rs` names the harness's hub only for Rust, so a Go
             // process must not be told it may take one.
             default_hub: binary == ProcessBinary::Rust
+                && !self.without_hub
                 && !start.pinc_hubs_named
                 && !flag_named(&start_args, "--pinc-hubs"),
             // `defradb start` binds 9171, which holds one node, so a

@@ -70,6 +70,8 @@ bytes.workspace = true
 tempfile = "3.17"
 thiserror.workspace = true
 workers = { path = "../../crates/foundation/workers" }
+# The background-failure counter a failed DiskANN merge bumps.
+telemetry = { path = "../../crates/building-blocks/telemetry" }
 testo = { git = "https://github.com/sourcenetwork/testo.rs", rev = "dc53fa515d5c39511845407dcd42a7650c07f66c" }
 kovan.workspace = true
 kovan-channel.workspace = true
