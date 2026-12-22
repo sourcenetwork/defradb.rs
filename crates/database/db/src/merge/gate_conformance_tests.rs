@@ -52,20 +52,18 @@ impl DocumentACP for Provider {
         Ok(self.registered)
     }
 
-    /// The model's unregistered document is one the provider does not know
-    /// yet, whose registration is awaited. A document that states it has no
-    /// owner, which the trait's default answer for an unregistered object
-    /// would make it, is `VeraObjectVisibility`'s case, not this model's.
+    /// A remote provider awaits an unregistered document's registration; a
+    /// local provider reports the absent document public.
     async fn document_registration(
         &self,
         _: &str,
         _: &str,
         _: &str,
     ) -> acp::Result<DocumentRegistration> {
-        Ok(if self.registered {
-            DocumentRegistration::Live
-        } else {
-            DocumentRegistration::Awaited
+        Ok(match (self.registered, self.remote) {
+            (true, _) => DocumentRegistration::Live,
+            (false, true) => DocumentRegistration::Awaited,
+            (false, false) => DocumentRegistration::Public,
         })
     }
 
@@ -196,6 +194,7 @@ async fn check(line: &str) {
             &collection,
             CompositeFrame {
                 is_genesis: false,
+                is_restore: false,
                 status: 1,
                 signer: signed.then_some(&signer),
             },

@@ -11,6 +11,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 use testo::action::ActionInstance;
 
@@ -206,7 +207,18 @@ fn a_subscribed_peer_never_receives_a_document_its_node_cannot_read() {
                 ..Default::default()
             }
             .into(),
+            Request {
+                request: "query { Users { name age } }".into(),
+                expected_data: json!({ "Users": [] }),
+                common: Common {
+                    identity_seed: Some(3),
+                    ..on("db1")
+                },
+                ..Default::default()
+            }
+            .into(),
         ],
+        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..Default::default()
     }

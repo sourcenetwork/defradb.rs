@@ -564,8 +564,9 @@ impl AccessChangeNotifier for DatabaseAccessNotifier {
 pub trait DocumentMutationProjector: MaybeSendSync {
     /// The read access a signed genesis of `collection` grants, if the host
     /// opts the collection in. The opt-in chooses only the initial reader:
-    /// every signed protected genesis is registered under its verified signer
-    /// on a local provider.
+    /// every signed protected genesis that names an owner is registered under
+    /// its verified signer on a local provider. A genesis that states it has
+    /// no owner registers nobody.
     fn genesis_read_access(
         &self,
         _collection: &str,

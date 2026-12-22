@@ -8,6 +8,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 #[test]
@@ -254,6 +255,7 @@ resources:
             }
             .into(),
         ],
+        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..Default::default()
     }
@@ -622,6 +624,7 @@ resources:
             }
             .into(),
         ],
+        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..Default::default()
     }

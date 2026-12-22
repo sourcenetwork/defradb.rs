@@ -8,8 +8,10 @@ rejects it for good.
 It decides in two steps. First the node's ACP hook judges the change: it
 looks at whether the provider knows the document at all, then at what this
 node still owes the provider for the document, then at the provider's
-answer about the signer. A change to a document the provider does not know
-yet waits for its registration, whatever the provider or strict setting.
+answer about the signer. A remote provider that does not know the document
+yet waits for its registration; a local provider treats it as public. Local
+ACP replication waits for a document's genesis in the replica planner before
+this hook runs.
 While the node's own registration of the document is owed, the provider
 has never seen it, so its "no" about anyone but the DID that registration
 names means nothing: the change waits. While the
@@ -111,9 +113,10 @@ def owedRead (n : Node) (owed : Owed) : Owed :=
 
 /-- The hook's judgement (`on_protected_update`), which never parks. -/
 def hook (n : Node) (registered : Bool) (owed : Owed) (f : Frame) : Outcome :=
-  -- A provider that does not know the document yet waits for registration.
+  -- A remote provider that does not know the document yet waits for
+  -- registration; a local provider's absent document is public.
   if !registered then
-    .retry
+    if n.provider == .local then .merge else .retry
   -- An owed registration naming someone else than the signer: wait.
   else if (owedRead n owed).registration && !(f.signed && f.isRegistrant) then .retry
   -- The creator, while its grants are owed or the owner's are awaited and
@@ -214,10 +217,11 @@ theorem allowed_merges (n : Node) (owed : Owed) (f : Frame)
   -- Each fact given settles one test of the hook.
   rcases hreg with hreg | hreg <;> rcases hgr with hgr | hgr <;> simp [hf, hh, hreg, hgr]
 
-/-- A change goes through only when the provider lets its signer in. -/
+/-- A change goes through only when the provider lets its signer in, or the
+document is unregistered on a local provider. -/
 theorem merged_only_when_allowed (n : Node) (registered : Bool) (owed : Owed) (f : Frame)
     (h : gate n registered owed f = .merge) :
-    f.signed = true ∧ f.holds = true := by
+    (!registered ∧ n.provider = .local) ∨ (f.signed = true ∧ f.holds = true) := by
   -- Take every part apart into yes/no answers.
   obtain ⟨p, s, l⟩ := n; obtain ⟨r, g, a⟩ := owed; obtain ⟨sg, ir, ic, h'⟩ := f
   -- Then check every combination.
@@ -296,12 +300,20 @@ theorem other_signers_ignore_creator_grants (n : Node) (owed : Owed) (f : Frame)
   -- Then check every combination.
   revert hreg; cases p <;> revert s l r g a sg ir h' <;> decide
 
-/-- A provider that does not know the document yet waits, whatever the
-provider or strict setting. -/
-theorem unregistered_always_waits (n : Node) (owed : Owed) (f : Frame) :
+/-- A remote provider that does not know the document yet waits, whatever the
+strict setting. -/
+theorem unregistered_remote_waits (n : Node) (owed : Owed) (f : Frame)
+    (hp : n.provider = .remote) :
     gate n false owed f = .retry := by
   -- Unfold the gate and the hook, then let the branch decide.
-  simp [gate, hook]
+  simp [gate, hook, hp]
+
+/-- A local provider treats an unregistered document as public in the hook. -/
+theorem unregistered_local_merges (n : Node) (owed : Owed) (f : Frame)
+    (hp : n.provider = .local) :
+    gate n false owed f = .merge := by
+  -- Unfold the gate and the hook, then let the branch decide.
+  simp [gate, hook, hp]
 
 /-- Without strict access nothing is ever parked. -/
 theorem lax_access_parks_nothing (n : Node) (registered : Bool) (owed : Owed) (f : Frame)

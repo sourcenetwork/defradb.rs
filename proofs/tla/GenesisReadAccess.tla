@@ -107,7 +107,8 @@ Write(signer) == /\ ~write_attempted
                  /\ writer' = signer
                  /\ write_attempted' = TRUE
                  /\ waiting' = (arrivals = 0 /\ Bug # "latewrite")
-                 /\ write_applied' = (arrivals > 0 /\ IF ~registered THEN TRUE ELSE signer = "author")
+                 /\ write_applied' = ((arrivals > 0) \/ Bug = "latewrite")
+                                      /\ (IF ~registered THEN TRUE ELSE signer = "author")
                  /\ UNCHANGED <<signed, address, config, no_owner, registered, reader, revoked, arrivals>>
 
 \* Once the genesis has registered the document, a write that was waiting is

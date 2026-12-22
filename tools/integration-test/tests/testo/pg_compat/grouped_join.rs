@@ -179,6 +179,21 @@ impl super::Session for BoundPages {
 }
 
 fn names_and_pages(state: &mut State) {
+    let cases = [
+        ("WITH c AS (SELECT 1 AS one) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team", None),
+        ("WITH c AS (VALUES (1)) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team", None),
+        ("WITH c AS ((SELECT 1)) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team", None),
+        ("WITH c AS (SELECT 1 UNION SELECT 2) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team", None),
+        ("SELECT COUNT(*) AS N FROM Teams t JOIN Scores s ON t.team = s.team", Some("n")),
+        (r#"SELECT COUNT(*) AS "N" FROM Teams t JOIN Scores s ON t.team = s.team"#, Some("N")),
+        ("SELECT COUNT(*) AS N FROM Teams", Some("N")),
+        (r#"SELECT COUNT(*) AS "N" FROM Teams"#, Some("N")),
+    ];
+    let described = cases.map(|(query, _)| query);
+    // Described only: its $1 and $2 have no values to run it with.
+    let bound = "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team LIMIT $1::bigint) OFFSET CAST($2 AS integer)";
+    let mut descriptions = [bound; 9];
+    descriptions[..8].copy_from_slice(&described);
     let mut results = run(
         state,
         &TEAMS,
@@ -200,12 +215,8 @@ fn names_and_pages(state: &mut State) {
             "SELECT t.team AS JoinLabel, COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.team GROUP BY joinLABEL",
             r#"SELECT t.team AS "JoinLabel", COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.team GROUP BY "JoinLabel""#,
             "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT (0)",
-            "WITH c AS (SELECT 1 AS one) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
-        ],
-        [
-            "WITH c AS (SELECT 1 AS one) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
-            "(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team LIMIT $1::bigint) OFFSET CAST($2 AS integer)",
-        ],
+        ].into_iter().chain(described),
+        descriptions,
     );
     let mut next = || {
         let mut result = results.next().unwrap().unwrap();
@@ -234,11 +245,20 @@ fn names_and_pages(state: &mut State) {
         );
     }
     assert!(next().rows.is_empty());
-    let with_cte = next();
-    assert_eq!(with_cte.fields, plain.fields);
-    assert_eq!(with_cte.rows, plain.rows);
-    assert_eq!(next().fields, plain.fields);
-    assert_eq!(next().fields, plain.fields);
+    for describe in [false, true] {
+        for (query, alias) in cases {
+            let result = next();
+            if let Some(label) = alias {
+                assert_eq!(result.fields[0].0, label, "{query}, describe={describe}");
+            } else {
+                assert_eq!(result.fields, plain.fields, "{query}, describe={describe}");
+                if !describe {
+                    assert_eq!(result.rows, plain.rows, "{query}, describe={describe}");
+                }
+            }
+        }
+    }
+    assert_eq!(next().fields, plain.fields, "{bound}");
     let edge = edge::testing::edge();
     state
         .block_on(edge.spawn(super::run_session(edge.clone(), BoundPages)))
@@ -246,6 +266,8 @@ fn names_and_pages(state: &mut State) {
 }
 
 fn aggregates(state: &mut State) {
+    let nested = "SELECT SUM((s.points)), SUM(((t.points))) AS base, COUNT(DISTINCT ((division))), COUNT(*) \
+                  FROM Teams t JOIN Scores s ON t.team = s.team";
     let mut responses = run(state, &TEAMS, [
             "SELECT t.bucket, COUNT(*), COUNT(s.points), SUM(s.points), AVG(s.points), \
              MIN(s.points), MAX(s.points) FROM Teams t JOIN Scores s ON t.team = s.team \
@@ -259,7 +281,9 @@ fn aggregates(state: &mut State) {
              ON t.team = s.team WHERE s.points > 5 GROUP BY club LIMIT 1 OFFSET 1",
             "SELECT COUNT(*) AS n, SUM(s.points) AS total FROM Teams t JOIN Scores s ON t.team = s.team WHERE t.team = 'd'",
             "SELECT s.division FROM Teams t LEFT JOIN Scores s ON t.team = s.team GROUP BY s.division",
+            nested,
         ], [
+            nested,
             "SELECT t.team AS club, COUNT(*) AS n, SUM(s.points) AS total FROM Teams t JOIN Scores s \
              ON t.team = s.team WHERE t.team = $1 GROUP BY club LIMIT $2 OFFSET $3",
         ]);
@@ -327,6 +351,16 @@ fn aggregates(state: &mut State) {
             [Some("south".to_owned())]
         ]
     );
+    let totals = responses.next().unwrap().unwrap();
+    assert_eq!(
+        totals.rows,
+        [["30", "4", "2", "3"].map(|value| Some(value.to_owned()))]
+    );
+    assert_eq!(
+        totals.fields,
+        ["sum_points", "base", "count", "count"].map(|name| (name.to_owned(), 20))
+    );
+    assert_eq!(responses.next().unwrap().unwrap().fields, totals.fields);
     let described = responses.next().unwrap().unwrap();
     assert_eq!(described.fields, filtered.fields);
     assert_eq!(
@@ -550,6 +584,8 @@ fn refusals(state: &mut State) {
     ];
     // Both execution and Describe must bind these, even with an empty left side.
     let bound = [
+        ("SELECT t.team FROM Rankings t JOIN Scores s ON t.team = s.team WHERE t.points = 'text' AND s.points = 'bad' LIMIT 0",
+         "42601", "unsupported SQL: invalid integer: bad"),
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) LIMIT NULL::text",
          "42601", "unsupported SQL: unsupported LIMIT/OFFSET expression: NULL::TEXT"),
         ("(SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team) OFFSET NULL::text",
@@ -636,6 +672,16 @@ fn refusals(state: &mut State) {
          "0A000", "set operation requires SELECT"),
         ("SELECT COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.bogus",
          "42703", "column \"s.bogus\" does not exist"),
+        ("WITH c AS (TABLE public.Teams) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: WITH with JOIN"),
+        ("WITH c AS (UPDATE Teams SET team = 'x' RETURNING team) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: WITH with JOIN"),
+        ("WITH c AS ((UPDATE Teams SET team = 'x' RETURNING team)) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: WITH with JOIN"),
+        ("WITH Teams AS (SELECT team FROM Scores) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: WITH with JOIN"),
+        ("WITH Scores AS (SELECT team FROM Teams) SELECT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: WITH with JOIN"),
         ("SELECT t.points FROM Teams t JOIN Scores s ON t.bogus = s.team",
          "42703", "column \"t.bogus\" does not exist"),
         ("SELECT COUNT(*) FROM Teams t JOIN Scores s ON team = team",
@@ -650,6 +696,14 @@ fn refusals(state: &mut State) {
          "42703", "column \"s.nonexistent\" does not exist"),
         ("SELECT SUM(s.nonexistent) FROM Teams t JOIN Scores s ON t.team = s.team",
          "42703", "column \"s.nonexistent\" does not exist"),
+        ("SELECT SUM((points)) FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42702", "column reference \"points\" is ambiguous"),
+        ("SELECT SUM((z.points)) FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42P01", "missing FROM-clause entry for table \"z\""),
+        ("SELECT SUM((s.points + 1)) FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: unsupported JOIN aggregate: SUM((s.points + 1))"),
+        ("SELECT COUNT((1)) FROM Teams t JOIN Scores s ON t.team = s.team",
+         "42601", "unsupported SQL: unsupported JOIN aggregate: COUNT((1))"),
         ("SELECT COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.team GROUP BY nonexistent",
          "42703", "column \"nonexistent\" does not exist"),
         ("SELECT t.bucket AS division, COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.team GROUP BY division",
@@ -661,7 +715,11 @@ fn refusals(state: &mut State) {
     ];
     let mut responses = run(
         state,
-        &SCHEMA,
+        &[
+            SCHEMA[0],
+            SCHEMA[1],
+            "CREATE TABLE Rankings (team TEXT, points TEXT)",
+        ],
         queries.iter().chain(&bound).map(|&(sql, _, _)| sql),
         bound.map(|(sql, _, _)| sql),
     );

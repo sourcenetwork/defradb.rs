@@ -225,13 +225,12 @@ pub(super) async fn name_policies(
         .await
 }
 
-/// Marks each stored version the backup records as `@branchable` so: a
-/// collection definition block commits to `@branchable` only under a
-/// governance root, so the merged definition of one without it reads as a
-/// plain collection, and the record is where the flag comes from. A version
-/// the node serves as a plain collection is refused: the file would give a
-/// collection whose documents have no collection history one
-/// (`defra.backup.car.import.populated`).
+/// Marks each stored version the backup records as `@branchable` so: the
+/// record carries the flag whatever the definition block states, so a file
+/// whose definition block predates the flag being in the delta still restores
+/// a branchable collection. A version the node serves as a plain collection
+/// is refused: the file would give a collection whose documents have no
+/// collection history one (`defra.backup.car.import.populated`).
 pub(super) async fn mark_branchable(
     caller: &RequestContext,
     database: &Arc<DB>,
@@ -1115,6 +1114,29 @@ pub(super) async fn store_relationships(
                     // As a relationship added on the node: a relation its
                     // policy does not declare is refused too.
                     relationship.validate(&policy).map_err(corrupt)?;
+                    if relationship.relation == acp::OWNER_RELATION {
+                        let previous_owners = store
+                            .get_relation_subjects(
+                                policy_id,
+                                &relationship.resource,
+                                &relationship.object_id,
+                                acp::OWNER_RELATION,
+                            )
+                            .await
+                            .map_err(corrupt)?;
+                        for owner in previous_owners {
+                            let previous = zanzibar::types::Relationship::new(
+                                &relationship.resource,
+                                &relationship.object_id,
+                                acp::OWNER_RELATION,
+                                owner,
+                            );
+                            store
+                                .delete_relationship(policy_id, &previous)
+                                .await
+                                .map_err(corrupt)?;
+                        }
+                    }
                     store
                         .store_relationship(policy_id, relationship)
                         .await

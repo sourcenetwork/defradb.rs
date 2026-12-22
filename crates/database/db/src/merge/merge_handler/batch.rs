@@ -439,6 +439,31 @@ impl DbMergeHandler {
             )
             .await?;
         }
+        let mut owner_checked = RapidHashSet::default();
+        for block in blocks {
+            let Ok(decoded) = Block::from_dag_cbor(&block.block_data) else {
+                continue;
+            };
+            if !matches!(decoded.delta, CrdtDelta::Composite(_))
+                || !owner_checked.insert(block.doc_id.clone())
+            {
+                continue;
+            }
+            if self
+                .recover_local_owner_before_update(
+                    &decoded,
+                    &block.doc_id,
+                    Some(&block.collection_id),
+                    restore,
+                )
+                .await?
+                .is_some()
+            {
+                return Err(MergeError::MergeFailed(
+                    "local owner recovery refused this batch; merge blocks individually".into(),
+                ));
+            }
+        }
 
         // Never share a CID-only memo across block authorization contexts.
         // Each block owns a small key map, even when two blocks reference the

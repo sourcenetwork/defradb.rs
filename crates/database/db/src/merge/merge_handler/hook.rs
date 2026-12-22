@@ -16,6 +16,9 @@ pub trait CompositePostCommitAction: MaybeSend {
 #[derive(Debug, Clone, Copy)]
 pub struct CompositeFrame<'a> {
     pub is_genesis: bool,
+    /// Whether the frame is being merged by a CAR restore rather than a
+    /// replicated write.
+    pub is_restore: bool,
     pub status: u8,
     /// The DID this composite's own signature names. `None` when it is
     /// unsigned, its signature does not verify, or what the signature names
