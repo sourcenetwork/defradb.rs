@@ -3,9 +3,8 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddView, RefreshViews, Request, StorageStats, TxnBegin,
-    TxnCommit,
+    TxnCommit, Wait,
 };
-use integration_test::scenario::{Common, Eventually};
 use integration_test::test_case::TestCase;
 use integration_test::{m, ClientType};
 use serde_json::{json, Value};
@@ -25,14 +24,22 @@ fn view_rows(rows: u64) -> Value {
 fn stats(rows: u64) -> Actions {
     StorageStats {
         expected_data: view_rows(rows),
-        common: Common {
-            eventually: Some(Eventually::default()),
-            ..Default::default()
-        },
         ..Default::default()
     }
     .into()
 }
+
+/// Gives the sweep a refresh asked for time to run. An exported scenario
+/// polls only queries, and storage is not one.
+fn settle() -> Actions {
+    Wait {
+        millis: Some(SWEEP_MILLIS),
+        ..Default::default()
+    }
+    .into()
+}
+
+const SWEEP_MILLIS: u64 = 1000;
 
 fn refresh(txn: Option<usize>) -> Actions {
     RefreshViews {
@@ -79,6 +86,7 @@ fn refreshes_leave_one_generation_of_rows() {
             ..Default::default()
         }
         .into(),
+        settle(),
         stats(3),
         AddDoc {
             collection: "Source".into(),
@@ -87,6 +95,7 @@ fn refreshes_leave_one_generation_of_rows() {
         }
         .into(),
         refresh(None),
+        settle(),
         stats(4),
         Request {
             request: "query { Output(order: {value: ASC}) { value } }".into(),
