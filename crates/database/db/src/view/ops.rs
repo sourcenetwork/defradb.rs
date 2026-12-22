@@ -342,22 +342,38 @@ impl crate::database::DB {
         if collection.query.is_none() {
             return Ok(());
         }
-        let fetcher = crate::read::doc::DbDocFetcher::lent(txn);
-        let rows =
-            views::run_view_query(fetcher, collection, collections, registered, lenses).await?;
+        let output = self
+            .build_output(txn, collection, collections, registered, lenses)
+            .await?;
         let generation = views::generation::Generation {
             id: self.allocate_view_generation().await?,
             version_id: collection.version_id.clone(),
         };
-        views::replace_cache_rows(
-            &txn.headstore()?,
-            &txn.datastore()?,
-            collection.root_id,
-            &collection.name,
-            generation,
-            &rows,
-        )
-        .await?;
+        let (headstore, datastore) = (txn.headstore()?, txn.datastore()?);
+        match output {
+            super::output::BuildOutput::Rows(rows) => {
+                views::replace_cache_rows(
+                    &headstore,
+                    &datastore,
+                    collection.root_id,
+                    &collection.name,
+                    generation,
+                    &rows,
+                )
+                .await?
+            }
+            super::output::BuildOutput::Groups(groups) => {
+                views::replace_single_groups(
+                    &headstore,
+                    &datastore,
+                    collection.root_id,
+                    &collection.name,
+                    generation,
+                    &groups,
+                )
+                .await?
+            }
+        }
         Ok(())
     }
 

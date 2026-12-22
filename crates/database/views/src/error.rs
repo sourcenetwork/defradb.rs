@@ -49,6 +49,36 @@ pub enum Error {
     /// A collection with no query was taken for a view.
     #[error("collection {0} is not a view")]
     NotAView(String),
+    /// A view's output came from no source document the build can name.
+    #[error("view {0} returned an output without its source document")]
+    OutputWithoutSource(String),
+    /// A source document's ID could not be read.
+    #[error("invalid source document ID {0}")]
+    SourceDocId(String),
+    /// A source document a view's output names is not on this node.
+    #[error("source document {0} of a view output is not on this node")]
+    SourceDocumentMissing(String),
+    /// A source document's head set holds bytes that are not a head set.
+    #[error("corrupt head set of source document {0}")]
+    CorruptHeadSet(String),
+    /// A source document's head names a block the store does not hold.
+    #[error("source block {0} is missing from the blockstore")]
+    MissingSourceBlock(cid::Cid),
+    /// A view block could not be written or read.
+    #[error(transparent)]
+    Block(#[from] defra_core::Error),
+    /// A group's member tree could not be built.
+    #[error("failed to build a view group's member tree: {0}")]
+    MemberTree(#[source] prolly::Error),
+    /// A group head key holds bytes that are not a head set of header CIDs.
+    #[error("corrupt view group head key {0}")]
+    CorruptGroupHead(String),
+    /// A group head names a header the store does not hold.
+    #[error("view group header {0} is missing from the blockstore")]
+    MissingGroupHeader(cid::Cid),
+    /// A view definition's version ID is not a CID.
+    #[error("view definition version {0} is not a CID")]
+    ViewDefinitionCid(String),
     /// A refresh selected an inactive version of a view.
     #[error(
         "refreshing inactive collection version {0} is not supported: the view cache is \

@@ -54,9 +54,13 @@
 \* chosen head is not the one every node applying the rule would choose; an
 \* aborted attempt leaves a trace in a counter; a swept generation keeps a key.
 \*
-\* RUST CORRESPONDENCE. The code is planned (#3647, stage 1); today a view is a
-\* cache rebuilt whole by crates/database/db/src/view/ops.rs DB::build_view_cache.
-\* Planned: db::view::group::serve serve_winner (the
+\* RUST CORRESPONDENCE. A Single view's rebuild step is
+\* crates/database/views/src/single/page.rs write_single_page: it reads the
+\* serving generation's head key with a validated get (current_heads) and
+\* writes the building generation's with a blind merge of the head-set
+\* operand, keeping a head whose member root it computes again. The cache it
+\* still writes beside them is crates/database/db/src/view/ops.rs
+\* DB::build_view_cache's. Planned: db::view::group::serve serve_winner (the
 \* serving-the-winner step, run by every transaction that changes a group's
 \* heads), db::view::group::heads choose_head (the
 \* head-choice rule), db::view::group::drain drain_group

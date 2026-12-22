@@ -3,3 +3,4 @@
 mod common;
 
 mod ops;
+mod single_blocks;

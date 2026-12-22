@@ -5,7 +5,9 @@
 mod cache_replace;
 mod client;
 mod lens_scope;
+mod member_heads;
 pub(crate) mod ops;
+mod output;
 mod paged;
 
 pub use client::ViewError;

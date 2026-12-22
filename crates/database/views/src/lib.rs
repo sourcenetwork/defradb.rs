@@ -11,10 +11,11 @@ mod error;
 pub mod generation;
 pub mod grouping;
 mod selection;
+pub mod single;
 mod targets;
 
-pub use build::run_view_query;
-pub use cache::{read_cache_items, replace_cache_rows, CacheStream};
+pub use build::{run_view_query, run_view_query_by_source};
+pub use cache::{read_cache_items, replace_cache_rows, replace_single_groups, CacheStream};
 pub use error::{AbandonReason, Error, Result};
 pub use selection::cache_selection;
 pub use targets::{is_refreshable_view, refresh_targets};

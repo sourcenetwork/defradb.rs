@@ -35,6 +35,11 @@ pub struct LensNode {
     feed: Option<LensFeed>,
     /// The last document the lens yielded.
     current: Doc,
+    /// Whether each output carries, as its `_docID`, the source document
+    /// last fed to the lens (`with_sources`).
+    sources: bool,
+    /// The docID of the source document last fed to the lens.
+    fed: Option<String>,
 }
 
 impl LensNode {
@@ -53,7 +58,19 @@ impl LensNode {
             transform_id,
             feed: None,
             current: Doc::new(0),
+            sources: false,
+            fed: None,
         }
+    }
+
+    /// Makes each output carry, as its `_docID`, the source document last
+    /// fed to the lens before it wrote that output. For a lens whose modules
+    /// each declare `Single` scope, that is the document the output came
+    /// from: such a module writes an input's outputs before it asks for the
+    /// next input.
+    pub fn with_sources(mut self) -> Self {
+        self.sources = true;
+        self
     }
 
     /// Convert a Doc to a LensDoc (JSON object) using the source mapping.
@@ -122,12 +139,18 @@ impl PlanNode for LensNode {
             match feed.step().await {
                 FeedStep::Output(Some(Ok(lens_doc))) => {
                     self.current = Self::lens_doc_to_doc(&lens_doc, &self.output_mapping);
+                    if let Some(doc_id) = self.fed.as_deref().filter(|_| self.sources) {
+                        self.current.set_doc_id(doc_id);
+                    }
                     return Ok(true);
                 }
                 FeedStep::Output(Some(Err(e))) => return Err(lens_failure(e)),
                 FeedStep::Output(None) => return Ok(false),
                 FeedStep::Input => {
                     let document = if self.source.next().await? {
+                        if self.sources {
+                            self.fed = self.source.value().doc_id().map(str::to_string);
+                        }
                         Some(Self::doc_to_lens_doc(
                             self.source.value(),
                             &self.source_mapping,
@@ -367,6 +390,144 @@ mod tests {
         assert!(block_on(node.next()).unwrap());
         let failure = block_on(node.next()).unwrap_err();
         assert!(failure.to_string().contains("rejected"), "{failure}");
+    }
+
+    /// Writes `{n: "out"}` for every document it is fed.
+    struct Constant;
+
+    #[async_trait]
+    impl TransformStore for Constant {
+        fn new_isolated_store(&self) -> Arc<dyn TransformStore> {
+            Arc::new(Constant)
+        }
+
+        async fn add(&self, _config: LensConfig) -> lens::Result<TransformId> {
+            Err(lens::Error::RuntimeUnavailable)
+        }
+
+        async fn add_with_id(&self, _id: TransformId, _config: LensConfig) -> lens::Result<()> {
+            Err(lens::Error::RuntimeUnavailable)
+        }
+
+        async fn list(&self) -> lens::Result<RapidHashMap<String, Vec<LensModule>>> {
+            Ok(RapidHashMap::default())
+        }
+
+        fn transform(
+            &self,
+            _id: &TransformId,
+            docs: LensDocStream,
+        ) -> lens::Result<LensDocResultStream> {
+            Ok(Box::pin(docs.map(|_| {
+                let mut out = serde_json::Map::new();
+                out.insert("n".into(), json!("out"));
+                Ok(out)
+            })))
+        }
+
+        fn inverse(
+            &self,
+            id: &TransformId,
+            docs: LensDocStream,
+        ) -> lens::Result<LensDocResultStream> {
+            self.transform(id, docs)
+        }
+
+        fn has_transform(&self, _id: &TransformId) -> bool {
+            true
+        }
+
+        async fn remove(&self, _id: &TransformId) -> lens::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A source of documents whose docIDs are `doc-0`, `doc-1`, ...
+    struct Named {
+        left: usize,
+        mapping: DocumentMapping,
+        current: Doc,
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+    impl PlanNode for Named {
+        async fn init(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn start(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn next(&mut self) -> Result<bool> {
+            if self.left == 0 {
+                return Ok(false);
+            }
+            self.left -= 1;
+            self.current = Doc::new(1);
+            self.current.set_doc_id(format!("doc-{}", self.left));
+            Ok(true)
+        }
+
+        fn value(&self) -> &Doc {
+            &self.current
+        }
+
+        async fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn source(&self) -> Option<&dyn PlanNode> {
+            None
+        }
+
+        fn document_map(&self) -> &DocumentMapping {
+            &self.mapping
+        }
+
+        fn kind(&self) -> &'static str {
+            "named"
+        }
+    }
+
+    fn named_lens_node(sources: bool) -> LensNode {
+        let source = Named {
+            left: 2,
+            mapping: DocumentMapping::new(),
+            current: Doc::default(),
+        };
+        let node = LensNode::new(
+            Box::new(source),
+            DocumentMapping::new(),
+            mapping(),
+            Arc::new(Constant),
+            TransformId::new("constant"),
+        );
+        if sources {
+            node.with_sources()
+        } else {
+            node
+        }
+    }
+
+    #[test]
+    fn with_sources_an_output_carries_the_document_it_came_from() {
+        let mut node = named_lens_node(true);
+        block_on(node.start()).unwrap();
+        for expected in ["doc-1", "doc-0"] {
+            assert!(block_on(node.next()).unwrap());
+            assert_eq!(node.value().doc_id(), Some(expected));
+        }
+        assert!(!block_on(node.next()).unwrap());
+    }
+
+    #[test]
+    fn without_sources_an_output_is_what_the_lens_wrote() {
+        let mut node = named_lens_node(false);
+        block_on(node.start()).unwrap();
+        assert!(block_on(node.next()).unwrap());
+        assert_eq!(node.value().doc_id(), Some("out"));
     }
 
     #[test]

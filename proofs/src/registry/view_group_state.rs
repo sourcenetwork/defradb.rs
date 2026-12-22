@@ -1,13 +1,13 @@
 use super::{Axis::*, Property, Tier::*};
 
-pub(super) const CRATES: &str = "db, storage (#3647)";
+pub(super) const CRATES: &str = "db, storage, views (#3647)";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "View group state",
         name: "SplitExact / EntryExact",
         axis: Tla,
-        anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache; crates/engine/storage/src/backends/regolith/merge/mod.rs DefraMergeOperator",
+        anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache; crates/database/views/src/single/page.rs write_single_page; crates/engine/storage/src/backends/regolith/merge/mod.rs DefraMergeOperator",
         model_ref: "MC_ViewGroupState_{Green,Green_Generations,Green_DeepGroup,Red_CounterOutsideTxn,Red_EquivalentCountedSplit,Red_EntryNoDecrement,Red_EntryBlindDecrement,Red_UnvalidatedHeadRead}.cfg",
         tiers: &[Boundary],
         bound_by: "",

@@ -1,13 +1,13 @@
 use super::{Axis::*, Property, Tier::*};
 
-pub(super) const CRATES: &str = "prolly, storage, p2p, p2p-adapter, schema, db (#3647)";
+pub(super) const CRATES: &str = "prolly, storage, p2p, p2p-adapter, schema, db, defra-core, views (#3647)";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "View sync laws (#3647 stage 2)",
         name: "unread_edit_same_leaf / skip_iff / distinct_heads_distinct_leaf / same_leaf_same_values / red_value_leaf_hides_writes / memberRoot_same_set / memberRoot_perm / root_same_heads",
         axis: Lean,
-        anchor: "crates/foundation/prolly/src/tree.rs Tree; crates/foundation/prolly/src/build.rs Builder",
+        anchor: "crates/foundation/prolly/src/tree.rs Tree; crates/foundation/prolly/src/build.rs Builder; crates/foundation/defra-core/src/view_block/leaf.rs ReadHeads::leaf_hash; crates/database/views/src/single/member.rs MemberTree::build",
         model_ref: "ViewMemberLeaf (lake build)",
         tiers: &[Boundary],
         bound_by: "",
@@ -52,7 +52,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View sync laws (#3647 stage 2)",
         name: "members_same_docs / member_reads_plain / output_key_free",
         axis: Lean,
-        anchor: "crates/foundation/defra-core/src/block.rs Block::is_encrypted",
+        anchor: "crates/foundation/defra-core/src/block.rs Block::is_encrypted; crates/database/db/src/view/member_heads.rs StoreHeads::read; crates/database/views/src/single/sources.rs source_groups",
         model_ref: "ViewEncryptedSkip (lake build)",
         tiers: &[Boundary],
         bound_by: "",

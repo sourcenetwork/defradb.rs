@@ -220,13 +220,17 @@ impl Planner {
             if let Some(ref transform_cid) = query_source.transform {
                 if let Some(ref lens_store) = self.lens_store {
                     let transform_id = lens::TransformId::new(transform_cid.as_str());
-                    let lens_node = Box::new(LensNode::new(
+                    let mut lens_node = LensNode::new(
                         source_plan_result.plan,
                         source_mapping,
                         target_mapping.clone(),
                         lens_store.clone(),
                         transform_id,
-                    ));
+                    );
+                    if self.view_sources {
+                        lens_node = lens_node.with_sources();
+                    }
+                    let lens_node = Box::new(lens_node);
                     // LensNode output is in target format, so ViewNode does
                     // identity mapping (but still filters nested JSON)
                     (lens_node, target_mapping.clone())
