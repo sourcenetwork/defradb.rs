@@ -125,6 +125,8 @@ pub(crate) struct Shared<H: Hosted> {
     tx_len: usize,
     /// The wall clock at the endpoint's first instant, which the relay role's clock counts from; see [`role_io`].
     role_wall0: u64,
+    /// Whether this endpoint carries an active relay role; constant-folded to false when `H::Role::ON` is false.
+    role_active: bool,
     /// The role's records are restored: its datagrams are read and its work done only from then on.
     role_ready: Cell<bool>,
     /// The role's carriers moved during the last poll: the endpoint has more to do.
@@ -257,6 +259,7 @@ impl<H: Hosted> Shared<H> {
         role_wall0: u64,
     ) -> Self {
         let port_mapping = core.node.has_port_mapping();
+        let role_active = H::Role::ON && host.role().borrow().is_active();
         let start = host.platform().now();
         let tx_len = gso.clamp(1, UDP_MAX / pinc_core::MAX_DATAGRAM) * pinc_core::MAX_DATAGRAM;
         let (rx_bufs, tx_bufs) = pools(H::RECV_MAX, tx_len);
@@ -276,9 +279,16 @@ impl<H: Hosted> Shared<H> {
             tx_bufs,
             tx_len,
             role_wall0,
+            role_active,
             role_ready: Cell::new(false),
             rdirty: Cell::new(false),
         }
+    }
+
+    /// Whether this endpoint carries an active relay role.
+    #[inline]
+    pub(super) const fn role_active(&self) -> bool {
+        H::Role::ON && self.role_active
     }
 
     pub(crate) const fn local(&self) -> SocketAddr {
@@ -369,7 +379,7 @@ impl<H: Hosted> Shared<H> {
                     turn_probe::mark(self, &core, crate::trace_turn::Kind::Io);
                     return Poll::Ready(Step::Io);
                 }
-                if H::Role::ON && owner && self.role_serve(&mut core, now) {
+                if self.role_active() && owner && self.role_serve(&mut core, now) {
                     #[cfg(feature = "trace")]
                     turn_probe::mark(self, &core, crate::trace_turn::Kind::Io);
                     return Poll::Ready(Step::Io);
@@ -417,7 +427,7 @@ impl<H: Hosted> Shared<H> {
                     let (key, s) = crate::engine::waits_probe::wait_code(&w);
                     core.standby.mark(crate::trace_waits::Mark::Try { key, s });
                 }
-                if !turn.driving && (owner || !H::Role::ON) && !self.driving.replace(true) {
+                if !turn.driving && (owner || !self.role_active()) && !self.driving.replace(true) {
                     turn.driving = true;
                     core.driver = Some(t);
                 }
@@ -447,7 +457,7 @@ impl<H: Hosted> Shared<H> {
                     slept = None;
                     progressed = true;
                 }
-                if H::Role::ON {
+                if self.role_active() {
                     if role_io.is_none() {
                         // Boxed, so the future of an endpoint without a role carries no room for the role's state.
                         role_io.set(Some(Box::pin(self.role_task())));
@@ -460,7 +470,7 @@ impl<H: Hosted> Shared<H> {
                 }
                 // Read what the host already has before anything is sent: a burst that finds no reader overflows the
                 // socket's buffer and the datagrams are lost. A relay role reads once its records are restored.
-                let burst = if H::Role::ON && !self.role_ready.get() {
+                let burst = if self.role_active() && !self.role_ready.get() {
                     0
                 } else {
                     DRAIN
@@ -483,7 +493,7 @@ impl<H: Hosted> Shared<H> {
                             let from = canon(from);
                             if let Some(mut core) = self.lock() {
                                 let batch = buf.v.get_mut(..n).unwrap_or_default();
-                                if H::Role::ON {
+                                if self.role_active() {
                                     self.role_datagrams(&mut core, now, from, batch, segment);
                                 } else {
                                     core.node.handle_batch(now, self.local, from, batch, segment);
@@ -563,7 +573,7 @@ impl<H: Hosted> Shared<H> {
                     .poll_transmit(now, &mut b.v)
                     .map(|t| (t.remote, t.len, t.segment_size))
                     .or_else(|| core.poll_udp(&mut b.v).map(|(to, n)| (to, n, n)));
-                if H::Role::ON {
+                if self.role_active() {
                     if let Some((to, len, segment)) = next
                         && self.role_carries(&mut core, now, &to, b.v.get(..len).unwrap_or_default(), segment)
                     {

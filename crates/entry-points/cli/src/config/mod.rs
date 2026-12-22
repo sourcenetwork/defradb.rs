@@ -13,6 +13,7 @@ mod sections;
 mod signing;
 mod types;
 mod workers;
+pub(crate) mod yaml_value;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ pub use sections::{
 };
 pub use types::{AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput, StoreProfile};
 pub use workers::WorkersConfig;
+pub use yaml_value::{ConfigSerializeError, ConfigYamlError};
 // KeyringBackend is available but not currently used externally
 #[allow(unused_imports)]
 pub use types::KeyringBackend;
@@ -102,6 +104,14 @@ impl Default for Config {
     }
 }
 
+/// Whether a `config.yaml` body sets `section.key`, whatever its value: the
+/// loaded config cannot tell a key written as its default from one left out.
+pub fn config_names(body: &str, section: &str, key: &str) -> bool {
+    yaml_value::parse_yaml_value(body)
+        .ok()
+        .is_some_and(|file| file.get(section).and_then(|s| s.get(key)).is_some())
+}
+
 impl Config {
     /// Load configuration from CLI args, environment, and config file
     pub fn load(cli: &Cli) -> Result<Self> {
@@ -170,7 +180,7 @@ impl Config {
         match self.pending_net_errors.first() {
             Some(pending) => Err(Error::ParseConfig {
                 path: pending.path.clone(),
-                source: <serde_yaml::Error as serde::de::Error>::custom(pending.message.clone()),
+                source: ConfigYamlError::Invalid(pending.message.clone()),
             }),
             None => Ok(()),
         }
@@ -227,15 +237,18 @@ impl Config {
             source: e,
         })?;
 
-        let parse_error = |source| Error::ParseConfig {
-            path: path.to_path_buf(),
-            source,
-        };
-        let mut value: serde_yaml::Value = serde_yaml::from_str(&contents).map_err(parse_error)?;
+        let mut value =
+            yaml_value::parse_yaml_value(&contents).map_err(|source| Error::ParseConfig {
+                path: path.to_path_buf(),
+                source: ConfigYamlError::from(source),
+            })?;
         let mut ignored_keys = go_layout::apply(&mut value);
         let mut pending_net_errors = Vec::new();
         removed_keys::apply(&mut value, path, &mut ignored_keys, &mut pending_net_errors);
-        let config: Self = serde_yaml::from_value(value).map_err(parse_error)?;
+        let config: Self = value.into_typed().map_err(|source| Error::ParseConfig {
+            path: path.to_path_buf(),
+            source: ConfigYamlError::from(source),
+        })?;
         Ok(Self {
             ignored_keys,
             pending_net_errors,
@@ -395,7 +408,7 @@ impl Config {
 
         let config_path = self.rootdir.join("config.yaml");
         if !config_path.exists() {
-            let yaml = serde_yaml::to_string(&Self::default())?;
+            let yaml = yaml_value::serialize_yaml(&Self::default())?;
             fs::write(&config_path, yaml).map_err(|e| Error::WriteConfig {
                 path: config_path,
                 source: e,
@@ -410,6 +423,16 @@ impl Config {
             PathBuf::from(&self.datastore.path)
         } else {
             self.rootdir.join(&self.datastore.path)
+        }
+    }
+
+    /// The full path of the store backup directory; none when
+    /// `datastore.backup_path` is empty (`defra.backup.store`).
+    pub fn backup_path(&self) -> Option<PathBuf> {
+        let path = Path::new(&self.datastore.backup_path);
+        match path.as_os_str().is_empty() {
+            true => None,
+            false => Some(self.rootdir.join(path)),
         }
     }
 

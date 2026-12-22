@@ -55,6 +55,12 @@ const DEPTH_CUT_CONFIGS: [&str; 3] = [
 
 pub const CONSTANTS: &[Constant] = &[
     Constant {
+        file: "crates/database/pinc/src/stream_protocols.rs",
+        name: "DEFAULT_MAX_STREAMS_PER_PEER",
+        value: Count(16),
+        models: &[Scaled("proofs/tla/StreamLimit.tla", "Limit")],
+    },
+    Constant {
         file: PENDING,
         name: "PENDING_DAG_TTL",
         value: Secs(300),

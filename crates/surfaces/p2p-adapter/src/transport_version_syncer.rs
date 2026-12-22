@@ -2,13 +2,13 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use blockstore::Blockstore;
+use blockstore::{Blockstore, DynBlockstore};
 use p2p::sync::{BLOCK_SYNC_COMPLETION_GRACE, MAX_DEADLINE_AHEAD};
 use p2p::transport::PeerId;
-use p2p::P2PTransport;
+use p2p::{DynTransport, P2PTransport};
 use rapidhash::{HashSetExt, RapidHashSet};
 
-use crate::{P2PError, P2PErrorExt as _, P2PResult};
+use crate::{P2PError, P2PResult};
 
 const BLOCK_SYNC_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
@@ -45,44 +45,22 @@ pub trait TransportVersionSyncer: defra_core::thread_bounds::MaybeSendSync {
 /// A sync is storage work (block reads, merges, lens registrations): it runs
 /// on the database's worker pool, its requests to peers and its waits on the
 /// node's network edge (`db::DB::network`).
-pub struct DbTransportVersionSyncer<B, T>
-where
-    B: Blockstore,
-    T: P2PTransport,
-{
-    blockstore: Arc<B>,
-    merge_handler: Arc<db::merge::DbMergeHandler<B>>,
+#[derive(Clone)]
+pub struct DbTransportVersionSyncer {
+    blockstore: Arc<DynBlockstore>,
+    merge_handler: Arc<db::merge::DbMergeHandler>,
     db: Arc<db::DB>,
-    transport: T,
+    transport: DynTransport,
     block_sync_timeout: std::time::Duration,
 }
 
-impl<B, T> Clone for DbTransportVersionSyncer<B, T>
-where
-    B: Blockstore,
-    T: P2PTransport,
-{
-    fn clone(&self) -> Self {
-        Self {
-            blockstore: Arc::clone(&self.blockstore),
-            merge_handler: Arc::clone(&self.merge_handler),
-            db: Arc::clone(&self.db),
-            transport: self.transport.clone(),
-            block_sync_timeout: self.block_sync_timeout,
-        }
-    }
-}
-
 /// Asks `peers` for `cid` through `transport`, on the network edge.
-async fn request_block<T>(
+async fn request_block(
     network: &p2p::network::Network,
-    transport: &T,
+    transport: &DynTransport,
     cid: cid::Cid,
     peers: &[PeerId],
-) -> p2p::Result<p2p::QueryId>
-where
-    T: P2PTransport,
-{
+) -> p2p::Result<p2p::QueryId> {
     let (transport, peers) = (transport.clone(), peers.to_vec());
     network
         .hand_off(move || async move { transport.sync_blocks(cid, peers, vec![cid]).await })
@@ -90,20 +68,19 @@ where
         .unwrap_or_else(|| Err(p2p::Error::Transport("the network is shutting down".into())))
 }
 
-impl<B, T> DbTransportVersionSyncer<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
-    pub fn new(
+impl DbTransportVersionSyncer {
+    pub fn new<B>(
         blockstore: Arc<B>,
-        merge_handler: Arc<db::merge::DbMergeHandler<B>>,
+        merge_handler: Arc<db::merge::DbMergeHandler>,
         db: Arc<db::DB>,
-        transport: T,
+        transport: DynTransport,
         block_sync_timeout: std::time::Duration,
-    ) -> Self {
+    ) -> Self
+    where
+        B: Blockstore + 'static,
+    {
         Self {
-            blockstore,
+            blockstore: DynBlockstore::into_dyn_arc(blockstore),
             merge_handler,
             db,
             transport,
@@ -111,13 +88,16 @@ where
         }
     }
 
-    pub fn new_arc(
+    pub fn new_arc<B>(
         blockstore: Arc<B>,
-        merge_handler: Arc<db::merge::DbMergeHandler<B>>,
+        merge_handler: Arc<db::merge::DbMergeHandler>,
         db: Arc<db::DB>,
-        transport: T,
+        transport: DynTransport,
         block_sync_timeout: std::time::Duration,
-    ) -> Arc<dyn TransportVersionSyncer> {
+    ) -> Arc<dyn TransportVersionSyncer>
+    where
+        B: Blockstore + 'static,
+    {
         Arc::new(Self::new(
             blockstore,
             merge_handler,
@@ -128,18 +108,14 @@ where
     }
 }
 
-async fn fetch_block<B, T>(
+async fn fetch_block(
     target_cid: cid::Cid,
-    blockstore: &Arc<B>,
+    blockstore: &dyn Blockstore,
     network: &p2p::network::Network,
-    transport: &T,
+    transport: &DynTransport,
     peers: &[PeerId],
     timeout: std::time::Duration,
-) -> P2PResult<bytes::Bytes>
-where
-    B: Blockstore,
-    T: P2PTransport,
-{
+) -> P2PResult<bytes::Bytes> {
     if let Ok(Some(data)) = blockstore.get(&target_cid).await {
         return Ok(data);
     }
@@ -166,18 +142,14 @@ where
     )))
 }
 
-async fn sync_lens<B, T>(
+async fn sync_lens(
     transform_cid: &cid::Cid,
-    blockstore: &Arc<B>,
-    transport: &T,
+    blockstore: &dyn Blockstore,
+    transport: &DynTransport,
     db: &Arc<db::DB>,
     connected_peers: &[PeerId],
     block_sync_timeout: std::time::Duration,
-) -> P2PResult<()>
-where
-    B: Blockstore,
-    T: P2PTransport,
-{
+) -> P2PResult<()> {
     use defra_core::{LensConfigBlock, LensModuleBlock, LensWasmBlock};
 
     let network = db
@@ -284,11 +256,7 @@ where
 }
 
 #[async_trait]
-impl<B, T> TransportVersionSyncer for DbTransportVersionSyncer<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl TransportVersionSyncer for DbTransportVersionSyncer {
     async fn sync_versions(
         &self,
         version_ids: Vec<String>,
@@ -304,11 +272,7 @@ where
     }
 }
 
-impl<B, T> DbTransportVersionSyncer<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl DbTransportVersionSyncer {
     async fn sync(&self, version_ids: Vec<String>, connected_peers: Vec<PeerId>) -> P2PResult<()> {
         let network = self
             .db
@@ -453,7 +417,7 @@ where
 
             crate::schema_history::merge_schema_history(
                 version_cid,
-                self.blockstore.as_ref(),
+                self.blockstore.inner().as_ref(),
                 self.merge_handler.as_ref(),
             )
             .await?;
@@ -463,7 +427,7 @@ where
                     if let Some(ref transform_cid) = payload.query_transform {
                         if let Err(error) = sync_lens(
                             transform_cid,
-                            &self.blockstore,
+                            self.blockstore.inner().as_ref(),
                             &self.transport,
                             &self.db,
                             &connected_peers,

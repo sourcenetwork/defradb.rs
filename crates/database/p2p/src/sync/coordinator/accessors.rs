@@ -4,32 +4,28 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acp::DocumentACP;
-use blockstore::Blockstore;
+use blockstore::DynBlockstore;
 
 use super::{DagFetchLimiter, HeadHintCarAuthority, SyncCoordinator, SyncShutdownHandle};
 use crate::access::ReplicatorRegistry;
 use crate::sync::broadcaster::Broadcaster;
 use crate::sync::manager::SyncManager;
 use crate::sync::peer_state::PeerStateTracker;
-use crate::transport::P2PTransport;
+use crate::transport::DynTransport;
 
-impl<B, T> SyncCoordinator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     /// Get the replicator registry.
     pub fn replicators(&self) -> &Arc<ReplicatorRegistry> {
         &self.access.replicators
     }
 
     /// Get the blockstore reference.
-    pub fn blockstore(&self) -> &Arc<B> {
+    pub fn blockstore(&self) -> &Arc<DynBlockstore> {
         self.manager.blockstore()
     }
 
     /// Get the broadcaster reference.
-    pub fn broadcaster(&self) -> &Broadcaster<T> {
+    pub fn broadcaster(&self) -> &Broadcaster {
         &self.runtime.broadcaster
     }
 
@@ -44,7 +40,7 @@ where
     }
 
     /// Get the transport reference.
-    pub fn transport(&self) -> &T {
+    pub fn transport(&self) -> &DynTransport {
         &self.runtime.transport
     }
 
@@ -65,7 +61,7 @@ where
     }
 
     /// Get the sync manager reference.
-    pub fn manager(&self) -> &SyncManager<B> {
+    pub fn manager(&self) -> &SyncManager {
         &self.manager
     }
 

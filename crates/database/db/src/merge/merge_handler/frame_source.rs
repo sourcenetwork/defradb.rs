@@ -55,34 +55,39 @@ impl FramePayload for defra_core::block::CompositeDeltaPayload {
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// The block and payload an entered frame merges, or `None` for a parent
     /// that is not held, does not decode, or carries another kind of delta:
-    /// the walk skips such a parent.
+    /// the walk skips such a parent. A restore has no peer to fetch a parent
+    /// from, so a parent it does not hold is the backup's missing history
+    /// and stops it (`defra.backup.car.import.integrity`).
     pub(super) async fn frame_block<P>(
         &self,
         cid: &Cid,
         source: FrameSource<P>,
-    ) -> Option<(Block, P)>
+        metadata: &BlockMetadata<'_>,
+    ) -> Result<Option<(Block, P)>, MergeError>
     where
         P: FramePayload,
     {
         let child_cid = match source {
-            FrameSource::Root(block, payload) => return Some((block, payload)),
+            FrameSource::Root(block, payload) => return Ok(Some((block, payload))),
             FrameSource::Parent { child_cid } => child_cid,
         };
         let data = match self.cached_block_bytes(cid).await {
             Ok(Some(data)) => data,
+            Ok(None) if metadata.is_restore => {
+                return Err(MergeError::RestoreMissingParent(Box::new((
+                    child_cid, *cid,
+                ))));
+            }
             Ok(None) => {
                 tracing::debug!(
                     parent_cid = %cid,
                     %child_cid,
                     "Parent block not in blockstore, skipping"
                 );
-                return None;
+                return Ok(None);
             }
             Err(error) => {
                 tracing::debug!(
@@ -91,11 +96,12 @@ where
                     %error,
                     "Failed to load parent block, skipping"
                 );
-                return None;
+                return Ok(None);
             }
         };
-        let block = Block::from_dag_cbor(&data).ok()?;
-        let payload = P::of(&block.delta)?.clone();
-        Some((block, payload))
+        let Ok(block) = Block::from_dag_cbor(&data) else {
+            return Ok(None);
+        };
+        Ok(P::of(&block.delta).cloned().map(|payload| (block, payload)))
     }
 }

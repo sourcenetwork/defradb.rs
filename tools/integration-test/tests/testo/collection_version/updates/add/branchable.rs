@@ -44,7 +44,7 @@ fn branchable_collection_add_new_field_should_update_collection_definition() {
                             "IsBranchable": true,
                             "Name": "User",
                             "PreviousVersion": {
-                                "SourceCollectionID": "bafyreibhpgygzsmki22sql5ejzcojrrxbc5iuhpydhdzxul5w2znc7zrgu",
+                                "SourceCollectionID": "bafyreib33ac6y2rzb6dt2mzwp72b5lpmrmgw3td4fjfnqaeqk7zbjlnkaq",
                                 "Transform": null,
                             },
                             "Fields": [

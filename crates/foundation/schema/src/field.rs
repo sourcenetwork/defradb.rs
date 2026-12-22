@@ -1,6 +1,6 @@
 //! Field description for collection schemas
 
-use crate::{CType, FieldKind, Result, SchemaError};
+use crate::{CType, FieldKind, PieceSettings, Result, SchemaError};
 use serde::{Deserialize, Serialize};
 
 /// Default function for serde to return CType::None (matches Go's zero value).
@@ -73,6 +73,14 @@ pub struct FieldDescription {
         skip_serializing_if = "Option::is_none"
     )]
     pub policy_relation: Option<String>,
+
+    /// How a `Blob` field's content is cut into pieces, from `@pieces`.
+    ///
+    /// In the field's identity because existing pieces were cut with it, so
+    /// two versions must not disagree. Omitted when absent, so a field that
+    /// is not a `Blob` serializes as it did before `@pieces` existed.
+    #[serde(rename = "Pieces", default, skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<PieceSettings>,
 }
 
 impl FieldDescription {
@@ -94,6 +102,7 @@ impl FieldDescription {
             size: 0, // 0 means no constraint (matches Go)
             immutable: false,
             policy_relation: None,
+            pieces: None,
         }
     }
 
@@ -136,6 +145,12 @@ impl FieldDescription {
     /// Bind the field to the policy relation `relation`.
     pub fn with_policy_relation(mut self, relation: impl Into<String>) -> Self {
         self.policy_relation = Some(relation.into());
+        self
+    }
+
+    /// Cut the field's `Blob` content into pieces with `settings`.
+    pub fn with_pieces(mut self, settings: PieceSettings) -> Self {
+        self.pieces = Some(settings);
         self
     }
 

@@ -107,7 +107,7 @@ Each `--public-addr` (`<ip>:<port>`, repeatable) is listed first in the printed 
 # `defra.cli.hub.relay`: A relaying hub's members reach each other by peer id
 
 - **Parents:** ["defra.cli.hub"]
-- **Scenarios:** ["net::pinc_relay::members_of_a_relaying_hub_connect_by_peer_id_alone", "net::pinc_relay::members_of_a_hub_that_does_not_relay_cannot_connect_by_peer_id_alone", "tests::relay::members_of_a_relaying_hub_reach_each_other_by_id_alone", "endpoint::route_path_tests::a_path_through_a_relay_reports_relay_and_no_address"]
+- **Scenarios:** ["tests::hub_members::a_stopped_relay_releases_its_listen_address", "net::pinc_relay::members_of_a_relaying_hub_connect_by_peer_id_alone", "net::pinc_relay::members_of_a_hub_that_does_not_relay_cannot_connect_by_peer_id_alone", "tests::relay::members_of_a_relaying_hub_reach_each_other_by_id_alone", "endpoint::route_path_tests::a_path_through_a_relay_reports_relay_and_no_address"]
 
 Two nodes naming a hub that runs the relay role connect by peer id alone, with no address of each other: `ConnectPeers` naming only the peer id succeeds and `ActivePeers` lists the peer. The relay carries the session until a direct path works; while it does, the peer's connection details report path `relay` and no remote address, and `direct` with the peer's address once a direct path took over. Through a hub without the role the same connect fails. Without carriers the relay runs over UDP only, and a node whose UDP is blocked is not reached through it; a hub serving `--ws` carriers reaches it over WebSocket (`defra.cli.hub.ws`), and one serving `--tcp` carriers over a plain TCP stream (`defra.cli.hub.tcp`).
 

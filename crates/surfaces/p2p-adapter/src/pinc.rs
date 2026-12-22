@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use blockstore::Blockstore;
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::RapidHashSet;
@@ -9,8 +8,8 @@ use rapidhash::RapidHashSet;
 use crate::transport_doc_pusher::TransportDocPusher;
 use crate::transport_version_syncer::TransportVersionSyncer;
 use crate::{
-    ExplicitReplayCapabilityInput, P2PError, P2PErrorExt as _, P2POperations, P2PResult,
-    P2pDocumentInfo, P2pDocumentRequest, ReplicationFilters, ReplicatorInfo, ReplicatorPushOptions,
+    ExplicitReplayCapabilityInput, P2PError, P2POperations, P2PResult, P2pDocumentInfo,
+    P2pDocumentRequest, ReplicationFilters, ReplicatorInfo, ReplicatorPushOptions,
     ReplicatorPushOptionsState, TransportPeerId,
 };
 
@@ -25,11 +24,6 @@ use p2p::P2PTransport;
 mod branchable_sync;
 
 use branchable_sync::{BranchableSyncError, PeerAnswer};
-
-/// The most peers a sync asks at once, each with its reply's handling: the
-/// event dispatcher's completion bound (`MAX_ACTIVE_COMPLETIONS` in
-/// `crates/database/p2p/src/sync/event_dispatcher.rs`).
-const SYNC_DISPATCH_PARALLELISM: usize = 16;
 
 /// Wait for `collection_id`'s merges until none came for `idle_timeout`, or
 /// `overall_timeout` from `start` passed.
@@ -70,15 +64,12 @@ async fn wait_for_branchable_merges(
 /// to the coordinator, which fetches the heads this node lacks. Returns
 /// what the peer did with the request; a reply to another request or
 /// collection answers nothing and is not handed on.
-async fn ask_branchable_peer<B>(
+async fn ask_branchable_peer(
     transport: &PincTransport,
-    coordinator: &PincSyncCoordinator<B>,
+    coordinator: &PincSyncCoordinator,
     peer: p2p::transport::PeerId,
     request: &p2p::message::BranchableSyncRequest,
-) -> PeerAnswer
-where
-    B: Blockstore + 'static,
-{
+) -> PeerAnswer {
     let reply = match transport.ask_branchable_sync(&peer, request).await {
         Ok(reply) => reply,
         Err(error @ p2p::error::Error::NoReply { .. }) => {
@@ -114,12 +105,9 @@ where
 }
 
 /// P2P operations implementation for the pinc transport.
-pub struct PincP2PAdapter<B>
-where
-    B: Blockstore + 'static,
-{
+pub struct PincP2PAdapter {
     transport: PincTransport,
-    sync_coordinator: Option<Arc<PincSyncCoordinator<B>>>,
+    sync_coordinator: Option<Arc<PincSyncCoordinator>>,
     doc_pusher: Option<Arc<dyn TransportDocPusher>>,
     event_bus: Option<Arc<dyn events::Bus>>,
     version_syncer: Option<Arc<dyn TransportVersionSyncer>>,
@@ -130,10 +118,18 @@ where
     network: p2p::network::Network,
 }
 
-impl<B> PincP2PAdapter<B>
-where
-    B: Blockstore + 'static,
-{
+impl PincP2PAdapter {
+    /// The most peers a sync asks at once, each with its reply's handling:
+    /// the event dispatcher's completion bound (`SyncConfig::max_active_completions`),
+    /// or its default when no sync coordinator is attached.
+    fn sync_dispatch_parallelism(&self) -> usize {
+        self.sync_coordinator
+            .as_ref()
+            .map_or(p2p::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS, |coordinator| {
+                coordinator.completion_capacity()
+            })
+    }
+
     async fn check_nac(&self, permission: acp::nac::NodePermission) -> P2PResult<()> {
         if let Some(ref checker) = self.nac_checker {
             checker
@@ -250,7 +246,7 @@ where
 
     pub fn with_full_context(
         transport: PincTransport,
-        coordinator: Arc<PincSyncCoordinator<B>>,
+        coordinator: Arc<PincSyncCoordinator>,
         doc_pusher: Arc<dyn TransportDocPusher>,
         event_bus: Arc<dyn events::Bus>,
         version_syncer: Option<Arc<dyn TransportVersionSyncer>>,
@@ -331,7 +327,7 @@ where
 
     pub fn with_full_context_arc(
         transport: PincTransport,
-        coordinator: Arc<PincSyncCoordinator<B>>,
+        coordinator: Arc<PincSyncCoordinator>,
         doc_pusher: Arc<dyn TransportDocPusher>,
         event_bus: Arc<dyn events::Bus>,
         version_syncer: Option<Arc<dyn TransportVersionSyncer>>,
@@ -392,10 +388,7 @@ where
 }
 
 #[async_trait]
-impl<B> P2POperations for PincP2PAdapter<B>
-where
-    B: Blockstore + 'static,
-{
+impl P2POperations for PincP2PAdapter {
     fn bind_request(&self, context: &defra_core::RequestContext) -> Option<Arc<dyn P2POperations>> {
         Some(Arc::new(Self {
             transport: self.transport.clone(),
@@ -1170,7 +1163,7 @@ where
             &self.network,
             doc_ids,
             timeout.unwrap_or(crate::doc_sync::DEFAULT_DOC_SYNC_TIMEOUT),
-            SYNC_DISPATCH_PARALLELISM,
+            self.sync_dispatch_parallelism(),
             Arc::new(move |peer, request| {
                 if let Some(coordinator) = coordinator.as_ref() {
                     coordinator.track_doc_sync_request(peer, request);
@@ -1217,8 +1210,8 @@ where
                 bus.subscribe(&[events::EventName::MergeComplete]),
             )
         });
-        // Each peer is asked on its own, at most SYNC_DISPATCH_PARALLELISM at
-        // a time, and the answers are taken as they come, so a silent peer
+        // Each peer is asked on its own, at most `sync_dispatch_parallelism()`
+        // at a time, and the answers are taken as they come, so a silent peer
         // holds neither the others' replies nor a free slot back; each
         // request ends on pinc's dial, stream-open, request-write and reply
         // timeouts. `conclude` reads the answers in that order.
@@ -1231,7 +1224,7 @@ where
             });
             async move { asked.await.unwrap_or(PeerAnswer::NotSent) }
         });
-        let answers = branchable_sync::gather(asks, SYNC_DISPATCH_PARALLELISM).await;
+        let answers = branchable_sync::gather(asks, self.sync_dispatch_parallelism()).await;
 
         let tally = match branchable_sync::conclude(&answers) {
             Ok(tally) => tally,

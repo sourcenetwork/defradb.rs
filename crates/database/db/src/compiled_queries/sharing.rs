@@ -5,12 +5,12 @@
 //! taken one plan per round and only after every local job ran, so a peer's shape never delays a
 //! local query's job; nothing here waits on a runtime.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use p2p::rt::mpsc;
 use query::sagax_bridge::sharing::decode_shared_plan;
 use query::sagax_bridge::SagaxRuntime;
-use regolith::sync::{ArrayQueue, Notify};
+use regolith::sync::{ArrayQueue, BoundedReceiver, Notify};
 
 use super::job_task::Rounds;
 
@@ -94,11 +94,38 @@ impl PeerInbox {
     }
 }
 
+/// Outbound shared query shapes waiting for the network edge to publish.
+///
+/// Dropping this handle closes the share sink immediately so subsequent
+/// compiled shapes are counted as unsent instead of buffered.
+pub struct SharingOutbox {
+    rx: BoundedReceiver<Vec<u8>>,
+    open: Arc<AtomicBool>,
+}
+
+impl SharingOutbox {
+    pub(super) fn new(rx: BoundedReceiver<Vec<u8>>, open: Arc<AtomicBool>) -> Self {
+        Self { rx, open }
+    }
+
+    /// Waits for the next shape message; `None` once every sender is gone and
+    /// the channel is empty.
+    pub async fn recv(&mut self) -> Option<Vec<u8>> {
+        self.rx.recv_async().await
+    }
+}
+
+impl Drop for SharingOutbox {
+    fn drop(&mut self) {
+        self.open.store(false, Ordering::Release);
+    }
+}
+
 /// What the network edge takes to share query shapes: messages to publish and the inbox to
 /// offer messages heard to.
 pub struct SharingEnds {
     /// Messages to publish on the sharing topic.
-    pub outbox: mpsc::Receiver<Vec<u8>>,
+    pub outbox: SharingOutbox,
     /// Where messages heard go.
     pub inbox: PeerInbox,
     pub(super) runtime: Arc<SagaxRuntime>,

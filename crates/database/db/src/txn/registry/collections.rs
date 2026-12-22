@@ -228,6 +228,19 @@ impl DbTransactionRegistry {
                 // The exact CollectionKey read above is a commit dependency. Document
                 // writes read that same key, so a concurrent schema change conflicts.
 
+                let registered_name = if was_active {
+                    Some(
+                        crate::collection::ops::registered_name_for_collection(
+                            &systemstore,
+                            &target.collection_id,
+                        )
+                        .await?
+                        .unwrap_or_else(|| target.name.clone()),
+                    )
+                } else {
+                    None
+                };
+
                 if was_active && !is_active {
                     db.ensure_collection_empty(txn, &target).await?;
                     crate::database::action::retire_view_refresh(&systemstore, &target).await?;
@@ -247,10 +260,11 @@ impl DbTransactionRegistry {
                     .await
                     .map_err(Error::from)?;
 
-                let name_key = storage::keys::systemstore::CollectionNameKey::new(&target.name);
-                if was_active {
+                if let Some(registered_name) = &registered_name {
+                    let name_key =
+                        storage::keys::systemstore::CollectionNameKey::new(registered_name);
                     systemstore.delete(&name_key.bytes()).await?;
-                    txn.uncache_collection(&target.name);
+                    txn.forget_collection(registered_name, &target.collection_id);
                 }
                 drop(systemstore);
 

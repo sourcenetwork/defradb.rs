@@ -643,29 +643,38 @@ impl P2PTransport for TestTransport {
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
         max_depth: u32,
-        haves: Vec<Cid>,
+        held: crate::message::HeldCids,
     ) -> P2PResult<QueryId> {
         if !self.handoff_delay.is_zero() {
             crate::rt::time::sleep(self.handoff_delay).await;
         }
         let provider = self.closure_provider.load().as_deref().cloned();
         if let Some(provider) = provider {
-            let collected = crate::sync::car::collect_missing_region(
-                provider.as_ref(),
-                &missing,
-                &haves,
-                Some(max_depth),
-            )
-            .await?;
-            let served = collected.blocks.len();
+            let busy = providers
+                .first()
+                .is_some_and(|peer| self.busy_providers.contains_key(peer.as_str()));
+            let served = if busy {
+                0
+            } else {
+                let collected = crate::sync::car::collect_missing_region(
+                    provider.as_ref(),
+                    &missing,
+                    &held.haves,
+                    &held.present,
+                    Some(max_depth),
+                )
+                .await?;
+                let served = collected.blocks.len();
+                for (cid, data) in collected.blocks {
+                    self.blockstore.put(&cid, &data).await.unwrap();
+                }
+                served
+            };
             self.closure_rounds.rcu(|rounds| {
                 let mut next = rounds.clone();
                 next.push((max_depth, served));
                 next
             });
-            for (cid, data) in collected.blocks {
-                self.blockstore.put(&cid, &data).await.unwrap();
-            }
         }
         self.sync_blocks(root, providers, missing).await
     }
@@ -909,7 +918,7 @@ async fn exact_selective_batch_does_not_wait_for_a_lost_completion_signal() {
         RapidHashMap::from_iter([(child_cid, child_data)]),
     );
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc-id".to_string(),
         "collection-id".to_string(),
         "creator-id".to_string(),
@@ -921,10 +930,10 @@ async fn exact_selective_batch_does_not_wait_for_a_lost_completion_signal() {
     let outcome = poll_fetch_blocks(
         &root_cid,
         &[child_cid],
-        &transport,
-        &blockstore,
+        &DynTransport::from_transport(transport.clone()),
+        blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &context,
+        &mut context,
         FetchWindow {
             depth: ClosureDepth::initial(),
             quantum_ends: None,
@@ -950,7 +959,7 @@ async fn exact_selective_failure_before_waiter_registration_is_observed_immediat
     let transport = TestTransport::new(blockstore.clone(), RapidHashMap::new());
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
     transport.set_failure_answer(completion.clone(), FetchFailureCause::Error, Duration::ZERO);
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc-id".to_string(),
         "collection-id".to_string(),
         "creator-id".to_string(),
@@ -962,10 +971,10 @@ async fn exact_selective_failure_before_waiter_registration_is_observed_immediat
     let outcome = poll_fetch_blocks(
         &root_cid,
         &[child_cid],
-        &transport,
-        &blockstore,
+        &DynTransport::from_transport(transport.clone()),
+        blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &context,
+        &mut context,
         FetchWindow {
             depth: ClosureDepth::initial(),
             quantum_ends: None,
@@ -1276,8 +1285,9 @@ async fn the_completion_watchdog_starts_at_handoff() {
         );
         transport.handoff_delay = Duration::from_secs(10);
         transport.set_drip_delay(Duration::from_secs(29));
+        let transport = DynTransport::from_transport(transport);
         let peer = PeerId::new("slow-provider".into());
-        let context = DagFetchContext::new(
+        let mut context = DagFetchContext::new(
             "doc".into(),
             "collection".into(),
             "creator".into(),
@@ -1294,9 +1304,9 @@ async fn the_completion_watchdog_starts_at_handoff() {
                 &root,
                 &[child],
                 &transport,
-                &blockstore,
+                blockstore.as_ref(),
                 &peer,
-                &context,
+                &mut context,
                 window,
             )
             .await
@@ -1305,9 +1315,9 @@ async fn the_completion_watchdog_starts_at_handoff() {
                 &root,
                 &[child],
                 &transport,
-                &blockstore,
+                blockstore.as_ref(),
                 &peer,
-                &context,
+                &mut context,
                 window,
             )
             .await
@@ -1842,7 +1852,9 @@ async fn poll_fetch_dag_completes_from_source_when_peer_listing_fails() {
     );
     transport.set_fail_connected_peers();
 
-    let alternate_providers = connected_alternate_providers(&transport, &root_cid).await;
+    let alternate_providers =
+        connected_alternate_providers(&DynTransport::from_transport(transport.clone()), &root_cid)
+            .await;
     assert!(
         alternate_providers.is_empty(),
         "transport failure must degrade to no alternates"
@@ -1951,7 +1963,7 @@ async fn exact_selective_success_completion_waits_for_blocks_still_landing() {
     );
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
     transport.set_early_success_completion(completion.clone());
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc-id".to_string(),
         "collection-id".to_string(),
         "creator-id".to_string(),
@@ -1963,10 +1975,10 @@ async fn exact_selective_success_completion_waits_for_blocks_still_landing() {
     let outcome = poll_fetch_blocks(
         &root_cid,
         &[child_cid],
-        &transport,
-        &blockstore,
+        &DynTransport::from_transport(transport.clone()),
+        blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &context,
+        &mut context,
         FetchWindow {
             depth: ClosureDepth::initial(),
             quantum_ends: None,
@@ -2049,7 +2061,7 @@ async fn late_success_completion_keeps_the_full_landing_grace() {
     // block landing itself, on the production ordering.
     let transport = TestTransport::new(blockstore.clone(), RapidHashMap::new());
     let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
-    let context = DagFetchContext::new(
+    let mut context = DagFetchContext::new(
         "doc-id".to_string(),
         "collection-id".to_string(),
         "creator-id".to_string(),
@@ -2070,10 +2082,10 @@ async fn late_success_completion_keeps_the_full_landing_grace() {
     let outcome = poll_fetch_blocks(
         &root_cid,
         &[child_cid],
-        &transport,
-        &blockstore,
+        &DynTransport::from_transport(transport.clone()),
+        blockstore.as_ref(),
         &PeerId::new("remote-peer".to_string()),
-        &context,
+        &mut context,
         FetchWindow {
             depth: ClosureDepth::initial(),
             quantum_ends: None,
