@@ -384,6 +384,9 @@ fn child_mapping_from_fields(fields: &[Value]) -> DocumentMapping {
         let output_name = alias.unwrap_or(name);
         let index = mapping.next_index();
         mapping.add(index, output_name);
+        if output_name != name && !name.is_empty() {
+            mapping.add(index, name);
+        }
         mapping.add_render_key(index, output_name);
         if let Some(inner) = field.get("Fields").and_then(Value::as_array) {
             mapping.set_child_at(index, child_mapping_from_fields(inner));

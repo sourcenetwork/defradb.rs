@@ -14,8 +14,10 @@ them; and the planner, which reconstructs the query from the stored form.
 What must never happen:
 * a stored argument is dropped on the way into the Go-shaped form;
 * a nested relation or aggregate target loses its arguments when the view runs;
-* the old behavior, which replaced missing arguments with empty defaults, is
-  mistaken for preserving the caller's arguments.
+* the old behavior is mistaken for preserving the caller's arguments: the old
+  select writer kept a select's filter, limit and offset but wrote its order,
+  grouping and IDs as empty, and the old aggregate-target writer wrote every
+  target argument as empty.
 
 Rust owner:
   - crates/engine/query/src/select_convert.rs select_to_go_json,
@@ -85,16 +87,34 @@ structure WireArgs where
   cids : List String
 deriving DecidableEq
 
--- Converting to the stored form. `drop` models the old writer: when true, it
--- writes empty defaults instead of the arguments the caller supplied.
-def toWire (drop : Bool) (a : Args) : WireArgs :=
-  -- the old writer loses arguments; the fixed writer copies each one
-  if drop then
-    { filter := none, limit := none, offset := 0, order := [],
-      groupBy := [], docIDs := [], cids := [] }
-  else
+-- Which writer produces the stored form: the fixed writer, or one of the two
+-- old writers, which lost different arguments.
+inductive Writer where
+  -- the fixed writer, which copies every argument
+  | fixed
+  -- the old select writer: kept the filter, limit and offset, and wrote empty
+  -- order, grouping, doc-ID and content-ID members
+  | oldSelect
+  -- the old aggregate-target writer: wrote every argument as empty
+  | oldTarget
+deriving DecidableEq
+
+-- Converting to the stored form with the given writer.
+def toWire (writer : Writer) (a : Args) : WireArgs :=
+  -- pick what each writer copies
+  match writer with
+  -- the fixed writer copies each member
+  | .fixed =>
     { filter := a.filter, limit := a.limit, offset := a.offset, order := a.order,
       groupBy := a.groupBy, docIDs := a.docIDs, cids := a.cids }
+  -- the old select writer keeps the window and filter, drops the rest
+  | .oldSelect =>
+    { filter := a.filter, limit := a.limit, offset := a.offset, order := [],
+      groupBy := [], docIDs := [], cids := [] }
+  -- the old target writer drops everything
+  | .oldTarget =>
+    { filter := none, limit := none, offset := 0, order := [],
+      groupBy := [], docIDs := [], cids := [] }
 
 -- Reading the stored Go-shaped form back into Rust mapper arguments.
 def fromWire (w : WireArgs) : Args :=
@@ -103,25 +123,48 @@ def fromWire (w : WireArgs) : Args :=
     groupBy := w.groupBy, docIDs := w.docIDs, cids := w.cids }
 
 -- The fixed writer preserves every argument through a store-and-read cycle.
-theorem args_round_trip (a : Args) : fromWire (toWire false a) = a := by
+theorem args_round_trip (a : Args) : fromWire (toWire .fixed a) = a := by
   -- both structures copy the same seven members
   cases a
   rfl
 
--- A non-default argument set that the old writer loses.
-def lostArgs : Args :=
-  -- one filter, limit, offset, order, group and ID pair
-  { filter := some "rating = 2", limit := some 2, offset := 1,
+-- A select whose only argument is an order, which the old select writer lost.
+def orderedSelect : Args :=
+  -- one ascending order condition and nothing else
+  { filter := none, limit := none, offset := 0,
     order := [{ fields := ["rating"], direction := Direction.asc }],
-    groupBy := ["rating"], docIDs := ["doc"], cids := ["cid"] }
+    groupBy := [], docIDs := [], cids := [] }
 
--- The old writer changes stored arguments; it does not merely canonicalize
--- fields that are already empty.
-theorem neg_drop_arguments_loses : ∃ a, fromWire (toWire true a) ≠ a := by
-  -- `lostArgs` has non-default values in every member
-  refine ⟨lostArgs, ?_⟩
-  -- after the old writer, the filter and other members are empty
-  simp [toWire, fromWire, lostArgs]
+-- The old select writer loses a select's order.
+theorem neg_old_select_loses_order :
+    fromWire (toWire .oldSelect orderedSelect) ≠ orderedSelect := by
+  -- the stored order is empty, the original is not
+  simp [toWire, fromWire, orderedSelect]
+
+-- A select whose only argument is a limit. The old select writer kept it, so
+-- a limit alone is not evidence of the old bug.
+def limitedSelect (n : Nat) : Args :=
+  -- a limit of `n` and nothing else
+  { filter := none, limit := some n, offset := 0, order := [],
+    groupBy := [], docIDs := [], cids := [] }
+
+-- The old select writer copies a select's limit into the stored form.
+theorem old_select_keeps_limit (n : Nat) :
+    (toWire .oldSelect (limitedSelect n)).limit = some n := by
+  -- the old select writer copies the limit member
+  rfl
+
+-- An aggregate target whose only argument is a limit.
+def limitedTarget : Args :=
+  -- a limit of two and nothing else
+  { filter := none, limit := some 2, offset := 0, order := [],
+    groupBy := [], docIDs := [], cids := [] }
+
+-- The old aggregate-target writer loses even a target's limit.
+theorem neg_old_target_loses_limit :
+    fromWire (toWire .oldTarget limitedTarget) ≠ limitedTarget := by
+  -- the stored limit is empty, the original is two
+  simp [toWire, fromWire, limitedTarget]
 
 -- One selection node: the path that names it and the arguments it carries.
 structure Node where
@@ -141,9 +184,9 @@ structure WireNode where
 deriving DecidableEq
 
 -- Write one node in the stored form.
-def encodeNode (drop : Bool) (n : Node) : WireNode :=
+def encodeNode (writer : Writer) (n : Node) : WireNode :=
   -- the path is unchanged; the arguments go through the wire conversion
-  { path := n.path, args := toWire drop n.args }
+  { path := n.path, args := toWire writer n.args }
 
 -- Read one stored node back into the planner's form.
 def decodeNode (n : WireNode) : Node :=
@@ -151,9 +194,9 @@ def decodeNode (n : WireNode) : Node :=
   { path := n.path, args := fromWire n.args }
 
 -- Write every node of a query, including nested relation and aggregate paths.
-def encodeQuery (drop : Bool) (q : List Node) : List WireNode :=
+def encodeQuery (writer : Writer) (q : List Node) : List WireNode :=
   -- each node is written independently, so nesting needs no special case
-  q.map (encodeNode drop)
+  q.map (encodeNode writer)
 
 -- Read every stored node back for planning.
 def decodeQuery (q : List WireNode) : List Node :=
@@ -161,14 +204,14 @@ def decodeQuery (q : List WireNode) : List Node :=
   q.map decodeNode
 
 -- One node round-trips when the writer preserves arguments.
-theorem decode_encode_node (n : Node) : decodeNode (encodeNode false n) = n := by
+theorem decode_encode_node (n : Node) : decodeNode (encodeNode .fixed n) = n := by
   -- unpack the path and arguments, then use the argument round-trip
   cases n with
   | mk path args => simp [decodeNode, encodeNode, args_round_trip]
 
 -- Encoding a list of nodes and decoding it returns the same list.
 theorem decode_encode_list (q : List Node) :
-    (q.map (encodeNode false)).map decodeNode = q := by
+    (q.map (encodeNode .fixed)).map decodeNode = q := by
   -- induction over the nodes in the query
   induction q with
   -- an empty query stays empty
@@ -179,14 +222,14 @@ theorem decode_encode_list (q : List Node) :
 
 -- Every selection node, including nested relation and aggregate paths,
 -- round-trips through the stored query.
-theorem query_round_trip (q : List Node) : decodeQuery (encodeQuery false q) = q := by
+theorem query_round_trip (q : List Node) : decodeQuery (encodeQuery .fixed q) = q := by
   -- unfold the stored query and apply the list round-trip
   simpa [encodeQuery, decodeQuery] using decode_encode_list q
 
 -- The planner rebuilds the stored query with the same node equality.
 def plan (q : List Node) : List Node :=
   -- plan reads the stored form just as `build_view_plan` does
-  decodeQuery (encodeQuery false q)
+  decodeQuery (encodeQuery .fixed q)
 
 -- Planning a view preserves every stored argument at every path.
 theorem plan_preserves_arguments (q : List Node) : plan q = q := by
@@ -200,14 +243,14 @@ theorem nested_arguments_survive (q : List Node) (n : Node) (h : n ∈ q) :
   rw [plan_preserves_arguments]
   exact h
 
--- The old writer loses a nested selection node's arguments.
+-- The old target writer loses a nested aggregate target's arguments.
 theorem neg_drop_nested_arguments_loses :
-    decodeQuery (encodeQuery true
-      [{ path := ["books", "SUM"], args := lostArgs }]) ≠
-    [{ path := ["books", "SUM"], args := lostArgs }] := by
+    decodeQuery (encodeQuery .oldTarget
+      [{ path := ["books", "SUM"], args := limitedTarget }]) ≠
+    [{ path := ["books", "SUM"], args := limitedTarget }] := by
   -- evaluate the stored node and observe that its arguments became defaults
   simp [encodeQuery, decodeQuery, encodeNode, decodeNode, toWire, fromWire,
-    lostArgs]
+    limitedTarget]
 
 -- A stored offset/limit pair. A relation's `some 0` limit is unbounded; an
 -- aggregate target's `some 0` keeps no items, matching the two Rust slices.

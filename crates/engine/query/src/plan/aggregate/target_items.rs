@@ -12,7 +12,7 @@ pub(crate) fn select_target_items<'a>(
 ) -> Vec<&'a JsonValue> {
     let mut selected: Vec<&JsonValue> = if let Some(ref filter) = target.filter {
         let field_name = target.field_name.as_deref();
-        let has_field_conditions = filter.has_field_conditions();
+        let has_field_conditions = !filter.referenced_fields().is_empty();
         items
             .iter()
             .filter(|item| {
@@ -35,30 +35,41 @@ pub(crate) fn select_target_items<'a>(
     };
 
     if let Some(ref order) = target.order {
-        if let Some(condition) = order.conditions.first() {
-            let fields = &condition.fields;
-            let descending = matches!(condition.direction, OrderDirection::Desc);
+        if !order.conditions.is_empty() {
             selected.sort_by(|left, right| {
-                let value = |item: &&JsonValue| {
-                    if fields.is_empty() || (fields.len() == 1 && fields[0].is_empty()) {
-                        Some((*item).clone())
-                    } else {
-                        resolve_nested_field(Some(*item), fields)
-                    }
-                };
-                let comparison = compare_json_values(value(left).as_ref(), value(right).as_ref());
-                if descending {
-                    comparison.reverse()
-                } else {
-                    comparison
-                }
+                order
+                    .conditions
+                    .iter()
+                    .map(|condition| {
+                        let fields = &condition.fields;
+                        let value = |item: &&JsonValue| {
+                            if fields.is_empty() || (fields.len() == 1 && fields[0].is_empty()) {
+                                Some((*item).clone())
+                            } else {
+                                resolve_nested_field(Some(*item), fields)
+                            }
+                        };
+                        let comparison =
+                            compare_json_values(value(left).as_ref(), value(right).as_ref());
+                        if matches!(condition.direction, OrderDirection::Desc) {
+                            comparison.reverse()
+                        } else {
+                            comparison
+                        }
+                    })
+                    .find(|comparison| comparison.is_ne())
+                    .unwrap_or(std::cmp::Ordering::Equal)
             });
         }
     }
 
     if let Some(ref limit) = target.limit {
-        let offset = (limit.offset as usize).min(selected.len());
-        let limit = limit.limit.map(|value| value as usize);
+        let offset = usize::try_from(limit.offset)
+            .unwrap_or(usize::MAX)
+            .min(selected.len());
+        let limit = limit
+            .limit
+            .map(|value| usize::try_from(value).unwrap_or(usize::MAX));
         let available = &selected[offset..];
         match limit {
             Some(limit) => available.iter().take(limit).copied().collect(),

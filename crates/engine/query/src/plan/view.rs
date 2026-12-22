@@ -57,9 +57,14 @@ impl ViewSourceLimitsNode {
                 let index = document_mapping
                     .try_find_index_from_render_key(nested.field.output_name())
                     .or_else(|| document_mapping.first_index_of_name(&nested.field.name))?;
+                let limit = if nested.field.name == "GROUP" {
+                    None
+                } else {
+                    nested.limit.clone()
+                };
                 Some(RelationLimit {
                     index,
-                    limit: nested.limit.clone(),
+                    limit,
                     children,
                 })
             })
@@ -101,26 +106,37 @@ fn apply_relation_limit(
     limit: &Option<Limit>,
     children: &[JsonRelationLimit],
 ) {
-    let Some(items) = value.as_array_mut() else {
-        return;
-    };
-    for item in items.iter_mut() {
-        let Some(object) = item.as_object_mut() else {
-            continue;
-        };
-        for child in children {
-            if let Some(child_value) = object.get_mut(&child.output_name) {
-                apply_relation_limit(child_value, &child.limit, &child.children);
+    match value {
+        JsonValue::Object(object) => apply_child_limits(object, children),
+        JsonValue::Array(items) => {
+            for item in items.iter_mut() {
+                if let Some(object) = item.as_object_mut() {
+                    apply_child_limits(object, children);
+                }
+            }
+            let Some(limit) = limit else {
+                return;
+            };
+            let offset = usize::try_from(limit.offset)
+                .unwrap_or(usize::MAX)
+                .min(items.len());
+            items.drain(..offset);
+            if let Some(limit) = limit.limit.filter(|limit| *limit > 0) {
+                items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
             }
         }
+        _ => {}
     }
-    let Some(limit) = limit else {
-        return;
-    };
-    let offset = (limit.offset as usize).min(items.len());
-    items.drain(..offset);
-    if let Some(limit) = limit.limit.filter(|limit| *limit > 0) {
-        items.truncate(limit as usize);
+}
+
+fn apply_child_limits(
+    object: &mut serde_json::Map<String, JsonValue>,
+    children: &[JsonRelationLimit],
+) {
+    for child in children {
+        if let Some(child_value) = object.get_mut(&child.output_name) {
+            apply_relation_limit(child_value, &child.limit, &child.children);
+        }
     }
 }
 
@@ -195,16 +211,20 @@ fn convert_between_maps(src_map: &DocumentMapping, dst_map: &DocumentMapping, sr
 ///
 /// The child mapping stores both the underlying field name (in indexes_by_name)
 /// and the render key name (which may be an alias). For example, a field with
-/// `fullName: name` has underlying name "name" and render key "fullName".
+/// `fullName: name` has underlying name "name" and render key "fullName". A
+/// source object may key the value by either name, so both map to the render
+/// key; a render key is never displaced by another field's underlying name.
 fn build_field_rename_map(child_mapping: &DocumentMapping) -> RapidHashMap<String, String> {
     let mut rename_map = RapidHashMap::new();
     for rk in &child_mapping.render_keys {
-        // Find the underlying field name for this render key's index
+        rename_map.insert(rk.key.clone(), rk.key.clone());
+    }
+    for rk in &child_mapping.render_keys {
         for (name, indexes) in child_mapping.indexes_by_name_iter() {
             if indexes.contains(&rk.index) {
-                // Map source field name → render key (output) name
-                rename_map.insert(name.to_string(), rk.key.clone());
-                break;
+                rename_map
+                    .entry(name.to_string())
+                    .or_insert_with(|| rk.key.clone());
             }
         }
     }
@@ -255,6 +275,9 @@ fn filter_json_object(
             let mut filtered = serde_json::Map::new();
             for (key, val) in obj {
                 if let Some(output_name) = rename_map.get(key.as_str()) {
+                    if key != output_name && obj.contains_key(output_name) {
+                        continue;
+                    }
                     // Check for deeper nested child mappings
                     if let Some(field_index) =
                         child_mapping.try_find_index_from_render_key(output_name)
@@ -408,5 +431,57 @@ impl PlanNode for ViewSourceLimitsNode {
 
     fn exec_info(&self) -> ExecInfo {
         self.source.exec_info()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn aliased_title_mapping() -> DocumentMapping {
+        let mut mapping = DocumentMapping::new();
+        mapping.add(0, "display");
+        mapping.add(0, "title");
+        mapping.add_render_key(0, "display");
+        mapping
+    }
+
+    #[test]
+    fn nested_value_keyed_by_underlying_name_is_renamed() {
+        let mapping = aliased_title_mapping();
+        let filtered = filter_json_object(
+            &json!({ "title": "A" }),
+            &build_field_rename_map(&mapping),
+            &mapping,
+        );
+        assert_eq!(filtered, json!({ "display": "A" }));
+    }
+
+    #[test]
+    fn nested_value_keyed_by_render_key_wins() {
+        let mapping = aliased_title_mapping();
+        let filtered = filter_json_object(
+            &json!({ "title": "old", "display": "A" }),
+            &build_field_rename_map(&mapping),
+            &mapping,
+        );
+        assert_eq!(filtered, json!({ "display": "A" }));
+    }
+
+    #[test]
+    fn relation_limit_reaches_through_a_to_one_object() {
+        let mut value = json!({ "books": [{ "title": "A" }, { "title": "B" }] });
+        let children = vec![JsonRelationLimit {
+            output_name: "books".to_string(),
+            limit: Some(Limit {
+                limit: Some(1),
+                offset: 0,
+            }),
+            children: Vec::new(),
+        }];
+        apply_relation_limit(&mut value, &None, &children);
+        assert_eq!(value, json!({ "books": [{ "title": "A" }] }));
     }
 }

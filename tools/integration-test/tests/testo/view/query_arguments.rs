@@ -345,6 +345,8 @@ fn view_aggregate_target_arguments_are_stored_and_applied() {
         offsetLimited: COUNT(books: {offset: 1})
         distinct: COUNT(books: {groupBy: [rating]})
         topTwo: SUM(books: {field: rating, order: {rating: DESC}, limit: 2})
+        bounded: COUNT(books: {filter: {_and: [{rating: {_gt: 1}}, {rating: {_lt: 3}}]}})
+        tieBroken: SUM(books: {field: pages, order: [{rating: ASC}, {title: DESC}], limit: 2})
     }"#;
     let sdl = r#"type AggregateBooksView @materialized(if: false) {
         name: String
@@ -353,6 +355,8 @@ fn view_aggregate_target_arguments_are_stored_and_applied() {
         offsetLimited: Int
         distinct: Int
         topTwo: Int
+        bounded: Int
+        tieBroken: Int
     }"#;
     let materialized_sdl = r#"type AggregateBooksMatView @materialized(if: true) {
         name: String
@@ -361,6 +365,8 @@ fn view_aggregate_target_arguments_are_stored_and_applied() {
         offsetLimited: Int
         distinct: Int
         topTwo: Int
+        bounded: Int
+        tieBroken: Int
     }"#;
 
     TestCase {
@@ -375,6 +381,7 @@ fn view_aggregate_target_arguments_are_stored_and_applied() {
                     type Book {
                         title: String
                         rating: Int
+                        pages: Int
                         author: Author
                     }
                 "#,
@@ -393,15 +400,19 @@ fn view_aggregate_target_arguments_are_stored_and_applied() {
             .into(),
             add_doc(
                 "Book",
-                json!({ "title": "C", "rating": 3, "_authorID": m::r("ann") }),
+                json!({ "title": "C", "rating": 3, "pages": 30, "_authorID": m::r("ann") }),
             ),
             add_doc(
                 "Book",
-                json!({ "title": "A", "rating": 1, "_authorID": m::r("ann") }),
+                json!({ "title": "A", "rating": 1, "pages": 10, "_authorID": m::r("ann") }),
             ),
             add_doc(
                 "Book",
-                json!({ "title": "B", "rating": 2, "_authorID": m::r("ann") }),
+                json!({ "title": "B", "rating": 2, "pages": 20, "_authorID": m::r("ann") }),
+            ),
+            add_doc(
+                "Book",
+                json!({ "title": "D", "rating": 2, "pages": 40, "_authorID": m::r("ann") }),
             ),
             RefreshViews {
                 collection_name: Some("AggregateBooksMatView".into()),
@@ -409,25 +420,29 @@ fn view_aggregate_target_arguments_are_stored_and_applied() {
             }
             .into(),
             request(
-                "query { AggregateBooksView { name filtered limited offsetLimited distinct topTwo } }",
+                "query { AggregateBooksView { name filtered limited offsetLimited distinct topTwo bounded tieBroken } }",
                 json!({ "AggregateBooksView": [{
                     "name": "Ann",
-                    "filtered": 2,
+                    "filtered": 3,
                     "limited": 1,
-                    "offsetLimited": 2,
+                    "offsetLimited": 3,
                     "distinct": 3,
                     "topTwo": 5,
+                    "bounded": 2,
+                    "tieBroken": 50,
                 }] }),
             ),
             request(
-                "query { AggregateBooksMatView { name filtered limited offsetLimited distinct topTwo } }",
+                "query { AggregateBooksMatView { name filtered limited offsetLimited distinct topTwo bounded tieBroken } }",
                 json!({ "AggregateBooksMatView": [{
                     "name": "Ann",
-                    "filtered": 2,
+                    "filtered": 3,
                     "limited": 1,
-                    "offsetLimited": 2,
+                    "offsetLimited": 3,
                     "distinct": 3,
                     "topTwo": 5,
+                    "bounded": 2,
+                    "tieBroken": 50,
                 }] }),
             ),
         ],
@@ -593,6 +608,202 @@ fn view_relation_within_relation_keeps_its_nested_fields() {
                 }] }),
             ),
         ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.query_arguments")]
+fn view_group_window_is_applied_once() {
+    let query = r#"User(groupBy: [age]) { age people: GROUP(order: {name: ASC}, limit: 1, offset: 1) { name } }"#;
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            add_collection("type User { name: String age: Int }"),
+            add_view(
+                query,
+                "type GroupWindowView @materialized(if: false) { age: Int people: [User] }",
+            ),
+            add_doc("User", json!({ "name": "John", "age": 32 })),
+            add_doc("User", json!({ "name": "Bob", "age": 32 })),
+            request(
+                "query { GroupWindowView { age people { name } } }",
+                json!({ "GroupWindowView": [{
+                    "age": 32,
+                    "people": [{ "name": "John" }],
+                }] }),
+            ),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.query_arguments")]
+fn view_relation_limit_applies_through_a_to_one_relation() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            add_collection(
+                r#"
+                    type Author {
+                        name: String
+                        books: [Book]
+                    }
+                    type Book {
+                        title: String
+                        rating: Int
+                        author: Author
+                    }
+                "#,
+            ),
+            add_view(
+                r#"Book(filter: {title: {_eq: "A"}}) {
+                    title
+                    author {
+                        name
+                        books(order: {rating: ASC}, limit: 1) { title }
+                    }
+                }"#,
+                "type BookAuthorView @materialized(if: false) { title: String author: Author }",
+            ),
+            AddDoc {
+                collection: "Author".into(),
+                doc_map: Some(json!({ "name": "Ann" })),
+                common: Common {
+                    capture: captures([("ann", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            add_doc(
+                "Book",
+                json!({ "title": "B", "rating": 2, "_authorID": m::r("ann") }),
+            ),
+            add_doc(
+                "Book",
+                json!({ "title": "A", "rating": 1, "_authorID": m::r("ann") }),
+            ),
+            request(
+                "query { BookAuthorView { title author { name books { title } } } }",
+                json!({ "BookAuthorView": [{
+                    "title": "A",
+                    "author": {
+                        "name": "Ann",
+                        "books": [{ "title": "A" }],
+                    },
+                }] }),
+            ),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.query_arguments")]
+fn view_nested_relation_arguments_reach_a_lens() {
+    let query = r#"Author {
+        name
+        books(filter: {rating: {_gt: 1}}, order: {rating: DESC}, limit: 1) { title }
+    }"#;
+    let mut actions = vec![
+        add_collection(
+            r#"
+                type Author {
+                    name: String
+                    books: [Book]
+                }
+                type Book {
+                    title: String
+                    rating: Int
+                    author: Author
+                }
+            "#,
+        ),
+        AddLens {
+            lens: Lens {
+                lenses: Some(vec![LensModule {
+                    arguments: json!({ "src": "name", "dst": "fullName" }),
+                    path: "bin/lenses/copy.wasm".into(),
+                }]),
+            },
+            common: Common {
+                capture: captures([("lens", "/lensID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for (name, materialized) in [("LensedBooksView", false), ("LensedBooksMatView", true)] {
+        actions.push(
+            AddView {
+                query: query.into(),
+                sdl: format!(
+                    "type {name} @materialized(if: {materialized}) {{ fullName: String books: [Book] }}"
+                )
+                .into(),
+                transform_cid: Some(Text::concat([
+                    Text::from(""),
+                    Text::reference("lens"),
+                    Text::from(""),
+                ])),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([
+        AddDoc {
+            collection: "Author".into(),
+            doc_map: Some(json!({ "name": "Ann" })),
+            common: Common {
+                capture: captures([("ann", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        add_doc(
+            "Book",
+            json!({ "title": "A", "rating": 1, "_authorID": m::r("ann") }),
+        ),
+        add_doc(
+            "Book",
+            json!({ "title": "B", "rating": 2, "_authorID": m::r("ann") }),
+        ),
+        add_doc(
+            "Book",
+            json!({ "title": "C", "rating": 3, "_authorID": m::r("ann") }),
+        ),
+        RefreshViews {
+            collection_name: Some("LensedBooksMatView".into()),
+            ..Default::default()
+        }
+        .into(),
+        request(
+            "query { LensedBooksView { fullName books { title } } }",
+            json!({ "LensedBooksView": [{
+                "fullName": "Ann",
+                "books": [{ "title": "C" }],
+            }] }),
+        ),
+        request(
+            "query { LensedBooksMatView { fullName books { title } } }",
+            json!({ "LensedBooksMatView": [{
+                "fullName": "Ann",
+                "books": [{ "title": "C" }],
+            }] }),
+        ),
+    ]);
+
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions,
         ..Default::default()
     }
     .execute();
