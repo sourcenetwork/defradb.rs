@@ -11,11 +11,11 @@
 \* When IsActive is left out, the new version takes its parent's activity: a
 \* new version of the active version becomes the active one (the parent is
 \* switched off and the name moves to it), a new version of an inactive
-\* version stays inactive. Validation then checks that exactly one version
+\* version stays inactive. Validation then checks that at most one version
 \* is active, and the activity it approved is the activity that is stored.
 \*
-\* What must never happen: a stored state with no active version or with two
-\* (INV_OneActive), or a patch that leaves IsActive out being refused, since
+\* A collection can have no active version. What must never happen is two
+\* active versions, a lost copy, or a patch leaving IsActive out being refused, since
 \* nothing valid is rejected (INV_OmittedAccepted).
 \*
 \* Rust: crates/database/db/src/definition/patch/mod.rs DB::patch_collection_with_txn
@@ -29,23 +29,24 @@
 \* outside this model: the events are already-decoded version writes.
 EXTENDS Naturals, FiniteSets, TLC
 
-CONSTANTS InheritParent, ValidateStored, DeactivateParent, MaxVersion
+CONSTANTS InheritParent, ValidateStored, CountCopy, DeactivateParent, MaxVersion
 \* InheritParent TRUE: a left-out IsActive takes the parent's activity (GREEN).
 \* InheritParent FALSE: a left-out IsActive always activates the new version.
-\* ValidateStored TRUE: the default is applied before validation, and every
-\*   operation that writes IsActive (copy included) counts as a write (GREEN).
+\* CountCopy says whether copying IsActive counts as an explicit write.
+\* ValidateStored TRUE: the default is applied before validation.
 \* ValidateStored FALSE: validation checks the patch as written, and the
-\*   default is applied afterwards, also over a copied IsActive.
+\*   default is applied afterwards.
 \* DeactivateParent TRUE: an active new version switches its parent off (GREEN).
 \* MaxVersion bounds how many versions the model derives.
 
-VARIABLES active, selected, next, refusedOmit
+VARIABLES active, selected, next, refusedOmit, lostCopy
+\* lostCopy records an accepted copy whose true flag was discarded.
 \* active is the set of versions marked active.
 \* selected is the version the collection name resolves to.
 \* next is the number the next derived version gets; versions are 1..next-1.
 \* refusedOmit records that a patch leaving IsActive out was refused.
 
-vars == <<active, selected, next, refusedOmit>>
+vars == <<active, selected, next, refusedOmit, lostCopy>>
 \* The whole state, for TLA+'s stuttering steps.
 
 Writes == {"omit", "true", "false", "copy"}
@@ -58,6 +59,7 @@ Init == /\ active = {2}
         /\ next = 3
         \* Versions 1 and 2 exist; the next one is 3.
         /\ refusedOmit = FALSE
+        /\ lostCopy = FALSE  \* No copy has been made yet.
         \* Nothing has been refused yet.
 \* The start: an inactive version 1 and an active, selected version 2.
 
@@ -72,7 +74,7 @@ Written(p, w) == CASE w = "omit" -> p \in active
                  \* an explicit true, or a true copied from an active version
 \* The IsActive the patched document carries, before any default.
 
-Counted(w) == w \in {"true", "false"} \/ (w = "copy" /\ ValidateStored)
+Counted(w) == w \in {"true", "false"} \/ (w = "copy" /\ CountCopy)
 \* Whether the code sees the operation as writing IsActive.
 
 Applied(p, w) == IF Counted(w) THEN Written(p, w) ELSE Default(p)
@@ -80,6 +82,11 @@ Applied(p, w) == IF Counted(w) THEN Written(p, w) ELSE Default(p)
 
 Seen(p, w) == IF ValidateStored THEN Applied(p, w) ELSE Written(p, w)
 \* The activity validation checks for the new version.
+
+\* Validation replaces the parent slot and sees any separate deactivation.
+Proposed(p, w, drop) ==
+  LET others == (active \ {p}) \ (IF drop THEN {selected} ELSE {})
+  IN IF Seen(p, w) THEN others \cup {next} ELSE others  \* Count the replacement.
 
 After(p, d, drop) ==
   LET base == IF d
@@ -96,18 +103,21 @@ After(p, d, drop) ==
 
 Patch(p, w, drop) ==
   /\ next <= MaxVersion
+  /\ (w = "copy" => active /= {})  \* Copy true only from an active source.
+  /\ (drop => selected \in active /\ selected /= p)  \* A separate version is switched off.
   \* There is room to derive another version.
   /\ next' = next + 1
   \* The version number is spent either way.
-  /\ IF Cardinality(After(p, Seen(p, w), drop)) = 1
-     \* Validation accepts exactly one active version.
+  /\ IF Cardinality(Proposed(p, w, drop)) <= 1
+     \* Only duplicate active versions are rejected.
      THEN /\ active' = After(p, Applied(p, w), drop)
           \* The store writes the activity it applies.
-          /\ selected' = IF next \in active' THEN next ELSE selected
+          /\ lostCopy' = (lostCopy \/ (w = "copy" /\ next \notin active'))  \* Check the stored flag.
+          /\ selected' = IF active' = {} THEN 0 ELSE IF next \in active' THEN next ELSE selected
           \* The name moves to the new version when it is active.
           /\ refusedOmit' = refusedOmit
           \* Nothing was refused.
-     ELSE /\ UNCHANGED <<active, selected>>
+     ELSE /\ UNCHANGED <<active, selected, lostCopy>>
           \* A refused patch stores nothing.
           /\ refusedOmit' = (refusedOmit \/ (w = "omit" /\ ~drop))
           \* Record a refused patch that only left IsActive out.
@@ -119,8 +129,11 @@ Next == \E p \in 1..(next - 1), w \in Writes, drop \in BOOLEAN : Patch(p, w, dro
 Spec == Init /\ [][Next]_vars
 \* The specification is the initial state followed by patches or stuttering.
 
-INV_OneActive == active = {selected}
-\* The invariant promises that the selected version is the only active one.
+\* The name selects at most one active version; zero means no selection.
+INV_OneActive == active = (IF selected = 0 THEN {} ELSE {selected})
+
+\* A copied true flag survives storage even when its parent was inactive.
+INV_CopyStored == ~lostCopy
 
 INV_OmittedAccepted == ~refusedOmit
 \* The invariant promises that a patch leaving IsActive out is never refused.

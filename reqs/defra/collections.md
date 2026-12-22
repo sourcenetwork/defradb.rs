@@ -43,7 +43,7 @@ Patching an older (non-active) version creates a sibling branch of versions: eac
 # `defra.collection_version.patch.inactive_branch`: An inactive derivative does not displace the selected version
 
 - **Parents:** ["go.collection_version.version_branches"]
-- **Scenarios:** ["collection_version::updates::inactive_branch::patching_an_inactive_version_without_is_active_keeps_the_selected_version_active", "collection_version::updates::inactive_branch::patching_an_inactive_version_with_explicit_inactivity_keeps_the_selected_version_active"]
+- **Scenarios:** ["collection_version::updates::inactive_branch::patching_an_inactive_version_without_is_active_keeps_the_selected_version_active", "collection_version::updates::inactive_branch::patching_an_inactive_version_with_explicit_inactivity_keeps_the_selected_version_active", "collection_version::updates::inactive_branch::copying_is_active_onto_an_inactive_version_stores_the_validated_activity"]
 
 When a patch derives from an inactive version, the new version stays inactive when the patch omits `IsActive` or sets `IsActive: false`. The version selected by the collection name remains the only active version; deriving from an inactive branch never activates a second version alongside it.
 

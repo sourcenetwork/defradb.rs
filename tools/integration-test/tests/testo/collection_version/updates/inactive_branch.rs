@@ -179,7 +179,11 @@ fn copying_is_active_onto_an_inactive_version_stores_the_validated_activity() {
         .into(),
         PatchCollection {
             patch: Text::concat(vec![
-                Text::from(r#"[{"op":"copy","from":"/"#),
+                Text::from(r#"[{"op":"add","path":"/"#),
+                Text::reference("version1"),
+                Text::from(
+                    r#"/Fields/-","value":{"Name":"phone","Kind":11}},{"op":"copy","from":"/"#,
+                ),
                 Text::reference("version2"),
                 Text::from(r#"/IsActive","path":"/"#),
                 Text::reference("version1"),
@@ -197,6 +201,11 @@ fn copying_is_active_onto_an_inactive_version_stores_the_validated_activity() {
                 "collections": m::unordered(json!([
                     m::object(json!({
                         "VersionID": m::r("version1"),
+                        "IsActive": false,
+                        "Name": "Users",
+                    })),
+                    m::object(json!({
+                        "VersionID": m::unique("derivedVersion"),
                         "IsActive": true,
                         "Name": "Users",
                     })),
@@ -211,7 +220,7 @@ fn copying_is_active_onto_an_inactive_version_stores_the_validated_activity() {
         }
         .into(),
     ];
-    actions.extend(name_resolves_to("name", "email"));
+    actions.extend(name_resolves_to("phone", "email"));
     let mut case = TestCase::from_actions(actions);
     case.id = integration_test::scenario_id!();
     case.execute();

@@ -14,12 +14,12 @@ store writes another; an operation that writes IsActive not being counted
 as a write.
 
 Rust owners:
-  crates/database/db/src/definition/patch/mod.rs  DB::patch_collection_with_txn (the
+  crates/database/db/src/definition/patch/mod.rs  `DB::patch_collection_with_txn` (the
                                                  default, before validation),
-                                                 explicitly_activated
+                                                 `explicitly_activated`
   crates/foundation/schema/src/definition_validation/update_validators.rs
-                                                 validate_single_version_active
-  crates/database/db/src/definition/patch/store.rs DB::store_new_version
+                                                 `validate_single_version_active`
+  crates/database/db/src/definition/patch/store.rs `DB::store_new_version`
 TLA+ companion: proofs/tla/CollectionActiveVersion.tla.
 -/
 

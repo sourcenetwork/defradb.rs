@@ -5,7 +5,7 @@ pub(super) const CRATES: &str = "db";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Collection active version",
-        name: "INV_OneActive / INV_OmittedAccepted",
+        name: "INV_OneActive / INV_OmittedAccepted / INV_CopyStored",
         axis: Tla,
         anchor: "crates/database/db/src/definition/patch/mod.rs DB::patch_collection_with_txn, explicitly_activated; crates/foundation/schema/src/definition_validation/update_validators.rs validate_single_version_active; crates/database/db/src/definition/patch/store.rs DB::store_new_version",
         model_ref: "MC_CollectionActiveVersion_{Green,Red_Omitted,Red_ExplicitInactive,Red_CopiedActivity,Red_ParentStaysActive}.cfg",
@@ -16,7 +16,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Collection active version",
         name: "copy_and_move_count / seen_is_stored / omitted_inactive_parent / omitted_keeps_one_active",
         axis: Lean,
-        anchor: "crates/database/db/src/definition/patch/mod.rs DB::patch_collection_with_txn, explicitly_activated; crates/foundation/schema/src/definition_validation/update_validators.rs validate_single_version_active",
+        anchor: "crates/database/db/src/definition/patch/mod.rs DB::patch_collection_with_txn, explicitly_activated; crates/foundation/schema/src/definition_validation/update_validators.rs validate_single_version_active; crates/database/db/src/definition/patch/store.rs DB::store_new_version",
         model_ref: "CollectionActiveVersion (lake build)",
         tiers: &[Boundary],
         bound_by: "",
