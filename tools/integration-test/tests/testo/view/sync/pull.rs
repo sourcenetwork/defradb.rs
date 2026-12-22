@@ -1,18 +1,17 @@
 //! `SyncDocuments` naming a view pulls its output from a connected peer that
-//! serves the definition this node serves: a producer computes the view, a
-//! view-only peer pulls it and returns the same output. A pull never drops a
-//! group the peer lacks, a view takes no docIDs, and a peer that serves no
-//! definition of the view pulls nothing.
+//! serves the definition this node serves or builds: a producer computes the
+//! view and a view-only peer, which only received its definition, pulls it.
+//! A view takes no docIDs, and a peer that serves no definition of the view
+//! pulls nothing.
 //!
-//! The view-only peer here first held `Users` (empty) and maintained the
-//! view; it then drops `Users`, and its refresh is a switch, a full pull from
-//! the producer, which returns once complete. The producer then writes
-//! more, which only a pull brings across.
+//! The view-only peer's activation is a switch, a full pull from the
+//! producer (`defra.view.sync.view_only.switch`); once it completes, the
+//! producer writes more, which only a pull brings across.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, AddView, ConnectPeers, DeleteCollection, DeleteDoc,
-    DisconnectPeers, GetCollections, NewNode, ReceiveView, RefreshViews, Request,
-    SetActiveCollectionVersion, SyncView, ViewBuildStatus, ViewSyncRefusal, WaitForViewBuild,
+    Actions, AddCollection, AddDoc, AddView, ConnectPeers, DeleteDoc, DisconnectPeers,
+    GetCollections, NewNode, ReceiveView, RefreshViews, Request, SetActiveCollectionVersion,
+    SyncView, ViewBuildStatus, ViewSyncRefusal, WaitForViewBuild,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -96,6 +95,25 @@ fn receive(node: &str) -> Action {
     receive_view(node).into()
 }
 
+/// The view on `node` comes to return `names` once its switch completes.
+fn comes_to_serve(node: &str, names: &[&str]) -> Action {
+    Request {
+        request: "query { UserView(order: {name: ASC}) { name } }".into(),
+        expected_data: json!({
+            "UserView": names.iter().map(|name| json!({"name": name})).collect::<Vec<_>>()
+        }),
+        common: Common {
+            eventually: Some(Eventually {
+                timeout_millis: Some(30_000),
+                ..Default::default()
+            }),
+            ..on(node)
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
 fn build(node: &str, status: ViewBuildStatus) -> Action {
     WaitForViewBuild {
         collection_id: Text::reference("view"),
@@ -123,9 +141,9 @@ fn refresh(node: &str) -> Action {
     .into()
 }
 
-/// db0 computes `UserView` over John and Fred; db1 receives the view while
-/// holding an empty `Users`, builds it, then drops `Users`: it serves the
-/// definition's (empty) output and is a view-only peer for it.
+/// db0 computes `UserView` over John and Fred; db1, which holds no `Users`,
+/// receives the view and is a view-only peer for it: its switch pulls the
+/// output from db0. db0 then adds Zed, which db1 has not pulled.
 fn producer_and_view_only_peer() -> Vec<Action> {
     vec![
         new_node("db0"),
@@ -140,7 +158,6 @@ fn producer_and_view_only_peer() -> Vec<Action> {
             ..Default::default()
         }
         .into(),
-        users("db1"),
         connect("db0", "db1"),
         receive("db1"),
         GetCollections {
@@ -153,19 +170,12 @@ fn producer_and_view_only_peer() -> Vec<Action> {
             ..Default::default()
         }
         .into(),
+        comes_to_serve("db1", &["Fred", "John"]),
         build("db1", ViewBuildStatus::NotListed),
-        DeleteCollection {
-            names: vec!["Users".into()],
-            common: on("db1"),
-            ..Default::default()
-        }
-        .into(),
-        refresh("db1"),
-        build("db1", ViewBuildStatus::NotListed),
-        served("db1", &["Fred", "John"]),
         user("db0", "Zed"),
         refresh("db0"),
         served("db0", &["Fred", "John", "Zed"]),
+        served("db1", &["Fred", "John"]),
     ]
 }
 
@@ -192,7 +202,6 @@ fn run(actions: Vec<Action>) {
 fn sync_documents_brings_the_views_output_to_a_view_only_peer() {
     let mut actions = producer_and_view_only_peer();
     actions.extend([
-        served("db1", &["Fred", "John"]),
         sync("db1"),
         served("db1", &["Fred", "John", "Zed"]),
         served("db0", &["Fred", "John", "Zed"]),
@@ -204,7 +213,7 @@ fn sync_documents_brings_the_views_output_to_a_view_only_peer() {
 
 #[test]
 #[mantra_macros::req_test("defra.view.sync.pull.absence")]
-fn a_pull_never_drops_a_group_the_peer_has_no_entry_for() {
+fn a_pull_after_the_producer_drops_a_group_completes() {
     let mut actions = producer_and_view_only_peer();
     actions.extend([
         sync("db1"),
