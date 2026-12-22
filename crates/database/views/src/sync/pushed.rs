@@ -45,63 +45,81 @@ pub fn check_pushed(
     pushed: PushedBlocks,
     definition: Cid,
     shape: &GroupShape,
-) -> Result<PushedVersion, Refusal> {
+) -> crate::Result<PushedVersion> {
+    checked(pushed, definition, shape).map_err(crate::Error::Refused)
+}
+
+fn checked(
+    pushed: PushedBlocks,
+    definition: Cid,
+    shape: &GroupShape,
+) -> Result<PushedVersion, Box<Refusal>> {
     let PushedBlocks {
         header: header_bytes,
         items,
         deferred,
     } = pushed;
-    let header_cid = generate_cid_from_bytes(&header_bytes).map_err(|error| Refusal::Header {
-        cid: Cid::default(),
-        reason: error.to_string(),
+    let header_cid = generate_cid_from_bytes(&header_bytes).map_err(|error| {
+        Box::new(Refusal::Header {
+            cid: Cid::default(),
+            reason: error.to_string(),
+        })
     })?;
-    let header = GroupHeader::admit(&header_bytes, shape).map_err(|error| Refusal::Header {
-        cid: header_cid,
-        reason: error.to_string(),
+    let header = GroupHeader::admit(&header_bytes, shape).map_err(|error| {
+        Box::new(Refusal::Header {
+            cid: header_cid,
+            reason: error.to_string(),
+        })
     })?;
     if header.view != definition {
-        return Err(Refusal::HeaderDefinition {
+        return Err(Box::new(Refusal::HeaderDefinition {
             cid: header_cid,
             found: header.view,
             expected: definition,
-        });
+        }));
     }
     let grouping_id = header
         .grouping_id()
-        .map_err(|error| Refusal::Header {
-            cid: header_cid,
-            reason: error.to_string(),
+        .map_err(|error| {
+            Box::new(Refusal::Header {
+                cid: header_cid,
+                reason: error.to_string(),
+            })
         })?
         .0;
     if deferred {
         return Ok(PushedVersion::HeaderOnly { header_cid, header });
     }
     if items.len() as u64 != header.count {
-        return Err(Refusal::Incomplete {
+        return Err(Box::new(Refusal::Incomplete {
             header: header_cid,
             count: header.count,
             sent: items.len(),
-        });
+        }));
     }
     let mut checked = Vec::with_capacity(items.len());
     for (index, bytes) in items.into_iter().enumerate() {
-        let cid = generate_cid_from_bytes(&bytes).map_err(|error| Refusal::Item {
-            cid: Cid::default(),
-            header: header_cid,
-            reason: error.to_string(),
+        let cid = generate_cid_from_bytes(&bytes).map_err(|error| {
+            Box::new(Refusal::Item {
+                cid: Cid::default(),
+                header: header_cid,
+                reason: error.to_string(),
+            })
         })?;
         let item = ViewItem::accept(&bytes)
             .and_then(|item| item.check_in_version(&header_cid, &header).map(|()| item))
-            .map_err(|error| Refusal::Item {
-                cid,
-                header: header_cid,
-                reason: error.to_string(),
+            .map_err(|error| {
+                Box::new(Refusal::Item {
+                    cid,
+                    header: header_cid,
+                    reason: error.to_string(),
+                })
             })?;
         if item.index != index as u64 {
-            return Err(Refusal::Misplaced {
+            return Err(Box::new(Refusal::Misplaced {
                 cid,
                 index: index as u32,
-            });
+            }));
         }
         checked.push((cid, bytes));
     }
