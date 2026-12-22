@@ -770,10 +770,11 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   queue job, with the builds it needs (integration binaries, the Go binary), and
   leaves the PR single otherwise: no fast checks, unit tests, in-process testo,
   benchmark or native consumer. Every pull request still runs `Format and
-  scripts`, `C API compatibility` and `CAR format check`. `ci:macos` runs the
-  macOS unit tests. `cache:kache` compiles the PR's Linux jobs through kache
-  instead of sccache (the `COMPILER_CACHE` repository variable switches every
-  run); it adds no jobs, so it leaves a single PR single.
+  scripts`, `C API compatibility` and `CAR format check`. `ci:unit-test` runs
+  the Linux unit tests alone; `ci:macos` runs the macOS unit tests.
+  `cache:kache` compiles the PR's Linux jobs through kache instead of sccache
+  (the `COMPILER_CACHE` repository variable switches every run); it adds no
+  jobs, so it leaves a single PR single.
 - **Only the top of a stack runs CI.** A PR below the top of its stack runs as
   a single PR whatever its labels, on every push and label event: the single
   PR's own checks, no suite, no quick benchmark, no native consumer, no macOS
@@ -864,9 +865,10 @@ each PR still merges on its own.
 - A failed run ejects the stack. Find the PR that broke it by testing prefixes
   of the stack locally, or by taking the PRs above a PR out of the stack so that
   PR is the top, then putting a `ci:<job>` label on it (or `ci:full` when the
-  failed job has no label: Code shape, Unit tests, Wizard and in-process Testo
-  run only under `ci:full`). Fix it in that PR with a new commit and merge it up
-  the stack, or take the PR out of the stack (it stays open), and queue it again.
+  failed job has no label: Code shape, Wizard and in-process Testo run only
+  under `ci:full`; Unit tests takes `ci:unit-test`). Fix it in that PR with a
+  new commit and merge it up the stack, or take the PR out of the stack (it
+  stays open), and queue it again.
 - A queued PR's branch can't be pushed: dequeue the stack first. A PR from a
   fork can't be stacked; it goes through the queue on its own.
 
