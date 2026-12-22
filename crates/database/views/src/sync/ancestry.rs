@@ -98,7 +98,8 @@ impl<'stores> Headers<'stores> {
 }
 
 /// The headers this node lacks to compare `versions` with their groups'
-/// heads in every live generation of `definition`, from snapshot reads that
+/// heads in the generations of `definition` that take other nodes'
+/// versions, from snapshot reads that
 /// decide nothing: the caller fetches them from the peer and asks again,
 /// until nothing more can be fetched. `fetched` are the headers fetched so
 /// far.
