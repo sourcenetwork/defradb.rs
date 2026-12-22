@@ -42,7 +42,7 @@
 \*
 \* Code it models (the index steps are new with #3647):
 \*   crates/database/db/src/view/client/mod.rs DbTransactionRegistry::add_view
-\*   crates/database/db/src/view/ops.rs DB::refresh_views, DB::build_view_cache
+\*   crates/database/db/src/view/ops.rs DB::refresh_views; crates/database/db/src/view/paged.rs DB::view_rows
 \*   crates/database/db/src/index/create.rs DB::stage_index_definition
 \*   crates/database/db/src/index/backfill.rs DB::backfill_index,
 \*     record_backfill_failure

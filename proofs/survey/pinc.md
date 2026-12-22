@@ -15,7 +15,7 @@ queue. The adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapt
   hands the engine a `Send` token mapped to the request's `!Send` stream; each stream
   gets one answer, the table is bounded and swept, a dropped token resets its stream.
   (modeled)
-- **Inbound admission** (`serve.rs`, `inbound_budget.rs`, `stream_protocols.rs`,
+- **Inbound admission** (`pinc/src/serve.rs`, `inbound_budget.rs`, `stream_protocols.rs`,
   `protocol_stream.rs`, `stream_open.rs`): per-priority byte budgets taken before a body
   is read, a per-peer share, read deadlines, embedder stream protocols. (modeled)
 - **Topics** (`topics.rs`, `hub.rs`): join with hub confirmation, fanout hold after an
@@ -27,7 +27,7 @@ queue. The adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapt
   both ways until an explicit connect lifts it; the gate is a bounded FIFO. (modeled)
 - **Fetch stats** (`fetch_stats.rs`): per-peer rolling CAR-fetch speed and reliability
   that DAG fetches rank providers by. (modeled, Lean)
-- **Hybrid peer identity** (`identity.rs`, `serve.rs`, `topics.rs`): a stored seed
+- **Hybrid peer identity** (`identity.rs`, `pinc/src/serve.rs`, `topics.rs`): a stored seed
   deterministically names a tagged hybrid node ID; hybrid request and relayed-origin
   signatures are accepted only when both halves and the key binding verify, while a
   relayed legacy Ed25519 origin uses its untagged node ID as the key. (modeled, Lean)

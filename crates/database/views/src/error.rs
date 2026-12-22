@@ -49,6 +49,9 @@ pub enum Error {
     /// A collection with no query was taken for a view.
     #[error("collection {0} is not a view")]
     NotAView(String),
+    /// A build that a request joined failed with this error.
+    #[error("{0}")]
+    BuildFailed(String),
     /// A refresh selected an inactive version of a view.
     #[error(
         "refreshing inactive collection version {0} is not supported: the view cache is \

@@ -91,3 +91,4 @@ mod synced_binding_guard;
 mod synced_definition_cache;
 mod text_merge;
 mod update_journal;
+mod vector_codes_only;

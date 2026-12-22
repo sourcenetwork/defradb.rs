@@ -143,7 +143,7 @@ fn patching_a_view_query_in_place_retires_the_running_refresh() {
             .into_async(),
             ListActions {
                 expected_data: json!({"actions": [m::object(json!({
-                    "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": ""
+                    "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": m::cid()
                 }))]}),
                 before_release: vec![
                     PatchCollection {
@@ -300,7 +300,7 @@ fn deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling(
                 before_release: vec![
                     ListActions {
                         expected_data: json!({"actions": [m::object(json!({
-                            "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": ""
+                            "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": m::cid()
                         }))]}),
                         ..Default::default()
                     }
@@ -491,7 +491,7 @@ fn refresh_collection_list_action_lists_uncompleted_refresh() {
                         "CollectionID": "bafyreiex5xc3do2a42ymbt7tscfx7ifsdmgwkty6dbnfnktyiplqgeap4q",
                         "Action": 2,
                         "Status": 1,
-                        "Subject": "",
+                        "Subject": m::cid(),
                     }))],
                 }),
                 ..Default::default()
@@ -559,7 +559,7 @@ fn refresh_collection_list_action_records_error_against_refresh_action() {
                 expected_data: json!({
                     "actions": [
                         m::object(json!({
-                            "Subject": "",
+                            "Subject": m::cid(),
                             "Action": 2,
                             "CollectionID": "bafyreiex5xc3do2a42ymbt7tscfx7ifsdmgwkty6dbnfnktyiplqgeap4q",
                             "Status": 2,

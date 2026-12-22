@@ -19,8 +19,8 @@ schema = { path = "../../foundation/schema" }
 storage = { path = "../../engine/storage" }
 
 async-trait.workspace = true
-bytes.workspace = true
 rapidhash.workspace = true
+regolith.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

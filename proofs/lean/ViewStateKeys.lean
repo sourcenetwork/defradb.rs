@@ -57,15 +57,21 @@ pre-fix design is kept as RED witnesses (`red_entity_vs_pre_fix_none`,
 Rust this stands for:
 - `crates/engine/storage/src/backends/regolith/families.rs` `FAMILIES`, `family_of`,
   `entity_len`, `Part`: `currentStarts`, `plannedStarts`, `familyOf`, `entityLen`, `Part` here;
-  the nine rows and the self-delimited CID part (`Part.cidSelf` here) are planned;
+  the `h/vh/`, `h/vn/` and `d/vi/` rows are in `FAMILIES`; the other six rows and the
+  self-delimited CID part (`Part.cidSelf` here) are planned;
 - `crates/engine/storage/src/keys/utils/mod.rs` `encode_uvarint_ascending`, `read_uvarint`;
 - `crates/engine/storage/src/keys/datastore/data_store_key.rs` `DataStoreKey`,
   `collection_prefix`: the document-value keys `d/[Coll]/...`;
+- `crates/engine/storage/src/keys/view/`: `ViewGroupHeadKey` is `vhKey`, its `parse` is
+  `readVh`; `ViewEntryCountKey` is `vnKey`, its `parse` is `readCountKey vnStart`;
+  `ViewPositionKey` is `viKey`, its `parse` is `readVi`. Each key's bytes come behind its
+  store's namespace byte (`h`, `d`). The view collection and output index are `u32` there,
+  and a `parse` refuses a larger number; `keys/view/read.rs` holds the piece readers
+  (`readUvarSep`, `readUvarEnd`, `readGidSep`, `readGidEnd`);
 - `crates/engine/storage/src/keys/view/generation.rs` `ViewGenerationKey` and its decoder;
   the `h/vg/` row of `FAMILIES`;
-- planned: `crates/engine/storage/src/keys/view/` (planned) `ViewGroupHeadKey`,
-  `ViewSplitCountKey`, `ViewEntryCountKey`, `ViewReverseKey`,
-  `ViewMemberKey`, `ViewPositionKey`, `ViewStagingKey` (all planned) and their decoders.
+- planned: `ViewSplitCountKey`, `ViewReverseKey`, `ViewMemberKey`,
+  `ViewLeafSetKey`, `ViewStagingKey` and their decoders, under `keys/view/`.
 -/
 namespace ViewStateKeys
 
@@ -764,9 +770,12 @@ theorem red_entity_vt_marker_pre_fix_none (V : Nat) (c : CidBin) :
 
 /-! ## The family table: the new rows before `d/` -/
 
--- families.rs `FAMILIES` today, by start, in match order.
+-- families.rs `FAMILIES` without any view row, by start, in match order: the table the
+-- RED witness below falls into.
+-- `fp`, `f` and `s/view-outcome/` are rows of families.rs too.
 def currentStarts : List Bytes :=
-  [ [98, 109], [98], [116], [115, 47, 97, 114, 114, 105, 118, 97, 108, 47],
+  [ [98, 109], [98], [116], [102, 112], [102], [115, 47, 97, 114, 114, 105, 118, 97, 108, 47],
+    [115, 47, 118, 105, 101, 119, 45, 111, 117, 116, 99, 111, 109, 101, 47],
     [104, 47, 104, 100, 47], [104, 47, 104, 99, 47], [104, 47, 114, 99, 47],
     [104, 47, 112, 47], [104, 47, 114, 47],
     [100, 47, 100, 47], [100, 47, 100, 101, 108, 47], [100, 47, 118, 47],
@@ -777,8 +786,10 @@ def currentStarts : List Bytes :=
     [97, 47, 122, 97, 110, 122, 105, 98, 97, 114, 47], [97, 47, 97, 99, 112, 47] ]
 
 -- The planned table: the four `h/v?/` rows after `h/r/`, the five `d/v?/` rows before `d/`.
+-- families.rs has the `h/vh/`, `h/vn/` and `d/vi/` rows of it; the rest are planned.
 def plannedStarts : List Bytes :=
-  [ [98, 109], [98], [116], [115, 47, 97, 114, 114, 105, 118, 97, 108, 47],
+  [ [98, 109], [98], [116], [102, 112], [102], [115, 47, 97, 114, 114, 105, 118, 97, 108, 47],
+    [115, 47, 118, 105, 101, 119, 45, 111, 117, 116, 99, 111, 109, 101, 47],
     [104, 47, 104, 100, 47], [104, 47, 104, 99, 47], [104, 47, 114, 99, 47],
     [104, 47, 112, 47], [104, 47, 114, 47],
     vhStart, vgStart, vsStart, vnStart,
@@ -862,7 +873,7 @@ theorem family_vl (r : Bytes) : familyOf plannedStarts (vlStart ++ r) = some vlS
 theorem family_vt (r : Bytes) : familyOf plannedStarts (vtStart ++ r) = some vtStart :=
   familyOf_of_resolves _ _ _ _ (by decide)
 
--- RED (no rows): in today's table, the five `d/v?/` families fall into the document-value
+-- RED (no rows): in the table without view rows, the five `d/v?/` families fall into the document-value
 -- family `d/`, where a collection scan, a truncate or a range delete would meet them.
 theorem red_without_rows_in_d (r : Bytes) :
     familyOf currentStarts (vrStart ++ r) = some dStart ∧
@@ -870,7 +881,7 @@ theorem red_without_rows_in_d (r : Bytes) :
       familyOf currentStarts (viStart ++ r) = some dStart ∧
       familyOf currentStarts (vlStart ++ r) = some dStart ∧
       familyOf currentStarts (vtStart ++ r) = some dStart :=
-  -- Each start is decided as `d/` by today's table.
+  -- Each start is decided as `d/` by the table without view rows.
   ⟨familyOf_of_resolves _ _ _ _ (by decide), familyOf_of_resolves _ _ _ _ (by decide),
     familyOf_of_resolves _ _ _ _ (by decide), familyOf_of_resolves _ _ _ _ (by decide),
     familyOf_of_resolves _ _ _ _ (by decide)⟩

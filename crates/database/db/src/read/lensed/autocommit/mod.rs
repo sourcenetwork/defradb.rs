@@ -11,7 +11,6 @@ mod scan;
 pub mod stream;
 mod vector;
 
-use bytes::Bytes;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -373,10 +372,6 @@ impl DocFetcher for LensedAutoCommitFetcher {
                 .await;
         let _ = txn.discard();
         result
-    }
-
-    async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
-        self.get_view_cache_items_impl(collection_id).await
     }
 
     async fn open_view_cache_stream(

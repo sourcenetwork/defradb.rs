@@ -6,7 +6,8 @@
 //! on the request's own stream, CAR sync, urgency by service class, admission
 //! and revocation, path info, `network_change`, peer exchange (peers of a peer
 //! connect), local links to nearby devices, and topic pubsub (gossip head
-//! hints and the raw topics KMS uses) through the hubs the node names.
+//! hints and the raw topics KMS uses) through the hubs the node names, or
+//! directly between connected peers when it names none.
 //!
 //! One part is transport independent and builds for wasm32 as it does
 //! natively: address text, the hybrid identity derivation, configuration, the
@@ -32,8 +33,8 @@
 //!   modeled in `proofs/tla/PincReplyBridge.tla` and its table proved in
 //!   `proofs/lean/PincReplyTable`.
 //! - Topics run through pinc hubs (`spawn_hub`, gated behind the `hub`
-//!   feature, runs one); what reaches the engine is modeled in
-//!   `proofs/tla/PincTopicDelivery.tla`.
+//!   feature, runs one) or directly between connected peers; what reaches the
+//!   engine is modeled in `proofs/tla/PincTopicDelivery.tla`.
 //!
 //! # Lints
 //!
@@ -59,6 +60,7 @@ pub mod error;
 pub mod fetch_stats;
 pub mod identity;
 pub(crate) mod inbound_budget;
+pub mod message_signer;
 pub mod protocol_stream;
 pub mod reply_table;
 pub mod services;
@@ -91,6 +93,8 @@ mod local_link;
 #[cfg(not(target_arch = "wasm32"))]
 mod node_carrier;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod prolly_pull;
+#[cfg(not(target_arch = "wasm32"))]
 mod requests;
 #[cfg(not(target_arch = "wasm32"))]
 mod seed;
@@ -115,6 +119,7 @@ pub use config::{PincAllowlistConfig, PincEndpointConfig};
 pub use error::{Error, Result};
 pub use identity::peer_id_from_seed;
 pub use inbound_budget::peer_share_bytes;
+pub use message_signer::{verify_signed, MessageSigner};
 pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLED, STOP_HANDLED};
 pub use services::{Priority, ALPN_MUX};
 pub use stream_protocols::{

@@ -25,10 +25,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View sync laws (#3647 stage 2)",
         name: "keys_canonical / ViewPush.toWire_canonical / decode_encode_push / encode_inj_reply / PullAnswer.ofWire_toWire / GroupReply.ofWire_toWire / encode_inj_leaf_request / encode_inj_leaf_reply / mkPush_inline_all / page_split / page_bound / fetch_all",
         axis: Lean,
-        anchor: "crates/database/p2p/src/message/pushlog.rs PushLogRequest; crates/database/p2p/src/message/docsync.rs DocSyncRequest, DocSyncReply",
+        anchor: "crates/database/p2p/src/message/pushlog.rs PushLogRequest; crates/database/p2p/src/message/docsync.rs DocSyncRequest, DocSyncReply; crates/database/p2p/src/message/signed.rs SignedMessage, encode_signed, signing_bytes; crates/database/pinc/src/message_signer.rs MessageSigner::sign, verify_signed",
         model_ref: "ViewSyncMessages (lake build)",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "crates/database/pinc/src/message_signer.rs a_missing_empty_or_altered_signature_is_refused, a_message_signed_by_another_peer_is_refused; crates/database/pinc/src/tests/prolly_pull.rs an_unsigned_or_badly_signed_root_request_is_never_answered, a_badly_signed_node_request_is_never_answered, an_unsigned_or_badly_signed_answer_is_taken_as_no_answer",
     },
     Property {
         family: "View sync laws (#3647 stage 2)",

@@ -12,6 +12,9 @@ mod one_to_one {
     mod with_transform;
 }
 mod generation {
+    mod activation;
+    mod cleanup;
+    mod follow_up;
     mod truncate;
 }
 mod settings {

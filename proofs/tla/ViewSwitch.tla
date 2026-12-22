@@ -59,13 +59,13 @@
 \*   crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version (activation)
 \*   crates/database/db/src/view/ops.rs               DB::refresh_views (refresh on a view-only peer)
 \*   crates/database/p2p/src/sync/receive_gate.rs     ArrivalRefusal (a push under a definition not served)
+\*   crates/database/views/src/generation/sweep.rs   sweep_page (the sweep)
 \* Planned code, named by module path as no file exists yet:
 \*   planned: db::view::generation::record::ViewGenerationRecord (h/vg/)
 \*   planned: db::view::generation::switch::switch_to_pulled (the completion test and the switch)
 \*   planned: db::view::sync::admit::admit_pulled_version (validated admission of a pulled version)
 \*   planned: p2p_adapter::view_sync::switch_pull::SwitchPull (the single-flight retry loop at the
 \*            edge, its backoff, the defradb.view.switch.pending gauge)
-\*   planned: db::view::generation::sweep::sweep_generation
 EXTENDS Naturals, Integers, FiniteSets
 
 CONSTANTS

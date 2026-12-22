@@ -82,7 +82,7 @@ impl Wait {
 }
 
 /// Node `node`'s action list as JSON, through the test's client.
-fn listed_actions(state: &State, node: &str) -> crate::Result<Value> {
+pub(crate) fn listed_actions(state: &State, node: &str) -> crate::Result<Value> {
     match state.client_type() {
         ClientType::InProcess => {
             let listed = state
