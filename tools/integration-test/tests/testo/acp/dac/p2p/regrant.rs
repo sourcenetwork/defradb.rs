@@ -43,21 +43,21 @@ const OWNER: u64 = 1;
 const WRITER: u64 = 2;
 const NODES: [&str; 3] = ["db0", "db1", "db2"];
 
-fn on(node: &str) -> Common {
+pub(super) fn on(node: &str) -> Common {
     Common {
         node: Some(node.into()),
         ..Default::default()
     }
 }
 
-fn as_on(node: &str, seed: u64) -> Common {
+pub(super) fn as_on(node: &str, seed: u64) -> Common {
     Common {
         identity_seed: Some(seed),
         ..on(node)
     }
 }
 
-fn eventually(common: Common) -> Common {
+pub(super) fn eventually(common: Common) -> Common {
     Common {
         eventually: Some(Eventually {
             timeout_millis: Some(30_000),
@@ -67,7 +67,7 @@ fn eventually(common: Common) -> Common {
     }
 }
 
-fn node(name: &str, seed: u64) -> Actions {
+pub(super) fn node(name: &str, seed: u64) -> Actions {
     NewNode {
         node_identity_seed: Some(seed),
         network: true,
@@ -82,9 +82,14 @@ fn node(name: &str, seed: u64) -> Actions {
 /// The owner publishes the policy and defines `Notes` on `node`: the same
 /// records, so the same policy and collection, on every node.
 fn notes_on(node: &str) -> Vec<Actions> {
+    notes_under(POLICY, node)
+}
+
+/// [`notes_on`] under `policy`.
+pub(super) fn notes_under(policy: &str, node: &str) -> Vec<Actions> {
     vec![
         AddDACPolicy {
-            policy: POLICY.into(),
+            policy: policy.into(),
             expected_data: if node == "db0" {
                 json!({ "policyID": m::nonempty_string() })
             } else {
@@ -128,7 +133,7 @@ fn grant(relation: &str, seed: Option<u64>, to_node: Option<&str>) -> Actions {
     .into()
 }
 
-fn connect(from: &str, to: &str) -> Actions {
+pub(super) fn connect(from: &str, to: &str) -> Actions {
     ConnectPeers {
         target: to.into(),
         common: on(from),
@@ -137,7 +142,7 @@ fn connect(from: &str, to: &str) -> Actions {
     .into()
 }
 
-fn disconnect(from: &str, to: &str) -> Actions {
+pub(super) fn disconnect(from: &str, to: &str) -> Actions {
     DisconnectPeers {
         targets: vec![to.into()],
         common: on(from),
@@ -146,7 +151,7 @@ fn disconnect(from: &str, to: &str) -> Actions {
     .into()
 }
 
-fn replicate(from: &str, to: &str) -> Actions {
+pub(super) fn replicate(from: &str, to: &str) -> Actions {
     AddReplicator {
         target: to.into(),
         common: on(from),
@@ -155,7 +160,7 @@ fn replicate(from: &str, to: &str) -> Actions {
     .into()
 }
 
-fn unreplicate(from: &str, to: &str) -> Actions {
+pub(super) fn unreplicate(from: &str, to: &str) -> Actions {
     DeleteReplicator {
         target: to.into(),
         common: on(from),
@@ -165,13 +170,13 @@ fn unreplicate(from: &str, to: &str) -> Actions {
 }
 
 /// `a` and `b` meet: connected and replicating both ways.
-fn meet(a: &str, b: &str) -> Vec<Actions> {
+pub(super) fn meet(a: &str, b: &str) -> Vec<Actions> {
     vec![connect(a, b), replicate(a, b), replicate(b, a)]
 }
 
 /// Each pair, `(from, to)`, meets no more: no replication either way, and
 /// `from`, which opened the connection, closes it, for a while.
-fn cut(pairs: &[(&str, &str)]) -> Vec<Actions> {
+pub(super) fn cut(pairs: &[(&str, &str)]) -> Vec<Actions> {
     let mut actions = Vec::new();
     for (from, to) in pairs {
         actions.extend([
@@ -200,7 +205,7 @@ fn cut(pairs: &[(&str, &str)]) -> Vec<Actions> {
     actions
 }
 
-fn reads(node: &str, text: &str) -> Actions {
+pub(super) fn reads(node: &str, text: &str) -> Actions {
     Request {
         request: "query { Notes { text } }".into(),
         expected_data: json!({ "Notes": [{ "text": text }] }),
@@ -210,7 +215,7 @@ fn reads(node: &str, text: &str) -> Actions {
     .into()
 }
 
-fn holds_operations(node: &str, count: u64) -> Actions {
+pub(super) fn holds_operations(node: &str, count: u64) -> Actions {
     GetRelationshipOperations {
         policy_id: Text::reference("policy"),
         expected_data: json!({ "operations": m::length(count) }),
@@ -220,7 +225,7 @@ fn holds_operations(node: &str, count: u64) -> Actions {
     .into()
 }
 
-fn judged(node: &str) -> Actions {
+pub(super) fn judged(node: &str) -> Actions {
     AwaitJudgements {
         common: on(node),
         ..Default::default()
