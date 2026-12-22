@@ -45,8 +45,9 @@ impl Publication {
     /// stored fails with [`prolly::Error::MissingNode`].
     ///
     /// The root list is stored with the owner and put generation of the
-    /// publication that wrote it, read in the same validated read. A
-    /// publication taken earlier than the stored one, by the same handle,
+    /// publication that wrote it; both are read validated in the same
+    /// transaction. A publication taken earlier than the stored one, by the
+    /// same handle,
     /// would put back roots the newer one replaced, and a reclaim would then
     /// delete the nodes only the newer roots name: staging it fails with
     /// "stale publication", and a transaction that retries stages it again
@@ -61,10 +62,16 @@ impl Publication {
         self.write_reachable(txn, previous).await?;
         let encoded: Vec<_> = self.roots.iter().flat_map(|root| root.0).collect();
         txn.write(ROOTS_KEY, &encoded).await?;
+        txn.write(ORDER_KEY, &self.order_value()).await
+    }
+
+    /// The bytes stored under `ORDER_KEY`: the handle, then the put
+    /// generation, each biggest byte first (`proofs/lean/PublicationOrder.lean`).
+    fn order_value(&self) -> Vec<u8> {
         let mut order = Vec::with_capacity(ORDER_LEN);
         order.extend_from_slice(&self.owner.to_be_bytes());
         order.extend_from_slice(&self.taken.to_be_bytes());
-        txn.write(ORDER_KEY, &order).await
+        order
     }
 
     /// Fails when the stored roots were written by a later publication of the

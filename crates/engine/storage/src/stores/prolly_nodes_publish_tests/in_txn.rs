@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use prolly::{tree::DEFAULT_TARGET, Store as _, Tree};
 
-use super::{entries, entry, leaf, node_keys, publish, stored, sweep, ProllyNodes, ROOTS_KEY};
+use super::{
+    entries, entry, leaf, node_keys, publish, stored, sweep, ProllyNodes, ORDER_KEY, ROOTS_KEY,
+};
 use crate::backends::RegolithStore;
 use crate::corekv::{
     engine_retry_options, transact, RetryAttemptError, RetryAttemptFn, RetryAttemptFuture,
@@ -328,6 +330,32 @@ fn a_publication_of_another_handle_or_a_restart_replaces_the_list() {
             stored_roots(&store).await,
             Some(b.root().unwrap().0.to_vec())
         );
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.prolly.publish.order")]
+fn a_stored_order_of_another_length_fails_the_publication() {
+    workers::block_on(async {
+        // One byte short, one over, and nothing like an order.
+        for stored in [&[1u8; 23][..], &[1u8; 25][..], &[1u8][..]] {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let mut nodes = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
+            let tree = build(&mut nodes, 0).await;
+            let mut txn = crate::corekv::Store::new_txn(&*store, false).await.unwrap();
+            txn.set(ORDER_KEY, stored).await.unwrap();
+            txn.commit().await.unwrap();
+
+            let error = nodes.publish(&[tree.root().unwrap()]).await.unwrap_err();
+            assert!(
+                format!("{error:?}").contains("the stored publication order is malformed"),
+                "{} bytes: {error:?}",
+                stored.len()
+            );
+            assert_eq!(stored_roots(&store).await, None, "nothing was published");
+            assert!(node_keys(&store).await.is_empty(), "no node was stored");
+        }
     })
     .unwrap()
 }
