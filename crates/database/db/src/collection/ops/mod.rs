@@ -19,9 +19,7 @@ mod select;
 pub(crate) use select::{select, selector_access_targets};
 mod truncate;
 pub(crate) mod version;
-pub(crate) use version::{
-    registered_collection_names, registered_name_for_collection, DeletedVersion,
-};
+pub(crate) use version::{registered_collection_names, registered_name_for_collection};
 
 use crate::collection::name::CollectionName;
 use crate::collection::snapshot::CollectionSnapshot;

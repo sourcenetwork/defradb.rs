@@ -38,10 +38,7 @@ impl ReceiveGate for SignedOnly {
     }
 }
 
-fn coordinator(
-    refuses: bool,
-    peer_state: Arc<PeerStateTracker>,
-) -> SyncCoordinator<TestBlockstore, NoopTransport> {
+fn coordinator(refuses: bool, peer_state: Arc<PeerStateTracker>) -> SyncCoordinator {
     let (coordinator, _events) = create_test_coordinator(
         AccessMode::Open,
         Arc::new(ReplicatorRegistry::new()),
@@ -83,24 +80,21 @@ fn request(cid: Cid, block: Vec<u8>) -> PushLogRequest {
     request
 }
 
-fn two_stream(cid: Cid, block: Vec<u8>) -> TransportEvent<usize> {
+fn two_stream(cid: Cid, block: Vec<u8>) -> TransportEvent {
     TransportEvent::TwoStreamRequest {
         peer_id: random_peer_id(),
         request: request(cid, block),
-        token: Some(0),
+        token: Some(DynResponseToken::new(0_usize)),
         is_explicit_replicator: true,
         explicit_replay_authorization: None,
     }
 }
 
-async fn refused_count(coordinator: &SyncCoordinator<TestBlockstore, NoopTransport>) -> u64 {
+async fn refused_count(coordinator: &SyncCoordinator) -> u64 {
     coordinator.sync_status().await.unsigned_documents_refused
 }
 
-async fn kept_nothing(
-    coordinator: &SyncCoordinator<TestBlockstore, NoopTransport>,
-    head: &Cid,
-) -> bool {
+async fn kept_nothing(coordinator: &SyncCoordinator, head: &Cid) -> bool {
     !coordinator.manager().blockstore().has(head).await.unwrap()
         && coordinator.manager().pending_dag_snapshot(head).is_none()
 }
@@ -128,7 +122,7 @@ async fn a_two_stream_push_refused_as_unsigned_is_answered_and_counted() {
         "{error:?}"
     );
     assert!(error.is_arrival_refusal());
-    let replies = coordinator.runtime.transport.two_stream_replies();
+    let replies = test_transport(&coordinator).two_stream_replies();
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].message_id, "push-1");
     assert_eq!(
@@ -150,7 +144,7 @@ async fn a_pushlog_request_refused_as_unsigned_is_answered_and_counted() {
         .handle_transport_event(TransportEvent::PushLogRequest {
             peer_id: random_peer_id(),
             request: request(head_cid, head),
-            token: 0,
+            token: DynResponseToken::new(0_usize),
         })
         .await;
 
@@ -158,7 +152,7 @@ async fn a_pushlog_request_refused_as_unsigned_is_answered_and_counted() {
         matches!(result, Err(Error::UnsignedDocumentRefused { .. })),
         "{result:?}"
     );
-    let replies = coordinator.runtime.transport.pushlog_replies();
+    let replies = test_transport(&coordinator).pushlog_replies();
     assert_eq!(replies.len(), 1);
     assert_eq!(
         replies[0].err_message.as_deref(),
@@ -180,7 +174,7 @@ async fn a_push_the_gate_does_not_refuse_is_handled_as_before() {
         .await
         .unwrap();
 
-    let replies = coordinator.runtime.transport.two_stream_replies();
+    let replies = test_transport(&coordinator).two_stream_replies();
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].err_message, None);
     assert_eq!(refused_count(&coordinator).await, 0);
@@ -233,7 +227,7 @@ async fn a_gossip_head_refused_as_unsigned_is_dropped_and_counted() {
 
     assert_eq!(refused_count(&coordinator).await, 1);
     assert!(kept_nothing(&coordinator, &head_cid).await);
-    assert!(coordinator.runtime.transport.pushlog_replies().is_empty());
+    assert!(test_transport(&coordinator).pushlog_replies().is_empty());
 }
 
 /// A gate that cannot decide still answers its sender: the error goes back
@@ -260,7 +254,7 @@ async fn an_undecided_gate_answers_both_push_streams() {
         matches!(two_stream, Err(Error::ReceiveGateUnavailable(_))),
         "{two_stream:?}"
     );
-    let replies = coordinator.runtime.transport.two_stream_replies();
+    let replies = test_transport(&coordinator).two_stream_replies();
     assert_eq!(replies.len(), 1);
     assert_eq!(
         replies[0].err_message.as_deref(),
@@ -272,14 +266,14 @@ async fn an_undecided_gate_answers_both_push_streams() {
         .handle_transport_event(TransportEvent::PushLogRequest {
             peer_id: random_peer_id(),
             request: request(head_cid, head),
-            token: 0,
+            token: DynResponseToken::new(0_usize),
         })
         .await;
     assert!(
         matches!(pushlog, Err(Error::ReceiveGateUnavailable(_))),
         "{pushlog:?}"
     );
-    let replies = coordinator.runtime.transport.pushlog_replies();
+    let replies = test_transport(&coordinator).pushlog_replies();
     assert_eq!(replies.len(), 2, "both streams are answered");
     assert_eq!(
         replies[1].err_message.as_deref(),

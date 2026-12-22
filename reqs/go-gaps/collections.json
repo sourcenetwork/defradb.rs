@@ -465,8 +465,8 @@
       "tools/integration-test/tests/testo/collection_version/updates/add/field/kind/json.rs::collection_version_updates_add_field_kind_json_substitution_with_add",
       "tools/integration-test/tests/testo/collection_version/updates/add/field/kind/json.rs::collection_version_updates_add_field_kind_json_with_add"
     ],
-    "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2373).",
-    "note": "Searched patch values for Blob/JSON kinds (names and IDs) in all test dirs; none found."
+    "evidence": "The three JSON testo tests pass in-process and on rust-http. The three hand-ported Blob tests pass in-process and are listed in .github/testo/divergences.txt for go-http: Go accepts a patch adding a `Blob` field with no piece settings, Rust refuses it with `@pieces is required on a Blob field` (defra.blob.pieces.enforced).",
+    "note": "A hand port (tools/integration-test/tests/testo/collection_version/updates/add/field/kind/blob.rs) asserts the refusal, so the Blob kind is no longer queryable after a patch here."
   },
   {
     "id": "go.collection_version.patch.add_field.kind.arrays",
@@ -957,10 +957,13 @@
   },
   {
     "id": "go.collection.delete.with_documents",
-    "verdict": "missing",
-    "rust_tests": [],
-    "evidence": "",
-    "note": "The error 'cannot delete a collection that has documents' exists only in crates/database/db/src (collection/ops/version.rs:355, txn/registry/collections.rs:133, definition/patch/mod.rs:266) and no test asserts it, through delete_collections or otherwise. crates/database/db/tests/txn/registry_suite.rs::test_collection_snapshot_isolation_during_deletion (registry_suite.rs:1205, 1219) commits a document and then deletes the populated Users collection with db.delete_collection, which succeeds; that is a lower-level single-collection delete, not the rejection this leaf describes. Soft-deleted documents are untested."
+    "verdict": "covered",
+    "rust_tests": [
+      "tools/integration-test/tests/testo/collection/delete.rs::live_and_soft_deleted_rows_block_deletion",
+      "tools/integration-test/tests/testo/collection/delete.rs::materialized_rows_block_deletion"
+    ],
+    "evidence": "Live and soft-deleted documents and materialized view rows prevent deletion; a refusal preserves the data.",
+    "note": ""
   },
   {
     "id": "go.collection.delete.transactions",
@@ -988,10 +991,13 @@
   },
   {
     "id": "go.collection.delete.recreate",
-    "verdict": "missing",
-    "rust_tests": [],
-    "evidence": "",
-    "note": "Searched tests for re-adding a collection after delete_collection(s)/collection patch remove (recreat, re-add, readd). None re-adds a deleted collection name and checks old fields, versions or documents are gone."
+    "verdict": "covered",
+    "rust_tests": [
+      "tools/integration-test/tests/testo/collection/delete.rs::live_and_soft_deleted_rows_block_deletion",
+      "tools/integration-test/tests/testo/collection/delete.rs::recreating_a_patched_collection_starts_fresh"
+    ],
+    "evidence": "After truncation and deletion the same shape is empty. Recreating a patched collection under the old name retains neither its fields nor its earlier versions.",
+    "note": ""
   },
   {
     "id": "go.collection.delete.dependents",
@@ -1075,9 +1081,15 @@
     "rust_tests": [
       "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::refresh_collection_list_action_does_not_list_completed_refreshes",
       "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::refresh_collection_list_action_lists_uncompleted_refresh",
-      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::refresh_collection_list_action_records_error_against_refresh_action"
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::refresh_collection_list_action_records_error_against_refresh_action",
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::deleting_a_view_retires_the_running_refresh",
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling",
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::patching_a_view_allows_refreshing_the_new_version",
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::patching_a_view_query_in_place_retires_the_running_refresh",
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::patching_an_inactive_sibling_retires_the_active_refresh",
+      "tools/integration-test/tests/testo/collection_version/updates/replacement_patch.rs::replacing_the_last_versions_keeps_the_collection_and_view_usable"
     ],
-    "evidence": "Testo checks the in-progress and completed action listings and the failed refresh error.",
+    "evidence": "Testo checks running, completed and failed refreshes, including retirement during deletion, replacement and an in-place query change. The materialized view keeps its committed rows until a new refresh succeeds while the old refresh is still paused.",
     "note": ""
   },
   {

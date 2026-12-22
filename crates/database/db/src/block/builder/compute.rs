@@ -63,6 +63,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
     no_owner: bool,
 ) -> Result<ComputedBlocks, BuildError> {
+    doc.check_create_ops().map_err(|error| error.to_string())?;
     let collection_version_id = schema.version_id.as_str();
     let doc_ref_bytes = identity.encode();
 

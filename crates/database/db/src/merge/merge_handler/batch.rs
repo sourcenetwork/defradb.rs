@@ -102,20 +102,20 @@ pub(crate) struct PendingFieldBlockFinalization {
     pub cids: Vec<Cid>,
 }
 
-struct BatchMergeRetryAttempt<B>
-where
-    B: blockstore::Blockstore,
-{
-    handler: DbMergeHandler<B>,
+#[cfg(test)]
+#[path = "../../../tests/merge/batch_retry.rs"]
+mod retry_tests;
+
+struct BatchMergeRetryAttempt {
+    handler: DbMergeHandler,
     blocks: Vec<MergeBlock>,
     retry_deks: Vec<RetryDecryptionKeys>,
     prefetch_requested: Vec<Arc<std::sync::atomic::AtomicBool>>,
+    /// The blocks are a backup's, merged with restore metadata.
+    restore: bool,
 }
 
-impl<B> storage::corekv::RetryAttemptFn for BatchMergeRetryAttempt<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl storage::corekv::RetryAttemptFn for BatchMergeRetryAttempt {
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -129,10 +129,7 @@ where
     }
 }
 
-impl<B> BatchMergeRetryAttempt<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl BatchMergeRetryAttempt {
     async fn run_attempt(
         &mut self,
         retry: &mut dyn storage::corekv::RetryTxn,
@@ -140,6 +137,10 @@ where
         for requested in &self.prefetch_requested {
             requested.store(false, std::sync::atomic::Ordering::Release);
         }
+        // The previous attempt's transaction is gone, and Regolith re-enters
+        // this attempt object after failing its callbacks: its wake keys
+        // describe merges that never committed.
+        self.handler.clear_wakes();
 
         let io = retry
             .begin_attempt_io()
@@ -147,6 +148,18 @@ where
         let basic_txn =
             datastore::BasicTxn::from_retry_attempt_io(io, 0, self.handler.db.crdts().clone());
         let txn = self.handler.db.new_db_txn(basic_txn);
+        // A backup import's merges are its writes: check in this transaction
+        // that the caller may still import, as the import's own writes do, so
+        // a `backup-import` revoked mid-import commits no document after it
+        // (`defra.backup.car.import`). Checked before any block is read: a
+        // caller that may not import is refused the whole batch, not left to
+        // learn it from whichever block fails first.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(caller) = &self.handler.import_caller {
+            crate::backup::allowed_in(caller, &self.handler.db, &txn)
+                .await
+                .map_err(MergeError::import_refused)?;
+        }
         for block in &self.blocks {
             if let Some(collection) = self
                 .handler
@@ -176,7 +189,11 @@ where
                     Arc::clone(&self.retry_deks[block_index]),
                     Arc::clone(&self.prefetch_requested[block_index]),
                 );
-                let metadata = batch_block_metadata(block);
+                let metadata = if self.restore {
+                    BlockMetadata::restore(&block.doc_id, &block.collection_id, &block.creator)
+                } else {
+                    batch_block_metadata(block)
+                };
                 let result = block_handler
                     .process_block_in_txn(
                         &datastore,
@@ -240,7 +257,7 @@ where
                 .merged_collections
                 .extend(merged_collections.iter().map(|cid| (*cid, ())));
             for cid in &merged_composites {
-                handler.release_merged_composite(cid, None).await;
+                handler.release_committed_composite(cid).await;
             }
             for action in actions {
                 if let Err(error) = action.run().await {
@@ -287,10 +304,7 @@ fn batch_block_metadata(block: &MergeBlock) -> BlockMetadata<'_> {
     .with_explicit_replay_authorization(block.explicit_replay_authorization.clone())
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl DbMergeHandler {
     /// Process blocks individually, each with its own transaction.
     pub(crate) async fn merge_blocks_individually(
         &self,
@@ -321,8 +335,10 @@ where
             // Conflict retry lives inside `handle_block` (Go's MaxTxnRetries
             // parity), so every caller — including the parallel replication
             // workers — gets it, not just this batch fallback.
+            // The caller hands what stays unmerged over from an import once
+            // for the batch (`release_from_import`), so not here.
             results.push(
-                self.handle_block(&block.cid, &block.block_data, metadata)
+                self.merge_and_redrive(&block.cid, &block.block_data, metadata)
                     .await,
             );
         }
@@ -390,6 +406,26 @@ where
         &self,
         blocks: &[MergeBlock],
     ) -> Result<Vec<Result<MergeOutcome, MergeError>>, MergeError> {
+        self.merge_in_one_txn(blocks, false).await
+    }
+
+    /// Merges a backup's heads, each with the checks a restore's lone merge
+    /// makes, in one shared transaction, in order. Any block that cannot
+    /// merge there fails the whole transaction, and the caller merges the
+    /// blocks one by one instead.
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "car-backup")))]
+    pub(crate) async fn try_restore_batch(
+        &self,
+        blocks: &[MergeBlock],
+    ) -> Result<Vec<Result<MergeOutcome, MergeError>>, MergeError> {
+        self.merge_in_one_txn(blocks, true).await
+    }
+
+    async fn merge_in_one_txn(
+        &self,
+        blocks: &[MergeBlock],
+        restore: bool,
+    ) -> Result<Vec<Result<MergeOutcome, MergeError>>, MergeError> {
         if blocks.is_empty() {
             return Ok(Vec::new());
         }
@@ -424,10 +460,13 @@ where
 
         let result = loop {
             let attempt = BatchMergeRetryAttempt {
-                handler: self.with_retry_inputs(Arc::clone(&retry_inputs)),
+                handler: self
+                    .with_retry_inputs(Arc::clone(&retry_inputs))
+                    .with_fresh_wakes(),
                 blocks: blocks.to_vec(),
                 retry_deks: retry_deks.clone(),
                 prefetch_requested: prefetch_requested.clone(),
+                restore,
             };
             match self
                 .db
@@ -652,7 +691,7 @@ where
                 }
             }
             return Ok(MergeOutcome::terminal_skip(
-                "field block has no unambiguous owner; merged via its composite",
+                super::FIELD_BLOCK_MERGED_VIA_COMPOSITE,
             ));
         }
 
@@ -733,7 +772,7 @@ where
                     self.resolve_field_block_identity(systemstore, cid).await?
                 else {
                     return Ok(MergeOutcome::terminal_skip(
-                        "field block has no unambiguous owner; merged via its composite",
+                        super::FIELD_BLOCK_MERGED_VIA_COMPOSITE,
                     ));
                 };
                 let mut ds = datastore.clone();
@@ -782,5 +821,111 @@ where
                 std::mem::discriminant(other)
             ))),
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod import_permission_tests {
+    use std::sync::Arc;
+
+    use acp::PersistentZanzibarStore;
+    use defra_core::merge::{BlockMetadata, MergeBlock, MergeHandler};
+    use identity::Did;
+    use storage::RegolithStore;
+
+    use super::DbMergeHandler;
+    use crate::nac::{NacConfig, NacManager};
+    use crate::{DbOptions, DB};
+
+    const OWNER: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+    const WRITER: &str = "did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH";
+
+    /// A batch's merge is a write: with the `backup-import` grant taken after
+    /// the import began, the merge transaction refuses it, so nothing it held
+    /// commits (`defra.backup.car.import`).
+    #[test]
+    fn a_restore_batch_whose_import_grant_is_revoked_merges_nothing() {
+        workers::block_on(async {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            // Bound to the node's store, as a node's node access control is:
+            // the decision is then read in the merge's own transaction.
+            let nac = Arc::new(NacManager::new_bound(
+                Arc::new(PersistentZanzibarStore::from_store(Arc::clone(&store))),
+                NacConfig::new().with_enabled(),
+            ));
+            let (owner, writer) = (Did::new(OWNER).unwrap(), Did::new(WRITER).unwrap());
+            nac.initialize(Some(&owner)).await.unwrap();
+            nac.add_permission_grant(&owner, &writer, acp::nac::NodePermission::BackupImport)
+                .await
+                .unwrap();
+            let database = Arc::new(
+                DB::open_from_arc_with_options(Arc::clone(&store), DbOptions::new())
+                    .await
+                    .unwrap(),
+            );
+            database.set_nac_manager(nac.clone());
+            let blockstore = Arc::new(
+                blockstore::DefraBlockstore::new(Arc::clone(database.store()), true)
+                    .with_max_txn_retries(database.options().max_txn_retries())
+                    .placed_on(database.pool()),
+            );
+            let caller = Arc::new(
+                defra_core::RequestContext::default().with_identity(Some(writer.to_string())),
+            );
+            let handler = DbMergeHandler::new_with_max_merge_depth(
+                Arc::clone(&database),
+                Arc::clone(&blockstore),
+                database.options().max_merge_depth(),
+            )
+            .with_import_caller(Arc::clone(&caller));
+
+            // The grant goes after the handler was built, as it does while an
+            // import runs.
+            nac.remove_permission_grant(&owner, &writer, acp::nac::NodePermission::BackupImport)
+                .await
+                .unwrap();
+
+            // Any block at all: the transaction is refused before it looks at
+            // this one, so the merge must not answer an outcome for it.
+            let merged = handler
+                .try_restore_batch(&[MergeBlock {
+                    cid: cid_placeholder(),
+                    block_data: bytes::Bytes::from_static(b"not a block"),
+                    doc_id: "bae-doc".to_string(),
+                    collection_id: "bae-collection".to_string(),
+                    creator: String::new(),
+                    sender_peer: None,
+                    is_explicit_replicator: false,
+                    explicit_replay_authorization: None,
+                    verified_creator: None,
+                }])
+                .await;
+            let refused = merged.expect_err("a merge after the grant was revoked");
+            assert!(
+                refused.to_string().contains("backup-import"),
+                "the merge was not refused for the permission: {refused}"
+            );
+
+            // The single-head path, which a batch's heads fall back to when
+            // its shared transaction fails: it checks in its own transaction
+            // too, so a fallback cannot merge what the batch refused.
+            let merged = handler
+                .handle_block(
+                    &cid_placeholder(),
+                    b"not a block",
+                    BlockMetadata::restore("bae-doc", "bae-collection", ""),
+                )
+                .await;
+            let refused = merged.expect_err("a lone merge after the grant was revoked");
+            assert!(
+                refused.to_string().contains("backup-import"),
+                "the lone merge was not refused for the permission: {refused}"
+            );
+        })
+        .unwrap();
+    }
+
+    fn cid_placeholder() -> cid::Cid {
+        defra_core::block::generate_cid_from_bytes(b"collection").unwrap()
     }
 }

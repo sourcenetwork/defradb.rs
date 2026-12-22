@@ -2,17 +2,10 @@
 
 use cid::Cid;
 
-use blockstore::Blockstore;
-
 use super::super::SyncCoordinator;
 use crate::error::Result;
-use crate::transport::P2PTransport;
 
-impl<B, T> SyncCoordinator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     pub(crate) async fn handle_car_size_limit(
         &self,
         query_id: crate::QueryId,
@@ -302,7 +295,7 @@ where
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use blockstore::DefraBlockstore;
+    use blockstore::{Blockstore, DefraBlockstore};
     use bytes::Bytes;
     use defra_core::{
         Block, CollectionDefinitionDeltaPayload, CompositeDeltaPayload, CrdtDelta, DAGLink,

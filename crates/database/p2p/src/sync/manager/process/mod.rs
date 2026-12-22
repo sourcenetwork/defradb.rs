@@ -18,6 +18,8 @@ mod gossip_deferral;
 mod join;
 mod pending_dag;
 mod pushlog;
+#[cfg(test)]
+pub(crate) use pushlog::tests::BlockingPendingDagStore;
 
 pub(crate) use block_sync::{BlockSyncCompletionTracker, FetchCompletion};
 pub(crate) use pending_dag::PendingDagLease;
@@ -29,7 +31,7 @@ use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use std::sync::Arc;
 
-use blockstore::Blockstore;
+use blockstore::{Blockstore, DynBlockstore};
 
 use crate::sync::PeerStateTracker;
 
@@ -70,12 +72,9 @@ use crate::sync::pending_store::{PendingDagStorage, PersistedView};
 ///     }
 /// }
 /// ```
-pub struct SyncManager<B>
-where
-    B: Blockstore,
-{
+pub struct SyncManager {
     /// Blockstore for storing/retrieving blocks
-    pub(super) blockstore: Arc<B>,
+    pub(super) blockstore: Arc<DynBlockstore>,
 
     /// Single-flight owners of each CID's fetch and ingest.
     pub(super) process_queue: ProcessQueue,
@@ -114,6 +113,9 @@ where
     /// The node's check on pushed documents before their blocks are
     /// fetched or stored, if it has one.
     pub(crate) receive_gate: regolith::sync::OnceCell<crate::sync::receive_gate::SharedReceiveGate>,
+    /// Database-owned collection visibility policy.
+    pub(crate) collection_policy:
+        regolith::sync::OnceCell<crate::sync::SharedCollectionReplicationPolicy>,
 
     /// Capacity of `pending_dags`; overflow is rejected with a backpressure nack.
     pub(super) max_pending_dags: usize,
@@ -163,10 +165,7 @@ pub(super) const PENDING_RESYNC_FORCED_TICK: usize = 10;
 /// retry state, rather than accepting and later dropping it.
 pub(super) const PERSISTED_PENDING_CAP_FACTOR: usize = 4;
 
-impl<B> SyncManager<B>
-where
-    B: Blockstore + 'static,
-{
+impl SyncManager {
     /// True when the head is its scope's current pending or durable head, or
     /// links it as a parent: registering it retires that head and so takes
     /// no new slot.
@@ -207,8 +206,19 @@ where
     /// * `config` - Configuration options
     ///
     /// Returns the manager and a receiver for sync events.
-    pub fn new(
+    pub fn new<B>(
         blockstore: Arc<B>,
+        peer_state: Arc<PeerStateTracker>,
+        config: SyncConfig,
+    ) -> (Self, SyncEventReceiver)
+    where
+        B: Blockstore + 'static,
+    {
+        Self::new_erased(DynBlockstore::into_dyn_arc(blockstore), peer_state, config)
+    }
+
+    fn new_erased(
+        blockstore: Arc<DynBlockstore>,
         peer_state: Arc<PeerStateTracker>,
         config: SyncConfig,
     ) -> (Self, SyncEventReceiver) {
@@ -221,7 +231,9 @@ where
             event_tx,
             dispatch_lane: Arc::clone(&dispatch_lane),
             peer_state,
-            pending_dags: Arc::new(SharedPendingDags::default()),
+            pending_dags: Arc::new(SharedPendingDags::with_frontier_limit(
+                config.max_pending_frontier_per_root.max(1),
+            )),
             pending_dag_ready: regolith::sync::Notify::new(),
             durable_only_ready: Arc::new(regolith::sync::Notify::new()),
             pending_occupancy: crate::sync::arbitration::PendingOccupancy::default(),
@@ -231,6 +243,7 @@ where
             ),
             diagnostics: Arc::new(SyncDiagnostics::default()),
             receive_gate: regolith::sync::OnceCell::new(),
+            collection_policy: regolith::sync::OnceCell::new(),
             // A zero cap would reject every missing-link push forever
             // (permanent admission outage); normalize to a 1-slot map.
             max_pending_dags: config.max_pending_dags.max(1),
@@ -346,7 +359,7 @@ where
     }
 
     /// Get the blockstore reference.
-    pub fn blockstore(&self) -> &Arc<B> {
+    pub fn blockstore(&self) -> &Arc<DynBlockstore> {
         &self.blockstore
     }
 
@@ -396,11 +409,21 @@ where
     /// Install the durable pending-DAG store. First-call-wins; later calls
     /// are discarded.
     ///
-    /// Sweeps the store before returning, so the view of what is durable is
-    /// whole from the first PushLog on.
+    /// Runs quarantine retention, then sweeps the store, before returning, so
+    /// the view of what is durable is whole from the first PushLog on and a
+    /// store written before quarantine was bounded is trimmed to its bounds.
     pub async fn install_pending_dag_store(&self, store: Arc<dyn PendingDagStorage>) {
         if self.pending_store.set(Arc::clone(&store)).is_err() {
             return;
+        }
+        if let Err(error) = store
+            .expire_quarantined(
+                crate::sync::pending_store::PersistedQuarantinedDag::now_unix_secs(),
+                &self.persisted,
+            )
+            .await
+        {
+            tracing::warn!(error = %error, "Quarantine retention did not commit at installation");
         }
         match store.sweep(&self.persisted).await {
             Ok(_) => self
@@ -413,8 +436,8 @@ where
                 );
             }
         }
-        match store.load_quarantined().await {
-            Ok(records) => self.persisted.set_quarantined(records.len()),
+        match store.quarantined_count().await {
+            Ok(count) => self.persisted.set_quarantined(count),
             Err(error) => {
                 tracing::warn!(
                     error = %error,

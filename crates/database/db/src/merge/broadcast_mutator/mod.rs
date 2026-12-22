@@ -12,18 +12,13 @@
 mod batch;
 pub mod broadcast;
 mod heads;
-mod pooled_repusher;
-
-pub use pooled_repusher::pooled_se_repusher;
 
 use async_trait::async_trait;
-use blockstore::Blockstore;
 use defra_core::RequestContext;
 use document::{DocID, Document};
 use kovan::Atom;
 use p2p::message::SEArtifact;
 use p2p::sync::SyncCoordinator;
-use p2p::transport::P2PTransport;
 use query::mutator::{
     BroadcastStatus, CreateResult, DeleteResult, DocMutator, MutationBatch,
     MutationBatchController, UpdateResult,
@@ -42,6 +37,7 @@ use crate::block::builder::{build_blocks_from_document, BlockResult};
 use crate::block::reader::read_latest_composite_block;
 use crate::database::DB;
 use crate::event::emission::FollowedParent;
+use crate::merge::se_repusher::SeArtifactRepusher;
 use crate::write::autocommit::AutoCommitMutator;
 
 trait ResolveFollowedParent: FnOnce() -> FollowedParent {}
@@ -104,23 +100,6 @@ pub struct BroadcastSeOptions {
     pub identity_pubkey: Option<Vec<u8>>,
 }
 
-/// Regenerates and re-pushes searchable-encryption artifacts for a document to
-/// the collection's replicators.
-///
-/// Mirrors Go's `Coordinator.retrySEArtifacts` (`internal/se/coordinator_retry.go`):
-/// the producer never stores SE artifacts locally, so on reconnect it regenerates
-/// them from the document's current field values and re-pushes. Object-safe so the
-/// embedded retry loop and the `defra_p2p_replicator_retry` FFI call can drive SE
-/// re-push without naming the transport type.
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-pub trait SeArtifactRepusher: defra_core::thread_bounds::MaybeSendSync {
-    /// Regenerate SE artifacts for `doc_id` in `collection_id` and push them to
-    /// the collection's replicators. A no-op when the collection has no encrypted
-    /// indexes, no SE key is provisioned, or the document is absent.
-    async fn regenerate_and_push_se_artifacts(&self, collection_id: &str, doc_id: &str);
-}
-
 /// Document mutator that broadcasts changes to P2P network.
 ///
 /// Wraps `AutoCommitMutator` and adds P2P broadcast after successful mutations.
@@ -137,24 +116,16 @@ pub trait SeArtifactRepusher: defra_core::thread_bounds::MaybeSendSync {
 /// registered synchronously after commit; a terminal registration failure is
 /// returned in the mutation's broadcast status. Gossip delivery then runs in a
 /// coordinator-owned background task.
-pub struct BroadcastMutator<B, T>
-where
-    B: Blockstore,
-    T: P2PTransport,
-{
+pub struct BroadcastMutator {
     inner: AutoCommitMutator,
-    sync: Arc<SyncCoordinator<B, T>>,
+    sync: Arc<SyncCoordinator>,
     db: Arc<DB>,
     se_options: Atom<BroadcastSeOptions>,
 }
 
-impl<B, T> BroadcastMutator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl BroadcastMutator {
     /// Create a new broadcast-enabled mutator.
-    pub fn new(db: Arc<DB>, sync: Arc<SyncCoordinator<B, T>>) -> Self {
+    pub fn new(db: Arc<DB>, sync: Arc<SyncCoordinator>) -> Self {
         Self {
             inner: AutoCommitMutator::new(db.clone()),
             sync,
@@ -247,11 +218,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B, T> SeArtifactRepusher for BroadcastMutator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl SeArtifactRepusher for BroadcastMutator {
     async fn regenerate_and_push_se_artifacts(&self, collection_id: &str, doc_id: &str) {
         // Durable retry markers may be doc-scoped with no collection id; resolve
         // it from the document the same way `retry_doc` does.
@@ -322,11 +289,7 @@ where
     }
 }
 
-impl<B, T> BroadcastMutator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl BroadcastMutator {
     /// Registers one write's heads: its own, its branchable collection's, then
     /// its derived writes'. Returns every registration error, joined.
     async fn register_write_heads(
@@ -584,11 +547,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B, T> DocMutator for BroadcastMutator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl DocMutator for BroadcastMutator {
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }

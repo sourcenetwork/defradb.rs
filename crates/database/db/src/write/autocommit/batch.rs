@@ -503,8 +503,13 @@ impl DocMutator for BatchMutator {
         self.validate_collection_for_write(&collection).await?;
         ensure_collection_is_active(&self.db, collection_name, &collection)?;
         crate::chunk::user_writes::ensure_user_writable(collection.schema())?;
-        let chunk_plans =
-            crate::chunk::sync::plan_chunks(collection.schema(), &doc, None, context.encryption())?;
+        let chunk_plans = crate::chunk::sync::plan_chunks(
+            collection.schema(),
+            &doc,
+            None,
+            context.encryption(),
+            self.db.options().cutters(),
+        )?;
 
         // No per-doc write guard for creates: the DocID is derived from the
         // genesis block inside the txn; the mapping duplicate check is the gate.
@@ -542,6 +547,7 @@ impl DocMutator for BatchMutator {
 
         let created = {
             let (blockstore, headstore) = self.block_and_head_stores().await?;
+            let staged_downsamples = self.shared_txn()?.created_downsamples();
             pipeline::persist(
                 &self.db,
                 &WriteStores {
@@ -549,6 +555,7 @@ impl DocMutator for BatchMutator {
                     systemstore: &systemstore,
                     blockstore: &blockstore,
                     headstore: &headstore,
+                    staged_downsamples: &staged_downsamples,
                 },
                 collection_name,
                 &collection,
@@ -646,6 +653,7 @@ impl DocMutator for BatchMutator {
             &doc,
             Some(&modified_fields),
             context.encryption(),
+            self.db.options().cutters(),
         )?;
         let prepared_inputs = self.prepared_inputs.clone().unwrap_or_default();
 
@@ -664,16 +672,17 @@ impl DocMutator for BatchMutator {
             })?;
         doc.set_id(canonical_doc_id.clone());
 
+        let staged_downsamples = self.shared_txn()?.created_downsamples();
         if context.encryption().is_none()
             && !self
                 .db
-                .is_downsample_source(collection_name)
+                .is_downsample_source_with(&collection, &staged_downsamples)
                 .map_err(|error| query::error::QueryError::execution(error.to_string()))?
             && collection
                 .retain_changed_fields(
                     &datastore,
                     doc_short_id,
-                    &doc,
+                    &mut doc,
                     &mut modified_fields,
                     self.update_run,
                 )
@@ -697,6 +706,7 @@ impl DocMutator for BatchMutator {
             systemstore: &systemstore,
             blockstore: &blockstore,
             headstore: &headstore,
+            staged_downsamples: &staged_downsamples,
         };
         let doc_id_text = canonical_doc_id.to_string();
         let target = update_pipeline::Target {
@@ -748,7 +758,7 @@ impl DocMutator for BatchMutator {
             &self.db,
             &stores,
             &target,
-            &doc,
+            &mut doc,
             &modified_fields,
             heads,
             context,

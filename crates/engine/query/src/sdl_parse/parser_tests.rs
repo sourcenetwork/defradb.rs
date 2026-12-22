@@ -782,11 +782,11 @@ fn test_collection_id_matches_go_when_link_string_order_differs_from_cid_order()
 #[test]
 fn test_field_ids_are_deterministic() {
     let string_kind = FieldKind::Scalar(ScalarKind::NillableString);
-    let id1 = generate_field_id("name", &string_kind, CType::LwwRegister);
-    let id2 = generate_field_id("name", &string_kind, CType::LwwRegister);
+    let id1 = generate_field_id("name", &string_kind, CType::LwwRegister, None);
+    let id2 = generate_field_id("name", &string_kind, CType::LwwRegister, None);
     assert_eq!(id1, id2, "same field should produce same field ID");
 
-    let id3 = generate_field_id("email", &string_kind, CType::LwwRegister);
+    let id3 = generate_field_id("email", &string_kind, CType::LwwRegister, None);
     assert_ne!(
         id1, id3,
         "different field names should produce different IDs"
@@ -794,8 +794,8 @@ fn test_field_ids_are_deterministic() {
 
     // Different types should produce different IDs
     let int_kind = FieldKind::Scalar(ScalarKind::NillableInt);
-    let id4 = generate_field_id("count", &string_kind, CType::LwwRegister);
-    let id5 = generate_field_id("count", &int_kind, CType::LwwRegister);
+    let id4 = generate_field_id("count", &string_kind, CType::LwwRegister, None);
+    let id5 = generate_field_id("count", &int_kind, CType::LwwRegister, None);
     assert_ne!(
         id4, id5,
         "different field types should produce different IDs"

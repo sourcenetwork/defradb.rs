@@ -35,6 +35,7 @@ mod deferral;
 pub(crate) mod effect;
 #[cfg(test)]
 mod fixtures;
+mod holder;
 pub(crate) mod journal;
 mod lapse;
 mod lost;
@@ -43,6 +44,7 @@ mod subtraction;
 
 pub(crate) use chain::{replay_bound, ProviderChain};
 pub(crate) use deferral::{Deferral, ReadScope};
+pub(crate) use holder::HolderTrust;
 pub(crate) use journal::{Confirmation, Journal, JournalError, RecoveryNeed};
 pub(crate) use owed::owed_again;
 
@@ -419,6 +421,7 @@ where
             journal
                 .record(&Confirmation {
                     height: replayed.height,
+                    success: Some(replayed.executed),
                     ..entry
                 })
                 .map_err(failure)?;

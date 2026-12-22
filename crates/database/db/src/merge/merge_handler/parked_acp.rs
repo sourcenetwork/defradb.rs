@@ -20,8 +20,6 @@
 
 use std::sync::{Arc, Weak};
 
-use defra_core::thread_bounds::MaybeSendSync;
-
 use crate::database::spawn::spawn_task;
 use crate::merge::governance::{WaitKey, MAX_DEFERRED_COMPOSITES, REDRIVE_BUDGET, SWEEP_BUDGET};
 use crate::merge::merge_handler::policy_redrives::PolicyRedrives;
@@ -37,18 +35,12 @@ const REDRIVE_PASSES: usize = MAX_DEFERRED_COMPOSITES.div_ceil(REDRIVE_BUDGET);
 /// object's relationships, or when the home of a policy another deployment
 /// owns reaches a new state. Held weakly: the handler holds the provider
 /// that holds this.
-struct ParkedRelease<B>
-where
-    B: blockstore::Blockstore,
-{
-    handler: Weak<DbMergeHandler<B>>,
+struct ParkedRelease {
+    handler: Weak<DbMergeHandler>,
     redrives: PolicyRedrives,
 }
 
-impl<B> acp::ObjectChangeListener for ParkedRelease<B>
-where
-    B: blockstore::Blockstore + MaybeSendSync + 'static,
-{
+impl acp::ObjectChangeListener for ParkedRelease {
     fn changed(&self, policy_id: &str, resource_name: &str, object_id: &str) {
         let Some(handler) = self.waiting() else {
             return;
@@ -121,19 +113,16 @@ where
     }
 }
 
-impl<B> ParkedRelease<B>
-where
-    B: blockstore::Blockstore + MaybeSendSync + 'static,
-{
+impl ParkedRelease {
     /// The handler, when anything waits in its index.
-    fn waiting(&self) -> Option<Arc<DbMergeHandler<B>>> {
+    fn waiting(&self) -> Option<Arc<DbMergeHandler>> {
         self.handler
             .upgrade()
             .filter(|handler| handler.deferred.has_waiters())
     }
 
     /// Re-drive what was released.
-    fn redrive(handler: Arc<DbMergeHandler<B>>) {
+    fn redrive(handler: Arc<DbMergeHandler>) {
         let pool = handler.db.pool().cloned();
         spawn_task(pool.as_ref(), "db::parked_acp_redrive", async move {
             handler.redrive_deferred().await;
@@ -141,10 +130,7 @@ where
     }
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore + MaybeSendSync + 'static,
-{
+impl DbMergeHandler {
     /// Re-drive changes parked under an object when this node changes its
     /// relationships on the installed provider.
     pub fn watch_parked_acp(self: &Arc<Self>) {

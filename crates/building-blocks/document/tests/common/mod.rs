@@ -35,7 +35,8 @@ pub fn from_json(json: &str) -> document::Result<Document> {
 }
 
 pub fn from_cbor(bytes: &[u8]) -> document::Result<Document> {
-    let names: Vec<String> = match ciborium::from_reader::<ciborium::Value, _>(bytes) {
+    let mut reader = bytes;
+    let names: Vec<String> = match ciborium::from_reader::<ciborium::Value, _>(&mut reader) {
         Ok(ciborium::Value::Map(entries)) => entries
             .into_iter()
             .filter_map(|(k, _)| k.into_text().ok())

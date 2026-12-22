@@ -582,6 +582,9 @@ pub(crate) async fn build_document_blocks(
     let mut signature_cids: Vec<Cid> = Vec::new();
 
     let is_create = modified_fields.is_none();
+    if is_create {
+        doc.check_create_ops().map_err(|error| error.to_string())?;
+    }
     let snapshot = match heads {
         _ if is_create => None,
         Some(heads) => Some(heads),
@@ -595,11 +598,13 @@ pub(crate) async fn build_document_blocks(
     let composite_priority: u64 = if is_create {
         1
     } else {
-        snapshot
-            .as_ref()
-            .ok_or_else(|| "snapshot required for updates".to_string())?
-            .max_priority()
-            + 1
+        next_block_priority(
+            snapshot
+                .as_ref()
+                .ok_or_else(|| "snapshot required for updates".to_string())?
+                .max_priority(),
+        )
+        .ok_or_else(|| BuildError::Message("composite priority overflow".into()))?
     };
 
     let composite_heads: Vec<Cid> = if is_create {
@@ -672,11 +677,13 @@ pub(crate) async fn build_document_blocks(
             let field_priority = if is_create {
                 1
             } else {
-                snapshot
-                    .as_ref()
-                    .ok_or_else(|| "snapshot required for updates".to_string())?
-                    .field_max_priority(field_name)
-                    + 1
+                next_block_priority(
+                    snapshot
+                        .as_ref()
+                        .ok_or_else(|| "snapshot required for updates".to_string())?
+                        .field_max_priority(field_name),
+                )
+                .ok_or_else(|| BuildError::Message("field priority overflow".into()))?
             };
 
             let crdt = field_crdt_of(blockstore.crdts(), doc, field_name)?;
@@ -990,7 +997,8 @@ pub(crate) async fn write_delete_block_with_inputs(
             .map_err(|error| BuildError::Message(error.to_string()))?,
     };
     let mut head_write = storage::merge::head_set::Write::default();
-    let priority: u64 = snapshot.max_priority() + 1;
+    let priority = next_block_priority(snapshot.max_priority())
+        .ok_or_else(|| BuildError::Message("composite priority overflow".into()))?;
 
     let composite_heads = snapshot.field_heads("C");
 

@@ -216,6 +216,59 @@ fn vector_index_create_with_deferred_maintenance_through_the_index_api() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.vector.json")]
+fn a_vector_index_on_json_backfills_numeric_arrays() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        actions: vec![
+            AddCollection {
+                sdl: "type User { name: String vector: JSON }".into(),
+                ..Default::default()
+            }
+            .into(),
+            add("Before", json!([1.5, 0.5, 0.5])).into(),
+            NewIndex {
+                collection: "User".into(),
+                index: IndexSpec {
+                    fields: vec![IndexField {
+                        name: "vector".into(),
+                        descending: false,
+                    }],
+                    vector: Some(vector_config("DEFERRED")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            ListIndexes {
+                collection: "User".into(),
+                expected_data: json!({
+                    "indexes": [m::object(json!({
+                        "Description": m::object(json!({"Name": "User_vector_ASC", "Kind": 1})),
+                        "Execution": m::object(json!({"Status": 3, "Action": 0})),
+                    }))],
+                }),
+                ..Default::default()
+            }
+            .into(),
+            add("After", json!([0.5, 1.5, 0.5])).into(),
+            Request {
+                request: "{ User(order: {name: ASC}) { name vector } }".into(),
+                expected_data: json!({"User": [
+                    {"name": "After", "vector": [0.5, 1.5, 0.5]},
+                    {"name": "Before", "vector": [1.5, 0.5, 0.5]},
+                ]}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("go.index.vector.maintenance.mode")]
 fn vector_index_create_async_with_deferred_maintenance() {
     TestCase {

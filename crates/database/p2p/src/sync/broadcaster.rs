@@ -14,7 +14,7 @@ use cid::Cid;
 use crate::error::{Error, Result};
 use crate::message::PushLogBroadcast;
 use crate::topics::DefraTopic;
-use crate::transport::{MessageId, P2PTransport};
+use crate::transport::{DynTransport, MessageId, P2PTransport};
 
 /// Result of a broadcast operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,20 +49,19 @@ pub enum BroadcastResult {
 
 /// Broadcaster for sending block updates to the P2P network.
 #[derive(Clone)]
-pub struct Broadcaster<T>
-where
-    T: P2PTransport,
-{
-    transport: T,
+pub struct Broadcaster {
+    transport: DynTransport,
 }
 
-impl<T> Broadcaster<T>
-where
-    T: P2PTransport,
-{
+impl Broadcaster {
     /// Create a new broadcaster.
-    pub fn new(transport: T) -> Self {
-        Self { transport }
+    pub fn new<T>(transport: T) -> Self
+    where
+        T: P2PTransport,
+    {
+        Self {
+            transport: DynTransport::from_transport(transport),
+        }
     }
 
     /// Subscribe to a collection topic.
@@ -124,7 +123,7 @@ where
     }
 
     /// Get the underlying transport reference.
-    pub fn transport(&self) -> &T {
+    pub fn transport(&self) -> &DynTransport {
         &self.transport
     }
 }

@@ -16,7 +16,7 @@ use p2p::message::{
     ManageDocRef, ManageMutateOp, ManageQueryOp, ManageQueryReply, ManageQueryRequest,
     ManageQueryResult, ManageReply, ManageRequest,
 };
-use p2p::transport::PeerId;
+use p2p::transport::{DynResponseToken, DynTransport, PeerId};
 use p2p::P2PTransport;
 
 use super::auth::{ensure_live, verify_actor_token};
@@ -27,15 +27,13 @@ use super::hooks::ManageHooks;
 /// sign-then-send ordering is security-sensitive and lives only here. Logs and
 /// drops on send failure; silently drops if signing fails (mirrors the SE serve
 /// pattern in `db::merge::se::serve`).
-pub async fn serve_manage_request<T>(
+pub async fn serve_manage_request(
     hooks: &ManageHooks,
-    transport: &T,
+    transport: &DynTransport,
     peer_id: &PeerId,
     request: ManageRequest,
-    token: Option<T::ResponseToken>,
-) where
-    T: P2PTransport,
-{
+    token: Option<DynResponseToken>,
+) {
     let mut reply = build_manage_reply(hooks.ops.as_ref(), request).await;
     if p2p::signing::sign_with_transport(transport, &mut reply).is_ok() {
         if let Err(error) = transport.send_manage_response(peer_id, token, reply).await {
@@ -47,15 +45,13 @@ pub async fn serve_manage_request<T>(
 /// Serve an inbound manage QUERY request: authorize+dispatch (unsigned reply),
 /// sign once with this node's transport, then send the response. Same
 /// sign-then-send invariant and failure handling as [`serve_manage_request`].
-pub async fn serve_manage_query_request<T>(
+pub async fn serve_manage_query_request(
     hooks: &ManageHooks,
-    transport: &T,
+    transport: &DynTransport,
     peer_id: &PeerId,
     request: ManageQueryRequest,
-    token: Option<T::ResponseToken>,
-) where
-    T: P2PTransport,
-{
+    token: Option<DynResponseToken>,
+) {
     let mut reply = build_manage_query_reply(hooks.ops.as_ref(), request).await;
     if p2p::signing::sign_with_transport(transport, &mut reply).is_ok() {
         if let Err(error) = transport
