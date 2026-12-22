@@ -146,7 +146,9 @@ impl crate::database::DB {
 
     /// A Single view's pages: each writes its groups' view blocks and
     /// position keys, and once it commits, the versions it wrote are pushed
-    /// (`defra.view.sync.push`).
+    /// (`defra.view.sync.push`) if the view was eligible as the page began:
+    /// a truncated view's refresh writes its pages before the commit that
+    /// clears the mark, and sends none of them.
     async fn fill_groups(
         self: &Arc<Self>,
         build: &Build,
@@ -154,27 +156,33 @@ impl crate::database::DB {
     ) -> Result<()> {
         for page in single_pages(&groups) {
             let groups = groups.clone();
-            let page_build = build.clone();
-            let written = self
-                .transact_db_with_txn(move |txn| {
-                    let groups = groups.clone();
-                    let build = page_build.clone();
-                    let page = page.clone();
-                    Box::pin(async move {
-                        let written = Box::pin(write_single_page(
-                            &txn.headstore()?,
-                            &txn.datastore()?,
-                            build.view.root_id,
-                            &build.view.name,
-                            build.generation,
-                            &groups[page],
-                        ))
-                        .await?;
-                        Ok::<_, Error>(written)
-                    })
+            let build = build.clone();
+            let db = self.clone();
+            let sends = self.view_versions_send(&build.view.collection_id).await?;
+            self.transact_db_with_txn(move |txn| {
+                let groups = groups.clone();
+                let build = build.clone();
+                let page = page.clone();
+                let db = db.clone();
+                Box::pin(async move {
+                    let written = Box::pin(write_single_page(
+                        &txn.headstore()?,
+                        &txn.datastore()?,
+                        build.view.root_id,
+                        &build.view.name,
+                        build.generation,
+                        &groups[page],
+                    ))
+                    .await?;
+                    if sends && !written.is_empty() {
+                        txn.on_commit(OnCommit::Ordered(Box::new(move || {
+                            db.queue_view_versions(&build.view, written);
+                        })))?;
+                    }
+                    Ok::<_, Error>(())
                 })
-                .await?;
-            self.send_view_versions(&build.view, written).await;
+            })
+            .await?;
         }
         Ok(())
     }

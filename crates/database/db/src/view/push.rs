@@ -27,10 +27,11 @@ pub struct WrittenVersions {
     pub versions: Vec<PushedBlocks>,
 }
 
-/// What sends the view versions this node writes to its peers: told once
-/// the page that wrote them committed, never inside its transaction.
+/// What sends the view versions this node writes to its peers: told from
+/// the commit callback of the page that wrote them, so it must not wait or
+/// do I/O there; it checks eligibility before sending.
 pub trait ViewVersionSender: Send + Sync {
-    /// `written` committed, and the view is eligible for sync here.
+    /// `written` committed.
     fn versions_written(&self, written: WrittenVersions);
 }
 
@@ -51,11 +52,11 @@ impl DB {
         self.view_version_sender.store(Some(sender));
     }
 
-    /// Hands `versions`, which a page of `view`'s build wrote and which
-    /// committed, to the sender, unless the view is not eligible for sync
-    /// here (`defra.view.sync.eligibility.ineligible`): an ineligible view
-    /// sends nothing.
-    pub(super) async fn send_view_versions(
+    /// Hands `versions`, which a page of `view`'s build wrote, to the
+    /// sender. Called from the page transaction's commit callback, once per
+    /// committed attempt: it only queues, and the sender checks the view is
+    /// still eligible before it sends (`DB::view_versions_send`).
+    pub(super) fn queue_view_versions(
         &self,
         view: &CollectionVersion,
         versions: Vec<PushedBlocks>,
@@ -66,17 +67,6 @@ impl DB {
         let Some(sender) = self.view_version_sender.load_clone() else {
             return;
         };
-        match self.view_sync_refusal(&view.collection_id).await {
-            Ok(None) => {}
-            Ok(Some(refusal)) => {
-                tracing::debug!(view = %view.name, %refusal, "an ineligible view's versions are not pushed");
-                return;
-            }
-            Err(error) => {
-                tracing::warn!(view = %view.name, %error, "could not read whether a view syncs; its versions are not pushed");
-                return;
-            }
-        }
         let Ok(definition) = Cid::try_from(view.version_id.as_str()) else {
             return;
         };
@@ -86,6 +76,19 @@ impl DB {
             definition,
             versions,
         });
+    }
+
+    /// Whether the versions of the view `collection_id` that committed are
+    /// sent: only while the view is eligible for sync here, by a snapshot
+    /// read as they are about to go (`defra.view.sync.eligibility.ineligible`).
+    pub async fn view_versions_send(&self, collection_id: &str) -> Result<bool> {
+        match self.view_sync_refusal(collection_id).await? {
+            None => Ok(true),
+            Some(refusal) => {
+                tracing::debug!(collection_id, %refusal, "an ineligible view's versions are not pushed");
+                Ok(false)
+            }
+        }
     }
 
     /// The receive gate's verdict on a version of the definition

@@ -95,7 +95,7 @@
 \*   crates/surfaces/p2p-adapter/src/pinc.rs        sync_documents (SyncDocuments of a view this
 \*                                                  node maintains fails)
 \*   crates/database/views/src/sync/arrival.rs     Arrival::verdict (the receive gate's verdict)
-\*   crates/database/db/src/view/push.rs           DB::send_view_versions (the push and broadcast
+\*   crates/database/db/src/view/push.rs           DB::view_versions_send (the push and broadcast
 \*                                                  send check: an ineligible view sends nothing),
 \*                                                  DB::view_push_arrival (the receive gate's
 \*                                                  inputs, read on one snapshot)
