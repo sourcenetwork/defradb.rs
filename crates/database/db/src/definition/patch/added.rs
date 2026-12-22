@@ -1,4 +1,5 @@
 use super::*;
+use storage::corekv::IterOptions;
 
 impl crate::database::DB {
     /// Store a version the patch added under a version ID no stored version
@@ -41,6 +42,7 @@ impl crate::database::DB {
                     &version.collection_id,
                 )
                 .await?;
+                deactivate_other_versions(&systemstore, &version).await?;
                 systemstore
                     .set(
                         &CollectionNameKey::new(&version.name).bytes(),
@@ -72,6 +74,53 @@ impl crate::database::DB {
         }
         Ok(())
     }
+}
+
+/// Retire the collection's other active versions: one collection serves one
+/// version, and an active version the patch added takes its place. A changed
+/// version the same patch stored inactive leaves the previous one active.
+/// The scan decides what is retired, so it is validated.
+async fn deactivate_other_versions(
+    systemstore: &datastore::NamespaceView,
+    version: &CollectionVersion,
+) -> Result<()> {
+    let opts = IterOptions::new()
+        .with_prefix(CollectionVersionKey::collection_prefix(
+            &version.collection_id,
+        ))
+        .with_validation(true);
+    let mut iter = systemstore.iterator(opts).await?;
+    let mut other_ids = Vec::new();
+    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+        let key = String::from_utf8_lossy(&pair.key);
+        if let Some(other_id) = key.rsplit('/').next() {
+            if other_id != version.version_id {
+                other_ids.push(other_id.to_owned());
+            }
+        }
+    }
+    iter.close().await.map_err(Error::Storage)?;
+    for other_id in other_ids {
+        let key = CollectionKey::new(&other_id).bytes();
+        let Some(bytes) = systemstore.get(&key).await? else {
+            continue;
+        };
+        let Ok(mut other) = serde_json::from_slice::<CollectionVersion>(&bytes) else {
+            continue;
+        };
+        if !other.is_active {
+            continue;
+        }
+        other.is_active = false;
+        let data = serde_json::to_vec(&other).map_err(|e| {
+            Error::collection_schema_json(
+                format!("failed to serialize schema version '{other_id}'"),
+                e,
+            )
+        })?;
+        systemstore.set(&key, &data).await?;
+    }
+    Ok(())
 }
 
 fn report_added(version: &CollectionVersion) {

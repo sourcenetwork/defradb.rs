@@ -586,7 +586,13 @@ fn a_patch_binds_a_policy_only_the_remote_acp_holds() {
             served: Some(served),
             ..Default::default()
         });
-        let db = Arc::new(DB::from_arc(store).unwrap());
+        // No retry: a read of the policy that is not made before the
+        // transaction conflicts the patch's commit, and a retry would hide it.
+        let db = Arc::new(
+            DB::open_from_arc_with_options(store, db::DbOptions::new().with_max_txn_retries(0))
+                .await
+                .unwrap(),
+        );
         db.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(mirror.clone())));
         db.set_dac_policies(Arc::new(DacPolicies::remote(remote.clone(), mirror.clone())));
         let context = acting(OWNER_DID);
@@ -617,6 +623,54 @@ fn a_patch_binds_a_policy_only_the_remote_acp_holds() {
         );
         assert!(mirror.get_policy("remote-policy").await.unwrap().is_some());
         assert_eq!(remote.get_calls.load_clone(), 1, "asked once, outside the transaction");
+    })
+    .unwrap();
+}
+
+/// An explicit transaction asks no remote ACP, so it cannot bind a policy only
+/// the remote ACP holds: it is refused rather than bound under a body the node
+/// never held, which registering documents would write as a default policy.
+#[test]
+fn an_explicit_patch_refuses_a_policy_only_the_remote_acp_holds() {
+    use query::txn::TransactionRegistry;
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let mirror = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
+        let mut served = build_policy(&parse_policy_yaml(POLICY).unwrap(), 1).unwrap();
+        served.id = "remote-policy".to_owned();
+        let remote = Arc::new(Remote {
+            served: Some(served),
+            ..Default::default()
+        });
+        let db = Arc::new(DB::from_arc(store).unwrap());
+        db.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(mirror.clone())));
+        db.set_dac_policies(Arc::new(DacPolicies::remote(remote.clone(), mirror.clone())));
+        let context = acting(OWNER_DID);
+        db.add_collection(
+            &context,
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let registry = db::DbTransactionRegistry::new(db.clone());
+        let tx = registry.begin_as(&context, false).await.unwrap();
+
+        let refused = registry
+            .patch_collection_in_txn_as(
+                &context,
+                tx.as_str(),
+                r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"remote-policy","ResourceName":"users"}}]"#,
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            refused.to_string().contains("held only by the remote ACP"),
+            "{refused}"
+        );
+        assert_eq!(remote.get_calls.load_clone(), 0, "a transaction asks no remote ACP");
+        assert!(mirror.get_policy("remote-policy").await.unwrap().is_none());
     })
     .unwrap();
 }

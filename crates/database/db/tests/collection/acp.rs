@@ -765,7 +765,7 @@ fn binding_a_policy_refuses_a_provider_that_cannot_join_the_activation() {
 }
 
 #[test]
-fn binding_a_policy_refuses_an_anonymous_caller_before_scanning_documents() {
+fn binding_a_policy_refuses_an_anonymous_caller_with_documents_to_register() {
     workers::block_on(async {
         let db = Arc::new(DB::from_arc(Arc::new(RegolithStore::in_memory().unwrap())).unwrap());
         let owner = defra_core::RequestContext::default()
@@ -776,6 +776,13 @@ fn binding_a_policy_refuses_an_anonymous_caller_before_scanning_documents() {
         )
         .await
         .unwrap();
+        let collection = db.get_collection("Users").unwrap().unwrap();
+        let mut doc = Document::new(collection.schema_arc());
+        doc.set("name", "Alice").unwrap();
+        AutoCommitMutator::new(db.clone())
+            .create("Users", doc)
+            .await
+            .unwrap();
         let acp: Arc<dyn DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
             acp::PersistentZanzibarStore::from_store(db.store().clone()),
         )));
@@ -1340,4 +1347,55 @@ fn test_writer_relation_is_not_recognized() {
         );
     })
     .unwrap()
+}
+
+/// A collection with no retained documents has none to register, so binding a
+/// policy needs neither a caller nor a provider that joins the transaction:
+/// reactivating an empty bound collection works on a provider that cannot.
+#[test]
+fn an_empty_bound_collection_reactivates_on_a_provider_that_cannot_join_the_transaction() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let context =
+            defra_core::RequestContext::default().with_identity(Some(test_did().to_string()));
+        db.add_collection(
+            &context,
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        db.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(store),
+        ))));
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+        let bound = db.get_collection("Users").unwrap().unwrap();
+        let version_id = bound.version_id().to_owned();
+        db.patch_collection(
+            &context,
+            r#"[{"op":"replace","path":"/Users/IsActive","value":false}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(db.get_collection("Users").unwrap().is_none());
+
+        let local: Arc<dyn DocumentACP> =
+            Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
+        db.set_document_acp(local);
+        db.set_active_collection_version_as(&defra_core::RequestContext::default(), &version_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.get_collection("Users").unwrap().unwrap().version_id(),
+            version_id
+        );
+    })
+    .unwrap();
 }

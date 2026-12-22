@@ -64,6 +64,13 @@ pub enum DacPolicyError {
     /// resource interface.
     #[error("{0}")]
     ResourceInterface(#[source] acp::Error),
+    /// An explicit transaction names a policy only the remote ACP holds. A
+    /// transaction asks no remote ACP, and registering documents under a
+    /// policy the node does not hold would store a default one in its place.
+    #[error(
+        "policy {policy_id} is held only by the remote ACP: use it once outside an explicit transaction so the node fetches and keeps it first"
+    )]
+    RemotePolicyNotHeld { policy_id: String },
     /// The caller did not add policy `policy_id` and holds no node
     /// `add-dac-policy` grant, so it may not attach it with `@policy`.
     #[error(

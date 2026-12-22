@@ -438,7 +438,9 @@ impl crate::database::DB {
             // may read the retained history, so every active switch keeps the
             // policy bound to the collection's lineage.
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
-            let opts = IterOptions::new().with_prefix(version_prefix);
+            let opts = IterOptions::new()
+                .with_prefix(version_prefix)
+                .with_validation(true);
             let mut iter = systemstore.iterator(opts).await?;
             let mut current = None;
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
@@ -536,7 +538,9 @@ impl crate::database::DB {
 
             // Find and deactivate other versions with the same collection_id
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
-            let opts = IterOptions::new().with_prefix(version_prefix);
+            let opts = IterOptions::new()
+                .with_prefix(version_prefix)
+                .with_validation(true);
             let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {

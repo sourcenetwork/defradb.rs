@@ -148,9 +148,8 @@ impl DacPolicies {
     }
 
     /// The policy `policy_id` as the remote ACP holds it, if the node has one
-    /// and it has the policy. Nothing is kept, so it is safe to ask inside a
-    /// transaction.
-    pub(crate) async fn get_remote(&self, policy_id: &str) -> crate::Result<Option<Policy>> {
+    /// and it has the policy. Nothing is kept.
+    async fn get_remote(&self, policy_id: &str) -> crate::Result<Option<Policy>> {
         let Some(remote) = &self.remote else {
             return Ok(None);
         };

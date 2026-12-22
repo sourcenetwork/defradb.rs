@@ -3246,7 +3246,7 @@ fn the_author_is_read_in_the_binding_transaction() {
 
 /// A governed collection with no policy, holding the document `secret`, and a
 /// policy OWNER added: what a later binding has to protect.
-async fn users_holding_a_secret(h: &ScopedHarness) -> (String, schema::CollectionVersion) {
+async fn users_holding_a_secret(h: &ScopedHarness) -> (String, schema::CollectionVersion, String) {
     let policy_id =
         h.db.add_dac_policy_as(&acting(OWNER), POLICY_YAML)
             .await
@@ -3266,9 +3266,41 @@ async fn users_holding_a_secret(h: &ScopedHarness) -> (String, schema::Collectio
         )
         .await;
     assert!(!created.has_errors(), "{:?}", created.errors);
+    let doc_id = created.data.as_ref().unwrap()["create_Users"][0]["_docID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     h.grant_node(ALICE, NodePermission::CollectionPatch).await;
     h.grant_node(BOB, NodePermission::CollectionGet).await;
-    (policy_id, users)
+    (policy_id, users, doc_id)
+}
+
+/// Store `version` of a collection without activating it, as a store from
+/// before the rule or an import leaves it.
+async fn store_inactive(h: &ScopedHarness, version: &schema::CollectionVersion) {
+    assert!(!version.is_active);
+    let txn = h.db.new_txn(false).await.unwrap();
+    let systemstore = txn.systemstore().unwrap();
+    systemstore
+        .set(
+            &storage::keys::systemstore::CollectionKey::new(&version.version_id).bytes(),
+            &serde_json::to_vec(version).unwrap(),
+        )
+        .await
+        .unwrap();
+    systemstore
+        .set(
+            &storage::keys::systemstore::CollectionVersionKey::new(
+                &version.collection_id,
+                &version.version_id,
+            )
+            .bytes(),
+            b"1",
+        )
+        .await
+        .unwrap();
+    drop(systemstore);
+    txn.commit().await.unwrap();
 }
 
 /// The names of the `Users` documents `actor` reads.
@@ -3287,7 +3319,7 @@ async fn users_read_by(h: &ScopedHarness, actor: &str) -> serde_json::Value {
 fn an_added_active_version_binding_a_policy_registers_the_retained_documents() {
     workers::block_on(async {
         let h = harness().await;
-        let (policy_id, users) = users_holding_a_secret(&h).await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
         let block = schema::generate_collection_block_full(
             None,
             &[],
@@ -3341,34 +3373,13 @@ fn an_added_active_version_binding_a_policy_registers_the_retained_documents() {
 fn activating_a_stored_version_that_binds_a_policy_needs_the_grant_and_protects_documents() {
     workers::block_on(async {
         let h = harness().await;
-        let (policy_id, users) = users_holding_a_secret(&h).await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
         let mut stored = users.clone();
         stored.version_id = "stored-users-with-policy".to_owned();
         stored.is_active = false;
         stored.policy = Some(schema::PolicyDescription::new(&policy_id, "note"));
         stored.policy_cid = None;
-        let txn = h.db.new_txn(false).await.unwrap();
-        let systemstore = txn.systemstore().unwrap();
-        systemstore
-            .set(
-                &storage::keys::systemstore::CollectionKey::new(&stored.version_id).bytes(),
-                &serde_json::to_vec(&stored).unwrap(),
-            )
-            .await
-            .unwrap();
-        systemstore
-            .set(
-                &storage::keys::systemstore::CollectionVersionKey::new(
-                    &stored.collection_id,
-                    &stored.version_id,
-                )
-                .bytes(),
-                b"1",
-            )
-            .await
-            .unwrap();
-        drop(systemstore);
-        txn.commit().await.unwrap();
+        store_inactive(&h, &stored).await;
 
         let refused =
             h.db.set_active_collection_version_as(&acting(ALICE), &stored.version_id)
@@ -3395,6 +3406,124 @@ fn activating_a_stored_version_that_binds_a_policy_needs_the_grant_and_protects_
             .unwrap();
         assert_eq!(users_read_by(&h, OWNER).await, json!([{"name": "secret"}]));
         assert_eq!(users_read_by(&h, BOB).await, json!([]));
+    })
+    .unwrap();
+}
+
+/// A patch that adds an active version leaves that version the only active
+/// one, even when the version it changes in the same patch is stored inactive.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn an_added_active_version_is_the_only_active_version() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
+        let block = schema::generate_collection_block_full(
+            None,
+            &[],
+            2,
+            &[users.version_id.parse().unwrap()],
+        )
+        .unwrap();
+        let txn = h.db.new_txn(false).await.unwrap();
+        txn.blockstore()
+            .unwrap()
+            .set(&block.cid.to_bytes(), &block.bytes)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        let patch = json!([
+            {"op": "copy", "from": "/Users", "path": "/NewUsers"},
+            {"op": "replace", "path": "/NewUsers/VersionID", "value": block.cid.to_string()},
+            {"op": "replace", "path": "/Users/IsActive", "value": false},
+            {"op": "add", "path": "/Users/Fields/-", "value": {"Name": "note", "Kind": 11}},
+            {"op": "add", "path": "/NewUsers/Policy",
+             "value": {"ID": policy_id, "ResourceName": "note"}},
+        ])
+        .to_string();
+        h.db.patch_collection(&acting(ALICE), &patch, None)
+            .await
+            .unwrap();
+        let active: Vec<_> =
+            h.db.get_all_collection_versions()
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|version| version.name == "Users" && version.is_active)
+                .map(|version| version.version_id)
+                .collect();
+        assert_eq!(active, [block.cid.to_string()]);
+        // The collection can be patched again.
+        h.db.patch_collection(
+            &acting(ALICE),
+            r#"[{"op": "add", "path": "/Users/Fields/-", "value": {"Name": "more", "Kind": 11}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+    })
+    .unwrap();
+}
+
+/// A stored version whose retained documents are already registered under its
+/// policy, as a restore leaves them, activates: their registration stands.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn activating_a_stored_version_keeps_the_registration_of_documents_already_registered() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, doc_id) = users_holding_a_secret(&h).await;
+        let mut stored = users.clone();
+        stored.version_id = "stored-users-with-policy".to_owned();
+        stored.is_active = false;
+        stored.policy = Some(schema::PolicyDescription::new(&policy_id, "note"));
+        stored.policy_cid = None;
+        store_inactive(&h, &stored).await;
+        let registered: Arc<dyn acp::DocumentACP> =
+            Arc::new(acp::ZanzibarDocumentACP::new(h.policy_store.clone()));
+        registered
+            .register_doc_object(&did(OWNER), &policy_id, "note", &doc_id, &[])
+            .await
+            .unwrap();
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+
+        h.db.set_active_collection_version_as(&acting(ALICE), &stored.version_id)
+            .await
+            .unwrap();
+        assert_eq!(users_read_by(&h, OWNER).await, json!([{"name": "secret"}]));
+        assert_eq!(users_read_by(&h, BOB).await, json!([]));
+    })
+    .unwrap();
+}
+
+/// What decides whether a version binds is read in the transaction that
+/// commits it: a policy-bearing version stored after the activation began
+/// conflicts the activation, which would otherwise commit past it.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_version_stored_during_an_activation_conflicts_it() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
+        let mut stored = users.clone();
+        stored.version_id = "stored-users-policy-less".to_owned();
+        stored.is_active = false;
+        store_inactive(&h, &stored).await;
+
+        let tx = h.begin_txn(ALICE, false).await;
+        h.registry
+            .set_collection_active_in_txn_as(&acting(ALICE), tx.as_str(), &stored.version_id, true)
+            .await
+            .unwrap();
+        let mut concurrent = users.clone();
+        concurrent.version_id = "stored-users-with-policy".to_owned();
+        concurrent.is_active = false;
+        concurrent.policy = Some(schema::PolicyDescription::new(&policy_id, "note"));
+        concurrent.policy_cid = None;
+        store_inactive(&h, &concurrent).await;
+
+        assert_txn_conflict(h.registry.commit_as(&acting(ALICE), &tx).await);
     })
     .unwrap();
 }

@@ -258,7 +258,8 @@ impl DB {
     /// has one. With `inputs`, that fetch is made outside the transaction, which
     /// keeps the copy, and the request runs again to find it, so the
     /// transaction never writes a policy it has read. Without them (an explicit
-    /// transaction) the answer is used as fetched and nothing is kept.
+    /// transaction) there is no outside to fetch in, and a policy the node does
+    /// not hold is refused rather than bound under a body it never held.
     pub(crate) async fn validate_resource_interface_in_txn(
         &self,
         view: datastore::NamespaceView,
@@ -271,7 +272,12 @@ impl DB {
         if stored.is_none() && policies.remote_policies().is_some() {
             stored = match inputs {
                 Some(inputs) => inputs.dac_policy(policy_id)?,
-                None => policies.get_remote(policy_id).await?,
+                None => {
+                    return Err(DacPolicyError::RemotePolicyNotHeld {
+                        policy_id: policy_id.to_owned(),
+                    }
+                    .into())
+                }
             };
         }
         Ok(
