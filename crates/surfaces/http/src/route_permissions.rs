@@ -4,7 +4,7 @@
 //! The edge decides no node permission: every node access check runs in the
 //! core operation the handler calls, the decision every other surface gets.
 //! [`ROUTES`] is the one list: the auth middleware reads from it whether a
-//! route authenticates its caller, `tests/route_permissions.rs` proves every
+//! route authenticates its caller, `tests/integration/route_permissions.rs` proves every
 //! row resolves in the router, and the OpenAPI document will be generated from
 //! it (#3263). Axum exposes no route enumeration, so a route registered without
 //! a row here is caught by the source scan in this module's tests instead.

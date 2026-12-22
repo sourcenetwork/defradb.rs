@@ -131,23 +131,17 @@ where
 
 /// [`AcpOps`] over the core's document relationship operations. Only the
 /// node source permission and ownership transfer remain node operations.
-pub(crate) struct DbAcpOps<S>
-where
-    S: storage::corekv::Store + 'static,
-{
-    database: Arc<db::DB<S>>,
+pub(crate) struct DbAcpOps {
+    database: Arc<db::DB>,
     document_acp: Arc<dyn acp::DocumentACP>,
-    registry: Arc<db::DbTransactionRegistry<S>>,
-    relationships: db::DocumentRelationships<S>,
+    registry: Arc<db::DbTransactionRegistry>,
+    relationships: db::DocumentRelationships,
 }
 
-impl<S> DbAcpOps<S>
-where
-    S: storage::corekv::Store + 'static,
-{
+impl DbAcpOps {
     pub(crate) fn new(
-        database: Arc<db::DB<S>>,
-        registry: Arc<db::DbTransactionRegistry<S>>,
+        database: Arc<db::DB>,
+        registry: Arc<db::DbTransactionRegistry>,
         document_acp: Arc<dyn acp::DocumentACP>,
     ) -> Self {
         Self {
@@ -176,10 +170,7 @@ fn relationship_error(error: db::Error) -> Error {
 }
 
 #[async_trait::async_trait]
-impl<S> AcpOps for DbAcpOps<S>
-where
-    S: storage::corekv::Store + 'static,
-{
+impl AcpOps for DbAcpOps {
     async fn observe_dac_actor_relationship(
         &self,
         context: &RequestContext,

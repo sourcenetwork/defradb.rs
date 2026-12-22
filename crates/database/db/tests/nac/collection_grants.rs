@@ -40,8 +40,8 @@ fn sdl(name: &str) -> String {
 }
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
-    nac: Arc<NacManager<PersistentZanzibarStore<RegolithStore>>>,
+    db: Arc<DB>,
+    nac: Arc<NacManager>,
 }
 
 async fn node(config: NacConfig) -> Node {
@@ -970,7 +970,7 @@ enum RaceChange {
 /// slot is lock-free: `run` takes it at most once, so a re-run attempt finds it
 /// empty and commits nothing, and `running` still blocks reentrant injection.
 struct RaceScript {
-    db: OnceCell<std::sync::Weak<DB<RacingStore>>>,
+    db: OnceCell<std::sync::Weak<DB>>,
     change: regolith::sync::Atom<Option<RaceChange>>,
     running: AtomicBool,
 }

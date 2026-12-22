@@ -24,7 +24,7 @@ fn collection_name(number: usize) -> String {
     format!("Tally{number}")
 }
 
-async fn create_tally(db: &Arc<DB<RegolithStore>>, number: usize) {
+async fn create_tally(db: &Arc<DB>, number: usize) {
     let mut doc = Document::new(schema(number));
     doc.set("count", NormalValue::Int(number as i64)).unwrap();
     AutoCommitMutator::new(db.clone())
@@ -33,7 +33,7 @@ async fn create_tally(db: &Arc<DB<RegolithStore>>, number: usize) {
         .unwrap();
 }
 
-async fn keys_under(db: &Arc<DB<RegolithStore>>, prefix: &[u8]) -> Vec<Vec<u8>> {
+async fn keys_under(db: &Arc<DB>, prefix: &[u8]) -> Vec<Vec<u8>> {
     let txn = db.new_txn(true).await.unwrap();
     let datastore = txn.datastore().unwrap();
     let mut iterator = datastore

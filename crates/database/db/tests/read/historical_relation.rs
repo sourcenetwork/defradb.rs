@@ -24,7 +24,7 @@ const SDL: &str = "type Book { name: String rating: Float author: Author } \
 
 /// The database's fetcher, except that it has no recorded position for any
 /// parent version, as for a version written before positions were recorded.
-struct Unrecorded(LensedAutoCommitFetcher<RegolithStore>);
+struct Unrecorded(LensedAutoCommitFetcher);
 
 #[async_trait]
 impl DocFetcher for Unrecorded {
@@ -105,10 +105,7 @@ impl DocFetcher for Unrecorded {
     }
 }
 
-async fn run<F>(runner: &query::QueryRunner<F>, request: String) -> Value
-where
-    F: DocFetcher + 'static,
-{
+async fn run(runner: &query::QueryRunner, request: String) -> Value {
     let response = runner.execute(QueryRequest::new(request)).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     response.data.unwrap()

@@ -73,13 +73,22 @@ there. The real collector cuts at section boundaries, so "any cut sizes" is the
 stronger statement. The seek table's own frame is skipped by the reader and is
 not one of these frames.
 
-Rust anchors: the existing backup export and import are
-`crates/database/db/src/backup/export.rs` and
-`crates/database/db/src/backup/import.rs`, which today write and read a JSON
-file; the frame cutting, the zstd frames and the seek table of this design are
-new, in the backup codec planned (#4112) and the export planned (#4113). The
-resume rule, that a frame whose blocks are all merged is skipped, is the restore
-side of the same design.
+Rust anchors: `FrameWriter` and `FrameReader` in
+`crates/building-blocks/car/src/frames.rs` cut the stream at section boundaries,
+compress each frame on its own with its content checksum on, and read the frames
+back one at a time, refusing a frame that ends inside a section
+(`FrameSplitsSection`). Its `SeekTable`, `SeekTable::encode`,
+`SeekTable::decode` and `SeekTable::offsets` write and read the standard seek
+table, `offsets` being the running sum this model's `prefixOffset` is, and
+`SeekTable::verify` compares the table against the frames a reader saw, by their
+count and a digest.
+`ArchiveWriter` in `crates/building-blocks/car/src/writer.rs` and
+`ArchiveReader` in `crates/building-blocks/car/src/reader.rs` are the two ends
+those frames join. The export (#4113) writes its file through that writer,
+in `export` in `crates/database/db/src/backup/car_export/run.rs`, and the
+import (#4114) reads it in `crates/database/db/src/backup/car_import/restore.rs`.
+The import's resume rule skips each block already merged, a finer grain than a
+frame whose blocks are all merged.
 -/
 
 namespace BackupFrames

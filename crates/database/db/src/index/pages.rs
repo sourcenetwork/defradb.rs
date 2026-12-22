@@ -38,10 +38,7 @@ pub(crate) trait Page: MaybeSend + 'static {
     async fn run(&mut self, txn: &mut BasicTxn, size: usize) -> Result<Self::Output>;
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Commits one page of at most `*size` items and sets `*size` to the
     /// size the next page gets.
     pub(crate) async fn run_page<P>(&self, page: P, size: &mut usize) -> Result<P::Output>

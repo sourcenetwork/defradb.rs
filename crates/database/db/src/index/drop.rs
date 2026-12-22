@@ -71,18 +71,16 @@ pub(super) struct DroppedIndex {
     pub(super) progress: DropProgress,
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     /// Drop the index `index_name` from `collection_name` and delete its
     /// entries. The entries are deleted by a job of its own, so a caller that
     /// stops waiting does not leave them behind. Once the index is out of the
     /// definition the drop succeeds, even if deleting its entries fails.
-    pub async fn drop_index(self: &Arc<Self>, collection_name: &str, index_name: &str) -> Result<()>
-    where
-        S: 'static,
-    {
+    pub async fn drop_index(
+        self: &Arc<Self>,
+        collection_name: &str,
+        index_name: &str,
+    ) -> Result<()> {
         self.drop_index_inner(None, collection_name, index_name)
             .await
     }
@@ -92,10 +90,7 @@ where
         context: &RequestContext,
         collection_name: &str,
         index_name: &str,
-    ) -> Result<()>
-    where
-        S: 'static,
-    {
+    ) -> Result<()> {
         self.drop_index_inner(Some(context), collection_name, index_name)
             .await
     }
@@ -105,10 +100,7 @@ where
         context: Option<&RequestContext>,
         collection_name: &str,
         index_name: &str,
-    ) -> Result<()>
-    where
-        S: 'static,
-    {
+    ) -> Result<()> {
         let attempt = DropIndexAttempt {
             db: Arc::clone(self),
             collection_name: collection_name.to_string(),
@@ -152,7 +144,7 @@ where
     /// returns, so a create right after the drop works from it.
     pub(super) async fn stage_index_drop(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection_name: &str,
         index_name: &str,
     ) -> Result<DroppedIndex> {
@@ -162,7 +154,7 @@ where
 
     async fn stage_index_drop_inner(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: Option<&RequestContext>,
         collection_name: &str,
         index_name: &str,
@@ -375,20 +367,14 @@ where
 }
 
 /// One attempt of [`DB::drop_index`]'s definition change.
-struct DropIndexAttempt<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+struct DropIndexAttempt {
+    db: Arc<DB>,
     collection_name: String,
     index_name: String,
     context: Option<RequestContext>,
 }
 
-impl<S> RetryAttemptFn for DropIndexAttempt<S>
-where
-    S: Store + 'static,
-{
+impl RetryAttemptFn for DropIndexAttempt {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             let io = retry.begin_attempt_io()?;

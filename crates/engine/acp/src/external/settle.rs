@@ -55,7 +55,6 @@
 use datastore::BasicTxn;
 use identity::Did;
 use rapidhash::{HashSetExt, RapidHashSet};
-use storage::corekv::Store;
 use zanzibar::types::Subject;
 
 use super::ExternalDocumentAcp;
@@ -211,10 +210,7 @@ pub(super) fn object_of(tuple: &OwedTuple) -> ObjectKey {
     )
 }
 
-impl<S> ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl ExternalDocumentAcp {
     /// Submit the owed relationship changes `scope` names once, from the
     /// head of the queue. One pass runs at a time; a second waits for the
     /// first.
@@ -403,7 +399,7 @@ where
     }
 
     pub(super) async fn begin(&self, readonly: bool) -> Result<BasicTxn> {
-        BasicTxn::new(&**self.store.inner(), 0, readonly)
+        BasicTxn::new(self.store.inner(), 0, readonly)
             .await
             .map_err(|error| Error::Storage(error.to_string()))
     }

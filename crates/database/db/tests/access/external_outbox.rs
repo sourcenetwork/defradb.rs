@@ -15,7 +15,7 @@ use storage::RegolithStore;
 
 use super::external_registration::{alice, bob, gate, mallory, RemoteAcp, POLICY, RESOURCE};
 
-pub(super) type Gate = Arc<ExternalDocumentAcp<RegolithStore>>;
+pub(super) type Gate = Arc<ExternalDocumentAcp>;
 
 pub(super) fn actor(did: Did) -> OwedSubject {
     OwedSubject::Actor { did }

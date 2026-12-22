@@ -261,6 +261,15 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 
 `SUM(Users: {field: Age})` returns the total of the field over all documents (0 on an empty collection), restricted to filter matches when `filter` is given.
 
+# `defra.query.sum.exact_integer`: `SUM` preserves exact Int totals
+
+- **Parents:** ["go.query.simple.aggregate.sum", "go.query.simple.group.aggregate.of-same"]
+- **Scenarios:** ["query::exact_sum::nested_integer_sums_preserve_exact_totals", "query::exact_sum::mixed_sources_sum_in_floating_point_from_the_first_value"]
+
+`SUM` over signed 64-bit Int values returns the exact total when it fits in a signed 64-bit integer, including odd totals above `2^53` and cancellation between large positive and negative values. For nested `SUM(GROUP: {field: SUM})`, this applies when the inner totals and the final total all fit: the `Cancel` group in the tagged scenario has inner totals of `9007199254740993` and `-9007199254740992`, and returns `1`. A `SUM` over a floating-point source still uses floating-point arithmetic, even if a subtotal is rendered as a whole JSON number and read by an outer `SUM` under an alias. Exactness applies to the selected operands; it does not specify filter comparisons, ordering, or what an executor returns for a total outside `i64`.
+
+When one `SUM` names both Int and floating-point sources, it adds in floating point from the first value, in the requested order. A declared floating-point source selects that arithmetic even if it is empty or comes last. For example, with `testScores: [9007199254740992, 1, 1]` and `pageRatings: [0.5]`, both `SUM(testScores: {}, pageRatings: {})` and `SUM(pageRatings: {}, testScores: {})` return `9007199254740992`. An inline Float32 array still adds its own values in Float32 before contributing its subtotal; a Float32 field of a related document is widened before it is added.
+
 # `go.query.simple.aggregate.average`: `AVG`
 
 - **Parents:** ["go.query.simple.aggregate"]
@@ -495,6 +504,13 @@ A string that is not a CID fails with `invalid cid: selected encoding not suppor
 - **Scope:** "the tests asserting link order are excluded from the encrypted-docs and signed-docs multipliers"
 
 Within `_version`, `links` and `heads` can be selected several times under different aliases with different sub-fields, interleaved, and `links(filter: {fieldName: {_eq: "Age"}})` returns only the matching links.
+
+# `defra.query.simple.version.nested_selections`: `_version` renders nested selections and the signature
+
+- **Parents:** ["go.query.simple.version"]
+- **Scenarios:** ["query::simple::with_version_nested::version_renders_selections_nested_in_heads_and_links", "query::simple::with_version_nested::version_filters_and_aliases_a_nested_selection_at_its_own_level", "query::simple::with_version_nested::version_renders_a_missing_nested_signature_as_null", "query::simple::with_version_nested::version_renders_the_commit_signature", "query::simple::with_version_nested::version_orders_a_nested_selection_and_names_its_type"]
+
+A selection nested inside `_version`'s `links` or `heads` is returned as `_commits` returns it, with its own aliases and filter. After a create of `{name: "John", age: 21}` and an update of `age`, `_version { height heads { height heads { height } links { fieldName } } links { fieldName heads { height } } }` returns the height-2 commit with its head at height 1 (no heads, linking `age` and `name`) and its `age` link heading to the height-1 `age` commit, then the height-1 commit with no heads and links to `age` and `name` that have no heads. `heads { ages: links(filter: {fieldName: {_eq: "age"}}) { fieldName } }` returns only the `age` link under `ages`. `heads { asc: links(order: {cid: ASC}) { cid } desc: links(order: {cid: DESC}) { cid } }` returns the same links in opposite orders. `__typename` is `Commit` on a `_version` entry and on its `links` and `heads`, and `Signature` on its `signature`. On a signing node, `_version { signature { type identity } }` returns the commit's signature object (`type: "ES256K"` for a secp256k1 key), not null. A nested `signature` selection under `links` or `heads` returns null when the item holds no signature, while the list-typed `links` and `heads` return an empty list when the item holds none.
 
 # `go.query.simple.similarity.full-scan`: `SIMILARITY` values without an index
 

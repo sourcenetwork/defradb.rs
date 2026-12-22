@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 use storage::keys::{index_pending_log, index_position_key};
 
 use crate::collection::loader::load_collection_from_systemstore;
@@ -58,15 +57,12 @@ impl Plan {
 
 /// The oldest entries of the log, read on a snapshot. Entries committed after
 /// it take later positions, so they stay owed.
-pub(crate) async fn plan<S>(
-    db: &DB<S>,
+pub(crate) async fn plan(
+    db: &DB,
     short_id: u32,
     index_id: u32,
     size: PageSize,
-) -> Result<Option<Plan>>
-where
-    S: Store + 'static,
-{
+) -> Result<Option<Plan>> {
     let snapshot = db.new_txn(true).await?;
     let read = async {
         let datastore = snapshot.datastore()?;
@@ -149,21 +145,19 @@ pub(crate) async fn apply(
             continue;
         }
         let entries = async {
-            let new = match live_docs.get(doc).await? {
-                Some(live) => IndexManager::entry_keys(
-                    index,
-                    doc,
-                    &manager.extract_index_values(&live, &desc, schema)?,
-                )?,
-                None => Vec::new(),
-            };
+            let live = live_docs.get(doc).await?;
             // Read only once the live value is known, so a document carried
             // forward validates nothing.
             let record = datastore
                 .get(&index_position_key(short_id, index_id, doc))
                 .await?;
             let frame = super::Frame::new(&prefix, doc);
-            Ok::<_, Error>((IndexManager::recorded(&frame, record.as_deref())?, new))
+            let old = frame.recorded(record.as_deref(), &desc)?;
+            let new = match live {
+                Some(live) => manager.live_entry_keys(index, doc, &live, schema, &frame, &old)?,
+                None => Vec::new(),
+            };
+            Ok::<_, Error>((old, new))
         };
         match entries.await {
             Ok((old, new)) => {
@@ -214,10 +208,7 @@ async fn move_entries(
     if old == new {
         return Ok(());
     }
-    for key in old
-        .iter()
-        .filter(|key| key.starts_with(prefix) && !new.contains(key))
-    {
+    for key in old.iter().filter(|key| !new.contains(key)) {
         datastore.delete(key).await?;
     }
     for key in new.iter().filter(|key| !old.contains(key)) {
@@ -264,13 +255,13 @@ pub(super) mod tests {
 
     use super::*;
     use crate::index::deferred::kind::drain_index;
-    use crate::index::deferred::record::encode_keys;
-    use crate::index::deferred::{decode_record, Frame};
+    use crate::index::deferred::record::{decode_record, encode_keys};
+    use crate::index::deferred::Frame;
     use crate::AutoCommitMutator;
 
     pub(crate) const NAME: &str = "Tallies";
 
-    pub(crate) async fn indexed() -> (Arc<DB<RegolithStore>>, u32, u32) {
+    pub(crate) async fn indexed() -> (Arc<DB>, u32, u32) {
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(
             &defra_core::RequestContext::ambient(),
@@ -294,7 +285,7 @@ pub(super) mod tests {
         (db, short_id, index.id)
     }
 
-    pub(crate) async fn create(db: &Arc<DB<RegolithStore>>, count: i64) -> DocID {
+    pub(crate) async fn create(db: &Arc<DB>, count: i64) -> DocID {
         let mut doc = Document::new(db.require_collection(NAME).unwrap().schema_arc());
         doc.set("count", NormalValue::Int(count)).unwrap();
         AutoCommitMutator::new(Arc::clone(db))
@@ -304,7 +295,7 @@ pub(super) mod tests {
             .doc_id
     }
 
-    pub(crate) async fn increment(db: &Arc<DB<RegolithStore>>, id: &DocID) {
+    pub(crate) async fn increment(db: &Arc<DB>, id: &DocID) {
         let mut doc = Document::new(db.require_collection(NAME).unwrap().schema_arc());
         doc.set_id(id.clone());
         doc.edit("count", FieldOp::Increment(NormalValue::Int(1)))
@@ -317,7 +308,7 @@ pub(super) mod tests {
             .unwrap();
     }
 
-    async fn apply_committed(db: &DB<RegolithStore>, short_id: u32, index_id: u32, plan: Plan) {
+    async fn apply_committed(db: &DB, short_id: u32, index_id: u32, plan: Plan) {
         let plan = Arc::new(plan);
         let lens_store = Arc::clone(db.lens_store());
         datastore::transact(
@@ -346,6 +337,7 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[mantra_macros::req_test("defra.mutation.json_depth")]
     fn moving_and_rebuilding_preserve_foreign_recorded_keys() {
         workers::block_on(async {
             let (db, short_id, index_id) = indexed().await;
@@ -372,7 +364,12 @@ pub(super) mod tests {
             let new_keys =
                 IndexManager::entry_keys(index, doc, &[vec![NormalValue::Int(2)]]).unwrap();
             let foreign = b"/i/pk/legacy".to_vec();
-            let old = vec![old_key.clone(), foreign.clone()];
+            // 12039 encodes as f9 2f 07: its tail is also doc 7's suffix.
+            let other = IndexManager::entry_keys(index, 12_039, &[vec![NormalValue::Int(1)]])
+                .unwrap()
+                .pop()
+                .unwrap();
+            let old = vec![old_key.clone(), foreign.clone(), other.clone()];
             let txn = db.new_txn(false).await.unwrap();
             let data = txn.datastore().unwrap();
             let record = index_position_key(short_id, index_id, doc);
@@ -380,11 +377,13 @@ pub(super) mod tests {
             let frame = Frame::new(&prefix, doc);
             for operation in 0..2 {
                 data.set(&foreign, b"preserve").await.unwrap();
+                data.set(&other, b"").await.unwrap();
                 data.set(&old_key, b"").await.unwrap();
                 data.set(&record, &encode_keys(&old)).await.unwrap();
                 if operation == 0 {
                     let recorded = data.get(&record).await.unwrap().unwrap();
-                    let recorded = IndexManager::recorded(&frame, Some(&recorded)).unwrap();
+                    let recorded = frame.recorded(Some(&recorded), desc).unwrap();
+                    assert_eq!(recorded, std::slice::from_ref(&old_key));
                     move_entries(&data, index, short_id, doc, &prefix, &recorded, &new_keys)
                         .await
                         .unwrap();
@@ -398,6 +397,7 @@ pub(super) mod tests {
                     data.get(&foreign).await.unwrap().unwrap().as_ref(),
                     b"preserve"
                 );
+                assert!(data.get(&other).await.unwrap().is_some());
                 assert!(data.get(&old_key).await.unwrap().is_none());
                 assert!(data.get(&new_keys[0]).await.unwrap().is_some());
                 assert_eq!(

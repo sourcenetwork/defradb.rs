@@ -29,7 +29,7 @@ const VERSIONS: [usize; 3] = [10, 100, 500];
 const SDL: &str = "type Book { name: String rating: Float author: Author } \
                    type Author { name: String age: Int published: [Book] }";
 
-type Runner = QueryRunner<LensedAutoCommitFetcher<RegolithStore>>;
+type Runner = QueryRunner;
 
 /// One `Author` updated to `versions` committed versions, one `Book` created at
 /// that point, and one further `Author` update after the `Book` CID.

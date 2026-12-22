@@ -7,12 +7,8 @@ use chrono::{DateTime, FixedOffset};
 use document::CommitRow;
 use rapidhash::RapidHashSet;
 use std::collections::BTreeMap;
-use storage::corekv::Store;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     pub(super) fn build_raw_source_samples(
         &self,
         plan: &DownsamplePlan,

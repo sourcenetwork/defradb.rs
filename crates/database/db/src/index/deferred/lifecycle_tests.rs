@@ -5,7 +5,6 @@ use document::{Document, NormalValue};
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use storage::corekv::IterOptions;
 use storage::keys::{index_pending_log, index_position_prefix, IndexDataStoreKey, IndexedField};
-use storage::RegolithStore;
 
 use super::drain::tests::{create, increment, indexed, NAME};
 use super::drain::{plan, Plan};
@@ -14,7 +13,7 @@ use crate::database::DB;
 use crate::index::IndexManager;
 use crate::owed::PageSize;
 
-async fn keys(db: &DB<RegolithStore>, prefix: Vec<u8>) -> Vec<Vec<u8>> {
+async fn keys(db: &DB, prefix: Vec<u8>) -> Vec<Vec<u8>> {
     let txn = BasicTxn::new(db.store().as_ref(), 0, true).await.unwrap();
     let mut iter = txn
         .datastore()
@@ -43,7 +42,7 @@ fn at(short_id: u32, index_id: u32, value: i64) -> Vec<u8> {
     .unwrap()
 }
 
-async fn drain(db: &DB<RegolithStore>, index_id: u32) {
+async fn drain(db: &DB, index_id: u32) {
     while drain_index(
         db,
         NAME,
@@ -57,7 +56,7 @@ async fn drain(db: &DB<RegolithStore>, index_id: u32) {
     {}
 }
 
-fn manager(db: &DB<RegolithStore>, short_id: u32) -> IndexManager {
+fn manager(db: &DB, short_id: u32) -> IndexManager {
     let collection = db.require_collection(NAME).unwrap();
     IndexManager::from_indexes(
         short_id,
@@ -69,7 +68,7 @@ fn manager(db: &DB<RegolithStore>, short_id: u32) -> IndexManager {
 }
 
 /// The reindex's clear: the entries go and the records stay.
-async fn clear(db: &DB<RegolithStore>, short_id: u32) {
+async fn clear(db: &DB, short_id: u32) {
     let txn = BasicTxn::new(db.store().as_ref(), 0, false).await.unwrap();
     manager(db, short_id)
         .get_index("by_count")
@@ -81,7 +80,7 @@ async fn clear(db: &DB<RegolithStore>, short_id: u32) {
 }
 
 /// The walk's write of the one document at `count`, not yet committed.
-async fn walk(db: &DB<RegolithStore>, short_id: u32, index_id: u32, count: i64) -> BasicTxn {
+async fn walk(db: &DB, short_id: u32, index_id: u32, count: i64) -> BasicTxn {
     let doc_short_id = only_record(db, short_id, index_id).await;
     let collection = db.require_collection(NAME).unwrap();
     let mut doc = Document::new(collection.schema_arc());
@@ -101,7 +100,7 @@ async fn walk(db: &DB<RegolithStore>, short_id: u32, index_id: u32, count: i64) 
     txn
 }
 
-async fn only_record(db: &DB<RegolithStore>, short_id: u32, index_id: u32) -> u64 {
+async fn only_record(db: &DB, short_id: u32, index_id: u32) -> u64 {
     let records = keys(db, index_position_prefix(short_id, index_id)).await;
     let [record] = records.as_slice() else {
         panic!("one document, one record: {records:?}");

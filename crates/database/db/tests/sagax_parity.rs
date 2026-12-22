@@ -85,9 +85,9 @@ async fn setup_users(
     indexed: bool,
     with_nulls: bool,
 ) -> (
-    Arc<DB<RegolithStore>>,
+    Arc<DB>,
     CollectionVersion,
-    Arc<db::write::autocommit::AutoCommitMutator<RegolithStore>>,
+    Arc<db::write::autocommit::AutoCommitMutator>,
     Vec<DocID>,
 ) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -615,7 +615,7 @@ const PET_SDL: &str = r#"
     }
 "#;
 
-async fn open_versions(sdl: &str) -> (Arc<DB<RegolithStore>>, Vec<CollectionVersion>) {
+async fn open_versions(sdl: &str) -> (Arc<DB>, Vec<CollectionVersion>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store).await.unwrap());
     let versions = db

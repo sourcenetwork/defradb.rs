@@ -1,6 +1,5 @@
-//! A store stamped with format 5 rebuilds its JSON indexes on open, so they
-//! gain the entries under empty arrays that format 6 adds, and leaves every
-//! other index as it is. An older store still rebuilds every index.
+//! Formats 5–7 rebuild ordered JSON indexes, replacing native keys with JSON
+//! leaves and adding missing empty-array entries. Older stores rebuild all indexes.
 
 use std::sync::Arc;
 
@@ -30,7 +29,7 @@ fn marker_count(keys: &[Vec<u8>], marker: u8) -> usize {
         .count()
 }
 
-async fn index_keys(db: &db::DB<RegolithStore>, prefix: &[u8]) -> Vec<Vec<u8>> {
+async fn index_keys(db: &db::DB, prefix: &[u8]) -> Vec<Vec<u8>> {
     let txn = db.new_txn(true).await.unwrap();
     let data = txn.datastore().unwrap();
     let mut iter = data
@@ -43,6 +42,98 @@ async fn index_keys(db: &db::DB<RegolithStore>, prefix: &[u8]) -> Vec<Vec<u8>> {
     }
     iter.close().await.unwrap();
     keys
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.json.matches-scan")]
+fn opening_replaces_native_json_keys_even_among_leaf_keys() {
+    use db::index::vector::index::LIVE_EPOCH;
+    use storage::keys::datastore::{vector_epoch_prefix, IndexedField};
+
+    workers::block_on(async {
+        for stored in [6u32, 7] {
+            let store = RegolithStore::in_memory().unwrap();
+            let db = Arc::new(db::DB::open(store.clone()).await.unwrap());
+            db.add_collection(
+                &defra_core::RequestContext::ambient(),
+                "type Profiles {
+                    custom: JSON @index
+                    embedding: JSON @index(vector: {dimensions: 3})
+                }",
+            )
+            .await
+            .unwrap();
+            let collection = db.require_collection("Profiles").unwrap();
+            let root = collection.resolved_root_id();
+            let [first, second] = collection.get_indexes() else {
+                panic!("expected one ordered and one vector index");
+            };
+            let (ordered, vector) = if first.is_ordered() {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            let prefix = IndexDataStoreKey::index_prefix(root, ordered.id);
+            let mut marker = vector_epoch_prefix(root, vector.id, LIVE_EPOCH);
+            marker.extend_from_slice(b"marker");
+
+            let mut doc = Document::new(collection.schema_arc());
+            doc.set("custom", NormalValue::Json(serde_json::json!(1.5)))
+                .unwrap();
+            let id = AutoCommitMutator::new(db.clone())
+                .create("Profiles", doc)
+                .await
+                .unwrap()
+                .doc_id;
+            let leaves = index_keys(&db, &prefix).await;
+            assert_eq!(leaves.len(), 1);
+            let txn = db.new_txn(false).await.unwrap();
+            let system = txn.systemstore().unwrap();
+            let short_id = collection
+                .resolve_doc_short_id(&system, &id)
+                .await
+                .unwrap()
+                .unwrap();
+            let native = IndexDataStoreKey::with_doc_short_id(
+                root,
+                ordered.id,
+                vec![IndexedField::ascending(NormalValue::Float64(1.5))],
+                short_id,
+            )
+            .try_bytes()
+            .unwrap();
+            assert_ne!(native, leaves[0]);
+            let data = txn.datastore().unwrap();
+            if stored == 6 {
+                data.delete(&leaves[0]).await.unwrap();
+            }
+            data.set(&native, &[]).await.unwrap();
+            data.set(&marker, b"kept").await.unwrap();
+            system
+                .set(INDEX_FORMAT_KEY, &stored.to_be_bytes())
+                .await
+                .unwrap();
+            drop(data);
+            drop(system);
+            txn.commit().await.unwrap();
+            drop(collection);
+            drop(db);
+
+            let db = Arc::new(db::DB::open(store).await.unwrap());
+            assert_eq!(
+                db.stored_index_format().await.unwrap(),
+                Some(CURRENT_INDEX_FORMAT)
+            );
+            assert_eq!(index_keys(&db, &prefix).await, leaves);
+            assert_eq!(index_keys(&db, &marker).await, [marker]);
+            AutoCommitMutator::new(db.clone())
+                .delete("Profiles", &id)
+                .await
+                .unwrap();
+            assert!(index_keys(&db, &prefix).await.is_empty());
+        }
+    })
+    .unwrap()
 }
 
 #[test]

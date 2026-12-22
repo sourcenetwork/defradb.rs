@@ -10,7 +10,6 @@ use std::sync::Arc;
 use acp::nac::{NacStatus, NodePermission};
 use defra_core::RequestContext;
 use identity::Did;
-use storage::corekv::Store;
 
 use crate::access::nac::acting_did;
 use crate::database::DB;
@@ -25,10 +24,7 @@ pub use error::NodeAcpError;
 /// The name Go's node policy gives the relation that manages every other.
 const ADMIN_RELATION: &str = "admin";
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// The node's NAC status, for a caller with `NacStatus`. Go's
     /// `GetNACStatus`, which answers when NAC was never set up too.
     pub async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<NacStatus> {
@@ -245,7 +241,7 @@ where
     /// attempt or a caller's explicit transaction).
     pub(crate) async fn change_nac_collection_relationship_with_txn(
         &self,
-        txn: &crate::txn::DbTxn<S>,
+        txn: &crate::txn::DbTxn,
         context: &RequestContext,
         change: NacChange,
         collection: &str,

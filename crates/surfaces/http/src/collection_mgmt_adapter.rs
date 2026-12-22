@@ -9,24 +9,17 @@ use async_trait::async_trait;
 use defra_core::RequestContext;
 
 use crate::router::{CollectionLookup, CollectionManagementOperations};
-use storage::corekv::Store;
 
 /// Adapter that implements CollectionManagementOperations using the database.
-pub struct CollectionManagementAdapter<S>
-where
-    S: Store,
-{
-    database: Arc<db::DB<S>>,
+pub struct CollectionManagementAdapter {
+    database: Arc<db::DB>,
     /// The request this adapter serves, for one bound to it.
     context: Option<RequestContext>,
 }
 
-impl<S> CollectionManagementAdapter<S>
-where
-    S: Store + 'static,
-{
+impl CollectionManagementAdapter {
     /// Create a new adapter wrapping the given database.
-    pub fn new(database: Arc<db::DB<S>>) -> Self {
+    pub fn new(database: Arc<db::DB>) -> Self {
         Self {
             database,
             context: None,
@@ -38,16 +31,13 @@ where
     }
 
     /// Create an Arc-wrapped adapter.
-    pub fn new_arc(database: Arc<db::DB<S>>) -> Arc<dyn CollectionManagementOperations> {
+    pub fn new_arc(database: Arc<db::DB>) -> Arc<dyn CollectionManagementOperations> {
         Arc::new(Self::new(database))
     }
 }
 
 #[async_trait]
-impl<S> CollectionLookup for CollectionManagementAdapter<S>
-where
-    S: Store + 'static,
-{
+impl CollectionLookup for CollectionManagementAdapter {
     async fn find_collection_by_name(
         &self,
         name: &str,
@@ -102,10 +92,7 @@ where
 }
 
 #[async_trait]
-impl<S> CollectionManagementOperations for CollectionManagementAdapter<S>
-where
-    S: Store + 'static,
-{
+impl CollectionManagementOperations for CollectionManagementAdapter {
     fn bind_request(
         &self,
         context: &RequestContext,

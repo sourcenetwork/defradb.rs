@@ -609,6 +609,10 @@ place gives it up when its attempt ends.
   independently authenticated publisher through a reconnectable transport
   route. Continuous connection is not required; temporary unavailability
   preserves the durable obligation without recording terminal exhaustion.
+  A hint whose origin is not routable yet is parked advisory and replayed on
+  `OriginConnect` (`HintPolicy = "ParkUntilRoutable"`), so a durable want is
+  registered only once its origin connects; `DropOnConnect` forgets the hint
+  on connect and violates `INV_UnroutableHintOwned`.
 - `INV_PendingHasAuthenticatedProvider`: a receiver never transfers durable
   ownership to a provider selected from an unsigned payload claim or an
   unverified relay.
@@ -705,6 +709,10 @@ fetch owner is deliberately not expressible.
 | `MC_SyncOwnership_Red_RelayOnlyProvider.cfg` | RED | an unverified payload relay is recorded instead of a transport-authenticated recovery hop |
 | `MC_SyncOwnership_Red_ProviderRebind.cfg` | RED | a same-root replay replaces the immutable recovery origin |
 | `MC_SyncOwnership_Red_UnroutableOrigin.cfg` | RED | the recorded publisher has no direct-or-relayed CAR route, so durable receiver ownership cannot complete |
+| `MC_SyncOwnership_Green_ParkedOrigin.cfg` | GREEN | safety check: a hint from an unroutable origin stays parked and replays when the origin connects (`Spec`, not a liveness claim) |
+| `MC_SyncOwnership_Green_ParkedOriginLiveness.cfg` | GREEN | liveness check: the replayed hint reaches currency and receiver/downstream quiescence (`FairSpec`, `LIVE_EventualCurrency`, `LIVE_EventualReceiverQuiescence`, `LIVE_EventualDownstreamCurrency`) |
+| `MC_SyncOwnership_Red_DroppedParkedHint.cfg` | RED | a parked hint forgotten on connect leaves the head with no owner (`INV_UnroutableHintOwned`) |
+| `MC_SyncOwnership_Red_DroppedParkedHintOnTransient.cfg` | RED | a parked hint dropped after a transient replay failure leaves the head with no owner (`INV_UnroutableHintOwned`); the green `ParkedOrigin`/`ParkedOriginLiveness` configs retain it and retry |
 | `MC_SyncOwnership_Red_UnsignedRelayOrigin.cfg` | RED | an pinc relay accepts an unsigned payload origin as if transport-authenticated |
 | `MC_SyncOwnership_Red_RootOnlyHop.cfg` | RED | an authenticated gossip relay owns the root but cannot serve its linked descendants |
 | `MC_SyncOwnership_Red_UnauthorizedOrigin.cfg` | RED | the authenticated origin owns the DAG but cannot authorize the receiver, so it serves metadata only |
@@ -881,7 +889,10 @@ hop as the content author. The pinc peer ID is the public key and
 `OriginSignature` is cleared for canonical encoding, so the original hint is
 verified independently. Durable recovery prefers that verified origin when it
 is transport-routable. A relayed hint whose verified origin is not routable is
-dropped; the authenticated propagation hop is never promoted into a durable
+parked in the receiver's bounded in-memory `ParkedHeadHints` table (bounded by
+per-origin count, total count, resident bytes and a TTL) and replayed through the
+normal gossip path when that origin connects; a malformed CID is rejected before
+parking. The authenticated propagation hop is never promoted into a durable
 provider merely because it forwarded gossip. Provider rotation may add a peer
 only after positive evidence for a CID on the missing frontier. The additive-field Go fixture
 proves existing Go decoders continue to accept the core head hint without
