@@ -41,7 +41,7 @@ impl DbViewCacheStream {
             Ok(stream) => stream,
             Err(error) => {
                 let _ = txn.discard();
-                return Err(error);
+                return Err(error.into());
             }
         };
         Ok(Self {
