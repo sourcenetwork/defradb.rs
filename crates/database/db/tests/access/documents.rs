@@ -428,8 +428,9 @@ fn a_received_block_is_judged_as_a_written_one_and_follows_the_log() {
 
 /// A block refused for its author's standing is kept apart: listed as
 /// refused, never counting, no head, and sent with the document. Taking it
-/// in again changes nothing. A refusal no record can change keeps nothing:
-/// an admin's delete of the owner's document is refused and not stored.
+/// in again is skipped as already merged and changes nothing. A refusal no
+/// record can change keeps nothing: an admin's delete of the owner's
+/// document is refused and not stored.
 #[test]
 #[mantra_macros::req_test("defra.acp.documents.refused_kept")]
 fn a_block_refused_for_standing_is_kept_apart_and_another_refusal_is_not() {
@@ -448,12 +449,12 @@ fn a_block_refused_for_standing_is_kept_apart_and_another_refusal_is_not() {
         let kept = format!(
             "block {stranger} of document {doc} is refused: its author may neither write nor finalize the document in what the block pins; it is kept apart and judged again when the policy's records change"
         );
-        for _ in 0..2 {
+        for expected in [kept.as_str(), MergeOutcome::ALREADY_MERGED] {
             match peer.merge(&stranger, &bytes, &doc, 3).await {
                 MergeOutcome::Skipped {
                     reason,
                     terminal: true,
-                } => assert_eq!(reason, kept),
+                } => assert_eq!(reason, expected),
                 other => panic!("expected the block kept apart, got {other:?}"),
             }
             node.db.drain_document_judgements().await.unwrap();

@@ -274,14 +274,20 @@ where
         let Some(doc_ref) = crate::docid::map::get_doc_ref(systemstore, doc).await? else {
             return Ok(false);
         };
-        crate::block::heads::document::is_published(
+        if crate::block::heads::document::is_published(
             headstore,
             doc_ref.doc_short_id,
             payload.priority,
             cid,
         )
         .await
-        .map_err(|error| storage_error(crate::error::storage_detail(&error)))
+        .map_err(|error| storage_error(crate::error::storage_detail(&error)))?
+        {
+            return Ok(true);
+        }
+        crate::access::documents::apart::is_kept_apart(systemstore, doc_ref.doc_short_id, cid)
+            .await
+            .map_err(|error| storage_error(error.to_string()))
     }
 
     /// Runs only after the rejected data attempt was discarded by the engine.
