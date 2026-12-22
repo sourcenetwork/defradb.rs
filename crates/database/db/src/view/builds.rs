@@ -232,8 +232,7 @@ impl crate::database::DB {
         let actions = Arc::new(actions);
         let result = match checkpoint {
             Ok(()) => {
-                self.paged_refresh(context, Arc::new(targets), actions.clone())
-                    .await
+                Box::pin(self.paged_refresh(context, Arc::new(targets), actions.clone())).await
             }
             Err(error) => Err(error),
         };
