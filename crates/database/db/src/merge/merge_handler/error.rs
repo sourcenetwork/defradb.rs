@@ -349,6 +349,31 @@ mod tests {
         }
     }
 
+    /// A datastore that ran out of conflict retries inside a sync query is
+    /// the database's exhausted-retry failure, and it keeps a parked block
+    /// parked.
+    #[test]
+    fn a_sync_query_exhausted_retry_keeps_its_class() {
+        let conflict = storage::corekv::TransactionConflict {
+            access: regolith::Access::ReadForUpdate,
+            winning_write: regolith::WriteKind::Delete,
+            observed_seq: 4,
+            latest_seq: 9,
+        };
+        let error = crate::Error::from(crate::sync_query::Error::from(
+            datastore::Error::Exhausted(conflict),
+        ));
+        assert!(
+            error.is_txn_retry_exhausted(),
+            "an exhausted datastore retry lost its class: {error:?}"
+        );
+        let parked = MergeError::from_storage_boundary(error);
+        assert!(
+            !parked.fails_block(),
+            "an exhausted retry failed the block: {parked}"
+        );
+    }
+
     /// A `backup-import` check that failed for a reason other than a
     /// refusal is not reported as one: a node without development mode keeps
     /// its own error, so a caller is not told it lacked a permission it
