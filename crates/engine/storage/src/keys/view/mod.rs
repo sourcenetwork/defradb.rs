@@ -11,11 +11,13 @@ mod entry_count;
 mod group_head;
 mod position;
 mod read;
+mod staging;
 mod tree_root;
 
 pub use entry_count::ViewEntryCountKey;
 pub use group_head::ViewGroupHeadKey;
 pub use position::ViewPositionKey;
+pub use staging::ViewStagingKey;
 pub use tree_root::ViewTreeRootKey;
 
 /// The bytes of a grouping ID: a SHA-256 digest, with nothing before it.
