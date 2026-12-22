@@ -22,9 +22,9 @@ const USERS: &str = r#"
     }
 "#;
 
-/// Go nodes cannot sign with a hybrid key, and only nodes in this process
-/// see the signing policy the hybrid tests turn on.
-const HYBRID_CLIENTS: Option<&[ClientType]> = Some(&[ClientType::InProcess, ClientType::RustHttp]);
+/// Go nodes cannot sign with a hybrid key.
+const HYBRID_CLIENTS: Option<&[ClientType]> =
+    Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
 
 fn on(node: &str) -> Common {
     Common {

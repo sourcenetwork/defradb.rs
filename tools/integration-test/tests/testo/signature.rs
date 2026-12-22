@@ -9,6 +9,7 @@ mod doc_id_determinism;
 mod fallback_signer;
 mod hybrid;
 mod hybrid_cli_key;
+mod hybrid_ffi_verify;
 mod hybrid_remote_signer;
 mod ml_dsa;
 mod ml_dsa_cli_key;
