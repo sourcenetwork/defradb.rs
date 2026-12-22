@@ -218,17 +218,31 @@ trait Shares: Send + Sync {
     async fn document_meta(&self, collection_id: &str, doc_id: &str) -> Option<BlockAcpMeta>;
 }
 
+/// The database a gate asks, held weakly: the database holds the gate (its
+/// send gate), so a strong handle would keep both alive past the node.
+struct DbShares<S>
+where
+    S: Store + 'static,
+{
+    db: std::sync::Weak<db::DB<S>>,
+}
+
 #[async_trait]
-impl<S> Shares for DbBlockClassifier<S>
+impl<S> Shares for DbShares<S>
 where
     S: Store + 'static,
 {
     fn logged(&self) -> bool {
-        self.db.relationships_logged()
+        self.db
+            .upgrade()
+            .is_some_and(|db| db.relationships_logged())
     }
 
     async fn may_share(&self, policy_id: &str, doc_id: &str, peer: Option<&str>) -> bool {
-        match self.db.may_share(policy_id, doc_id, peer).await {
+        let Some(db) = self.db.upgrade() else {
+            return false;
+        };
+        match db.may_share(policy_id, doc_id, peer).await {
             Ok(shared) => shared,
             Err(error) => {
                 tracing::debug!(policy_id, doc_id, %error, "share undecided: not sent");
@@ -238,10 +252,10 @@ where
     }
 
     async fn document_meta(&self, collection_id: &str, doc_id: &str) -> Option<BlockAcpMeta> {
-        let collection = self.db.find_collection_by_id(collection_id).ok()??;
+        let db = self.db.upgrade()?;
+        let collection = db.find_collection_by_id(collection_id).ok()??;
         let governed = collection.schema().chunk_of.is_some()
-            || self
-                .db
+            || db
                 .effective_policy_for_version(collection.schema())
                 .ok()
                 .flatten()
@@ -249,8 +263,9 @@ where
         if !governed {
             return None;
         }
-        let txn = self.db.new_txn(true).await.ok()?;
-        let meta = self
+        let classifier = DbBlockClassifier::new(db);
+        let txn = classifier.db.new_txn(true).await.ok()?;
+        let meta = classifier
             .attribute(&txn, collection.schema(), vec![doc_id.to_owned()])
             .await;
         let _ = txn.discard();
@@ -283,7 +298,9 @@ impl DbBlockReadGate {
     {
         Arc::new(Self {
             acp,
-            shares: Some(Arc::new(DbBlockClassifier::new(db))),
+            shares: Some(Arc::new(DbShares {
+                db: Arc::downgrade(&db),
+            })),
         })
     }
 
