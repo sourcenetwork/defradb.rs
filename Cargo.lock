@@ -21,7 +21,7 @@ dependencies = [
  "kovan",
  "mantra-macros",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -405,7 +405,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -416,7 +416,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1248,7 +1248,7 @@ dependencies = [
  "pieces",
  "query",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "replication-filter",
  "sagax",
  "schema",
@@ -1801,7 +1801,7 @@ dependencies = [
  "query",
  "rapidhash",
  "rcgen",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "rlimit",
  "rustls",
  "schema",
@@ -1863,7 +1863,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3028,7 +3028,7 @@ dependencies = [
  "futures",
  "mantra-macros",
  "prolly",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "storage",
  "thiserror 2.0.21",
  "tracing",
@@ -3080,7 +3080,7 @@ dependencies = [
  "query",
  "rand 0.10.3",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "sagax",
  "schema",
  "serde",
@@ -3178,7 +3178,7 @@ dependencies = [
  "proptest",
  "rand 0.10.3",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "serde",
  "serde_bytes",
  "serde_ipld_dagcbor",
@@ -3201,7 +3201,7 @@ dependencies = [
  "rand 0.10.3",
  "rapidhash",
  "regex",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "reqwest 0.12.28",
  "serde_json",
  "thiserror 2.0.21",
@@ -3244,7 +3244,7 @@ dependencies = [
  "nuclei",
  "query",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "schema",
  "serde",
  "serde_json",
@@ -3295,7 +3295,7 @@ dependencies = [
  "p2p",
  "query",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "schema",
  "serde",
  "serde_json",
@@ -3351,7 +3351,7 @@ dependencies = [
  "p2p",
  "query",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "replication-filter",
  "schema",
  "serde",
@@ -3407,7 +3407,7 @@ dependencies = [
  "pinc-crypto",
  "rand 0.10.3",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "serde",
  "sha1 0.11.0",
  "sha2 0.11.1",
@@ -3622,7 +3622,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3760,7 +3760,7 @@ dependencies = [
  "futures-timer",
  "n0-future",
  "nuclei",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3922,7 +3922,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3956,7 +3956,7 @@ dependencies = [
  "defra-core",
  "kovan",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "thiserror 2.0.21",
  "tracing",
  "workers",
@@ -4065,7 +4065,7 @@ dependencies = [
  "nuclei",
  "query",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "schema",
  "serde",
  "serde_bytes",
@@ -5251,7 +5251,7 @@ dependencies = [
  "net",
  "nuclei",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "reqwest 0.13.5",
  "serde_json",
  "thiserror 2.0.21",
@@ -5313,7 +5313,7 @@ dependencies = [
  "query",
  "rapidhash",
  "rcgen",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "rustls",
  "schema",
  "serde",
@@ -5782,7 +5782,7 @@ dependencies = [
  "nuclei",
  "orbis",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "serde",
  "serde_bytes",
  "thiserror 2.0.21",
@@ -5893,7 +5893,7 @@ dependencies = [
  "hex",
  "kovan-map",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -6386,7 +6386,7 @@ dependencies = [
  "hyper-util",
  "nuclei",
  "rcgen",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "rustls",
  "rustls-native-certs",
  "serde",
@@ -6460,7 +6460,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6891,7 +6891,7 @@ dependencies = [
  "nuclei",
  "prost",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
@@ -6969,7 +6969,7 @@ dependencies = [
  "nuclei",
  "postcard",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "serde",
  "serde_bytes",
  "serde_ipld_dagcbor",
@@ -7200,7 +7200,7 @@ dependencies = [
  "pgwire",
  "query",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "rustls",
  "schema",
  "serde_json",
@@ -7990,7 +7990,7 @@ dependencies = [
  "proptest",
  "query",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "sagax",
  "sagax-jit",
  "schema",
@@ -8065,7 +8065,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8393,7 +8393,33 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "regolith"
 version = "0.2.6"
-source = "git+https://github.com/sourcenetwork/regolith?rev=b2fb27cd7cfaee77059fae8d6708f61e77cb56d4#b2fb27cd7cfaee77059fae8d6708f61e77cb56d4"
+source = "git+https://github.com/sourcenetwork/regolith?tag=v0.2.6#6621f2e681e9e49b59c6ba9a5bbbbe9d13611205"
+dependencies = [
+ "aes-gcm-siv",
+ "getrandom 0.4.3",
+ "js-sys",
+ "kovan",
+ "kovan-channel",
+ "kovan-map",
+ "kovan-queue",
+ "libc",
+ "loom",
+ "lz4_flex",
+ "portable-atomic",
+ "rustix",
+ "snap",
+ "thiserror 1.0.69",
+ "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "xxhash-rust",
+ "zeroize",
+]
+
+[[package]]
+name = "regolith"
+version = "0.2.6"
+source = "git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665#f09c17d2bdb143795d18025c333351c35e5a7665"
 dependencies = [
  "aes-gcm-siv",
  "getrandom 0.4.3",
@@ -8737,7 +8763,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8795,7 +8821,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -9615,7 +9641,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9751,7 +9777,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9797,7 +9823,7 @@ dependencies = [
  "prolly",
  "proptest",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "rust-stemmers",
  "schema",
  "serde",
@@ -10022,7 +10048,7 @@ dependencies = [
  "opentelemetry-semantic-conventions",
  "opentelemetry_sdk 0.33.1",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "thiserror 2.0.21",
  "tracing",
  "tracing-opentelemetry 0.34.0",
@@ -10036,10 +10062,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10678,7 +10704,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10897,7 +10923,7 @@ dependencies = [
  "nuclei",
  "rand 0.10.3",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "serde",
  "serde_json",
  "storage",
@@ -11072,7 +11098,7 @@ dependencies = [
  "mantra-macros",
  "nuclei",
  "p256",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -11125,7 +11151,7 @@ dependencies = [
  "mantra-macros",
  "nuclei",
  "rand 0.10.3",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "serde",
  "serde_json",
  "tempfile",
@@ -11353,7 +11379,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "rand 0.10.3",
  "rand_core 0.10.1",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?tag=v0.2.6)",
  "serde",
  "serde_json",
  "tempfile",
@@ -11871,7 +11897,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -12291,7 +12317,7 @@ dependencies = [
  "libc",
  "mantra-macros",
  "rapidhash",
- "regolith",
+ "regolith 0.2.6 (git+https://github.com/sourcenetwork/regolith?rev=f09c17d2bdb143795d18025c333351c35e5a7665)",
  "thiserror 2.0.21",
  "tracing",
 ]

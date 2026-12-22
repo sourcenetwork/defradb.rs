@@ -619,7 +619,7 @@ opt-level = "z"
 # regolith #322 (on v0.2.6: the typed WAL-latch refusal, and the seek past a
 # rewritten key's versions that reclaim pages need); use crates.io once
 # published.
-regolith = { git = "https://github.com/sourcenetwork/regolith", rev = "b2fb27cd7cfaee77059fae8d6708f61e77cb56d4" }
+regolith = { git = "https://github.com/sourcenetwork/regolith", rev = "f09c17d2bdb143795d18025c333351c35e5a7665" }
 # The Vera post-quantum integration branch (vera.rs `iverc/pq`), one revision for every Vera crate.
 vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
 vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
