@@ -1,6 +1,6 @@
 //! Document mapping for query result field positioning
 
-use rapidhash::RapidHashMap;
+use rapidhash::{RapidHashMap, RapidHashSet};
 
 use serde_json::Value as JsonValue;
 
@@ -50,11 +50,19 @@ pub struct DocumentMapping {
     /// Fields not in this collection will not be rendered to the consumer.
     pub render_keys: Vec<RenderKey>,
 
+    /// Only set for a scalar projection whose JSON columns are output only.
+    pub(crate) defer_json_errors: bool,
+
     /// The set of fields available using this mapping.
     ///
     /// If a field-name is not in this collection, it essentially doesn't exist.
     /// Multiple fields may exist for any given name (e.g., aliases).
     indexes_by_name: RapidHashMap<String, Vec<usize>>,
+
+    /// Fields only a similarity search reads, to score the row: no render key,
+    /// filter, ordering, grouping or aggregate reads them. Their values never
+    /// reach the output, so they need not be in the shape a render shows.
+    scoring_only: RapidHashSet<usize>,
 
     /// The next index available for use (also = number of fields)
     next_index: usize,
@@ -95,6 +103,22 @@ impl DocumentMapping {
         self.indexes_by_name
             .get(name)
             .and_then(|v| v.first().copied())
+    }
+
+    /// The names of the fields a plan reads from a stored document: the only
+    /// ones a document read for this mapping puts in a row.
+    pub fn field_projection(&self) -> crate::fetcher::FieldProjection {
+        std::sync::Arc::new(self.indexes_by_name.keys().cloned().collect())
+    }
+
+    /// Record that only a similarity search reads the field at `index`.
+    pub fn mark_scoring_only(&mut self, index: usize) {
+        self.scoring_only.insert(index);
+    }
+
+    /// Whether only a similarity search reads the field at `index`.
+    pub fn is_scoring_only(&self, index: usize) -> bool {
+        self.scoring_only.contains(&index)
     }
 
     /// Get all indexes for a field name
@@ -225,7 +249,9 @@ impl DocumentMapping {
         let mut result = Self {
             type_info: self.type_info.clone(),
             render_keys: Vec::new(),
+            defer_json_errors: false,
             indexes_by_name: self.indexes_by_name.clone(),
+            scoring_only: RapidHashSet::default(),
             next_index: self.next_index,
             child_mappings: Vec::with_capacity(self.child_mappings.len()),
         };

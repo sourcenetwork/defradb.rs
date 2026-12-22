@@ -50,35 +50,30 @@ use crate::store::AcpStore;
 ///
 /// let store = PersistentAcpStore::open("/data/local_document_acp")?;
 /// ```
-pub struct PersistentAcpStore<S>
-where
-    S: Store,
-{
-    store: NamespacedStore<S>,
+pub struct PersistentAcpStore {
+    store: NamespacedStore,
 }
 
-impl<S> PersistentAcpStore<S>
-where
-    S: Store,
-{
+impl PersistentAcpStore {
     /// Create from an existing Store with ACP namespace isolation.
     ///
     /// This is the recommended way to create a PersistentAcpStore when
     /// sharing a database with other stores. The ACP namespace prefix
     /// ensures complete isolation from other data.
-    pub fn from_store(store: Arc<S>) -> Self {
+    pub fn from_store<S>(store: Arc<S>) -> Self
+    where
+        S: Store + 'static,
+    {
         Self {
             store: NamespacedStore::new(store, Namespace::Acpstore),
         }
     }
 
     /// Get the underlying namespaced store.
-    pub fn inner(&self) -> &NamespacedStore<S> {
+    pub fn inner(&self) -> &NamespacedStore {
         &self.store
     }
-}
 
-impl PersistentAcpStore<RegolithStore> {
     /// Open a persistent ACP store at the given directory path.
     ///
     /// Creates the directory and the store directory (`acp.regolith`) if they do
@@ -164,10 +159,7 @@ impl PersistentAcpStore<RegolithStore> {
 }
 
 #[async_trait]
-impl<S> AcpStore for PersistentAcpStore<S>
-where
-    S: Store + Send + Sync,
-{
+impl AcpStore for PersistentAcpStore {
     async fn put_tuple(&self, tuple: &RelationTuple) -> Result<()> {
         let mut txn = self
             .store

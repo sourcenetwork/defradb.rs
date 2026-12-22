@@ -7,7 +7,6 @@ use defra_core::block::generate_cid_from_bytes;
 use document::{DocID, Document};
 use kms::BlockDocIDResolver;
 use query::mutator::DocMutator;
-use storage::RegolithStore;
 
 use crate::common::fixture::make_test_db_with_bus;
 
@@ -20,7 +19,7 @@ const SDL: &str = r#"
     }
 "#;
 
-async fn db_with(sdl: &str) -> Arc<DB<RegolithStore>> {
+async fn db_with(sdl: &str) -> Arc<DB> {
     let (db, _bus) = make_test_db_with_bus().await;
     db.add_collection(&defra_core::RequestContext::ambient(), sdl)
         .await
@@ -28,11 +27,11 @@ async fn db_with(sdl: &str) -> Arc<DB<RegolithStore>> {
     db
 }
 
-async fn chunked_db() -> Arc<DB<RegolithStore>> {
+async fn chunked_db() -> Arc<DB> {
     db_with(SDL).await
 }
 
-async fn create(db: &Arc<DB<RegolithStore>>, collection: &str, json: &str) -> String {
+async fn create(db: &Arc<DB>, collection: &str, json: &str) -> String {
     let version = db
         .get_collection(collection)
         .unwrap()
@@ -48,7 +47,7 @@ async fn create(db: &Arc<DB<RegolithStore>>, collection: &str, json: &str) -> St
 }
 
 /// A document under a collection root this node doesn't know, and its block.
-async fn plant_unknown(db: &DB<RegolithStore>) -> (String, cid::Cid) {
+async fn plant_unknown(db: &DB) -> (String, cid::Cid) {
     let doc_id = DocID::new_v0_from_seed("doc of an unknown collection").to_string();
     let block = generate_cid_from_bytes(doc_id.as_bytes()).unwrap();
     let unknown_root = u32::MAX;
@@ -70,10 +69,7 @@ async fn plant_unknown(db: &DB<RegolithStore>) -> (String, cid::Cid) {
     (doc_id, block)
 }
 
-async fn owners_with_collections(
-    db: &Arc<DB<RegolithStore>>,
-    doc_ids: Vec<String>,
-) -> Vec<kms::BlockOwner> {
+async fn owners_with_collections(db: &Arc<DB>, doc_ids: Vec<String>) -> Vec<kms::BlockOwner> {
     let txn = db.new_txn(true).await.unwrap();
     let owners = db::chunk::access::read_owners(db, &txn, doc_ids)
         .await
@@ -82,11 +78,11 @@ async fn owners_with_collections(
     owners
 }
 
-fn chunks_collection_id(db: &DB<RegolithStore>) -> String {
+fn chunks_collection_id(db: &DB) -> String {
     collection_id(db, "Article__body_chunk")
 }
 
-fn collection_id(db: &DB<RegolithStore>, name: &str) -> String {
+fn collection_id(db: &DB, name: &str) -> String {
     db.get_collection(name)
         .unwrap()
         .unwrap()
@@ -95,18 +91,14 @@ fn collection_id(db: &DB<RegolithStore>, name: &str) -> String {
 }
 
 /// Stores a chunk of `parent` the way a merge would, and returns its block's CID.
-async fn plant_chunk(db: &DB<RegolithStore>, parent: &str) -> cid::Cid {
+async fn plant_chunk(db: &DB, parent: &str) -> cid::Cid {
     let txn = db.new_txn(false).await.unwrap();
     let block = plant_chunk_in(db, &txn, parent).await;
     txn.commit().await.unwrap();
     block
 }
 
-async fn plant_chunk_in(
-    db: &DB<RegolithStore>,
-    txn: &db::DbTxn<RegolithStore>,
-    parent: &str,
-) -> cid::Cid {
+async fn plant_chunk_in(db: &DB, txn: &db::DbTxn, parent: &str) -> cid::Cid {
     let chunks_col = db.get_collection("Article__body_chunk").unwrap().unwrap();
     let chunk_id = DocID::new_v0_from_seed(&format!("chunk of {parent}"));
     let mut chunk = Document::from_json_str(
@@ -266,7 +258,7 @@ fn a_mixed_list_keeps_plain_documents_and_maps_chunks_to_their_parents() {
 }
 
 /// Points `doc_id` at a collection root the cache doesn't hold, keeping its stored blocks.
-async fn uncache_collection(db: &DB<RegolithStore>, doc_id: &str) {
+async fn uncache_collection(db: &DB, doc_id: &str) {
     let txn = db.new_txn(false).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
     let doc_ref = db::docid::map::get_doc_ref(&systemstore, doc_id)

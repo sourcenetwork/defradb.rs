@@ -7,6 +7,7 @@ use std::time::Duration;
 use rapidhash::RapidHashSet;
 use zeroize::Zeroizing;
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::local_link::LinkConfig;
 use super::stream_protocols::StreamRegistration;
 
@@ -25,7 +26,7 @@ pub enum PincAllowlistConfig {
 /// A pinc endpoint's configuration.
 #[derive(Clone)]
 pub struct PincEndpointConfig {
-    /// The Ed25519 seed the node's peer id comes from.
+    /// The stored Ed25519 seed the node's hybrid pinc identity is derived from.
     pub seed: Zeroizing<[u8; 32]>,
     /// The UDP address to bind; port 0 picks one. A wildcard IP (`0.0.0.0`,
     /// `[::]`) listens on every interface and lists each interface's
@@ -78,6 +79,7 @@ pub struct PincEndpointConfig {
     pub stream_protocols: Vec<StreamRegistration>,
     /// The embedder's local links (a phone's Bluetooth channels, say), each
     /// one more path to a nearby peer.
+    #[cfg(not(target_arch = "wasm32"))]
     pub links: Option<LinkConfig>,
 }
 
@@ -120,6 +122,7 @@ impl PincEndpointConfig {
             hubs: Vec::new(),
             hub_ca: None,
             stream_protocols: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             links: None,
         }
     }
@@ -127,7 +130,8 @@ impl PincEndpointConfig {
 
 impl std::fmt::Debug for PincEndpointConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PincEndpointConfig")
+        let mut debug = f.debug_struct("PincEndpointConfig");
+        debug
             .field("bind", &self.bind)
             .field("public_addrs", &self.public_addrs)
             .field("allowlist", &self.allowlist)
@@ -137,8 +141,9 @@ impl std::fmt::Debug for PincEndpointConfig {
             .field("request_write_timeout", &self.request_write_timeout)
             .field("hubs", &self.hubs)
             .field("hub_ca", &self.hub_ca)
-            .field("stream_protocols", &self.stream_protocols.len())
-            .field("links", &self.links)
-            .finish_non_exhaustive()
+            .field("stream_protocols", &self.stream_protocols.len());
+        #[cfg(not(target_arch = "wasm32"))]
+        debug.field("links", &self.links);
+        debug.finish_non_exhaustive()
     }
 }

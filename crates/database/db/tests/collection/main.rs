@@ -4,12 +4,15 @@ mod common;
 
 mod acp;
 mod add_collection;
+mod blob_pieces;
 mod cache;
 mod create_gate;
 mod delete;
 mod encrypted_index_client;
 mod encrypted_index_concurrent;
+mod fulltext_index_status;
 mod if_missing;
+mod index_projection;
 mod map;
 mod name;
 mod part_ids;

@@ -14,7 +14,7 @@ use document::NormalValue;
 use std::sync::Arc;
 use storage::RegolithStore;
 
-fn make_test_blockstore() -> Arc<DefraBlockstore<RegolithStore>> {
+fn make_test_blockstore() -> Arc<DefraBlockstore> {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     Arc::new(DefraBlockstore::new(store, false))
 }

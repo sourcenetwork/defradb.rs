@@ -1,7 +1,6 @@
 //! One pass of the drain task over the targets it should visit.
 
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 
 use super::health::{Arm, Health};
 use super::turn::Progress;
@@ -33,15 +32,12 @@ pub(crate) struct Passed {
 
 /// Runs one pass. Each target runs on its own, so one that fails does not
 /// stop the others, and one that fails is kept for its retry and the sweep.
-pub(crate) async fn pass<S>(
-    db: &DB<S>,
-    kinds: &[Box<dyn Drive<S>>],
+pub(crate) async fn pass(
+    db: &DB,
+    kinds: &[Box<dyn Drive>],
     health: &mut Health,
     scope: Scope,
-) -> Passed
-where
-    S: Store + 'static,
-{
+) -> Passed {
     let requests = &db.owed.requests;
     let show = |targets: &RapidHashSet<Target>| {
         db.owed.board.publish(health.view(sorted(targets)));

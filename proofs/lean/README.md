@@ -48,6 +48,7 @@ The model proves:
 | `HttpClient.BodyDeadline.ends_after_timeout` / `at_most_one_timeout` / `deadline_wins_over_a_ready_piece` / `never_waits_past_the_deadline` / `no_timeout_before_the_deadline` / `no_limit_no_timeout` | A body stream gives one timeout once the limit passes, even with a piece ready, then only its end; `old_reads_after_timeout` and `late_reads_past_the_deadline` are the code before each fix. | `crates/building-blocks/net/src/http/response.rs` |
 | `RetrySchedule.restart_rung_le_one` / `restart_never_later` / `restart_within_first_rung` / `restart_respects_backpressure` / `bump_climbs` | A delivery returns a peer's retry clock to the first rung at most, never later than its deadline, and never before the receiver's backpressure deadline; a failed pass climbs one rung. | `crates/engine/storage/src/stores/retry_info.rs` |
 | `TxnAdmission.embedder_admits_every` / `byIdentity_admits_iff` / `byIdentity_turns_away_stranger` / `admits_beginner` / `default_is_byIdentity` | An embedder registry lets every request into its transactions; an identity registry, the default, lets in exactly the identity that began one; the beginner always gets in. | `crates/database/db/src/txn/registry/mod.rs` |
+| `PincHybridIdentity.invalid_ed25519_half_is_refused` / `invalid_ml_dsa_65_half_is_refused` / `missing_hybrid_public_key_is_refused` / `mismatched_hybrid_public_key_is_refused` / `legacy_origin_uses_ed25519_half` / `context_is_the_domain_separator` / `same_seed_same_identity` | A hybrid origin needs both signatures, its source key and a key binding to the node id; a legacy origin needs only its Ed25519 half. The derivation uses the exact Rust domain separator and is deterministic for one seed. | `crates/database/pinc/src/identity.rs`, `crates/database/pinc/src/serve.rs`, `crates/database/pinc/src/topics.rs` |
 | `ProviderHealth.rank_perm` / `rank_keeps_healthy_source_first` / `rank_all_healthy` / `next_delay_in_range` / `stale_starts_over` / `forget_keeps_fresh` / `forget_drops_stale` | Ranking a root's fetch providers only reorders them and keeps a healthy announcer first; a fast-failure cool-down stays within 2..30 s, starts over once stale, and pruning drops exactly the stale entries. | `crates/database/p2p/src/sync/coordinator/provider_health.rs` |
 | `LocalFetchPermit.released_before_send` / `release_preserves_queue` | A locally complete fetch returns its peer permit before waiting to send its merge event, without changing queue occupancy. | `crates/database/p2p/src/sync/coordinator/dag_fetcher.rs` |
 | `UniqueRefusal.autocommit_loser_is_unique` / `explicit_loser_is_conflict` / `code_injective` / `message_injective` / `modes_differ` | The loser of a unique race is told by its commit mode: an explicit transaction hears `transaction conflict. Please retry` with no code, an autocommit write a unique violation with `UNIQUE_CONSTRAINT_VIOLATION`; the two refusals differ in code and message. `Conformance.lean` binds them to the Rust constants. | `crates/engine/query/src/executor.rs`, `crates/database/db/src/error/mod.rs` |
@@ -57,8 +58,38 @@ The model proves:
 | `AllScanEmptyArray.all_scan_complete` / `all_scan_sound` / `value_scan_iff` / `value_scan_skips_empty` / `neg_scan_finds_empty` / `any_scan_complete` / `nil_not_all` / `empty_all` / `empty_arrays_never_clash` / `neg_no_entry_misses_empty` / `neg_all_negative_misses_inner` / `neg_skip_marker_misses_empty` / `same_path_scan_complete` / `neg_split_paths_miss_empty` / `pinned_scan_complete` / `neg_mixed_scan_misses` / `narrowed_scan_complete` / `neg_unguarded_scan_misses` / `chosen_scan_pins` / `chosen_scan_complete` / `neg_nin_pin_misses` / `neg_bare_path_pin_misses` / `entry_scan_complete` / `neg_null_eq_scan_misses` / `separate_any_complete` / `neg_joined_any_misses` / `clause_scan_complete` / `neg_cross_clause_filter_misses` / `neg_in_object_member_misses` / `neg_property_under_all_answers` | `_all` finds every matching document, empty arrays through their marker; other scans never return an empty array, while a bare negative scan reads the marker; a null array never matches `_all`; empty arrays never clash in a unique index. The old writer, which stored nothing for `[]`, misses them, and so does a negative op under `_all`, a bare `_ne` that skips the marker, or a marker lookup at a path other than the one scanned. A scan tests a `_like` pattern only at the path it reads and, under `_any`, only from its own clause; a full scan is pinned only by a condition that a missing path fails and that is not a bare negative at a path; bounds from two `_any` clauses are never joined. A null check at a path, an `_in` with an object member and a property under `_all` each make the index answer differ from a full scan, so the planner sends them to a full scan. | `crates/building-blocks/document/src/{json_leaf,normal}.rs`, `crates/engine/query/src/planner/index_selection/{filter_to_scan,conditions,json_empty_array,path_bounds,types}.rs` |
 | `CollectionCacheLayers.add_view` / `remove_view` / `fold_view` / `populate_view` / `add_recent_bounded` / `add_recent_names_nodup` / `remove_recent_names_nodup` / `names_nodup` / `len_eq_names_length` | The transaction collection cache's folded and recent layers answer exactly like one map; every name is reported once, the reported length is the size of the view's domain, and the recent layer a load copies stays within its bound. | `crates/database/db/src/collection/cache.rs` |
 | `ExplainPrediction.rows_bounded` / `doc_fetches_match_rows` / `rows_covered_by_field_fetches` / `scan_uses_plan_rows` / `index_uses_index_rows` | Prediction reports capped scan costs and derives document and field fetches from that same row count. | `crates/engine/query/src/runner/explain/predict.rs` |
+| `PieceList.decode_encode` / `encode_injective` / `spec_survives_decode` / `decode_trailing` / `root_commits` / `decode_refuses_empty_entry` / `neg_decode_reads_empty_entry` / `decode_refuses_over_ceiling` | A list's layout version, its cut spec and its pieces read back from the bytes it writes, so one root names one cut of one value; bytes past the last piece are refused, and so is a piece of no bytes or one past the ceiling, which the same entry bytes would read without the check. | `crates/foundation/pieces/src/list.rs` |
+| `PieceList.locate_iff` / `locate_inside` / `locate_absolute` / `region_some_iff` / `region_first_le_last` / `region_inside` | The walk answers a byte with the piece holding it and its offset inside, and adds up the pieces before it plus that offset to exactly the byte asked for; a range names the pieces it covers, first before last, with a skip and a reach that lie inside those pieces. | `crates/foundation/pieces/src/list.rs`, `crates/foundation/pieces/src/offset.rs` |
+| `PieceList.Cbor.encodeBytes` / `decodeBytes_encodeBytes` / `decodeBytes_canonical` / `encodeBytes_injective` / `decodeBytes_refuses_widened` / `decodeBytes_refuses_empty_entry` / `decodeBytes_refuses_over_ceiling` / `decodeBytes_refuses_nonAscii` / `textRead_refuses_nonAscii` / `entryWire_sizes` | A list's own bytes are the only bytes that read as it: the CBOR map the crate writes — five keys, the seven of the spec, the pieces — reads back as the list it was written from, re-writing what it read refuses a number written wider than it needs and refuses a piece of no bytes or one past the cutter's ceiling as `Entry::new` does, and no other bytes read as that list, so one root names one list. A piece's entry is 36, 37, 38 or 40 bytes by how long the piece is, and the empty list is 75. Texts are the bytes Rust writes for them for every ASCII name (`chars_utf8Bytes`), which every round trip here takes its names to be: the reader reads an ASCII text only (`textRead_refuses_nonAscii`), and a list naming a non-ASCII cutter or gear table is read by the crate as UTF-8 and refused by the model (`decodeBytes_refuses_nonAscii`). | `crates/foundation/pieces/src/list.rs`, `crates/foundation/pieces/src/cutter/spec.rs` |
+| `PieceList.chars_utf8Bytes` / `ascii_length_utf8ByteSize` | A name's characters, one number each, are the bytes UTF-8 writes for it and are as many as its byte length, for every ASCII name: the model's texts and counts are Rust's DAG-CBOR texts and counts there, and a name outside ASCII is refused by the model, which states nothing about it beyond that. | `crates/foundation/pieces/src/cutter/spec.rs` |
+| `PieceList.valid_total_ge_length` / `valid_lengths_fit_the_wire` / `valueId_cut_independent` / `cuts_whole` | A valid list holds at least as many bytes as it has pieces, its lengths fit the thirty-two bits they are written in, and the value id is the digest of the whole value however it was cut: pieces of a value always add up to it. | `crates/foundation/pieces/src/value_id.rs`, `crates/foundation/pieces/src/list.rs` |
+
+Local-link identity (`PincLocalLinkIdentity`) proves that valid messages round
+trip with their kind and payload unchanged, the tag determines the accepted
+kind, and a legacy-sized proof cannot be accepted as hybrid. Rust anchors:
+`crates/database/pinc/src/local_link/proof.rs` `Message::parse`, `Message::body`.
+
+Disconnect isolation (`PincRevocationIsolation`) proves that disconnect,
+bounded-gate eviction and explicit reconnect preserve operator revocations,
+including both deny/disconnect orderings. Rust anchors:
+`crates/database/pinc/src/endpoint.rs` `Node::hang_up`, `Node::connection_checked`.
+
+Explicit admission (`PincExplicitAdmission`) proves that only a supported
+application response confirms remote service; elapsed time and an unsupported
+version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
+`confirm_serving`.
 
 `#print axioms` status checked with Lean 4.18:
+
+View ACP cleanup and action recovery:
+
+- `ViewAcpAbort.commit_keeps`, `abort_cleans_unused`, `abort_keeps_twin`: *(no axioms)*. Transaction aborts undo only registrations no committed view uses; commits retain their registrations.
+- `ViewAcpCleanupWait.explicit_returns`: *(no axioms)*; `waiting_is_autocommit`: `[propext]`. An explicit transaction returns rather than waiting on its immutable cleanup snapshot.
+- `ViewAcpPreparation.stale_answer_is_rejected`, `reuse_has_current_marker`: `[propext, Quot.sound]`; `ownership_survives_a_skipped_registration`, `ownership_survives_recheck`: *(no axioms)*. Provider answers are tied to their cleanup marker, while owned registrations survive rechecks.
+- `ViewActionOutcome.read_failure_requires_transaction`, `absent_record_stays_completed`, `present_record_is_settled`: *(no axioms)*; `failure_requires_presence`: `[propext]`. A failed observation requires a deciding transaction, which never recreates a completed action.
+- `ViewActionOutcome.completion_count`: `[propext]`; `completion_status`: `[propext, Quot.sound]`. Recovery reports every completed action.
+- `ViewOutcomeVisibility.eventPresenceImpliesCacheRestored`, `nonlandedDoesNotAnnounce`: `[propext]`; `failedReloadDoesNotAnnounce`: *(no axioms)*. Recovery announces only durable state whose live catalog was restored.
+- `ViewAcpCleanupGeneration.legacy_is_distinct`, `encoded_token_fits`: `[propext, Quot.sound]`; `encoding_is_injective`: `[propext]`; `allocation_order_is_preserved`: *(no axioms)*. Durable cleanup tokens remain distinct from legacy tokens and preserve engine allocation order.
 
 HTTP client redirects (`HttpClient.Redirect`):
 
@@ -92,10 +123,35 @@ Collection cache (`CollectionCacheLayers`):
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
+Hybrid pinc identity (`PincHybridIdentity`): `context_is_the_domain_separator`
+and `same_seed_same_identity` use no axioms; the seven acceptance/rejection
+theorems use `[propext]`, including `mismatched_legacy_public_key_is_refused`
+and `legacy_origin_without_key_still_verifies`.
+
+Local-link identity (`PincLocalLinkIdentity`): `roundtrip` and
+`accepted_kind_is_the_tag` use `[propext]`; `legacy_length_is_not_a_hybrid_proof`
+uses no axioms.
+
+Disconnect isolation (`PincRevocationIsolation`): both `*_stays_barred`
+theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
+
+Explicit admission (`PincExplicitAdmission`): `confirmation_requires_response`
+uses `[propext]`; the other two theorems use no axioms.
+
 Explain prediction (`ExplainPrediction`):
 
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
+
+Piece list (`PieceList`):
+
+- `Cbor.decodeBytes_canonical`, `Cbor.entryWire_sizes`, `neg_decode_reads_empty_entry`: `[propext]`
+- `Cbor.decodeBytes_encodeBytes`, `Cbor.encodeBytes_injective`: `[propext, Quot.sound]`
+- `Cbor.empty_list_length`, `Cbor.decodeBytes_refuses_empty_entry`, `Cbor.decodeBytes_refuses_over_ceiling`, `Cbor.decodeBytes_refuses_widened`, `Cbor.decodeBytes_refuses_nonAscii`, `Cbor.textRead_refuses_nonAscii`: *(no axioms)*
+- `readString_bytes`, `readSpec_bytes`, `chars_utf8Bytes`, `ascii_length_utf8ByteSize`, `decode_trailing`, `locate_absolute`, `valid_total_ge_length`, `valid_lengths_fit_the_wire`: `[propext, Quot.sound]`
+- `decode_encode`, `spec_survives_decode`, `encode_injective`, `decode_refuses_empty_entry`, `decode_refuses_over_ceiling`, `locate_iff`, `locate_inside`, `region_some_iff`, `region_first_le_last`, `region_inside`, `root_commits`: `[propext, Classical.choice, Quot.sound]`
+- `neg_constant_digest_collides`, `cuts_whole`: `[propext]`
+- `valueId_cut_independent`: *(no axioms)*
 
 Retry ladder (`RetrySchedule.Ladder`):
 
@@ -150,6 +206,12 @@ Field instantiations:
 - `VectorMemoryBudget.replace_within_limit`: `[propext, Quot.sound]`
 - `VectorMemoryBudget.replace_conserves`: *(no axioms)*
 - `VectorDropPending.page_is_ordered_prefix`, `page_within_cap`, `runs_delete_only_selected_positions`, `sparse_page_work_within_cap`: `[propext, Quot.sound]`
+- `FloatJsonBoundary.signed_range`, `FloatJsonBoundary.outside_range`: `[propext, Quot.sound]`
+- `FloatJsonBoundary.exact_boundary`, `FloatJsonBoundary.saturating_boundary_loses_value`: `[propext]`
+- `FloatJsonBoundary.signed_zero`, `FloatJsonBoundary.casting_zero_loses_sign`: *(no axioms)*
+- `GroupedSumJsonBoundary.signed_range`, `GroupedSumJsonBoundary.outside_range`, `GroupedSumJsonBoundary.upper_boundary`: `[propext, Quot.sound]`
+- `GroupedSumJsonBoundary.observed_float_stays_float`, `GroupedSumJsonBoundary.sagax_whole_ignores_observed_float`, `GroupedSumJsonBoundary.observed_positive_zero_tokens`, `GroupedSumJsonBoundary.rounded_int_max_stays_signed`: *(no axioms)*
+- `GroupedSumJsonBoundary.inclusive_upper_bound_loses_value`, `GroupedSumJsonBoundary.omitting_lower_bound_loses_value`, `GroupedSumJsonBoundary.ignoring_observed_float_loses_volcano_spelling`, `GroupedSumJsonBoundary.ignoring_source_kind_loses_signed_max`: *(no axioms)*
 
 `nonidem_has_dup_witness` is the generic core's only classical lemma (it pulls in
 `Classical.choice` via `Classical.byContradiction`), and it is the trivial
@@ -224,4 +286,5 @@ shows that re-seeding the view to the committed priority before merging
 guarantees no delta can drop the field below its committed priority (no clobber);
 `unreconciled_merge_can_clobber` is the constructive witness that, without the
 reconcile, the bug is reachable — the live repro, encoded in Lean. The fix lives
+| `ParkedHeadHints.per_origin_bounded`, `total_bounded`, `bytes_bounded`, `duplicate_not_parked`, `expired_not_replayed`, `oversized_refused`, `take_origin_only`, `oversized_outcome`, `duplicate_outcome`, `inserted_outcome` | Relayed head hints parked for an unroutable origin stay within their per-origin, total and byte bounds, never park a duplicate, expire without replay, report oversized, duplicate and inserted outcomes explicitly, and replay removes only the connecting origin. | `crates/database/p2p/src/sync/coordinator/parked_hints.rs` |
 in `crates/database/db/src/merge/merge_handler/field_state.rs` (`reseed_from_document`).

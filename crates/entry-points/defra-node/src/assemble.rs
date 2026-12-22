@@ -33,6 +33,8 @@ pub(crate) struct Extras {
     pub txn_ownership: db::TxnOwnership,
     pub document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
     pub replica_registration: Option<db::merge::ReplicaRegistration>,
+    /// The `@chunk` cutters the node cuts with, the text one included.
+    pub cutters: chunk_split::split::Cutters,
     #[cfg(all(test, feature = "p2p"))]
     pub kms_transport_wrapper: Option<TestKmsTransportWrapper>,
     /// How to start compiled queries; `None` runs without them.
@@ -111,6 +113,7 @@ where
         query_limits,
         max_txn_retries,
         deferred_index_sweep,
+        vector_index_sweep,
         chunk_size,
         vector_memory_budget,
         node_acp_enabled,
@@ -125,8 +128,10 @@ where
         replication_filter,
         index_build_gate,
         action_start_gate,
+        backup_export_gate,
         backfill_batch_docs,
         commit_gate,
+        backup_dir,
     } = config;
     let introspection_cache = introspection_cache.unwrap_or(true);
     #[cfg(not(feature = "p2p"))]
@@ -187,8 +192,10 @@ where
     let pool = start_node_pool(workers, network.as_ref().map(NodeEdge::edge))?;
     let store = open_store(&pool)?;
 
+    let cutters = extras.cutters.clone();
     let mut db_options = db::DbOptions::default()
         .with_pool(pool)
+        .with_cutters(cutters.clone())
         .with_development(development);
     if let Some(url) = extras.embedding_url {
         db_options = db_options.with_embedding_url(url);
@@ -205,6 +212,9 @@ where
     if let Some(every) = deferred_index_sweep {
         db_options = db_options.with_deferred_index_sweep(every);
     }
+    if let Some(every) = vector_index_sweep {
+        db_options = db_options.with_vector_index_sweep(every);
+    }
     if let Some(size) = chunk_size {
         db_options = db_options.with_chunk_size(size);
     }
@@ -220,6 +230,9 @@ where
     if let Some(gate) = action_start_gate {
         db_options = db_options.with_action_start_gate(gate.0);
     }
+    if let Some(gate) = backup_export_gate {
+        db_options = db_options.with_backup_export_gate(gate.0);
+    }
     if let Some(docs) = backfill_batch_docs {
         db_options = db_options.with_backfill_batch_docs(docs);
     }
@@ -228,7 +241,28 @@ where
     }
     if let Some(identity) = node_p2p_identity.as_ref() {
         db_options = db_options.with_node_identity_arc(identity.clone());
+    } else if let Some(did) = node_identity_did.as_ref() {
+        // A node whose identity is a registered remote signer holds no key
+        // here, so its backups are sealed through that signer
+        // (`defra.backup.car.seal`).
+        db_options = db_options.with_node_identity_did(did.clone());
     }
+    // The database's own merges, a backup restore's among them, walk as far
+    // as the transport's.
+    #[cfg(feature = "p2p")]
+    if let TransportConfig::Pinc(pinc) = &transport {
+        db_options = db_options.with_max_merge_depth(pinc.max_merge_depth);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let backups = match persistence {
+            crate::Persistence::Persistent => storage::StoreBackups::on_disk(&store, backup_dir)?,
+            crate::Persistence::Memory => storage::StoreBackups::in_memory(),
+        };
+        db_options = db_options.with_store_backups(Arc::new(backups));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = backup_dir;
     let embedding_config = db_options.embedding_config();
     #[cfg(not(target_arch = "wasm32"))]
     let transaction_stats = storage::Store::transaction_stats_handle(store.as_ref());
@@ -495,6 +529,7 @@ where
         #[cfg(feature = "p2p")]
         if let Some(setup) = p2p_setup.as_mut() {
             kms.set_local_peer_id(setup.local_peer_id.clone());
+            database.set_peer_id(setup.local_peer_id.clone());
 
             // A Weak ref breaks the transport<->kms Arc cycle (transport holds
             // handler -> kms -> transports -> transport).
@@ -533,6 +568,7 @@ where
     let pool = database.pool().cloned();
     let query_runner =
         query::QueryRunner::with_arc_registry_and_provider(fetcher, provider, registry.clone())
+            .with_cutters(cutters)
             .with_mutator(mutator)
             .with_collection_truncator(db::DbCollectionTruncator::new_arc(database.clone()))
             .with_acp(document_acp.clone())
@@ -581,14 +617,16 @@ where
     #[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
     let redrive = acp_setup.redrive;
     #[cfg(feature = "embedded-vera")]
-    let embedded_vera_trust =
-        acp_setup
-            .embedded_vera
-            .as_ref()
-            .map(|vera| crate::EmbeddedVeraTrust {
+    let embedded_vera_trust = acp_setup
+        .embedded_vera
+        .as_ref()
+        .map(|vera| {
+            vera.home_trust_root().map(|home| crate::EmbeddedVeraTrust {
                 chain_id: vera.chain_id(),
-                consensus_key: vera.consensus_key().to_owned(),
-            });
+                home,
+            })
+        })
+        .transpose()?;
     #[cfg(feature = "embedded-vera")]
     let embedded_vera_rpc_addr = acp_setup
         .embedded_vera
@@ -786,10 +824,7 @@ fn nac_owner(
 
 /// `result`, after closing `database` when it is an error: a build that
 /// fails leaves nothing holding the store open.
-async fn close_on_error<S, T>(database: &Arc<db::DB<S>>, result: Result<T>) -> Result<T>
-where
-    S: storage::corekv::Store + 'static,
-{
+async fn close_on_error<T>(database: &Arc<db::DB>, result: Result<T>) -> Result<T> {
     if result.is_err() {
         if let Err(error) = database.close().await {
             tracing::warn!(%error, "failed to close database after a failed build");

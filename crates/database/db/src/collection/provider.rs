@@ -13,7 +13,6 @@ use query::error::{QueryError, Result as QueryResult};
 use query::fetcher::{CollectionProvider, SchemaEpoch, ViewStamp};
 use schema::{CollectionVersion, PolicyDescription};
 use std::sync::Arc;
-use storage::corekv::Store;
 
 use crate::collection;
 use crate::database::DB;
@@ -23,34 +22,25 @@ use crate::txn::{DbTxn, LentTxn};
 ///
 /// This enables the QueryRunner to resolve collections from the database
 /// at query time, ensuring newly added schemas are immediately available.
-pub struct DbCollectionProvider<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+pub struct DbCollectionProvider {
+    db: Arc<DB>,
 }
 
-impl<S> DbCollectionProvider<S>
-where
-    S: Store + 'static,
-{
+impl DbCollectionProvider {
     /// Create a new database collection provider.
-    pub fn new(db: Arc<DB<S>>) -> Self {
+    pub fn new(db: Arc<DB>) -> Self {
         Self { db }
     }
 
     /// Create a new provider wrapped in an Arc.
-    pub fn new_arc(db: Arc<DB<S>>) -> Arc<Self> {
+    pub fn new_arc(db: Arc<DB>) -> Arc<Self> {
         Arc::new(Self::new(db))
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> CollectionProvider for DbCollectionProvider<S>
-where
-    S: Store + 'static,
-{
+impl CollectionProvider for DbCollectionProvider {
     async fn get_collection(&self, name: &str) -> QueryResult<Option<Arc<CollectionVersion>>> {
         Ok(self.db.query_schema(name))
     }
@@ -103,13 +93,10 @@ where
 /// Transaction-aware collection provider.
 ///
 /// Reads from the transaction's systemstore, including uncommitted definitions.
-pub struct TxnCollectionProvider<S>
-where
-    S: Store + 'static,
-{
-    db: Arc<DB<S>>,
+pub struct TxnCollectionProvider {
+    db: Arc<DB>,
     /// The transaction lent to it; whoever lent it keeps it.
-    shared_txn: std::sync::Weak<DbTxn<S>>,
+    shared_txn: std::sync::Weak<DbTxn>,
     /// The committed view this transaction answers from, resolved once per
     /// provider. A read-only transaction's snapshot never moves, so the view
     /// is fixed for its whole life: every statement after the first is one
@@ -118,12 +105,9 @@ where
     view: regolith::sync::OnceCell<Option<Arc<collection::views::SchemaView>>>,
 }
 
-impl<S> TxnCollectionProvider<S>
-where
-    S: Store + 'static,
-{
+impl TxnCollectionProvider {
     /// Create a new transaction-aware collection provider.
-    pub fn new(db: Arc<DB<S>>, shared_txn: &LentTxn<S>) -> Self {
+    pub fn new(db: Arc<DB>, shared_txn: &LentTxn) -> Self {
         Self {
             db,
             shared_txn: Arc::downgrade(shared_txn),
@@ -131,7 +115,7 @@ where
         }
     }
 
-    fn txn(&self) -> QueryResult<LentTxn<S>> {
+    fn txn(&self) -> QueryResult<LentTxn> {
         self.shared_txn
             .upgrade()
             .ok_or_else(|| QueryError::execution("transaction already consumed"))
@@ -145,7 +129,7 @@ where
     /// read-only or pinned a version: those answer their own view.
     async fn committed_view(
         &self,
-        txn: &LentTxn<S>,
+        txn: &LentTxn,
     ) -> QueryResult<Option<Arc<collection::views::SchemaView>>> {
         if let Some(view) = self.view.get() {
             return Ok(view.clone());
@@ -159,7 +143,7 @@ where
 
     async fn resolve_view(
         &self,
-        txn: &LentTxn<S>,
+        txn: &LentTxn,
     ) -> QueryResult<Option<Arc<collection::views::SchemaView>>> {
         if !txn.is_readonly().map_err(snapshot_error)? || txn.pinned_version().is_some() {
             return Ok(None);
@@ -178,10 +162,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> CollectionProvider for TxnCollectionProvider<S>
-where
-    S: Store + 'static,
-{
+impl CollectionProvider for TxnCollectionProvider {
     async fn get_collection(&self, name: &str) -> QueryResult<Option<Arc<CollectionVersion>>> {
         let txn = self.txn()?;
         if txn.is_readonly().map_err(snapshot_error)? {

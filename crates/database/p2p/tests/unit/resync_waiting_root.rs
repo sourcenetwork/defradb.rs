@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Counts the reads of one block.
 struct CountingGets {
-    inner: DefraBlockstore<RegolithStore>,
+    inner: DefraBlockstore,
     watched: Cid,
     gets: AtomicUsize,
 }

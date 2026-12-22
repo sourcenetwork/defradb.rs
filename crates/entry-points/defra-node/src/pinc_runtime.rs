@@ -11,7 +11,7 @@ use crate::p2p_runtime::{tee_se_key, P2PSetup};
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn setup_pinc<S>(
     store: Arc<S>,
-    database: Arc<db::DB<S>>,
+    database: Arc<db::DB>,
     event_bus: Arc<dyn events::Bus>,
     config: &crate::PincConfig,
     node_identity: Option<Arc<identity::RawIdentity>>,
@@ -114,7 +114,7 @@ where
     ));
     let application_topics = Some(peer.application_topics.clone());
 
-    let retry_transport = peer.transport.clone();
+    let retry_transport = peer.coordinator.transport().clone();
     let retry_doc_pusher: Arc<dyn TransportDocPusher> = Arc::clone(&peer.doc_pusher);
     let retry_se_repusher: Arc<dyn db::merge::SeArtifactRepusher> =
         peer.replication.broadcast_mutator.clone();

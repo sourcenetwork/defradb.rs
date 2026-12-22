@@ -14,8 +14,8 @@ pub use factory::create_memory_nac_manager;
 pub use factory::create_persistent_nac_manager;
 pub use toggle::NacCaller;
 pub use write::{
-    NacChange, NacCollectionRelation, NacCollectionRelationshipRequest, NacRelation,
-    NacRelationshipRequest, NacTarget,
+    NacChange, NacCollectionLookup, NacCollectionRelation, NacCollectionRelationshipRequest,
+    NacRelation, NacRelationshipRequest, NacTarget,
 };
 
 use std::sync::Arc;
@@ -248,6 +248,11 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
     ) -> crate::Result<Option<NodeDecision>> {
         Ok(None)
     }
+    /// Whether [`Self::decide_bound_in_txn`] reads the transaction it is
+    /// given: false for a provider that cannot bind one.
+    fn binds_transactions(&self) -> bool {
+        false
+    }
     /// Change a source relationship only through the caller's bound store.
     async fn change_source_permission_in_txn(
         &self,
@@ -290,7 +295,7 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
         _view: datastore::NamespaceView,
         _caller: &NacCaller,
         _request: &NacCollectionRelationshipRequest,
-        _collection_lookup: crate::Result<Option<String>>,
+        _collection_lookup: NacCollectionLookup,
     ) -> crate::Result<Option<(bool, String)>> {
         Ok(None)
     }
@@ -343,23 +348,18 @@ fn checked(outcomes: Vec<acp::Result<bool>>) -> Vec<Result<bool>> {
 /// - Initialization based on configuration
 /// - Permission checking with config-aware fallbacks
 /// - Admin management with authorization
-pub struct NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
-    nac: Arc<NodeACP<S>>,
+pub struct NacManager {
+    nac: Arc<NodeACP>,
     config: NacConfig,
     transaction_store_bound: bool,
     /// The committed grants edge checks read; see [`edge`].
     edge: Arc<edge::EdgeGrants>,
 }
 
-impl<S> NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NacManager {
     /// Create a new NAC manager with the given store and config.
-    pub fn new(store: Arc<S>, config: NacConfig) -> Self {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub fn new(store: Arc<dyn ZanzibarStore>, config: NacConfig) -> Self {
         Self {
             nac: Arc::new(NodeACP::new(store)),
             config,
@@ -369,7 +369,8 @@ where
     }
 
     /// The caller supplies the same storage engine used by its database transactions.
-    pub fn new_bound(store: Arc<S>, config: NacConfig) -> Self {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub fn new_bound(store: Arc<dyn ZanzibarStore>, config: NacConfig) -> Self {
         Self {
             nac: Arc::new(NodeACP::new(store)),
             config,
@@ -381,10 +382,8 @@ where
     /// A manager over `store` (a transaction or a scope) that shares this
     /// one's policy snapshot. It has no edge snapshot of its own: its checks
     /// read `store`.
-    fn scoped<T>(&self, store: Arc<T>) -> NacManager<T>
-    where
-        T: ZanzibarStore + ?Sized + 'static,
-    {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn scoped(&self, store: Arc<dyn ZanzibarStore>) -> NacManager {
         NacManager {
             nac: Arc::new(self.nac.scoped(store)),
             config: self.config.clone(),

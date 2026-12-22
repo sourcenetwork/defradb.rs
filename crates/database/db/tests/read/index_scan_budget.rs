@@ -3,12 +3,10 @@ use std::{future::Future, sync::Arc};
 use db::{DbDocFetcher, LensedAutoCommitFetcher, LensedDocFetcher, DB};
 use document::NormalValue;
 use query::planner::index_selection::{IndexScanParams, IndexScanType};
-use storage::RegolithStore;
 
 use super::index_selectivity::seeded_db;
-use crate::common::counting_store::CountingStore;
 
-type TestDb = DB<CountingStore<RegolithStore>>;
+type TestDb = DB;
 type Fetcher = (&'static str, Box<dyn query::DocFetcher>);
 
 async fn fetchers(db: &Arc<TestDb>) -> Vec<Fetcher> {
@@ -55,7 +53,7 @@ fn params(scan_type: IndexScanType) -> IndexScanParams {
 #[test]
 fn missing_in_values_yield_in_every_fetcher() {
     workers::block_on(async {
-        let db = seeded_db().await;
+        let (db, _store) = seeded_db().await;
         let params = params(missing_values(200));
         for (name, fetcher) in fetchers(&db).await {
             {
@@ -73,7 +71,7 @@ fn missing_in_values_yield_in_every_fetcher() {
 #[test]
 fn nested_index_branches_share_one_poll_budget_in_every_fetcher() {
     workers::block_on(async {
-        let db = seeded_db().await;
+        let (db, store) = seeded_db().await;
         for depth in 1..=3 {
             let mut scan_type = missing_values(31);
             for _ in 0..depth {
@@ -83,14 +81,14 @@ fn nested_index_branches_share_one_poll_budget_in_every_fetcher() {
             }
             let params = params(scan_type);
             for (name, fetcher) in fetchers(&db).await {
-                db.store().take_scan_prefixes();
+                store.take_scan_prefixes();
                 let mut scan = std::pin::pin!(fetcher.get_by_index_scan("Events", &params));
                 let mut polls = 0;
                 let mut max_scans = 0;
                 let result = futures::future::poll_fn(|cx| {
                     polls += 1;
                     let result = scan.as_mut().poll(cx);
-                    let scans = db.store().take_scan_prefixes().len();
+                    let scans = store.take_scan_prefixes().len();
                     max_scans = max_scans.max(scans);
                     assert!(
                         scans <= 65,

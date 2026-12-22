@@ -244,10 +244,7 @@ fn recovery_read_error(error: Error) -> Error {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> RecoverySource for ExternalDocumentAcp<S>
-where
-    S: storage::corekv::Store + 'static,
-{
+impl RecoverySource for ExternalDocumentAcp {
     async fn next(&self, verifier: &dyn RecoveryVerifier) -> Result<RecoveryStep> {
         let term = verifier.term().await.map_err(recovery_read_error)?;
         let txn = self.begin(true).await?;
@@ -270,10 +267,7 @@ where
     }
 }
 
-impl<S> ExternalDocumentAcp<S>
-where
-    S: storage::corekv::Store + 'static,
-{
+impl ExternalDocumentAcp {
     async fn walk(
         &self,
         verifier: &dyn RecoveryVerifier,

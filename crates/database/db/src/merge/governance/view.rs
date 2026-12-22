@@ -8,7 +8,7 @@ use document::{DocID, Document, NormalValue};
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use regolith::sync::OnceCell;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 use storage::index::SimpleIndex;
 use storage::keys::doc_id_index::decode_doc_short_id;
 
@@ -110,13 +110,9 @@ type ChosenIndexes = HopscotchMap<(String, String), Option<Arc<SimpleIndex>>, Ra
 /// reads. A validator may issue reads concurrently, so the snapshot is a
 /// `OnceCell` and the memos are lock-free maps: two reads that race to fill
 /// the same entry compute the same value from the same snapshot.
-pub(crate) struct DbMergeView<'a, S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
-    handler: &'a DbMergeHandler<S, B>,
-    snapshot: OnceCell<DbTxn<S>>,
+pub(crate) struct DbMergeView<'a> {
+    handler: &'a DbMergeHandler,
+    snapshot: OnceCell<DbTxn>,
     /// The index chosen for each (collection, field) looked up this verdict.
     pub(super) indexes: ChosenIndexes,
     /// The deleted documents of each collection scanned this verdict, by
@@ -125,12 +121,8 @@ where
     deleted: HopscotchMap<String, Arc<Vec<Document>>, RandomState>,
 }
 
-impl<'a, S, B> DbMergeView<'a, S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
-    pub(crate) fn new(handler: &'a DbMergeHandler<S, B>) -> Self {
+impl<'a> DbMergeView<'a> {
+    pub(crate) fn new(handler: &'a DbMergeHandler) -> Self {
         Self {
             handler,
             snapshot: OnceCell::new(),
@@ -146,7 +138,7 @@ where
     }
 
     async fn load(&self, cid: &Cid) -> Result<Option<Block>, String> {
-        match self.handler.blockstore.get(cid).await {
+        match self.handler.cached_block_bytes(cid).await {
             Ok(Some(data)) => Block::from_dag_cbor(&data)
                 .map(Some)
                 .map_err(|error| error.to_string()),
@@ -208,11 +200,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S, B> MergeView for DbMergeView<'_, S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl MergeView for DbMergeView<'_> {
     async fn block(&self, cid: &Cid) -> crate::Result<Option<Block>> {
         Ok(self.load(cid).await?)
     }
@@ -300,14 +288,10 @@ where
     }
 }
 
-impl<S, B> DbMergeView<'_, S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeView<'_> {
     /// The verdict's snapshot, opened on first use. A read that arrives while
     /// another opens it waits for that one rather than opening a second.
-    pub(super) async fn snapshot(&self) -> Result<&DbTxn<S>, String> {
+    pub(super) async fn snapshot(&self) -> Result<&DbTxn, String> {
         self.snapshot
             .get_or_try_init(async {
                 self.handler
@@ -431,8 +415,8 @@ where
     }
 }
 
-fn decode(data: &[u8]) -> FieldValue {
-    ciborium::from_reader::<NormalValue, _>(data)
+fn decode(mut data: &[u8]) -> FieldValue {
+    ciborium::from_reader::<NormalValue, _>(&mut data)
         .map(FieldValue::Value)
         .unwrap_or(FieldValue::Undecodable)
 }

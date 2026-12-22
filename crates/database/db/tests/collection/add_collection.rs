@@ -11,7 +11,7 @@ use storage::RegolithStore;
 const OWNER_DID: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
 const STRANGER_DID: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
 
-fn new_db() -> std::sync::Arc<DB<RegolithStore>> {
+fn new_db() -> std::sync::Arc<DB> {
     std::sync::Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap())
 }
 

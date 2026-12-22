@@ -15,7 +15,8 @@ use crypto::{Key, PrivateKey};
 use db::database::DB;
 use db::merge::merge_handler::DbMergeHandler;
 use db::{AutoCommitMutator, LensedAutoCommitFetcher};
-use defra_core::block::Block;
+use defra_core::block::{Block, CompositeDeltaPayload, CrdtDelta, DAGLink};
+use defra_core::block_delta::JsonDeltaPayload;
 use defra_core::json_crdt::{JsonEdit, JsonOp};
 use defra_core::merge::{BlockMetadata, MergeHandler};
 use defra_core::signing::{set_signing_config, SigningConfig, SigningKeyType};
@@ -32,9 +33,9 @@ fn collection_id() -> String {
 const NOTES_SDL: &str = r#"type Notes { meta: JSON @crdt(type: "json") }"#;
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
-    blocks: Arc<DefraBlockstore<RegolithStore>>,
-    handler: DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>,
+    db: Arc<DB>,
+    blocks: Arc<DefraBlockstore>,
+    handler: DbMergeHandler,
     signing: SigningConfig,
 }
 
@@ -369,6 +370,247 @@ fn a_delete_through_a_missing_path_keeps_a_later_set_in_the_update() {
         assert_eq!(
             node.meta().await,
             NormalValue::Json(serde_json::json!({"a": {}}))
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.mutation.json_depth")]
+fn a_create_cannot_substitute_a_prepared_json_operand() {
+    use db::block::builder::{
+        build_blocks_from_document, write_document_blocks, ClientCreateSignatures, DocRef,
+    };
+    use db::index::IndexManager;
+
+    const REFUSAL: &str = "cannot create field `meta` from a prepared operand";
+    workers::block_on(async {
+        let node = Node::open().await;
+        let mut doc = node.document();
+        doc.set(
+            "meta",
+            NormalValue::Json(serde_json::json!({"visible": true})),
+        )
+        .unwrap();
+        let mut data = Vec::new();
+        ciborium::into_writer(
+            &[JsonOp {
+                path: vec!["nested".into(); defra_core::json_crdt::MAX_JSON_PATH_DEPTH + 1],
+                edit: JsonEdit::Set(serde_json::json!(1)),
+            }],
+            &mut data,
+        )
+        .unwrap();
+        doc.edit(
+            "meta",
+            FieldOp::Operand {
+                data,
+                operand: Vec::new(),
+            },
+        )
+        .unwrap();
+        let collection = node.db.require_collection("Notes").unwrap();
+        let schema = collection.schema();
+        let root = collection.resolved_root_id();
+        let crdts = crdt::Crdts::default();
+        let txn = node.db.new_txn(false).await.unwrap();
+        let error = write_document_blocks(
+            &txn.blockstore().unwrap(),
+            &txn.headstore().unwrap(),
+            &doc,
+            schema,
+            DocRef::new(root, 1),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(REFUSAL), "{error}");
+        let error = build_blocks_from_document(&crdts, &doc, schema, &node.blocks)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(REFUSAL), "{error}");
+
+        // A genuine operand can land and even carry a different value. It
+        // must still be refused, including when no initial value was supplied.
+        let prepared = crdt::field::tagged::local_write(
+            &crdt::JsonField,
+            schema.field_by_name("meta").unwrap(),
+            None,
+            &FieldOp::Set(NormalValue::Json(serde_json::json!({"hidden": true}))),
+            1,
+            &[],
+            0,
+        )
+        .unwrap();
+        let manager = IndexManager::from_collection(root, schema, &crdts).unwrap();
+        let mut direct = node.document();
+        direct.edit("meta", prepared.op().unwrap()).unwrap();
+        // A pending edit with no value passes the client's initial field
+        // selection. Computing the graph must still refuse it before signing.
+        let Err(error) = ClientCreateSignatures::new(&crdts, &direct, &node.signing) else {
+            panic!("the client signed a create carrying an update operand");
+        };
+        assert!(error.to_string().contains(REFUSAL), "{error}");
+        direct.set_id(DocID::new_v0_from_seed("prepared"));
+        let store = txn.datastore().unwrap();
+        let error = collection
+            .create_with_indexes(&store, &direct, 1, &manager)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(REFUSAL), "{error}");
+        assert!(store.get(&collection.doc_key(1)).await.unwrap().is_none());
+        drop(store);
+        txn.discard().unwrap();
+
+        let Err(error) = AutoCommitMutator::new(node.db.clone())
+            .create("Notes", doc)
+            .await
+        else {
+            panic!("a create cannot carry a prepared update");
+        };
+        assert!(error.to_string().contains(REFUSAL), "{error}");
+        assert!(LensedAutoCommitFetcher::new(node.db)
+            .get_all("Notes")
+            .await
+            .unwrap()
+            .is_empty());
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.mutation.json_depth")]
+fn a_flat_json_delete_merges_and_keeps_the_visible_value() {
+    workers::block_on(async {
+        let alice = Node::open().await;
+        let bob = Node::open().await;
+        let original = serde_json::json!({"a": 1});
+        let doc_id = alice.create(original.clone()).await;
+        bob.receive(&alice, &doc_id, &alice.heads(&doc_id).await.remove(0))
+            .await;
+        let mut doc = alice.edit(&doc_id);
+        doc.edit(
+            "meta",
+            FieldOp::Paths(vec![JsonOp {
+                path: (0..129).map(|index| format!("missing{index}")).collect(),
+                edit: JsonEdit::Delete,
+            }]),
+        )
+        .unwrap();
+        let update = alice.update(doc).await;
+        bob.receive(&alice, &doc_id, &update).await;
+        assert_eq!(bob.meta().await, NormalValue::Json(original));
+    })
+    .unwrap();
+}
+
+fn notes_version_id() -> String {
+    crate::common::schema::parsed(NOTES_SDL).version_id
+}
+
+/// A peer's Json field block naming a path past the CRDT's depth limit is
+/// refused as a terminal decode failure, leaves the document as it was, and a
+/// later local write still merges.
+#[test]
+#[mantra_macros::req_test("defra.mutation.json_depth")]
+fn overdeep_json_field_block_is_terminal_and_leaves_document_unchanged() {
+    workers::block_on(async {
+        let alice = Node::open().await;
+        let bob = Node::open().await;
+        let doc_id = alice.create(serde_json::json!({"x": 1})).await;
+        let genesis = alice.heads(&doc_id).await.remove(0);
+        bob.receive(&alice, &doc_id, &genesis).await;
+        let genesis_field = Block::from_dag_cbor(&genesis.1)
+            .unwrap()
+            .links
+            .unwrap()
+            .into_iter()
+            .find(|link| link.name == "meta")
+            .unwrap()
+            .link;
+
+        let deep = (0..=defra_core::json_crdt::MAX_JSON_PATH_DEPTH)
+            .map(|index| format!("k{index}"))
+            .collect::<Vec<_>>();
+        let mut data = Vec::new();
+        ciborium::into_writer(
+            &[JsonOp {
+                path: deep,
+                edit: JsonEdit::Set(serde_json::json!(1)),
+            }],
+            &mut data,
+        )
+        .unwrap();
+        let field = Block::new(
+            CrdtDelta::Json(JsonDeltaPayload {
+                field_name: "meta".into(),
+                priority: 2,
+                collection_version_id: notes_version_id(),
+                data,
+            }),
+            vec![genesis_field],
+            vec![],
+        );
+        let field_cid = field.generate_cid().unwrap();
+        bob.blocks
+            .put(&field_cid, &field.to_dag_cbor().unwrap())
+            .await
+            .unwrap();
+        let composite = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: notes_version_id(),
+                priority: 2,
+                status: 1,
+            }),
+            vec![genesis.0],
+            vec![DAGLink::new("meta", field_cid)],
+        );
+        let composite_cid = composite.generate_cid().unwrap();
+        let composite_bytes = composite.to_dag_cbor().unwrap();
+        bob.blocks
+            .put(&composite_cid, &composite_bytes)
+            .await
+            .unwrap();
+        let outcome = bob
+            .handler
+            .handle_block(
+                &composite_cid,
+                &composite_bytes,
+                BlockMetadata::normal(
+                    &doc_id.to_string(),
+                    &collection_id(),
+                    "did:key:z6MkrJsonMerge",
+                    Some("peer"),
+                    false,
+                ),
+            )
+            .await
+            .unwrap();
+        assert!(
+            outcome.is_rejected(),
+            "an overdeep Json path is terminal: {outcome:?}"
+        );
+        assert_eq!(
+            bob.meta().await,
+            NormalValue::Json(serde_json::json!({"x": 1}))
+        );
+
+        let mut doc = bob.edit(&doc_id);
+        doc.edit(
+            "meta",
+            FieldOp::Paths(vec![JsonOp {
+                path: vec!["y".into()],
+                edit: JsonEdit::Set(serde_json::json!(2)),
+            }]),
+        )
+        .unwrap();
+        bob.update(doc).await;
+        assert_eq!(
+            bob.meta().await,
+            NormalValue::Json(serde_json::json!({"x": 1, "y": 2}))
         );
     })
     .unwrap()

@@ -1,8 +1,6 @@
 //! The background pass that rebuilds HNSW graphs when their waste says so,
 //! and merges DiskANN indexes' pending inserts and tombstones into their graphs.
 
-use storage::corekv::Store;
-
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
@@ -10,19 +8,18 @@ use crate::database::DB;
 use crate::index::vector::index::VectorIndex;
 use schema::VectorAlgorithm;
 
-/// How often the sweep looks for due rebuilds. A due check is one meta read
-/// per HNSW index, so a short interval would be cheap; this stays deliberate
-/// because a rebuild that fires is anything but.
-#[cfg(not(target_arch = "wasm32"))]
-const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+/// How often the sweep looks for due rebuilds when no interval is
+/// configured. A due check is one meta read per HNSW index, so a short
+/// interval would be cheap; this stays deliberate because a rebuild that
+/// fires is anything but.
+pub const DEFAULT_VECTOR_INDEX_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Starts the vector index rebuild job on the database's pool: a sweep
-    /// now, then one every `SWEEP_INTERVAL` on its worker's deadline queue,
-    /// until it is aborted or its worker stops.
+    /// now, then one every configured interval on its worker's deadline
+    /// queue, until it is aborted or its worker stops. The interval defaults
+    /// to [`DEFAULT_VECTOR_INDEX_SWEEP`]; a zero interval disables the sweep,
+    /// including the initial pass.
     ///
     /// HNSW maintenance is lazy by design: updates keep the graph reachable
     /// but leave waste behind, and a whole-graph rebuild is far too heavy to
@@ -34,14 +31,18 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start_vector_rebuild_task(self: Arc<Self>) -> crate::Background {
         let pool = self.pool().cloned();
+        let interval = self.options().vector_index_sweep();
         workers::spawn_background(pool.as_ref(), "db::vector_rebuild", move || async move {
+            if interval.is_zero() {
+                return;
+            }
             let sweep = || async {
                 if let Err(error) = self.rebuild_due_vector_indexes().await {
                     tracing::warn!(error = %error, "Vector index rebuild sweep failed");
                 }
             };
             sweep().await;
-            let Err(error) = workers::every(SWEEP_INTERVAL, sweep).await;
+            let Err(error) = workers::every(interval, sweep).await;
             tracing::error!(%error, "the vector rebuild job stopped: it runs only on a worker");
         })
         .into()

@@ -1,17 +1,13 @@
 //! Refreshing materialized views and collecting downsample histories.
 
 use defra_core::RequestContext;
-use storage::corekv::Store;
 
 use super::ViewError;
 use crate::downsample::GcDownsampleHistoriesOptions;
 use crate::CollectionSelector;
 use crate::DbTransactionRegistry;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// Go's `RefreshViews`: rebuild the materialized views `selector` names,
     /// every one when it names none, in the transaction `context` carries if
     /// it carries one.
@@ -28,7 +24,7 @@ where
                 self.refresh_views_in_txn(context, &txn.to_string(), selector)
                     .await
             }
-            None => db.refresh_views(selector).await,
+            None => db.refresh_views_as(Some(context), selector).await,
         }
         .map_err(|error| ViewError::Refresh(error).into())
     }

@@ -1,6 +1,5 @@
 //! PushLog request handling (both standard and two-stream).
 
-use blockstore::Blockstore;
 use cid::Cid;
 
 use super::super::SyncCoordinator;
@@ -8,7 +7,7 @@ use crate::error::Result;
 use crate::message::{PushLogBroadcast, PushLogReply};
 use crate::signing::sign_with_transport;
 use crate::sync::receive_gate::ArrivalRefusal;
-use crate::transport::{P2PTransport, PeerId};
+use crate::transport::{DynResponseToken, P2PTransport, PeerId};
 use crate::ExplicitReplayAuthorization;
 
 /// Build the PushLogReply for a `process_pushlog` outcome.
@@ -72,16 +71,12 @@ fn verify_embedded_replay_capability(
     }
 }
 
-impl<B, T> SyncCoordinator<B, T>
-where
-    B: Blockstore + 'static,
-    T: P2PTransport,
-{
+impl SyncCoordinator {
     pub(super) async fn handle_pushlog_request(
         &self,
         peer_id: PeerId,
         request: crate::message::PushLogRequest,
-        token: T::ResponseToken,
+        token: DynResponseToken,
     ) -> Result<()> {
         tracing::debug!(
             peer_id = %peer_id,
@@ -230,7 +225,7 @@ where
         &self,
         peer_id: PeerId,
         request: crate::message::PushLogRequest,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
         is_explicit_replicator: bool,
         explicit_replay_authorization: Option<ExplicitReplayAuthorization>,
     ) -> Result<()> {
@@ -280,8 +275,12 @@ where
                 self.runtime.transport.local_peer_id().as_str(),
             )
         });
-        let is_explicit_replicator =
-            is_explicit_replicator || explicit_replay_authorization.is_some();
+        // Like handle_pushlog_request, consult the receiver's registration
+        // for this peer and collection. This ordinary flag applies to a new
+        // root, not an upgrade of an already pending root.
+        let is_explicit_replicator = is_explicit_replicator
+            || explicit_replay_authorization.is_some()
+            || self.is_registered_replicator(peer_id.as_str(), &request.collection_id);
         let broadcast = PushLogBroadcast::from_request(&request);
         // A replicator's direct push meets the receive gate too.
         let process_result = if let Some(refusal) = self.arrival_refusal(&broadcast).await {
@@ -325,7 +324,7 @@ where
         &self,
         peer_id: &PeerId,
         reply: PushLogReply,
-        token: Option<T::ResponseToken>,
+        token: Option<DynResponseToken>,
     ) {
         let send_result = match token {
             Some(token) => {

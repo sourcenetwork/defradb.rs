@@ -17,7 +17,6 @@
 use std::sync::Arc;
 
 use rapidhash::{HashSetExt, RapidHashSet};
-use storage::corekv::Store;
 
 use super::ExternalDocumentAcp;
 use crate::dac::DocumentACP;
@@ -43,10 +42,7 @@ struct Group {
     members: Vec<(usize, PendingRegistration)>,
 }
 
-impl<S> ExternalDocumentAcp<S>
-where
-    S: Store + 'static,
-{
+impl ExternalDocumentAcp {
     /// [`Self::settle_if_owed`] for each of `objects`, in their order: what
     /// each came to.
     pub(super) async fn settle_all_if_owed(&self, objects: &[AcpObject<'_>]) -> Vec<Result<()>> {

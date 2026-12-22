@@ -374,3 +374,18 @@ fn test_transaction_handle_into_string() {
     let s: String = handle.into();
     assert_eq!(s, "txn-abc");
 }
+
+#[test]
+fn test_txn_output_round_trips() {
+    let unit: () = TxnOutput::from_value(()).into_value();
+    assert_eq!(unit, ());
+
+    let value: Vec<String> = TxnOutput::from_value(vec!["alpha".to_owned()]).into_value();
+    assert_eq!(value, vec!["alpha".to_owned()]);
+
+    let turned = TxnOutput::from_turned(crate::runner::turn::Turned::Done(
+        crate::executor::QueryResponse::success(serde_json::json!({"ok": true})),
+    ))
+    .into_turned();
+    assert!(matches!(turned, crate::runner::turn::Turned::Done(ref r) if r.errors.is_empty()));
+}

@@ -3,10 +3,7 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// Apply a collection patch within an existing transaction, through the
     /// same checks and writes as [`DB::patch_collection`]. The patched
     /// definitions are visible to this transaction alone until it commits,

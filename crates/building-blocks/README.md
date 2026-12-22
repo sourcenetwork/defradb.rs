@@ -15,3 +15,4 @@ or its engine.
 | [identity](identity) | Identity and JWT management |
 | [net](net) | HTTP, TLS and gRPC on nuclei sockets |
 | [chunk-split](chunk-split) | `@chunk` splitter |
+| [car](car) | Backup archives: zstd-framed CARv1, records, seek table |

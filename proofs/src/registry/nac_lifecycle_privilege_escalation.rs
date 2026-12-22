@@ -23,6 +23,6 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/acp/src/nac/node_acp/lifecycle.rs NodeACP::enable; crates/database/db/src/nac/mod.rs NacManager::initialize",
         model_ref: "MC_Nac_{Green,Red_EnableReEnables,Red_EnableAddsOwner,Red_StartReEnables}.cfg",
         tiers: &[Contract],
-        bound_by: "crates/engine/acp/tests/nac_tests.rs enabling_a_disabled_nac_is_refused; crates/database/db/tests/nac/tests.rs a_disabled_nac_stays_disabled_when_restarted_with_the_enable_option, enabling_a_disabled_nac_is_refused; crates/entry-points/defra-node/tests/unit/http_acp.rs a_stranger_cannot_enable_a_disabled_nac_over_http",
+        bound_by: "crates/engine/acp/tests/integration/nac_tests.rs enabling_a_disabled_nac_is_refused; crates/database/db/tests/nac/tests.rs a_disabled_nac_stays_disabled_when_restarted_with_the_enable_option, enabling_a_disabled_nac_is_refused; crates/entry-points/defra-node/tests/unit/http_acp.rs a_stranger_cannot_enable_a_disabled_nac_over_http",
     },
 ];
