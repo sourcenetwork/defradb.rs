@@ -116,8 +116,11 @@ func (m *migrator) migrate(
 		}
 		next, err := m.run(step.block, step.backward, doc)
 		if err != nil {
-			return nil, fmt.Errorf("migration %s -> %s: %w",
-				step.block.record.Source, step.block.record.Destination, err)
+			from, to := step.block.record.Source, step.block.record.Destination
+			if step.backward {
+				from, to = to, from
+			}
+			return nil, fmt.Errorf("migration %s -> %s: %w", from, to, err)
 		}
 		doc, ran = next, true
 	}

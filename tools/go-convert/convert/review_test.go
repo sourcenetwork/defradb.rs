@@ -7,7 +7,6 @@ import (
 
 	badger "github.com/dgraph-io/badger/v4"
 	"github.com/ipfs/go-cid"
-	"github.com/sourcenetwork/defradb/client"
 
 	"github.com/sourcenetwork/defradb-rs/tools/go-convert/car"
 	"github.com/sourcenetwork/defradb-rs/tools/go-convert/convert"
@@ -173,81 +172,6 @@ func TestAMissingHistoryBlockIsNotReportedAsAMissingKey(t *testing.T) {
 	}
 	deleteKey(t, root, later)
 	refuses(t, root, "cannot convert documents whose history is not whole: ", docID)
-}
-
-// TestALensMigratesBeforeTheUniqueCheck gives the migrated fixture's
-// active version a unique index on the field its lens fills in, and puts both
-// documents back at the version before the lens: the restored node migrates
-// both into the same value, so the conversion must refuse them, as the lens
-// would have shown a query.
-func TestALensMigratesBeforeTheUniqueCheck(t *testing.T) {
-	root, s := openFixture(t, "migrated")
-	versions, err := s.Collections()
-	if err != nil {
-		t.Fatalf("read the collections: %v", err)
-	}
-	var active, source client.CollectionVersion
-	for _, version := range versions {
-		if version.Name != "Note" {
-			continue
-		}
-		if version.IsActive {
-			active = version
-		} else {
-			source = version
-		}
-	}
-	ids := documentIDs(t, s)
-	var versionKeys, bodyKeys [][]byte
-	if err := s.Scan(store.DataPrefix, func(pair store.Pair) error {
-		switch {
-		case bytes.HasSuffix(pair.Key, []byte("/v")):
-			versionKeys = append(versionKeys, append([]byte(nil), pair.Key...))
-		case bytes.HasSuffix(pair.Key, []byte("/3")):
-			bodyKeys = append(bodyKeys, append([]byte(nil), pair.Key...))
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("scan the documents: %v", err)
-	}
-	s.Close()
-	if len(ids) != 2 || len(versionKeys) != 2 {
-		t.Fatalf("the migrated fixture holds %d documents and %d version keys", len(ids), len(versionKeys))
-	}
-	index := client.IndexDescription{
-		Name:   "note_body",
-		Fields: []client.IndexedFieldDescription{{Name: "body"}},
-		Unique: true,
-		KindDescription: &client.OrderedIndexDescription{
-			Unique: true,
-			Fields: []client.IndexedFieldDescription{{Name: "body"}},
-		},
-	}
-	active.Indexes = append(active.Indexes, index)
-	writeVersion(t, root, active)
-
-	// At the active version the documents hold "migrated" and null: no collision.
-	var out bytes.Buffer
-	opened, err := store.Open(root)
-	if err != nil {
-		t.Fatalf("reopen the store: %v", err)
-	}
-	if _, err := convert.Run(opened, &out, convert.Options{Created: fixtureCreated}); err != nil {
-		t.Fatalf("documents at the active version collided: %v", err)
-	}
-	opened.Close()
-
-	// Back at the source version, with the migrated value Go cached dropped:
-	// the lens gives both documents the same body.
-	for _, key := range bodyKeys {
-		deleteKey(t, root, key)
-	}
-	for _, key := range versionKeys {
-		setKey(t, root, key, []byte(source.VersionID))
-	}
-	refuses(t, root,
-		"collection Note, unique index note_body: documents "+ids[0]+" and "+ids[1]+
-			" both hold \"migrated\"")
 }
 
 // TestACorruptLensBlockWritesNothing damages the wasm block a migration

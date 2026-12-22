@@ -175,14 +175,15 @@ func TestEncryptionKeysNeedIncludeKeys(t *testing.T) {
 	}
 }
 
-// TestAUniqueCollisionIsRefused refuses the unique fixture, whose two documents
-// share the value of a unique index, naming both and writing nothing.
+// TestAUniqueCollisionIsRefused refuses the unique fixture, whose three
+// documents share the value of a unique index, naming the first two once and
+// writing nothing: a third holder of the value is no second clause.
 func TestAUniqueCollisionIsRefused(t *testing.T) {
 	_, s := openFixture(t, "unique")
 	defer s.Close()
 	ids := documentIDs(t, s)
-	if len(ids) != 2 {
-		t.Fatalf("the unique fixture holds %d documents, want 2", len(ids))
+	if len(ids) != 3 {
+		t.Fatalf("the unique fixture holds %d documents, want 3", len(ids))
 	}
 	var out bytes.Buffer
 	_, err := convert.Run(s, &out, convert.Options{Created: fixtureCreated, IncludeKeys: true})
@@ -193,6 +194,12 @@ func TestAUniqueCollisionIsRefused(t *testing.T) {
 		" both hold \"X\""
 	if !strings.Contains(err.Error(), want) {
 		t.Fatalf("the refusal does not name the collision:\n got: %v\nwant: %s", err, want)
+	}
+	if clauses := strings.Count(err.Error(), "both hold"); clauses != 1 {
+		t.Fatalf("the refusal has %d clauses for one shared value, want 1: %v", clauses, err)
+	}
+	if strings.Contains(err.Error(), ids[2]) {
+		t.Fatalf("the refusal names the third holder, whose pair with the first is no new value: %v", err)
 	}
 	if out.Len() != 0 {
 		t.Fatalf("the refused conversion wrote %d bytes", out.Len())

@@ -47,9 +47,9 @@
 #              `@branchable` collection under the same policy, which Go
 #              registers by its collection ID; with the policy's text
 #              (policy.yaml) and what each identity saw.
-#   unique     two documents sharing the value of a unique index Go added over
-#              them, which the restored node could not build,
-#              so the converter must refuse it naming both; archived with the
+#   unique     three documents sharing the value of a unique index Go added over
+#              them, which the restored node could not build, so the converter
+#              must refuse it naming the first two once; archived with the
 #              refusal, and no store.car.
 
 set -euo pipefail
@@ -541,15 +541,17 @@ snapshot() {
     jq . <<<"$entries" > "$root/documents.json"
 }
 
-# Two documents sharing a value, and a unique index Go adds over them: Go
+# Three documents sharing a value, and a unique index Go adds over them: Go
 # records the index and its build over the existing documents ends without
-# refusing the shared value, so the store holds a unique index two documents
-# collide on, which the restored node could not build.
+# refusing the shared value, so the store holds a unique index the documents
+# collide on, which the restored node could not build. A third shares it so the
+# refusal's one clause per value is told from a clause per pair.
 fill_unique() {
     local root="$1"
     cli collection add 'type Dup { code: String n: Int }' >/dev/null
     cli document add --collection-name Dup '{"code":"X","n":1}' >/dev/null
     cli document add --collection-name Dup '{"code":"X","n":2}' >/dev/null
+    cli document add --collection-name Dup '{"code":"X","n":3}' >/dev/null
     cli index new --collection Dup --fields code --unique --name dup_code >/dev/null
     # The build runs after the command returns: wait until it has ended
     # (Go's action status 2 is errored, 3 completed), so the node is stopped
