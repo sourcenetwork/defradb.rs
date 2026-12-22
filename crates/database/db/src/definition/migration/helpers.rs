@@ -333,14 +333,14 @@ pub(crate) async fn cache_migrated_document_with_indexes(
         return Ok(false);
     }
 
-    collection
-        .put_document_value(datastore, doc_short_id, doc, false, None)
-        .await?;
-    collection.store_version(datastore, doc_short_id).await?;
-
     // Deleted documents have already been removed from secondary indexes.
     // Materializing their retained blob must not add those entries back.
-    if !collection.is_deleted(datastore, doc_short_id).await? {
+    if collection.is_deleted(datastore, doc_short_id).await? {
+        collection
+            .put_document_value(datastore, doc_short_id, doc, false, None)
+            .await?;
+        collection.store_version(datastore, doc_short_id).await?;
+    } else {
         let index_manager = IndexManager::from_indexes(
             collection.resolved_root_id(),
             collection.schema(),
@@ -348,8 +348,8 @@ pub(crate) async fn cache_migrated_document_with_indexes(
             collection.crdts(),
         )?
         .with_drains(drains);
-        index_manager
-            .on_document_update(datastore, &old_doc, doc, doc_short_id, collection.schema())
+        collection
+            .replace_with_indexes(datastore, &old_doc, doc, doc_short_id, &index_manager)
             .await?;
     }
 

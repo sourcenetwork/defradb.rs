@@ -130,7 +130,8 @@ impl PeerStateTracker {
 
     /// Everything tracked about one peer, or `None` if it is not tracked.
     pub fn history(&self, peer_id: &str) -> Option<PeerHistory> {
-        let info = self.peers.get(peer_id)?;
+        let key = Self::peer_key(peer_id);
+        let info = self.peers.get(key.as_ref())?;
         Some(PeerHistory {
             connected: info.is_connected(),
             last_seen_at: self.last_seen_at(&info),

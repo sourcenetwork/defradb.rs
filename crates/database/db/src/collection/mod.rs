@@ -21,7 +21,7 @@ use schema::{
 use std::sync::Arc;
 use storage::corekv::{IterOptions, Key};
 use storage::keys::doc_id_index::encode_doc_short_id;
-use storage::keys::systemstore::{CollectionID, CollectionIDSequenceKey};
+use storage::keys::systemstore::CollectionID;
 
 pub mod acp;
 pub mod cache;
@@ -44,6 +44,8 @@ pub use encrypted_index::EncryptedIndexError;
 pub use map::{Cached, CollectionMap};
 pub(crate) mod provider;
 pub mod retriever;
+mod roots;
+pub(crate) use roots::CollectionRoots;
 pub mod snapshot;
 pub mod stream;
 mod truncator;
@@ -98,38 +100,6 @@ pub async fn require_persisted_collection_short_id(
         })
 }
 
-/// Load the persisted root ID for a collection, allocating one if it does not exist yet.
-pub async fn ensure_persisted_collection_short_id(
-    systemstore: &NamespaceView,
-    collection_id: &str,
-) -> Result<u32> {
-    if let Some(short_id) = load_persisted_collection_short_id(systemstore, collection_id).await? {
-        return Ok(short_id);
-    }
-
-    let seq_key = CollectionIDSequenceKey;
-    let key_bytes = seq_key.bytes();
-    let current: u32 = match systemstore.get(&key_bytes).await.map_err(Error::from)? {
-        Some(bytes) if bytes.len() == 4 => {
-            u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-        }
-        _ => 0,
-    };
-    let next = current + 1;
-    systemstore
-        .set(&key_bytes, &next.to_be_bytes())
-        .await
-        .map_err(Error::from)?;
-
-    let short_id_key = CollectionID::new(collection_id);
-    systemstore
-        .set(&short_id_key.bytes(), next.to_string().as_bytes())
-        .await
-        .map_err(Error::from)?;
-
-    Ok(next)
-}
-
 /// Populate a deserialized collection schema with its persisted root ID.
 pub async fn populate_collection_root_id(
     systemstore: &NamespaceView,
@@ -142,8 +112,15 @@ pub async fn populate_collection_root_id(
     Ok(())
 }
 
-/// Key prefix for document data in datastore.
-pub(super) const DOC_KEY_PREFIX: &[u8] = b"/d/";
+/// Shared by collection reads, truncation and definition removal.
+fn document_prefix(collection_id: &str) -> Vec<u8> {
+    let prefix = storage::keys::DOC_KEY_PREFIX;
+    let mut key = Vec::with_capacity(prefix.len() + collection_id.len() + 1);
+    key.extend_from_slice(prefix);
+    key.extend_from_slice(collection_id.as_bytes());
+    key.push(b'/');
+    key
+}
 
 /// Key prefix for per-document schema versions in datastore.
 pub(super) const VERSION_KEY_PREFIX: &[u8] = b"/v/";
@@ -751,11 +728,7 @@ impl Collection {
 
     /// Generate the key prefix for iterating collection documents.
     pub(crate) fn collection_key_prefix(&self) -> Vec<u8> {
-        let mut key = Vec::new();
-        key.extend_from_slice(DOC_KEY_PREFIX);
-        key.extend_from_slice(self.def.collection_id.as_bytes());
-        key.push(b'/');
-        key
+        document_prefix(&self.def.collection_id)
     }
 
     /// Resolve a public DocID to this collection's doc short ID.

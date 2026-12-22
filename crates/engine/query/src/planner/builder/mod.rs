@@ -81,6 +81,8 @@ pub struct Planner {
     pub(super) fetcher: Option<Arc<dyn DocFetcher>>,
     /// Cut hashes shared by the query runners of this node.
     pub(super) chunk_cuts: Option<Arc<crate::plan::ChunkCutCache>>,
+    /// The `@chunk` cutters of this node. The default holds the text cutter alone.
+    pub(super) cutters: chunk_split::split::Cutters,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
     /// Optional ACP for permission filtering in plans
@@ -143,6 +145,7 @@ impl Planner {
             collections_by_id,
             fetcher: None,
             chunk_cuts: None,
+            cutters: Default::default(),
             lens_store: None,
             acp: None,
             acp_registration_projection: None,
@@ -175,6 +178,11 @@ impl Planner {
 
     pub(crate) fn with_chunk_cut_cache(mut self, cuts: Arc<crate::plan::ChunkCutCache>) -> Self {
         self.chunk_cuts = Some(cuts);
+        self
+    }
+
+    pub(crate) fn with_cutters(mut self, cutters: chunk_split::split::Cutters) -> Self {
+        self.cutters = cutters;
         self
     }
 
@@ -257,19 +265,13 @@ impl Planner {
     }
 
     pub(super) fn acp_read(&self, collection: &CollectionVersion) -> Option<crate::plan::AcpRead> {
-        match (&self.acp, &collection.policy) {
-            (Some(acp), Some(policy)) => Some(crate::plan::AcpRead {
-                acp: acp.clone(),
-                identity: acp::Identity::from(self.identity_did.clone()),
-                dac_bypass: self.dac_bypass,
-                strict: self.strict_access,
-                policy_id: policy.id.clone(),
-                resource_name: policy.resource_name.clone(),
-                collection_id: collection.collection_id.clone(),
-                is_branchable: collection.is_branchable,
-            }),
-            _ => None,
-        }
+        crate::plan::AcpRead::bind(
+            self.acp.as_ref()?,
+            self.identity_did.clone(),
+            self.dac_bypass,
+            self.strict_access,
+            collection,
+        )
     }
 
     pub(super) fn app_read(
@@ -291,30 +293,42 @@ impl Planner {
         plan: Box<dyn PlanNode>,
         collection: &CollectionVersion,
     ) -> Box<dyn PlanNode> {
-        self.maybe_wrap_with_acp_filter_computing(plan, collection, None)
+        self.wrap_reporting_gate(plan, collection).0
     }
 
-    /// [`Self::maybe_wrap_with_acp_filter`], computing `fields` on each
-    /// document the filter admits.
-    pub(super) fn maybe_wrap_with_acp_filter_computing(
+    /// [`Self::maybe_wrap_with_acp_filter`], and whether it wrapped: whether
+    /// some rows of `collection` are hidden from this reader.
+    pub(super) fn wrap_reporting_gate(
+        &self,
+        plan: Box<dyn PlanNode>,
+        collection: &CollectionVersion,
+    ) -> (Box<dyn PlanNode>, bool) {
+        self.wrap_reporting_gate_computing(plan, collection, None)
+    }
+
+    /// [`Self::wrap_reporting_gate`], computing `fields` on each document the
+    /// filter admits.
+    pub(super) fn wrap_reporting_gate_computing(
         &self,
         plan: Box<dyn PlanNode>,
         collection: &CollectionVersion,
         fields: Option<crate::plan::AuthorizedFunctionFieldsHandle>,
-    ) -> Box<dyn PlanNode> {
+    ) -> (Box<dyn PlanNode>, bool) {
         if let Some(check) = self.chunk_read_check(collection) {
-            return Box::new(PermissionFilterNode::inherited(plan, check));
+            return (Box::new(PermissionFilterNode::inherited(plan, check)), true);
         }
         let acp = self.acp_read(collection);
         let app = self.app_read(collection);
-        PermissionFilterNode::wrap_computing(
+        let gated = acp.is_some() || app.is_some();
+        let plan = PermissionFilterNode::wrap_computing(
             plan,
             acp,
             app,
             self.acp_registration_projection.clone(),
             self.retry_inputs.clone(),
             fields,
-        )
+        );
+        (plan, gated)
     }
 
     /// Get a collection by name or CollectionID.
@@ -832,16 +846,13 @@ impl Planner {
             }
         }
 
-        // 4c. Add BM25Nodes for BM25 full-text search fields.
-        plan = self.add_bm25_nodes(
-            plan,
-            select,
-            &scan_mapping,
-            &[select.field.output_name().to_string()],
-        )?;
-
-        // Check access before scoring, so a hidden document is never scored, then
-        // apply the alias filter on the scores. Before GroupBy/Aggregates/OrderBy/Limit.
+        // 4c. Check access before the BM25 nodes, so a row the reader cannot
+        // read never reaches them: what a node reports of its search (the rows
+        // it pulled, the documents it scored) is then only the reader's own.
+        // The scores themselves were worked out before planning, over the
+        // filter's candidates; the nodes only look them up for the rows that
+        // arrive. Then add the BM25Nodes for the full-text search fields.
+        let mut reads_gated = routes_passages;
         if !routes_passages {
             // The permission filter computes the function fields of every
             // document it admits, and only of those, so the conditions they
@@ -856,11 +867,20 @@ impl Planner {
                     ),
                 )
             });
-            plan = self.maybe_wrap_with_acp_filter_computing(plan, &collection, computing);
+            (plan, reads_gated) = self.wrap_reporting_gate_computing(plan, &collection, computing);
             if let (true, Some(filter)) = (gated, deferred_function_filter) {
                 plan = Box::new(SelectNode::new(plan, scan_mapping.clone()).with_filter(filter));
             }
         }
+        plan = self.add_bm25_nodes(
+            plan,
+            select,
+            &scan_mapping,
+            &[select.field.output_name().to_string()],
+            reads_gated,
+        )?;
+
+        // Apply the alias filter on the scores, before GroupBy/Aggregates/OrderBy/Limit.
         plan = self.add_similarity_nodes(plan, select, &scan_mapping, &collection)?;
         if !routes_chunks {
             plan = self.add_chunk_similarity_nodes(plan, select, &scan_mapping, &collection)?;

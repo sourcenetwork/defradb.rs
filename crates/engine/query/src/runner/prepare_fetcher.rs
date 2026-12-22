@@ -128,6 +128,19 @@ where
             .await
     }
 
+    /// Storage does not hold the documents an earlier statement staged
+    /// here, so a shadowed collection has no candidate read.
+    async fn get_candidates_by_ids(
+        &self,
+        collection: &str,
+        ids: &[String],
+    ) -> Result<Option<Vec<Document>>> {
+        if self.shadows(collection) {
+            return Ok(None);
+        }
+        self.base.get_candidates_by_ids(collection, ids).await
+    }
+
     async fn stream_by_doc_short_ids(
         &self,
         collection: &str,
@@ -201,5 +214,12 @@ where
         Err(QueryError::execution(
             "key preparation does not resolve relations",
         ))
+    }
+
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> Result<Option<Box<dyn crate::fetcher::ViewCacheStream>>> {
+        self.base.open_view_cache_stream(collection_id).await
     }
 }

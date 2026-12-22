@@ -1,6 +1,6 @@
 //! Field description for collection schemas
 
-use crate::{CType, FieldKind, FunctionDescription, Result, SchemaError};
+use crate::{CType, FieldKind, FunctionDescription, PieceSettings, Result, SchemaError};
 use serde::{Deserialize, Serialize};
 
 /// Default function for serde to return CType::None (matches Go's zero value).
@@ -77,6 +77,13 @@ pub struct FieldDescription {
     /// The registered Lens transform that computes this virtual field.
     #[serde(rename = "Function", default, skip_serializing_if = "Option::is_none")]
     pub function: Option<FunctionDescription>,
+    /// How a `Blob` field's content is cut into pieces, from `@pieces`.
+    ///
+    /// In the field's identity because existing pieces were cut with it, so
+    /// two versions must not disagree. Omitted when absent, so a field that
+    /// is not a `Blob` serializes as it did before `@pieces` existed.
+    #[serde(rename = "Pieces", default, skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<PieceSettings>,
 }
 
 impl FieldDescription {
@@ -99,6 +106,7 @@ impl FieldDescription {
             immutable: false,
             policy_relation: None,
             function: None,
+            pieces: None,
         }
     }
 
@@ -147,6 +155,12 @@ impl FieldDescription {
     /// Mark this field as computed by the Lens transform `transform`.
     pub fn with_function(mut self, transform: impl Into<String>) -> Self {
         self.function = Some(FunctionDescription::new(transform));
+        self
+    }
+
+    /// Cut the field's `Blob` content into pieces with `settings`.
+    pub fn with_pieces(mut self, settings: PieceSettings) -> Self {
+        self.pieces = Some(settings);
         self
     }
 

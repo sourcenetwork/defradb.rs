@@ -399,16 +399,16 @@ When a caller supplies non-hex public-key text to `GET /api/v0/block/verify-sign
 # `defra.signature.per_op_enable`: `enableSigning: true` signs on a node that does not sign
 
 - **Parents:** ["defra.signature"]
-- **Scenarios:** ["signature::per_op_signing::signature_with_per_op_signing_enabled_on_a_node_not_signing_signs_every_commit"]
+- **Scenarios:** ["signature::per_op_signing::signature_with_per_op_signing_enabled_on_a_node_not_signing_signs_every_commit", "document::signing_tests::the_node_default_leaves_the_blocks_unsigned_on_a_node_with_an_identity_that_does_not_sign"]
 
 A node that holds a node identity but was started without signing (`--no-signing`) writes unsigned blocks by default. An add or update sent with `enableSigning: true` (the HTTP `enableSigning` query parameter, the CLI `--enable-signing` flag, or the FFI `enableSigning` option) signs its blocks anyway: every field block and the `_C` block of a new document carry a signature from the request identity's key, or the node identity's when the request has none, as Go's `EnableSigning` option does. A node with no key at all writes unsigned blocks under either choice.
 
 # `defra.signature.embedded_caller_key`: An in-process write signs with the acting identity's own key
 
 - **Parents:** ["defra.signature"]
-- **Scenarios:** ["signature::caller_key::signature_in_process_write_signs_with_the_callers_key", "signature::caller_key::signature_in_process_write_without_identity_signs_with_the_node_key", "signature::caller_key::signature_in_process_field_and_delete_blocks_sign_with_the_callers_key", "signature::caller_key::signature_in_process_graphql_update_signs_with_the_callers_key", "signature::caller_key::signature_in_process_branchable_collection_block_signs_with_the_callers_key", "signature::caller_key::signature_in_process_backup_import_signs_with_the_callers_key"]
+- **Scenarios:** ["signature::caller_key::signature_in_process_write_signs_with_the_callers_key", "signature::caller_key::signature_in_process_write_without_identity_signs_with_the_node_key", "signature::caller_key::signature_in_process_field_and_delete_blocks_sign_with_the_callers_key", "signature::caller_key::signature_in_process_graphql_update_signs_with_the_callers_key", "signature::caller_key::signature_in_process_branchable_collection_block_signs_with_the_callers_key"]
 
-An in-process (embedded) write whose request carries the acting client identity's own local secp256k1 key signs its blocks with that key whenever the write signs: the priority-1 field blocks, the `_C` block, and a `@branchable` collection's collection-level block, as Go's in-process client does with a `FullIdentity`. Verifying such a block against that identity's public key succeeds, and against the node's key fails with `signature was created by a different key`. The same holds for the `_C` block of a later update by that identity (through the document API and a GraphQL mutation), the `_C` block of a delete by that identity, and the priority-1 field blocks and `_C` block of a backup import by that identity, as Go's import of a document with a `FullIdentity` signs them. A write whose request carries no identity and no key signs with the node key: verifying its blocks against the node's key succeeds.
+An in-process (embedded) write whose request carries the acting client identity's own local secp256k1 key signs its blocks with that key whenever the write signs: the priority-1 field blocks, the `_C` block, and a `@branchable` collection's collection-level block, as Go's in-process client does with a `FullIdentity`. Verifying such a block against that identity's public key succeeds, and against the node's key fails with `signature was created by a different key`. The same holds for the `_C` block of a later update by that identity (through the document API and a GraphQL mutation) and the `_C` block of a delete by that identity. A backup import writes no block of its own: it keeps the signatures the backup's blocks carry (`defra.backup.car.import.faithful`). A write whose request carries no identity and no key signs with the node key: verifying its blocks against the node's key succeeds.
 
 # `defra.signature.client_session`: The HTTP client-signing session signs each block once
 
@@ -501,34 +501,6 @@ After a subscribed peer receives an encrypted document's blocks but not yet its 
 
 A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (459) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
 
-# `defra.backup.import.signed_and_replicated`: An imported document is signed and replicated as a created one is
-
-- **Parents:** ["go.backup.import"]
-- **Scenarios:** ["backup::signed_import::an_import_on_a_signing_node_signs_every_block", "backup::signed_import::an_import_reaches_a_replicator_set_before_it"]
-
-An import writes each document exactly as a create of that document on the same node and client would: on a node that signs, every field block and the `_C` block of an imported document carry the signature a create would carry (`_commits { signature { type identity } }` names the node's key), and a replicator configured before the import receives the imported document, so the target node reads it once it has synced.
-
-# `defra.backup.import.creator`: An import creates its documents as a create on the same edge does
-
-- **Parents:** ["go.backup.import"]
-- **Scenarios:** ["backup::import_creator::an_anonymous_import_is_owned_as_an_anonymous_create"]
-
-An import that names no identity creates its documents as a create that names no identity does through the same client: under document ACP, another identity sees an anonymously imported document exactly when it sees an anonymously created one. On a node that signs with its identity an anonymous create acts as the node, so the node owns both. An import that names an identity creates its documents as that identity.
-
-# `defra.backup.import.duplicate_alias`: Two documents of one file that share an ID
-
-- **Parents:** ["go.backup.import"]
-- **Scenarios:** ["backup::duplicate_alias::a_repeated_doc_id_fails_and_keeps_the_first_document"]
-
-A backup file in which two documents carry the same `_docID` (or `_docIDNew`) fails with `a document with the given ID already exists` when it reaches the second one; the first is imported and the second is not created.
-
-# `defra.backup.import.keeps_earlier_documents`: A failed import keeps the documents before the failure
-
-- **Parents:** ["go.backup.import"]
-- **Scenarios:** ["backup::failed_import::a_failed_import_keeps_every_document_before_the_one_refused", "backup::failed_import::an_import_refusing_a_value_keeps_every_document_before_it"]
-
-An import that cannot create one of its documents fails with that document's error and stops there. Every document of the file before it is imported, and none after it is: a file of `{"name":"Alice"}`, `{"name":"John"}`, `{"name":"John"}`, `{"name":"Zed"}`, whose second John has the first one's content and so its ID, fails with `a document with the given ID already exists` and leaves Alice and the first John. A value the schema refuses stops it the same way: a file of `{"name":"Alice","points":1}`, `{"name":"Bob","points":"many"}` into a `pcounter` field `points` fails with `failed to create document in 'User': …` and leaves Alice.
-
 # `defra.backup.checkpoint`: An offline Regolith checkpoint preserves signed document history
 
 - **Parents:** ["defra.document.id"]
@@ -537,13 +509,6 @@ An import that cannot create one of its documents fails with that document's err
 With the source node stopped, `defradb storage checkpoint <destination>` opens its configured on-disk Regolith store and creates a checkpoint in a new directory on the same filesystem. On Unix, the new directory is accessible only to its owner. Starting a Rust node with that directory as its datastore path exposes the same collection definitions and index configuration, document IDs, current values, commit CIDs, and signatures. Opening the source uses the normal read-write store open: it may upgrade a legacy value-wrapped store in place or reseal its manifest under the current at-rest key, even if checkpoint creation later fails. The checkpoint contains datastore files. External keys and node configuration needed to open and run the store are supplied separately.
 
 An existing destination is refused with `storage checkpoint destination already exists: <path>`. A source with no manifest is refused with `storage checkpoint source has no manifest: <path>`, and an in-memory source fails with `storage checkpoint requires an on-disk database`. On Unix and Windows, the datastore lock refuses a running source before the command creates the destination. A destination created by a failed checkpoint may contain incomplete files. Use a new destination when retrying.
-
-# `defra.backup.export.node_access`: An export needs the read-document node permission
-
-- **Parents:** ["go.backup.export"]
-- **Scenarios:** ["backup::node_access::an_export_by_the_node_owner_returns_the_documents", "backup::node_access::an_export_by_another_identity_is_not_authorized", "backup::node_access::an_export_with_no_identity_is_not_authorized"]
-
-With node ACP enabled, a backup export is checked for the `read-document` node permission before it reads anything, through every client (the embedded node, HTTP, the CLI and FFI alike), as Go's export checks it on each document it reads. The node owner's export returns the documents; an export with another identity, or with none, fails with `not authorized to perform operation. Permission: read-document`.
 
 # `defra.backup.dump`: A dump lists the node's store
 

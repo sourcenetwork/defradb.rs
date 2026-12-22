@@ -48,6 +48,14 @@ pub type CidFailure =
     SharedFailure<cid::Error, (Discriminant<cid::Error>, Option<super::IoFailure>)>;
 pub type RetryPayloadFailure =
     SharedFailure<defra_core::Error, (Discriminant<defra_core::Error>, String)>;
+/// A store backup operation's failure; two are equal when their texts are.
+#[cfg(not(target_arch = "wasm32"))]
+pub type StoreBackupFailure = SharedFailure<crate::backends::regolith::StoreBackupError, String>;
+/// A piece store refusal shared with its typed cause, equal by its kind and text.
+pub type PieceFailure = SharedFailure<
+    crate::stores::piece_store::PieceError,
+    (Discriminant<crate::stores::piece_store::PieceError>, String),
+>;
 
 #[cfg(test)]
 mod tests {

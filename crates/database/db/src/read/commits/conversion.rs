@@ -152,6 +152,7 @@ impl CommitsFetcher {
                 .map(|s| json!(s))
                 .unwrap_or(JsonValue::Null),
         );
+        map.insert("status".to_string(), json!(self.get_status(&block.delta)));
 
         // links
         let mut links: Vec<JsonValue> = Vec::new();
@@ -176,6 +177,7 @@ impl CommitsFetcher {
                             "height": height,
                             "delta": delta,
                             "collectionVersionId": self.get_collection_version_id(&linked_block.delta),
+                            "status": self.get_status(&linked_block.delta),
                             "docID": doc_id,
                             "links": nested_links,
                             "heads": nested_heads,
@@ -211,6 +213,7 @@ impl CommitsFetcher {
                             "fieldName": field_name,
                             "delta": delta,
                             "collectionVersionId": self.get_collection_version_id(&head_block.delta),
+                            "status": self.get_status(&head_block.delta),
                             "docID": doc_id,
                             "links": nested_links,
                             "heads": nested_heads,
@@ -262,12 +265,12 @@ impl CommitsFetcher {
     }
 
     /// Build simple links array (without recursive nesting) for nested queries.
-    /// Returns array of {cid, fieldName, height} for each link.
+    /// Returns array of {cid, fieldName, height, status} for each link.
     pub(super) async fn build_simple_links(&self, txn: &DbTxn, block: &Block) -> Vec<JsonValue> {
         let mut links = Vec::new();
         if let Some(block_links) = &block.links {
             for link in block_links {
-                let (height, field_name) = match self.load_block(txn, &link.link).await {
+                let (height, field_name, status) = match self.load_block(txn, &link.link).await {
                     Ok(linked_block) => {
                         let h = linked_block.delta.priority() as i64;
                         let fn_from_delta = self.get_field_name(&linked_block.delta);
@@ -276,14 +279,15 @@ impl CommitsFetcher {
                         } else {
                             link.name.clone()
                         };
-                        (json!(h), fn_val)
+                        (json!(h), fn_val, self.get_status(&linked_block.delta))
                     }
-                    Err(_) => (JsonValue::Null, link.name.clone()),
+                    Err(_) => (JsonValue::Null, link.name.clone(), None),
                 };
                 links.push(json!({
                     "cid": link.link.to_string(),
                     "fieldName": field_name,
                     "height": height,
+                    "status": status,
                 }));
             }
         }
@@ -291,7 +295,7 @@ impl CommitsFetcher {
     }
 
     /// Build simple heads array (without recursive nesting) for nested queries.
-    /// Returns array of {cid, fieldName, height} for each head.
+    /// Returns array of {cid, fieldName, height, status} for each head.
     pub(super) async fn build_simple_heads(&self, txn: &DbTxn, block: &Block) -> Vec<JsonValue> {
         let mut heads = Vec::new();
         if let Some(block_heads) = &block.heads {
@@ -304,6 +308,7 @@ impl CommitsFetcher {
                             "cid": head_cid.to_string(),
                             "height": height,
                             "fieldName": field_name,
+                            "status": self.get_status(&head_block.delta),
                         }));
                     }
                     Err(_) => {

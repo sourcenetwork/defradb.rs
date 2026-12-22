@@ -45,6 +45,20 @@ pub enum Error {
     #[error("JSON number out of range: {0}")]
     JsonNumberOutOfRange(String),
 
+    /// A value nests more containers than the JSON CRDT admits.
+    #[error("JSON value nests {depth} containers; maximum is {limit}")]
+    JsonDepthTooDeep { depth: usize, limit: usize },
+
+    /// An existing field cannot be expanded for a read or partial edit.
+    #[error(
+        "stored JSON exceeds {} containers; replace the whole field",
+        defra_core::json_crdt::MAX_JSON_PATH_DEPTH
+    )]
+    StoredJsonTooDeep,
+
+    #[error("cannot create field `{0}` from a prepared operand")]
+    PreparedOperandOnCreate(String),
+
     /// A NaN or an infinity, which JSON cannot carry; Go's `encoding/json`
     /// text, its value as Go's `strconv` writes it.
     #[error("json: unsupported value: {0}")]

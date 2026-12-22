@@ -21,6 +21,8 @@ mod field_rename;
 mod function;
 mod index;
 mod kept;
+mod pieces;
+mod pieces_rules;
 mod policy;
 mod policy_binding;
 mod relation;
@@ -73,6 +75,15 @@ pub use index::{
     VectorIndexDescription,
 };
 pub use kept::{Counterpart, KeptCollections};
+pub use pieces::{
+    PieceSettings, DEFAULT_PIECE_AVG_KIB, DEFAULT_PIECE_CUTTER, DEFAULT_PIECE_CUTTER_VERSION,
+    DEFAULT_PIECE_MAX_KIB, DEFAULT_PIECE_MIN_KIB,
+};
+pub use pieces_rules::{
+    collection_piece_settings_errors, ensure_piece_settings, ensure_piece_settings_kept,
+    field_piece_settings_errors, is_blob_field, piece_fields_to_check, piece_settings_errors,
+    PieceSettingsError, MAX_PIECE_KIB, MIN_PIECE_KIB,
+};
 pub use policy::PolicyDescription;
 pub use policy_binding::{
     check_policy_bindings, check_synced_policy_bindings, related_collection, BoundRelation,

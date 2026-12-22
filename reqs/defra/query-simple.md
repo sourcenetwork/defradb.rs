@@ -505,6 +505,13 @@ A string that is not a CID fails with `invalid cid: selected encoding not suppor
 
 Within `_version`, `links` and `heads` can be selected several times under different aliases with different sub-fields, interleaved, and `links(filter: {fieldName: {_eq: "Age"}})` returns only the matching links.
 
+# `defra.query.simple.version.nested_selections`: `_version` renders nested selections and the signature
+
+- **Parents:** ["go.query.simple.version"]
+- **Scenarios:** ["query::simple::with_version_nested::version_renders_selections_nested_in_heads_and_links", "query::simple::with_version_nested::version_filters_and_aliases_a_nested_selection_at_its_own_level", "query::simple::with_version_nested::version_renders_a_missing_nested_signature_as_null", "query::simple::with_version_nested::version_renders_the_commit_signature", "query::simple::with_version_nested::version_orders_a_nested_selection_and_names_its_type"]
+
+A selection nested inside `_version`'s `links` or `heads` is returned as `_commits` returns it, with its own aliases and filter. After a create of `{name: "John", age: 21}` and an update of `age`, `_version { height heads { height heads { height } links { fieldName } } links { fieldName heads { height } } }` returns the height-2 commit with its head at height 1 (no heads, linking `age` and `name`) and its `age` link heading to the height-1 `age` commit, then the height-1 commit with no heads and links to `age` and `name` that have no heads. `heads { ages: links(filter: {fieldName: {_eq: "age"}}) { fieldName } }` returns only the `age` link under `ages`. `heads { asc: links(order: {cid: ASC}) { cid } desc: links(order: {cid: DESC}) { cid } }` returns the same links in opposite orders. `__typename` is `Commit` on a `_version` entry and on its `links` and `heads`, and `Signature` on its `signature`. On a signing node, `_version { signature { type identity } }` returns the commit's signature object (`type: "ES256K"` for a secp256k1 key), not null. A nested `signature` selection under `links` or `heads` returns null when the item holds no signature, while the list-typed `links` and `heads` return an empty list when the item holds none.
+
 # `go.query.simple.similarity.full-scan`: `SIMILARITY` values without an index
 
 - **Parents:** ["go.query.simple.similarity"]

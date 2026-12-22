@@ -73,6 +73,40 @@ fn immutable_field_validation_rejects_key_changes() {
 }
 
 #[test]
+fn immutable_json_uses_the_same_vote_for_loaded_and_input_arrays() {
+    use document::NormalValue;
+    use serde_json::json;
+
+    let collection = Collection::new(
+        crate::common::schema::parsed("type Item { meta: JSON @immutable }"),
+        crdt::Crdts::default(),
+    );
+    let big = 9_007_199_254_740_993_i64;
+    let mut stored = Document::new(collection.schema_arc());
+    let mut input = Document::new(collection.schema_arc());
+    stored
+        .set(
+            "meta",
+            NormalValue::JsonArray(vec![json!(null), json!({"n": big})]),
+        )
+        .unwrap();
+    input
+        .set("meta", NormalValue::Json(json!([null, {"n": big}])))
+        .unwrap();
+    collection
+        .validate_immutable_fields_unchanged(&stored, &input)
+        .unwrap();
+
+    input
+        .set("meta", NormalValue::Json(json!([null, {"n": big - 1}])))
+        .unwrap();
+    assert!(matches!(
+        collection.validate_immutable_fields_unchanged(&stored, &input),
+        Err(Error::InvalidDocument(message)) if message == "immutable field 'meta' cannot be changed"
+    ));
+}
+
+#[test]
 fn non_nillable_field_rejects_null_and_missing_values() {
     let collection = Collection::new(
         CollectionVersion::new(

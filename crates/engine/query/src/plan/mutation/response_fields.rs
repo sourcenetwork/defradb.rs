@@ -87,6 +87,7 @@ pub(crate) async fn fill_response_function_fields(
             .as_ref()
             .and_then(|stored| stored.get(name))
             .map(super::normal_value_to_json)
+            .transpose()?
             .unwrap_or(serde_json::Value::Null);
         response.set(index, value);
     }

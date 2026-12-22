@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use futures::{stream::FuturesOrdered, FutureExt, StreamExt};
 use identity::Did;
-use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
+use schema::{CollectionVersion, CHUNK_HASH_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
 use sync_wrapper::SyncWrapper;
 
 use crate::access_hooks::read::app_allows;
@@ -24,7 +24,7 @@ use crate::txn::AcpRegistrationProjection;
 
 // Keep enough remote checks moving to hide latency without letting one query
 // exhaust the ACP provider's connection pool.
-const MAX_IN_FLIGHT_PERMISSION_CHECKS: usize = 16;
+pub(super) const MAX_IN_FLIGHT_PERMISSION_CHECKS: usize = 16;
 
 type PermissionCheck = MaybeBoxFuture<'static, Result<(Doc, bool)>>;
 
@@ -41,6 +41,32 @@ pub struct AcpRead {
     pub resource_name: String,
     pub collection_id: String,
     pub is_branchable: bool,
+}
+
+impl AcpRead {
+    /// How `identity` reads `collection` through `acp`, or `None` when the
+    /// collection has no access policy. The planner's permission filters and
+    /// the scores that follow a relation (`ReadGate`) ask the question this
+    /// way, so they cannot differ.
+    pub fn bind(
+        acp: &Arc<dyn DocumentACP>,
+        identity: Option<Did>,
+        dac_bypass: bool,
+        strict: bool,
+        collection: &CollectionVersion,
+    ) -> Option<Self> {
+        let policy = collection.policy.as_ref()?;
+        Some(Self {
+            acp: acp.clone(),
+            identity: Identity::from(identity),
+            dac_bypass,
+            strict,
+            policy_id: policy.id.clone(),
+            resource_name: policy.resource_name.clone(),
+            collection_id: collection.collection_id.clone(),
+            is_branchable: collection.is_branchable,
+        })
+    }
 }
 
 #[derive(Clone)]

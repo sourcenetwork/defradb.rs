@@ -263,7 +263,7 @@ impl LensedDocFetcher {
     /// Function fields are computed only for `complete` documents, not for
     /// those a projected read returns.
     #[allow(clippy::too_many_arguments)]
-    async fn finish_by_ids(
+    pub(super) async fn finish_by_ids(
         &self,
         collection_name: &str,
         collection: &crate::collection::Collection,

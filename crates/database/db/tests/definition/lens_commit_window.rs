@@ -34,7 +34,7 @@ async fn node() -> (Arc<Db>, Arc<GatedStore>) {
     (db, store)
 }
 
-fn runner(db: &Arc<Db>) -> QueryRunner<LensedAutoCommitFetcher, DbTransactionRegistry> {
+fn runner(db: &Arc<Db>) -> QueryRunner {
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),
         DbCollectionProvider::new_arc(Arc::clone(db)),

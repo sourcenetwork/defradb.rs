@@ -442,7 +442,7 @@ pub fn parse_mutations_with_limits(
 /// `None` means the document is malformed or does not select an operation.
 /// Operation kinds do not depend on the supplied variables.
 pub fn selected_operation_is_mutation(query: &str, operation_name: Option<&str>) -> Option<bool> {
-    let document = graphql_parser::parse_query::<&str>(query).ok()?;
+    let document = graphql_parser::parse_query::<String>(query).ok()?;
     let mut operations = document
         .definitions
         .into_iter()
@@ -460,9 +460,13 @@ pub fn selected_operation_is_mutation(query: &str, operation_name: Option<&str>)
     let mut read_found = false;
     for op in operations {
         match op {
-            OperationDefinition::Mutation(op) if op.name == Some(name) => return Some(true),
-            OperationDefinition::Query(op) if op.name == Some(name) => read_found = true,
-            OperationDefinition::Subscription(op) if op.name == Some(name) => read_found = true,
+            OperationDefinition::Mutation(op) if op.name.as_deref() == Some(name) => {
+                return Some(true);
+            }
+            OperationDefinition::Query(op) if op.name.as_deref() == Some(name) => read_found = true,
+            OperationDefinition::Subscription(op) if op.name.as_deref() == Some(name) => {
+                read_found = true;
+            }
             _ => {}
         }
     }

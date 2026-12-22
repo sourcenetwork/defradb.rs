@@ -861,6 +861,9 @@ pub(crate) fn build_plan(
 /// Special handling for `__typename`: if the mapping has type_info set and the
 /// render_key index matches the __typename field index, the stored type name is used.
 pub(crate) fn doc_to_json(doc: &Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
+    if doc.unrenderable_json {
+        return Err(document::Error::StoredJsonTooDeep.into());
+    }
     let mut obj = Map::new();
 
     // Get the __typename index and name if set

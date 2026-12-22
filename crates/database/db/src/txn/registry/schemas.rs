@@ -187,7 +187,7 @@ impl DbTransactionRegistry {
                 let txn = owned.alone()?;
                 let mut finalized = Vec::new();
                 for collection in collections {
-                    let schema = db.create_collection_with_txn(txn, collection).await?;
+                    let schema = db.create_collection_with_txn(txn, collection, None).await?;
                     finalized.push(schema);
                 }
 

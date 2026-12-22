@@ -11,6 +11,7 @@ pub(super) async fn search(
     collection_name: &str,
     field_name: &str,
     query: &str,
+    candidates: Option<&[u64]>,
 ) -> Result<RapidHashMap<String, f64>> {
     let systemstore = txn
         .systemstore()
@@ -27,7 +28,7 @@ pub(super) async fn search(
         .datastore()
         .map_err(|e| QueryError::execution(format!("failed to get datastore: {e}")))?;
     let scores = index
-        .search_scored(&datastore, query)
+        .search_scored_within(&datastore, query, candidates)
         .await
         .map_err(|e| QueryError::execution(format!("fulltext search error: {e}")))?;
     crate::docid::map::resolve_doc_id_scores(&systemstore, scores)
