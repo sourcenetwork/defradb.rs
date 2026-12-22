@@ -576,24 +576,21 @@ pub(crate) fn doc_to_json_owned(doc: Doc, mapping: &DocumentMapping) -> Result<J
     let deleted_index = mapping.first_index_of_name("_deleted");
     let is_deleted = doc.is_deleted();
     let mut fields = doc.into_fields();
-    let mut remaining_renders = vec![0usize; fields.len()];
-    for render_key in &mapping.render_keys {
-        if let Some(count) = remaining_renders.get_mut(render_key.index) {
-            *count += 1;
-        }
-    }
 
-    for render_key in &mapping.render_keys {
+    for (position, render_key) in mapping.render_keys.iter().enumerate() {
+        let shared_later = mapping.render_keys[position + 1..]
+            .iter()
+            .any(|later| later.index == render_key.index);
         let value = if Some(render_key.index) == deleted_index && render_key.key == "_deleted" {
             JsonValue::Bool(is_deleted)
         } else if let Some((typename_idx, ref typename)) = typename_info {
             if render_key.index == typename_idx {
                 JsonValue::String(typename.clone())
             } else {
-                take_rendered_value(&mut fields, &mut remaining_renders, render_key.index)
+                take_rendered_value(&mut fields, render_key.index, shared_later)
             }
         } else {
-            take_rendered_value(&mut fields, &mut remaining_renders, render_key.index)
+            take_rendered_value(&mut fields, render_key.index, shared_later)
         };
         obj.insert(render_key.key.clone(), value);
     }
@@ -601,30 +598,19 @@ pub(crate) fn doc_to_json_owned(doc: Doc, mapping: &DocumentMapping) -> Result<J
     Ok(JsonValue::Object(obj))
 }
 
+/// Moves the field out unless a later render key still needs it.
 fn take_rendered_value(
     fields: &mut [Option<JsonValue>],
-    remaining_renders: &mut [usize],
     index: usize,
+    shared_later: bool,
 ) -> JsonValue {
-    let remaining = remaining_renders.get_mut(index);
-    let Some(remaining) = remaining else {
-        return JsonValue::Null;
-    };
-
-    if *remaining > 1 {
-        *remaining -= 1;
-        fields
-            .get(index)
-            .and_then(|field| field.as_ref())
-            .cloned()
-            .unwrap_or(JsonValue::Null)
+    let field = fields.get_mut(index);
+    let value = if shared_later {
+        field.and_then(|field| field.as_ref().cloned())
     } else {
-        *remaining = 0;
-        fields
-            .get_mut(index)
-            .and_then(Option::take)
-            .unwrap_or(JsonValue::Null)
-    }
+        field.and_then(Option::take)
+    };
+    value.unwrap_or(JsonValue::Null)
 }
 
 #[cfg(test)]
