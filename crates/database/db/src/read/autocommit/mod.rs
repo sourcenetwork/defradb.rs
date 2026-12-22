@@ -6,7 +6,6 @@
 //! transactional semantics.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use document::Document;
 use query::doc_stream::DocStream;
 use query::runner::{DocFetcher, FetchByIdsResult};
@@ -503,25 +502,6 @@ impl DocFetcher for AutoCommitFetcher {
                 }
                 other => query::error::QueryError::execution(other.to_string()),
             })
-    }
-
-    async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
-        let txn = self.db.new_txn(true).await.map_err(|e| {
-            query::error::QueryError::execution(format!("failed to create txn: {}", e))
-        })?;
-
-        let datastore = txn.datastore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get datastore: {}", e))
-        })?;
-        let headstore = txn.headstore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get headstore: {}", e))
-        })?;
-
-        let items = views::read_cache_items(&headstore, &datastore, collection_id).await;
-
-        // Clean up transaction
-        let _ = txn.discard();
-        items
     }
 
     async fn open_view_cache_stream(

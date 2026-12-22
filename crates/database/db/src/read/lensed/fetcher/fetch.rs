@@ -1,6 +1,5 @@
 //! DocFetcher trait method implementations.
 
-use bytes::Bytes;
 use document::Document;
 use query::runner::FetchByIdsResult;
 use tracing::{debug, trace};
@@ -357,21 +356,5 @@ impl LensedDocFetcher {
         }
 
         Ok(processed_docs)
-    }
-
-    pub(super) async fn get_view_cache_items_impl(
-        &self,
-        collection_id: u32,
-    ) -> query::error::Result<Vec<Bytes>> {
-        let txn = &*self.shared_txn()?;
-
-        let datastore = txn.datastore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get datastore: {}", e))
-        })?;
-        let headstore = txn.headstore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get headstore: {}", e))
-        })?;
-
-        views::read_cache_items(&headstore, &datastore, collection_id).await
     }
 }

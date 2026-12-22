@@ -1,7 +1,6 @@
 //! Document fetcher for transaction-scoped queries.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
@@ -524,18 +523,6 @@ impl DocFetcher for DbDocFetcher {
             candidates,
         )
         .await
-    }
-
-    async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
-        let txn = self.shared_txn()?;
-        let datastore = txn.datastore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get datastore: {}", e))
-        })?;
-        let headstore = txn.headstore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get headstore: {}", e))
-        })?;
-
-        views::read_cache_items(&headstore, &datastore, collection_id).await
     }
 
     async fn open_view_cache_stream(
