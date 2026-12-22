@@ -286,8 +286,13 @@ impl crate::database::DB {
         }
 
         // Add to transaction's cache
-        txn.cache_collection(Collection::new(schema.clone(), txn.crdts().clone()));
-        txn.mark_collection_created(collection_id.clone());
+        // A collection created now has no history for a lens to be in; one
+        // with no `CodesOnly` index is not asked.
+        txn.cache_collection(
+            Collection::new(schema.clone(), txn.crdts().clone())
+                .with_lens_in_history(schema.has_codes_only_index().then_some(false)),
+        );
+        txn.mark_collection_created(&schema);
 
         tracing::info!(
             collection_name = %name,
@@ -311,6 +316,10 @@ impl crate::database::DB {
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
         creator: Option<identity::Did>,
     ) -> Result<Vec<CollectionVersion>> {
+        // A view's collections skip the checks a collection's definition runs,
+        // so a caller that does not come through `AddView` gets this one here.
+        schema::definition_validation::validate_new_vector_indexes(&schemas)
+            .map_err(Error::SchemaValidation)?;
         self.create_collections_atomic(context, schemas, document_acp, creator)
             .await
     }

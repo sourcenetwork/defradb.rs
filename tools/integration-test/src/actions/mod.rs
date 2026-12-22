@@ -26,6 +26,7 @@ mod storage_stats;
 pub mod stream;
 pub mod topic;
 mod txn;
+mod vector_codes_only;
 mod view;
 mod wait;
 
@@ -63,6 +64,7 @@ pub use stream::{
 };
 pub use topic::{PublishP2pTopic, ReceiveP2pTopic, SubscribeP2pTopic};
 pub use txn::*;
+pub use vector_codes_only::{NodeLayout, VectorNodeLayout};
 pub use view::*;
 pub use wait::Wait;
 
@@ -150,6 +152,8 @@ client_actions! {
         AddReplicator,
         AddView,
         ChangeNACSourcePermission,
+        CompactBackup,
+        CompareBackups,
         ConfigureMigration,
         ConnectPeers,
         DeleteCollection,
@@ -181,6 +185,7 @@ client_actions! {
         ListP2PCollections,
         ListP2PDocuments,
         ListReplicators,
+        ManagePeerCollections,
         NewEncryptedIndex,
         NewIndex,
         NodeOptions,
@@ -231,6 +236,7 @@ client_actions! {
         PurgeStoreBackups,
         RestoreStoreBackup,
         CutStoreRestoreShort,
+        VectorNodeLayout,
         CompiledQueryFiles,
         CompiledQueryReport,
         Connect,
@@ -263,6 +269,8 @@ client_actions! {
         ReleaseCommit,
         Purge,
         WaitMergeHeld,
+        WaitCompiledQueryHeld,
+        ExpectHeldCompiledQueryRan,
         ExpectHeldMergesEnded,
         ReleaseMerges,
         SaveDocs,

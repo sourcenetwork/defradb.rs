@@ -904,6 +904,13 @@ A COSINE index holds no entry for a vector with no usable direction: one that is
 
 With `@index(vector: {dimensions: 3, hnsw: {metric: DOT}})` on `body_v`, an article about rivers and rivers ranks above one about rivers, with similarities 2 and 1.
 
+# `defra.chunk.rank.stored_values`: Chunk similarity scores the stored `Float32` values
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_stored_values::chunk_similarity_scores_stored_float32_values"]
+
+`SIMILARITY` on a chunk collection's `[Float32!]` embedding and on the article ranked by its chunks reads each element as the 32-bit value the field stores, as it does on a single-vector field (`defra.query.simple.similarity.stored_values`). A chunk embedding stored as `[0.1, 0, 0]` scored against `[1, 0, 0]` under `DOT` gives the article and its passage `0.10000000149011612`, not `0.1`.
+
 # `defra.chunk.rank.wrong_length`: A query vector of the wrong length fails
 
 - **Parents:** ["defra.chunk.rank"]

@@ -50,7 +50,8 @@ pub fn create_router_with_state(state: AppState) -> Router {
 ///
 /// A backup import streams its body, so no body limit applies to it: its
 /// cap counts the bytes it reads instead, the global limit does not bound
-/// it, and the request timeout bounds the wait for each piece of it.
+/// it, and the request timeout bounds the wait for each piece of it. A chain
+/// export's body is spooled the same way and counted against the same cap.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BodyLimits {
     pub schema: Option<usize>,
@@ -64,6 +65,7 @@ impl BodyLimits {
             backup_import: handlers::backup::ImportLimits {
                 size: None,
                 idle: None,
+                full_export: None,
             },
         }
     }
@@ -218,7 +220,13 @@ pub(crate) fn create_router_with_state_and_body_limits(
 
     // Backup routes (POST for both to match Go DefraDB)
     let backup_routes = Router::new()
-        .route("/export", post(handlers::backup::export))
+        // A chain export's body is spooled to a temporary file, never held
+        // whole, and counted against the node's backup cap as an import is
+        // (`defra.backup.car.incremental`, `defra.backup.car.import.size`).
+        .route(
+            "/export",
+            post(handlers::backup::export).layer(Extension(limits.backup_import)),
+        )
         .route(
             "/import",
             post(handlers::backup::import).layer(Extension(limits.backup_import)),
@@ -289,10 +297,6 @@ pub(crate) fn create_router_with_state_and_body_limits(
         // GraphQL endpoints
         .route("/graphql", post(handlers::graphql_transactional))
         .route("/graphql", get(handlers::graphql_get))
-        .route(
-            "/graphql/ws",
-            axum::routing::any(handlers::graphql_ws_handler),
-        )
         .route("/schema", get(handlers::schema))
         .route("/version", get(handlers::version))
         .route("/actions", get(handlers::actions::list_actions))

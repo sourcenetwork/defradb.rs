@@ -522,6 +522,12 @@ pub enum RemoteManageQueryResult {
 /// the single source of truth for the `"unauthorized"` string.
 pub const MANAGE_UNAUTHORIZED: &str = "unauthorized";
 
+/// Whether a management reply's error says the target refused the actor: it
+/// lacks the permission, or the target's node access control is off.
+pub fn management_refused(message: &str) -> bool {
+    message == MANAGE_UNAUTHORIZED || message == defra_core::P2P_MANAGEMENT_REFUSED
+}
+
 /// Relays management requests to P2P-only peers on behalf of an HTTP caller.
 ///
 /// In the management deployment model, the target node (B) exposes only its P2P

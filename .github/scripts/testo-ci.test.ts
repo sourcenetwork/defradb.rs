@@ -49,6 +49,16 @@ test("a single pull request starts no testo job, though its matrix is named", as
   ]);
 });
 
+test("ci:fast on a single pull request leaves testo to the queue", async () => {
+  const outputs = await scope("pull_request", ["ci:fast"]);
+  expect(outputs.fast).toBe("true");
+  expect(outputs.full).toBe("false");
+  expect(outputs.testo).toBe("false");
+  expect(JSON.parse(outputs.testo_matrix).include.map((row: any) => row.client)).toEqual([
+    "in-process", "in-process-secondary-index",
+  ]);
+});
+
 test("adding other clients leaves the indexed lane in-process", async () => {
   for (const outputs of [
     await scope("pull_request", ["ci:full"]),
@@ -62,6 +72,85 @@ test("adding other clients leaves the indexed lane in-process", async () => {
     expect(include.map((row) => row.client)).toEqual([
       "in-process", "in-process-secondary-index", "rust-http", "go-http", "cli", "legacy",
     ]);
+  }
+});
+
+// Runs ci.yml's 'Create the summary comment' script against a mocked API.
+// `failures` lists the statuses of the first POSTs that fail; a comment posted by
+// a failed 5xx POST becomes visible `visibleAfter` ms later.
+const createStep = jobs["testo-summary"].steps.find((step: { name?: string }) => step.name === "Create the summary comment");
+const runCreate = new Function("context", "github", "core", "process", "require", "setTimeout", `return (async () => {
+${createStep.with.script}
+})();`);
+
+async function createSummary({ failures = [] as (number | undefined)[], visibleAfter = 50, land = true } = {}) {
+  let clock = 0;
+  const comments: { id: number; body: string; visibleAt: number }[] = [];
+  const calls = { creates: 0, updates: 0, lists: 0 };
+  const github = {
+    rest: {
+      issues: {
+        createComment: async ({ body }: { body: string }) => {
+          const n = calls.creates++;
+          if (failures.length) {
+            const status = failures.shift();
+            if (status !== undefined) {
+              // The 5xx may still have stored the comment.
+              if (land && status >= 500) comments.push({ id: n + 1, body, visibleAt: clock + visibleAfter });
+              const error = new Error(`failed with ${status}`) as Error & { status?: number; calls?: typeof calls };
+              error.status = status;
+              error.calls = calls;
+              throw error;
+            }
+          }
+          comments.push({ id: n + 1, body, visibleAt: clock });
+        },
+        updateComment: async () => { calls.updates++; },
+        listComments: async () => {
+          calls.lists++;
+          return { data: comments.filter((c) => c.visibleAt <= clock) };
+        },
+      },
+    },
+  };
+  await runCreate(
+    { repo: { owner: "o", repo: "r" } },
+    {
+      rest: github.rest,
+      paginate: async (list: (args: unknown) => Promise<{ data: unknown }>, args: unknown) => (await list(args)).data,
+    },
+    { info: () => {} },
+    { env: { ISSUE_NUMBER: "7" } },
+    (name: string) => { if (name !== "fs") throw new Error(name); return { readFileSync: () => "<!-- defradb-testo-summary -->\ntable" }; },
+    (resolve: () => void, ms: number) => { clock += ms; resolve(); },
+  );
+  return { ...calls, comments };
+}
+
+test("a summary POST that fails but lands during the backoff is updated, not duplicated", async () => {
+  // A 502 after storage: the comment shows up 50 ms after the failed POST,
+  // while the 1 s backoff runs. The lookup must happen after the backoff.
+  const result = await createSummary({ failures: [502], visibleAfter: 50 });
+  expect(result.creates).toBe(1);
+  expect(result.updates).toBe(1);
+  expect(result.comments).toHaveLength(1);
+});
+
+test("a summary POST that failed without landing is retried", async () => {
+  const result = await createSummary({ failures: [502], land: false });
+  expect(result.creates).toBe(2);
+  expect(result.updates).toBe(0);
+  expect(result.comments).toHaveLength(1);
+});
+
+test("a non-transient failure of the summary POST fails at once", async () => {
+  for (const status of [400, 403, 422]) {
+    const error = await createSummary({ failures: [status] }).then(
+      () => { throw new Error(`status ${status} should have thrown`); },
+      (e: { status?: number; calls?: { creates: number; updates: number; lists: number } }) => e,
+    );
+    expect(error.status).toBe(status);
+    expect(error.calls).toMatchObject({ creates: 1, updates: 0, lists: 0 });
   }
 });
 

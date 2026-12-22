@@ -114,6 +114,7 @@ impl crate::database::DB {
             )
             .await?;
         }
+        let lens_collection = has_transform(&new_schema).then(|| new_schema.collection_id.clone());
         if new_schema.is_active || old_schema.is_active {
             let cached_collection = match new_schema.is_active {
                 true => Some(
@@ -123,8 +124,8 @@ impl crate::database::DB {
             };
             if txn.is_explicit() {
                 match &cached_collection {
-                    Some(collection) => txn.cache_collection(collection.clone()),
-                    None => txn.uncache_collection(actual_name),
+                    Some(collection) => txn.cache_collection_named(actual_name, collection.clone()),
+                    None => txn.forget_collection(actual_name, &new_schema.collection_id),
                 }
             }
             let collections = std::sync::Arc::clone(&self.collections);
@@ -144,6 +145,18 @@ impl crate::database::DB {
                             cache.remove_id(&new_schema.collection_id);
                         }
                     }
+                    cache
+                });
+            })))?;
+        }
+        if let Some(collection_id) = lens_collection {
+            // The cached version may be another one: a transform anywhere in
+            // the history puts a lens in it.
+            let collections = std::sync::Arc::clone(&self.collections);
+            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                collections.rcu(|old| {
+                    let mut cache = old.clone();
+                    cache.note_lens(&collection_id);
                     cache
                 });
             })))?;

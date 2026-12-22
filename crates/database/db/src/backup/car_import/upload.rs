@@ -31,6 +31,10 @@ pub(super) enum Upload {
     Bytes(Bytes),
     /// The file ended.
     End,
+    /// The caller stopped sending the file before its end, for an error of
+    /// its own: the import settles its completed documents without recording
+    /// the archive.
+    Stop,
     /// The sender stopped reading and is waiting for the task to stop.
     Abort,
 }
@@ -137,7 +141,9 @@ impl BackupUpload {
                     }
                     Some(Upload::Bytes(bytes)) => file.extend_from_slice(&bytes),
                     Some(Upload::End) => break keep(file),
-                    Some(Upload::Abort) | None => break Err(BackupError::ImportStopped.into()),
+                    Some(Upload::Stop) | Some(Upload::Abort) | None => {
+                        break Err(BackupError::ImportStopped.into())
+                    }
                 }
             };
             input.end(outcome);
@@ -193,6 +199,15 @@ impl BackupUpload {
             Some(Ok(Reply::Ready)) | None => Err(sent
                 .err()
                 .unwrap_or_else(|| BackupError::ImportStopped.into())),
+        }
+    }
+
+    /// Stops the import before its file ended and waits for the task to
+    /// settle the documents whose records were complete. Best-effort: a task
+    /// that already ended needs nothing, and the caller keeps its own error.
+    pub async fn stop(mut self) {
+        if self.send(Upload::Stop).await.is_ok() {
+            let _ = self.replies.recv_async().await;
         }
     }
 

@@ -1,10 +1,13 @@
 mod application_topics;
 mod car_serve_admission;
 mod cli_hub;
+mod completion_lane;
 mod disjoint_groups;
 mod gossip_admission;
 mod hub_members;
+mod hubless;
 mod large_update;
+mod manage_channel;
 mod multipart_car;
 mod nac_bootstrap;
 mod p2p_merge_shutdown;
@@ -120,6 +123,7 @@ mod sync {
         mod versions;
     }
     mod collection_version {
+        mod branchable_definition;
         mod field_mutation;
         mod migration_transform;
         mod patch;

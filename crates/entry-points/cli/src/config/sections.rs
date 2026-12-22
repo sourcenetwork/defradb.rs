@@ -122,6 +122,10 @@ pub struct ApiConfig {
     #[cfg(feature = "postgres")]
     #[serde(default)]
     pub pg_address: String,
+    /// Working memory per Postgres join, in bytes. Default: 64 MiB.
+    /// Zero refuses any join that needs working memory; it is not unlimited.
+    #[cfg(feature = "postgres")]
+    pub pg_join_memory_bytes: usize,
 }
 
 fn default_request_timeout() -> u64 {
@@ -211,6 +215,8 @@ impl Default for ApiConfig {
             compiled_query_cache_bytes: default_compiled_query_cache_bytes(),
             #[cfg(feature = "postgres")]
             pg_address: String::new(),
+            #[cfg(feature = "postgres")]
+            pg_join_memory_bytes: pg_compat::DEFAULT_JOIN_MEMORY_BYTES,
         }
     }
 }
@@ -487,9 +493,8 @@ pub struct NetConfig {
     /// The pinc hubs topics run through, at most four, each `<peer
     /// id>@<address>` with one address: `<ip>:<port>` for the hub's UDP
     /// socket, `tcp://<ip>:<port>` for a plain TCP carrier, `ws://<ip>:<port>`
-    /// or `wss://<ip>:<port>` for a WebSocket one. Topic broadcasts and the
-    /// KMS key exchange reach peers only through a hub, so a node that names
-    /// none syncs only over direct requests.
+    /// or `wss://<ip>:<port>` for a WebSocket one. With no hubs, topic broadcasts
+    /// and the KMS key exchange go directly to connected peers.
     #[serde(default)]
     pub pinc_hubs: Vec<String>,
     /// The most established sessions with peers the node holds, 1 to 65,536
@@ -527,6 +532,15 @@ pub struct NetConfig {
     /// Default: 16.
     #[serde(default = "default_max_active_car_serves")]
     pub p2p_max_active_car_serves: usize,
+    /// Max completion events (fetch completions, replies, peer lifecycle)
+    /// handled at once by the event dispatcher, and peers asked at once by a
+    /// document or branchable collection sync. A value below 1 counts as 1 and
+    /// one above 2^58 - 1 (2^26 - 1 on a 32-bit node) as that limit.
+    /// Replies to management requests
+    /// use the same slots, so a low value can hold one past its 30-second
+    /// timeout although the peer applied the request. Default: 16.
+    #[serde(default = "default_max_active_completions")]
+    pub p2p_max_active_completions: usize,
     /// Seconds an unacknowledged pending-DAG entry lives before eviction; an
     /// acknowledged entry does not expire. Default: 300.
     #[serde(default = "default_pending_dag_ttl_secs")]
@@ -571,6 +585,9 @@ fn default_max_concurrent_dag_fetches() -> usize {
 fn default_max_active_car_serves() -> usize {
     p2p::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES
 }
+fn default_max_active_completions() -> usize {
+    p2p::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS
+}
 fn default_pending_dag_ttl_secs() -> u64 {
     p2p::sync::PENDING_DAG_TTL.as_secs()
 }
@@ -601,6 +618,7 @@ impl Default for NetConfig {
             p2p_max_pending_dags: default_max_pending_dags(),
             p2p_max_concurrent_dag_fetches: default_max_concurrent_dag_fetches(),
             p2p_max_active_car_serves: default_max_active_car_serves(),
+            p2p_max_active_completions: default_max_active_completions(),
             p2p_pending_dag_ttl_secs: default_pending_dag_ttl_secs(),
             p2p_rebroadcast_on_merge: false,
             p2p_push_queue_capacity: default_push_queue_capacity(),
