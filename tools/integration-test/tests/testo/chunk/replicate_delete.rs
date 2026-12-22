@@ -1,9 +1,9 @@
 //! A parent delete replicates with its chunks, even when no chunk delete
 //! reaches the peer (`defra.chunk.replicate.delete`).
 
-use integration_test::actions::{DeleteDoc, Request};
+use integration_test::actions::{Actions, DeleteDoc, Request, WaitForBlocks};
 use integration_test::m;
-use integration_test::scenario::{Common, Text};
+use integration_test::scenario::{captures, Common, Text};
 use serde_json::json;
 
 use super::replicate_concurrent::{connect, sync, two_nodes};
@@ -150,6 +150,26 @@ fn a_peer_that_gets_the_parents_delete_first_ends_with_none() {
     without_default_node(actions).execute();
 }
 
+/// Names the `text` block of each of the article's four chunks on db0
+/// `chunk0` to `chunk3`.
+fn name_chunk_blocks() -> Actions {
+    Request {
+        request: r#"query { _commits(filter: {fieldName: {_eq: "text"}}) { cid } }"#.into(),
+        expected_data: json!({ "_commits": m::length(4) }),
+        common: Common {
+            capture: captures([
+                ("chunk0", "/data/_commits/0/cid"),
+                ("chunk1", "/data/_commits/1/cid"),
+                ("chunk2", "/data/_commits/2/cid"),
+                ("chunk3", "/data/_commits/3/cid"),
+            ]),
+            ..on(Some("db0"))
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
 #[test]
 #[mantra_macros::req_test("defra.chunk.replicate.delete.late_chunk")]
 fn a_late_chunk_block_of_a_deleted_parent_stays_hidden() {
@@ -157,6 +177,7 @@ fn a_late_chunk_block_of_a_deleted_parent_stays_hidden() {
     actions.extend([
         add_article_on(&body(4, "lakes"), "article", Some("db0")),
         read_chunks("created", 4, Some("db0")),
+        name_chunk_blocks(),
         DeleteDoc {
             collection: "Article".into(),
             doc_id: Text::reference("article"),
@@ -170,6 +191,16 @@ fn a_late_chunk_block_of_a_deleted_parent_stays_hidden() {
         .into(),
         connect(),
         sync("Article", vec![Text::reference("article")], "db1"),
+        // The four chunk blocks of body(4, "lakes") arrive on db1, but no
+        // chunk is materialized.
+        WaitForBlocks {
+            cids: (0..4)
+                .map(|i| Text::reference(&format!("chunk{i}")))
+                .collect(),
+            common: on(Some("db1")),
+            ..Default::default()
+        }
+        .into(),
         eventually(
             Request {
                 request: "query { Article { _docID } }".into(),
@@ -183,17 +214,6 @@ fn a_late_chunk_block_of_a_deleted_parent_stays_hidden() {
             Request {
                 request: "query { Article__body_chunk { _docID } }".into(),
                 expected_data: json!({ "Article__body_chunk": [] }),
-                common: on(Some("db1")),
-                ..Default::default()
-            }
-            .into(),
-        ),
-        // The four chunk blocks of body(4, "lakes") are stored, but no chunk
-        // is materialized.
-        eventually(
-            Request {
-                request: "query { _commits(filter: {fieldName: {_eq: \"text\"}}) { cid } }".into(),
-                expected_data: json!({ "_commits": m::length(4) }),
                 common: on(Some("db1")),
                 ..Default::default()
             }

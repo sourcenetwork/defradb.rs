@@ -14,7 +14,7 @@ use crate::block::builder::write_document_blocks_with_inputs;
 use crate::chunk::hash::distinct;
 use crate::chunk::source::{field_heads, set_source, winning_commit};
 use crate::chunk::split::Chunk;
-use crate::chunk::sync::{chunk_document, purge, ChunkCollection};
+use crate::chunk::sync::{chunk_document, purge, remove, ChunkCollection};
 use crate::collection::Collection;
 use crate::database::DB;
 use crate::index::IndexManager;
@@ -162,7 +162,7 @@ pub(crate) async fn remove_all(
             .flatten()
             .map(|doc| doc.short_id)
             .collect();
-        remove_all_of(&target, short_ids).await?;
+        purge_all_of(&target, short_ids).await?;
     }
     Ok(())
 }
@@ -224,7 +224,8 @@ impl Edits<'_> {
             )
             .await
             .map_err(failed)?;
-        let mut events = remove_all_of(self.target, settled.delete).await?;
+        let mut events =
+            remove_all_of(self.target, self.blockstore, self.headstore, settled.delete).await?;
         let Some(source) = winner.filter(|_| builds) else {
             return Ok(events);
         };
@@ -264,7 +265,7 @@ impl Edits<'_> {
                 gone.push(doc.short_id);
             }
         }
-        let mut events = remove_all_of(self.target, gone).await?;
+        let mut events = remove_all_of(self.target, self.blockstore, self.headstore, gone).await?;
         for doc in wanted.into_values() {
             events.extend(self.build(db, doc).await?);
         }
@@ -363,14 +364,35 @@ fn doc_id_of(collection: &Collection, doc: &Document) -> Result<String, MergeErr
         .to_string())
 }
 
-async fn remove_all_of(
-    target: &ChunkCollection,
-    short_ids: Vec<u64>,
-) -> Result<Vec<Update>, MergeError> {
+// A parent delete ships only its own block; an edit's superseded chunk ships its delete.
+async fn purge_all_of(target: &ChunkCollection, short_ids: Vec<u64>) -> Result<(), MergeError> {
     for doc_short_id in short_ids {
         purge(target, doc_short_id).await.map_err(failed)?;
     }
-    Ok(Vec::new())
+    Ok(())
+}
+
+async fn remove_all_of(
+    target: &ChunkCollection,
+    blockstore: &NamespaceView,
+    headstore: &NamespaceView,
+    short_ids: Vec<u64>,
+) -> Result<Vec<Update>, MergeError> {
+    let mut events = Vec::new();
+    for doc_short_id in short_ids {
+        let removed = remove(target, blockstore, headstore, doc_short_id)
+            .await
+            .map_err(failed)?;
+        if let Some(removed) = removed {
+            events.push(merged_event(
+                &target.collection,
+                removed.doc_id.to_string(),
+                removed.block.cid,
+                removed.block.block,
+            ));
+        }
+    }
+    Ok(events)
 }
 
 // The same event a merged document gets, so subscribers here see the chunk.
