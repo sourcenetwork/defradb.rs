@@ -1468,6 +1468,7 @@ async fn a_waiting_clock_fetch_uses_the_configured_timeout() {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let blockstore = Arc::new(DefraBlockstore::new(store, true));
     let (root_cid, root_data, chain) = long_history(1);
+    let child_cid = chain[0].0;
     blockstore.put(&root_cid, &root_data).await.unwrap();
     let transport = TestTransport::new(blockstore.clone(), RapidHashMap::from_iter(chain));
     transport.set_drip_delay(Duration::from_secs(70));
@@ -1520,8 +1521,25 @@ async fn a_waiting_clock_fetch_uses_the_configured_timeout() {
     let started = crate::rt::time::Instant::now();
 
     let outcome = poll_fetch_dag(
-        transport,
+        transport.clone(),
         blockstore.clone(),
+        event_tx.clone(),
+        root_cid,
+        context.clone(),
+        DagFetchLimiter::new(2),
+        diagnostics(),
+    )
+    .await;
+
+    // The first reply outlasted the quantum. Its block survives the yield,
+    // so the next dispatch can finish the walk without another transfer.
+    assert_eq!(outcome, (FetchTaskEnd::Preempted, AttemptSample::Preempted));
+    assert!(started.elapsed() >= Duration::from_secs(70));
+    assert!(blockstore.has(&child_cid).await.unwrap());
+    let resumed = crate::rt::time::Instant::now();
+    let outcome = poll_fetch_dag(
+        transport,
+        blockstore,
         event_tx,
         root_cid,
         context,
@@ -1536,7 +1554,7 @@ async fn a_waiting_clock_fetch_uses_the_configured_timeout() {
         "{outcome:?} after {:?}: {event:?}",
         started.elapsed()
     );
-    assert!(started.elapsed() >= Duration::from_secs(70));
+    assert!(resumed.elapsed() < Duration::from_secs(70));
 }
 
 /// An attempt that stalls (no blocks served) must be retried after
