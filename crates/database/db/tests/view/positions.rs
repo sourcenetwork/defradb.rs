@@ -187,6 +187,7 @@ fn a_refresh_replaces_the_served_positions() {
             .unwrap();
         let after = serving(&db, &view).await;
         assert_ne!(before, after);
+        assert!(db.drain_view_sweep().await.unwrap() > 0);
         assert_eq!(
             keys_under(
                 &db,
