@@ -695,29 +695,33 @@ fn unmodeled_roots_are_refused_as_natively() {
             MockFetcher::new(),
             Arc::new(StaticCollectionProvider::new(vec![])),
         );
-        for (runner, other, message) in [
+        for (other, message) in [
             (
-                &empty,
                 "mutation B { __typename }",
                 "Schema is not configured for mutations.",
             ),
             (
-                &empty,
                 "query B { ...F } fragment F on Mutation { __typename }",
                 "Unknown type \"Mutation\"",
             ),
-            (
-                &runner(),
-                "subscription B { __typename }",
-                "Unknown field \"__typename\" on type \"Subscription\".",
-            ),
         ] {
             let query = format!("query A {{ __typename }} {other}");
-            let result = runner
+            let result = empty
                 .execute(QueryRequest::new(query).with_operation_name("A"))
                 .await;
             let error = &result.errors.first().expect("browser refusal").message;
             assert!(error.ends_with(message), "{result:?}");
+        }
+        for operation in ["A", "B"] {
+            let query = "query A { __typename } subscription B { __typename }";
+            let result = runner()
+                .execute(QueryRequest::new(query).with_operation_name(operation))
+                .await;
+            assert_eq!(result.errors.len(), 1, "{result:?}");
+            assert_eq!(
+                result.errors[0].message,
+                "Cannot query field \"__typename\" on type \"Subscription\"."
+            );
         }
         let result = runner()
             .execute(

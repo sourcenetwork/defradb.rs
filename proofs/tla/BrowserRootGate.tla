@@ -1,11 +1,12 @@
 ---------------------------- MODULE BrowserRootGate ----------------------------
 \* Story: a browser node validates a document that may hold a mutation or a
 \* subscription operation, selected or not. The native node builds its schema
-\* with a Mutation root only when a collection exists, and its Subscription
-\* root has no __typename field. The browser must never accept a document the
+\* with a Mutation root only when a collection exists. Both builds check
+\* subscription roots before operation selection. The browser must never accept a document the
 \* native node refuses for either reason.
 \* Rust: crates/engine/query/src/runner/introspection_disabled/document.rs validate,
 \* validate_selections; crates/engine/query/src/runner/introspection_disabled.rs needs_collections.
+\* Rust: crates/engine/query/src/query_parse/parser.rs check_subscription_roots.
 \* Each RED configuration removes one guard.
 CONSTANTS GateMutation, GateSubscriptionTypename, LoadCollections
 \* hasCollections: the node has a collection; mutation: the document holds a
@@ -25,8 +26,8 @@ Init == /\ hasCollections \in BOOLEAN
         /\ result = "pending"
 \* The browser answers by applying whichever guards are in place.
 Answer == /\ result = "pending"
-          /\ result' = IF mutation /\ ~Seen /\ GateMutation THEN "refused"
-                        ELSE IF subTypename /\ GateSubscriptionTypename THEN "refused"
+          /\ result' = IF subTypename /\ GateSubscriptionTypename THEN "refused"
+                        ELSE IF mutation /\ ~Seen /\ GateMutation THEN "refused"
                         ELSE "accepted"
           /\ UNCHANGED <<hasCollections, mutation, subTypename>>
 \* The document is answered once.

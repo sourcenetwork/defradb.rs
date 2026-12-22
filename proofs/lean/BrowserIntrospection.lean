@@ -324,7 +324,8 @@ def rootTypenameAccepted (root : Root) (hasCollections : Bool) : Bool :=
   | .query => true
   -- The Mutation root exists only when a collection does.
   | .mutation => hasCollections
-  -- The Subscription root never has `__typename`.
+  -- crates/engine/query/src/query_parse/parser.rs check_subscription_roots
+  -- rejects this field before either build selects an operation.
   | .subscription => false
 -- With no collections, a mutation is refused.
 theorem mutation_without_collections_refused (root : Root) (h : root = .mutation) :
