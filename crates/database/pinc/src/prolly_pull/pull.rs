@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 
+use cid::Cid;
 use p2p::message::{decode_signed, encode_signed, ProllyNodeReply, ProllyNodeRequest};
 use p2p::transport::{PeerAddr, PeerId};
 use prolly::{Difference, Hash, Progress, RemoteWalk, Store, Tree};
@@ -108,6 +109,40 @@ impl Pull {
         self.received
     }
 
+    /// Fetches the blocks `cids` names that are not tree nodes, by CID, on
+    /// the pull's stream: each page the peer sends is a run from the front of
+    /// what was asked. A block the peer does not serve is left out of what
+    /// this returns, never taken as an error; the caller checks each block
+    /// against its CID.
+    pub async fn fetch_blocks(&mut self, cids: Vec<Cid>) -> Result<Vec<(Cid, Vec<u8>)>> {
+        let mut wanted = VecDeque::from(cids);
+        let mut blocks = Vec::new();
+        while !wanted.is_empty() {
+            let asked: Vec<Cid> = wanted.iter().take(MAX_NODES_PER_REQUEST).copied().collect();
+            let count = asked.len();
+            let mut request = ProllyNodeRequest::new(asked);
+            self.signer.sign(&mut request)?;
+            write_frame(&mut self.send, &encode_signed(&request)?).await?;
+            let mut reply: ProllyNodeReply = self.answer().await?;
+            verify_signed(&self.peer, &mut reply).map_err(|error| self.unanswered(error))?;
+            if reply.nodes.len() > count {
+                return Err(self.unanswered("it sent more blocks than were asked for"));
+            }
+            if reply.nodes.is_empty() {
+                wanted.pop_front();
+                continue;
+            }
+            for (cid, bytes) in reply.nodes {
+                if wanted.front() != Some(&cid) {
+                    return Err(self.unanswered("it sent a block out of the order asked"));
+                }
+                wanted.pop_front();
+                blocks.push((cid, bytes.into_vec()));
+            }
+        }
+        Ok(blocks)
+    }
+
     async fn answer<M>(&mut self) -> Result<M>
     where
         M: p2p::message::SignedMessage,
@@ -186,14 +221,12 @@ where
     /// Adds differences to `out`, as [`RemoteWalk::advance`] does (`left` the
     /// local side, `right` the peer's), fetching the nodes it waits on, until
     /// `out` holds `page` of them or a slice of work is spent. Returns `true`
-    /// once every difference is out, after finishing the stream.
+    /// once every difference is out; the stream stays open for
+    /// [`fetch_blocks`](Self::fetch_blocks) until [`finish`](Self::finish).
     pub async fn next(&mut self, out: &mut Vec<Difference>, page: NonZeroUsize) -> Result<bool> {
         loop {
             match self.walk.advance(out, page).await? {
-                Progress::Done => {
-                    self.pull.send.finish().await?;
-                    return Ok(true);
-                }
+                Progress::Done => return Ok(true),
                 Progress::Page => return Ok(false),
                 Progress::Nodes => {
                     let wanted = self.walk.wants();
@@ -211,5 +244,16 @@ where
     /// How many of the peer's nodes the pull has taken.
     pub fn nodes_received(&self) -> usize {
         self.pull.received
+    }
+
+    /// Fetches the blocks `cids` names from the peer, on the pull's stream:
+    /// see [`Pull::fetch_blocks`].
+    pub async fn fetch_blocks(&mut self, cids: Vec<Cid>) -> Result<Vec<(Cid, Vec<u8>)>> {
+        self.pull.fetch_blocks(cids).await
+    }
+
+    /// Ends the pull, letting the peer go.
+    pub async fn finish(self) -> Result<()> {
+        self.pull.finish().await
     }
 }

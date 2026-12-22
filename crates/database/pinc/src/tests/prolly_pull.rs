@@ -196,7 +196,9 @@ async fn pull(
         .await
         .unwrap()
     {}
-    (out, walk.nodes_received())
+    let received = walk.nodes_received();
+    walk.finish().await.unwrap();
+    (out, received)
 }
 
 #[test]
