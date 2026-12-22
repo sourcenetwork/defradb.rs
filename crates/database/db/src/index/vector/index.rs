@@ -10,6 +10,7 @@ use schema::{IndexDescription, VectorAlgorithm, VectorIndexDescription};
 use storage::corekv::ReaderWriter;
 use storage::index::CollectionIndex;
 
+use super::documents::VectorField;
 use super::engine::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
 use super::engine::diskann::{CodeCache, CodeCaches, DiskAnn, DiskAnnParams, MergePlan};
 use super::engine::dispatch::Engine;
@@ -22,6 +23,7 @@ use super::params::Params;
 use super::pending::{self, Backlog, PendingEntry, PendingOp};
 use super::store::KvNodeStore;
 use super::store::{NodeId, VectorNodeStore};
+use crate::collection::Collection;
 use crate::index::error::{Error, Result};
 use defra_core::vector::Element;
 use defra_core::vector::Metric;
@@ -60,6 +62,10 @@ pub struct VectorIndex {
     /// Whether this index takes a peer's writes: a replicated write always
     /// lands, so a positive `pendingLimit` does not refuse it.
     replicated: bool,
+    /// Where a trained DiskANN index reads its full vectors from: the document
+    /// each node indexes. `None` until a caller that has the collection hands
+    /// it over, and for every other kind.
+    vector_field: Option<VectorField>,
 }
 
 /// Removes every stored key of vector index `index_id` over
@@ -162,6 +168,7 @@ impl VectorIndex {
             backlog: None,
             owed: Arc::default(),
             replicated: false,
+            vector_field: None,
         })
     }
 
@@ -175,12 +182,40 @@ impl VectorIndex {
         self
     }
 
+    /// Lets a trained DiskANN index read each node's full vector from the
+    /// document it indexes rather than from the node's own value.
+    ///
+    /// Only a caller holding the collection knows where its documents are, so
+    /// an index built without this keeps its vectors in its nodes. Any other
+    /// kind is unchanged.
+    pub fn reading_documents(mut self, field: Option<VectorField>) -> Self {
+        if self.vector.algorithm == VectorAlgorithm::DiskAnn {
+            self.vector_field = field;
+        }
+        self
+    }
+
+    /// [`reading_documents`](Self::reading_documents) with the collection the
+    /// documents are in: how every site that has one opens the index.
+    pub fn over_collection(self, collection: &Collection) -> Self {
+        let field = VectorField::on(collection, &self.desc);
+        self.reading_documents(field)
+    }
+
     /// Lets a DiskANN index's writes share this node's copy of its quantizer
     /// rather than rebuild it from the stored codebooks on every transaction.
     /// Any other index is unchanged.
     pub fn share_quantizer(&mut self, caches: &CodeCaches) {
         if self.vector.algorithm == VectorAlgorithm::DiskAnn {
             self.shared = Some(caches.get(self.collection_short_id, self.desc.id));
+        }
+    }
+
+    /// Says where a trained DiskANN index reads its full vectors from, for a
+    /// caller that had the collection after the index was built.
+    pub fn set_vector_field(&mut self, field: VectorField) {
+        if self.vector.algorithm == VectorAlgorithm::DiskAnn {
+            self.vector_field = Some(field);
         }
     }
 
@@ -379,8 +414,10 @@ impl VectorIndex {
     }
 
     fn diskann<'txn>(&self, txn: &'txn mut dyn ReaderWriter) -> Result<DiskAnn<KvNodeStore<'txn>>> {
-        let store = KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH);
-        DiskAnn::try_new(store, self.metric, self.diskann, self.seed)
+        // `store` rather than a fresh store: a trained index reads a node's
+        // vector from its document, and a merge that encoded an empty one
+        // would write edges no search could rank.
+        DiskAnn::try_new(self.store(txn), self.metric, self.diskann, self.seed)
     }
 
     /// The vector a document contributes, if any.

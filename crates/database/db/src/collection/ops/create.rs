@@ -286,7 +286,12 @@ impl crate::database::DB {
         }
 
         // Add to transaction's cache
-        txn.cache_collection(Collection::new(schema.clone(), txn.crdts().clone()));
+        // A collection created now has no history for a lens to be in; one
+        // with no `CodesOnly` index is not asked.
+        txn.cache_collection(
+            Collection::new(schema.clone(), txn.crdts().clone())
+                .with_lens_in_history(schema.has_codes_only_index().then_some(false)),
+        );
         txn.mark_collection_created(&schema);
 
         tracing::info!(

@@ -171,6 +171,15 @@ impl IndexDescription {
         }
     }
 
+    /// Whether this is a DiskANN index that keeps no copy of a vector in its
+    /// nodes once trained (`CodesOnly`).
+    pub fn is_codes_only(&self) -> bool {
+        self.vector().is_some_and(|vector| {
+            vector.algorithm == VectorAlgorithm::DiskAnn
+                && vector.diskann.is_some_and(|diskann| diskann.codes_only)
+        })
+    }
+
     /// Whether this index is a vector index.
     pub fn is_vector(&self) -> bool {
         self.vector().is_some()
@@ -711,6 +720,22 @@ pub struct DiskAnnParams {
     /// vector.
     #[serde(rename = "ResidentCodes", default)]
     pub resident_codes: bool,
+    /// Keep no copy of a vector in the index once it is trained: a node is an
+    /// id and a tombstone, and a search re-ranks its final candidates by the
+    /// vector read from the document. The index is smaller by the width of
+    /// one vector per document, and a search reads a document for each
+    /// candidate it re-ranks.
+    ///
+    /// An index cannot change this after it is created, as it cannot change
+    /// any other of its parameters. Left out of a stored definition while it
+    /// is false, so a definition written before the option existed reads, and
+    /// is written back, as it was.
+    #[serde(rename = "CodesOnly", default, skip_serializing_if = "is_false")]
+    pub codes_only: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_diskann_r() -> u32 {
@@ -743,6 +768,7 @@ impl Default for DiskAnnParams {
             m: 0,
             sample_bytes: default_diskann_sample_bytes(),
             resident_codes: false,
+            codes_only: false,
         }
     }
 }
