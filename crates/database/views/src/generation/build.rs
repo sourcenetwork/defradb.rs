@@ -250,16 +250,36 @@ pub fn owes_build(record: &GenerationRecord, version_id: &str, after_restart: bo
             .is_none_or(|serving| serving.version_id != version_id)
 }
 
+/// The role a node that lacks a source of a view takes for it, from its
+/// record: a node that served or is building a rebuild of the view keeps
+/// maintaining it, so that build fails on the missing source as it did
+/// before view sync; any other node is a view-only peer for it.
+pub fn role_without_sources(record: &GenerationRecord) -> ViewRole {
+    let rebuilt = [&record.serving, &record.building]
+        .into_iter()
+        .flatten()
+        .any(|generation| generation.role == ViewRole::Maintains);
+    if rebuilt {
+        ViewRole::Maintains
+    } else {
+        ViewRole::ViewOnly
+    }
+}
+
 /// Truncates the view: it serves `generation`, new and empty, at once, is
 /// marked truncated until a build completes, and a running build is
 /// abandoned (`defra.view.truncate.view`). The caller removes the rows of
-/// every older generation.
+/// every older generation. The new generation keeps the role of the one it
+/// replaces, so a view-only peer stays one.
 pub async fn truncate(
     headstore: &NamespaceView,
     view: u32,
-    generation: Generation,
+    mut generation: Generation,
     on_demand: bool,
 ) -> Result<()> {
+    if let Some(served) = read_record(headstore, view).await?.serving {
+        generation.role = served.role;
+    }
     let record = GenerationRecord {
         serving: Some(generation),
         building: None,
