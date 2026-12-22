@@ -41,13 +41,22 @@ The Rust this models. Existing: the lens node that runs a view's lens,
 key, `crates/engine/query/src/plan/groupby/node.rs` (`generate_key`). The
 lens half (#4695): `crates/foundation/lens/src/shared_state.rs`
 (`SharedState`, `Net` and `seq` as here, `net_shared_state` as `netScope`,
-`pipeline_scope`), the `shared_state` export read in
-`crates/foundation/lens/src/engine/call/declare.rs` (`declare`), and checked
-at `AddView` in `crates/database/db/src/view/lens_scope.rs`
-(`DB::check_view_lens_scopes`). Planned (#3647, #3650): the query scope
-derived in `crates/database/db/src/view/` (planned `query_scope`), and the
-group kind on the input group header (planned `GroupKind`, owned by the block
-model, `ViewBlockEncoding.lean`).
+`pipeline_scope`), and the `shared_state` export read in
+`crates/foundation/lens/src/engine/call/declare.rs` (`declare`). The view's
+scope (#4698), from its definition alone: `Shape`, `Query` and `derive` are
+`QueryShape`, `QueryScope` and `QueryShape::scope` in
+`crates/database/views/src/grouping/query_shape.rs`, which reads the shape
+(`QueryShape::of`); `Kind` and `combine` are `ViewScope` and `combine` in
+`crates/database/views/src/grouping/mod.rs`, and `viewKind` is `scope_of`
+there. The lens's net scope is read by `lens_scope` and checked at `AddView`
+by `check_view_lenses` (`crates/database/views/src/grouping/lens_scope.rs`),
+which `DB::check_view_lens_scopes` runs in the view's transaction
+(`crates/database/db/src/view/lens_scope.rs`), and on a definition received
+from a peer by `read_received_view` (the same file), which
+`crates/surfaces/p2p-adapter/src/transport_version_syncer.rs`
+(`read_received_view_scope`) calls once the lens is local. `Kind` maps to
+the input group header's `GroupKind` (owned by the block model,
+`ViewBlockEncoding.lean`), whose `Source` is `sourceDocument` here.
 -/
 
 namespace ViewInputScope

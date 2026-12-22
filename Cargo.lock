@@ -11501,6 +11501,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "datastore",
+ "futures",
  "lens",
  "query",
  "rapidhash",
@@ -11508,6 +11509,7 @@ dependencies = [
  "serde_json",
  "storage",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

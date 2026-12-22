@@ -219,6 +219,38 @@ async fn sync_lens(
     Ok(())
 }
 
+/// Reads the scope of a received view definition once its lens is local, so
+/// each lens module's `shared_state` declaration is read on receipt as at
+/// `AddView` (`defra.view.grouping.lens_scope`). The definition is already
+/// merged: a lens it cannot read is reported, not refused.
+async fn read_received_view_scope(
+    db: &db::DB,
+    version_cid: cid::Cid,
+    payload: &defra_core::block_delta::CollectionDefinitionDeltaPayload,
+) {
+    let Some(select) = &payload.query_select else {
+        return;
+    };
+    let name = payload
+        .name
+        .clone()
+        .unwrap_or_else(|| version_cid.to_string());
+    let query = match serde_json::from_slice::<serde_json::Value>(select) {
+        Ok(query) => query,
+        Err(error) => {
+            tracing::warn!(view = %name, error = %error, "received view query is not JSON");
+            return;
+        }
+    };
+    let transform = payload.query_transform.map(|cid| cid.to_string());
+    if let Err(error) = db
+        .read_received_view_scope(&name, &query, transform.as_deref())
+        .await
+    {
+        tracing::warn!(view = %name, error = %error, "received view scope could not be read");
+    }
+}
+
 #[async_trait]
 impl TransportVersionSyncer for DbTransportVersionSyncer {
     async fn sync_versions(
@@ -385,6 +417,7 @@ impl DbTransportVersionSyncer {
 
             if let Ok(block) = defra_core::Block::from_dag_cbor(&block_data) {
                 if let defra_core::CrdtDelta::CollectionDefinition(ref payload) = block.delta {
+                    let mut lens_local = true;
                     if let Some(ref transform_cid) = payload.query_transform {
                         if let Err(error) = sync_lens(
                             transform_cid,
@@ -395,8 +428,12 @@ impl DbTransportVersionSyncer {
                         )
                         .await
                         {
+                            lens_local = false;
                             tracing::warn!(error = %error, "lens sync failed");
                         }
+                    }
+                    if lens_local {
+                        read_received_view_scope(&self.db, version_cid, payload).await;
                     }
                 }
             }
