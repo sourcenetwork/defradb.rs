@@ -1,6 +1,7 @@
 //! Views: adding, refreshing and collecting them, and the materialized-view
 //! refresh itself.
 
+pub(crate) mod builds;
 #[cfg(test)]
 mod cache_replace;
 mod client;
@@ -9,5 +10,6 @@ mod member_heads;
 pub(crate) mod ops;
 mod output;
 mod paged;
+pub(crate) mod sweep;
 
 pub use client::ViewError;

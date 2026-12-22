@@ -26,7 +26,7 @@ use defra_perf::emit::{Family, Group, Row};
 use defra_perf::measure::{per_op, reset, taken, CountingAllocator};
 use document::{Document, NormalValue};
 use query::mutator::DocMutator;
-use query::DocFetcher;
+use query::{DocFetcher, QueryExecutor, QueryRequest, QueryRunner};
 use schema::CollectionVersion;
 use storage::RegolithStore;
 
@@ -38,6 +38,8 @@ static ALLOC: CountingAllocator<mimalloc::MiMalloc> = CountingAllocator(mimalloc
 const COLLECTION: &str = "Users";
 const FIELDS: usize = 16;
 const OPS: u64 = 200;
+/// Queries of the stored view, each reading every row it serves.
+const VIEW_QUERIES: u64 = 20;
 /// How many collections one transaction loads into its catalog, per row. A
 /// load that copied the whole catalog would grow with this; one that does not
 /// stays flat across the rows.
@@ -124,6 +126,36 @@ fn main() {
             for doc_id in &seeded {
                 rt.block_on(fetcher.get_by_ids(COLLECTION, std::slice::from_ref(doc_id)))
                     .expect("the read to succeed");
+            }
+        }),
+    ));
+
+    // A stored view over every document the rows above wrote, read whole by
+    // each query: a page at a time from the generation it serves.
+    let context = defra_core::RequestContext::ambient();
+    let registry = Arc::new(db::DbTransactionRegistry::new(db.clone()));
+    rt.block_on(registry.add_view(
+        &context,
+        &format!("{COLLECTION} {{ field_0 field_1 }}"),
+        "type UsersView @storage(mode: Materialized) { field_0: String field_1: String }",
+        None,
+        query::QueryLimits::default(),
+    ))
+    .expect("the view");
+    let runner = QueryRunner::with_arc_registry_and_provider(
+        db::LensedAutoCommitFetcher::new(db.clone()),
+        db::DbCollectionProvider::new_arc(db.clone()),
+        registry,
+    );
+    let view_rows = 2 * OPS;
+    group = group.row(Row::new(
+        format!("stored view query, {view_rows} rows"),
+        per_op(VIEW_QUERIES, || {
+            for _ in 0..VIEW_QUERIES {
+                let response = rt.block_on(
+                    runner.execute(QueryRequest::new("query { UsersView { field_0 field_1 } }")),
+                );
+                assert!(response.errors.is_empty(), "{:?}", response.errors);
             }
         }),
     ));

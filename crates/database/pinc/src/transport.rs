@@ -112,9 +112,16 @@ impl PincTransport {
         .await
     }
 
-    /// How many of this node's publishes never reached its hubs.
+    /// The publishes of this node that failed where no caller heard of it
+    /// (hub or direct), were refused, or were retried.
     pub fn publish_stats(&self) -> PublishStats {
         self.publishes.snapshot()
+    }
+
+    /// Signs messages as this node, with the identity its connections
+    /// authenticate.
+    pub fn message_signer(&self) -> crate::MessageSigner {
+        crate::MessageSigner::new(self.identity.clone())
     }
 
     /// Open a stream for `protocol` to `peer_id`, dialing `addrs` if the two

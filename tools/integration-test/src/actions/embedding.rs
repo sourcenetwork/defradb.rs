@@ -67,6 +67,8 @@ struct Model {
     limits: Atom<Vec<(String, u32, bool, bool)>>,
     /// The model names that answer every request with a server error.
     failing: Atom<Vec<String>>,
+    /// The model names that answer every text with this vector.
+    fixed: Atom<Vec<(String, Vec<f64>)>>,
     /// The model names that answer each request only after this many ms.
     delays: Atom<Vec<(String, u64)>>,
     runs: AtomicU64,
@@ -90,6 +92,7 @@ fn model() -> &'static Model {
             refused: Atom::new(Vec::new()),
             limits: Atom::new(Vec::new()),
             failing: Atom::new(Vec::new()),
+            fixed: Atom::new(Vec::new()),
             delays: Atom::new(Vec::new()),
             runs: AtomicU64::new(0),
         }
@@ -260,11 +263,20 @@ fn answer(mut stream: TcpStream) {
         embedded.push((name.clone(), texts.clone()));
         embedded
     });
+    let fixed = model()
+        .fixed
+        .load_clone()
+        .into_iter()
+        .find(|(seen, _)| *seen == name)
+        .map(|(_, vector)| vector);
     let data: Vec<Value> = texts
         .iter()
         .enumerate()
         .map(|(index, text)| {
-            let embedding: Vec<f64> = embedding_of(text).iter().map(|v| v + shift).collect();
+            let embedding: Vec<f64> = match &fixed {
+                Some(vector) => vector.clone(),
+                None => embedding_of(text).iter().map(|v| v + shift).collect(),
+            };
             json!({ "index": index, "embedding": embedding })
         })
         .collect();
@@ -281,10 +293,10 @@ fn answer(mut stream: TcpStream) {
             // Ollama's answer is normalized, so it may not be all zeros: a
             // text naming neither word answers its length instead.
             let counted = prompt_embedding_of(text);
-            let embedding: Vec<f64> = if counted.iter().all(|v| *v == 0.0) {
-                vec![1.0, text.len() as f64]
-            } else {
-                counted.iter().map(|v| v + shift).collect()
+            let embedding: Vec<f64> = match &fixed {
+                Some(vector) => vector.clone(),
+                None if counted.iter().all(|v| *v == 0.0) => vec![1.0, text.len() as f64],
+                None => counted.iter().map(|v| v + shift).collect(),
             };
             json!({ "embedding": embedding })
         }
@@ -317,7 +329,8 @@ fn decimal_with_commas(value: u32) -> String {
 /// more tokens, a token being a character, naming the limit, and report the
 /// limit in its metadata;
 /// `unreportedLimit` refuses the same way but reports no metadata limit;
-/// `refusalNamesLimit` makes that refusal name the limit.
+/// `refusalNamesLimit` makes that refusal name the limit; `fixedVector`
+/// replaces the counted words as the vector the model answers for every text.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmbeddingModel {
@@ -336,6 +349,9 @@ pub struct EmbeddingModel {
     /// Answer each request of this model only after this many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_ms: Option<u64>,
+    /// Answer every text with this vector instead of counting the model's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_vector: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_max_batch: Option<usize>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -410,6 +426,17 @@ impl Op for EmbeddingModel {
                     .collect();
                 limits.push((name.clone(), limit, reported, names_limit));
                 limits
+            });
+        }
+        if let Some(vector) = &self.fixed_vector {
+            model.fixed.rcu(|rules| {
+                let mut rules: Vec<(String, Vec<f64>)> = rules
+                    .iter()
+                    .filter(|(seen, _)| *seen != name)
+                    .cloned()
+                    .collect();
+                rules.push((name.clone(), vector.clone()));
+                rules
             });
         }
         if let Some(ms) = self.delay_ms {

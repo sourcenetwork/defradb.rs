@@ -202,13 +202,8 @@ impl crate::database::DB {
             .transact_db_with_txn(move |txn| {
                 let build = build.clone();
                 Box::pin(async move {
-                    generation::fail_build(
-                        &txn.headstore()?,
-                        &txn.datastore()?,
-                        build.view.root_id,
-                        build.generation,
-                    )
-                    .await?;
+                    generation::fail_build(&txn.headstore()?, build.view.root_id, build.generation)
+                        .await?;
                     Ok::<_, Error>(())
                 })
             })
@@ -216,6 +211,7 @@ impl crate::database::DB {
         if let Err(error) = result {
             tracing::warn!(%error, "a failed view build could not be ended");
         }
+        self.sweep_view_generations();
     }
 
     /// Switches every view to its built generation, fenced to the action
@@ -226,48 +222,50 @@ impl crate::database::DB {
         actions: Arc<Vec<ActionExecutionLease>>,
     ) -> Result<()> {
         let db = self.clone();
-        self.transact_db_with_txn(move |txn| {
-            let db = db.clone();
-            let builds = builds.clone();
-            let actions = actions.clone();
-            Box::pin(async move {
-                let headstore = txn.headstore()?;
-                let datastore = txn.datastore()?;
-                for build in builds.iter() {
-                    let view = &build.view;
-                    let action = actions
-                        .iter()
-                        .find(|action| action.collection_id() == view.collection_id.as_str())
-                        .expect("claimed view has its action");
-                    if !action
-                        .owns_view_refresh(&txn.systemstore()?, view.root_id, &view.version_id)
-                        .await?
-                    {
-                        return Err(Error::CollectionVersionNotFound(view.version_id.clone()));
-                    }
-                    generation::complete_build(
-                        &headstore,
-                        &datastore,
-                        view.root_id,
-                        &view.name,
-                        build.generation,
-                    )
-                    .await?;
-                }
-                for action in actions.iter() {
-                    db.stage_action_completion(&txn.systemstore()?, action)
-                        .await?;
-                }
-                if !actions.is_empty() {
-                    txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-                        for action in actions.iter() {
-                            db.publish_completed_action(action);
+        let switched = self
+            .transact_db_with_txn(move |txn| {
+                let db = db.clone();
+                let builds = builds.clone();
+                let actions = actions.clone();
+                Box::pin(async move {
+                    let headstore = txn.headstore()?;
+                    for build in builds.iter() {
+                        let view = &build.view;
+                        let action = actions
+                            .iter()
+                            .find(|action| action.collection_id() == view.collection_id.as_str())
+                            .expect("claimed view has its action");
+                        if !action
+                            .owns_view_refresh(&txn.systemstore()?, view.root_id, &view.version_id)
+                            .await?
+                        {
+                            return Err(Error::CollectionVersionNotFound(view.version_id.clone()));
                         }
-                    })))?;
-                }
-                Ok::<_, Error>(())
+                        generation::complete_build(
+                            &headstore,
+                            view.root_id,
+                            &view.name,
+                            build.generation,
+                        )
+                        .await?;
+                    }
+                    for action in actions.iter() {
+                        db.stage_action_completion(&txn.systemstore()?, action)
+                            .await?;
+                    }
+                    if !actions.is_empty() {
+                        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                            for action in actions.iter() {
+                                db.publish_completed_action(action);
+                            }
+                        })))?;
+                    }
+                    Ok::<_, Error>(())
+                })
             })
-        })
-        .await
+            .await;
+        // Switched or abandoned, a generation is left that nothing serves.
+        self.sweep_view_generations();
+        switched
     }
 }

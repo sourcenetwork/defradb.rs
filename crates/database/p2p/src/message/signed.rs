@@ -1,0 +1,55 @@
+//! Messages whose signature is required: each is a DAG-CBOR map carrying its
+//! sender's peer ID under `SenderID`, its public key under `Pubkey`, and
+//! under `Signature` a signature by that key over the message's bytes written
+//! with the signature empty (`proofs/lean/ViewSyncMessages.lean` `Signer`).
+//!
+//! Unlike `PushLogRequest`'s, the signature is never optional: a receiver
+//! takes one of these whose `Signature` is missing or empty, or does not
+//! verify, as never received (`defra.view.sync.messages_signed`).
+
+use serde::{de::DeserializeOwned, Serialize};
+
+use crate::error::{Error, Result};
+
+/// A message that carries its signer's three fields.
+pub trait SignedMessage: Serialize + DeserializeOwned {
+    /// The sender's peer ID.
+    fn sender_id(&self) -> &str;
+    /// The sender's public key.
+    fn pubkey(&self) -> &[u8];
+    /// The signature; empty while the message is being signed or checked.
+    fn signature(&self) -> &[u8];
+    /// Sets the three fields.
+    fn set_signer(&mut self, sender_id: String, pubkey: Vec<u8>, signature: Vec<u8>);
+    /// Replaces the signature, returning the one it held.
+    fn replace_signature(&mut self, signature: Vec<u8>) -> Vec<u8>;
+}
+
+/// The message's DAG-CBOR bytes: CIDs as tag 42, map keys in the order the
+/// message declares them, which each message declares canonically.
+pub fn encode_signed<M>(message: &M) -> Result<Vec<u8>>
+where
+    M: SignedMessage,
+{
+    serde_ipld_dagcbor::to_vec(message).map_err(|error| Error::Codec(error.to_string()))
+}
+
+/// Reads a message from its DAG-CBOR bytes, refusing bytes after it.
+pub fn decode_signed<M>(bytes: &[u8]) -> Result<M>
+where
+    M: SignedMessage,
+{
+    serde_ipld_dagcbor::from_slice(bytes).map_err(|error| Error::Codec(error.to_string()))
+}
+
+/// The bytes a signature covers: the message written with its signature
+/// empty.
+pub fn signing_bytes<M>(message: &mut M) -> Result<Vec<u8>>
+where
+    M: SignedMessage,
+{
+    let signature = message.replace_signature(Vec::new());
+    let bytes = encode_signed(message);
+    message.replace_signature(signature);
+    bytes
+}

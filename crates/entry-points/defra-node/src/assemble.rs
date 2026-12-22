@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use regolith::sync::Notify;
+use regolith::sync::{Notify, OnceCell};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::background_tasks::BackgroundTasks;
@@ -113,6 +113,7 @@ where
         query_limits,
         max_txn_retries,
         deferred_index_sweep,
+        vector_index_sweep,
         chunk_size,
         vector_memory_budget,
         node_acp_enabled,
@@ -124,6 +125,7 @@ where
         compiled_queries: _,
         compiled_query_cache_bytes: _,
         compiled_query_sharing: _,
+        compiled_query_gate: _,
         replication_filter,
         index_build_gate,
         action_start_gate,
@@ -210,6 +212,9 @@ where
     }
     if let Some(every) = deferred_index_sweep {
         db_options = db_options.with_deferred_index_sweep(every);
+    }
+    if let Some(every) = vector_index_sweep {
+        db_options = db_options.with_vector_index_sweep(every);
     }
     if let Some(size) = chunk_size {
         db_options = db_options.with_chunk_size(size);
@@ -704,6 +709,7 @@ where
     // Started once nothing else can fail, as the background tasks are: a
     // resumed build holds the database until it stops.
     database.start_resumed_index_backfills();
+    database.start_owed_view_builds();
 
     #[cfg(feature = "p2p")]
     let mut application_topics = None;
@@ -782,6 +788,7 @@ where
         wipe_target: extras.wipe_target,
         shutdown_started: AtomicBool::new(false),
         shutdown_finished: AtomicBool::new(false),
+        shutdown_failure: OnceCell::new(),
         shutdown_notify: Notify::new(),
         #[cfg(feature = "otel")]
         telemetry: crate::single_slot(extras.telemetry),
