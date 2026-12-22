@@ -514,12 +514,12 @@ pub struct DB {
     pub(crate) view_acp_cleanup_events: HopscotchMap<String, Arc<ViewAcpCleanupClaim>, RandomState>,
     /// The view builds that run or wait in this process.
     pub(crate) view_builds: Arc<views::queue::BuildQueue>,
-    /// Each view's last seen cause not to sync, so becoming ineligible logs once.
-    pub(crate) view_sync_watch: views::eligibility::SyncWatch,
-    /// What sends the view versions this node writes, once the network edge
-    /// has set it.
-    pub(crate) view_version_sender:
-        regolith::sync::Atom<Option<Arc<dyn crate::view::ViewVersionSender>>>,
+    /// The refreshes waiting on view-only peers' switches in this process.
+    pub(crate) view_switches: Arc<views::switch_wait::SwitchWaits>,
+    /// What runs switches' pulls, once the network edge has set it. Held
+    /// weakly: the driver holds the database, and its owner, the peer, ends it.
+    pub(crate) view_switch_driver:
+        regolith::sync::Atom<Option<std::sync::Weak<dyn crate::view::ViewSwitchDriver>>>,
     /// Names one live ACP cleanup so stale durable claims cannot be mistaken
     /// for it.
     replication_runtime: Arc<replication::ReplicationRuntime>,

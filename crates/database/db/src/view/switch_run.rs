@@ -44,18 +44,25 @@ pub struct RunningSwitch {
 
 impl DB {
     /// Sets what runs switches' pulls, and tells it of every switch that
-    /// runs already: one a restart interrupted, or one started before it was set.
-    pub async fn set_view_switch_driver(&self, driver: Arc<dyn ViewSwitchDriver>) -> Result<()> {
-        self.view_switch_driver.store(Some(Arc::clone(&driver)));
+    /// runs already: one a restart interrupted, or one started before it was
+    /// set. The database holds it weakly, as it holds the database: the
+    /// caller keeps it alive for as long as it is to run switches.
+    pub async fn set_view_switch_driver(&self, driver: &Arc<dyn ViewSwitchDriver>) -> Result<()> {
+        self.view_switch_driver.store(Some(Arc::downgrade(driver)));
         for switch in self.running_view_switches().await? {
             driver.switch_started(switch.view);
         }
         Ok(())
     }
 
-    /// Tells the switch driver, if one is set, that a switch of `view` runs.
+    /// Tells the switch driver, if one is set and alive, that a switch of
+    /// `view` runs.
     pub(super) fn drive_view_switch(&self, view: u32) {
-        if let Some(driver) = self.view_switch_driver.load_clone() {
+        if let Some(driver) = self
+            .view_switch_driver
+            .load_clone()
+            .and_then(|driver| driver.upgrade())
+        {
             driver.switch_started(view);
         }
     }
