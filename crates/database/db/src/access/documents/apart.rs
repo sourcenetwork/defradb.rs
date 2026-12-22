@@ -39,6 +39,22 @@ pub(crate) async fn keep(
         .map_err(store)
 }
 
+/// Whether the block `cid` of the document `doc_short_id` is kept apart: it
+/// is held, so a peer sending it again adds nothing. Only a change of the
+/// policy's records changes its verdict, and each owes the document a
+/// judgement.
+pub(crate) async fn is_kept_apart(
+    systemstore: &datastore::NamespaceView,
+    doc_short_id: u64,
+    cid: &Cid,
+) -> Result<bool> {
+    Ok(systemstore
+        .get_parts(&keys::apart(doc_short_id, cid), &[])
+        .await
+        .map_err(store)?
+        .is_some())
+}
+
 /// The blocks of the document `doc_short_id` kept apart.
 pub(crate) async fn kept_apart(
     systemstore: &datastore::NamespaceView,
@@ -182,6 +198,14 @@ pub(crate) async fn align(
         return Ok(());
     }
     let held = held(stores, policy_id, doc_id).await?;
+    // A block kept apart that counts again was never a head of the fields
+    // it writes either: those fields follow it too.
+    let returning: BTreeSet<String> = apart
+        .iter()
+        .filter(|cid| !refused.contains(*cid))
+        .filter_map(|cid| held.get(cid))
+        .flat_map(|block| block.fields.iter().map(|(field, _, _)| field.clone()))
+        .collect();
     let mut dags: BTreeMap<String, Dag> = BTreeMap::new();
     for (cid, block) in &held {
         let counted = !refused.contains(cid);
@@ -201,7 +225,7 @@ pub(crate) async fn align(
     let set = heads::load(&headstore, doc_short_id).await?;
     let mut write = Write::default();
     for (field, dag) in &dags {
-        if field != "C" && !dag.touched() {
+        if field != "C" && !dag.touched() && !returning.contains(field) {
             continue;
         }
         let wanted = dag.heads();

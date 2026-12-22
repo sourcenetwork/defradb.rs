@@ -70,7 +70,7 @@ async fn owners_stamp(peer: &Peer, history: &History, b1: &Cid) -> (Cid, Vec<u8>
     peer.empty_block(1, 3, &[*b1], &[history.r1.0]).await
 }
 
-async fn merge(peer: &Peer, cid: &Cid, bytes: &[u8], doc: &str, byte: u8) {
+pub(super) async fn merge(peer: &Peer, cid: &Cid, bytes: &[u8], doc: &str, byte: u8) {
     match peer.merge(cid, bytes, doc, byte).await {
         MergeOutcome::Skipped { .. } => {}
         merged => assert!(merged.is_merged(), "{merged:?}"),
@@ -78,7 +78,7 @@ async fn merge(peer: &Peer, cid: &Cid, bytes: &[u8], doc: &str, byte: u8) {
 }
 
 /// What a node shows of the log and the document.
-async fn shown(peer: &Peer, doc: &str) -> Value {
+pub(super) async fn shown(peer: &Peer, doc: &str) -> Value {
     let node = &peer.node;
     let ambient = RequestContext::default();
     let mut operations: Vec<Value> = node

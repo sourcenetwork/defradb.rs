@@ -18,7 +18,7 @@ use storage::RegolithStore;
 
 use super::policy_store::{key, signed_by};
 
-const POLICY: &str = r#"
+pub(super) const POLICY: &str = r#"
 name: shared
 resources:
   - name: doc

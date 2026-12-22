@@ -12,6 +12,7 @@ mod documents;
 mod exchange;
 mod finalize;
 mod fork;
+mod fork_counts_again;
 mod key_binding;
 mod nac_toggle_race;
 mod order;
