@@ -281,71 +281,72 @@ async fn local_delete(by_batch: bool) {
             db.delete_collection("User").await
         }
     };
-    {
-        let db = database_with(true, true).await;
-        let created = document(&db, true).await;
-        let before = held(&db).await;
-        without_deny_markers(&db, &before).await;
-        let short_id = db
-            .get_collection("User")
-            .unwrap()
-            .unwrap()
-            .schema()
-            .resolved_root_id();
-        let error = delete(db.clone()).await.unwrap_err().to_string();
-        assert!(
-            error.contains("cannot delete a collection that has documents"),
-            "{error}"
-        );
-        db.purge_by_doc_ids("User", &[created.doc_id], None)
-            .await
-            .unwrap();
-        assert!(
-            !held(&db).await.is_empty(),
-            "purge leaves history the delete must remove"
-        );
-        delete(db.clone()).await.unwrap();
-        assert!(held(&db).await.is_empty());
-        {
-            use storage::corekv::Key as _;
-            let txn = db.new_txn(true).await.unwrap();
-            let systemstore = txn.systemstore().unwrap();
-            for (cid, _) in &before {
-                assert!(
-                    db::block::attribution::is_denied(&systemstore, cid)
-                        .await
-                        .unwrap(),
-                    "deleted history {cid} is denied"
-                );
-            }
-            assert!(
-                txn.headstore()
-                    .unwrap()
-                    .get(&storage::keys::HeadstoreColSetKey::new(short_id).bytes())
-                    .await
-                    .unwrap()
-                    .is_none(),
-                "the collection head set is gone"
-            );
-        }
-        let cids: Vec<_> = before.iter().map(|(cid, _)| *cid).collect();
-        fetch(db.clone(), AccessMode::Open, &cids, false).await;
-        db.add_collection(
-            &RequestContext::ambient(),
-            "type User @local @branchable { name: String frozen: String @immutable }",
-        )
+    let db = database_with(true, true).await;
+    let created = document(&db, true).await;
+    let before = held(&db).await;
+    without_deny_markers(&db, &before).await;
+    let short_id = db
+        .get_collection("User")
+        .unwrap()
+        .unwrap()
+        .schema()
+        .resolved_root_id();
+    let error = delete(db.clone()).await.unwrap_err().to_string();
+    assert!(
+        error.contains("cannot delete a collection that has documents"),
+        "{error}"
+    );
+    db.purge_by_doc_ids("User", &[created.doc_id], None)
         .await
         .unwrap();
-        document(&db, true).await;
-        let blockstore = DefraBlockstore::new(db.store().clone(), false);
-        for (_, data) in held(&db).await {
-            if let Ok(block) = Block::from_dag_cbor(&data) {
-                for head in block.heads.into_iter().flatten() {
-                    assert!(
-                        blockstore.get(&head).await.unwrap().is_some(),
-                        "recreated history names missing head {head}"
-                    );
-                }
+    let kept = held(&db).await;
+    assert!(
+        !kept.is_empty(),
+        "purge leaves history the delete must remove"
+    );
+    // The purge marked this history too, so only the delete can mark it now.
+    without_deny_markers(&db, &kept).await;
+    delete(db.clone()).await.unwrap();
+    assert!(held(&db).await.is_empty());
+    {
+        use storage::corekv::Key as _;
+        let txn = db.new_txn(true).await.unwrap();
+        let systemstore = txn.systemstore().unwrap();
+        for (cid, _) in &kept {
+            assert!(
+                db::block::attribution::is_denied(&systemstore, cid)
+                    .await
+                    .unwrap(),
+                "deleted history {cid} is denied"
+            );
+        }
+        assert!(
+            txn.headstore()
+                .unwrap()
+                .get(&storage::keys::HeadstoreColSetKey::new(short_id).bytes())
+                .await
+                .unwrap()
+                .is_none(),
+            "the collection head set is gone"
+        );
+    }
+    let cids: Vec<_> = before.iter().map(|(cid, _)| *cid).collect();
+    fetch(db.clone(), AccessMode::Open, &cids, false).await;
+    db.add_collection(
+        &RequestContext::ambient(),
+        "type User @local @branchable { name: String frozen: String @immutable }",
+    )
+    .await
+    .unwrap();
+    document(&db, true).await;
+    let blockstore = DefraBlockstore::new(db.store().clone(), false);
+    for (_, data) in held(&db).await {
+        if let Ok(block) = Block::from_dag_cbor(&data) {
+            for head in block.heads.into_iter().flatten() {
+                assert!(
+                    blockstore.get(&head).await.unwrap().is_some(),
+                    "recreated history names missing head {head}"
+                );
             }
         }
     }
