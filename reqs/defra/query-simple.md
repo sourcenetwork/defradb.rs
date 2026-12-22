@@ -534,6 +534,13 @@ A selection nested inside `_version`'s `links` or `heads` is returned as `_commi
 
 On a field with `@index(vector: {dimensions: 3, hnsw: {metric: COSINE}})`, `User(order: {_alias: {sim: DESC}}, limit: k, offset: m)` with `sim: SIMILARITY(vector: {...})` returns the k nearest documents after skipping m, reading only those through the index (`@explain(type: execute)` shows a positive index-fetch count and k doc fetches; Go reports 1, defradb.rs the index entries the search read, see `defra.explain.execute.vector_index_fetches`). Updated vectors are re-ranked, deleted documents are excluded, and similarity ignores magnitude (`[10,0,0]` and `[1,0,0]` both score 1).
 
+# `defra.query.simple.similarity.flat_index_limits`: Flat cosine indexes rank their stored f32 vectors
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_flat_index_limits::a_flat_cosine_page_omits_a_directionless_vector_but_exhaustive_scoring_keeps_it", "query::simple::with_similarity_flat_index_limits::a_flat_cosine_tie_uses_the_index_order_where_exhaustive_scoring_orders_exactly"]
+
+A routed `SIMILARITY` query follows the vector index that answered it. A Flat COSINE index stores unit-normalized `f32` vectors and omits every vector with no usable direction: a zero vector, or one whose squared length is below 1e-30. A routed page can therefore differ from an exhaustive `f64` similarity scan. When the index fills the page, a document with an omitted directionless vector can be absent although exhaustive scoring would rank it. Two scores that are distinct in `f64` but become equal after the index narrows and normalizes the vector are ordered by the index's short-ID tie break. This is generic Flat-index behavior, not a read-policy exception.
+
 # `defra.query.simple.similarity.hnsw_repeated_vectors`: HNSW keeps routes beyond the search breadth
 
 - **Parents:** ["go.query.simple.similarity"]
