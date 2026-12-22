@@ -368,7 +368,7 @@ impl crate::database::DB {
 
         // Extract the target schema and perform all systemstore operations in a block
         // so the systemstore reference is dropped before calling txn.commit()
-        let (target_schema, name) = {
+        let (target_schema, name, binding) = {
             let systemstore = txn.systemstore()?;
             crate::collection::populate_collection_root_id(&systemstore, &mut target_schema)
                 .await?;
@@ -440,6 +440,7 @@ impl crate::database::DB {
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
             let opts = IterOptions::new().with_prefix(version_prefix);
             let mut iter = systemstore.iterator(opts).await?;
+            let mut current = None;
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 let key_str = String::from_utf8_lossy(&pair.key);
                 let Some(other_version_id) = key_str.rsplit('/').next() else {
@@ -470,8 +471,34 @@ impl crate::database::DB {
                         crate::collection::acp::POLICY_IMMUTABLE.to_string(),
                     ));
                 }
+                if other_schema.is_active {
+                    current = Some(other_schema);
+                }
             }
             iter.close().await.map_err(Error::Storage)?;
+
+            // A stored version that becomes active with a policy the
+            // collection's current version does not carry binds it, however
+            // the version came to be stored, so it is authorized and registers
+            // the retained documents as a patch that binds the policy does. A
+            // restore has no retained documents yet: the import registers
+            // each one as it restores it.
+            let binding = if !restoring
+                && !target_schema.is_active
+                && target_schema.policy.is_some()
+                && current
+                    .as_ref()
+                    .is_none_or(|active| active.policy != target_schema.policy)
+            {
+                self.validate_policy_binding(txn, context, inputs, &target_schema)
+                    .await?;
+                Some(
+                    self.register_binding(txn, context, current.as_ref(), &target_schema)
+                        .await?,
+                )
+            } else {
+                None
+            };
 
             // Rotate the claim once per handoff, including a generic refresh
             // registered while the collection had no active version.
@@ -569,7 +596,7 @@ impl crate::database::DB {
             }
             iter.close().await.map_err(Error::Storage)?;
 
-            (target_schema, name)
+            (target_schema, name, binding)
         };
 
         crate::document_projection::project_document(&(txn.datastore()?), &name, "").await?;
@@ -583,6 +610,9 @@ impl crate::database::DB {
         let registered_name = name.clone();
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
             cache.publish_named(&registered_name, collection, &[]);
+            if let Some((policies, collection_id)) = binding {
+                policies.remove(&collection_id);
+            }
         })))?;
         if let Some(release) = self.local_commit_release().cloned() {
             let activated = target_schema.version_id.clone();

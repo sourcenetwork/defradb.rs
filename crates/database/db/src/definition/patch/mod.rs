@@ -175,6 +175,7 @@ impl crate::database::DB {
         lens_store: std::sync::Arc<dyn lens::TransformStore>,
         inputs: Option<(&PreparedInputMemo, std::ops::Range<u64>)>,
     ) -> Result<Patched> {
+        let memo = inputs.as_ref().map(|(memo, _)| *memo);
         let old_versions = self.get_all_collection_versions_with_txn(txn).await?;
         let versions: RapidHashMap<String, CollectionVersion> = old_versions
             .iter()
@@ -335,7 +336,8 @@ impl crate::database::DB {
                         version.name
                     )));
                 }
-                self.validate_policy_binding(txn, context, version).await?;
+                self.validate_policy_binding(txn, context, memo, version)
+                    .await?;
             }
         }
         for patched in &changed {
@@ -350,7 +352,7 @@ impl crate::database::DB {
                     "the active chunk embedding generation can only change through a chunk embedding switch".into(),
                 ));
             }
-            self.validate_changed(txn, context, patched).await?;
+            self.validate_changed(txn, context, memo, patched).await?;
         }
         if migration.is_some()
             && changed.iter().any(|p| {
@@ -446,7 +448,16 @@ impl crate::database::DB {
                     forbidden.remove(&id);
                 })))?;
             }
-            self.store_added_version(txn, version).await?;
+            let binding = if binds_new_policy(&old_versions, &version) {
+                let current = active_version(&old_versions, &version.collection_id);
+                Some(
+                    self.register_binding(txn, context, current, &version)
+                        .await?,
+                )
+            } else {
+                None
+            };
+            self.store_added_version(txn, version, binding).await?;
         }
         Ok(Patched { stored })
     }
@@ -455,10 +466,11 @@ impl crate::database::DB {
     /// policy's author or holds `add-dac-policy`, read in `txn`, and the
     /// policy's resource can guard a collection. A version without a policy,
     /// or a node without DAC policies, binds nothing to check.
-    async fn validate_policy_binding(
+    pub(crate) async fn validate_policy_binding(
         &self,
         txn: &DbTxn,
         context: &defra_core::RequestContext,
+        inputs: Option<&PreparedInputMemo>,
         version: &CollectionVersion,
     ) -> Result<()> {
         let (Some(_), Some(policy)) = (self.dac_policies(), version.policy.as_ref()) else {
@@ -466,14 +478,22 @@ impl crate::database::DB {
         };
         self.validate_policy_attachment_in_txn(context, txn.acpstore()?, &policy.id)
             .await?;
-        self.validate_resource_interface_in_txn(txn.acpstore()?, &policy.id, &policy.resource_name)
-            .await
-            .map_err(|error| {
-                Error::InvalidPatch(format!(
-                    "invalid access control policy binding for collection '{}': {error}",
-                    version.name
-                ))
-            })
+        self.validate_resource_interface_in_txn(
+            txn.acpstore()?,
+            inputs,
+            &policy.id,
+            &policy.resource_name,
+        )
+        .await
+        .map_err(|error| match error {
+            // The request asks for the policy outside the transaction and
+            // runs again; it is not a refusal.
+            Error::Query(QueryError::NeedsInput(_)) => error,
+            error => Error::InvalidPatch(format!(
+                "invalid access control policy binding for collection '{}': {error}",
+                version.name
+            )),
+        })
     }
 
     /// The checks on a changed version that need the database, read in `txn`.
@@ -481,6 +501,7 @@ impl crate::database::DB {
         &self,
         txn: &DbTxn,
         context: &defra_core::RequestContext,
+        inputs: Option<&PreparedInputMemo>,
         patched: &PendingPatch,
     ) -> Result<()> {
         let PendingPatch {
@@ -506,7 +527,7 @@ impl crate::database::DB {
                     new_schema.name
                 )));
             }
-            self.validate_policy_binding(txn, context, new_schema)
+            self.validate_policy_binding(txn, context, inputs, new_schema)
                 .await?;
         }
         Collection::validate_default_values(new_schema)?;

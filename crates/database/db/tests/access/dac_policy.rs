@@ -571,3 +571,52 @@ fn a_fetched_copy_keeps_the_author_the_node_recorded() {
     })
     .unwrap();
 }
+
+/// A policy only the remote ACP holds binds to a collection through a patch:
+/// it is fetched and kept before the patch's transaction, so the transaction
+/// reads it where it commits and writes no copy of its own.
+#[test]
+fn a_patch_binds_a_policy_only_the_remote_acp_holds() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let mirror = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
+        let mut served = build_policy(&parse_policy_yaml(POLICY).unwrap(), 1).unwrap();
+        served.id = "remote-policy".to_owned();
+        let remote = Arc::new(Remote {
+            served: Some(served),
+            ..Default::default()
+        });
+        let db = Arc::new(DB::from_arc(store).unwrap());
+        db.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(mirror.clone())));
+        db.set_dac_policies(Arc::new(DacPolicies::remote(remote.clone(), mirror.clone())));
+        let context = acting(OWNER_DID);
+        db.add_collection(
+            &context,
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"remote-policy","ResourceName":"users"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            db.get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema()
+                .policy
+                .as_ref()
+                .map(|policy| policy.id.as_str()),
+            Some("remote-policy")
+        );
+        assert!(mirror.get_policy("remote-policy").await.unwrap().is_some());
+        assert_eq!(remote.get_calls.load_clone(), 1, "asked once, outside the transaction");
+    })
+    .unwrap();
+}

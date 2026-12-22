@@ -22,6 +22,8 @@ mod graphql_sse_recovery;
 mod identity_extractor_tests;
 #[path = "integration/node_identity_registry.rs"]
 mod node_identity_registry;
+#[path = "integration/policy_attachment_status.rs"]
+mod policy_attachment_status;
 #[path = "integration/pool_failures.rs"]
 mod pool_failures;
 #[path = "integration/replicator_completion.rs"]

@@ -355,23 +355,7 @@ impl crate::database::DB {
         }
 
         let pending_binding = if policy_bound && new_schema.is_active {
-            let policy = new_schema.policy.clone().ok_or_else(|| {
-                Error::InvalidPatch("policy binding has no policy to apply".to_string())
-            })?;
-            let collection_id = new_schema.collection_id.clone();
-            let binding_policies = Arc::clone(&self.binding_policies);
-            let before_commit_policies = Arc::clone(&binding_policies);
-            let before_commit_collection_id = collection_id.clone();
-            txn.before_commit(Box::new(move || {
-                before_commit_policies.insert(before_commit_collection_id.clone(), policy.clone());
-                Ok(())
-            }))?;
-            let abort_policies = Arc::clone(&binding_policies);
-            let abort_collection_id = collection_id.clone();
-            txn.on_abort(OnAbort::Sync(Box::new(move || {
-                abort_policies.remove(&abort_collection_id);
-            })))?;
-            Some((binding_policies, collection_id))
+            Some(self.stage_pending_binding(txn, &new_schema)?)
         } else {
             None
         };
@@ -619,6 +603,58 @@ impl crate::database::DB {
             schema: new_schema,
             migration: committed_migration,
         })
+    }
+
+    /// Publish the policy `new_schema` binds as its collection's binding
+    /// policy just before `txn` commits, so a block served while the commit
+    /// lands is already governed by it, and withdraw it if `txn` aborts. The
+    /// caller removes the returned entry once the version is cached.
+    pub(crate) fn stage_pending_binding(
+        &self,
+        txn: &DbTxn,
+        new_schema: &CollectionVersion,
+    ) -> Result<(Arc<crate::database::BindingPolicies>, String)> {
+        let policy = new_schema.policy.clone().ok_or_else(|| {
+            Error::InvalidPatch("policy binding has no policy to apply".to_string())
+        })?;
+        let collection_id = new_schema.collection_id.clone();
+        let binding_policies = Arc::clone(&self.binding_policies);
+        let before_commit_policies = Arc::clone(&binding_policies);
+        let before_commit_collection_id = collection_id.clone();
+        txn.before_commit(Box::new(move || {
+            before_commit_policies.insert(before_commit_collection_id.clone(), policy.clone());
+            Ok(())
+        }))?;
+        let abort_policies = Arc::clone(&binding_policies);
+        let abort_collection_id = collection_id.clone();
+        txn.on_abort(OnAbort::Sync(Box::new(move || {
+            abort_policies.remove(&abort_collection_id);
+        })))?;
+        Ok((binding_policies, collection_id))
+    }
+
+    /// What a version that becomes active with a policy its collection's
+    /// current version does not carry owes in the transaction that activates
+    /// it: every retained document registered under the policy, and the
+    /// policy published as the binding one until the version is cached. This
+    /// is the one path a binding takes, whether a patch changes a version,
+    /// adds one, or activates a stored one. `current` is the collection's
+    /// active version before, if it has one.
+    pub(crate) async fn register_binding(
+        &self,
+        txn: &DbTxn,
+        context: &defra_core::RequestContext,
+        current: Option<&CollectionVersion>,
+        new_schema: &CollectionVersion,
+    ) -> Result<(Arc<crate::database::BindingPolicies>, String)> {
+        self.register_retained_documents_for_binding(
+            txn,
+            current.unwrap_or(new_schema),
+            new_schema,
+            context,
+        )
+        .await?;
+        self.stage_pending_binding(txn, new_schema)
     }
 
     /// Register every retained live document under the policy a new active

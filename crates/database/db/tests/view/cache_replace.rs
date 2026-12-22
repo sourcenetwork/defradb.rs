@@ -705,7 +705,7 @@ fn adding_an_active_version_retires_a_generic_refresh() {
             .unwrap();
         let mut added = view.clone();
         added.version_id = block.cid.to_string();
-        db.store_added_version(&mut txn, added).await.unwrap();
+        db.store_added_version(&mut txn, added, None).await.unwrap();
         txn.commit().await.unwrap();
         assert_eq!(
             db.require_collection("Cached").unwrap().version_id(),

@@ -147,6 +147,23 @@ impl DacPolicies {
             .map_err(Into::into)
     }
 
+    /// The policy `policy_id` as the remote ACP holds it, if the node has one
+    /// and it has the policy. Nothing is kept, so it is safe to ask inside a
+    /// transaction.
+    pub(crate) async fn get_remote(&self, policy_id: &str) -> crate::Result<Option<Policy>> {
+        let Some(remote) = &self.remote else {
+            return Ok(None);
+        };
+        remote
+            .get_policy(policy_id)
+            .await
+            .map_err(|source| DacPolicyError::Lookup {
+                source: source.into(),
+                policy_id: policy_id.to_owned(),
+            })
+            .map_err(Into::into)
+    }
+
     /// The policy `policy_id`: the local copy, or the remote ACP's, which is
     /// then kept locally. `Ok(None)` when neither has it.
     pub async fn get(&self, policy_id: &str) -> crate::Result<Option<Policy>> {
@@ -162,17 +179,9 @@ impl DacPolicies {
         {
             return Ok(Some(policy));
         }
-        let Some(remote) = &self.remote else {
+        let Some(mut policy) = self.get_remote(policy_id).await? else {
             return Ok(None);
         };
-        let Some(policy) = remote
-            .get_policy(policy_id)
-            .await
-            .map_err(|source| lookup(source.into()))?
-        else {
-            return Ok(None);
-        };
-        let mut policy = policy;
         self.keep(&mut policy)
             .await
             .map_err(|message| lookup(message.into()))?;

@@ -13,6 +13,7 @@ use acp::nac::NodePermission;
 use acp::policy_yaml::{self, ParsedPolicy};
 use acp::{LightClientStatus, Policy, PolicyNonce};
 use defra_core::RequestContext;
+use query::prepared::PreparedInputMemo;
 
 use crate::database::DB;
 
@@ -254,17 +255,24 @@ impl DB {
     /// [`Self::validate_resource_interface`] with the policy read in the
     /// transaction `view` belongs to, so it is the one the binding commits
     /// against. A policy absent there is asked of the remote ACP when the node
-    /// has one, which keeps its copy.
+    /// has one. With `inputs`, that fetch is made outside the transaction, which
+    /// keeps the copy, and the request runs again to find it, so the
+    /// transaction never writes a policy it has read. Without them (an explicit
+    /// transaction) the answer is used as fetched and nothing is kept.
     pub(crate) async fn validate_resource_interface_in_txn(
         &self,
         view: datastore::NamespaceView,
+        inputs: Option<&PreparedInputMemo>,
         policy_id: &str,
         resource_name: &str,
     ) -> crate::Result<()> {
         let policies = self.dac_policies().ok_or(DacPolicyError::AcpNotAvailable)?;
         let mut stored = policies.get_in_txn(view, policy_id).await?;
         if stored.is_none() && policies.remote_policies().is_some() {
-            stored = policies.get(policy_id).await?;
+            stored = match inputs {
+                Some(inputs) => inputs.dac_policy(policy_id)?,
+                None => policies.get_remote(policy_id).await?,
+            };
         }
         Ok(
             acp::validate_resource_interface(policy_id, resource_name, stored.as_ref())

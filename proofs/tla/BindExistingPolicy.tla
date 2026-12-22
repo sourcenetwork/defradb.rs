@@ -17,9 +17,10 @@
 \*
 \* What must never happen:
 \*   1. a bound version becomes active before all retained documents are
-\*      registered - INV_ActivationRegisters;
-\*   (an inactive version added with the policy is refused, since activating it
-\*   later would open the retained documents unregistered - INV_ActivationRegisters)
+\*      registered - INV_ActivationRegisters. However it becomes active: a
+\*      changed version, a version a patch adds under a new ID, or a stored
+\*      inactive version carrying the policy (one a pre-existing store or an
+\*      import left) that is activated later;
 \*   2. an old retained block is served as public while the active version is
 \*      bound - INV_OldBlockUsesActivePolicy;
 \*   3. the active version moves back to the policy-less version after the
@@ -28,7 +29,13 @@
 \*      grant, including one whose grant was revoked between the check and the
 \*      commit - INV_BoundByAuthorized.
 \*
-\* Rust: DB::store_new_version and DB::register_retained_documents_for_binding
+\* A version that becomes active with a policy its collection's current version
+\* does not carry takes one path whichever way it arrives
+\* (DB::register_binding): its caller is authorized and every retained document
+\* registered in the transaction that activates it.
+\*
+\* Rust: DB::store_new_version, DB::register_binding and
+\* DB::register_retained_documents_for_binding
 \* in crates/database/db/src/definition/patch/store.rs;
 \* DB::effective_policy_for_version in
 \* crates/database/db/src/collection/ops/lookup.rs;
@@ -48,15 +55,18 @@ CONSTANTS
   HasDocuments,      \* TRUE: retained documents must be registered
   ChecksAttachment,  \* TRUE: binding needs the policy's author or the add-dac-policy grant
   ValidatesRead,     \* TRUE: the commit conflicts if that right changed after it was read
-  InactiveBindRefused, \* TRUE: a patch adding an inactive version with a policy is refused
+  AddedRegisters,    \* TRUE: a version a patch adds registers the documents when it binds
+  StoredChecks,      \* TRUE: activating a stored version that carries the policy checks the right
+  StoredRegisters,   \* TRUE: activating it registers the retained documents
   MaxSteps           \* bounds the run
 
 VARIABLES
   mayAttach,         \* the caller is the policy's author or holds add-dac-policy now
+  epoch,             \* how many times the right has changed
   staged,            \* the binding transaction has read the right and staged its writes
-  sawAttach,         \* the right the binding transaction read
+  sawEpoch,          \* the epoch of the right the binding transaction read
   rightAtBind,       \* the right the caller held when the binding committed
-  inactiveBound,     \* an inactive version carrying the policy is stored
+  storedBound,       \* an inactive version carrying the policy is stored
   active,            \* the active version of the collection
   bound,             \* whether the policy has been bound
   registered,        \* whether all retained documents are registered
@@ -65,7 +75,7 @@ VARIABLES
   steps              \* how many steps have run
 
 \* What the binding transaction read and recorded about the right to attach.
-attachVars == <<staged, sawAttach, rightAtBind, inactiveBound>>
+attachVars == <<epoch, staged, sawEpoch, rightAtBind, storedBound>>
 
 vars == <<mayAttach, attachVars, active, bound, registered, served, servedPolicy, steps>>
 
@@ -75,10 +85,11 @@ PolicyOf(version) == IF version = Bound THEN "bound" ELSE "none"
 \* Every variable has the kind of value it should.
 TypeOK ==
   /\ mayAttach \in BOOLEAN
+  /\ epoch \in 0..MaxSteps
   /\ staged \in BOOLEAN
-  /\ sawAttach \in BOOLEAN
+  /\ sawEpoch \in 0..MaxSteps
   /\ rightAtBind \in BOOLEAN
-  /\ inactiveBound \in BOOLEAN
+  /\ storedBound \in BOOLEAN
   /\ active \in {Old, Bound, NoActive}
   /\ bound \in BOOLEAN
   /\ registered \in BOOLEAN
@@ -87,13 +98,17 @@ TypeOK ==
   /\ steps \in 0..MaxSteps
 
 \* The collection starts policy-less with retained documents and no old block
-\* has been served.
+\* has been served. A store may already hold an inactive version that carries
+\* the policy: a patch under an older release could add one, and an import
+\* restores whatever the backup held. A patch of this release refuses to add
+\* one (DB::patch_collection_with_txn).
 Init ==
   /\ mayAttach \in BOOLEAN
+  /\ epoch = 0
   /\ staged = FALSE
-  /\ sawAttach = FALSE
+  /\ sawEpoch = 0
   /\ rightAtBind = FALSE
-  /\ inactiveBound = FALSE
+  /\ storedBound \in BOOLEAN
   /\ active = Old
   /\ bound = FALSE
   /\ registered = FALSE
@@ -109,56 +124,72 @@ Step == steps < MaxSteps /\ steps' = steps + 1
 Revoke ==
   /\ Step
   /\ mayAttach' = ~mayAttach
-  /\ UNCHANGED <<attachVars, active, bound, registered, served, servedPolicy>>
+  /\ epoch' = epoch + 1
+  /\ UNCHANGED <<staged, sawEpoch, rightAtBind, storedBound, active, bound, registered, served, servedPolicy>>
 
-\* The binding transaction reads the caller's right to attach the policy, as it
-\* reads the grant it commits on (DB::validate_policy_binding), whether the
-\* version is a changed one or an added one under a new ID, and stages its
-\* writes. A caller with no right is refused here when the check is enforced.
+\* The transaction that makes a version active reads the caller's right to
+\* attach the policy, as it reads the grant it commits on
+\* (DB::validate_policy_binding), and stages its writes. The right is read as a
+\* version of itself: the commit conflicts if the right has been changed since,
+\* even if it has been changed back. A caller with no right is refused here when
+\* the check is enforced.
 Stage ==
   /\ Step
   /\ ChecksAttachment => mayAttach
   /\ active = Old
   /\ ~staged
   /\ staged' = TRUE
-  /\ sawAttach' = mayAttach
-  /\ UNCHANGED <<mayAttach, rightAtBind, inactiveBound, active, bound, registered, served, servedPolicy>>
+  /\ sawEpoch' = epoch
+  /\ UNCHANGED <<mayAttach, epoch, rightAtBind, storedBound, active, bound, registered, served, servedPolicy>>
 
-\* Binding commits in one transaction: it activates the bound version and, when
-\* RegisterOnBind is on, registers every retained document in that commit. The
-\* read of the right is validated, so a right that changed since it was read
-\* conflicts the commit and nothing binds.
+\* The staged read still stands at the commit: the right has not changed since,
+\* or the commit does not validate its reads.
+ReadStands == ValidatesRead => epoch = sawEpoch
+
+\* A patch changes the version to one that binds the policy. It commits in one
+\* transaction: it activates the bound version and, when RegisterOnBind is on,
+\* registers every retained document in that commit.
 Bind ==
   /\ Step
   /\ staged
-  /\ ValidatesRead => mayAttach = sawAttach
+  /\ ReadStands
   /\ active = Old
   /\ active' = Bound
   /\ bound' = TRUE
   /\ rightAtBind' = mayAttach
   /\ registered' = IF HasDocuments THEN RegisterOnBind ELSE TRUE
-  /\ UNCHANGED <<mayAttach, staged, sawAttach, inactiveBound, served, servedPolicy>>
+  /\ UNCHANGED <<mayAttach, epoch, staged, sawEpoch, storedBound, served, servedPolicy>>
 
-\* A patch adds a version under a new ID that carries the policy but is not
-\* active. Nothing registers the retained documents for it, so the patch refuses
-\* it (DB::patch_collection_with_txn) while InactiveBindRefused is on.
-BindInactive ==
+\* A patch adds an active version under a new ID that binds the policy
+\* (DB::store_added_version). It is checked and registered as a changed version
+\* is, when AddedRegisters is on.
+BindAdded ==
   /\ Step
-  /\ ~InactiveBindRefused
-  /\ active = Old
-  /\ ~inactiveBound
-  /\ inactiveBound' = TRUE
-  /\ UNCHANGED <<mayAttach, staged, sawAttach, rightAtBind, active, bound, registered, served, servedPolicy>>
-
-\* The stored inactive version is made the active one. It binds the policy
-\* without having registered the retained documents.
-ActivateInactive ==
-  /\ Step
-  /\ inactiveBound
+  /\ staged
+  /\ ReadStands
   /\ active = Old
   /\ active' = Bound
   /\ bound' = TRUE
-  /\ UNCHANGED <<mayAttach, staged, sawAttach, rightAtBind, inactiveBound, registered, served, servedPolicy>>
+  /\ rightAtBind' = mayAttach
+  /\ registered' = IF HasDocuments THEN AddedRegisters ELSE TRUE
+  /\ UNCHANGED <<mayAttach, epoch, staged, sawEpoch, storedBound, served, servedPolicy>>
+
+\* A stored inactive version that carries the policy is made the active one
+\* (DB::stage_active_collection_version). With StoredChecks it is checked as a
+\* binding is and its read is validated; with StoredRegisters it registers the
+\* retained documents. Without them it opens the documents under a policy
+\* nobody registered them under, or to a caller with no right to attach it.
+ActivateStored ==
+  /\ Step
+  /\ storedBound
+  /\ active = Old
+  /\ StoredChecks => (staged /\ ReadStands)
+  /\ active' = Bound
+  /\ bound' = TRUE
+  /\ storedBound' = FALSE
+  /\ rightAtBind' = mayAttach
+  /\ registered' = IF HasDocuments THEN StoredRegisters ELSE TRUE
+  /\ UNCHANGED <<mayAttach, epoch, staged, sawEpoch, served, servedPolicy>>
 
 \* A peer asks for an old retained block after binding. Its serving policy is
 \* the active version policy when UseActivePolicy is on, else the stale old
@@ -204,8 +235,8 @@ Next ==
   \/ Revoke
   \/ Stage
   \/ Bind
-  \/ BindInactive
-  \/ ActivateInactive
+  \/ BindAdded
+  \/ ActivateStored
   \/ ServeOldBlock
   \/ DeactivateBound
   \/ ActivateOld

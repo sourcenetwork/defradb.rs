@@ -1142,6 +1142,11 @@ fn operation_error(error: crate::error::Error) -> query::QueryError {
         crate::error::Error::AddCollection(crate::AddCollectionError::UnsupportedFieldType(
             refusals,
         )) => TransactionError::UnsupportedFieldType(refusals),
+        // A refused attachment is an authorization refusal whatever its words
+        // say, so it is not left to the message classifier.
+        other if other.is_policy_attachment_refusal() => {
+            return query::QueryError::permission_denied(other.to_string())
+        }
         other => TransactionError::operation(other.to_string()),
     }
     .into()

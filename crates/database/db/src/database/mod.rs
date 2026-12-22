@@ -346,6 +346,9 @@ impl DbOptions {
     }
 }
 
+/// Policies a binding is activating, by collection ID.
+pub(crate) type BindingPolicies = HopscotchMap<String, schema::PolicyDescription, RandomState>;
+
 /// The main DefraDB database struct.
 ///
 /// This matches Go's DB struct in internal/db/db.go.
@@ -415,7 +418,7 @@ pub struct DB {
     /// Policies activated by a binding whose cache publication is still in
     /// flight. A committed binding must be visible to read authorization before
     /// its new collection entry replaces the policy-less cached version.
-    pub(crate) binding_policies: Arc<HopscotchMap<String, schema::PolicyDescription, RandomState>>,
+    pub(crate) binding_policies: Arc<BindingPolicies>,
     /// Optional KMS service. When set, the document write path generates
     /// encrypted-field DEKs through the KMS (which persists them in its
     /// KeyStore for cross-peer serving) instead of inline-and-blockstore.

@@ -108,12 +108,13 @@ VARIABLES
   heldAtStart,    \* the author the node's store held when the request began
   proposed,       \* the author the request's body records for the store
   rivalWrote,     \* another caller stored the policy before this request's write
+  rivalAuthor,    \* the author that caller's body carries: "rival", or "none" for a mirror with no author
   returned        \* the caller got the policy's ID back
 
 \* Every variable, for saying a step leaves them all as they are.
 vars == <<permitted, acpOn, hasCreator, hasData, valid, remote, keepFails, seed,
           step, reason, remoteCreated, localCopy, heldAuthor, copyAtStart,
-          heldAtStart, proposed, rivalWrote, returned>>
+          heldAtStart, proposed, rivalWrote, rivalAuthor, returned>>
 
 \* Whether check `c` passes for this request.
 Passes(c) ==
@@ -151,6 +152,7 @@ TypeOK ==
   /\ heldAtStart \in Authors
   /\ proposed \in Authors
   /\ rivalWrote \in BOOLEAN
+  /\ rivalAuthor \in {"rival", "none"}
   /\ returned \in BOOLEAN
 
 \* Any request against any node can arrive; nothing is stored yet.
@@ -177,6 +179,7 @@ Init ==
   /\ seed \in {"none", "counter", "nonce"}
   /\ proposed = "none"
   /\ rivalWrote = FALSE
+  /\ rivalAuthor \in {"rival", "none"}
   /\ returned = FALSE
 
 \* The checks run before anything is stored. The first enforced check that
@@ -189,7 +192,7 @@ Check ==
        ELSE /\ reason' = reason /\ step' = "record"
   /\ UNCHANGED <<permitted, acpOn, hasCreator, hasData, valid, remote,
                  keepFails, seed, remoteCreated, localCopy, heldAuthor,
-                 copyAtStart, heldAtStart, proposed, rivalWrote, returned>>
+                 copyAtStart, heldAtStart, proposed, rivalWrote, rivalAuthor, returned>>
 
 \* Whether the ACP can make the ID the way the caller asked: a counter only
 \* locally, a nonce only remotely, and neither anywhere.
@@ -209,22 +212,23 @@ Record ==
   /\ step' = "store"
   /\ UNCHANGED <<permitted, acpOn, hasCreator, hasData, valid, remote,
                  keepFails, seed, reason, remoteCreated, localCopy, heldAuthor,
-                 copyAtStart, heldAtStart, rivalWrote, returned>>
+                 copyAtStart, heldAtStart, rivalWrote, rivalAuthor, returned>>
 
 \* Another caller stores the policy under the same ID after this request read
-\* the store and before its write. The write adopts the held body and retries.
+\* the store and before its write: a body with its author, or a mirror of the
+\* remote ACP's with none. The write adopts the held body and retries.
 Rival ==
   /\ step = "store"
   /\ ~localCopy
   /\ acpOn
   /\ SeedHonourable
   /\ localCopy' = TRUE
-  /\ heldAuthor' = "rival"
+  /\ heldAuthor' = rivalAuthor
   /\ rivalWrote' = TRUE
   /\ step' = "retry"
   /\ UNCHANGED <<permitted, acpOn, hasCreator, hasData, valid, remote,
                  keepFails, seed, reason, remoteCreated, copyAtStart,
-                 heldAtStart, proposed, returned>>
+                 heldAtStart, proposed, rivalAuthor, returned>>
 
 \* The retrying write runs again with the held body adopted. The bug a RED
 \* plants retries with the request's own body, over the winner's.
@@ -234,7 +238,7 @@ Retry ==
   /\ step' = "store"
   /\ UNCHANGED <<permitted, acpOn, hasCreator, hasData, valid, remote,
                  keepFails, seed, reason, remoteCreated, localCopy, heldAuthor,
-                 copyAtStart, heldAtStart, rivalWrote, returned>>
+                 copyAtStart, heldAtStart, rivalWrote, rivalAuthor, returned>>
 
 \* Whether the node holds the policy after a keep: a failed keep leaves a copy
 \* the node already held where it was, as `DacPolicies::keep` never deletes a
@@ -275,7 +279,7 @@ Store ==
           /\ returned' = TRUE
           /\ UNCHANGED <<localCopy, heldAuthor>>
   /\ UNCHANGED <<permitted, acpOn, hasCreator, hasData, valid, remote,
-                 keepFails, seed, copyAtStart, heldAtStart, proposed, rivalWrote>>
+                 keepFails, seed, copyAtStart, heldAtStart, proposed, rivalWrote, rivalAuthor>>
 
 \* Each step of a request is one of the checks, record, rival, retry or store.
 Next == Check \/ Record \/ Rival \/ Retry \/ Store
@@ -331,9 +335,10 @@ INV_AuthorPreserved ==
   (copyAtStart /\ localCopy) => heldAuthor = heldAtStart
 
 \* A competing writer that stores first keeps the policy: the add adopts the
-\* held body, so the held author is that winner's author.
+\* held body, so the held author is that winner's author, or none when the
+\* winner's body had none.
 INV_RivalAuthorWins ==
-  (rivalWrote /\ localCopy /\ step = "done") => heldAuthor = "rival"
+  (rivalWrote /\ localCopy /\ step = "done") => heldAuthor = rivalAuthor
 
 \* A refused request reports the first failing check in Go's order; it is
 \* refused for its counter or nonce only once every one of Go's checks passed.

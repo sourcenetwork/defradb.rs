@@ -1,7 +1,8 @@
 //! A patch that adds a version under a new version ID binds a policy as one
-//! that changes a version does: an inactive version cannot carry the binding,
-//! since activating it later would open the collection's retained documents
-//! before they are registered under the policy.
+//! that changes a version does: an active one registers the collection's
+//! retained documents under the policy in the patch's transaction, and an
+//! inactive one cannot carry the binding, since activating it later would
+//! open them before they are registered.
 //!
 //! Requirement: `defra.acp.bind_existing`.
 
@@ -134,6 +135,34 @@ fn an_inactive_added_version_cannot_bind_a_policy() {
             json!({ "Users": [{ "_docID": m::r("doc"), "name": "Alice" }] }),
         )
         .into(),
+    ]);
+    TestCase {
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// An active added version registers the retained documents when it binds the
+/// policy: the identity that did not create them reads none, and the binder
+/// still reads its own.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn an_added_active_version_binding_a_policy_protects_the_retained_documents() {
+    let mut actions = setup();
+    actions.extend([
+        bind(
+            r#"{"op":"replace","path":"/Users/IsActive","value":false},
+            {"op":"add","path":"/Users/Fields/-","value":{"Name":"note","Kind":11}}"#,
+            None,
+        )
+        .into(),
+        read(
+            1,
+            json!({ "Users": [{ "_docID": m::r("doc"), "name": "Alice" }] }),
+        )
+        .into(),
+        read(3, json!({ "Users": [] })).into(),
     ]);
     TestCase {
         client_types: Some(CLIENTS),

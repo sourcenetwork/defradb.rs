@@ -8,11 +8,14 @@ impl crate::database::DB {
     ///
     /// Validation has already refused a version of a collection that does not
     /// exist, so `version` belongs to a stored collection. Its writes run in
-    /// `txn`, which the caller commits.
+    /// `txn`, which the caller commits. `binding` is the policy a version that
+    /// binds one is publishing (`register_binding`), withdrawn once the
+    /// version is cached.
     pub(crate) async fn store_added_version(
         &self,
         txn: &mut DbTxn,
         version: CollectionVersion,
+        binding: Option<(Arc<crate::database::BindingPolicies>, String)>,
     ) -> Result<()> {
         let version_id = &version.version_id;
         let data = serde_json::to_vec(&version).map_err(|e| {
@@ -58,6 +61,9 @@ impl crate::database::DB {
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                 report_added(cached_collection.schema());
                 collections.publish_named(&registered_name, cached_collection, &[]);
+                if let Some((policies, collection_id)) = binding {
+                    policies.remove(&collection_id);
+                }
             })))?;
         } else {
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
