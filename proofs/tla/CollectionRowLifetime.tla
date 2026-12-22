@@ -12,7 +12,8 @@
 \* crates/database/db/src/definition/patch/store.rs store_new_version,
 \* crates/database/db/src/definition/patch/added.rs store_added_version,
 \* crates/database/db/src/definition/patch/mod.rs patch_collection_with_txn,
-\* crates/database/db/src/view/cache_replace.rs ReplaceViewCache::run.
+\* crates/database/db/src/view/paged.rs DB::switch_builds and
+\* crates/database/views/src/generation/build.rs write_page, complete_build (the view row writes).
 \* Each red test drops just one check.
 EXTENDS Naturals
 CONSTANTS CheckInactive, ValidateScan, CheckDefinition, CheckRoot, EvictInactive
