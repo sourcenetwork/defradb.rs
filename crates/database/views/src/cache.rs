@@ -2,7 +2,6 @@
 //! page at a time.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use datastore::NamespaceView;
 use query::error::QueryError;
 use query::fetcher::{ViewCacheItem, ViewCachePage, ViewCacheStream};
@@ -57,33 +56,22 @@ pub async fn replace_single_groups(
     generation::complete_build(headstore, datastore, view, name, id).await
 }
 
-/// Every row the view `collection_id` serves, in order, read through
-/// [`CacheStream`] a page at a time.
-pub async fn read_cache_items(
+/// The key prefix of the generation the view serves, or `None` when it
+/// serves none yet.
+async fn serving_prefix(
     headstore: &NamespaceView,
-    datastore: &NamespaceView,
     collection_id: u32,
-) -> crate::Result<Vec<Bytes>> {
-    let mut stream = CacheStream::open(headstore, datastore, collection_id).await?;
-    let mut items = Vec::new();
-    loop {
-        let page = stream
-            .next_page(
-                query::fetcher::VIEW_CACHE_PAGE_MAX_ITEMS,
-                query::fetcher::VIEW_CACHE_PAGE_MAX_BYTES,
-            )
-            .await?;
-        items.extend(page.items.into_iter().map(|item| item.bytes));
-        if page.exhausted {
-            return Ok(items);
-        }
-    }
+) -> query::error::Result<Option<Vec<u8>>> {
+    let serving = generation::serving_generation(headstore, collection_id)
+        .await
+        .map_err(|error| {
+            QueryError::execution(format!("failed to read view generation: {error}"))
+        })?;
+    Ok(serving.map(|generation| ViewCacheKey::generation_prefix(collection_id, generation)))
 }
 
-/// A bounded stream over what a stored view serves: the position keys of
-/// its serving generation when it has any, as a Single view's has, and the
-/// generation's cache rows otherwise. The caller keeps the transaction
-/// behind the stores it was opened on alive while it reads.
+/// A bounded stream over a stored view's rows. The caller keeps the
+/// transaction behind the datastore it was opened on alive while it reads.
 pub struct CacheStream {
     source: Option<Source>,
 }
