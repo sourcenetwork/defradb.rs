@@ -159,30 +159,22 @@ Init ==
   /\ reason = "none"
   /\ remoteCreated = FALSE
   \* The node may already hold the policy, with an author or an older
-  \* authorless body, or hold none. A node holding one runs document ACP and
-  \* its request has passed every check that could have refused it.
+  \* authorless body, or hold none. A re-add of a held policy is any request:
+  \* its checks may refuse it, its ACP may be off, and its seed may be one the
+  \* ACP cannot honour.
   /\ localCopy \in BOOLEAN
   /\ heldAtStart \in Authors
   /\ copyAtStart = localCopy
   /\ localCopy => heldAuthor = heldAtStart
   /\ ~localCopy => heldAuthor = "none"
-  /\ IF localCopy
-       THEN /\ permitted = TRUE
-            /\ acpOn = TRUE
-            /\ hasCreator = TRUE
-            /\ hasData = TRUE
-            /\ valid = TRUE
-            /\ seed \in {"none", "counter", "nonce"}
-            /\ remote \in BOOLEAN
-            /\ keepFails \in BOOLEAN
-       ELSE /\ permitted \in BOOLEAN
-            /\ acpOn \in BOOLEAN
-            /\ hasCreator \in BOOLEAN
-            /\ hasData \in BOOLEAN
-            /\ valid \in BOOLEAN
-            /\ remote \in BOOLEAN
-            /\ keepFails \in BOOLEAN
-            /\ seed \in {"none", "counter", "nonce"}
+  /\ permitted \in BOOLEAN
+  /\ acpOn \in BOOLEAN
+  /\ hasCreator \in BOOLEAN
+  /\ hasData \in BOOLEAN
+  /\ valid \in BOOLEAN
+  /\ remote \in BOOLEAN
+  /\ keepFails \in BOOLEAN
+  /\ seed \in {"none", "counter", "nonce"}
   /\ proposed = "none"
   /\ rivalWrote = FALSE
   /\ returned = FALSE
@@ -224,6 +216,7 @@ Record ==
 Rival ==
   /\ step = "store"
   /\ ~localCopy
+  /\ acpOn
   /\ SeedHonourable
   /\ localCopy' = TRUE
   /\ heldAuthor' = "rival"
@@ -297,18 +290,22 @@ Spec == Init /\ [][Next \/ Done]_vars
 \* Whether the policy exists anywhere.
 Stored == remoteCreated \/ localCopy
 
+\* Whether this request created the policy somewhere: a policy the node held
+\* when it began was made by an earlier request, which these checks ruled on.
+StoredHere == remoteCreated \/ (localCopy /\ ~copyAtStart)
+
 \* No policy is stored or created for a caller without the permission.
-INV_NoPolicyWithoutPermission == Stored => permitted
+INV_NoPolicyWithoutPermission == StoredHere => permitted
 
 \* No policy is stored or created without a creator.
-INV_NoPolicyWithoutCreator == Stored => hasCreator
+INV_NoPolicyWithoutCreator == StoredHere => hasCreator
 
 \* No policy is stored or created that is empty or invalid; the remote ACP
 \* never sees an invalid one.
-INV_NoInvalidPolicy == Stored => (hasData /\ valid)
+INV_NoInvalidPolicy == StoredHere => (hasData /\ valid)
 
 \* No policy exists on a node that runs without document ACP.
-INV_NoPolicyWithoutAcp == Stored => acpOn
+INV_NoPolicyWithoutAcp == StoredHere => acpOn
 
 \* An ID handed back names a policy the node's own store holds, so the
 \* collections and documents that name it can be checked.
@@ -317,7 +314,7 @@ INV_ReturnedIsKeptLocally == returned => localCopy
 \* A policy this request stores, and an ID it hands back, are only as the
 \* caller asked: a counter's by the local ACP, a nonce's by the remote one. A
 \* policy the node held already was made by an earlier request.
-INV_SeedHonoured == ((Stored /\ ~copyAtStart) \/ returned) => SeedHonourable
+INV_SeedHonoured == (StoredHere \/ returned) => SeedHonourable
 
 \* A copy the node holds, or a competing writer stored, is never lost: a
 \* failed keep, a retry and a re-add leave it.

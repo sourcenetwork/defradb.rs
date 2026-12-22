@@ -129,6 +129,24 @@ impl DacPolicies {
             .map_err(Into::into)
     }
 
+    /// The policy `policy_id` as the transaction `view` belongs to holds it:
+    /// a validated read, so a change to the policy aborts the commit. It asks
+    /// no remote ACP and opens no transaction of its own.
+    pub(crate) async fn get_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        policy_id: &str,
+    ) -> crate::Result<Option<Policy>> {
+        acp::zanzibar::store::TransactionZanzibarStore::new(view)
+            .get_policy(policy_id)
+            .await
+            .map_err(|source| DacPolicyError::Lookup {
+                source: acp::Error::Scope(source).into(),
+                policy_id: policy_id.to_owned(),
+            })
+            .map_err(Into::into)
+    }
+
     /// The policy `policy_id`: the local copy, or the remote ACP's, which is
     /// then kept locally. `Ok(None)` when neither has it.
     pub async fn get(&self, policy_id: &str) -> crate::Result<Option<Policy>> {

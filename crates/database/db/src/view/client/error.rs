@@ -54,11 +54,7 @@ impl ViewError {
             crate::Error::ViewBuild(error) => Self::Refresh(*error),
             crate::Error::ViewBootstrap(error) => Self::DownsampleBootstrap(*error),
             crate::Error::InvalidViewDownsample(error) => Self::InvalidDownsample(*error),
-            crate::Error::DacPolicy(error)
-                if matches!(*error, crate::DacPolicyError::NotPolicyAuthor { .. }) =>
-            {
-                Self::DacPolicy(*error)
-            }
+            error @ crate::Error::DacPolicy(_) => Self::policy(error),
             error => Self::Create(error),
         }
     }

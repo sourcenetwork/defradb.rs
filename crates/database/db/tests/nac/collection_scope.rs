@@ -102,6 +102,13 @@ struct ScopedHarness {
 }
 
 async fn harness() -> ScopedHarness {
+    harness_with(false).await
+}
+
+/// A harness whose `DacPolicies` read a store of their own, empty and apart
+/// from the database's, when `split`: a policy read that is not made in the
+/// binding's transaction finds nothing there.
+async fn harness_with(split: bool) -> ScopedHarness {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     let zstore = Arc::new(PersistentZanzibarStore::from_store(store));
@@ -114,7 +121,14 @@ async fn harness() -> ScopedHarness {
 
     let dac: Arc<dyn acp::DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(zstore.clone()));
     db.set_document_acp(dac.clone());
-    db.set_dac_policies(Arc::new(db::DacPolicies::local(zstore.clone())));
+    let dac_store = if split {
+        Arc::new(PersistentZanzibarStore::from_store(Arc::new(
+            RegolithStore::in_memory().unwrap(),
+        )))
+    } else {
+        zstore.clone()
+    };
+    db.set_dac_policies(Arc::new(db::DacPolicies::local(dac_store)));
 
     let registry = Arc::new(DbTransactionRegistry::new(db.clone()));
     let runner = Arc::new(
@@ -3151,6 +3165,81 @@ fn a_patch_adding_a_version_that_binds_a_policy_needs_the_attachment_grant() {
             Some(policy_id.as_str()),
             "the grant lets the added version bind the policy"
         );
+    })
+    .unwrap();
+}
+
+/// The author a binding is checked against is the one the binding's own
+/// transaction reads, not one a separate read of the policy store reports: a
+/// caller holding only `patch-collection` cannot bind a policy another
+/// identity added because a read made outside the transaction missed it.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn the_author_is_read_in_the_binding_transaction() {
+    workers::block_on(async {
+        // The policies the database reads are held apart from the store the
+        // transaction sees, so only a read in the transaction finds this one.
+        let h = harness_with(true).await;
+        let mut policy = acp::policy_yaml::build_policy(
+            &acp::policy_yaml::parse_policy_yaml(POLICY_YAML).unwrap(),
+            1,
+        )
+        .unwrap();
+        policy.author = Some(OWNER.to_owned());
+        h.policy_store.store_policy(&policy).await.unwrap();
+        h.db.add_collection(
+            &acting(OWNER),
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        h.grant_node(ALICE, NodePermission::CollectionPatch).await;
+
+        let patch = json!([{
+            "op": "add",
+            "path": "/Users/Policy",
+            "value": {"ID": policy.id, "ResourceName": "note"},
+        }])
+        .to_string();
+        let refused =
+            h.db.patch_collection(&acting(ALICE), &patch, None)
+                .await
+                .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .starts_with("not authorized to attach policy"),
+            "{refused}"
+        );
+        assert!(h
+            .db
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .policy
+            .is_none());
+
+        // The author the transaction reads is the one that counts: a policy
+        // ALICE added, held where only the transaction sees it, is hers to
+        // bind with no grant.
+        let mut hers = acp::policy_yaml::build_policy(
+            &acp::policy_yaml::parse_policy_yaml(POLICY_YAML).unwrap(),
+            2,
+        )
+        .unwrap();
+        hers.author = Some(ALICE.to_owned());
+        assert_ne!(hers.id, policy.id);
+        h.policy_store.store_policy(&hers).await.unwrap();
+        let patch = json!([{
+            "op": "add",
+            "path": "/Users/Policy",
+            "value": {"ID": hers.id, "ResourceName": "note"},
+        }])
+        .to_string();
+        h.db.patch_collection(&acting(ALICE), &patch, None)
+            .await
+            .unwrap();
     })
     .unwrap();
 }

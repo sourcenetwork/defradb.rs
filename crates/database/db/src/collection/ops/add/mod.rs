@@ -104,7 +104,10 @@ impl crate::database::DB {
             if kept.id(&version.name).is_none() {
                 self.validate_policy_attachment(context, &policy.id)
                     .await
-                    .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
+                    .map_err(|e| {
+                        AddCollectionError::policy_attachment(&e)
+                            .unwrap_or_else(|| AddCollectionError::Policy(e.to_string()))
+                    })?;
             }
             self.validate_resource_interface(&policy.id, &policy.resource_name)
                 .await

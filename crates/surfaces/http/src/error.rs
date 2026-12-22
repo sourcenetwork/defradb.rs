@@ -511,6 +511,7 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
     let message = err.to_string();
 
     match err {
+        error if error.is_policy_attachment_refusal() => HttpError::Unauthorized(message),
         DbError::Transaction(source) | DbError::QueryBoundary(source) => {
             http_error_from_query_error(source)
         }

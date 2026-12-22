@@ -1,0 +1,143 @@
+//! A patch that adds a version under a new version ID binds a policy as one
+//! that changes a version does: an inactive version cannot carry the binding,
+//! since activating it later would open the collection's retained documents
+//! before they are registered under the policy.
+//!
+//! Requirement: `defra.acp.bind_existing`.
+
+use integration_test::actions::{
+    Actions, AddCollection, AddDACPolicy, AddDoc, GetCollections, PatchCollection,
+    ReceiveCollectionVersion, Request,
+};
+use integration_test::m;
+use integration_test::scenario::{captures, Common, Text};
+use integration_test::test_case::TestCase;
+use integration_test::ClientType;
+use serde_json::json;
+
+const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+
+fn seed(identity: u64) -> Common {
+    Common {
+        identity_seed: Some(identity),
+        ..Default::default()
+    }
+}
+
+/// A governed `Users` collection without a policy and one document, a policy,
+/// and a version block the node holds for the patch to install.
+fn setup() -> Vec<Actions> {
+    vec![
+        AddDACPolicy {
+            policy: r#"
+name: existing-users
+resources:
+- name: users
+  permissions:
+  - name: delete
+  - name: read
+  - name: update
+"#
+            .into(),
+            expected_data: json!({ "policyID": m::nonempty_string() }),
+            common: Common {
+                identity_seed: Some(1),
+                capture: captures([("policy", "/policyID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: r#"type Users @governed(root: "users-root") { name: String }"#.into(),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("Users".into()),
+            common: Common {
+                capture: captures([("parent", "/collections/0/VersionID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Alice" })),
+            common: Common {
+                identity_seed: Some(2),
+                retry: true,
+                capture: captures([("doc", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        ReceiveCollectionVersion {
+            parent: Text::reference("parent"),
+            common: Common {
+                capture: captures([("next", "/versionID")]),
+                ..Default::default()
+            },
+        }
+        .into(),
+    ]
+}
+
+/// The patch that copies `Users` to a version under the received ID, with the
+/// policy bound on the copy, and `tail` after it.
+fn bind(tail: &str, expected_error: Option<&str>) -> PatchCollection {
+    PatchCollection {
+        patch: Text::concat([
+            Text::from(
+                r#"[{"op":"copy","from":"/Users","path":"/NewUsers"},
+                {"op":"replace","path":"/NewUsers/VersionID","value":""#,
+            ),
+            Text::reference("next"),
+            Text::from(r#""},"#),
+            Text::from(tail),
+            Text::from(r#",{"op":"add","path":"/NewUsers/Policy","value":{"ID":""#),
+            Text::reference("policy"),
+            Text::from(r#"","ResourceName":"users"}}]"#),
+        ]),
+        expected_error: expected_error.map(Into::into),
+        common: seed(1),
+        ..Default::default()
+    }
+}
+
+fn read(identity: u64, expected: serde_json::Value) -> Request {
+    Request {
+        request: "query { Users { _docID name } }".into(),
+        expected_data: expected,
+        common: seed(identity),
+        ..Default::default()
+    }
+}
+
+/// An inactive added version cannot carry the binding: activating it later
+/// would open the retained documents before they are registered.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn an_inactive_added_version_cannot_bind_a_policy() {
+    let mut actions = setup();
+    actions.extend([
+        bind(
+            r#"{"op":"replace","path":"/NewUsers/IsActive","value":false}"#,
+            Some("cannot create an inactive version"),
+        )
+        .into(),
+        // Nothing was bound: the collection is still open.
+        read(
+            3,
+            json!({ "Users": [{ "_docID": m::r("doc"), "name": "Alice" }] }),
+        )
+        .into(),
+    ]);
+    TestCase {
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}

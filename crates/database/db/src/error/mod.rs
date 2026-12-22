@@ -505,6 +505,25 @@ impl Error {
         )
     }
 
+    /// Whether this is the refusal of a `@policy` attachment by a caller who
+    /// did not add the policy and holds no `add-dac-policy` grant, as a typed
+    /// cause and not the text of one.
+    pub fn is_policy_attachment_refusal(&self) -> bool {
+        match self {
+            Self::DacPolicy(source) => {
+                matches!(**source, crate::DacPolicyError::NotPolicyAuthor { .. })
+            }
+            Self::View(source) => matches!(
+                **source,
+                crate::ViewError::DacPolicy(crate::DacPolicyError::NotPolicyAuthor { .. })
+            ),
+            Self::AddCollection(source) => {
+                matches!(source, crate::AddCollectionError::NotPolicyAuthor(_))
+            }
+            _ => false,
+        }
+    }
+
     pub fn is_txn_conflict(&self) -> bool {
         matches!(self, Error::OwnerChanged(_))
             || matches!(self, Error::Storage(source) | Error::SeArtifactStorage(source) if source.is_txn_conflict())

@@ -18,6 +18,7 @@ mod dac {
     }
     mod authoritative_absence;
     mod avg;
+    mod bind_added_version;
     mod bind_existing;
     mod bind_existing_deactivate;
     mod bind_existing_pinned;

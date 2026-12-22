@@ -320,12 +320,21 @@ impl crate::database::DB {
             Collection::validate_default_values(version)?;
             validate_index_fields(version)?;
             // A version under a new ID is stored as given, so it binds its
-            // policy as a changed version does. Only a policy no version of
-            // its collection already carries is a new attachment.
-            let attached = old_versions.iter().any(|old| {
-                old.collection_id == version.collection_id && old.policy == version.policy
-            });
-            if !attached {
+            // policy as a changed version does. Only a policy the collection's
+            // active version does not already carry is a new attachment.
+            if binds_new_policy(&old_versions, version) {
+                if active_version(&old_versions, &version.collection_id).is_none() {
+                    return Err(Error::InvalidPatch(format!(
+                        "adding an access control policy to collection '{}' requires its current version to be active",
+                        version.name
+                    )));
+                }
+                if !version.is_active {
+                    return Err(Error::InvalidPatch(format!(
+                        "adding an access control policy to collection '{}' cannot create an inactive version, so retained documents are not left unprotected",
+                        version.name
+                    )));
+                }
                 self.validate_policy_binding(txn, context, version).await?;
             }
         }
@@ -457,7 +466,7 @@ impl crate::database::DB {
         };
         self.validate_policy_attachment_in_txn(context, txn.acpstore()?, &policy.id)
             .await?;
-        self.validate_resource_interface(&policy.id, &policy.resource_name)
+        self.validate_resource_interface_in_txn(txn.acpstore()?, &policy.id, &policy.resource_name)
             .await
             .map_err(|error| {
                 Error::InvalidPatch(format!(
@@ -514,6 +523,25 @@ impl crate::database::DB {
         validate_index_fields(new_schema)?;
         Ok(())
     }
+}
+
+/// The stored version of `collection_id` that is active, if it has one.
+fn active_version<'a>(
+    versions: &'a [CollectionVersion],
+    collection_id: &str,
+) -> Option<&'a CollectionVersion> {
+    versions
+        .iter()
+        .find(|version| version.collection_id == collection_id && version.is_active)
+}
+
+/// Whether adding `version` binds a policy its collection's active version
+/// does not already carry: the attachment to authorize, and the retained
+/// documents to register.
+fn binds_new_policy(old_versions: &[CollectionVersion], version: &CollectionVersion) -> bool {
+    version.policy.is_some()
+        && active_version(old_versions, &version.collection_id)
+            .is_none_or(|old| old.policy != version.policy)
 }
 
 /// Reject indexes that name fields absent from their own collection version.

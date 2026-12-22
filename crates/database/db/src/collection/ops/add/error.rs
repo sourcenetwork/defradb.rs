@@ -23,6 +23,10 @@ pub enum AddCollectionError {
     /// A `@policy` directive names a policy or resource that cannot be used.
     #[error("{0}")]
     Policy(String),
+    /// A `@policy` directive names a policy its caller did not add and holds
+    /// no `add-dac-policy` grant for.
+    #[error("{0}")]
+    NotPolicyAuthor(String),
     /// A collection of this name exists with another definition, and the
     /// caller asked to keep only a same one.
     #[error("collection already exists with a different definition. Name: {0}")]
@@ -60,7 +64,17 @@ impl AddCollectionError {
         match error {
             crate::Error::AddCollection(refused) => refused,
             crate::Error::Nac(source) => Self::Nac(source),
-            other => Self::Create(other.to_string()),
+            other => {
+                Self::policy_attachment(&other).unwrap_or_else(|| Self::Create(other.to_string()))
+            }
         }
+    }
+
+    /// The answer for a refused `@policy` attachment, whose typed cause the
+    /// text alone would lose, or `None` for any other error.
+    pub(crate) fn policy_attachment(error: &crate::Error) -> Option<Self> {
+        error
+            .is_policy_attachment_refusal()
+            .then(|| Self::NotPolicyAuthor(error.to_string()))
     }
 }
