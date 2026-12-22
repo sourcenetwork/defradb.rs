@@ -38,6 +38,7 @@ mod simple {
     mod read_order;
     mod refresh_atomic;
     mod simple;
+    mod stored_query;
     mod streaming_cache;
     mod transform_cid_presence;
     mod transform_restart;

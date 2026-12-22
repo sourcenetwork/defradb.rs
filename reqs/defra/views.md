@@ -6,6 +6,12 @@ How one node builds, maintains, stores, truncates and reports its views, with no
 
 A view definition is named by its view CID: the CID that covers its query, its lens, and the source collection versions and migrations its query reads through, so a change to any of them gives the view a new definition. A view's scope is the net of its lens's declared scope and its query's derived scope (`defra.view.grouping`): Single, grouped, or All.
 
+# `defra.view.stored_query`: A view's definition stores its whole query
+
+- **Parents:** ["defra.view"]
+
+A view definition stores its query as Go's `request.Select` encodes it, at every level of nesting: each selection's name, alias and fields, its `limit`, `offset`, `filter`, `order` (`OrderBy`: each condition's field path, then its direction) and `groupBy` (`GroupBy`), and each aggregate with its `Targets`, every target's host, child field (empty when the target names no `field`), `limit`, `offset`, `order`, `filter` and `groupBy`. The same view query so gives the same stored query, and the same view CID, as the pinned Go baseline. Listing a view's collection shows it under `Query.Query`: with `UserView` over `User(order: {age: ASC}, limit: 2) { name }`, `OrderBy` is `{"Conditions": [{"Fields": ["age"], "Direction": "ASC"}]}` and `Limit` is `2`; with `AuthorView` over `Author { name bookCount: COUNT(books: {filter: {rating: {_gt: 3}}}) }`, the field `bookCount` holds `Name` `COUNT`, `Alias` `bookCount` and one target with `HostName` `books`, `ChildName` `""` and that filter. A node that holds only the definition reads the query's scope (`defra.view.grouping.query_scope`) and the collections it reads from what is stored, as the node that added the view does. Every build and every query of the view runs the stored query, its `order`, `limit`, `offset` and those of its nested lists and aggregate targets included. The docID that breaks ties in a view's order (`defra.view.order.docid_ties`) is applied when the query runs and is never stored.
+
 # `defra.view.maintenance`: Stored views follow their sources
 
 - **Parents:** ["defra.view"]
