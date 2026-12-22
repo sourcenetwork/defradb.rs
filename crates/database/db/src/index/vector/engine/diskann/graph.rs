@@ -390,8 +390,9 @@ where
         Ok(Some(added))
     }
 
-    /// Walks the graph and scans the pending codes, then re-ranks the best `L`
-    /// admitted candidates of both by their full vectors.
+    /// Walks the graph and scans the pending codes, then re-ranks with full
+    /// vectors the best `L` admitted candidates of both, or `2 * L` while
+    /// anything is pending.
     ///
     /// A pending node is ranked by its latest pending code. One both in the
     /// graph and pending (an update not merged yet) is ranked once, by the
@@ -440,23 +441,42 @@ where
         if let Some(activity) = activity {
             activity.finish(reads.refused);
         }
+        let walked = candidates.len();
         self.pending_candidates(&pq, &table, graph.generation, &mut candidates)
             .await?;
+        // The walk and the pending codes share one pool ranked by coarse code
+        // distance. While anything is pending, re-rank twice `LSearch` live
+        // admitted candidates rather than `LSearch`: a coarse ranking over a
+        // large pending set puts true neighbours past the first `LSearch` codes,
+        // so the deeper re-rank holds recall near the merged figure at the cost
+        // of up to `LSearch` extra successful re-ranks of live admitted
+        // candidates per query. Refused, duplicate and deleted candidates may
+        // be read and then skipped without filling a slot, so the bound is on
+        // successful re-ranks, not all vector reads. A merged index pays none.
+        let depth = if candidates.len() > walked {
+            l.saturating_mul(2)
+        } else {
+            l
+        };
         candidates.sort_by(by_distance);
 
         let mut seen = RapidHashSet::new();
-        let mut ranked = Vec::with_capacity(l);
+        let mut ranked = Vec::with_capacity(depth.min(candidates.len()));
         for candidate in candidates {
-            if ranked.len() >= l {
+            if ranked.len() >= depth {
                 break;
             }
             if !seen.insert(candidate.id) || !admit.admits(candidate.id) {
                 continue;
             }
+            // The document's vector: the node's own where it keeps one, and
+            // else the field of the document the node indexes. A node whose
+            // document is gone or holds no vector is dropped here, exactly as
+            // a tombstone is.
             let Some(node) = self.store().get_node(candidate.id).await? else {
                 continue;
             };
-            if node.deleted {
+            if node.deleted || node.vector.is_empty() {
                 continue;
             }
             ranked.push(Neighbor {
