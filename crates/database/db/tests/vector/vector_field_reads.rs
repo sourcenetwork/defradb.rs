@@ -111,3 +111,107 @@ fn a_node_with_no_vector_is_read_from_its_document_whatever_the_store_may_write(
     })
     .unwrap();
 }
+
+/// A JSON field holds a numeric array as JSON, and a write indexes it as the
+/// vector it holds, so a node with no vector of its own must read it back the
+/// same way. `[3, 4.5, 0, 0]` mixes an integer with a float, so it is stored
+/// as `Json` rather than as a float array. Read as no vector, the node would
+/// be a tombstone and the document would drop out of every search.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.json")]
+fn a_node_over_a_json_field_is_read_from_the_numeric_array_its_document_holds() {
+    use db::AutoCommitMutator;
+    use schema::{
+        DiskAnnParams, IndexKind, IndexedFieldDescription, VectorAlgorithm, VectorIndexDescription,
+    };
+
+    workers::block_on(async {
+        let db = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Notes { embedding: JSON }",
+        )
+        .await
+        .unwrap();
+        let desc = db
+            .create_index(
+                "Notes",
+                Some("by_embedding"),
+                vec![IndexedFieldDescription {
+                    name: "embedding".into(),
+                    descending: false,
+                }],
+                IndexKind::Vector(VectorIndexDescription {
+                    algorithm: VectorAlgorithm::DiskAnn,
+                    metric: DistanceMetric::Cosine,
+                    dimensions: DIMENSIONS as u32,
+                    hnsw: None,
+                    ivfpq: None,
+                    ivfflat: None,
+                    ssg: None,
+                    diskann: Some(DiskAnnParams {
+                        m: 2,
+                        codes_only: true,
+                        ..Default::default()
+                    }),
+                    maintenance: Default::default(),
+                    deferred: None,
+                }),
+            )
+            .await
+            .unwrap();
+        let collection = db.require_collection("Notes").unwrap();
+
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+        let mut doc = Document::new(collection.schema_arc());
+        doc.set(
+            "embedding",
+            NormalValue::Json(serde_json::json!([3, 4.5, 0.0, 0.0])),
+        )
+        .unwrap();
+        mutator.create("Notes", doc).await.unwrap();
+
+        let txn = db.new_txn(false).await.unwrap();
+        let mut view = txn.datastore().unwrap();
+        let short_id = collection.resolved_root_id();
+        let mut writer = KvNodeStore::new(&mut view, short_id, desc.id, LIVE_EPOCH);
+        let mut ids = Vec::new();
+        writer
+            .iterate_nodes(&mut |node| {
+                ids.push(node.id);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let [id] = ids[..] else {
+            panic!("the one document is the one node, got {ids:?}");
+        };
+        let mut node = writer
+            .get_node(id)
+            .await
+            .unwrap()
+            .expect("the document is indexed");
+        assert!(!node.vector.is_empty(), "an untrained index keeps vectors");
+        node.vector = Vec::new();
+        writer.put_node(node).await.unwrap();
+        drop(writer);
+
+        let reader = VectorField::new(collection.collection_id(), collection.crdts(), &desc)
+            .expect("a vector index over a field");
+        let store = KvNodeStore::new(&mut view, short_id, desc.id, LIVE_EPOCH)
+            .reading_documents(Some(reader));
+        let read = store.get_node(id).await.unwrap().unwrap();
+        assert_eq!(
+            read.vector,
+            DistanceMetric::Cosine
+                .engine_metric()
+                .prepare(&[3.0_f32, 4.5, 0.0, 0.0]),
+            "filled in from the JSON array"
+        );
+        assert!(!read.deleted);
+        drop(store);
+        drop(view);
+        txn.discard().unwrap();
+    })
+    .unwrap();
+}

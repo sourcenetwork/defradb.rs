@@ -734,7 +734,7 @@ fn an_index_rebuilt_after_a_plain_patch_holds_no_vector_in_its_nodes() {
 /// that writes the documents which train the index before it commits. The
 /// reindex the lens owes rewrites every node after the commit, so this scenario
 /// does not tell a transaction whose handle knows the lens from one whose does
-/// not; `a_reload_over_a_stale_handle_reads_a_lens_on_an_earlier_version` (a
+/// not; `a_write_attempt_over_a_stale_handle_reads_its_transactions_lens` (a
 /// `db` unit test) does.
 #[test]
 #[mantra_macros::req_test("defra.index.vector.diskann_codes_only")]
