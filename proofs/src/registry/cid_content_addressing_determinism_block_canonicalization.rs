@@ -19,7 +19,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         // signature sizes are 1984 and 3373 bytes. The Rust crypto tests and
         // block verifier drive the same acceptance rule against the primitives.
         family: "CID content-addressing determinism + Block canonicalization",
-        name: "HybridSignature.accepts_requires_both_halves / invalid_*_half_refused / hybrid_encodings_fit",
+        name: "HybridSignature.accepted_requires_both_halves / invalid_*_half_refused / hybrid_encodings_fit",
         axis: Lean,
         anchor: "crates/foundation/crypto/src/keys/hybrid.rs Ed25519MlDsa65PrivateKey Ed25519MlDsa65PublicKey hybrid_signing_input; crates/database/db/src/block/verify.rs verified_signature_signer_did",
         model_ref: "HybridSignature (lake build)",

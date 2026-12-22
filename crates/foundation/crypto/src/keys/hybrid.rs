@@ -21,6 +21,10 @@ use crate::types::{
 use crate::Result;
 
 const ED25519_SIGNATURE_SIZE: usize = 64;
+// One DefraDB-specific prefix, not the IETF composite-signature draft's
+// encoding: no registered composite algorithm exists for this pair, so the
+// format is Rust-only, and one prefix for both halves keeps a host-side
+// remote signer to a single preimage.
 const HYBRID_SIGNATURE_DOMAIN: &[u8] = b"DefraDB Ed25519+ML-DSA-65 composite signature v1\0";
 
 fn hybrid_signing_input(data: &[u8]) -> Vec<u8> {
@@ -49,7 +53,7 @@ impl Ed25519MlDsa65PrivateKey {
         }
         let mut raw = Zeroizing::new([0u8; ED25519_ML_DSA_65_PRIVATE_KEY_SIZE]);
         raw.copy_from_slice(bytes);
-        let ed_full = ed25519_key_from_seed(&raw[..ED25519_PUBLIC_KEY_SIZE])?;
+        let ed_full = Zeroizing::new(ed25519_key_from_seed(&raw[..ED25519_PUBLIC_KEY_SIZE])?);
         let ed25519 = Ed25519PrivateKey::from_bytes(&ed_full)?;
         let ml_dsa = MlDsa65PrivateKey::from_bytes(
             &raw[ED25519_PUBLIC_KEY_SIZE..ED25519_PUBLIC_KEY_SIZE + ML_DSA_65_PRIVATE_KEY_SIZE],
@@ -161,7 +165,10 @@ impl PublicKey for Ed25519MlDsa65PublicKey {
         let (ed25519, ml_dsa) = signature.split_at(ED25519_SIGNATURE_SIZE);
         let ed25519_ok = self.ed25519.verify(&input, ed25519)?;
         let ml_dsa_ok = self.ml_dsa.verify(&input, ml_dsa)?;
-        Ok(ed25519_ok && ml_dsa_ok)
+        if !(ed25519_ok && ml_dsa_ok) {
+            return Err(signature_verification_failed());
+        }
+        Ok(true)
     }
 
     fn did(&self) -> Result<String> {

@@ -1066,7 +1066,7 @@ fn go_node_key(spec: &NodeSpec) -> Option<crate::process::NodeKey> {
         defra_node::SigningKey::Secp256k1(key) => ("secp256k1", key),
         // Go's Ed25519 private key is the seed, then the public key.
         defra_node::SigningKey::Ed25519(pair) => ("ed25519", pair),
-        _ => unreachable!("a test node signs with secp256k1 or Ed25519"),
+        _ => unreachable!("a Go node signs with secp256k1 or Ed25519"),
     };
     Some(crate::process::NodeKey { key_type, raw })
 }
@@ -1089,7 +1089,9 @@ pub fn signer_public_key(spec: &NodeSpec) -> Option<(String, KeyType)> {
         defra_node::SigningKey::Ed25519MlDsa65(seeds) => {
             public(::identity::KeyType::Ed25519MlDsa65, seeds)
         }
-        _ => unreachable!("a test node signs with secp256k1 or Ed25519"),
+        _ => unreachable!(
+            "a test node signs with secp256k1, Ed25519, ML-DSA-65 or Ed25519 + ML-DSA-65"
+        ),
     };
     Some((hex::encode(public), spec.signing.unwrap_or_default()))
 }

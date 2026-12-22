@@ -275,3 +275,54 @@ fn hybrid_bearer_authenticates_over_http() {
         assert_eq!(response.1["error"], "invalid auth token");
     }
 }
+
+#[test]
+#[mantra_macros::req_test("defra.signature.hybrid_block_signature")]
+fn hybrid_block_signatures_with_a_bad_half_or_length_are_refused() {
+    use crypto::keys::hybrid::Ed25519MlDsa65PrivateKey;
+    use crypto::keys::PrivateKey as _;
+    use db::block::verify::verified_signature_signer_did;
+    use defra_core::block::{
+        Block, CrdtDelta, LwwDeltaPayload, Signature, SignatureHeader, SignatureType,
+    };
+
+    let block = Block {
+        delta: CrdtDelta::Lww(LwwDeltaPayload {
+            field_name: "name".into(),
+            collection_version_id: "v1".into(),
+            priority: 1,
+            data: b"secret".to_vec(),
+        }),
+        heads: None,
+        links: None,
+        encryption: None,
+        signature: None,
+        no_owner: false,
+    };
+    let private_key = Ed25519MlDsa65PrivateKey::from_bytes(&hybrid_seeds()).unwrap();
+    let public_key = private_key.public_key();
+    let signature = Signature::new(
+        SignatureHeader::new(
+            SignatureType::Ed25519MlDsa65,
+            hex::encode(public_key.raw()).into_bytes(),
+        ),
+        private_key.sign(&block.to_dag_cbor().unwrap()).unwrap(),
+    );
+    assert_eq!(
+        verified_signature_signer_did(&block, &signature).unwrap(),
+        public_key.did().unwrap()
+    );
+
+    for (half, at) in [("Ed25519", 0), ("ML-DSA-65", 64)] {
+        let mut tampered = signature.clone();
+        tampered.value[at] ^= 0xff;
+        assert!(
+            verified_signature_signer_did(&block, &tampered).is_err(),
+            "a signature with an invalid {half} half was accepted"
+        );
+    }
+
+    let mut truncated = signature.clone();
+    truncated.value.pop();
+    assert!(verified_signature_signer_did(&block, &truncated).is_err());
+}

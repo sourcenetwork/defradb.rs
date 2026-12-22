@@ -81,6 +81,11 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 
 `#print axioms` status checked with Lean 4.18:
 
+Ed25519 + ML-DSA-65 signatures (`HybridSignature`) and ML-DSA key surfaces (`MlDsaKeySurfaces`):
+
+- `HybridSignature.signing_input_is_domain_separated`, `hybrid_encodings_fit`: *(no axioms)*; `valid_hybrid_accepted`, `invalid_ed25519_half_refused`, `invalid_ml_dsa_65_half_refused`, `accepted_requires_both_halves`: `[propext]`. The acceptance rule is a specification of `Ed25519MlDsa65PublicKey::verify`: the half verifiers are assumed unforgeable, and neither `domainBytes` nor `accepts` is checked against the Rust code mechanically.
+- `mlDsaMarkerRoundTrip`, `mlDsaStoredLength`, `ed25519MlDsaMarkerRoundTrip`, `ed25519MlDsaStoredLength`, `mlDsaRemoteBounds`, `ed25519MlDsaRemoteBounds`: `[propext]`; `mlDsaRemoteOversized`, `ed25519MlDsaRemoteOversized`: *(no axioms)*. Keyring markers round-trip and remote signer limits fit the key and signature sizes.
+
 View ACP cleanup and action recovery:
 
 - `ViewAcpAbort.commit_keeps`, `abort_cleans_unused`, `abort_keeps_twin`: *(no axioms)*. Transaction aborts undo only registrations no committed view uses; commits retain their registrations.

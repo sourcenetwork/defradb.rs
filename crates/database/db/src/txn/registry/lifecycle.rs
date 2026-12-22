@@ -983,6 +983,8 @@ impl TransactionRegistry for DbTransactionRegistry {
             "ed25519" => crypto::KeyType::Ed25519,
             "secp256k1" => crypto::KeyType::Secp256k1,
             "secp256r1" => crypto::KeyType::Secp256r1,
+            "mldsa65" => crypto::KeyType::MlDsa65,
+            "ed25519-mldsa65" => crypto::KeyType::Ed25519MlDsa65,
             other => {
                 return Err(
                     TransactionError::operation(format!("unsupported key type: {other}")).into(),

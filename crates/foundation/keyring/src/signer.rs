@@ -71,6 +71,8 @@ impl KeyType {
         match self {
             KeyType::Secp256k1 => 32,
             KeyType::Ed25519 => 64,
+            // Length alone does not tell these apart from Secp256k1 and
+            // Ed25519 keys of the same size: the stored key type does.
             KeyType::MlDsa65 => 32,
             KeyType::Ed25519MlDsa65 => 64,
         }

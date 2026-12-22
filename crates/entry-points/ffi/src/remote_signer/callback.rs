@@ -45,8 +45,11 @@ pub const DEFRA_SIGN_RETRYABLE: c_int = 2;
 /// - For ECDSA keys (`secp256r1`, `secp256k1`), Defra expects an ASN.1 DER /
 ///   X9.62 ECDSA signature, not raw `r || s`.
 /// - For ML-DSA-65 (`mldsa65`), use the 3309-byte FIPS 204 signature.
-/// - For Ed25519 + ML-DSA-65 (`ed25519-mldsa65`), concatenate the 64-byte
-///   Ed25519 signature followed by the 3309-byte FIPS 204 signature.
+/// - For Ed25519 + ML-DSA-65 (`ed25519-mldsa65`), sign the preimage
+///   `b"DefraDB Ed25519+ML-DSA-65 composite signature v1\0"` (the trailing
+///   NUL included) followed by the payload, once with each key, the ML-DSA-65
+///   half with an empty context. Return the 64-byte Ed25519 signature
+///   followed by the 3309-byte FIPS 204 signature.
 /// - For Secure Enclave P-256 keys on Apple platforms, use
 ///   `SecKeyCreateSignature(..., .ecdsaSignatureMessageX962SHA256, ...)`.
 pub type DefraRemoteSignCallback = unsafe extern "C" fn(

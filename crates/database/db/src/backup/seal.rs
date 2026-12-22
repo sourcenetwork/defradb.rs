@@ -258,6 +258,7 @@ fn signature_type_name(sig_type: SignatureType) -> &'static str {
         SignatureType::EdDSA => "EdDSA",
         SignatureType::BLSAugV1 => "BLS_AUG_V1",
         SignatureType::MlDsa65 => "ML-DSA-65",
+        SignatureType::Ed25519MlDsa65 => "EdDSA-MLDSA65",
     }
 }
 
