@@ -196,3 +196,41 @@ fn a_lens_mixing_fn_is_added_with_a_warning() {
     }
     .execute();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.view.grouping.lens_scope")]
+fn a_view_selecting_two_fields_over_a_single_lens_returns_both() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: "type User { name: String age: Int }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "User".into(),
+                doc_map: Some(json!({ "name": "John", "age": 21 })),
+                ..Default::default()
+            }
+            .into(),
+            add_lens(&["scope_single"]),
+            AddView {
+                query: "User { name age }".into(),
+                sdl: "type UserView { name: String age: Int }".into(),
+                transform_cid: Some(Text::reference("lens0")),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { UserView { name age } }".into(),
+                expected_data: json!({ "UserView": [{ "name": "John", "age": 21 }] }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(CLIENTS),
+        ..Default::default()
+    }
+    .execute();
+}
