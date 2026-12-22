@@ -17,6 +17,8 @@ pub mod multistore;
 pub mod peerstore;
 pub mod piece_keys;
 pub mod piece_layout;
+pub mod piece_range;
+pub mod piece_reader;
 pub mod piece_store;
 pub mod prolly_nodes;
 pub mod retry_info;
