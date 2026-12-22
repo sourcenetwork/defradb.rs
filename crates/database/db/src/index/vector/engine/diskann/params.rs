@@ -19,11 +19,48 @@ pub const MAX_PLAN_PENDING: usize = 16_384;
 /// after it.
 pub const MERGE_MIN_BATCH: usize = 256;
 
+/// Bytes one merge transaction may stage, as the storage engine will log
+/// them. Regolith refuses a write that would log over 1 GiB, and a merge
+/// that is refused is retried unchanged by every later sweep, so the merge
+/// stops starting new work at a quarter of that and commits; the next plan
+/// carries on. Every put and every delete the merge stages is counted,
+/// the deletes that truncate the pending log among them, and a round sets
+/// aside what truncating the entries its plan read will stage before it
+/// links anything. What is counted but not set aside, and so may pass the
+/// line, is the first vector a round links, which it links whatever it
+/// stages, the deletes that remove consolidated tombstones, and the graph's
+/// state record. The margin covers those and what the accounting only
+/// approximates: the framing and key prefix of each write.
+pub const MERGE_TXN_BYTES: u64 = 256 * 1024 * 1024;
+
+/// What a write adds to the log beyond its key's and value's bytes, as
+/// [`MERGE_TXN_BYTES`] counts it; the schema owns it because creating an
+/// index checks its settings against the same bounds.
+pub(super) const WRITE_OVERHEAD: u64 = schema::DISKANN_WRITE_OVERHEAD;
+
+/// Tombstones one merge plan consolidates; the rest wait for the next. Each
+/// consolidated tombstone stages three deletes whatever the graph holds, so
+/// this bounds them where the byte budget cannot: the three deletes of a
+/// tombstone are about 220 bytes as [`MERGE_TXN_BYTES`] counts them, so
+/// 65,536 of them are 13.7 MiB at the most.
+pub const MAX_PLAN_DELETED: usize = 65_536;
+
+/// Pending-log entries one merge plan reads, whatever the distinct vectors
+/// they name. A vector re-embedded many times while pending has an entry per
+/// version and the merge that links it truncates every one, a delete each,
+/// so this bounds those deletes where the vector count cannot. The plan's
+/// entry count is further capped by a fraction of the merge budget.
+pub const MAX_PLAN_ENTRIES: usize = 4 * MAX_PLAN_PENDING;
+
+/// What truncating one pending-log entry adds to the log, as
+/// [`MERGE_TXN_BYTES`] counts it: the delete's 13 bytes of framing and the
+/// entry's key, which is the index's log prefix and a 20-digit position,
+/// under the column family's id. Rounded up.
+pub(super) const LOG_DELETE_BYTES: u64 = 128;
+
 /// How far past `R` a record may grow from back-edges before it is pruned
-/// back to `R`, in percent. Microsoft's DiskANN uses the same 1.3: without
-/// slack every back-edge to a full node re-prunes it, which made pruning
-/// three quarters of a build.
-pub const SLACK_PERCENT: usize = 130;
+/// back to `R`, in percent.
+pub const SLACK_PERCENT: usize = schema::DISKANN_SLACK_PERCENT;
 
 /// A walk expands at most this many times its candidate list.
 pub const WALK_BUDGET_FACTOR: usize = 4;
@@ -51,7 +88,7 @@ pub const CLUSTER_CANDIDATES: usize = 32;
 
 pub const MAX_R: u32 = 1_024;
 pub const MAX_L: u32 = 100_000;
-pub const MAX_M: u32 = 4_096;
+pub const MAX_M: u32 = schema::DISKANN_MAX_M;
 pub const MAX_ALPHA_PERCENT: u32 = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +145,10 @@ impl DiskAnnParams {
         Ok(())
     }
 
-    /// Validate a configured subdivision once the vector width is known.
+    /// Validate a configured subdivision once the vector width is known. A
+    /// stored index whose single insert is over what creating one allows is
+    /// not refused here: it was created under looser rules and keeps taking
+    /// writes.
     pub fn validate_dimensions(&self, dimensions: usize) -> Result<()> {
         let m = self.m as usize;
         if m != 0 && (m > dimensions || !dimensions.is_multiple_of(m)) {
@@ -119,22 +159,42 @@ impl DiskAnnParams {
         Ok(())
     }
 
+    /// The parameters as the schema holds them, which owns the bounds on what
+    /// one insert stages.
+    fn shape(&self) -> schema::DiskAnnParams {
+        schema::DiskAnnParams {
+            r: self.r,
+            l_build: self.l_build,
+            l_search: self.l_search,
+            alpha_percent: self.alpha_percent,
+            m: self.m,
+            sample_bytes: self.sample_bytes,
+            resident_codes: self.resident_codes,
+            // No bound reads it: a record never holds the full vector.
+            codes_only: false,
+        }
+    }
+
     /// The largest `m` that divides the width and keeps subvectors at least 2
     /// wide, matching IVF-PQ's derivation.
     pub fn resolved_m(&self, dimensions: usize) -> usize {
-        if self.m > 0 {
-            return self.m as usize;
-        }
-        let target = (dimensions / 8).clamp(1, MAX_M as usize);
-        (1..=target)
-            .rev()
-            .find(|m| dimensions.is_multiple_of(*m))
-            .unwrap_or(1)
+        self.shape().resolved_m(dimensions)
     }
 
     /// The most edges a record holds: `R` plus its slack, rounded up.
     pub fn slack_limit(&self) -> usize {
-        (self.r as usize * SLACK_PERCENT).div_ceil(100)
+        self.shape().slack_limit()
+    }
+
+    /// The most bytes writing one graph record stages for codes `m` bytes
+    /// long.
+    pub(super) fn record_bound(&self, m: usize) -> u64 {
+        self.shape().record_bound(m)
+    }
+
+    /// The most bytes linking one new node stages before its back-edges.
+    pub(super) fn insert_bound(&self, m: usize) -> u64 {
+        self.shape().insert_bound(m)
     }
 
     /// Most slots one walk with candidate list `l` expands, a slot being the

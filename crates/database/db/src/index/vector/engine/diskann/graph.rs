@@ -543,10 +543,14 @@ where
             if !seen.insert(candidate.id) || !admit.admits(candidate.id) {
                 continue;
             }
+            // The document's vector: the node's own where it keeps one, and
+            // else the field of the document the node indexes. A node whose
+            // document is gone or holds no vector is dropped here, exactly as
+            // a tombstone is.
             let Some(node) = self.store().get_node(candidate.id).await? else {
                 continue;
             };
-            if node.deleted {
+            if node.deleted || node.vector.is_empty() {
                 continue;
             }
             if !copy {

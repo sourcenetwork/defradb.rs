@@ -41,7 +41,7 @@ where
         };
         let mut bytes = bytes.to_vec();
         if codec::add_edges(&mut bytes, m, target, &edges)? <= self.params.slack_limit() {
-            return self.store_mut().put_aux(codec::GRAPH, &key, &bytes).await;
+            return self.stage_put(codec::GRAPH, &key, &bytes).await;
         }
         let mut record = codec::decode_record(&bytes, m)?;
         let base = decode(pq, &record.code);
@@ -82,7 +82,7 @@ where
             codec::encode_id_list(&ids)
         };
         if codec::add_ids(&mut bytes, target, &edges)? <= self.params.slack_limit() {
-            return self.store_mut().put_aux(codec::GRAPH, &key, &bytes).await;
+            return self.stage_put(codec::GRAPH, &key, &bytes).await;
         }
 
         let mut neighbors = Vec::with_capacity(kept.len() + edges.len());

@@ -8,12 +8,25 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use super::codec::{self, GraphState, Record};
 use super::graph::decode;
-use super::params::{CONSOLIDATE_MIN_DELETED, MAX_PLAN_PENDING, MERGE_MIN_BATCH};
+use super::params::{
+    CONSOLIDATE_MIN_DELETED, LOG_DELETE_BYTES, MAX_PLAN_DELETED, MAX_PLAN_ENTRIES,
+    MAX_PLAN_PENDING, MERGE_MIN_BATCH,
+};
 use super::record::ClusterSizes;
 use super::DiskAnn;
 use crate::index::error::{Error, Result};
 use crate::index::vector::quantize::{ProductQuantizer, Quantizer};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
+
+/// Where one merge stands against its budget.
+#[derive(Clone, Copy)]
+struct Round {
+    /// The bytes the engine had counted when the merge began.
+    start: u64,
+    /// What the merge has set aside for the pending-log truncation it ends
+    /// with.
+    reserve: u64,
+}
 
 /// What one merge will do, read from a snapshot.
 ///
@@ -25,11 +38,20 @@ use crate::index::vector::store::{NodeId, VectorNodeStore};
 pub struct MergePlan {
     /// Pending inserts to link in, in log order, at most [`MAX_PLAN_PENDING`].
     pub pending: Vec<NodeId>,
+    /// For each of `pending`, the position of the last log entry before that
+    /// vector's first one (0 when none): what a merge that links only a
+    /// prefix of `pending` truncates through, and no further.
+    pub before: Vec<u64>,
     /// The newest log position `pending` was read through: what the merge
-    /// truncates through, and no further (`proofs/tla/PendingCache.tla`).
+    /// truncates through when it links all of `pending`, and no further
+    /// (`proofs/tla/PendingCache.tla`).
     pub through: u64,
-    /// Tombstones to consolidate. Empty unless enough accumulated to be
-    /// worth the pass over every record that finding their in-edges takes.
+    /// How many log entries `pending` and `through` were read from; what
+    /// truncating them is at most.
+    pub entries: usize,
+    /// Tombstones to consolidate, at most [`MAX_PLAN_DELETED`]. Empty unless
+    /// enough accumulated to be worth the pass over every record that
+    /// finding their in-edges takes.
     pub deleted: Vec<NodeId>,
     /// Graph nodes with an edge to something in `deleted`.
     pub affected: Vec<NodeId>,
@@ -39,6 +61,35 @@ impl MergePlan {
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty() && self.deleted.is_empty()
     }
+
+    /// The log position a merge that dealt with the first `consumed` of
+    /// `pending` truncates through: every entry up to it belongs to one of
+    /// them.
+    fn through_after(&self, consumed: usize) -> u64 {
+        debug_assert_eq!(
+            self.before.len(),
+            self.pending.len(),
+            "a plan names where each of its pending vectors starts"
+        );
+        match self.before.get(consumed) {
+            Some(&before) => before,
+            None => self.through,
+        }
+    }
+}
+
+/// What one merge did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MergeOutcome {
+    /// The pending vectors it dealt with, from the front of the plan's: each
+    /// linked in, or skipped because it was deleted. The log is truncated
+    /// through the last of them.
+    pub consumed: usize,
+    /// Bytes it staged, as the storage engine will log them.
+    pub staged_bytes: u64,
+    /// Whether it dealt with everything its plan named. Otherwise it stopped
+    /// at its byte budget and the next plan carries on.
+    pub complete: bool,
 }
 
 impl<S> DiskAnn<S>
@@ -90,25 +141,41 @@ where
     }
 
     /// The first [`MAX_PLAN_PENDING`] distinct vectors the pending log
-    /// inserts, oldest first, and the position of the last entry read.
-    async fn plan_pending(&self, m: usize) -> Result<(Vec<NodeId>, u64)> {
+    /// inserts, oldest first, where each one's first entry sits in the log,
+    /// reading at most [`Self::plan_entry_cap`] entries; the position of the
+    /// last entry read, and how many were read.
+    async fn plan_pending(&self, m: usize) -> Result<(Vec<NodeId>, Vec<u64>, u64, usize)> {
+        let cap = self.plan_entry_cap();
         let mut pending = Vec::new();
+        let mut before = Vec::new();
         let mut seen = RapidHashSet::new();
         let mut through = 0;
+        let mut entries = 0;
         self.store()
             .iterate_pending_log(&mut |position, entry| {
-                if pending.len() >= MAX_PLAN_PENDING {
+                if pending.len() >= MAX_PLAN_PENDING || entries >= cap {
                     return Ok(ControlFlow::Break(()));
                 }
                 let (id, _) = codec::decode_log_entry(entry, m)?;
                 if seen.insert(id) {
                     pending.push(id);
+                    before.push(through);
                 }
                 through = position;
+                entries += 1;
                 Ok(ControlFlow::Continue(()))
             })
             .await?;
-        Ok((pending, through))
+        Ok((pending, before, through, entries))
+    }
+
+    /// Most pending-log entries one plan reads: [`MAX_PLAN_ENTRIES`], and no
+    /// more than a quarter of the merge budget's worth of the deletes that
+    /// truncating them stages, so the truncation always fits what the merge
+    /// is allowed.
+    fn plan_entry_cap(&self) -> usize {
+        let by_budget = self.merge_budget / 4 / LOG_DELETE_BYTES;
+        MAX_PLAN_ENTRIES.min(by_budget as usize).max(1)
     }
 
     /// Reads what a merge should do. Empty when untrained or nothing is due.
@@ -117,45 +184,43 @@ where
             return Ok(MergePlan::default());
         };
         let m = trained.m as usize;
-        let (pending, through) = self.plan_pending(m).await?;
+        let (pending, before, through, entries) = self.plan_pending(m).await?;
         let threshold = Self::consolidation_threshold(&self.graph_state().await?);
         if !self.aux_at_least(codec::DELETED, threshold).await? {
             return Ok(MergePlan {
                 pending,
+                before,
                 through,
+                entries,
                 ..MergePlan::default()
             });
         }
 
-        let mut deleted = RapidHashSet::new();
-        self.store()
-            .iterate_aux(codec::DELETED, b"", &mut |key, _| {
-                deleted.insert(codec::id_from_key(key)?);
-                Ok(())
-            })
-            .await?;
+        // Key order is id order, so the tombstones kept are the lowest ids.
+        let deleted = self.aux_ids(codec::DELETED, MAX_PLAN_DELETED).await?;
+        let planned: RapidHashSet<NodeId> = deleted.iter().copied().collect();
         let mut affected = Vec::new();
         self.store()
             .iterate_aux(codec::GRAPH, b"", &mut |key, value| {
                 let id = codec::graph_id(key)?;
-                if deleted.contains(&id) {
-                    return Ok(());
-                }
+                // A planned tombstone counts too: one re-inserted before the
+                // round applies is live again, and its edges into the other
+                // tombstones are patched like any node's.
                 let neighbors = codec::neighbor_ids(value, m, self.params.resident_codes)?;
-                if neighbors.iter().any(|n| deleted.contains(n)) {
+                if neighbors.iter().any(|n| *n != id && planned.contains(n)) {
                     affected.push(id);
                 }
                 Ok(())
             })
             .await?;
-        let mut deleted: Vec<NodeId> = deleted.into_iter().collect();
-        deleted.sort();
         // Clustered keys scan in cluster order; id order keeps the first
         // affected node, a deleted entry's replacement, what it was.
         affected.sort();
         Ok(MergePlan {
             pending,
+            before,
             through,
+            entries,
             deleted,
             affected,
         })
@@ -165,59 +230,105 @@ where
     /// inserts in slices, each slice's back-edges patched in before the next
     /// is linked.
     ///
+    /// It stages at most about the merge budget ([`MERGE_TXN_BYTES`](super::MERGE_TXN_BYTES)): past
+    /// it a merge stops taking work, commits what it did, and leaves the rest
+    /// to the next plan. A merge never stops mid-insert, so the graph and the
+    /// log it commits agree: the log is truncated through the entries of the
+    /// vectors it linked and no further, so the entries it left stay pending.
+    ///
     /// Reads and writes only the keys `plan` names, plus the records a walk
     /// expands and the graph state. An entry the plan names that changed since
     /// the snapshot is handled as it now is: a pending insert deleted meanwhile
     /// is skipped, a tombstone re-inserted meanwhile is kept, and a vector
     /// updated meanwhile is linked as it now is, its newer log entry linking
     /// it again in the next merge.
-    pub async fn merge(&mut self, plan: MergePlan) -> Result<()> {
+    pub async fn merge(&mut self, plan: MergePlan) -> Result<MergeOutcome> {
+        let nothing = MergeOutcome {
+            complete: true,
+            ..MergeOutcome::default()
+        };
         let Some(trained) = self.trained().await? else {
-            return Ok(());
+            return Ok(nothing);
         };
         if plan.is_empty() {
-            return Ok(());
+            return Ok(nothing);
         }
         let pq = self.quantizer(&trained).await?;
         pq.prepare_encode();
         let mut graph = self.graph_state().await?;
+        let round = Round {
+            start: self.staged,
+            // What the truncation at the end of the merge will stage at
+            // most: a delete for each entry the plan read.
+            reserve: plan.entries as u64 * LOG_DELETE_BYTES,
+        };
+        let start = round.start;
 
+        let mut consolidated = true;
         if !plan.deleted.is_empty() {
-            self.consolidate(&pq, &mut graph, &plan.deleted, &plan.affected)
+            consolidated = self
+                .consolidate(&pq, &mut graph, &plan.deleted, &plan.affected, round)
                 .await?;
         }
 
+        // A merge that ran out of room consolidating has none left for
+        // inserts, so it links nothing.
         let slice = MERGE_MIN_BATCH.max(graph.live as usize / 10);
         let mut sizes = ClusterSizes::default();
+        let mut consumed = 0;
         for ids in plan.pending.chunks(slice) {
-            self.merge_slice(&pq, &mut graph, &mut sizes, ids).await?;
+            let dealt = self
+                .merge_slice(&pq, &mut graph, &mut sizes, ids, round)
+                .await?;
+            consumed += dealt;
+            if dealt < ids.len() {
+                break;
+            }
         }
         graph.generation += 1;
         self.put_graph_state(&graph).await?;
-        self.truncate_pending_log(plan.through).await
+        if consumed > 0 {
+            self.truncate_pending_log(plan.through_after(consumed))
+                .await?;
+        }
+        Ok(MergeOutcome {
+            consumed,
+            staged_bytes: self.staged - start,
+            complete: consolidated && consumed == plan.pending.len(),
+        })
     }
 
     /// Drops the log entries through `through`, the ones the plan linked:
     /// entries past it are still pending. A search at the new generation loads
     /// its copy by a scan, so it never needs the dropped ones; a search still
-    /// at an older snapshot reads them there.
+    /// at an older snapshot reads them there. Each position is a delete the
+    /// merge's byte count includes.
     pub(super) async fn truncate_pending_log(&mut self, through: u64) -> Result<()> {
         if let Some(tail) = self.store().pending_log_tail().await? {
             if tail <= through {
                 self.store_mut().truncate_pending_log(tail, through).await?;
+                self.staged += (through - tail + 1) * LOG_DELETE_BYTES;
             }
         }
         Ok(())
     }
 
-    /// The insert and patch phases for one slice of pending inserts.
+    /// The insert and patch phases for one slice of pending inserts. Stops
+    /// taking inserts once the ones taken, with the back-edges they owe,
+    /// could not all be staged within the merge's budget, and returns how
+    /// many of `ids` it dealt with.
     async fn merge_slice(
         &mut self,
         pq: &ProductQuantizer,
         graph: &mut GraphState,
         sizes: &mut ClusterSizes,
         ids: &[NodeId],
-    ) -> Result<()> {
+        round: Round,
+    ) -> Result<usize> {
+        let m = pq.code_len();
+        let record_bound = self.params.record_bound(m);
+        let insert_bound = self.params.insert_bound(m);
+        let out_degree = u64::from(self.params.r);
         // Insert phase: link each node, buffering the back-edges it is owed
         // (the paper's Δ) rather than rewriting each neighbour per insert.
         //
@@ -229,14 +340,23 @@ where
         let mut owed: BTreeMap<NodeId, Vec<(NodeId, Vec<u8>)>> = BTreeMap::new();
         let mut linked_copies: RapidHashMap<Vec<u8>, Vec<NodeId>> = RapidHashMap::new();
         let window = self.params.r as usize;
+        let mut dealt = 0;
         for &id in ids {
+            // What staging this insert and then patching every neighbour
+            // owed a back-edge, this one's included, could take at most.
+            let more = insert_bound + (owed.len() as u64 + out_degree) * record_bound;
+            if !self.has_room(round, more) {
+                break;
+            }
+            dealt += 1;
             let Some(node) = self.store().get_node(id).await? else {
                 continue;
             };
-            if node.deleted {
+            // No vector to place: a document that no longer holds one.
+            if node.deleted || node.vector.is_empty() {
                 continue;
             }
-            let mut code = vec![0u8; pq.code_len()];
+            let mut code = vec![0u8; m];
             pq.encode(&node.vector, &mut code);
             let copies = linked_copies.entry(code.clone()).or_default();
             let recent = &copies[copies.len().saturating_sub(window)..];
@@ -249,11 +369,22 @@ where
             }
         }
 
-        // Patch phase: each owed neighbour is read and written once.
+        // Patch phase: each owed neighbour is read and written once. Never
+        // cut short: a node linked without its back-edges is one no walk
+        // reaches.
         for (neighbor, edges) in owed {
             self.add_back_edges(pq, neighbor, edges).await?;
         }
-        Ok(())
+        Ok(dealt)
+    }
+
+    /// Whether a merge in `round` can stage `more` and stay within its
+    /// budget, with what it has set aside for its truncation. It always can
+    /// while it has staged nothing, so a merge whose first insert alone
+    /// passes the budget still makes progress.
+    fn has_room(&self, round: Round, more: u64) -> bool {
+        self.staged == round.start
+            || self.staged - round.start + round.reserve + more <= self.merge_budget
     }
 
     /// Delete phase (paper Algorithm 4): every node with an edge to a
@@ -262,13 +393,20 @@ where
     ///
     /// A tombstone re-inserted since the plan was taken has left the delete
     /// list and is kept.
+    ///
+    /// Stops, returning `false`, when the next node's record would pass the
+    /// merge's budget. The nodes it patched stay patched, which drops their
+    /// edges to the tombstones, and the tombstones and their records stay
+    /// until a later merge, planned from what is left, patches the rest and
+    /// returns `true`.
     async fn consolidate(
         &mut self,
         pq: &ProductQuantizer,
         graph: &mut GraphState,
         planned: &[NodeId],
         affected: &[NodeId],
-    ) -> Result<()> {
+        round: Round,
+    ) -> Result<bool> {
         let m = pq.code_len();
         let mut deleted = RapidHashSet::with_capacity(planned.len());
         for &id in planned {
@@ -282,13 +420,20 @@ where
             }
         }
         if deleted.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
 
+        let record_bound = self.params.record_bound(m);
         let mut fallback_entry = None;
         for &id in affected {
             if deleted.contains(&id) {
                 continue;
+            }
+            // Out of room: what is patched stays patched, and the tombstones
+            // stay too, with the edges still into them, until a later merge
+            // has patched every node that has one.
+            if !self.has_room(round, record_bound) {
+                return Ok(false);
             }
             let Some((record, cluster)) = self.record(m, id).await? else {
                 continue;
@@ -332,16 +477,14 @@ where
             let key = codec::record_key(*id);
             if let Some(located) = self.locate(m, *id).await? {
                 let graph_key = codec::graph_key(*id, located.cluster);
-                self.store_mut()
-                    .delete_aux(codec::GRAPH, &graph_key)
-                    .await?;
-                self.store_mut().delete_aux(codec::CODE, &key).await?;
+                self.stage_delete(codec::GRAPH, &graph_key).await?;
+                self.stage_delete(codec::CODE, &key).await?;
                 removed += 1;
             }
-            self.store_mut().delete_aux(codec::DELETED, &key).await?;
+            self.stage_delete(codec::DELETED, &key).await?;
         }
         graph.live = graph.live.saturating_sub(removed);
-        Ok(())
+        Ok(true)
     }
 
     async fn any_live_record(&self, deleted: &RapidHashSet<NodeId>) -> Result<Option<NodeId>> {
