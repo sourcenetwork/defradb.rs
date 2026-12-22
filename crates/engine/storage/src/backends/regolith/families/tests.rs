@@ -7,7 +7,8 @@ use crate::corekv::Key;
 use crate::keys::utils::InstanceType;
 use crate::keys::{
     deleted_doc_key, doc_key, encode_doc_short_id, DataStoreKey, HeadstorePriorityKey,
-    IndexDataStoreKey, ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewTreeRootKey,
+    IndexDataStoreKey, ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewStagingKey,
+    ViewTreeRootKey,
 };
 
 /// `namespace` and a key's bytes, as a store namespace writes them.
@@ -72,7 +73,7 @@ fn every_entity_ends_where_its_key_builder_ends_it() {
 /// with is the key's family.
 #[test]
 fn the_first_family_a_key_starts_with_is_its_family() {
-    let cases: [(&[u8], Class); 24] = [
+    let cases: [(&[u8], Class); 25] = [
         (b"bm\x01\x55", Class::Ordinary),
         (b"b\x01\x55", Class::ContentAddressed(Shape::Cid)),
         (b"t\x01\x55", Class::ContentAddressed(Shape::Cid)),
@@ -95,6 +96,7 @@ fn the_first_family_a_key_starts_with_is_its_family() {
         (b"h/vn/\x07/\x03", Class::Ordinary),
         (b"h/vp/\x07/\x03", Class::Ordinary),
         (b"d/vi/\x07/\x03/", Class::Ordinary),
+        (b"d/vt/\x07/\x01\x71", Class::Ordinary),
         (b"d/\x01/\x02/", Class::Ordinary),
         (b"d/index/\x01/\x02/", Class::Ordinary),
         (b"/index/\x01/\x02/", Class::Ordinary),
@@ -259,7 +261,7 @@ fn the_position_row_comes_before_document_values() {
     assert!(position < values);
     // No other row's start begins any of the view rows' starts, so nothing
     // else can take their keys.
-    for start in [b"h/vh/".as_slice(), b"h/vn/", b"h/vp/", b"d/vi/"] {
+    for start in [b"h/vh/".as_slice(), b"h/vn/", b"h/vp/", b"d/vi/", b"d/vt/"] {
         for family in FAMILIES.iter().filter(|family| family.start != start) {
             assert!(
                 !start.starts_with(family.start) || family.start == b"d/",
@@ -268,5 +270,29 @@ fn the_position_row_comes_before_document_values() {
             );
             assert!(!family.start.starts_with(start), "{:?}", family.start);
         }
+    }
+}
+
+/// A staging key's entity is the view collection and the header CID, which
+/// ends at its own length: a marker key is all entity, and each of its
+/// items has the marker's entity (`entity_vt_marker`, `entity_vt_item`).
+#[test]
+fn a_staging_keys_entity_is_its_view_and_header_cid() {
+    let header = cid::Cid::new_v1(
+        0x71,
+        cid::multihash::Multihash::<64>::wrap(0x12, &[b'/'; 32]).expect("32 bytes fit"),
+    );
+    for view in [0u32, 7, 47, 240, u32::MAX] {
+        let marker = stored(b"d", &ViewStagingKey::marker(view, header).bytes());
+        assert_eq!(
+            family_of(&marker).map(|family| family.start),
+            Some(&b"d/vt/"[..])
+        );
+        assert_eq!(entity_len(&marker), Some(marker.len()));
+        for index in [0u32, 47, u32::MAX] {
+            let item = stored(b"d", &ViewStagingKey::item(view, header, index).bytes());
+            assert_eq!(entity_len(&item), Some(marker.len()));
+        }
+        assert_eq!(entity_len(&marker[..marker.len() - 1]), None);
     }
 }

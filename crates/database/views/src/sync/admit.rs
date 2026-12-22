@@ -6,7 +6,10 @@
 //! heads, and when it wins, the group's positions serve it. A version that
 //! is a head already, or an ancestor of one, changes nothing there, so an
 //! old version never brings back superseded output
-//! (`defra.view.sync.admission.existence`).
+//! (`defra.view.sync.admission.existence`). Its header is stored either way,
+//! and a staging marker it had is deleted with its items
+//! (`ViewPush`'s `Arrive` and `Admit`), so a version admitted or held
+//! already leaves `Staged`.
 
 use cid::Cid;
 use datastore::NamespaceView;
@@ -18,6 +21,7 @@ use storage::namespace::Namespace;
 
 use super::ancestry::{Found, Headers};
 use super::received::ReceivedVersion;
+use super::staging::unstage;
 use super::target::live_generations;
 use crate::error::{Error, Result};
 use crate::single::{choose_head, serve_winner, Head, Served};
@@ -76,14 +80,15 @@ pub async fn admit_versions(
             };
             admitted |= Box::pin(group.admit(version, &mut headers, tree)).await?;
         }
+        blockstore
+            .set(&version.header_cid.to_bytes(), &version.header_bytes)
+            .await?;
         if admitted {
-            blockstore
-                .set(&version.header_cid.to_bytes(), &version.header_bytes)
-                .await?;
             for (cid, bytes) in &version.items {
                 blockstore.set(&cid.to_bytes(), bytes).await?;
             }
         }
+        unstage(datastore, view, version).await?;
         outcomes.push(if admitted {
             Admitted::New
         } else {
@@ -97,6 +102,62 @@ pub async fn admit_versions(
         tree.apply(headstore, view, generation).await?;
     }
     Ok(outcomes)
+}
+
+/// Whether `heads` already hold the version `cid` at `priority`: one of them
+/// is it, or follows it.
+async fn holds(heads: &[Head], cid: &Cid, priority: u64, headers: &mut Headers<'_>) -> Result<bool> {
+    for head in heads {
+        if head.cid == *cid {
+            return Ok(true);
+        }
+        if head.priority > priority
+            && headers.is_ancestor(cid, priority, &head.cid).await? == Found::Yes
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the version `header_cid` of the view definition `definition` of
+/// the view `view` is held already in every live generation of its
+/// definition, as a head or an ancestor of one
+/// (`defra.view.sync.admission.staged_reclaim`'s ancestor case), from reads
+/// that decide nothing; `None` when no generation of its definition is live.
+pub async fn held_everywhere(
+    headstore: &NamespaceView,
+    datastore: &NamespaceView,
+    view: u32,
+    definition: &str,
+    header_cid: Cid,
+    header: &GroupHeader,
+) -> Result<Option<bool>> {
+    let generations = live_generations(headstore, view, definition, false).await?;
+    if generations.is_empty() {
+        return Ok(None);
+    }
+    let grouping_id = header
+        .grouping_id()
+        .map_err(|error| Error::CorruptGroupHead(format!("{header_cid}: {error}")))?
+        .0;
+    let blockstore = headstore.sibling(Namespace::Blockstore);
+    let mut headers = Headers::new(&blockstore, [(header_cid, header.clone())]);
+    for generation in generations {
+        let group = Group {
+            headstore,
+            datastore,
+            view,
+            generation,
+            grouping_id,
+        };
+        let key = ViewGroupHeadKey::new(view, generation, grouping_id);
+        let heads = group.heads(&key, false).await?;
+        if !holds(&heads, &header_cid, header.priority, &mut headers).await? {
+            return Ok(Some(false));
+        }
+    }
+    Ok(Some(true))
 }
 
 /// One group of one generation.
@@ -118,18 +179,11 @@ impl Group<'_> {
         tree: &mut TreeEdits,
     ) -> Result<bool> {
         let key = ViewGroupHeadKey::new(self.view, self.generation, self.grouping_id);
-        let heads = self.heads(&key).await?;
+        let heads = self.heads(&key, true).await?;
         let cid = version.header_cid;
         let priority = version.header.priority;
-        for head in &heads {
-            if head.cid == cid {
-                return Ok(false);
-            }
-            if head.priority > priority
-                && headers.is_ancestor(&cid, priority, &head.cid).await? == Found::Yes
-            {
-                return Ok(false);
-            }
+        if holds(&heads, &cid, priority, headers).await? {
+            return Ok(false);
         }
         let mut write = Write::default();
         write.add(&cid.to_bytes(), priority);
@@ -176,10 +230,16 @@ impl Group<'_> {
         Ok(true)
     }
 
-    /// The group's heads, from a validated get of its head key: the decision
-    /// to take a version is made on the whole set.
-    async fn heads(&self, key: &ViewGroupHeadKey) -> Result<Vec<Head>> {
-        let Some(bytes) = self.headstore.get(&key.bytes()).await? else {
+    /// The group's heads. With `validated`, from a validated get of its head
+    /// key, as the decision to take a version is made on the whole set;
+    /// otherwise from a read that decides nothing.
+    async fn heads(&self, key: &ViewGroupHeadKey, validated: bool) -> Result<Vec<Head>> {
+        let bytes = if validated {
+            self.headstore.get(&key.bytes()).await?
+        } else {
+            self.headstore.get_parts(&key.bytes(), &[]).await?
+        };
+        let Some(bytes) = bytes else {
             return Ok(Vec::new());
         };
         let set = Set::read(&bytes).ok_or_else(|| Error::CorruptGroupHead(key.to_string()))?;

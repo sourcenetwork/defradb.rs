@@ -41,6 +41,71 @@ pub enum Error {
         /// What replaced the build.
         reason: AbandonReason,
     },
+    /// A view's lens declares a scope this node refuses
+    /// (`defra.view.grouping.invalid_shared_state`,
+    /// `defra.view.grouping.missing_group`), or could not be read.
+    #[error(transparent)]
+    LensScope(lens::Error),
+    /// A collection with no query was taken for a view.
+    #[error("collection {0} is not a view")]
+    NotAView(String),
+    /// A view's output came from no source document the build can name.
+    #[error("view {0} returned an output without its source document")]
+    OutputWithoutSource(String),
+    /// A source document's ID could not be read.
+    #[error("invalid source document ID {0}")]
+    SourceDocId(String),
+    /// A source document a view's output names is not on this node.
+    #[error("source document {0} of a view output is not on this node")]
+    SourceDocumentMissing(String),
+    /// A source document's head set holds bytes that are not a head set.
+    #[error("corrupt head set of source document {0}")]
+    CorruptHeadSet(String),
+    /// A source document's head names a block the store does not hold.
+    #[error("source block {0} is missing from the blockstore")]
+    MissingSourceBlock(cid::Cid),
+    /// A view block could not be written or read.
+    #[error(transparent)]
+    Block(#[from] defra_core::Error),
+    /// A group's member tree could not be built.
+    #[error("failed to build a view group's member tree: {0}")]
+    MemberTree(#[source] prolly::Error),
+    /// A staging key or its marker holds bytes that are not what staging
+    /// wrote.
+    #[error("corrupt view staging key {0}")]
+    CorruptStaging(String),
+    /// An item fetched for a staged version is not one of its items.
+    #[error("invalid item fetched for a staged view version: {0}")]
+    InvalidStagedItem(String),
+    /// A group head key holds bytes that are not a head set of header CIDs.
+    /// A view-level tree could not be read, edited or built.
+    #[error("failed to edit or build a view-level tree: {0}")]
+    ViewTree(#[source] prolly::Error),
+
+    /// A generation's tree root key holds no root.
+    #[error("corrupt view-level tree root key {0}")]
+    CorruptTreeRoot(String),
+
+    #[error("corrupt view group head key {0}")]
+    CorruptGroupHead(String),
+    /// A group head names a header the store does not hold.
+    #[error("view group header {0} is missing from the blockstore")]
+    MissingGroupHeader(cid::Cid),
+    /// A view definition's version ID is not a CID.
+    #[error("corrupt view entry count {0}")]
+    CorruptEntryCount(String),
+
+    #[error("view group head {0} wins but this node does not hold its outputs")]
+    UnknownWinnerOutputs(cid::Cid),
+
+    #[error("view item {0} is missing from the blockstore")]
+    MissingViewItem(cid::Cid),
+
+    #[error("corrupt view position key {0}")]
+    CorruptPosition(String),
+
+    #[error("view definition version {0} is not a CID")]
+    ViewDefinitionCid(String),
     /// A build that a request joined failed with this error.
     #[error("{0}")]
     BuildFailed(String),
