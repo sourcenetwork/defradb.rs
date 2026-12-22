@@ -228,8 +228,10 @@ fn a_protected_page_is_the_readers_nearest_notes() {
         )
         .into(),
         // Bob's four nearest candidates are hidden, so the scan widens past
-        // them. Every count below is the rows that survived the read check: the
-        // hidden candidates leave no trace, so Bob learns nothing about them.
+        // them, and stops at his second readable row: the rest of the widened
+        // batch (his third note) is never read. Every count below is the rows
+        // that survived the read check, so Bob's explain is the same as Alice's
+        // and shows nothing of the hidden candidates or the unread tail.
         //
         // `indexFetches` is redacted the same way. The index really read 2, then
         // 4, then 8 entries as it widened, plus 7 metadata lookups; a routed
@@ -239,10 +241,10 @@ fn a_protected_page_is_the_readers_nearest_notes() {
             2,
             BOB,
             json!({
-                "iterations": 4,
-                "docFetches": 3,
-                "fieldFetches": 6,
-                "indexFetches": 3,
+                "iterations": 3,
+                "docFetches": 2,
+                "fieldFetches": 4,
+                "indexFetches": 2,
                 "vectorIndex": "Note_vec_ASC",
             }),
         )
@@ -333,6 +335,50 @@ fn a_page_wider_than_the_readers_rows_comes_from_the_collection_read() {
         }
         .into(),
     ]);
+    TestCase::from_actions(actions).execute();
+}
+
+/// A note with no vector is never in the index, so only the collection read
+/// can return it. Bob may read it, so when the index cannot fill his page the
+/// fallback hands it over, after the notes the routed phase already produced.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.protected_vector")]
+fn a_protected_fallback_returns_a_readable_note_the_index_never_held() {
+    let mut actions = notes_without_vector("flat: {metric: DOT}", Some("nv"));
+    actions.extend(grant_bob());
+    actions.push(
+        AddDACActorRelationship {
+            collection: "Note".into(),
+            doc_id: Text::reference("nv"),
+            relation: "reader".into(),
+            target_identity_seed: Some(BOB),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_identity(ALICE),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        Request {
+            expected_data: json!({ "Note": [
+                {
+                    "title": "b4",
+                    "sim": m::similarity_score("DOT", json!([4.0, 0, 0]), json!([1, 0, 0])),
+                },
+                {
+                    "title": "b5",
+                    "sim": m::similarity_score("DOT", json!([3.0, 0, 0]), json!([1, 0, 0])),
+                },
+                {
+                    "title": "b6",
+                    "sim": m::similarity_score("DOT", json!([2.0, 0, 0]), json!([1, 0, 0])),
+                },
+                { "title": "nv", "sim": null },
+            ] }),
+            ..similarity(4, Some(BOB))
+        }
+        .into(),
+    );
     TestCase::from_actions(actions).execute();
 }
 
@@ -558,6 +604,53 @@ fn a_protected_root_join_drains_without_waiting_on_a_hidden_page() {
                 },
             ] }),
             common: as_identity(ALICE),
+            ..Default::default()
+        }
+        .into(),
+    );
+    // Alice grants Bob only her third author, whose note joins in. Bob's page
+    // is the one author he may read, found after the join's drain read the
+    // hidden two: the drain does not widen waiting on his read check, and the
+    // read check above the join still hides the others.
+    actions.push(
+        AddDoc {
+            collection: "Note".into(),
+            doc_map: Some(json!({ "title": "n2", "_authorID": m::r("a2") })),
+            common: as_identity(ALICE),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        AddDACActorRelationship {
+            collection: "Author".into(),
+            doc_id: Text::reference("a2"),
+            relation: "reader".into(),
+            target_identity_seed: Some(BOB),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_identity(ALICE),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        Request {
+            request: format!(
+                "query {{ Author(limit: 2, order: {{_alias: {{sim: DESC}}}}) {{
+                    name notes {{ title }}
+                    sim: SIMILARITY(vec: {{vector: {VECTOR}}})
+                }} }}"
+            )
+            .into(),
+            expected_extensions: routed(),
+            expected_data: json!({ "Author": [
+                {
+                    "name": "a2",
+                    "notes": [{ "title": "n2" }],
+                    "sim": m::similarity_score("DOT", json!([8.0, 0, 0]), json!([1, 0, 0])),
+                },
+            ] }),
+            common: as_identity(BOB),
             ..Default::default()
         }
         .into(),

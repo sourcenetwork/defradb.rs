@@ -581,6 +581,70 @@ fn a_lagging_check_does_not_widen_past_the_page() {
     );
 }
 
+/// Once the readable rows fill the page, the rest of the widened batch is not
+/// read: those candidates are farther than the page's rows, so reading them
+/// only hands the consumer rows it must discard, and under an explain it leaves
+/// a trace of documents beyond the page.
+///
+/// The nearest four candidates are hidden, so the page needs the batch of
+/// eight; its first two readable rows (5, 6) fill the page, and 7 and 8 are the
+/// tail.
+#[test]
+fn a_full_page_stops_the_widened_batch_before_its_tail() {
+    let (ids, fetcher) = workers::block_on_timeout(
+        async {
+            let release = Arc::new(regolith::sync::Event::new());
+            release.set();
+            let fetcher = Arc::new(WideningFetcher {
+                indexed: 16,
+                ..WideningFetcher::default()
+            });
+            let validator: Arc<dyn query::access_hooks::ReadValidator> =
+                Arc::new(LaggingReadCheck {
+                    visible: &["bae-5", "bae-6", "bae-7", "bae-8"],
+                    release,
+                });
+            let accepted = query::planner::vector_routing::AcceptedRows::new();
+            let check =
+                query::access_hooks::AppReadCheck::bind(Some(&validator), None, &collection())
+                    .expect("the validator governs the collection");
+            let source: Box<dyn PlanNode> = Box::new(
+                ScanNode::new(collection(), mapping())
+                    .with_fetcher(fetcher.clone())
+                    .with_vector_route(VectorRoute {
+                        index_id: 0,
+                        query_vector: vec![1.0],
+                        k: 2,
+                    })
+                    .with_vector_page(accepted.clone()),
+            );
+            let mut node = query::plan::PermissionFilterNode::app_only(source, check)
+                .with_accepted_rows(Some(accepted));
+
+            node.init().await.unwrap();
+            let mut ids: Vec<String> = Vec::new();
+            while node.next().await.unwrap() {
+                ids.push(node.value().doc_id().unwrap().to_string());
+            }
+            node.close().await.unwrap();
+            (ids, fetcher)
+        },
+        Duration::from_secs(30),
+    )
+    .expect("the scan must finish");
+
+    assert_eq!(
+        ids,
+        ["bae-5", "bae-6"],
+        "the page is the two nearest readable rows; the batch's tail is not read"
+    );
+    assert_eq!(
+        fetcher.fallbacks.load(Ordering::Relaxed),
+        0,
+        "the index holds the page, so the fallback never opens"
+    );
+}
+
 /// How many checks were in flight at once, for the fallback test.
 struct InFlight {
     active: AtomicUsize,
@@ -743,6 +807,66 @@ fn a_parent_drain_reads_the_collection_without_touching_the_index() {
         );
         assert_eq!(fetcher.max_requested.load(Ordering::Relaxed), 0);
         assert_eq!(fetcher.opened.load(Ordering::Relaxed), 1);
+    })
+    .unwrap();
+}
+
+/// Joins drain stacked parents: an inner join's drain ends while the outer
+/// join's is still running. The scan stays in drain mode until every drain has
+/// ended, so the inner one clearing its marker does not send the scan to the
+/// index while the outer read check is bypassed.
+#[test]
+fn a_nested_parent_drain_keeps_the_scan_off_the_index_until_the_outer_drain_ends() {
+    workers::block_on(async {
+        let fetcher = Arc::new(WideningFetcher::default());
+        let page = query::planner::vector_routing::AcceptedRows::new();
+        let mut node = ScanNode::new(collection(), mapping())
+            .with_fetcher(fetcher.clone())
+            .with_vector_route(VectorRoute {
+                index_id: 0,
+                query_vector: vec![1.0],
+                k: 4,
+            })
+            .with_vector_page(page);
+        // The outer drain starts, then the inner one runs and ends.
+        node.set_parent_drain(true);
+        node.set_parent_drain(true);
+        node.set_parent_drain(false);
+
+        assert_eq!(drain(&mut node).await, CORPUS as usize);
+        assert_eq!(
+            fetcher.searches.load(Ordering::Relaxed),
+            0,
+            "the outer drain is still running, so the index must not be searched"
+        );
+        assert_eq!(fetcher.opened.load(Ordering::Relaxed), 1);
+    })
+    .unwrap();
+}
+
+/// A scan initialised without the filter above it (a join drain skips the index
+/// stream that would set a fresh target) must not leave an earlier run's page
+/// target behind: that target would pin the filter to one check in flight.
+#[test]
+fn initialising_a_scan_clears_the_page_target_of_an_earlier_run() {
+    workers::block_on(async {
+        let fetcher = Arc::new(WideningFetcher::default());
+        let page = query::planner::vector_routing::AcceptedRows::new();
+        page.set_target(4);
+        let mut node = ScanNode::new(collection(), mapping())
+            .with_fetcher(fetcher)
+            .with_vector_route(VectorRoute {
+                index_id: 0,
+                query_vector: vec![1.0],
+                k: 4,
+            })
+            .with_vector_page(page.clone());
+        node.set_parent_drain(true);
+
+        node.init().await.unwrap();
+
+        assert_eq!(page.target(), None, "init resets the shared page target");
+        node.close().await.unwrap();
     })
     .unwrap();
 }

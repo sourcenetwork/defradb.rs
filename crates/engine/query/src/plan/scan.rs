@@ -114,9 +114,11 @@ pub struct ScanNode {
     /// hide candidates it cannot see. A routed page is full when this reaches
     /// `k`, not when the scan has emitted `k` candidates.
     vector_page: Option<crate::planner::vector_routing::AcceptedRows>,
-    /// An enclosing join is draining this scan for parent IDs, so the read
-    /// checks above it are not deciding a page; read the collection directly.
-    parent_drain: bool,
+    /// How many enclosing joins are draining this scan for parent IDs. While
+    /// any is, the read checks above it are not deciding a page, so it reads
+    /// the collection directly. Drains nest (an inner join's init runs inside
+    /// an outer join's drain), so this counts them instead of flagging one.
+    parent_drains: usize,
     /// Whether to show deleted documents
     show_deleted: bool,
     /// Current document
@@ -172,7 +174,7 @@ impl ScanNode {
             vector_returned: RapidHashSet::new(),
             vector_fell_back: false,
             vector_page: None,
-            parent_drain: false,
+            parent_drains: 0,
             show_deleted: false,
             current_doc: Doc::default(),
             docs: Vec::new(),
@@ -390,7 +392,24 @@ impl ScanNode {
     /// in rows a read check above the join accepts. During the drain that check
     /// does not run, so the routed page can never fill: read the collection.
     fn drain_disables_route(&self) -> bool {
-        self.parent_drain && self.vector_page.is_some()
+        self.parent_drains > 0 && self.vector_page.is_some()
+    }
+
+    /// Whether the index has already produced the routed page. Under read
+    /// checks the page is the first `k` candidates they let through, and every
+    /// later candidate is farther than those rows, so the rest of the batch
+    /// need not be read: doing so would hand the consumer rows it discards,
+    /// serialize the tail's checks, and leave a trace of documents beyond the
+    /// page in an explain. A fallback reads the collection in storage order, so
+    /// its page is never decided by a prefix.
+    fn routed_page_is_full(&self) -> bool {
+        let (Some(route), Some(_)) = (&self.vector_route, &self.vector_page) else {
+            return false;
+        };
+        self.vector_indexed
+            && !self.vector_fell_back
+            && !self.drain_disables_route()
+            && !self.page_is_short(route.k)
     }
 
     /// The vector index serving this scan, by name.
@@ -537,7 +556,11 @@ impl PlanNode for ScanNode {
     }
 
     fn set_parent_drain(&mut self, draining: bool) {
-        self.parent_drain = draining;
+        if draining {
+            self.parent_drains += 1;
+        } else {
+            self.parent_drains = self.parent_drains.saturating_sub(1);
+        }
     }
 
     fn accepts_chunk_source_ids(&self) -> bool {
@@ -552,6 +575,11 @@ impl PlanNode for ScanNode {
         self.position = 0;
         // Reset execution stats
         self.exec_info = ExecInfo::default();
+        // A target left by an earlier run would pin the filter above to one
+        // check in flight; the index stream sets a fresh one when it opens.
+        if let Some(page) = &self.vector_page {
+            page.clear_target();
+        }
 
         // If docs weren't provided and we have a fetcher, open a stream over the
         // collection instead of materializing it - callers that stop pulling
@@ -660,6 +688,9 @@ impl PlanNode for ScanNode {
         // examined document instead of only the returned ones.
         if self.stream.is_some() {
             loop {
+                if self.routed_page_is_full() {
+                    return Ok(false);
+                }
                 let pulled = match self.stream.as_mut() {
                     Some(stream) => stream.next_with_budget(&mut self.scan_budget).await?,
                     None => None,

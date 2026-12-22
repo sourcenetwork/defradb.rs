@@ -338,12 +338,26 @@ impl TypeJoinMany {
     }
 
     pub(super) async fn collect_parent_doc_ids(&mut self) -> Result<RapidHashSet<String>> {
-        let mut parent_doc_ids = RapidHashSet::new();
-
         // The root read check is applied above this join and has not run, so a
         // routed scan below must not wait on rows it will never report: drain
         // reads the collection directly.
         self.parent_plan.set_parent_drain(true);
+        let drained = self.drain_parent_doc_ids().await;
+
+        // Whatever the drain did, the parent is closed and the marker taken
+        // down: a failed drain must not leave the scan below in drain mode, or
+        // an unclosed stream open. The drain's own error wins over a close's.
+        let closed = self.parent_plan.close().await;
+        self.parent_plan.set_parent_drain(false);
+
+        let parent_doc_ids = drained?;
+        closed?;
+        Ok(parent_doc_ids)
+    }
+
+    async fn drain_parent_doc_ids(&mut self) -> Result<RapidHashSet<String>> {
+        let mut parent_doc_ids = RapidHashSet::new();
+
         self.parent_plan.init().await?;
         self.parent_plan.start().await?;
 
@@ -352,9 +366,6 @@ impl TypeJoinMany {
                 parent_doc_ids.insert(doc_id.to_string());
             }
         }
-
-        self.parent_plan.close().await?;
-        self.parent_plan.set_parent_drain(false);
 
         Ok(parent_doc_ids)
     }

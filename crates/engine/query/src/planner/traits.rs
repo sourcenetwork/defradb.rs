@@ -68,6 +68,10 @@ pub trait PlanNode: MaybeSend {
     /// routed scan cannot wait on the rows they accept. A scan that honors
     /// this reads the collection exhaustively for the drain instead of
     /// widening a page that the drain will never fill.
+    ///
+    /// Every `true` is matched by one `false`, and drains nest: a join
+    /// initialised during an outer join's drain runs its own, so a scan must
+    /// stay in drain mode until the last one ends.
     fn set_parent_drain(&mut self, _draining: bool) {}
 
     /// Whether a generated chunk scan can seek by source before initialization.

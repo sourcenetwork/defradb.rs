@@ -21,7 +21,6 @@ const PLAN_NODES: &[&str] = &[
     "orderNode",
     "orphanNode",
     "parallelNode",
-    "permissionFilterNode",
     "sequenceNode",
     "pipeNode",
     "scanNode",

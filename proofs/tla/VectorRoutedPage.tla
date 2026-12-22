@@ -52,7 +52,7 @@ CONSTANT Offset \* How many readable rows the page skips first.
 CONSTANT Width \* How many read checks may be in flight at once (`MAX_IN_FLIGHT_PERMISSION_CHECKS`, 16 in Rust; small here).
 CONSTANT IndexSize \* How many documents carry a vector, so how many the index holds; `IndexSize <= N`, the rest are outside it.
 CONSTANT MaxBudget \* The widest search the scan pays for (`MAX_VECTOR_CANDIDATES` in Rust; small here). Asking wider ends the routed phase.
-CONSTANT Fault \* Which guard to break: "none", "countEmitted", "noDedup", "noPullRule", "deliverHidden" or "finishEarly".
+CONSTANT Fault \* Which guard to break: "none", "countEmitted", "noDedup", "noPullRule", "deliverHidden", "finishEarly" or "noWiden".
 
 VARIABLES
   phase, \* "route" while reading the index, "fallback" while reading the collection, "done".
@@ -190,7 +190,7 @@ Widen ==
   /\ HasRoom \* The filter pulled, and one more row could still fill the page.
   /\ PageShort \* The reader's page is still short.
   /\ IF 2 * budget <= MaxBudget \* The next ask is within the candidate budget.
-     THEN /\ budget' = 2 * budget \* Ask for twice as many.
+     THEN /\ budget' = IF Fault = "noWiden" THEN budget ELSE 2 * budget \* Ask for twice as many; the "noWiden" fault asks for the same width again, which returns nothing new.
           /\ stopped' = stopped
      ELSE /\ budget' = budget \* The refused ask returns no candidates.
           /\ stopped' = TRUE \* Mark exhaustion without expanding the last successful width.
@@ -225,8 +225,10 @@ PullFallback ==
                /\ pending' = Append(pending, next)
   /\ UNCHANGED <<phase, budget, stopped, pulled, ready, emitted, delivered, yields, readable>>
 
-\* The routed page is full, so the scan stops without reading the collection:
-\* the rows it needs are all candidates already handed over.
+\* The routed page is full, so the scan stops without reading the collection or
+\* the rest of the current batch: the rows it needs are all candidates already
+\* handed over, and every later candidate is farther than the page's rows.
+\* `ScanNode::next` ends the stream as soon as the accepted count reaches `k`.
 FinishRoute ==
   /\ phase = "route"
   /\ ~PageShort \* The page is full.
