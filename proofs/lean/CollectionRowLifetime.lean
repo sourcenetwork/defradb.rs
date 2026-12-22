@@ -4,7 +4,8 @@
 -- and query versions, so its current kind cannot tell us which rows remain.
 -- Rust: crates/database/db/src/collection/ops/version.rs
 -- DB::ensure_collection_empty and ensure_collection_empty;
--- crates/database/db/src/view/cache_replace.rs ReplaceViewCache::run.
+-- crates/database/db/src/view/paged.rs DB::switch_builds and
+-- crates/database/views/src/generation/build.rs write_page, complete_build.
 namespace CollectionRowLifetime
 
 -- The three ranges can be occupied independently, even after a change of kind.

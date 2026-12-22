@@ -1148,9 +1148,11 @@ impl RetryAttemptFn for OverlappingRefresh {
                 transact::<_, ()>(&*self.store, RetryOptions::new(1), None, Box::new(longer))
                     .await?;
             } else {
+                // The longer refresh switched the view first: the shorter one
+                // scanned the generation it replaced and wrote, so it re-runs.
                 assert_eq!(
                     txn.previous_conflict().unwrap().access,
-                    regolith::Access::ScannedRange,
+                    regolith::Access::ScannedThenWrote,
                 );
             }
             Ok(result)

@@ -5333,6 +5333,7 @@ dependencies = [
  "vera-harness",
  "vera-modules",
  "vera-node",
+ "views",
  "workers",
 ]
 
