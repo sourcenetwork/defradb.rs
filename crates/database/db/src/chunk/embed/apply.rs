@@ -206,12 +206,16 @@ async fn followed(
     {
         return Ok(None);
     }
+    // The parent decides no write here, so an edit to it must not abort the vector.
     let document = match document::DocID::from_string(parent) {
-        Ok(id) => {
-            collection
-                .get_by_doc_id(&txn.datastore(), &systemstore, &id)
-                .await?
-        }
+        Ok(id) => match collection.resolve_doc_identity(&systemstore, &id).await? {
+            Some((doc_short_id, _)) => {
+                collection
+                    .read_stored_hint(&txn.datastore(), doc_short_id)
+                    .await?
+            }
+            None => None,
+        },
         Err(_) => None,
     };
     Ok(Some(FollowedParent {

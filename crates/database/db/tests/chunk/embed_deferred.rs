@@ -273,8 +273,8 @@ fn notes_of_the_transaction_that_deletes_the_collection_go() {
     .unwrap()
 }
 
-/// The same schema added again has the old number and the old log. What it
-/// owes from then on is its own, and the next pass leaves it alone.
+/// The same schema added again has a new number and a new log. What it owes
+/// from then on is its own, and the next pass leaves it alone.
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.deferred.truncated")]
 fn a_collection_that_comes_back_keeps_its_new_notes() {
@@ -290,12 +290,14 @@ fn a_collection_that_comes_back_keeps_its_new_notes() {
         db.add_collection(&RequestContext::ambient(), &provider.sdl(""))
             .await
             .unwrap();
-        assert_eq!(short_id(&db), id);
+        let fresh = short_id(&db);
+        assert_ne!(fresh, id);
         run(&runner, ADD).await;
 
         db.drain_chunk_embeddings().await.unwrap();
 
         assert_eq!(notes(&db, id).await, 0);
+        assert_eq!(notes(&db, fresh).await, 0);
         let chunks = run(&runner, "{ Article__body_chunk { body_v } }").await;
         let chunks = chunks[CHUNKS].as_array().unwrap().clone();
         assert_eq!(chunks.len(), 2);

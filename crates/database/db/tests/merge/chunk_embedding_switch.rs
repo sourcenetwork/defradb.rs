@@ -1840,20 +1840,33 @@ fn late_replacement_rejects_reserved_fields_and_commits_the_valid_chunk_with_its
                 .unwrap()
                 .to_string()
         };
+        // A chunk is two blocks: the create carrying the chunk's
+        // identity, and the later vector write. Both are copied so each link can
+        // be judged on the block that owns it.
+        let v0_create_cid = composite_head_cid(&author, &v0_chunk_id).await;
+        author.db.drain_chunk_embeddings().await.unwrap();
         let v0_chunk_cid = composite_head_cid(&author, &v0_chunk_id).await;
+        assert_ne!(
+            v0_chunk_cid, v0_create_cid,
+            "the vector write is a second block of the V0 chunk"
+        );
 
         let parent_outcome =
             replicate_composite_block(&author, &peer, &parent_cid, &article_col.collection_id)
                 .await;
         assert!(parent_outcome.is_merged());
 
-        // Change only the priority in a complete, replaceable V0 chunk. Even
-        // the obsolete vector, which V1 will not reuse, must be judged.
-        let bytes = copy_composite_block(&author, &peer, &v0_chunk_cid).await;
+        // Change only the priority in a replaceable V0 chunk. Even the obsolete
+        // vector, which V1 will not reuse, must be judged.
+        let create_bytes = copy_composite_block(&author, &peer, &v0_create_cid).await;
+        let vector_bytes = copy_composite_block(&author, &peer, &v0_chunk_cid).await;
         let handler = DbMergeHandler::new(peer.db.clone(), peer.blockstore.clone());
         let metadata = || BlockMetadata::normal("", &v0.collection_id, "peer-did", Some("peer"), false);
-        for name in [schema::CHUNK_TEXT_FIELD, "body_v"] {
-            let mut chunk = Block::from_dag_cbor(&bytes).unwrap();
+        for (name, bytes) in [
+            (schema::CHUNK_TEXT_FIELD, &create_bytes),
+            ("body_v", &vector_bytes),
+        ] {
+            let mut chunk = Block::from_dag_cbor(bytes).unwrap();
             let link = chunk.links.iter_mut().flatten().find(|link| link.name == name).unwrap();
             let mut field = Block::from_dag_cbor(&peer.blockstore.get(&link.link).await.unwrap().unwrap()).unwrap();
             field.delta.set_priority(u64::MAX);
@@ -1885,7 +1898,10 @@ fn late_replacement_rejects_reserved_fields_and_commits_the_valid_chunk_with_its
             txn.force_commit().await.unwrap();
         }
 
-        let outcome = handler.handle_block(&v0_chunk_cid, &bytes, metadata()).await.unwrap();
+        let outcome = handler
+            .handle_block(&v0_chunk_cid, &vector_bytes, metadata())
+            .await
+            .unwrap();
         assert!(
             outcome.is_merged(),
             "late old-gen chunk must be replaced on arrival, got {outcome:?}"
