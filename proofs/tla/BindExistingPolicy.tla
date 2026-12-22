@@ -32,6 +32,15 @@
 \*      conflicted transaction leaves one a reader trusted -
 \*      INV_PublishedIsCommitted.
 \*
+\* A binding is durable when its transaction commits and reaches the collection
+\* cache afterwards, in commit order (Publish). A reader that resolves a block's
+\* policy through the cache between the two serves an old retained block as
+\* public (MC_BindExistingPolicy_Red_ServeBeforePublish). Resolving the
+\* policy from the reading transaction's snapshot (ResolvesFromSnapshot) closes
+\* that window; the GREEN runs hold under it, and the RED shows what the cache
+\* alone would allow. Which one the code does is decided in
+\* DB::effective_policy_for_version.
+\*
 \* A version that becomes active with a policy its collection's current version
 \* does not carry takes one path whichever way it arrives
 \* (DB::register_binding): its caller is authorized and every retained document
@@ -62,6 +71,8 @@ CONSTANTS
   StoredChecks,      \* TRUE: activating a stored version that carries the policy checks the right
   StoredRegisters,   \* TRUE: activating it registers the retained documents
   PublishesAtCommit, \* TRUE: the policy reaches readers when the commit lands, not before
+  ResolvesFromSnapshot, \* TRUE: serving reads the binding from the reading transaction's
+                        \* snapshot, so a committed binding applies before it is published
   MaxSteps           \* bounds the run
 
 VARIABLES
@@ -76,7 +87,7 @@ VARIABLES
   registered,        \* whether all retained documents are registered
   served,            \* whether an old retained block has been served
   servedPolicy,      \* the policy the served old block carried
-  published,         \* the binding's policy is visible to readers
+  published,         \* the binding's policy is in the collection cache readers resolve through
   steps              \* how many steps have run
 
 \* What the binding transaction read and recorded about the right to attach.
@@ -166,8 +177,7 @@ Bind ==
   /\ bound' = TRUE
   /\ rightAtBind' = mayAttach
   /\ registered' = IF HasDocuments THEN RegisterOnBind ELSE TRUE
-  /\ published' = TRUE
-  /\ UNCHANGED <<mayAttach, epoch, staged, sawEpoch, storedBound, served, servedPolicy>>
+  /\ UNCHANGED <<mayAttach, epoch, staged, sawEpoch, storedBound, served, servedPolicy, published>>
 
 \* A patch adds an active version under a new ID that binds the policy
 \* (DB::store_added_version). It is checked and registered as a changed version
@@ -181,8 +191,7 @@ BindAdded ==
   /\ bound' = TRUE
   /\ rightAtBind' = mayAttach
   /\ registered' = IF HasDocuments THEN AddedRegisters ELSE TRUE
-  /\ published' = TRUE
-  /\ UNCHANGED <<mayAttach, epoch, staged, sawEpoch, storedBound, served, servedPolicy>>
+  /\ UNCHANGED <<mayAttach, epoch, staged, sawEpoch, storedBound, served, servedPolicy, published>>
 
 \* A stored inactive version that carries the policy is made the active one
 \* (DB::stage_active_collection_version). With StoredChecks it is checked as a
@@ -199,17 +208,32 @@ ActivateStored ==
   /\ storedBound' = FALSE
   /\ rightAtBind' = mayAttach
   /\ registered' = IF HasDocuments THEN StoredRegisters ELSE TRUE
+  /\ UNCHANGED <<mayAttach, epoch, staged, sawEpoch, served, servedPolicy, published>>
+
+\* The collection cache publishes the committed binding. The commit is durable
+\* first; the cache is published afterwards, in commit order, by a callback
+\* (OnCommit::OrderedAndWait), so a reader that resolves through the cache sees
+\* the old version until it runs.
+Publish ==
+  /\ Step
+  /\ bound
+  /\ ~published
   /\ published' = TRUE
-  /\ UNCHANGED <<mayAttach, epoch, staged, sawEpoch, served, servedPolicy>>
+  /\ UNCHANGED <<mayAttach, attachVars, active, bound, registered, served, servedPolicy>>
 
 \* A peer asks for an old retained block after binding. Its serving policy is
 \* the active version policy when UseActivePolicy is on, else the stale old
-\* version record's policy.
+\* version record's policy. The active policy is what the reading transaction's
+\* snapshot holds when ResolvesFromSnapshot is on, and else what the cache holds:
+\* none until the binding is published.
 ServeOldBlock ==
   /\ Step
   /\ active = Bound
   /\ served' = TRUE
-  /\ servedPolicy' = IF UseActivePolicy THEN PolicyOf(active) ELSE PolicyOf(Old)
+  /\ servedPolicy' =
+       IF UseActivePolicy
+       THEN (IF ResolvesFromSnapshot \/ published THEN PolicyOf(active) ELSE "none")
+       ELSE PolicyOf(Old)
   /\ UNCHANGED <<mayAttach, attachVars, active, bound, registered, published>>
 
 \* An empty bound collection can be deactivated. A collection with retained
@@ -246,6 +270,7 @@ Next ==
   \/ Revoke
   \/ Stage
   \/ Bind
+  \/ Publish
   \/ BindAdded
   \/ ActivateStored
   \/ ServeOldBlock

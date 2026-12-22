@@ -8,7 +8,7 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACPolicy, AddDoc, GetCollections, PatchCollection,
-    ReceiveCollectionVersion, Request,
+    ReceiveCollectionVersion, Request, Restart,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -178,6 +178,48 @@ fn an_added_active_version_binding_a_policy_protects_the_retained_documents() {
             json!({ "Users": [{ "_docID": m::r("doc"), "name": "Alice" }] }),
         )
         .into(),
+    ]);
+    TestCase {
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// An active added version with another name takes the collection's name from
+/// the version it retires: the new name serves the added version and the old
+/// name serves none, before and after a restart reloads the collections.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn an_added_active_version_with_another_name_takes_the_collections_name() {
+    let by_name = |name: &str, expected: serde_json::Value| -> Actions {
+        GetCollections {
+            collection_name: Some(name.into()),
+            expected_data: expected,
+            ..Default::default()
+        }
+        .into()
+    };
+    let members = || {
+        json!({ "collections": [m::object(json!({
+            "VersionID": m::r("next"),
+            "Name": "Members",
+        }))] })
+    };
+    let mut actions = setup();
+    actions.extend([
+        bind(
+            r#"{"op":"replace","path":"/NewUsers/Name","value":"Members"},
+            {"op":"replace","path":"/Users/IsActive","value":false},
+            {"op":"add","path":"/Users/Fields/-","value":{"Name":"note","Kind":11}}"#,
+            None,
+        )
+        .into(),
+        by_name("Members", members()),
+        by_name("Users", json!({ "collections": [] })),
+        Restart::default().into(),
+        by_name("Members", members()),
+        by_name("Users", json!({ "collections": [] })),
     ]);
     TestCase {
         client_types: Some(CLIENTS),

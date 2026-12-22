@@ -354,6 +354,24 @@ impl crate::database::DB {
                 ));
             }
             self.validate_changed(txn, context, memo, patched).await?;
+            if activates_stored_version(patched) {
+                // Moving to a version with another policy would silently
+                // change who may read the collection's retained history.
+                if old_versions.iter().any(|other| {
+                    other.collection_id == patched.new_schema.collection_id
+                        && other.version_id != patched.new_schema.version_id
+                        && other.policy.is_some()
+                        && other.policy != patched.new_schema.policy
+                }) {
+                    return Err(Error::InvalidPatch(
+                        crate::collection::acp::POLICY_IMMUTABLE.to_string(),
+                    ));
+                }
+                if binds_new_policy(&old_versions, &patched.new_schema) {
+                    self.validate_policy_binding(txn, context, memo, &patched.new_schema)
+                        .await?;
+                }
+            }
         }
         if migration.is_some()
             && changed.iter().any(|p| {
@@ -406,6 +424,22 @@ impl crate::database::DB {
                         .await?,
                 );
                 continue;
+            }
+            if activates_stored_version(&patched)
+                && binds_new_policy(&old_versions, &patched.new_schema)
+            {
+                // A stored version that becomes active with a policy the
+                // collection's current version does not carry binds it,
+                // however the version came to be stored.
+                let current = active_version(&old_versions, &patched.new_schema.collection_id);
+                self.register_binding(
+                    txn,
+                    context,
+                    current,
+                    &patched.new_schema,
+                    BindingSource::Activation,
+                )
+                .await?;
             }
             if self.update_version_in_place(txn, &patched).await? {
                 continue;
@@ -541,6 +575,14 @@ impl crate::database::DB {
         validate_index_fields(new_schema)?;
         Ok(())
     }
+}
+
+/// Whether `patched` makes a stored inactive version active as it is, policy
+/// included: the activation of a version that was stored with its policy.
+fn activates_stored_version(patched: &PendingPatch) -> bool {
+    !patched.old_schema.is_active
+        && patched.new_schema.is_active
+        && patched.old_schema.policy == patched.new_schema.policy
 }
 
 /// The stored version of `collection_id` that is active, if it has one.

@@ -3466,41 +3466,160 @@ fn an_added_active_version_is_the_only_active_version() {
     .unwrap();
 }
 
-/// An added active version that names the collection differently takes the
-/// collection's name from the version it retires: after a reload the new name
-/// serves the added version and the old name serves nothing.
+/// A patch that makes a stored inactive version active, policy included, binds
+/// that policy as the activation of a stored version does: its caller needs the
+/// attachment grant, and the retained documents are registered, so the version
+/// does not open them to readers it was never granted to.
 #[test]
 #[mantra_macros::req_test("defra.acp.bind_existing")]
-fn an_added_active_version_with_another_name_takes_the_collections_name() {
+fn a_patch_activating_a_stored_version_that_binds_a_policy_needs_the_grant_and_protects_documents()
+{
     workers::block_on(async {
         let h = harness().await;
         let (policy_id, users, _) = users_holding_a_secret(&h).await;
-        let block = schema::generate_collection_block_full(
-            None,
-            &[],
-            2,
-            &[users.version_id.parse().unwrap()],
-        )
-        .unwrap();
-        let txn = h.db.new_txn(false).await.unwrap();
-        txn.blockstore()
-            .unwrap()
-            .set(&block.cid.to_bytes(), &block.bytes)
-            .await
-            .unwrap();
-        txn.commit().await.unwrap();
-        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        let mut stored = users.clone();
+        stored.version_id = "stored-users-with-policy".to_owned();
+        stored.is_active = false;
+        stored.policy = Some(schema::PolicyDescription::new(&policy_id, "note"));
+        stored.policy_cid = None;
+        store_inactive(&h, &stored).await;
         let patch = json!([
-            {"op": "copy", "from": "/Users", "path": "/NewUsers"},
-            {"op": "replace", "path": "/NewUsers/VersionID", "value": block.cid.to_string()},
-            {"op": "replace", "path": "/NewUsers/Name", "value": "Members"},
             {"op": "replace", "path": "/Users/IsActive", "value": false},
             {"op": "add", "path": "/Users/Fields/-", "value": {"Name": "note", "Kind": 11}},
-            {"op": "add", "path": "/NewUsers/Policy",
-             "value": {"ID": policy_id, "ResourceName": "note"}},
+            {"op": "replace", "path": "/stored-users-with-policy/IsActive", "value": true},
         ])
         .to_string();
+
+        let refused =
+            h.db.patch_collection(&acting(ALICE), &patch, None)
+                .await
+                .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("not authorized to attach policy"),
+            "{refused}"
+        );
+        assert_eq!(users_read_by(&h, OWNER).await, json!([{"name": "secret"}]));
+
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
         h.db.patch_collection(&acting(ALICE), &patch, None)
+            .await
+            .unwrap();
+        assert_eq!(users_read_by(&h, OWNER).await, json!([{"name": "secret"}]));
+        assert_eq!(users_read_by(&h, BOB).await, json!([]));
+    })
+    .unwrap();
+}
+
+/// A patch cannot make active a stored version whose policy is not the one the
+/// collection's other versions carry: that would change who may read the
+/// retained history, as it does through `SetActiveCollectionVersion`.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_patch_cannot_activate_a_stored_version_without_the_policy_the_collection_is_bound_to() {
+    workers::block_on(async {
+        let h = harness().await;
+        let (policy_id, users, _) = users_holding_a_secret(&h).await;
+        let mut bound = users.clone();
+        bound.version_id = "stored-users-with-policy".to_owned();
+        bound.is_active = false;
+        bound.policy = Some(schema::PolicyDescription::new(&policy_id, "note"));
+        bound.policy_cid = None;
+        store_inactive(&h, &bound).await;
+        h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
+        h.db.set_active_collection_version_as(&acting(ALICE), &bound.version_id)
+            .await
+            .unwrap();
+        let mut open = users.clone();
+        open.version_id = "stored-users-without-policy".to_owned();
+        open.is_active = false;
+        store_inactive(&h, &open).await;
+
+        let patch = json!([
+            {"op": "replace", "path": "/Users/IsActive", "value": false},
+            {"op": "add", "path": "/Users/Fields/-", "value": {"Name": "note", "Kind": 11}},
+            {"op": "replace", "path": "/stored-users-without-policy/IsActive", "value": true},
+        ])
+        .to_string();
+        let refused =
+            h.db.patch_collection(&acting(ALICE), &patch, None)
+                .await
+                .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("collection policy cannot be mutated"),
+            "{refused}"
+        );
+        assert_eq!(users_read_by(&h, BOB).await, json!([]));
+    })
+    .unwrap();
+}
+
+/// A version that is made active again keeps the collection under one name
+/// through the patches that follow: when another added version retires it, no
+/// pointer left on it serves it after a reload, and the added version's
+/// name serves the collection.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_retired_version_serves_no_name_after_it_was_made_active_again() {
+    workers::block_on(async {
+        let h = harness().await;
+        let users =
+            h.db.add_collection(&acting(OWNER), "type Users { name: String }")
+                .await
+                .unwrap()
+                .remove(0);
+        h.grant_node(ALICE, NodePermission::CollectionPatch).await;
+        let mut blocks = Vec::new();
+        for height in [2, 3] {
+            let block = schema::generate_collection_block_full(
+                None,
+                &[],
+                height,
+                &[users.version_id.parse().unwrap()],
+            )
+            .unwrap();
+            let txn = h.db.new_txn(false).await.unwrap();
+            txn.blockstore()
+                .unwrap()
+                .set(&block.cid.to_bytes(), &block.bytes)
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+            blocks.push(block.cid.to_string());
+        }
+        let adds = |id: &str, name: &str, retire: bool| {
+            let mut ops = vec![
+                json!({"op": "copy", "from": format!("/{}", users.version_id), "path": "/Added"}),
+                json!({"op": "replace", "path": "/Added/VersionID", "value": id}),
+                json!({"op": "replace", "path": "/Added/Name", "value": name}),
+            ];
+            if retire {
+                ops.push(json!({
+                    "op": "replace",
+                    "path": format!("/{}/IsActive", users.version_id),
+                    "value": false
+                }));
+                ops.push(json!({
+                    "op": "add",
+                    "path": format!("/{}/Fields/-", users.version_id),
+                    "value": {"Name": "note", "Kind": 11}
+                }));
+            }
+            serde_json::Value::Array(ops).to_string()
+        };
+        h.db.patch_collection(&acting(ALICE), &adds(&blocks[0], "Members", true), None)
+            .await
+            .unwrap();
+        // The first version serves again, under the name the collection
+        // already had.
+        h.db.set_active_collection_version_as(&acting(ALICE), &users.version_id)
+            .await
+            .unwrap();
+        // The next version it is retired by names the collection anew.
+        h.db.patch_collection(&acting(ALICE), &adds(&blocks[1], "Staff", true), None)
             .await
             .unwrap();
 
@@ -3508,12 +3627,14 @@ fn an_added_active_version_with_another_name_takes_the_collections_name() {
             if reloaded {
                 h.db.load_collections().await.unwrap();
             }
-            let members = h.db.get_collection("Members").unwrap().unwrap();
-            assert_eq!(members.version_id(), block.cid.to_string());
-            assert!(
-                h.db.get_collection("Users").unwrap().is_none(),
-                "the old name serves no version (reloaded: {reloaded})"
-            );
+            let served = h.db.get_collection("Staff").unwrap().unwrap();
+            assert_eq!(served.version_id(), blocks[1], "reloaded: {reloaded}");
+            for gone in ["Users", "Members"] {
+                assert!(
+                    h.db.get_collection(gone).unwrap().is_none(),
+                    "{gone} serves no version (reloaded: {reloaded})"
+                );
+            }
         }
     })
     .unwrap();
@@ -3542,6 +3663,7 @@ fn activating_a_stored_version_keeps_the_registration_of_documents_already_regis
             .await
             .unwrap();
         h.grant_node(CHARLIE, NodePermission::CollectionGet).await;
+        h.grant_node(ALICE, NodePermission::CollectionGet).await;
         h.grant_node(ALICE, NodePermission::DacPolicyAdd).await;
 
         h.db.set_active_collection_version_as(&acting(ALICE), &stored.version_id)
@@ -3552,6 +3674,7 @@ fn activating_a_stored_version_keeps_the_registration_of_documents_already_regis
             json!([{"name": "secret"}])
         );
         assert_eq!(users_read_by(&h, BOB).await, json!([]));
+        assert_eq!(users_read_by(&h, ALICE).await, json!([]));
     })
     .unwrap();
 }

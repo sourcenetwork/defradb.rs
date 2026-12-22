@@ -213,11 +213,10 @@ fn a_binding_reaches_readers_only_when_its_commit_lands() {
                 .unwrap();
                 // Read as the commit starts, after every before-commit hook
                 // the patch registered has run.
-                let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+                let seen = std::sync::Arc::new(regolith::sync::Atom::new(None));
                 let (reader, version, slot) = (db.clone(), users.clone(), seen.clone());
                 txn.before_commit(Box::new(move || {
-                    *slot.lock().unwrap() =
-                        Some(reader.effective_policy_for_version(&version).unwrap());
+                    slot.store(Some(reader.effective_policy_for_version(&version).unwrap()));
                     Ok(())
                 }))
                 .unwrap();
@@ -231,12 +230,12 @@ fn a_binding_reaches_readers_only_when_its_commit_lands() {
             lost.commit().await.unwrap_err();
 
             assert_eq!(
-                *won_seen.lock().unwrap(),
+                won_seen.load_clone(),
                 Some(None),
                 "the committing transaction has published nothing before its commit lands"
             );
             assert_eq!(
-                lost_seen.lock().unwrap().clone(),
+                lost_seen.load_clone(),
                 Some(Some(schema::PolicyDescription::new(policies[winner], "users"))),
                 "the one that loses sees what the winner committed, not its own"
             );

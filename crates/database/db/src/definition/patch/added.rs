@@ -67,7 +67,15 @@ impl crate::database::DB {
             let collections = std::sync::Arc::clone(&self.collections);
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                 report_added(cached_collection.schema());
+                let collection_id = cached_collection.collection_id().to_owned();
                 collections.publish_named(&registered_name, cached_collection, &[]);
+                // The store keeps the collection under its added version's
+                // name only (`release_other_names`).
+                collections.rcu(|old| {
+                    let mut cache = old.clone();
+                    cache.release_other_names(&collection_id, &registered_name);
+                    cache
+                });
             })))?;
         } else {
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
@@ -114,8 +122,8 @@ async fn deactivate_other_versions(
         }
     }
     iter.close().await.map_err(Error::Storage)?;
-    for other_id in other_ids {
-        let key = CollectionKey::new(&other_id).bytes();
+    for other_id in &other_ids {
+        let key = CollectionKey::new(other_id).bytes();
         let Some(bytes) = systemstore.get(&key).await? else {
             continue;
         };
@@ -133,15 +141,51 @@ async fn deactivate_other_versions(
             )
         })?;
         systemstore.set(&key, &data).await?;
-        // The name the retired version served under moves with the
-        // collection: a pointer left on an inactive version would shadow the
-        // added one after a reload.
-        if other.name != version.name {
-            let name_key = CollectionNameKey::new(&other.name).bytes();
-            if systemstore.get(&name_key).await?.as_deref() == Some(other_id.as_bytes()) {
-                systemstore.delete(&name_key).await?;
-            }
+    }
+    release_other_names(systemstore, version, &other_ids).await
+}
+
+/// The collection's name belongs to the version that serves it, so every
+/// pointer but `version`'s own that still names another version of the
+/// collection goes, whatever name it is under: a retired version's schema
+/// name, or the registered name an earlier rename or activation left on it.
+/// One left would serve the inactive version under that name after a
+/// reload, and displace the added one. The scan decides what goes, so it is
+/// validated.
+async fn release_other_names(
+    systemstore: &datastore::NamespaceView,
+    version: &CollectionVersion,
+    other_ids: &[String],
+) -> Result<()> {
+    let prefix = CollectionNameKey::name_prefix();
+    let opts = IterOptions::new()
+        .with_prefix(prefix.clone())
+        .with_validation(true);
+    let mut iter = systemstore.iterator(opts).await?;
+    let mut stale = Vec::new();
+    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+        let Some(name) = pair.key.strip_prefix(prefix.as_slice()) else {
+            continue;
+        };
+        if name == version.name.as_bytes() {
+            continue;
         }
+        // A name's value is its version's ID; a store from before that held
+        // the whole version.
+        let holder = match serde_json::from_slice::<CollectionVersion>(&pair.value) {
+            Ok(holder) => holder.version_id.into_bytes(),
+            Err(_) => pair.value.to_vec(),
+        };
+        if other_ids
+            .iter()
+            .any(|id| id.as_bytes() == holder.as_slice())
+        {
+            stale.push(pair.key.to_vec());
+        }
+    }
+    iter.close().await.map_err(Error::Storage)?;
+    for key in stale {
+        systemstore.delete(&key).await?;
     }
     Ok(())
 }

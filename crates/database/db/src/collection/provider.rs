@@ -364,11 +364,11 @@ impl CollectionProvider for TxnCollectionProvider {
     /// Resolved from the transaction's own systemstore, so the policy a read
     /// decides by is the one its rows are read at: a read whose snapshot
     /// predates a `@policy` binding must not decide by the newer policy.
-    /// The process-wide binding map is deliberately not consulted here. It
-    /// exists to cover the window between a binding's commit and the
-    /// collection cache publishing the new active version, and a transaction
-    /// reads the committed definition directly, so that window does not
-    /// exist for it; consulting it would only reintroduce the skew.
+    /// The process-wide collection cache is deliberately not consulted here.
+    /// A binding reaches it only when its commit publishes, after the commit
+    /// is durable, and a transaction reads the committed definition directly,
+    /// so it does not wait on that publication; consulting the cache would
+    /// reintroduce the skew.
     async fn effective_policy_for_version(
         &self,
         version: &CollectionVersion,
