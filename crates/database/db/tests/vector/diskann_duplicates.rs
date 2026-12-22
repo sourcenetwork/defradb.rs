@@ -179,6 +179,81 @@ fn a_fresh_copy_group_of_r_or_more_stays_reachable_after_a_merge() {
     .unwrap()
 }
 
+/// Documents `1..=updated` updated to the vector of a group of `existing` fresh
+/// copies already merged into the graph. Every copy must have an in-edge from
+/// another copy, the edges a walk follows from the first member it finds to the
+/// rest, and a search must return all of them.
+async fn merge_updates_into_a_group(existing: u64, updated: u64) {
+    let mut index = built_with_duplicates(&clustered(1024)).await;
+    let fresh = crate::support::Corpus::new(0x9911).vector(DIMENSIONS);
+    for c in 0..existing {
+        index.insert(NodeId(1025 + c), &fresh).await.unwrap();
+    }
+    index.build().await.unwrap();
+    for id in 1..=updated {
+        index.insert(NodeId(id), &fresh).await.unwrap();
+    }
+    index.build().await.unwrap();
+
+    let group: Vec<u64> = (1..=updated).chain(1025..1025 + existing).collect();
+    let members: RapidHashSet<u64> = group.iter().copied().collect();
+    let m = index.state().await.unwrap().unwrap().m as usize;
+    let mut linked = RapidHashSet::new();
+    index
+        .store()
+        .iterate_aux(codec::GRAPH, b"", &mut |key, value| {
+            let from = codec::graph_id(key)?.0;
+            if members.contains(&from) {
+                linked.extend(
+                    codec::decode_record(value, m)?
+                        .neighbors
+                        .into_iter()
+                        .map(|(id, _)| id.0)
+                        .filter(|id| members.contains(id) && *id != from),
+                );
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let unlinked: Vec<u64> = group
+        .iter()
+        .copied()
+        .filter(|id| !linked.contains(id))
+        .collect();
+    assert!(
+        unlinked.is_empty(),
+        "{} of {} copies have no in-edge from another copy: {unlinked:?}",
+        unlinked.len(),
+        group.len()
+    );
+
+    let got = ids(&index
+        .search(fresh.as_slice(), group.len(), None)
+        .await
+        .unwrap());
+    assert_eq!(
+        got,
+        members,
+        "a search must return all {} copies",
+        group.len()
+    );
+}
+
+/// Documents updated to the vector of a group of copies already in the graph
+/// arrive with lower ids than the group's members, so no copy's window over
+/// the group may start only after its own id.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn copies_that_arrive_by_update_join_the_group() {
+    workers::block_on(async {
+        for (existing, updated) in [(12, 16), (20, 30)] {
+            merge_updates_into_a_group(existing, updated).await;
+        }
+    })
+    .unwrap()
+}
+
 /// With more than 256 distinct vectors PQ decoding is lossy: a copy's decoded
 /// distance to the base is positive, so the prune must still protect the copy
 /// after an update of one member of its group is merged.

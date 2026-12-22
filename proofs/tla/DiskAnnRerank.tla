@@ -79,8 +79,9 @@ Full(n) == n
 
 \* A candidate entry: a node id, its code and full distances, and whether it
 \* came from the graph walk (copy = 0) or the pending scan (copy = 1). The
-\* copy field only breaks ties between the same id's two entries, as a stable
-\* sort preserves the walk entry before the pending one.
+\* copy field orders the same id's two entries, and the pending one, which
+\* carries no code, sorts before every graph entry of its code distance (see
+\* `BeforeCode`).
 Entry(n, copy) == [id |-> n, code |-> Code(n), full |-> Full(n), copy |-> copy]
 
 \* Whether entry a comes before entry b in the code-sorted candidate list:

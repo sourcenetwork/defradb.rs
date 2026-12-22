@@ -59,10 +59,11 @@ so the copies of one vector drop their edges to each other and all but one
 become unreachable (`loose_drops_a_copy_of_the_base`). With `slot = selected`,
 copies are kept up to `max` and up to the group's window (`selected_keeps_every_copy`);
 a copy group larger than `max` takes only `max.div_ceil 2` slots
-(`window_caps_a_copy_group`), rotating across base ids so each member is in some
-window (`window_rotates_over_every_member`); a base above every member takes the
-last members, so a group grown in ascending id order keeps its newest members
-reachable (`top_window_takes_the_newest`). A distinct candidate on the strict
+(`window_caps_a_copy_group`), the members nearest the base in id order, half on
+each side and a short side's share left to the other, so a copy that joins the
+group, whatever its id, is held by its neighbours and holds them
+(`window_holds_the_member_just_below`, `window_holds_the_member_just_above`,
+`top_window_takes_the_newest`, `bottom_window_takes_the_oldest`). A distinct candidate on the strict
 boundary is kept (`strict_keeps_a_distinct_tie`), while a loose test drops it
 (`loose_drops_a_distinct_tie`).
 -/
@@ -308,67 +309,74 @@ theorem loose_drops_a_distinct_tie :
 -- the new rule decides them by their slot, never by cover.
 def copyGroup : List Cand := [(0, 7), (0, 7), (0, 7)]
 
--- The `selected` window keeps at most `window` members of a copy group `count`
--- long: positions `(pos + count - start) % count < window`. For `count = 30`
--- and `window = 12` (`max = 24`, `div_ceil 24 2 = 12`) exactly 12 are selected,
--- and rotating `start` through every member selects every position at least
--- once.
-def inWindow (window start count pos : Nat) : Bool :=
-  (pos + count - start) % count < window
+-- The `selected` window of a base over a copy group of `count` members ordered
+-- by id, `below` of them with an id under the base's: the members nearest the
+-- base's place in that order, up to `window`, half of them on each side. A side
+-- with too few members leaves its share to the other, so a base above every
+-- member (a group grown in ascending id order) takes the last `window` members
+-- and one below every member (documents updated into a group of higher ids)
+-- takes the first. The window is the positions `[from, to)`.
+def takeAfter (window count below : Nat) : Nat :=
+  min (count - below) (window - min below (window / 2))
 
-theorem window_caps_a_copy_group :
-    ((List.range 30).filter (fun pos => inWindow 12 0 30 pos)).length = 12 := by
-  decide
+def takeBefore (window count below : Nat) : Nat :=
+  min below (window - takeAfter window count below)
 
-theorem window_rotates_over_every_member :
-    ((List.range 30).filter (fun start =>
-      ((List.range 30).filter (fun pos => inWindow 12 start 30 pos)).length = 12)).length
-      = 30 := by
-  decide
+def windowFrom (window count below : Nat) : Nat := below - takeBefore window count below
 
-theorem window_covers_every_position :
-    ((List.range 30).any (fun start =>
-      inWindow 12 start 30 29)) = true := by
-  decide
+def windowTo (window count below : Nat) : Nat := below + takeAfter window count below
 
--- Where the base's window starts, given how many of the group's members have an
--- id below the base's (`below`): at the first member above the base, wrapping
--- around the group; a base above every member (`below = count`) takes the last
--- `window` members rather than wrapping to the first.
-def windowStart (window count below : Nat) : Nat :=
-  if below = count then count - window else below
+-- Promise: the window holds `window` members, or the whole group when it is
+-- smaller, wherever the base falls among them, and never reaches past the group.
+theorem window_caps_a_copy_group (window count below : Nat) (h : below ≤ count) :
+    windowTo window count below - windowFrom window count below = min count window
+      ∧ windowTo window count below ≤ count := by
+  unfold windowTo windowFrom takeBefore takeAfter
+  omega
 
--- Whichever of the group's `below` positions the base falls at, exactly
--- `window` members are selected.
-theorem start_selects_a_full_window :
-    ((List.range 31).all (fun below =>
-      ((List.range 30).filter (fun pos =>
-        inWindow 12 (windowStart 12 30 below) 30 pos)).length = 12)) = true := by
-  decide
+-- Promise: with room for two, the base's windows holds the member just below it
+-- and the one just above it, whenever the group has them. Each member then
+-- holds an edge to its neighbours in id order and, since the relation is
+-- symmetric, is held by them: a copy that joins the group by an update, whatever
+-- its id, gets an in-edge from its neighbours' windows and the group stays
+-- one chain.
+theorem window_holds_the_member_just_below
+    (window count below : Nat) (h : below ≤ count) (hw : 2 ≤ window) (hb : 0 < below) :
+    windowFrom window count below ≤ below - 1 ∧ below ≤ windowTo window count below := by
+  unfold windowTo windowFrom takeBefore takeAfter
+  omega
 
--- A base above every member selects the newest one. A group grown in ascending
--- id order, each member linked to the members before it, thus gives every
--- member an in-edge from the next. Wrapping to the first members, as
--- `windowStart` once did (`start = below % count = 0`), left the newest
--- members of a group of more than `2 · window` without one
--- (`wrapped_window_misses_the_newest`).
+theorem window_holds_the_member_just_above
+    (window count below : Nat) (h : below < count) (hw : 2 ≤ window) :
+    windowFrom window count below ≤ below ∧ below + 1 ≤ windowTo window count below := by
+  unfold windowTo windowFrom takeBefore takeAfter
+  omega
+
+-- A base above every member takes the last `window` members, so a group grown
+-- in ascending id order keeps its newest member linked.
 theorem top_window_takes_the_newest (window count : Nat) (hw : 0 < window) (hc : 0 < count) :
-    inWindow window (windowStart window count count) count (count - 1) = true := by
-  unfold inWindow windowStart
-  simp only [if_true]
-  by_cases h : window ≤ count
-  · have e : count - 1 + count - (count - window) = count + (window - 1) := by omega
-    rw [e, Nat.add_mod_left, Nat.mod_eq_of_lt (by omega)]
-    simp only [decide_eq_true_eq]
-    omega
-  · have e : count - window = 0 := by omega
-    rw [e, Nat.sub_zero, Nat.add_comm (count - 1) count, Nat.add_mod_left]
-    rw [Nat.mod_eq_of_lt (by omega)]
-    simp only [decide_eq_true_eq]
-    omega
+    windowFrom window count count ≤ count - 1 ∧ windowTo window count count = count := by
+  unfold windowTo windowFrom takeBefore takeAfter
+  omega
 
-theorem wrapped_window_misses_the_newest :
-    inWindow 12 0 30 29 = false := by
+-- A base below every member takes the first `window` members: documents
+-- updated to an existing group's vector, with lower ids than its members, are
+-- still linked to the group.
+theorem bottom_window_takes_the_oldest (window count : Nat) (hw : 0 < window) (hc : 0 < count) :
+    windowFrom window count 0 = 0 ∧ 1 ≤ windowTo window count 0 := by
+  unfold windowTo windowFrom takeBefore takeAfter
+  omega
+
+-- A concrete group of 30 with `window = 12`: a base between the 12th and 13th
+-- member takes the 6 on each side.
+theorem a_middle_base_takes_both_sides :
+    windowFrom 12 30 12 = 6 ∧ windowTo 12 30 12 = 18 := by
+  decide
+
+-- One that is only 3 members from the top takes those 3 and fills the rest from
+-- below.
+theorem a_base_near_the_top_fills_from_below :
+    windowFrom 12 30 27 = 18 ∧ windowTo 12 30 27 = 30 := by
   decide
 
 -- Another vector's copy group has one representative, chosen by rotation: it

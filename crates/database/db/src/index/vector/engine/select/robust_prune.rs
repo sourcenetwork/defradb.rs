@@ -26,9 +26,10 @@ const BLOCK: usize = 6;
 /// instead.
 ///
 /// Copies of the base take at most half of the `max` slots, rounding up, and
-/// which copies they are rotates with the base's id around the copy group. A
+/// which copies they are is the ones nearest the base's id in the copy
+/// group's id order, so each copy holds its neighbours and is held by them. A
 /// copy group of another vector contributes one representative, also chosen by
-/// rotation, which the cover test judges like any other neighbour. A large
+/// rotation with the base's id, which the cover test judges like any other neighbour. A large
 /// group of identical vectors thus leaves slots for distinct neighbours and
 /// still spreads its in-edges over every copy rather than always over the
 /// lowest ids.
@@ -37,7 +38,7 @@ pub struct RobustPrune {
     alpha_squared: f64,
 }
 
-/// How a candidate is decided: by the cover test, or by the base's rotated
+/// How a candidate is decided: by the cover test, or by the base's
 /// window over its copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CopySlot {
@@ -61,8 +62,8 @@ impl RobustPrune {
     /// RobustPrune over candidates whose `distance` is already their squared
     /// euclidean distance to the base, as [`select`](EdgeSelector::select)
     /// computes it: a caller that has that distance in hand skips computing it
-    /// twice, and keeps the same edges. `base_id` orders the rotational window
-    /// over a copy group, so different bases select different copies.
+    /// twice, and keeps the same edges. `base_id` places the window over
+    /// a copy group, so different bases select different copies.
     pub fn select_ranked(
         &self,
         base_id: NodeId,
@@ -92,12 +93,16 @@ impl RobustPrune {
     /// is covered or kept as a lone neighbour would be, so duplicates of a
     /// neighbour do not crowd out distinct neighbours.
     ///
-    /// For copies of the base the window starts at the first member after
-    /// `base_id` in id order, or takes the last members when `base_id` is above
-    /// every member; for another vector's copies the representative is member
-    /// `base_id` modulo the group size. Either way bases with different ids
-    /// spread the edges they keep over the group instead of all choosing its
-    /// first members.
+    /// For copies of the base the window is the members nearest `base_id` in
+    /// id order, half of `copy_limit` on each side, the other side filling in
+    /// for one that has too few: the last members when `base_id` is above
+    /// every member, the first when it is below. A copy joining a group, by an
+    /// insert or by an update to the group's vector, is thus linked to its
+    /// neighbours in id order and they to it, whatever the ids already there.
+    /// For another vector's copies the representative is member `base_id`
+    /// modulo the group size. Either way bases with different ids spread the
+    /// edges they keep over the group instead of all choosing its first
+    /// members.
     fn copy_slots(
         &self,
         base_id: NodeId,
@@ -148,17 +153,16 @@ impl RobustPrune {
                         .iter()
                         .filter(|&&member| pool[run_start + member].1.id < base_id)
                         .count();
-                    // A base above every member would wrap to the first
-                    // members, whichever its id: a group grown in ascending
-                    // id order would then give its newest members no in-edge.
-                    // It takes the last members instead.
-                    let start = if below == count {
-                        count.saturating_sub(copy_limit)
-                    } else {
-                        below
-                    };
+                    // The members nearest the base in id order, half on each
+                    // side; a side with too few leaves its share to the
+                    // other. A copy that joins the group, whatever its id
+                    // among the members, is then held by the members next to
+                    // it, as it holds them.
+                    let after = (count - below).min(copy_limit - below.min(copy_limit / 2));
+                    let before = below.min(copy_limit - after);
+                    let window = below - before..below + after;
                     for (pos, &member) in members.iter().enumerate() {
-                        slots[run_start + member] = if (pos + count - start) % count < copy_limit {
+                        slots[run_start + member] = if window.contains(&pos) {
                             CopySlot::Selected
                         } else {
                             CopySlot::Left

@@ -1,24 +1,11 @@
 //! A DiskANN index finds every copy of a repeated vector
 //! (`defra.index.vector.diskann.duplicates`).
 
-use std::collections::VecDeque;
-use std::sync::Arc;
-
-use db::index::vector::engine::diskann::codec;
-use db::index::vector::index::{VectorIndex, LIVE_EPOCH};
-use db::index::vector::store::{KvNodeStore, VectorNodeStore};
-use db::DB;
-use defra_core::RequestContext;
-use document::NormalValue;
-use integration_test::actions::{Actions, AddCollection, Request};
+use integration_test::actions::{Actions, AddCollection, MergeVectorIndexes, NewNode, Request};
 use integration_test::m;
-use integration_test::test_case::{State, TestCase};
+use integration_test::test_case::TestCase;
 use integration_test::ClientType;
-use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
-use serde::Serialize;
 use serde_json::{json, Value};
-use storage::index::CollectionIndex;
-use storage::RegolithStore;
 use testo::prelude::*;
 
 type Action = ActionInstance<Actions>;
@@ -164,273 +151,187 @@ fn a_search_finds_every_copy_of_a_repeated_vector() {
 const SDL: &str = "type Note { name: String vec: [Float32!] @index(vector: {\
     dimensions: 16, diskann: {metric: COSINE, R: 24, lBuild: 64, lSearch: 64, m: 8}}) }";
 
-#[derive(Clone, Debug, Serialize)]
-struct ReachableAfterMerge;
-
-impl testo::prelude::Action for ReachableAfterMerge {
-    type TState = State;
-
-    fn execute(&self, state: &mut State) {
-        state.block_on(check_reachability_after_merge());
+/// A node whose sweep is off, so a search reads the graph as the test's merge
+/// left it.
+fn no_sweep() -> Action {
+    NewNode {
+        vector_index_sweep_ms: Some(0),
+        ..Default::default()
     }
+    .into()
 }
 
-/// The graph itself, after training inline and draining the pending log
-/// through the same merge the background sweep runs. Also updates copy 0 of
-/// the first group to a far vector, so the remaining copies must stay
-/// reachable after the group's base leaves.
-async fn check_reachability_after_merge() {
-    let database = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
-    let context = RequestContext::ambient();
-    database.add_collection(&context, SDL).await.unwrap();
-    let collection = database.get_collection("Note").unwrap().unwrap();
-    let coll_id = collection.schema().resolved_root_id();
-    let desc = collection.schema().indexes[0].clone();
-    let index = VectorIndex::try_new(coll_id, desc.clone()).unwrap();
-    let distinct: Vec<Vec<f32>> = vectors()
+fn add_collection() -> Action {
+    AddCollection {
+        sdl: SDL.into(),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// One note per vector, named `{prefix}{n}`.
+fn add_notes(prefix: &str, vectors: &[Vec<f64>]) -> Action {
+    let documents: Vec<String> = vectors
         .iter()
-        .map(|vector| vector.iter().map(|&x| x as f32).collect())
+        .enumerate()
+        .map(|(n, vector)| format!("{{name: \"{prefix}{n}\", vec: {vector:?}}}"))
         .collect();
-
-    let txn = database.new_txn(false).await.unwrap();
-    {
-        let mut data = txn.datastore().unwrap();
-        for (u, vector) in distinct.iter().enumerate() {
-            for c in 0..COPIES {
-                let id = (u * COPIES + c + 1) as u64;
-                let values = [NormalValue::Float32Array(vector.clone())];
-                index.save(&mut data, id, &values).await.unwrap();
-            }
-        }
+    let added: Vec<Value> = (0..vectors.len())
+        .map(|n| json!({ "name": format!("{prefix}{n}") }))
+        .collect();
+    Request {
+        request: format!(
+            "mutation {{ add_Note(input: [{}]) {{ name }} }}",
+            documents.join(", ")
+        )
+        .into(),
+        expected_data: json!({ "add_Note": added }),
+        ..Default::default()
     }
-    txn.commit().await.unwrap();
-    // Training built the first 1,024 nodes inline; the rest are pending.
-    database.rebuild_due_vector_indexes().await.unwrap();
-
-    let far = vec![1.0f32; DIMENSIONS];
-    let txn = database.new_txn(false).await.unwrap();
-    {
-        let mut data = txn.datastore().unwrap();
-        let values = [NormalValue::Float32Array(far)];
-        index.save(&mut data, 1, &values).await.unwrap();
-    }
-    txn.commit().await.unwrap();
-    database.rebuild_due_vector_indexes().await.unwrap();
-
-    let txn = database.new_txn(true).await.unwrap();
-    let reached = {
-        let mut data = txn.datastore().unwrap();
-        let store = KvNodeStore::new(&mut data, coll_id, desc.id, LIVE_EPOCH);
-        let trained = store
-            .get_aux(codec::TRAINED, b"")
-            .await
-            .unwrap()
-            .expect("the index trained");
-        let m = codec::decode_trained(&trained).unwrap().m as usize;
-        let graph = store
-            .get_aux(codec::GRAPH_STATE, b"")
-            .await
-            .unwrap()
-            .expect("the graph state is written");
-        let state = codec::decode_graph_state(&graph).unwrap();
-        assert_eq!(state.live, (UNIQUE * COPIES) as u64, "every node is merged");
-        let mut edges = RapidHashMap::new();
-        store
-            .iterate_aux(codec::GRAPH, b"", &mut |key, value| {
-                let ids = codec::decode_record(value, m)?
-                    .neighbors
-                    .into_iter()
-                    .map(|(id, _)| id.0)
-                    .collect::<Vec<_>>();
-                edges.insert(codec::graph_id(key)?.0, ids);
-                Ok(())
-            })
-            .await
-            .unwrap();
-        let entry = state.entry.expect("the graph has an entry").0;
-        let mut seen = RapidHashSet::new();
-        seen.insert(entry);
-        let mut queue = VecDeque::from([entry]);
-        while let Some(id) = queue.pop_front() {
-            for &next in edges.get(&id).into_iter().flatten() {
-                if seen.insert(next) {
-                    queue.push_back(next);
-                }
-            }
-        }
-        assert_eq!(
-            seen.len(),
-            UNIQUE * COPIES,
-            "{} of {} nodes cannot be reached from the entry point",
-            UNIQUE * COPIES - seen.len(),
-            UNIQUE * COPIES
-        );
-        seen
-    };
-    assert_eq!(reached.len(), UNIQUE * COPIES);
-
-    let mut data = txn.datastore().unwrap();
-    for (u, vector) in distinct.iter().enumerate() {
-        let want: RapidHashSet<u64> = if u == 0 {
-            (2..=5).collect()
-        } else {
-            (0..COPIES).map(|c| (u * COPIES + c + 1) as u64).collect()
-        };
-        let got: RapidHashSet<u64> = index
-            .search(&mut data, vector.as_slice(), want.len(), None)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|neighbor| neighbor.id.0)
-            .collect();
-        assert_eq!(got, want, "group {u} after the merge");
-    }
-    drop(data);
-    txn.discard().unwrap();
+    .into()
 }
 
+/// The notes named `names`, the nearest `names.len()` to `vector`.
+fn nearest_named(vector: &[f64], names: &[String]) -> Action {
+    Request {
+        request: format!(
+            "query {{ Note(order: {{_alias: {{sim: DESC}}}}, limit: {}) {{ name
+                sim: SIMILARITY(vec: {{vector: {vector:?}}}) }} }}",
+            names.len()
+        )
+        .into(),
+        expected_data: json!({
+            "Note": m::unordered(json!(names
+                .iter()
+                .map(|name| json!({
+                    "name": name,
+                    "sim": m::similarity_score("COSINE", json!(vector), json!(vector))
+                }))
+                .collect::<Vec<_>>()))
+        }),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// Sets the vector of the notes named `names`.
+fn update_vector(names: &[String], vector: &[f64]) -> Action {
+    let quoted: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+    Request {
+        request: format!(
+            "mutation {{ update_Note(filter: {{name: {{_in: [{}]}}}}, input: {{vec: {vector:?}}}) {{ name }} }}",
+            quoted.join(", ")
+        )
+        .into(),
+        expected_data: json!({
+            "update_Note": m::unordered(json!(names
+                .iter()
+                .map(|name| json!({ "name": name }))
+                .collect::<Vec<_>>()))
+        }),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn run(actions: Vec<Action>) {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions,
+        client_types: Some(CLIENTS),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// After training inline and draining the pending log through the same merge
+/// the background sweep runs, copy 0 of the first group is updated to a far
+/// vector and merged: the remaining copies must stay reachable after the
+/// group's base leaves.
 #[test]
 #[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
 fn every_copy_is_reachable_after_a_lossy_update_and_merge() {
-    testo::action::execute::<State, ReachableAfterMerge, ReachableAfterMerge>(
-        State::default(),
-        &[ActionInstance::Sync(ReachableAfterMerge)],
+    let vectors = vectors();
+    let mut actions: Vec<Action> = vec![
+        no_sweep(),
+        add_collection(),
+        populate(&vectors),
+        MergeVectorIndexes {}.into(),
+        update_vector(&[name(0, 0)], &[1.0; DIMENSIONS]),
+        MergeVectorIndexes {}.into(),
+    ];
+    actions.extend(
+        vectors
+            .iter()
+            .enumerate()
+            .step_by(PROBE)
+            .map(|(u, vector)| {
+                let copies: Vec<String> =
+                    (usize::from(u == 0)..COPIES).map(|c| name(u, c)).collect();
+                nearest_named(vector, &copies)
+            }),
     );
+    run(actions);
 }
 
 /// Copies of one fresh vector, as many as `R`, that arrive after the first
 /// build.
-const FRESH_COPIES: u64 = 24;
+const FRESH_COPIES: usize = 24;
 /// The notes the first build holds: its training threshold.
-const FIRST_BUILD: u64 = 1_024;
+const FIRST_BUILD: usize = 1_024;
 
-#[derive(Clone, Debug, Serialize)]
-struct FreshCopiesAfterMerge;
-
-impl testo::prelude::Action for FreshCopiesAfterMerge {
-    type TState = State;
-
-    fn execute(&self, state: &mut State) {
-        state.block_on(check_fresh_copies_after_merge());
-    }
+/// A vector no clustered one repeats, from a stream of its own.
+fn fresh() -> Vec<f64> {
+    let mut stream = Stream(0x9911);
+    (0..DIMENSIONS).map(|_| stream.component()).collect()
 }
 
 /// After the first build, `R` copies of one new vector arrive and the
 /// background merge links them in a single slice. The merge links every
 /// pending note before any back-edge lands, so the copies must be tied to one
 /// another by then: every neighbour is owed all of them and keeps one.
-async fn check_fresh_copies_after_merge() {
-    let database = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
-    let context = RequestContext::ambient();
-    database.add_collection(&context, SDL).await.unwrap();
-    let collection = database.get_collection("Note").unwrap().unwrap();
-    let coll_id = collection.schema().resolved_root_id();
-    let desc = collection.schema().indexes[0].clone();
-    let index = VectorIndex::try_new(coll_id, desc.clone()).unwrap();
-    let stored: Vec<Vec<f32>> = clustered(FIRST_BUILD as usize)
-        .iter()
-        .map(|vector| vector.iter().map(|&x| x as f32).collect())
-        .collect();
-    let mut stream = Stream(0x9911);
-    let fresh: Vec<f32> = (0..DIMENSIONS).map(|_| stream.component() as f32).collect();
-
-    let txn = database.new_txn(false).await.unwrap();
-    {
-        let mut data = txn.datastore().unwrap();
-        for (at, vector) in stored.iter().enumerate() {
-            let values = [NormalValue::Float32Array(vector.clone())];
-            index.save(&mut data, at as u64 + 1, &values).await.unwrap();
-        }
-    }
-    txn.commit().await.unwrap();
-    database.rebuild_due_vector_indexes().await.unwrap();
-
-    let txn = database.new_txn(false).await.unwrap();
-    {
-        let mut data = txn.datastore().unwrap();
-        for c in 0..FRESH_COPIES {
-            let values = [NormalValue::Float32Array(fresh.clone())];
-            index
-                .save(&mut data, FIRST_BUILD + c + 1, &values)
-                .await
-                .unwrap();
-        }
-    }
-    txn.commit().await.unwrap();
-    database.rebuild_due_vector_indexes().await.unwrap();
-
-    let total = FIRST_BUILD + FRESH_COPIES;
-    let txn = database.new_txn(true).await.unwrap();
-    let mut data = txn.datastore().unwrap();
-    {
-        let store = KvNodeStore::new(&mut data, coll_id, desc.id, LIVE_EPOCH);
-        let trained = store
-            .get_aux(codec::TRAINED, b"")
-            .await
-            .unwrap()
-            .expect("the index trained");
-        let m = codec::decode_trained(&trained).unwrap().m as usize;
-        let graph = store
-            .get_aux(codec::GRAPH_STATE, b"")
-            .await
-            .unwrap()
-            .expect("the graph state is written");
-        let state = codec::decode_graph_state(&graph).unwrap();
-        assert_eq!(state.live, total, "every node is merged");
-        let mut edges = RapidHashMap::new();
-        store
-            .iterate_aux(codec::GRAPH, b"", &mut |key, value| {
-                let ids = codec::decode_record(value, m)?
-                    .neighbors
-                    .into_iter()
-                    .map(|(id, _)| id.0)
-                    .collect::<Vec<_>>();
-                edges.insert(codec::graph_id(key)?.0, ids);
-                Ok(())
-            })
-            .await
-            .unwrap();
-        let entry = state.entry.expect("the graph has an entry").0;
-        let mut seen = RapidHashSet::new();
-        seen.insert(entry);
-        let mut queue = VecDeque::from([entry]);
-        while let Some(id) = queue.pop_front() {
-            for &next in edges.get(&id).into_iter().flatten() {
-                if seen.insert(next) {
-                    queue.push_back(next);
-                }
-            }
-        }
-        let stranded: Vec<u64> = (FIRST_BUILD + 1..=total)
-            .filter(|id| !seen.contains(id))
-            .collect();
-        assert!(
-            stranded.is_empty(),
-            "{} of {FRESH_COPIES} copies cannot be reached from the entry point",
-            stranded.len()
-        );
-    }
-
-    let got: RapidHashSet<u64> = index
-        .search(&mut data, fresh.as_slice(), FRESH_COPIES as usize, None)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|neighbor| neighbor.id.0)
-        .collect();
-    let want: RapidHashSet<u64> = (FIRST_BUILD + 1..=total).collect();
-    assert_eq!(got, want, "a search returns every fresh copy");
-    drop(data);
-    txn.discard().unwrap();
-}
-
 #[test]
 #[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
 fn a_merged_group_of_r_copies_is_reachable_and_searchable() {
-    testo::action::execute::<State, FreshCopiesAfterMerge, FreshCopiesAfterMerge>(
-        State::default(),
-        &[ActionInstance::Sync(FreshCopiesAfterMerge)],
-    );
+    let fresh = fresh();
+    let copies: Vec<String> = (0..FRESH_COPIES).map(|n| format!("fresh{n}")).collect();
+    run(vec![
+        no_sweep(),
+        add_collection(),
+        add_notes("base", &clustered(FIRST_BUILD)),
+        add_notes("fresh", &vec![fresh.clone(); FRESH_COPIES]),
+        MergeVectorIndexes {}.into(),
+        nearest_named(&fresh, &copies),
+    ]);
+}
+
+/// Documents updated to the vector of a group of copies already merged into
+/// the graph arrive with lower ids than the group's members. Each must be
+/// linked to the group by its neighbours in id order, and every one of them
+/// found, though the edges that point at a note written before its update hold
+/// the vector it had.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn copies_that_arrive_by_update_join_the_group() {
+    const EXISTING: usize = 20;
+    const UPDATED: usize = 30;
+    let fresh = fresh();
+    let updated: Vec<String> = (0..UPDATED).map(|n| format!("base{n}")).collect();
+    let group: Vec<String> = updated
+        .iter()
+        .cloned()
+        .chain((0..EXISTING).map(|n| format!("fresh{n}")))
+        .collect();
+    run(vec![
+        no_sweep(),
+        add_collection(),
+        add_notes("base", &clustered(FIRST_BUILD)),
+        add_notes("fresh", &vec![fresh.clone(); EXISTING]),
+        MergeVectorIndexes {}.into(),
+        update_vector(&updated, &fresh),
+        MergeVectorIndexes {}.into(),
+        nearest_named(&fresh, &group),
+    ]);
 }
 
 /// More copies than the slack limit (`R` plus its slack) of one vector.

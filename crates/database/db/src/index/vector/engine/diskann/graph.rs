@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
+use std::collections::hash_map::Entry;
 
 use super::codec::{self, GraphState, Record, Trained};
 use super::pending_cache::{Copy, Segment, Tag, MAX_PENDING_CACHE_BYTES};
@@ -96,7 +97,8 @@ where
             code: start.code,
         }];
         let mut slots = 1;
-        let mut seen = RapidHashSet::from_iter([entry]);
+        // Each node found, with the nearest distance an edge has given it.
+        let mut seen = RapidHashMap::from_iter([(entry, frontier[0].distance)]);
         let mut expanded = RapidHashSet::new();
         // The codes some copy of which was expanded: the slots spent.
         let mut spent: RapidHashSet<Vec<u8>> = RapidHashSet::new();
@@ -130,12 +132,26 @@ where
             // frontier is never after it.
             let last = (slots >= l).then(|| frontier[frontier.len() - 1].distance);
             let mut added = Vec::new();
+            let mut nearer = Vec::new();
             let found = self
                 .each_edge(m, next.id, reads, |id, code| {
-                    if !seen.insert(id) {
-                        return;
-                    }
                     let distance = pq.distance(table, &code);
+                    // An edge holds the code its target had when the edge was
+                    // written, so a node updated since is found at its old
+                    // place by the edges written before: a later edge, with
+                    // the newer code, puts it where it now is.
+                    match seen.entry(id) {
+                        Entry::Occupied(mut found) => {
+                            if distance >= *found.get() || expanded.contains(&id) {
+                                return;
+                            }
+                            found.insert(distance);
+                            nearer.push(id);
+                        }
+                        Entry::Vacant(found) => {
+                            found.insert(distance);
+                        }
+                    }
                     if last.is_none_or(|last| distance.total_cmp(&last).is_le()) {
                         added.push(Visit {
                             id,
@@ -150,6 +166,9 @@ where
                 continue;
             }
             visited.push(next);
+            if !nearer.is_empty() {
+                frontier.retain(|visit| !nearer.contains(&visit.id));
+            }
             frontier.append(&mut added);
             frontier.sort_by(by_distance);
             slots = fit(&mut frontier, l);
