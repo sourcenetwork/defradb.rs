@@ -12,12 +12,15 @@ use serde_json::{json, Value};
 /// The storage report with the view `Output` holding `rows` stored rows.
 fn view_rows(rows: u64) -> Value {
     m::object(json!({
-        "collections": m::contains(json!([m::object(json!({
-            "names": ["Output"],
-            "datastore_by_kind": m::object(json!({
-                "indexes": m::object(json!({"keys": rows})),
+        "collections": m::unordered(json!([
+            m::object(json!({"names": ["Source"]})),
+            m::object(json!({
+                "names": ["Output"],
+                "datastore_by_kind": m::object(json!({
+                    "indexes": m::object(json!({"keys": rows})),
+                })),
             })),
-        }))])),
+        ])),
     }))
 }
 
