@@ -80,13 +80,16 @@ impl crate::database::DB {
                     .await?;
                 }
                 let headstore = txn.headstore()?;
+                let datastore = txn.datastore()?;
                 for build in builds.iter() {
                     generation::start_build(
                         &headstore,
+                        &datastore,
                         build.view.root_id,
                         Generation {
                             id: build.generation,
                             version_id: build.view.version_id.clone(),
+                            role: views::role::ViewRole::Maintains,
                         },
                     )
                     .await?;

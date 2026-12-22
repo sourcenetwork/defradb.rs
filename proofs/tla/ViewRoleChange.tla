@@ -52,9 +52,17 @@
 \* Code it models (planned code is marked so; the rest exists today and changes):
 \*   crates/database/db/src/view/ops.rs               DB::refresh_views (refresh: join or replace)
 \*   crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version (a build starts)
+\*   crates/database/db/src/view/switch.rs      DB::split_by_role (the role decided in the
+\*                                              transaction that starts the build, from the
+\*                                              definitions held, through
+\*                                              crates/database/views/src/role.rs view_role)
+\*   crates/database/db/src/view/builds.rs      DB::run_view_builds (a view-only build starts a
+\*                                              switch, DB::start_view_switch, and no rebuild)
+\*   crates/database/views/src/generation/build.rs start_switch, start_build (a switch joins
+\*                                              one of its definition; a rebuild replaces it)
+\*   crates/database/views/src/generation/record.rs GenerationRecord (h/vg/, with each
+\*                                              generation's role)
 \* Planned code, named by module path as no file exists yet:
-\*   planned: db::view::generation::start::start_build (the role decided at build start)
-\*   planned: db::view::generation::record::ViewGenerationRecord (h/vg/, with each generation's role)
 \*   planned: db::owed::view_note::append_view_note (the note, after a validated read of h/vg/)
 \*   planned: db::view::maintenance::drain::drain_view_notes
 \*   planned: db::view::generation::switch::switch_generation

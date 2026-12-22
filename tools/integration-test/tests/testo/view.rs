@@ -16,6 +16,9 @@ mod generation {
     mod follow_up;
     mod truncate;
 }
+mod sync {
+    mod view_only;
+}
 mod settings {
     mod directives;
     mod patches;

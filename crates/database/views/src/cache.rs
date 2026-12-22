@@ -30,7 +30,7 @@ pub async fn replace_cache_rows(
     rows: &[Vec<u8>],
 ) -> crate::Result<()> {
     let id = generation.id;
-    generation::start_build(headstore, view, generation).await?;
+    generation::start_build(headstore, datastore, view, generation).await?;
     crate::tree::start(headstore, view, id, storage).await?;
     generation::write_page(headstore, datastore, view, name, id, 0, rows).await?;
     generation::complete_build(headstore, datastore, view, name, id).await
@@ -49,7 +49,7 @@ pub async fn replace_single_groups(
     groups: &[crate::single::SourceGroup],
 ) -> crate::Result<()> {
     let id = generation.id;
-    generation::start_build(headstore, view, generation).await?;
+    generation::start_build(headstore, datastore, view, generation).await?;
     crate::tree::start(headstore, view, id, storage).await?;
     Box::pin(crate::single::write_single_page(
         headstore, datastore, view, name, id, groups,

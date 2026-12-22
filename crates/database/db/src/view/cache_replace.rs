@@ -45,6 +45,7 @@ impl RetryAttemptFn for ReplaceViewCache {
             let generation = views::generation::Generation {
                 id: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
                 version_id: self.version_id.clone(),
+                role: views::role::ViewRole::Maintains,
             };
             replace_cache_rows(
                 &txn.headstore(),

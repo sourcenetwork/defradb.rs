@@ -10,6 +10,7 @@ use storage::keys::view::{ViewEntryCountKey, ViewPositionKey};
 
 use super::record::{read_record, write_record, Generation, GenerationRecord};
 use crate::error::{AbandonReason, Error, Result};
+use crate::role::ViewRole;
 
 /// The most rows one build page writes.
 pub const PAGE_MAX_ROWS: usize = 256;
@@ -38,14 +39,58 @@ pub fn pages(rows: &[Vec<u8>]) -> Vec<std::ops::Range<usize>> {
 
 /// Starts a build of the view `view` in `generation`, abandoning any build
 /// that runs: the latest activation wins (`defra.view.generation.latest_wins`).
+/// A switch it replaces has no task of its own to end it, so its rows go
+/// here; a replaced rebuild removes its own at its next page.
 pub async fn start_build(
     headstore: &NamespaceView,
+    datastore: &NamespaceView,
     view: u32,
     generation: Generation,
 ) -> Result<()> {
     let mut record = read_record(headstore, view).await?;
-    record.building = Some(generation);
-    write_record(headstore, view, &record).await
+    let replaced = record.building.replace(generation);
+    write_record(headstore, view, &record).await?;
+    drop_switch_rows(headstore, datastore, view, replaced).await
+}
+
+/// What starting a switch did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchStart {
+    /// A new switch fills the given generation.
+    Started(u64),
+    /// A switch of the same definition already runs, in the given
+    /// generation; the request joins it (`defra.view.sync.view_only.refresh`).
+    Joined(u64),
+}
+
+/// Starts a switch of the view `view` to `generation`'s definition, the
+/// build of a view-only peer (`defra.view.sync.view_only.switch`), or joins
+/// the switch of that definition already running. Anything else that runs
+/// is replaced, as [`start_build`] replaces it.
+pub async fn start_switch(
+    headstore: &NamespaceView,
+    datastore: &NamespaceView,
+    view: u32,
+    generation: Generation,
+) -> Result<SwitchStart> {
+    let record = read_record(headstore, view).await?;
+    if let Some(running) = record.building.as_ref().filter(|running| {
+        running.role == ViewRole::ViewOnly && running.version_id == generation.version_id
+    }) {
+        return Ok(SwitchStart::Joined(running.id));
+    }
+    let id = generation.id;
+    start_build(
+        headstore,
+        datastore,
+        view,
+        Generation {
+            role: ViewRole::ViewOnly,
+            ..generation
+        },
+    )
+    .await?;
+    Ok(SwitchStart::Started(id))
 }
 
 /// Writes `rows`, the outputs at `first` onward, into `generation`, the
@@ -141,7 +186,8 @@ pub async fn abandon_build(
     if unchanged {
         return Ok(());
     }
-    record.building = None;
+    let abandoned = record.building.take();
+    drop_switch_rows(headstore, datastore, view, abandoned).await?;
     if on_demand {
         record.truncated = false;
         record.truncated_on_demand = false;
@@ -175,7 +221,8 @@ pub async fn activate(
         return Ok(());
     }
     if abandons {
-        record.building = None;
+        let abandoned = record.building.take();
+        drop_switch_rows(headstore, datastore, view, abandoned).await?;
     }
     if live {
         record.truncated = false;
@@ -220,6 +267,22 @@ pub async fn truncate(
         truncated_on_demand: on_demand,
     };
     write_record(headstore, view, &record).await
+}
+
+/// Removes the rows of `abandoned` when it is a switch's generation: a
+/// switch has no task of its own to remove them, as a rebuild has.
+async fn drop_switch_rows(
+    headstore: &NamespaceView,
+    datastore: &NamespaceView,
+    view: u32,
+    abandoned: Option<Generation>,
+) -> Result<()> {
+    match abandoned {
+        Some(abandoned) if abandoned.role == ViewRole::ViewOnly => {
+            delete_generation_rows(headstore, datastore, view, abandoned.id).await
+        }
+        _ => Ok(()),
+    }
 }
 
 fn still_building(record: &GenerationRecord, name: &str, generation: u64) -> Result<()> {

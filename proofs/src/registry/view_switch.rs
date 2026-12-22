@@ -57,7 +57,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View switch and sync eligibility (#3647 stage 2)",
         name: "INV_NoLostWrite / INV_RefreshMaintains / PROP_BecomesMaintainer: a build keeps the role it started with, a refresh replaces a running pull once the node holds every source, a write validates its read of h/vg/, so no maintained generation misses a write and a refresh called after the collection was added returns from a rebuild",
         axis: Tla,
-        anchor: "crates/database/db/src/view/ops.rs DB::refresh_views; crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version",
+        anchor: "crates/database/db/src/view/ops.rs DB::refresh_views; crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version; crates/database/db/src/view/switch.rs DB::split_by_role; crates/database/views/src/role.rs view_role; crates/database/views/src/generation/build.rs start_switch",
         model_ref: "MC_ViewRoleChange_{Green,Green_Writes,Red_JoinAny,Red_RoleAtSwitch,Red_WriteNoCheck}.cfg",
         tiers: &[Boundary],
         bound_by: "",
