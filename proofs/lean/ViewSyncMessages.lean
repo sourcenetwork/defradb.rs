@@ -34,7 +34,7 @@ Each is a DAG-CBOR map, and each carries its sender's peer ID, its public key an
 over the message's bytes written without the `Signature` key (`preimage`), under the keys `SenderID`, `Pubkey`
 and `Signature` that `PushLogRequest` and `DocSyncRequest` use (`Signer`): the receiver knows
 which peer sent it. Unlike theirs, the signature is required: a view message without one is
-refused (`defra.view.sync.messages_signed`). That is not the
+taken as never received, dropped without a reply (`defra.view.sync.messages_signed`). That is not the
 version's attestation, which stage 2 leaves out: the versions a message carries are unsigned
 (#4055).
 
@@ -73,7 +73,7 @@ Rust this stands for:
   `Signature`, which `Signer` follows) and
   `crates/database/p2p/src/message/docsync.rs` `DocSyncRequest`, `DocSyncReply`: the
   message shapes these follow;
-- `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the reply a refused push gets;
+- `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the reply a signed push the receiver will not take gets;
 - planned: module `p2p::message::view` (planned) with `ViewPush`, `ViewPullAnswer`,
   `ViewGroupRequest`, `ViewGroupReply`, `ViewLeafSetRequest`, `ViewLeafSetReply`, the inline budget `VIEW_PUSH_INLINE_BUDGET`, and the
   responder's page reader over `d/vi/` position keys (planned).
