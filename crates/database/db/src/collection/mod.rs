@@ -158,6 +158,68 @@ pub struct Collection {
     /// The CRDT types of the node the collection belongs to: each field's
     /// writes, merges and reads go through its type.
     crdts: crdt::Crdts,
+    /// Whether any version of this collection's history was reached through a
+    /// lens transform, as the loader read it. `None` until it is known, and a
+    /// reader of stored document bytes must treat that as "yes": a migrated
+    /// value need not be the stored one.
+    lens_in_history: Option<bool>,
+}
+
+/// Whether any version of `def`'s collection came through a lens transform,
+/// for a collection loaded without one of those in hand.
+///
+/// Reads every stored version rather than `def`'s own link: a plain patch on a
+/// lensed version carries no transform itself ([`Collection::stored_values_are_indexed`]).
+///
+/// `None` when nothing is read: no index of `def` is `CodesOnly`, so no writer
+/// asks, and a collection pays nothing for the question. When the stored
+/// versions cannot be read, as a node with an unreadable history entry still
+/// loads its collections, a lens is taken to be there: the safe answer, which
+/// keeps vectors in the nodes, and one no later reading takes back.
+pub(crate) async fn lens_in_history(
+    systemstore: &datastore::NamespaceView,
+    def: &CollectionVersion,
+) -> Option<bool> {
+    if !def.has_codes_only_index() {
+        return None;
+    }
+    let versions = match crate::definition::loader::get_collections_by_collection_id_known(
+        systemstore,
+        &def.collection_id,
+        None,
+    )
+    .await
+    {
+        Ok(versions) => versions,
+        Err(error) => {
+            tracing::warn!(
+                collection_id = %def.collection_id,
+                %error,
+                "could not read the version history for lens transforms; \
+                 the collection keeps its vectors in its index nodes"
+            );
+            return Some(true);
+        }
+    };
+    Some(versions.iter().any(|version| {
+        version
+            .previous_version
+            .as_ref()
+            .is_some_and(|source| source.transform.is_some())
+    }))
+}
+
+/// What two readings of "has a lens in its history" say together. A lens never
+/// leaves a collection's history, so a reading taken before one joined must
+/// not replace one taken after: a publication from a transaction that began
+/// earlier keeps what the cache already knows. A side that was not read says
+/// nothing; one that could not be read is a lens ([`lens_in_history`]).
+fn lens_flags_joined(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (None, None) => None,
+    }
 }
 
 /// The indexes of `built_indexes` that answer queries.
@@ -217,12 +279,12 @@ impl Collection {
         def: CollectionVersion,
         systemstore: &datastore::NamespaceView,
     ) -> crate::error::Result<Self> {
+        let lensed = lens_in_history(systemstore, &def).await;
         let statuses = IndexStatuses::load_for(systemstore, &def).await?;
-        Ok(Self::with_index_actions(
-            def,
-            &statuses,
-            systemstore.crdts().clone(),
-        ))
+        Ok(
+            Self::with_index_actions(def, &statuses, systemstore.crdts().clone())
+                .with_lens_in_history(lensed),
+        )
     }
 
     /// Create a new collection with the given schema definition, on a node
@@ -243,6 +305,7 @@ impl Collection {
             query_schema,
             part_id_snapshot: Arc::default(),
             crdts,
+            lens_in_history: None,
         }
     }
 
@@ -333,6 +396,7 @@ impl Collection {
             expected.crdts.clone(),
             Some((expected.queryable_indexes(), &expected.query_schema)),
         )
+        .with_lens_in_history(expected.lens_in_history)
     }
 
     fn with_index_actions_and_wire(
@@ -399,12 +463,69 @@ impl Collection {
             query_schema,
             part_id_snapshot,
             crdts,
+            lens_in_history: None,
         }
     }
 
     /// The CRDT types of the node the collection belongs to.
     pub fn crdts(&self) -> &crdt::Crdts {
         &self.crdts
+    }
+
+    /// Says whether any version of this collection's history came through a
+    /// lens transform: what decides whether an index may read its vectors from
+    /// the stored documents rather than keep them in its nodes.
+    pub(crate) fn with_lens_in_history(mut self, lensed: Option<bool>) -> Self {
+        self.lens_in_history = lensed;
+        self
+    }
+
+    /// `with_lens_in_history` for a reading joined from the cache's: a
+    /// collection no `CodesOnly` index of which asks keeps only a lens, which
+    /// a later index will find again when it reads the history.
+    fn with_lens_in_history_of(self, joined: Option<bool>) -> Self {
+        let joined = if self.def.has_codes_only_index() {
+            joined
+        } else {
+            joined.filter(|lensed| *lensed)
+        };
+        self.with_lens_in_history(joined)
+    }
+
+    /// This collection with its lens reading joined with `other`'s, as the
+    /// cache joins them when it publishes.
+    pub(crate) fn joined_lens_reading(self, other: &Collection) -> Self {
+        if !self.def.has_codes_only_index() {
+            return self;
+        }
+        let joined = lens_flags_joined(self.lens_in_history, other.lens_in_history);
+        self.with_lens_in_history(joined)
+    }
+
+    /// Whether this collection's lens reading is one a writer acts on and may
+    /// have been overtaken: an index of it is `CodesOnly`, and no lens is
+    /// known to be in its history. Any other collection has nothing to read.
+    pub(crate) fn lens_reading_may_be_stale(&self) -> bool {
+        self.lens_in_history != Some(true) && self.def.has_codes_only_index()
+    }
+
+    /// Whether every stored document value is the value the collection's
+    /// indexes were built from.
+    ///
+    /// False when any version of the history came through a lens transform: a
+    /// migrated document is indexed as migrated, and is not always written
+    /// back, so its stored bytes can differ from what the index recorded.
+    /// False too until the history is known, so a collection built off a
+    /// version that has a previous one keeps its vectors in its indexes'
+    /// nodes rather than read the wrong ones.
+    ///
+    /// What it decides is whether an index over this collection may *write* a
+    /// node without its vector: in a write after training, or in the training
+    /// pass, which drops the vector of every node, those a reindex wrote from
+    /// migrated values included. Reading a node that holds none is always
+    /// allowed.
+    pub fn stored_values_are_indexed(&self) -> bool {
+        self.lens_in_history == Some(false)
     }
 
     /// This collection with a reindex owed or settled, and writers no longer
@@ -490,6 +611,9 @@ impl Collection {
             &statuses,
             self.crdts.clone(),
         )
+        .with_lens_in_history_of(current.map_or(self.lens_in_history, |collection| {
+            lens_flags_joined(self.lens_in_history, collection.lens_in_history)
+        }))
     }
 
     fn index_action_status(&self, index_id: u32) -> Option<defra_core::ActionStatus> {
@@ -839,7 +963,7 @@ impl Collection {
 
 #[cfg(test)]
 mod tests {
-    use super::{Collection, IndexStatuses};
+    use super::{Collection, CollectionMap, IndexStatuses};
     use defra_core::ActionStatus;
     use rapidhash::{HashMapExt, RapidHashMap};
     use schema::{CollectionVersion, IndexDescription};
@@ -939,6 +1063,79 @@ mod tests {
         let again = owed.with_reindex_owed(false, None);
         assert_eq!(again.queryable_indexes().len(), 1);
         assert_eq!(again.schema_for_queries().indexes.len(), 1);
+    }
+
+    fn flagged(lensed: Option<bool>) -> Collection {
+        let mut schema = CollectionVersion::new("users", "version", "collection", vec![]);
+        let mut index = IndexDescription::new("by_embedding").with_field("embedding", false);
+        index.id = 1;
+        schema
+            .indexes
+            .push(index.as_vector(schema::VectorIndexDescription {
+                algorithm: schema::VectorAlgorithm::DiskAnn,
+                metric: schema::DistanceMetric::Cosine,
+                dimensions: 8,
+                hnsw: None,
+                ivfpq: None,
+                ivfflat: None,
+                ssg: None,
+                diskann: Some(schema::DiskAnnParams {
+                    codes_only: true,
+                    ..Default::default()
+                }),
+                maintenance: Default::default(),
+                deferred: None,
+            }));
+        Collection::new(schema, crdt::Crdts::default()).with_lens_in_history(lensed)
+    }
+
+    /// A collection with no `CodesOnly` index is asked nothing about its
+    /// history: a "no lens" it was published with is dropped, a lens is kept.
+    #[test]
+    fn a_collection_without_a_codes_only_index_keeps_only_a_lens() {
+        let plain = |lensed| {
+            let schema = CollectionVersion::new("users", "version", "collection", vec![]);
+            Collection::new(schema, crdt::Crdts::default()).with_lens_in_history(lensed)
+        };
+        let cleared = plain(None).with_current_index_actions(Some(&plain(Some(false))), &[]);
+        assert!(!cleared.stored_values_are_indexed());
+        assert!(!cleared.lens_reading_may_be_stale());
+        let lensed = plain(None).with_current_index_actions(Some(&plain(Some(true))), &[]);
+        assert!(!lensed.stored_values_are_indexed());
+        assert_eq!(lensed.lens_in_history, Some(true));
+    }
+
+    #[test]
+    fn a_publication_from_an_earlier_snapshot_keeps_the_lens_the_cache_knows() {
+        let cached = flagged(Some(true));
+        let earlier = flagged(Some(false));
+        let published = earlier.with_current_index_actions(Some(&cached), &[]);
+        assert!(
+            !published.stored_values_are_indexed(),
+            "a lens in the cache's history is in the published collection's"
+        );
+
+        // Nothing cached: the publication's own reading stands.
+        let first = earlier.with_current_index_actions(None, &[]);
+        assert!(first.stored_values_are_indexed());
+        // A side that was not read says nothing: the other side's reading stands.
+        let unread = earlier.with_current_index_actions(Some(&flagged(None)), &[]);
+        assert!(unread.stored_values_are_indexed());
+        let unread = flagged(None).with_current_index_actions(Some(&cached), &[]);
+        assert!(!unread.stored_values_are_indexed());
+        assert!(!flagged(None)
+            .with_current_index_actions(None, &[])
+            .stored_values_are_indexed());
+    }
+
+    #[test]
+    fn a_lens_noted_on_a_cached_collection_stops_its_writers_dropping_vectors() {
+        let mut map = CollectionMap::default();
+        map.put(flagged(Some(false)));
+        assert!(map.by_id("collection").unwrap().stored_values_are_indexed());
+        map.note_lens("collection");
+        assert!(!map.by_id("collection").unwrap().stored_values_are_indexed());
+        map.note_lens("another collection");
     }
 
     #[test]

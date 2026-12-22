@@ -88,32 +88,6 @@ impl ChunkWrites<'_> {
             .map_err(|_| QueryError::execution("invalid prepared chunk short ID"))
     }
 
-    /// The commit a backup being imported names for this chunk, so it keeps its ID.
-    pub(super) fn imported_source(
-        &self,
-        target: &ChunkCollection,
-        parent: &str,
-        hash: &str,
-    ) -> Result<Option<cid::Cid>> {
-        let Some(inputs) = self.prepared_inputs else {
-            return Ok(None);
-        };
-        let request = crate::chunk::source::imported_source_request(
-            target.collection.resolved_root_id(),
-            parent,
-            hash,
-        );
-        inputs
-            .get(&request)
-            .map(|cid| {
-                std::str::from_utf8(&cid)
-                    .ok()
-                    .and_then(|cid| cid.parse().ok())
-                    .ok_or_else(|| QueryError::execution("invalid imported chunk sourceCID"))
-            })
-            .transpose()
-    }
-
     /// The chunk of `parent` holding `text`, before its vectors.
     pub(super) fn chunk_document(
         target: &ChunkCollection,

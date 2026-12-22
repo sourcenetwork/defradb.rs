@@ -2,7 +2,6 @@
 //! page at a time.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use datastore::NamespaceView;
 use query::error::QueryError;
 use query::fetcher::{ViewCacheItem, ViewCachePage, ViewCacheStream};
@@ -15,8 +14,8 @@ use storage::keys::datastore::ViewCacheKey;
 use storage::keys::utils::decode_uvarint_ascending;
 
 /// Builds the view `name` (`view`) whole in the caller's transaction: a new
-/// `generation` holding `rows`, served from that transaction's commit, the
-/// one it replaces removed. A build inside an explicit transaction, and the
+/// `generation` holding `rows`, served from that transaction's commit; the
+/// sweep removes the one it replaces. A build inside an explicit transaction, and the
 /// build `AddView` runs, take this path; an autocommit refresh writes a page
 /// per transaction instead.
 pub async fn replace_cache_rows(
@@ -30,7 +29,7 @@ pub async fn replace_cache_rows(
     let id = generation.id;
     generation::start_build(headstore, view, generation).await?;
     generation::write_page(headstore, datastore, view, name, id, 0, rows).await?;
-    generation::complete_build(headstore, datastore, view, name, id).await
+    generation::complete_build(headstore, view, name, id).await
 }
 
 /// [`replace_cache_rows`] for a Single view: `groups` are written into the
@@ -50,30 +49,7 @@ pub async fn replace_single_groups(
         headstore, datastore, view, name, id, groups,
     ))
     .await?;
-    generation::complete_build(headstore, datastore, view, name, id).await
-}
-
-/// Every row the view `collection_id` serves, in order, read through
-/// [`CacheStream`] a page at a time.
-pub async fn read_cache_items(
-    headstore: &NamespaceView,
-    datastore: &NamespaceView,
-    collection_id: u32,
-) -> crate::Result<Vec<Bytes>> {
-    let mut stream = CacheStream::open(headstore, datastore, collection_id).await?;
-    let mut items = Vec::new();
-    loop {
-        let page = stream
-            .next_page(
-                query::fetcher::VIEW_CACHE_PAGE_MAX_ITEMS,
-                query::fetcher::VIEW_CACHE_PAGE_MAX_BYTES,
-            )
-            .await?;
-        items.extend(page.items.into_iter().map(|item| item.bytes));
-        if page.exhausted {
-            return Ok(items);
-        }
-    }
+    generation::complete_build(headstore, view, name, id).await
 }
 
 /// A bounded stream over what a stored view serves: the position keys of

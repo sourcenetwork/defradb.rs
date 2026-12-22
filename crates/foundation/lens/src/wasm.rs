@@ -319,7 +319,8 @@ impl TransformStore for WasmTransformStore {
     }
 
     /// Read once per lens: two first calls that race may both read it, and
-    /// the same bytes declare the same scope.
+    /// the same bytes declare the same scope. Each declaration runs one
+    /// instance, under a permit of its own, as a call does.
     async fn module_scopes(&self, id: &TransformId) -> Result<Arc<[ModuleScope]>> {
         if let Some(scopes) = self.scopes.get(id) {
             return Ok(scopes);
@@ -328,6 +329,7 @@ impl TransformStore for WasmTransformStore {
         let engine = self.engine.get()?;
         let mut scopes = Vec::with_capacity(pipeline.len());
         for module in pipeline.iter() {
+            let _permit = engine.permit(1).await;
             scopes.push(declare(engine, module).await?);
         }
         let scopes: Arc<[ModuleScope]> = Arc::from(scopes);

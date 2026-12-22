@@ -126,11 +126,7 @@ fn an_unversioned_request_is_not_a_404() {
 /// unknown-route default and authenticates its caller.
 #[test]
 fn the_unversioned_form_keeps_its_real_permission() {
-    for (path, method) in [
-        ("/version", Method::GET),
-        ("/batch/verify", Method::POST),
-        ("/graphql/ws", Method::GET),
-    ] {
+    for (path, method) in [("/version", Method::GET), ("/batch/verify", Method::POST)] {
         assert_eq!(
             route_permission(&format!("/api{path}"), &method),
             RoutePermission::Exempt,

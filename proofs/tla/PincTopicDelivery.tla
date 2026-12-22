@@ -10,6 +10,12 @@
 \* endpoint hands the engine a message only while it holds a peer session:
 \* a node with no peer is on no mesh, and takes nothing.
 \*
+\* A node with no hub publishes each message directly to every peer it holds
+\* a session with, starting every send before waiting for any one to finish.
+\* With no such peer the publish succeeds to no one. The receiver still hands
+\* it to the engine only when it subscribed to the topic, and a raw topic
+\* stays raw.
+\*
 \* A topic can be raw (the KMS key exchange): its messages are opaque bytes
 \* and must never be decoded as a PushLog head hint. The endpoint marks a raw
 \* topic before it joins it, so no message can arrive in between.
@@ -48,6 +54,16 @@
 \*   6. a node holds a topic it is not on (so it would miss who joins)
 \*      - INV_HeldIsJoined.
 \*
+\* What must happen in the end:
+\*   1. every pushed message is handled in the end, never left in flight
+\*      forever - LIVE_InflightDrains;
+\*   2. a message published to a node that stays subscribed to the topic and
+\*      on the mesh while it is in flight reaches that node's engine
+\*      - LIVE_Delivered.
+\*      This assumes weak fairness of Deliver: a handlable message is eventually
+\*      handled. An unsubscribe or unlink before delivery may drop it, as the
+\*      node's own subscription filter and mesh gate allow.
+\*
 \* Correspondence with the Rust code (crates/database/pinc/src/):
 \*
 \*   | Model              | Rust                                                     |
@@ -63,6 +79,7 @@
 \*   |                    | of the map, ep.leave unless subscribed                   |
 \*   | Link, Unlink       | Node::connected / Node::disconnected in crates/database/pinc/src/endpoint.rs     |
 \*   | Publish            | ep.publish, and pinc's hub pushing to the members        |
+\*   | Direct             | Node::publish_directly when the endpoint names no hub    |
 \*   | inflight           | what the hub pushed and pinc queued as events            |
 \*   | Deliver            | Node::topic_events and Node::delivery: the subscribed    |
 \*   |                    | filter, the peer-session gate, then raw or decoded       |
@@ -78,6 +95,8 @@
 \*   |                    | stays on a topic the node left)                          |
 \*   | EngineFilter       | messages of a topic not subscribed, and JOINED of one    |
 \*   |                    | neither subscribed nor held, are skipped (RED: on)       |
+\*   | Records            | a message the filters pass is handed to the engine      |
+\*   |                    | (RED: handled and forgotten)                             |
 \*
 \* Gaps, explained:
 \*   * One topic and one hub: topics never interact, and every node names the
@@ -94,14 +113,14 @@
 EXTENDS Naturals, FiniteSets
 \* Naturals gives the range 2..3; FiniteSets gives Cardinality.
 
-CONSTANTS Nodes, RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter
-\* Nodes: the nodes. RawTopic: whether the topic is raw. The six other
-\* switches are guards in the code: TRUE as written, and each RED turns one
-\* off.
+CONSTANTS Nodes, RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter, Direct, Records
+\* Nodes: the nodes. RawTopic selects whether the topic is raw.
+\* Direct selects the topology: direct connections or a hub. It has no RED.
+\* The other seven switches are guards: TRUE as written, and each RED breaks one.
 
 ASSUME /\ Cardinality(Nodes) \in 2..3
        \* two or three nodes;
-       /\ \A b \in {RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter} : b \in BOOLEAN
+       /\ \A b \in {RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter, Direct, Records} : b \in BOOLEAN
        \* and every switch is on or off.
 
 VARIABLES joined, engine, held, raw, links, inflight, delivered, reported
@@ -115,10 +134,10 @@ VARIABLES joined, engine, held, raw, links, inflight, delivered, reported
 vars == <<joined, engine, held, raw, links, inflight, delivered, reported>>
 \* Every variable, for the stuttering steps.
 
-Delivery == [decoded : BOOLEAN, onMesh : BOOLEAN, rawTopic : BOOLEAN, owned : BOOLEAN]
-\* A message the engine got: whether it was decoded as a PushLog, whether the
-\* node held a peer session then, whether its topic is raw, and whether the
-\* engine was subscribed to it then.
+Delivery == [from : Nodes, decoded : BOOLEAN, onMesh : BOOLEAN, rawTopic : BOOLEAN, owned : BOOLEAN]
+\* A message the engine got: who published it, whether it was decoded as a
+\* PushLog, whether the node held a peer session then, whether its topic is
+\* raw, and whether the engine was subscribed to it then.
 
 Report == [linked : BOOLEAN, member : BOOLEAN, heard : BOOLEAN]
 \* A JOINED event: whether, when it was made, the node held a session with the
@@ -134,6 +153,12 @@ OnMesh(n) == \E p \in Nodes \ {n} : Linked(n, p)
 Hears(n) == n \in engine \/ n \in held
 \* Whether n's engine may hear who joins the topic: it subscribed, or a
 \* publish holds the topic.
+
+PushedTo(n) == IF Direct
+              THEN {m \in Nodes \ {n} : Linked(n, m)}
+              ELSE joined \ {n}
+\* With no hub, a publish goes to every directly linked peer; through a hub,
+\* it goes to every member of the topic.
 
 TypeOK ==
   \* Every variable holds a value of its kind.
@@ -248,12 +273,21 @@ Unlink(n, p) ==
   \* The rest stays.
 
 Publish(n) ==
-  \* n publishes once, and the hub pushes it to every other node on the topic.
+  \* n publishes once. A hub pushes it to every other member; with no hub, n
+  \* starts a send directly to each linked peer. With no linked peer, it
+  \* successfully sends to no one.
   /\ ~\E m \in inflight : m[2] = n
   \* one message per publisher in flight, to keep the states small;
-  /\ inflight' = inflight \cup {<<m, n>> : m \in joined \ {n}}
-  \* the hub pushes to every member but the publisher, linked or not;
-  /\ UNCHANGED <<joined, engine, held, raw, links, delivered, reported>>
+  /\ inflight' = inflight \cup {<<m, n>> : m \in PushedTo(n)}
+  \* the hub pushes to every member but the publisher, linked or not, or a
+  \* hubless publisher sends to every linked peer;
+  /\ delivered' = [m \in Nodes |->
+                    IF m \in PushedTo(n)
+                    THEN {d \in delivered[m] : d.from # n}
+                    ELSE delivered[m]]
+  \* what a receiver got of n's earlier publish is forgotten, so a record from
+  \* n at a node says that n's latest publish arrived there;
+  /\ UNCHANGED <<joined, engine, held, raw, links, reported>>
   \* The rest stays.
 
 Deliver(n, p) ==
@@ -267,10 +301,14 @@ Deliver(n, p) ==
   \* it is handled once;
   /\ delivered' = IF (n \in engine \/ ~EngineFilter) /\ (OnMesh(n) \/ ~Gate)
                   \* the engine subscribed and the node is on the mesh,
-                  THEN [delivered EXCEPT ![n] = @ \cup
-                         {[decoded |-> n \notin raw, onMesh |-> OnMesh(n),
-                           rawTopic |-> RawTopic, owned |-> n \in engine]}]
-                  \* so its engine gets it, decoded unless marked raw;
+                  THEN IF Records
+                       THEN [delivered EXCEPT ![n] = @ \cup
+                              {[from |-> p, decoded |-> n \notin raw,
+                                onMesh |-> OnMesh(n), rawTopic |-> RawTopic,
+                                owned |-> n \in engine]}]
+                       ELSE delivered
+                  \* so its engine gets it, decoded unless marked raw (RED:
+                  \* handled and forgotten, so the engine never gets it);
                   ELSE delivered
                   \* else it is dropped;
   /\ UNCHANGED <<joined, engine, held, raw, links, reported>>
@@ -301,6 +339,14 @@ Next ==
 Spec == Init /\ [][Next]_vars
 \* Start empty and take any step.
 
+Fairness == \A n, p \in Nodes : WF_vars(Deliver(n, p))
+\* Weak fairness for every pair's Deliver: a message that stays in flight is
+\* eventually handled. Other environment actions (unlink, unsubscribe,
+\* publish, holds) need no fairness.
+
+FairSpec == Spec /\ Fairness
+\* The fair behaviours used to establish the liveness properties below.
+
 INV_NoDeliveryOffMesh ==
   \* An engine only gets a message while its node holds a peer session.
   \A n \in Nodes : \A d \in delivered[n] : d.onMesh
@@ -326,5 +372,20 @@ INV_OnlyEngineTopics ==
 INV_HeldIsJoined ==
   \* A node whose publish holds the topic is on it.
   held \subseteq joined
+
+LIVE_InflightDrains ==
+  \* Every queued message is eventually handled and leaves the flight set.
+  \A n, p \in Nodes : (<<n, p>> \in inflight) ~> (<<n, p>> \notin inflight)
+
+LIVE_Delivered ==
+  \* A direct message in flight reaches the engine of the node it was sent to
+  \* when that node stays subscribed and on the mesh for as long as the
+  \* message is in flight; an unsubscribe or unlink first may legitimately
+  \* drop it. The outer [] makes the check hold from every state of the run,
+  \* not only the first.
+  \A n, p \in Nodes :
+    [](((Direct /\ (<<n, p>> \in inflight)
+         /\ [](<<n, p>> \in inflight => (n \in engine /\ OnMesh(n))))
+        => <>(\E d \in delivered[n] : d.from = p)))
 
 ====

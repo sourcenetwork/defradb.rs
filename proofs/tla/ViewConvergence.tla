@@ -139,7 +139,7 @@
 \* the head key under concurrent attempts).
 \*
 \* RUST CORRESPONDENCE. The code is planned (#3647 stage 2); today a view is a
-\* cache rebuilt whole by crates/database/db/src/view/ops.rs DB::build_view_cache,
+\* cache rebuilt whole by crates/database/db/src/view/paged.rs DB::view_output,
 \* and documents merge through crates/database/db/src/merge/ (whose
 \* LWW rule is crates/building-blocks/crdt/src/field/lww.rs LwwField).
 \* Planned, in the db crate's view module (files not created yet, so named

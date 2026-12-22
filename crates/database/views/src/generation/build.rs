@@ -4,9 +4,8 @@
 //! commits first aborts the step and its re-run decides again.
 
 use datastore::NamespaceView;
-use storage::corekv::{IterOptions, Key};
+use storage::corekv::Key;
 use storage::keys::datastore::ViewCacheKey;
-use storage::keys::view::{ViewEntryCountKey, ViewPositionKey};
 
 use super::record::{read_record, write_record, Generation, GenerationRecord};
 use crate::error::{AbandonReason, Error, Result};
@@ -82,36 +81,27 @@ pub async fn building_record(
 }
 
 /// Switches the view to serve `generation`, whose build has written every
-/// page, in one write of `h/vg/`, and removes the generation it served.
-/// The truncated mark clears with it.
+/// page, in one write of `h/vg/`. The truncated mark clears with it. The
+/// generation it served is left to the sweep, so the switch stays one small
+/// write however large the view.
 pub async fn complete_build(
     headstore: &NamespaceView,
-    datastore: &NamespaceView,
     view: u32,
     name: &str,
     generation: u64,
 ) -> Result<()> {
     let mut record = read_record(headstore, view).await?;
     still_building(&record, name, generation)?;
-    let replaced = std::mem::replace(&mut record.serving, record.building.take());
+    record.serving = record.building.take();
     record.truncated = false;
     record.truncated_on_demand = false;
-    write_record(headstore, view, &record).await?;
-    if let Some(replaced) = replaced.filter(|replaced| replaced.id != generation) {
-        delete_generation_rows(headstore, datastore, view, replaced.id).await?;
-    }
-    Ok(())
+    write_record(headstore, view, &record).await
 }
 
 /// Ends the build in `generation` as failed: the view keeps serving what it
 /// served (`defra.view.generation.failed_build`). A build another one has
-/// replaced already is left as it is.
-pub async fn fail_build(
-    headstore: &NamespaceView,
-    datastore: &NamespaceView,
-    view: u32,
-    generation: u64,
-) -> Result<()> {
+/// replaced already is left as it is. Its rows are left to the sweep.
+pub async fn fail_build(headstore: &NamespaceView, view: u32, generation: u64) -> Result<()> {
     let mut record = read_record(headstore, view).await?;
     if record
         .building
@@ -121,15 +111,18 @@ pub async fn fail_build(
         record.building = None;
         write_record(headstore, view, &record).await?;
     }
-    delete_generation_rows(headstore, datastore, view, generation).await
+    Ok(())
 }
 
 /// Abandons the running build of the view, if any, with nothing started in
 /// its place: an activation of the definition already served, or a change
-/// of the view's storage to `OnDemand`, which also clears the truncated mark.
+/// of the view's storage to `OnDemand`. A change to `OnDemand` also clears the
+/// truncated mark and stops serving the stored output, whose rows are left to
+/// the sweep, so a later change back to a stored mode builds the view again.
 pub async fn abandon_build(headstore: &NamespaceView, view: u32, on_demand: bool) -> Result<()> {
     let mut record = read_record(headstore, view).await?;
-    let unchanged = record.building.is_none() && !(on_demand && record.truncated);
+    let unchanged =
+        record.building.is_none() && !(on_demand && (record.truncated || record.serving.is_some()));
     if unchanged {
         return Ok(());
     }
@@ -137,6 +130,7 @@ pub async fn abandon_build(headstore: &NamespaceView, view: u32, on_demand: bool
     if on_demand {
         record.truncated = false;
         record.truncated_on_demand = false;
+        record.serving = None;
     }
     write_record(headstore, view, &record).await
 }
@@ -144,9 +138,10 @@ pub async fn abandon_build(headstore: &NamespaceView, view: u32, on_demand: bool
 /// An activation of the view's definition `version_id`, stored as `storage`:
 /// a running build of another definition is abandoned, and the latest
 /// activation wins (`defra.view.generation.latest_wins`); a version stored
-/// `OnDemand` also clears the truncated mark, as its queries run live
+/// `OnDemand` also clears the truncated mark and stops serving the stored
+/// output, whose rows are left to the sweep, as its queries run live
 /// (`defra.view.generation.activation_storage`). The build the activation
-/// owes is started by its caller.
+/// owes, [`owes_build`], starts after its commit.
 pub async fn activate(
     headstore: &NamespaceView,
     view: u32,
@@ -158,18 +153,35 @@ pub async fn activate(
         .building
         .as_ref()
         .is_some_and(|building| building.version_id != version_id || !storage.is_stored());
-    let clears_mark = !storage.is_stored() && record.truncated;
-    if !abandons && !clears_mark {
+    let live = !storage.is_stored() && (record.truncated || record.serving.is_some());
+    if !abandons && !live {
         return Ok(());
     }
     if abandons {
         record.building = None;
     }
-    if clears_mark {
+    if live {
         record.truncated = false;
         record.truncated_on_demand = false;
+        record.serving = None;
     }
     write_record(headstore, view, &record).await
+}
+
+/// Whether a stored view whose active definition is `version_id` owes a
+/// build: none runs, and it serves no output of that definition, or it was
+/// truncated while stored `OnDemand` (`defra.view.generation.activation`,
+/// `defra.view.settings.storage.change`). After a restart, a build the record
+/// names as running is owed too, as nothing runs it any more.
+pub fn owes_build(record: &GenerationRecord, version_id: &str, after_restart: bool) -> bool {
+    if record.building.is_some() {
+        return after_restart;
+    }
+    record.truncated_on_demand
+        || record
+            .serving
+            .as_ref()
+            .is_none_or(|serving| serving.version_id != version_id)
 }
 
 /// Truncates the view: it serves `generation`, new and empty, at once, is
@@ -217,38 +229,4 @@ fn abandoned(name: &str, reason: AbandonReason) -> Error {
         view: name.to_string(),
         reason,
     }
-}
-
-/// Removes every row of one generation of a view: its cache rows, its
-/// position keys and its entry count.
-pub async fn delete_generation_rows(
-    headstore: &NamespaceView,
-    datastore: &NamespaceView,
-    view: u32,
-    generation: u64,
-) -> Result<()> {
-    delete_prefix(datastore, ViewCacheKey::generation_prefix(view, generation)).await?;
-    delete_prefix(
-        datastore,
-        ViewPositionKey::generation_prefix(view, generation),
-    )
-    .await?;
-    headstore
-        .delete(&ViewEntryCountKey::new(view, generation).bytes())
-        .await?;
-    Ok(())
-}
-
-async fn delete_prefix(datastore: &NamespaceView, prefix: Vec<u8>) -> Result<()> {
-    let opts = IterOptions::new().with_prefix(prefix).with_keys_only(true);
-    let mut iter = datastore.iterator(opts).await?;
-    let mut keys = Vec::new();
-    while let Some(pair) = iter.next().await? {
-        keys.push(pair.key.to_vec());
-    }
-    iter.close().await?;
-    for key in keys {
-        datastore.delete(&key).await?;
-    }
-    Ok(())
 }
