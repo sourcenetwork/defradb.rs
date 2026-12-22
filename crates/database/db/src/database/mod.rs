@@ -726,9 +726,9 @@ where
         let _ = self.send_gate.set(gate);
     }
 
-    /// The serve gate bound by [`Self::set_send_gate`], once it is set.
-    pub fn send_gate(&self) -> Option<&p2p::access::ServeAcp> {
-        self.send_gate.get().and_then(|gate| gate.get())
+    /// The serve gate bound by [`Self::set_send_gate`].
+    pub fn send_gate(&self) -> Option<Arc<p2p::access::LateBoundServeAcp>> {
+        self.send_gate.get().cloned()
     }
 
     /// Install the KMS service. First call wins (OnceCell); subsequent calls

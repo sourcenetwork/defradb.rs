@@ -1239,10 +1239,16 @@ where
         }
     }
     // Still owed: the next retry sends it once this node's log gives the
-    // peer share.
-    if !super::push_docs_share::SendCheck::new(db, peer_id)
-        .allows(collection_id, doc_id)
+    // peer share. A peer that is not connected proves no identity, and its
+    // send below fails as unreachable, so it is not asked.
+    let connected = transport
+        .connected_peers()
         .await
+        .is_ok_and(|peers| peers.contains(peer_id));
+    if connected
+        && !super::push_docs_share::SendCheck::new(db, peer_id)
+            .allows(collection_id, doc_id)
+            .await
     {
         return Err(format!("document {doc_id}: {NOT_SHARED}").into());
     }
