@@ -657,3 +657,76 @@ fn a_protected_root_join_drains_without_waiting_on_a_hidden_page() {
     );
     TestCase::from_actions(actions).execute();
 }
+
+/// A `_join` selection reads the protected root through a general join, which
+/// sits between the select and the scan in the execute explain. Every counter
+/// on that path counts the rows the read check saw, hidden ones included, so
+/// all of them are redacted to the rows the reader may read: Bob's explain is
+/// the one-row page he sees, not the four hidden candidates ahead of it.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.protected_vector")]
+fn a_joined_explain_counts_only_the_rows_the_reader_may_read() {
+    let mut actions = notes();
+    actions.extend(grant_bob());
+    actions.extend([
+        AddCollection {
+            sdl: Text::from("type Target { key: String }"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Target".into(),
+            doc_map: Some(json!({ "key": "b4" })),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    let query = format!(
+        "Note(limit: 1, order: {{_alias: {{sim: DESC}}}}) {{
+            title
+            sim: SIMILARITY(vec: {{vector: {VECTOR}}})
+            j: _join(collection: \"Target\", on: {{title: \"key\"}}) {{ key }}
+        }}"
+    );
+    actions.extend([
+        Request {
+            request: format!("query {{ {query} }}").into(),
+            expected_extensions: routed(),
+            expected_data: json!({ "Note": [{
+                "title": "b4",
+                "sim": m::similarity_score("DOT", json!([4.0, 0, 0]), json!([1, 0, 0])),
+                "j": [{ "key": "b4" }],
+            }] }),
+            common: as_identity(BOB),
+            ..Default::default()
+        }
+        .into(),
+        // Four hidden candidates come before b4, and the select reads them
+        // all. Its counters, the join's and the scan's report only b4.
+        Request {
+            request: format!("query @explain(type: execute) {{ {query} }}").into(),
+            expected_data: m::explain_target(
+                "selectNode",
+                false,
+                0,
+                json!({
+                    "iterations": 2,
+                    "filterMatches": 1,
+                    "generalJoin": {
+                        "scanNode": {
+                            "iterations": 2,
+                            "docFetches": 1,
+                            "fieldFetches": 2,
+                            "indexFetches": 1,
+                            "vectorIndex": "Note_vec_ASC",
+                        },
+                    },
+                }),
+            ),
+            common: as_identity(BOB),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase::from_actions(actions).execute();
+}

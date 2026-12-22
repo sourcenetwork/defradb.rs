@@ -738,30 +738,21 @@ impl Redaction {
     }
 
     fn object(&self, object: &mut serde_json::Map<String, serde_json::Value>, top: bool) -> bool {
-        // Whatever node this is on the way to the root scan, it counts the
-        // rows the filter saw, hidden ones included: a select, a relation join
-        // of any kind, a wrapper. A counter it carries is reduced; one it does
-        // not carry stays absent.
-        //
-        // The one exception is a filter wrapping a bare scan: the scan's
-        // counters are reported in the filter's own explain, so that explain
-        // gains them.
-        let bare_scan = top
-            && object
-                .get("scanNode")
-                .is_some_and(serde_json::Value::is_object);
-        if bare_scan {
-            subtract_count(object, "iterations", self.docs);
-            subtract_count(object, "filterMatches", self.docs);
-        } else {
-            subtract_present_count(object, "iterations", self.docs);
-            subtract_present_count(object, "filterMatches", self.docs);
-        }
         if let Some(scan) = object
             .get_mut("scanNode")
             .and_then(serde_json::Value::as_object_mut)
         {
             self.scan(scan);
+            // A filter wrapping a bare scan reports the scan's counters in its
+            // own explain, so that explain gains them. Anything lower reports
+            // its own counters or none.
+            if top {
+                subtract_count(object, "iterations", self.docs);
+                subtract_count(object, "filterMatches", self.docs);
+            } else {
+                subtract_present_count(object, "iterations", self.docs);
+                subtract_present_count(object, "filterMatches", self.docs);
+            }
             return true;
         }
         let mut found = false;
@@ -771,6 +762,15 @@ impl Redaction {
             if key != "subType" {
                 found |= self.value(child, false);
             }
+        }
+        // A node on the way to the root scan (a select, a relation join of any
+        // kind, a wrapper) counts the rows the filter saw, hidden ones
+        // included. A counter it carries is reduced; one it does not carry
+        // stays absent. A sibling that leads to no root scan is not the root's
+        // and is left as it is.
+        if found {
+            subtract_present_count(object, "iterations", self.docs);
+            subtract_present_count(object, "filterMatches", self.docs);
         }
         found
     }
@@ -1467,6 +1467,37 @@ mod tests {
         assert_eq!(join["scanNode"]["iterations"], 2);
         assert_eq!(join["scanNode"]["docFetches"], 1);
         assert_eq!(join["scanNode"]["indexFetches"], 1);
+    }
+
+    /// A node beside the root path that leads to no root scan is not the
+    /// root's: it is left whole, not half-redacted.
+    #[test]
+    fn a_sibling_off_the_root_path_is_left_alone() {
+        let orphan = serde_json::json!({
+            "iterations": 6,
+            "docFetches": 5,
+            "fieldFetches": 7,
+            "indexFetches": 5,
+        });
+        let mut explanation = serde_json::json!({
+            "selectNode": {
+                "iterations": 6,
+                "filterMatches": 5,
+                "generalJoin": {
+                    "scanNode": {
+                        "iterations": 6,
+                        "docFetches": 5,
+                        "fieldFetches": 7,
+                        "indexFetches": 17,
+                    },
+                },
+                "orphanNode": orphan.clone(),
+            },
+        });
+
+        assert!(subtract_scan_metrics(&mut explanation, 4, 5, 1, true));
+        assert_eq!(explanation["selectNode"]["iterations"], 2);
+        assert_eq!(explanation["selectNode"]["orphanNode"], orphan);
     }
 
     #[test]
