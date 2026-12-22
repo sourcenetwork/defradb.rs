@@ -28,12 +28,18 @@ on:
 permissions:
   contents: read
 
-# One group per event, so a manual run on main never cancels the nightly qualification
-# (or the reverse). A label other than ci:full qualifies nothing again, so it gets a
-# group of its own: in the run's group it would cancel the qualification in flight and
-# leave the head unqualified until the next push.
+# The nightly gets a group of its own, so a manual run on main never cancels it
+# (or the reverse). A pull request and a manual run on its branch share a group,
+# so a push cancels the manual run. A label other than ci:full qualifies nothing
+# again, so it gets a group of its own: in the run's group it would cancel the
+# qualification in flight and leave the head unqualified until the next push.
 concurrency:
-  group: native-consumer-${{ github.event_name }}-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci:full' && '-label' || '' }}
+  # A fixed run kind before the branch keeps a scheduled run, a label event and
+  # a branch run (pull request or manual) apart whatever the branch is named;
+  # the source repository keeps two forks' same-named branches apart, and a
+  # pull request whose head repository is gone (a deleted fork) uses its PR
+  # number so it never shares a group with a manual run on main.
+  group: native-consumer-${{ github.event_name == 'schedule' && 'schedule' || (github.event.action == 'labeled' && github.event.label.name != 'ci:full') && 'label' || 'branch' }}-${{ github.event.pull_request.head.repo.full_name || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -49,6 +55,7 @@ jobs:
       - id: decide
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             // Pull requests that change nothing the qualification builds or runs skip it. Main,
             // manual runs, and anything not listed here as irrelevant always run.
@@ -172,7 +179,7 @@ jobs:
     # Full normal-release compilation is retained on a cache miss.
     timeout-minutes: 90
     env:
-      VERA_RUNTIME_REVISION: ${{ inputs.vera_revision || '966394b4ff600722df6c001427aa9af7d9d196c3' }}
+      VERA_RUNTIME_REVISION: ${{ inputs.vera_revision || 'cec1b85dfd0d59013c15975f42cbc41c8fcaadf0' }}
       PROFILE: ${{ matrix.profile }}
     steps:
       # Routes actions/cache and rust-cache to RunsOn's S3 cache.
@@ -205,6 +212,17 @@ jobs:
           cache-targets: true
           cache-workspace-crates: true
           workspaces: . -> .native/consumer-cache/defra-target
+      - uses: ./.github/actions/cargo-deps
+        with:
+          # The key includes the pinned vera.rs lockfile, so main saves its own;
+          # the two profiles of the nightly share one key.
+          save: ${{ github.ref == 'refs/heads/main' && matrix.profile == 'release' }}
+          # Its own group keeps the main-only prune of the default lockfile
+          # set from deleting this set's entry.
+          cache-group: native-consumer
+          lockfiles: |
+            Cargo.lock
+            .native/vera/Cargo.lock
       - name: Restore pinned Vera release runtime
         id: runtime
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

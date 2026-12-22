@@ -3,6 +3,8 @@
 //! This module provides the `DocFetcher` trait which abstracts storage access
 //! for query execution, along with result types for handling partial fetches.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use document::{CommitRow, Document, NormalValue};
@@ -14,11 +16,20 @@ use crate::doc_stream::DocStream;
 use crate::error::Result;
 use crate::planner::index_selection::IndexScanParams;
 
+/// The field names a scan needs materialized from each stored document.
+pub type FieldProjection = Arc<RapidHashSet<String>>;
+
 /// Maximum documents returned per bounded raw page in [`RawDocStream::next_page`].
 pub const RAW_PAGE_MAX_DOCS: usize = 256;
 
 /// Maximum encoded payload bytes returned per bounded raw page in [`RawDocStream::next_page`].
 pub const RAW_PAGE_MAX_BYTES: usize = 512 * 1024;
+
+/// Maximum materialized-view cache items returned per bounded page.
+pub const VIEW_CACHE_PAGE_MAX_ITEMS: usize = 64;
+
+/// Maximum encoded bytes returned per bounded materialized-view cache page.
+pub const VIEW_CACHE_PAGE_MAX_BYTES: usize = 256 * 1024;
 
 /// Raw storage entry returned by zero-copy `DFV\x01` collection/short-ID scans.
 #[derive(Debug, Clone)]
@@ -31,6 +42,33 @@ pub struct RawDocEntry {
     pub deleted: bool,
     /// Public `_docID`, resolved only when requested by the query.
     pub doc_id: Option<String>,
+}
+
+/// One materialized-view cache row and its zero-based position in the cache.
+#[derive(Debug, Clone)]
+pub struct ViewCacheItem {
+    pub position: u64,
+    pub bytes: Bytes,
+}
+
+/// One bounded materialized-view cache page and whether the stream ended.
+#[derive(Debug, Clone, Default)]
+pub struct ViewCachePage {
+    pub items: Vec<ViewCacheItem>,
+    pub exhausted: bool,
+}
+
+/// Pull-based bounded page stream of a materialized view's cached rows.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait ViewCacheStream: MaybeSend {
+    /// Fetch the next bounded page.
+    async fn next_page(&mut self, max_items: usize, max_bytes: usize) -> Result<ViewCachePage>;
+
+    /// Release any iterator or read transaction held by the stream.
+    async fn close(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Pull-based bounded page stream of raw `DFV\x01` storage entries.
@@ -379,6 +417,15 @@ pub trait DocFetcher: MaybeSendSync {
         &self,
         _provider: std::sync::Arc<dyn acp::DocumentACP>,
     ) -> Result<Option<acp::TransactionOutbox>> {
+        Ok(None)
+    }
+
+    /// The collection provider for an implicit attempt that uses this fetcher.
+    /// A database-backed batch plans and authorizes against the same snapshot
+    /// as the documents it reads and writes.
+    fn transaction_collection_provider(
+        &self,
+    ) -> Result<Option<std::sync::Arc<dyn CollectionProvider>>> {
         Ok(None)
     }
 
@@ -886,6 +933,19 @@ pub trait DocFetcher: MaybeSendSync {
     async fn get_view_cache_items(&self, collection_id: u32) -> Result<Vec<Bytes>> {
         let _ = collection_id;
         Ok(Vec::new())
+    }
+
+    /// Open a bounded stream over a materialized view's cache rows.
+    ///
+    /// Defaulted to `None`; callers fall back to
+    /// [`get_view_cache_items`](Self::get_view_cache_items) when a fetcher does
+    /// not support streaming.
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> Result<Option<Box<dyn ViewCacheStream>>> {
+        let _ = collection_id;
+        Ok(None)
     }
 
     /// Compute BM25 scores for documents matching a full-text search query.

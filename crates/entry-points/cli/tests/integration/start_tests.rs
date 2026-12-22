@@ -65,6 +65,7 @@ fn default_start_args() -> StartArgs {
         p2p_max_pending_dags: None,
         p2p_max_concurrent_dag_fetches: None,
         p2p_max_active_car_serves: None,
+        p2p_max_active_completions: None,
         p2p_pending_dag_ttl_secs: None,
         p2p_rebroadcast_on_merge: None,
         p2p_push_queue_capacity: None,
@@ -84,6 +85,8 @@ fn default_start_args() -> StartArgs {
         query_max_join_rows: None,
         #[cfg(feature = "postgres")]
         pg_address: None,
+        #[cfg(feature = "postgres")]
+        pg_join_memory_bytes: None,
         acp_request_timeout: None,
         acp_receipt_timeout: None,
         embedding_url: None,
@@ -100,6 +103,50 @@ fn test_apply_to_config_invalid_store_returns_error() {
 
     let result = args.apply_to_config(&mut config);
     assert!(matches!(result, Err(Error::InvalidDatastore(s)) if s == "postgres"));
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+#[mantra_macros::req_test("defra.query.pg_grouped_join")]
+fn pg_join_memory_flag_preserves_an_explicit_zero() {
+    // Parse in a child so no parallel test can see the environment override.
+    if std::env::var_os("DEFRA_TEST_PG_JOIN_MEMORY").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "start_tests::pg_join_memory_flag_preserves_an_explicit_zero",
+            ])
+            .env("DEFRA_TEST_PG_JOIN_MEMORY", "1")
+            .env("DEFRA_PG_JOIN_MEMORY_BYTES", "3333")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{stderr}"
+        );
+        return;
+    }
+
+    let mut config = Config::default();
+    config.api.pg_join_memory_bytes = 8192;
+    default_start_args().apply_to_config(&mut config).unwrap();
+    assert_eq!(config.api.pg_join_memory_bytes, 8192);
+    for (flags, expected) in [(&[][..], 3333), (&["--pg-join-memory-bytes", "0"][..], 0)] {
+        let Command::Start(args) = Cli::try_parse_from(
+            ["defradb", "start"]
+                .into_iter()
+                .chain(flags.iter().copied()),
+        )
+        .unwrap()
+        .command
+        else {
+            panic!("expected start");
+        };
+        args.apply_to_config(&mut config).unwrap();
+        assert_eq!(config.api.pg_join_memory_bytes, expected);
+    }
 }
 
 #[test]
@@ -249,6 +296,7 @@ fn test_apply_to_config_all_flags() {
         p2p_max_pending_dags: Some(7),
         p2p_max_concurrent_dag_fetches: Some(2),
         p2p_max_active_car_serves: Some(3),
+        p2p_max_active_completions: Some(8),
         p2p_pending_dag_ttl_secs: Some(20),
         p2p_rebroadcast_on_merge: Some(true),
         p2p_push_queue_capacity: Some(48),
@@ -268,6 +316,8 @@ fn test_apply_to_config_all_flags() {
         query_max_join_rows: Some(5000),
         #[cfg(feature = "postgres")]
         pg_address: Some("127.0.0.1:5433".to_string()),
+        #[cfg(feature = "postgres")]
+        pg_join_memory_bytes: Some(4096),
         acp_request_timeout: Some(10),
         acp_receipt_timeout: Some(90),
         embedding_url: Some("http://localhost:11434/v1".to_string()),
@@ -284,6 +334,7 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.net.p2p_max_pending_dags, 7);
     assert_eq!(config.net.p2p_max_concurrent_dag_fetches, 2);
     assert_eq!(config.net.p2p_max_active_car_serves, 3);
+    assert_eq!(config.net.p2p_max_active_completions, 8);
     assert_eq!(config.net.p2p_pending_dag_ttl_secs, 20);
     assert!(config.net.p2p_rebroadcast_on_merge);
     assert_eq!(config.net.p2p_push_queue_capacity, 48);
@@ -348,6 +399,8 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.query_max_join_rows, 5000);
     #[cfg(feature = "postgres")]
     assert_eq!(config.api.pg_address, "127.0.0.1:5433");
+    #[cfg(feature = "postgres")]
+    assert_eq!(config.api.pg_join_memory_bytes, 4096);
     assert_eq!(config.acp.request_timeout, 10);
     assert_eq!(config.acp.receipt_timeout, 90);
     assert_eq!(
@@ -470,6 +523,7 @@ const P2P_START_FLAGS: &[&str] = &[
     "p2p-max-pending-dags",
     "p2p-max-concurrent-dag-fetches",
     "p2p-max-active-car-serves",
+    "p2p-max-active-completions",
     "p2p-pending-dag-ttl-secs",
     "p2p-rebroadcast-on-merge",
     "p2p-push-queue-capacity",
@@ -494,6 +548,8 @@ const HTTP_START_FLAGS: &[&str] = &[
     "transaction-cleanup-interval",
     #[cfg(feature = "postgres")]
     "pg-address",
+    #[cfg(feature = "postgres")]
+    "pg-join-memory-bytes",
 ];
 
 // Consumed by start/server_query.rs and the HTTP query limits.
@@ -614,6 +670,29 @@ fn every_start_flag_has_a_check_or_explicit_runtime_exemption() {
 }
 
 type LocalCallback = fn();
+
+/// The setting is read from `config.yaml` and from the flag, which wins.
+#[test]
+fn the_completion_capacity_is_read_from_the_file_and_the_flag() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.yaml"),
+        "net:\n  p2p_max_active_completions: 7\n",
+    )
+    .unwrap();
+    let rootdir = root.path().to_str().unwrap();
+    let flag = ["--p2p-max-active-completions", "5"];
+    for (flags, expected) in [(&flag[..0], 7), (&flag[..], 5)] {
+        let args = ["defradb", "--rootdir", rootdir, "start"];
+        let cli = Cli::try_parse_from(args.iter().chain(flags)).unwrap();
+        let mut config = Config::load(&cli).unwrap();
+        let Command::Start(start) = &cli.command else {
+            panic!("expected start command");
+        };
+        start.apply_to_config(&mut config).unwrap();
+        assert_eq!(config.net.p2p_max_active_completions, expected);
+    }
+}
 
 /// `defradb start --pinc-max-connections <n>` with `n` outside 1 to 65536
 /// exits before the node starts, with the config check's words, and writes

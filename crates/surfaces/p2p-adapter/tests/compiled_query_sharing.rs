@@ -22,7 +22,7 @@ const SHAPE: &str = "query { Reading(filter: {_and: [{a: {_gt: 0}}, {b: {_gt: 0}
 struct Side {
     peer: Arc<PincPeer>,
     queries: CompiledQueries,
-    runner: QueryRunner<db::AutoCommitFetcher>,
+    runner: QueryRunner,
     _sharing: edge::Service,
 }
 

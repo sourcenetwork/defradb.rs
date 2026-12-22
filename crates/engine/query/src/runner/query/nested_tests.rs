@@ -977,8 +977,7 @@ fn apply_scoped_relation_fulltext_scores_and_orders_nested_items() {
         ]
     })];
 
-    let scored =
-        QueryRunner::<FullTextTestFetcher>::apply_scoped_relation_fulltext(results, &select);
+    let scored = QueryRunner::apply_scoped_relation_fulltext(results, &select);
     let messages = scored[0]["messages"].as_array().unwrap();
 
     assert_eq!(messages[0]["_docID"], "msg-2");
@@ -1037,12 +1036,8 @@ fn compute_scoped_fulltext_scores_matches_bm25_crate_scores() {
         .expect("BM25 selection should be present");
 
     let mut profile = ScopedFulltextProfile::default();
-    let scoped_scores = QueryRunner::<FullTextTestFetcher>::compute_scoped_fulltext_scores(
-        &items,
-        fts,
-        &mut profile,
-        None,
-    );
+    let scoped_scores =
+        QueryRunner::compute_scoped_fulltext_scores(&items, fts, &mut profile, None);
 
     let documents = items
         .iter()
@@ -1113,15 +1108,14 @@ fn apply_scoped_relation_fulltext_top_k_preserves_offset_window() {
         ]
     })];
 
-    let scored =
-        QueryRunner::<FullTextTestFetcher>::apply_scoped_relation_fulltext(results, &select);
+    let scored = QueryRunner::apply_scoped_relation_fulltext(results, &select);
     let prelimited_messages = scored[0]["messages"].as_array().unwrap();
 
     assert_eq!(prelimited_messages.len(), 2);
     assert_eq!(prelimited_messages[0]["_docID"], "msg-2");
     assert_eq!(prelimited_messages[1]["_docID"], "msg-1");
 
-    let limited = QueryRunner::<FullTextTestFetcher>::apply_relation_limits(scored, &select);
+    let limited = QueryRunner::apply_relation_limits(scored, &select);
     let messages = limited[0]["messages"].as_array().unwrap();
 
     assert_eq!(messages.len(), 1);
@@ -1154,8 +1148,7 @@ fn apply_scoped_relation_fulltext_top_k_preserves_original_zero_score_order() {
         ]
     })];
 
-    let scored =
-        QueryRunner::<FullTextTestFetcher>::apply_scoped_relation_fulltext(results, &select);
+    let scored = QueryRunner::apply_scoped_relation_fulltext(results, &select);
     let messages = scored[0]["messages"].as_array().unwrap();
 
     assert_eq!(messages.len(), 2);

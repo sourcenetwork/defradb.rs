@@ -639,6 +639,41 @@ fn a_peer_compiles_a_query_shape_another_node_ran() {
     .execute();
 }
 
+/// A node releases its compiled-queries directory before `shutdown` returns, so a node built
+/// over the same store directory in the same process opens at once (#4109).
+#[test]
+#[mantra_macros::req_test("defra.node.close.releases_compiled_query_cache")]
+fn a_closed_node_leaves_its_compiled_query_directory_free() {
+    workers::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store");
+        for cycle in 0..2 {
+            let node = defra_node::Node::builder()
+                .data_path(&path)
+                .build()
+                .await
+                .unwrap_or_else(|error| panic!("cycle {cycle}: open failed: {error}"));
+            node.add_collection_if_missing("type User { name: String }")
+                .await
+                .unwrap();
+            let response = node.execute("query { User { name } }").await;
+            assert!(!response.has_errors(), "cycle {cycle}: {:?}", response.errors);
+            node.shutdown().await.unwrap();
+            let free = query::sagax_bridge::SagaxRuntime::new(query::sagax_bridge::SagaxConfig {
+                cache_dir: Some(db::compiled_queries::cache_dir_in(&path)),
+                ..Default::default()
+            })
+            .is_ok();
+            assert!(
+                free,
+                "cycle {cycle}: the compiled-queries directory was still locked when shutdown returned"
+            );
+            drop(node);
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 #[mantra_macros::req_test("defra.node_options.compiled_queries.sharing")]
 fn a_node_with_sharing_off_tells_its_peers_nothing() {

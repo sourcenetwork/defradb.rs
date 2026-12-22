@@ -5,7 +5,7 @@ use acp::DocumentACP;
 use bytes::Bytes;
 use p2p::message::PushLogRequest;
 use p2p::transport::PeerId;
-use p2p::P2PTransport;
+use p2p::{DynTransport, P2PTransport};
 use storage::corekv::{Reader, Store};
 use storage::stores::peerstore::ReplayMarkerWrite;
 
@@ -144,8 +144,9 @@ where
     T: P2PTransport,
 {
     let collections = unique_collection_names(docs);
+    let transport = DynTransport::from_transport(transport.clone());
     Ok(push_existing_docs_with_config_and_allowlist(
-        transport,
+        &transport,
         db,
         document_acp,
         peer_id,
@@ -178,8 +179,9 @@ pub async fn push_existing_docs_with_config<T>(
 where
     T: P2PTransport,
 {
+    let transport = DynTransport::from_transport(transport.clone());
     Ok(push_existing_docs_with_config_and_allowlist(
-        transport,
+        &transport,
         db,
         document_acp,
         peer_id,
@@ -199,8 +201,8 @@ where
 /// `(collection_name, doc_id)` pairs. `None` scans every document in
 /// `collections`. Only an allowlisted (selected) call raises or reads `stop`.
 #[allow(clippy::too_many_arguments)]
-async fn push_existing_docs_with_config_and_allowlist<T>(
-    transport: &T,
+async fn push_existing_docs_with_config_and_allowlist(
+    transport: &DynTransport,
     db: &DB,
     document_acp: Option<&dyn DocumentACP>,
     peer_id: &PeerId,
@@ -212,10 +214,7 @@ async fn push_existing_docs_with_config_and_allowlist<T>(
     car_authority: &p2p::sync::HeadHintCarAuthority,
     allowlist: Option<&[(String, String)]>,
     stop: &SelectedPushStop,
-) -> Result<(), String>
-where
-    T: P2PTransport,
-{
+) -> Result<(), String> {
     // Dropped unfinished, this call's started tasks see the stop at their next
     // block instead of sending the rest of an abandoned selection. A call that
     // returns has joined every task it started.
@@ -242,8 +241,8 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn push_existing_docs_owned<T>(
-    transport: &T,
+async fn push_existing_docs_owned(
+    transport: &DynTransport,
     db: &DB,
     document_acp: Option<&dyn DocumentACP>,
     peer_id: &PeerId,
@@ -255,10 +254,7 @@ async fn push_existing_docs_owned<T>(
     car_authority: &p2p::sync::HeadHintCarAuthority,
     allowlist: Option<&[(String, String)]>,
     stop: &SelectedPushStop,
-) -> Result<(), String>
-where
-    T: P2PTransport,
-{
+) -> Result<(), String> {
     let selected = allowlist.is_some();
     let network = db.network().map_err(|error| error.to_string())?;
     super::push_docs_network::wait_for_peer(&network, transport, peer_id, stop).await?;
@@ -1068,6 +1064,35 @@ pub async fn retry_doc<T>(
 where
     T: P2PTransport,
 {
+    let transport = DynTransport::from_transport(transport.clone());
+    retry_doc_erased(
+        &transport,
+        db,
+        document_acp,
+        peer_id,
+        doc_id,
+        collection_id,
+        marker_generation,
+        replicator,
+        matcher,
+        car_authority,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn retry_doc_erased(
+    transport: &DynTransport,
+    db: &DB,
+    document_acp: Option<&dyn DocumentACP>,
+    peer_id: &PeerId,
+    doc_id: &str,
+    collection_id: &str,
+    marker_generation: u64,
+    replicator: &p2p::ReplicatorInfo,
+    matcher: &dyn p2p::replicator::ReplicationFilterMatcher,
+    car_authority: &p2p::sync::HeadHintCarAuthority,
+) -> crate::Result<()> {
     let network = db.network()?;
     let local_peer_id = transport.local_peer_id().to_string();
     let doc_short_id = {
@@ -1229,16 +1254,13 @@ where
 
 /// Sends the parent's heads unless the peer already acknowledged them.
 /// Returns whether the parent is on the peer.
-async fn send_parent_first<T>(
-    heads: &RetryHeads<'_, T>,
+async fn send_parent_first(
+    heads: &RetryHeads<'_>,
     document_acp: Option<&dyn DocumentACP>,
     local_peer_id: &str,
     parent_collection: &crate::collection::Collection,
     parent: &follow::ParentRef,
-) -> crate::Result<bool>
-where
-    T: P2PTransport,
-{
+) -> crate::Result<bool> {
     let (db, peer_id) = (heads.db, heads.peer_id);
     let parent_ids = std::slice::from_ref(&parent.doc_id);
     let delivered = crate::merge::replication_ack::document_heads_acknowledged(
@@ -1288,21 +1310,15 @@ struct SentHeads {
     sent: usize,
 }
 
-struct RetryHeads<'a, T>
-where
-    T: P2PTransport,
-{
-    transport: &'a T,
+struct RetryHeads<'a> {
+    transport: &'a DynTransport,
     db: &'a DB,
     network: &'a p2p::network::Network,
     peer_id: &'a PeerId,
     car_authority: &'a p2p::sync::HeadHintCarAuthority,
 }
 
-impl<T> RetryHeads<'_, T>
-where
-    T: P2PTransport,
-{
+impl RetryHeads<'_> {
     async fn send(
         &self,
         doc_id: &str,
@@ -1396,17 +1412,14 @@ where
 
 /// Rederive and announce every current collection head for a dirty collection
 /// scope. No CID is retained in durable sender state.
-pub async fn retry_collection_commit<T>(
-    transport: &T,
+pub async fn retry_collection_commit(
+    transport: &DynTransport,
     db: &DB,
     peer_id: &PeerId,
     collection_id: &str,
     marker_generation: u64,
     car_authority: &p2p::sync::HeadHintCarAuthority,
-) -> crate::Result<()>
-where
-    T: P2PTransport,
-{
+) -> crate::Result<()> {
     let network = db.network()?;
     let creator = transport.local_peer_id().to_string();
     let txn = db.new_txn(true).await?;

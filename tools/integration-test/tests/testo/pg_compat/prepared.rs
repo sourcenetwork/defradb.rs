@@ -6,7 +6,10 @@ use testo::prelude::*;
 
 use super::{read_rows, run_session, sql, Session, WireError};
 
-async fn send_requests(client: &mut TcpStream, requests: &[(u8, &[u8])]) -> Result<(), WireError> {
+pub(super) async fn send_requests(
+    client: &mut TcpStream,
+    requests: &[(u8, &[u8])],
+) -> Result<(), WireError> {
     for &(tag, body) in requests {
         client.write_all(&[tag]).await?;
         client
@@ -15,6 +18,176 @@ async fn send_requests(client: &mut TcpStream, requests: &[(u8, &[u8])]) -> Resu
         client.write_all(body).await?;
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+enum Describe {
+    Empty,
+    Expired,
+}
+
+impl Action for Describe {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        state
+            .block_on(edge.spawn(run_session(edge.clone(), *self)))
+            .unwrap();
+    }
+}
+
+async fn expired_login(address: std::net::SocketAddr) -> Result<TcpStream, WireError> {
+    use identity::Identity as _;
+
+    let signer =
+        identity::RawIdentity::from_private_key(crypto::generate_ed25519().unwrap()).unwrap();
+    let did = signer.did().unwrap().to_string();
+    let mut client = TcpStream::connect(address).await?;
+    let startup = format!("\0\x03\0\0user\0{did}\0database\0test\0\0");
+    client
+        .write_all(&((startup.len() + 4) as u32).to_be_bytes())
+        .await?;
+    client.write_all(startup.as_bytes()).await?;
+    let mut body = Vec::new();
+    assert_eq!(super::read_message(&mut client, &mut body).await?, b'R');
+    assert_eq!(body, 3u32.to_be_bytes());
+
+    // Within the login clock skew, but already expired for session operations.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let claims = serde_json::json!({
+        "sub": signer.pub_key().to_hex_string(), "iss": did, "exp": now - 5,
+        "nbf": now - 600, "iat": now - 600, "aud": [address.to_string()], "key_type": "ed25519",
+    });
+    let mut password = identity::sign_claims(&signer, &claims).unwrap();
+    password.push(0);
+    send_requests(&mut client, &[(b'p', &password)]).await?;
+    read_rows(&mut client).await?;
+    Ok(client)
+}
+
+impl Session for Describe {
+    type Output = ();
+
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
+        let address = client.peer_addr()?;
+        let mut body = Vec::new();
+        let queries: &[&str] = match self {
+            Self::Empty => &["", "/* current_schema */"],
+            Self::Expired => &["SELECT u.name FROM Users u JOIN Posts p ON u.name = p.author"],
+        };
+        for (sql, portal) in queries.iter().flat_map(|sql| [(*sql, false), (*sql, true)]) {
+            if matches!(self, Self::Expired) {
+                client = expired_login(address).await?;
+            }
+            super::send_parse(&mut client, sql).await?;
+            if portal {
+                // Unnamed portal and statement, no formats or parameter values.
+                send_requests(&mut client, &[(b'B', &[0; 8])]).await?;
+            }
+            let target = if portal { b"P\0" } else { b"S\0" };
+            send_requests(&mut client, &[(b'D', target)]).await?;
+            if portal && matches!(self, Self::Empty) {
+                send_requests(&mut client, &[(b'E', &[0; 5])]).await?;
+            }
+            send_requests(&mut client, &[(b'S', &[])]).await?;
+            assert_eq!(super::read_message(&mut client, &mut body).await?, b'1');
+            if portal {
+                assert_eq!(super::read_message(&mut client, &mut body).await?, b'2');
+            }
+            match self {
+                Self::Empty => {
+                    if !portal {
+                        assert_eq!(super::read_message(&mut client, &mut body).await?, b't');
+                        assert_eq!(body, [0, 0]);
+                    }
+                    assert_eq!(super::read_message(&mut client, &mut body).await?, b'n');
+                    assert!(body.is_empty());
+                    if portal {
+                        assert_eq!(super::read_message(&mut client, &mut body).await?, b'I');
+                        assert!(body.is_empty());
+                    }
+                    assert_eq!(super::read_message(&mut client, &mut body).await?, b'Z');
+                }
+                Self::Expired => {
+                    assert_eq!(super::read_message(&mut client, &mut body).await?, b'E');
+                    for field in [b"SFATAL".as_slice(), b"C28000", b"Mauth token has expired"] {
+                        assert!(
+                            body.split(|b| *b == 0).any(|part| part == field),
+                            "{body:?}"
+                        );
+                    }
+                }
+            }
+        }
+        if matches!(self, Self::Empty) {
+            sql(&mut client, "BEGIN").await?;
+            let Err(WireError::Server(_)) = sql(&mut client, "SELECT (").await else {
+                panic!("expected a syntax error");
+            };
+            for portal in [false, true] {
+                let empty = "/* current_schema */";
+                if portal {
+                    super::send_parse(&mut client, empty).await?;
+                    send_requests(
+                        &mut client,
+                        &[(b'B', &[0; 8]), (b'E', &[0; 5]), (b'S', &[])],
+                    )
+                    .await?;
+                    assert_eq!(super::read_message(&mut client, &mut body).await?, b'1');
+                    assert_eq!(super::read_message(&mut client, &mut body).await?, b'2');
+                } else {
+                    super::send_query(&mut client, empty).await?;
+                }
+                assert_eq!(super::read_message(&mut client, &mut body).await?, b'I');
+                assert!(body.is_empty());
+                assert_eq!(super::read_message(&mut client, &mut body).await?, b'Z');
+                assert_eq!(body, b"E");
+            }
+            let Err(WireError::Server(aborted)) = sql(&mut client, "SELECT 1").await else {
+                panic!("empty query cleared the transaction error");
+            };
+            assert!(aborted.split(|b| *b == 0).any(|field| field == b"C25P02"));
+            sql(&mut client, "ROLLBACK").await?;
+            // Use separate portals so Execute must catch the syntax error without Describe.
+            let malformed = "SELECT oid, typname FROM pg_catalog.pg_type WHERE (";
+            for request in [(b'D', b"P\0".as_slice()), (b'E', &[0; 5])] {
+                super::send_parse(&mut client, malformed).await?;
+                send_requests(&mut client, &[(b'B', &[0; 8]), request, (b'S', &[])]).await?;
+                assert_eq!(super::read_message(&mut client, &mut body).await?, b'1');
+                assert_eq!(super::read_message(&mut client, &mut body).await?, b'2');
+                assert_eq!(super::read_message(&mut client, &mut body).await?, b'E');
+                assert!(body.split(|b| *b == 0).any(|field| field == b"C42601"));
+                assert_eq!(super::read_message(&mut client, &mut body).await?, b'Z');
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.auth.pg_session")]
+fn expired_describe_ends_the_session() {
+    testo::action::execute::<State, Describe, Describe>(
+        State::default(),
+        &[ActionInstance::Sync(Describe::Expired)],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.empty_describe")]
+fn empty_describe_returns_no_data() {
+    testo::action::execute::<State, Describe, Describe>(
+        State::default(),
+        &[ActionInstance::Sync(Describe::Empty)],
+    );
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -56,7 +229,11 @@ impl Action for Prepared {
 impl Session for Prepared {
     type Output = Vec<(u8, Vec<u8>)>;
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         // Parse declares one text type, but the query uses two parameters.
         // Describe must expose both, and Bind with one NULL must be refused.
         let requests: &[(u8, &[u8])] = &[
@@ -118,10 +295,25 @@ impl Action for DeleteRange {
 impl Session for DeleteRange {
     type Output = ();
 
-    async fn exchange(self, mut client: TcpStream) -> Result<(), WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
         sql(&mut client, "CREATE TABLE Items (n BIGINT)").await?;
-        sql(&mut client, "INSERT INTO Items (n) VALUES (1)").await?;
-        for literal in ["18446744073709551616", "-9223372036854775809"] {
+        sql(
+            &mut client,
+            "INSERT INTO Items (n) VALUES (1), (-9223372036854775808)",
+        )
+        .await?;
+        for literal in [
+            "- -18446744073709551616",
+            "- - -9223372036854775809",
+            "18446744073709551616",
+            "-9223372036854775809",
+            "+ -18446744073709551615",
+            "- 18446744073709551616",
+        ] {
             let query = format!("DELETE FROM Items WHERE n = {literal}");
             let Err(WireError::Server(error)) = sql(&mut client, &query).await else {
                 panic!("expected integer range refusal: {query}");
@@ -131,13 +323,29 @@ impl Session for DeleteRange {
                 .split(|b| *b == 0)
                 .any(|f| f == b"Munsupported SQL: DELETE filter integer out of range"));
         }
-        assert_eq!(sql(&mut client, "SELECT n FROM Items").await?, ["1"]);
+        sql(
+            &mut client,
+            "DELETE FROM Items WHERE n = - -18446744073709551615",
+        )
+        .await?;
+        let mut remaining = sql(&mut client, "SELECT n FROM Items").await?.column();
+        remaining.sort();
+        assert_eq!(remaining, ["-9223372036854775808", "1"]);
+        sql(
+            &mut client,
+            "DELETE FROM Items WHERE n = - - -9223372036854775808",
+        )
+        .await?;
+        assert_eq!(
+            sql(&mut client, "SELECT n FROM Items").await?.column(),
+            ["1"]
+        );
         Ok(())
     }
 }
 
 #[test]
-#[mantra_macros::req_test("defra.pg_compat.cascade.parents")]
+#[mantra_macros::req_test("defra.pg_compat.cascade.parents", "defra.pg_compat.signed_literals")]
 fn delete_refuses_unrepresentable_integer_filters() {
     testo::action::execute::<State, DeleteRange, DeleteRange>(
         State::default(),
@@ -163,7 +371,11 @@ impl Action for Execute {
 impl Session for Execute {
     type Output = Vec<String>;
 
-    async fn exchange(self, mut client: TcpStream) -> Result<Self::Output, WireError> {
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
         sql(&mut client, "CREATE TABLE Labels (name TEXT, marker TEXT)").await?;
         sql(
             &mut client,
@@ -181,7 +393,7 @@ impl Session for Execute {
             (b'S', b""),
         ];
         send_requests(&mut client, requests).await?;
-        Ok(read_rows(&mut client).await?.0)
+        Ok(read_rows(&mut client).await?.column())
     }
 }
 

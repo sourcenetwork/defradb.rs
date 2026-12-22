@@ -54,3 +54,32 @@ fn a_closed_hub_confirms_its_members_join_and_a_node_it_refuses_hears_why_its_jo
         drop(task);
     });
 }
+
+#[test]
+#[mantra_macros::req_test("defra.cli.hub.relay")]
+fn a_stopped_relay_releases_its_listen_address() {
+    run(async {
+        let edge = edge::testing::edge();
+        let scope = edge.scope();
+        let mut config = HubConfig::new(seeds(), loopback());
+        config.relay = true;
+        let member_seed = seeds();
+        config.members =
+            PincAllowlistConfig::Explicit([peer_id(&member_seed)].into_iter().collect());
+        let (ticket, _, task) = spawn_hub(config, scope.edge().clone()).await.unwrap();
+        let (_, address) = ticket.split_once('@').unwrap();
+        let member = node_on(&ticket, member_seed).await;
+        assert!(member
+            .transport
+            .subscribe(DefraTopic::collection("c1"))
+            .await
+            .unwrap());
+        scope.close();
+        p2p::rt::time::timeout(std::time::Duration::from_secs(10), task)
+            .await
+            .expect("relay stopped with a connected member")
+            .unwrap();
+        let _replacement = std::net::UdpSocket::bind(address).unwrap();
+        member.shutdown().await;
+    });
+}

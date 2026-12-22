@@ -18,6 +18,7 @@ mod turn;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use collections::with_selected_version;
 pub use collections::TxnCollections;
 pub use context::{
     check_commit_read_access_as, check_doc_access_with_prepared_inputs,
@@ -36,4 +37,4 @@ pub use source_nac::{
     embedded_source_permission_job, host_source_permission_job, source_permission_job,
     SourcePermission,
 };
-pub use turn::{txn_job, SharedTurn, TxnJob, TxnOperation, TxnTurn};
+pub use turn::{txn_job, SharedTurn, TxnJob, TxnOperation, TxnOutput, TxnTurn};

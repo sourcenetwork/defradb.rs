@@ -8,11 +8,7 @@ fn head(field: &str) -> (Cid, Vec<u8>) {
     composite_node(field, leaf, 1)
 }
 
-async fn offer(
-    manager: &SyncManager<DefraBlockstore>,
-    field: &str,
-    peer: &str,
-) -> (Cid, crate::error::Result<()>) {
+async fn offer(manager: &SyncManager, field: &str, peer: &str) -> (Cid, crate::error::Result<()>) {
     let (root, bytes) = head(field);
     let outcome = manager
         .process_pushlog(&broadcast(field, root, bytes), Some(peer), false, None)

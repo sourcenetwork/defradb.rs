@@ -68,7 +68,9 @@ pub use manager::{
     GossipDecodeFailureSample, MissingLinkWalkSnapshot, SyncConfig, SyncDiagnostics,
     SyncDiagnosticsSnapshot, SyncEvent, SyncEventReceiver, SyncManager,
     DEFAULT_BROADCAST_PENDING_BYTES, DEFAULT_BROADCAST_WAIT_DEADLINE,
-    DEFAULT_MAX_ACTIVE_CAR_SERVES, DEFAULT_MAX_ACTIVE_PUSHES_PER_PEER,
+    DEFAULT_GOSSIP_HINT_MAX_BYTES, DEFAULT_GOSSIP_HINT_MAX_PER_ORIGIN,
+    DEFAULT_GOSSIP_HINT_MAX_TOTAL, DEFAULT_GOSSIP_HINT_TTL, DEFAULT_MAX_ACTIVE_CAR_SERVES,
+    DEFAULT_MAX_ACTIVE_COMPLETIONS, DEFAULT_MAX_ACTIVE_PUSHES_PER_PEER,
     DEFAULT_MAX_CONCURRENT_DAG_FETCHES, DEFAULT_MAX_CONCURRENT_PUSH_TASKS,
     DEFAULT_MAX_DOC_SYNC_REQUEST_DOC_IDS, DEFAULT_MAX_PENDING_DAGS,
     DEFAULT_PUSH_QUEUE_BYTE_CAPACITY, DEFAULT_PUSH_QUEUE_CAPACITY, DEFAULT_PUSH_SEND_TIMEOUT,
@@ -86,7 +88,8 @@ pub use pending_store::{
     PersistedQuarantinedDag, PersistedReplayAuthorization, PersistedView, Registration,
 };
 pub use push_backlog::{
-    EnqueueOutcome, PeerBacklogSnapshot, PushBacklog, PushBacklogSnapshot, PushJobSpec,
+    capacity_cooldown, EnqueueOutcome, PeerBacklogSnapshot, PushBacklog, PushBacklogSnapshot,
+    PushJobSpec, DEFAULT_PEER_CAPACITY_COOLDOWN_BASE,
 };
 pub use queue::{ProcessClaim, ProcessQueue, ProcessWait};
 pub use replication::{recover_unmerged, ReplicationConfig, ReplicationLoop, ReplicationResult};
