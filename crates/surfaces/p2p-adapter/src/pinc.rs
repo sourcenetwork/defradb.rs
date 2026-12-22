@@ -1162,6 +1162,15 @@ impl P2POperations for PincP2PAdapter {
             .await?;
         if let Some(puller) = self.view_puller.as_ref() {
             if let Some(view) = puller.view(collection_name).await? {
+                if let Some(pusher) = self.doc_pusher.as_ref() {
+                    pusher.refuse_unsyncable_view_pull(collection_name).await?;
+                }
+                if view.maintained_here {
+                    return Err(P2PError::invalid_input(format!(
+                        "view {collection_name} is maintained on this node, which takes no \
+                         other node's versions of it yet"
+                    )));
+                }
                 let peers = p2p::P2PTransport::connected_peers(&self.transport)
                     .await
                     .map_err(|error| {

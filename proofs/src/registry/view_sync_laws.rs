@@ -43,10 +43,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View sync laws (#3647 stage 2)",
         name: "eligible_iff / eligible_mono / refusal_local / refusal_first_by_name / refusal_order_free / refusal_policy_first / scope_refusal / activation_not_single_ineligible / delivered_eligible_both / receive_take_needs_all / receive_maintained_never_taken / receive_invalid_last",
         axis: Lean,
-        anchor: "crates/foundation/schema/src/definition_validation/global_validators.rs validate_materialized_has_no_policy; crates/database/p2p/src/sync/receive_gate.rs ArrivalRefusal; crates/database/views/src/eligibility/mod.rs view_sync_eligibility, definition_refusal",
+        anchor: "crates/foundation/schema/src/definition_validation/global_validators.rs validate_materialized_has_no_policy; crates/database/p2p/src/sync/receive_gate.rs ArrivalRefusal; crates/database/views/src/eligibility/mod.rs view_sync_eligibility, definition_refusal; crates/database/views/src/sync/arrival.rs Arrival::verdict; crates/database/views/src/sync/maintained.rs maintained_here",
         model_ref: "ViewEligibilityRule (lake build)",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "crates/database/views/tests/maintained.rs every_arrival_gets_the_first_refusal_in_order, a_view_maintained_here_never_takes_another_nodes_version",
     },
     Property {
         family: "View sync laws (#3647 stage 2)",
