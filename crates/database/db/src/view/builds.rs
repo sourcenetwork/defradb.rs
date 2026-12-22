@@ -30,53 +30,68 @@ impl BuildAsk {
     }
 }
 
-/// What a caller waits on for one view's build.
-enum Waited {
-    Own(futures::channel::oneshot::Receiver<Result<()>>),
-    Joined(Arc<views::queue::Ticket>),
-}
-
 impl crate::database::DB {
     /// Builds each view `asks` names and returns once every build it started
-    /// or joined has ended, with the first failure. A view that is no longer
-    /// active and stored by the time its build starts is skipped.
+    /// or joined has ended, with the first failure. The work runs as a task
+    /// of its own, so a caller that stops waiting leaves it to finish. It
+    /// takes each view's turn in collection ID order, so two requests never
+    /// wait on each other, then registers every view's action in one
+    /// transaction: if one cannot be registered, none is
+    /// (`defra.view.atomic_materialization.actions`). A view that is no
+    /// longer active and stored when its turn comes is skipped.
     pub(crate) async fn build_views(
+        self: &Arc<Self>,
+        context: Option<defra_core::RequestContext>,
+        mut asks: Vec<BuildAsk>,
+    ) -> Result<()> {
+        if asks.is_empty() {
+            return Ok(());
+        }
+        asks.sort_by(|a, b| a.collection_id.cmp(&b.collection_id));
+        asks.dedup_by(|a, b| a.collection_id == b.collection_id);
+        let db = self.clone();
+        spawn_reported(self.pool(), "db::view_build", async move {
+            db.take_turns_and_build(context, asks).await
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(Error::Other(
+                "the view build stopped before it ended".into(),
+            ))
+        })
+    }
+
+    async fn take_turns_and_build(
         self: &Arc<Self>,
         context: Option<defra_core::RequestContext>,
         asks: Vec<BuildAsk>,
     ) -> Result<()> {
-        let mut waits = Vec::with_capacity(asks.len());
-        for ask in asks {
+        let mut turns = Vec::new();
+        let mut joined = Vec::new();
+        for ask in &asks {
             match self.view_builds.enter(&ask.collection_id) {
-                Entry::Join(ticket) => waits.push(Waited::Joined(ticket)),
+                Entry::Join(ticket) => joined.push(ticket),
                 Entry::Run(turn) | Entry::FollowUp(turn) => {
-                    let db = self.clone();
-                    let context = context.clone();
-                    let outcome = spawn_reported(self.pool(), "db::view_build", async move {
-                        turn.wait().await;
-                        let result = db.run_view_build(context, &ask.collection_id).await;
-                        turn.finish(result.as_ref().map(|_| ()).map_err(ToString::to_string));
-                        result
-                    });
-                    waits.push(Waited::Own(outcome));
+                    turn.wait().await;
+                    turns.push((ask.collection_id.clone(), turn));
                 }
             }
         }
-        let mut failure = None;
-        for waited in waits {
-            let result = match waited {
-                Waited::Own(outcome) => outcome.await.unwrap_or_else(|_| {
-                    Err(Error::Other(
-                        "the view build stopped before it ended".into(),
-                    ))
-                }),
-                Waited::Joined(ticket) => ticket.outcome().await.map_err(Error::Other),
-            };
-            if let Err(error) = result {
-                failure.get_or_insert(error);
+        let ids: Vec<String> = turns.iter().map(|(id, _)| id.clone()).collect();
+        let result = self.run_view_builds(context, &ids).await;
+        let outcome = result.as_ref().map(|_| ()).map_err(ToString::to_string);
+        for (_, turn) in turns {
+            turn.finish(outcome.clone());
+        }
+        let mut result = result;
+        for ticket in joined {
+            if let Err(error) = ticket.outcome().await {
+                if result.is_ok() {
+                    result = Err(Error::Other(error));
+                }
             }
         }
-        failure.map_or(Ok(()), Err)
+        result
     }
 
     /// The stored views of `requested` that are now active, by name: the
@@ -171,18 +186,19 @@ impl crate::database::DB {
         owed
     }
 
-    /// One view's build: registers its action, fills a new generation a page
-    /// per transaction, and switches the view to it with the action's
-    /// outcome. The view is resolved again at its start, so a build that
-    /// waited runs the definition active then.
-    async fn run_view_build(
+    /// The builds of the views `ids` names: registers their actions, fills a
+    /// new generation of each a page per transaction, and switches them with
+    /// the actions' outcome. Each view is resolved again here, so a build
+    /// that waited runs the definition active now.
+    async fn run_view_builds(
         self: &Arc<Self>,
         context: Option<defra_core::RequestContext>,
-        collection_id: &str,
+        ids: &[String],
     ) -> Result<()> {
-        let (targets, actions) = self
-            .register_build_action(context.as_ref(), collection_id)
-            .await?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let (targets, actions) = self.register_build_actions(context.as_ref(), ids).await?;
         if targets.is_empty() {
             return Ok(());
         }
@@ -215,20 +231,20 @@ impl crate::database::DB {
         result
     }
 
-    async fn register_build_action(
+    async fn register_build_actions(
         self: &Arc<Self>,
         context: Option<&defra_core::RequestContext>,
-        collection_id: &str,
+        ids: &[String],
     ) -> Result<(Vec<CollectionVersion>, Vec<ActionExecutionLease>)> {
         let batch = self.allocate_view_action_batch().await?;
         let db = self.clone();
         let context = context.cloned();
-        let collection_id = collection_id.to_owned();
+        let ids = Arc::new(ids.to_vec());
         let (targets, actions) = self
             .transact_db_with_txn(move |txn| {
                 let db = db.clone();
                 let context = context.clone();
-                let collection_id = collection_id.clone();
+                let ids = ids.clone();
                 Box::pin(async move {
                     if let Some(context) = &context {
                         db.check_node_access_in_txn(
@@ -243,7 +259,7 @@ impl crate::database::DB {
                         .await?
                         .into_iter()
                         .filter(|view| {
-                            view.collection_id == collection_id
+                            ids.contains(&view.collection_id)
                                 && view.is_active
                                 && crate::is_refreshable_view(view)
                         })

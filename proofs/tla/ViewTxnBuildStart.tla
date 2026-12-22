@@ -30,7 +30,7 @@
 \*                                                 (they only record what to build at commit)
 \*   crates/database/db/src/view/builds.rs          DB::build_views_on_commit (the commit's callback
 \*                                                 hands the builds to the node), DB::build_views,
-\*                                                 DB::run_view_build (the action and the build)
+\*                                                 DB::run_view_builds (the action and the build)
 \*   crates/database/db/src/database/action.rs     stage_view_refresh (the action record)
 EXTENDS FiniteSets
 

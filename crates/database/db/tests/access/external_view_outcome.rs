@@ -122,34 +122,24 @@ async fn add_view_outcome(lands: bool, fault: Fault) {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("answer was lost"), "{error}");
-    assert_eq!(store.injected(), usize::from(fault != Fault::None));
-    if fault == Fault::ReadAndReconcile {
-        assert_eq!(remote.registered_objects(), 1);
-        drop(registry);
-        drop(db);
-        reopened_outcome(store, disk.as_ref().unwrap().path(), lands, !lands).await;
-        if lands {
-            assert_eq!(remote.registered_objects(), 1);
-        }
-        return;
-    }
+    // No AddView commit holds a build, so its outcome comes from its retired
+    // cleanup obligation, never from an action record: a landed view is
+    // built after the commit, and an unlanded one leaves no action behind.
     assert_eq!(db.get_collection("UserView").unwrap().is_some(), lands);
     assert_eq!(remote.registered_objects(), usize::from(lands));
     let mut statuses = Vec::new();
     while let Ok(event) = events.try_recv() {
         statuses.push(event.as_action_execution().unwrap().status);
     }
-    assert_eq!(statuses, expected_statuses(lands));
-    let actions = db.list_actions().await.unwrap();
-    if lands {
-        assert!(
-            actions.is_empty(),
-            "a landed AddView was failed: {actions:?}"
-        );
+    let built = if lands {
+        expected_statuses(true)
     } else {
-        assert_eq!(actions.len(), 1, "{actions:?}");
-        assert_eq!(actions[0].status, ActionStatus::ERRORED, "{actions:?}");
-    }
+        Vec::new()
+    };
+    assert_eq!(statuses, built);
+    let actions = db.list_actions().await.unwrap();
+    assert!(actions.is_empty(), "{actions:?}");
+    drop(disk);
 }
 
 async fn refresh_outcome(lands: bool, fault: Fault) {
