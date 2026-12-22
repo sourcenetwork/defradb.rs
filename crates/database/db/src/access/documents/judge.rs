@@ -96,6 +96,21 @@ fn verdict_bytes(outcome: &Outcome<AcpDomain>) -> Vec<u8> {
     }
 }
 
+/// A kept verdict in words: its state (`valid`, `void`, `waiting` or
+/// `refused`), and whether it keeps the block as a stamp that counts.
+pub(crate) fn kept_words(verdict: &[u8]) -> (&'static str, bool) {
+    let state = if verdict.starts_with(VALID) {
+        "valid"
+    } else if verdict.starts_with(VOID) {
+        "void"
+    } else if verdict.starts_with(WAITING) {
+        "waiting"
+    } else {
+        "refused"
+    };
+    (state, verdict.ends_with(b"s"))
+}
+
 /// Whether a kept verdict says the block is refused, kept apart.
 pub(crate) fn refused(verdict: &[u8]) -> bool {
     verdict.starts_with(REFUSED)

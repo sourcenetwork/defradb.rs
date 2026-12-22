@@ -46,6 +46,13 @@ pub struct BlockExplained {
     pub state: &'static str,
     /// A stamp that counts: final, vouching for what is beneath it.
     pub stamp: bool,
+    /// The verdict the node keeps, and serves reads from, as its last
+    /// judgement of the document left it: `state` and `stamp` until a
+    /// judgement the log's change owes has run. `None` when it keeps none.
+    #[serde(rename = "keptState")]
+    pub kept_state: Option<&'static str>,
+    #[serde(rename = "keptStamp")]
+    pub kept_stamp: bool,
     /// Beneath a stamp that counts.
     #[serde(rename = "beneathStamp")]
     pub beneath_stamp: bool,
@@ -158,6 +165,9 @@ async fn explain(stores: &Stores, policy_id: &str, doc_id: &str) -> Result<Docum
                 .holds_permission(&object, &record.author, permission)
                 .unwrap_or(false)
         };
+        let kept = super::judge::kept(stores, policy_id, doc_id, cid)
+            .await?
+            .map(|verdict| super::judge::kept_words(&verdict));
         let mut block = BlockExplained {
             cid: cid.to_string(),
             height: 0,
@@ -168,6 +178,8 @@ async fn explain(stores: &Stores, policy_id: &str, doc_id: &str) -> Result<Docum
             delete: record.delete,
             state: "waiting",
             stamp: false,
+            kept_state: kept.map(|(state, _)| state),
+            kept_stamp: kept.is_some_and(|(_, stamp)| stamp),
             beneath_stamp: beneath_stamp(cid),
             writer_in_pin: in_pin(WRITE),
             finalizer_in_pin: in_pin(FINALIZE),

@@ -426,6 +426,51 @@ fn a_received_block_is_judged_as_a_written_one_and_follows_the_log() {
     .unwrap()
 }
 
+/// `explain_document` gives each block the verdict the rules give it now and
+/// the one the node keeps: after a revocation is stored and before its owed
+/// judgement runs, the admin's block is void by the rules and kept valid, as
+/// the read still says; once the judgement runs they agree.
+#[test]
+#[mantra_macros::req_test("defra.wasm.acp.inspect")]
+fn explain_shows_the_kept_verdict_until_the_owed_judgement_runs() {
+    workers::block_on(async {
+        let peer = peer().await;
+        let node = &peer.node;
+        let (first, c, doc) = owned_document(&peer).await;
+        let (g, granted) = op(node, 1, ActionBody::Grant(admin(&doc, 2)), &[c]);
+        node.db
+            .receive_relationship_operations(&node.policy, vec![granted])
+            .await
+            .unwrap();
+        let (by_admin, admin_bytes) = peer.block(2, "by admin", 2, &[first], Some(&[g])).await;
+        assert!(peer
+            .merge(&by_admin, &admin_bytes, &doc, 2)
+            .await
+            .is_merged());
+        let verdicts = || async {
+            let explained = node.db.explain_document(&node.policy, &doc).await.unwrap();
+            let block = explained
+                .blocks
+                .into_iter()
+                .find(|block| block.cid == by_admin.to_string())
+                .unwrap();
+            (block.state, block.kept_state)
+        };
+        assert_eq!(verdicts().await, ("valid", Some("valid")));
+
+        let (_, revoked) = op(node, 1, ActionBody::Revoke(admin(&doc, 2)), &[g]);
+        node.db
+            .receive_relationship_operations(&node.policy, vec![revoked])
+            .await
+            .unwrap();
+        assert_eq!(verdicts().await, ("void", Some("valid")));
+        assert_eq!(peer.name(&doc).await.as_deref(), Some("by admin"));
+        node.db.drain_document_judgements().await.unwrap();
+        assert_eq!(verdicts().await, ("void", Some("void")));
+    })
+    .unwrap()
+}
+
 /// A block refused for its author's standing is kept apart: listed as
 /// refused, never counting, no head, and sent with the document. Taking it
 /// in again is skipped as already merged and changes nothing. A refusal no
