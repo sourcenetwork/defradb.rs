@@ -20,23 +20,12 @@ use crate::txn::LentTxn;
 #[derive(Clone, Debug)]
 pub(crate) struct BuildAsk {
     collection_id: String,
-    added: bool,
 }
 
 impl BuildAsk {
     pub(crate) fn of(view: &CollectionVersion) -> Self {
         Self {
             collection_id: view.collection_id.clone(),
-            added: false,
-        }
-    }
-
-    /// The first build of a view `AddView` added on this node: the node
-    /// maintains it, so a source it lacks fails the build.
-    pub(crate) fn added(view: &CollectionVersion) -> Self {
-        Self {
-            added: true,
-            ..Self::of(view)
         }
     }
 }
@@ -60,13 +49,7 @@ impl crate::database::DB {
             return Ok(());
         }
         asks.sort_by(|a, b| a.collection_id.cmp(&b.collection_id));
-        asks.dedup_by(|later, kept| {
-            let same = later.collection_id == kept.collection_id;
-            if same {
-                kept.added |= later.added;
-            }
-            same
-        });
+        asks.dedup_by(|a, b| a.collection_id == b.collection_id);
         let db = self.clone();
         spawn_reported(self.pool(), "db::view_build", async move {
             db.take_turns_and_build(context, asks).await
@@ -95,12 +78,7 @@ impl crate::database::DB {
                 }
             }
         }
-        let added: Vec<String> = asks
-            .iter()
-            .filter(|ask| ask.added)
-            .map(|ask| ask.collection_id.clone())
-            .collect();
-        let result = self.run_view_builds(context, &turns, added).await;
+        let result = self.run_view_builds(context, &turns).await;
         let outcome = result.as_ref().map(|_| ()).map_err(ToString::to_string);
         for (_, turn) in turns {
             turn.finish(outcome.clone());
@@ -126,7 +104,7 @@ impl crate::database::DB {
                 crate::is_refreshable_view(view)
                     && requested.iter().any(|asked| asked.name == view.name)
             })
-            .map(BuildAsk::added)
+            .map(BuildAsk::of)
             .collect()
     }
 
@@ -233,15 +211,12 @@ impl crate::database::DB {
         self: &Arc<Self>,
         context: Option<defra_core::RequestContext>,
         turns: &[(String, views::queue::Turn)],
-        added: Vec<String>,
     ) -> Result<()> {
         if turns.is_empty() {
             return Ok(());
         }
         let ids: Vec<String> = turns.iter().map(|(id, _)| id.clone()).collect();
-        let (targets, actions) = self
-            .register_build_actions(context.as_ref(), &ids, added)
-            .await?;
+        let (targets, actions) = self.register_build_actions(context.as_ref(), &ids).await?;
         for action in &actions {
             let turn = turns.iter().find(|(id, _)| id == action.collection_id());
             if let (Some((_, turn)), Some(generation)) = (turn, action.refresh_generation()) {
@@ -284,19 +259,16 @@ impl crate::database::DB {
         self: &Arc<Self>,
         context: Option<&defra_core::RequestContext>,
         ids: &[String],
-        added: Vec<String>,
     ) -> Result<(Vec<CollectionVersion>, Vec<ActionExecutionLease>)> {
         let batch = self.allocate_view_action_batch().await?;
         let db = self.clone();
         let context = context.cloned();
         let ids = Arc::new(ids.to_vec());
-        let added = Arc::new(added);
         let (targets, actions) = self
             .transact_db_with_txn(move |txn| {
                 let db = db.clone();
                 let context = context.clone();
                 let ids = ids.clone();
-                let added = added.clone();
                 Box::pin(async move {
                     if let Some(context) = &context {
                         db.check_node_access_in_txn(
@@ -323,7 +295,7 @@ impl crate::database::DB {
                                 .await?;
                         }
                     }
-                    let (targets, switches) = db.split_by_role(txn, targets, &added).await?;
+                    let (targets, switches) = db.split_by_role(txn, targets).await?;
                     for view in &switches {
                         db.start_view_switch(txn, view).await?;
                     }
