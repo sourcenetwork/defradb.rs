@@ -15,6 +15,8 @@ type File = string | { filename: string; patch?: string };
 const listed = (files: File[]) =>
   files.map((file) => typeof file === "string" ? { filename: file, previous_filename: null, patch: "" } : { previous_filename: null, ...file });
 
+let lastOutputs: Record<string, string> = {};
+
 async function scope(files: File[], options: Options = {}): Promise<string> {
   const { labels = [], headRef = "fredcarle/feat/a-change", action = "opened", label = "", stack, stackFiles = files } = options;
   const outputs: Record<string, string> = {};
@@ -47,6 +49,7 @@ async function scope(files: File[], options: Options = {}): Promise<string> {
     },
     { info: () => {}, setOutput: (name: string, value: string) => { outputs[name] = value; } },
   );
+  lastOutputs = outputs;
   return outputs.run;
 }
 
@@ -116,4 +119,28 @@ test("a single pull request that moves the vera.rs pins in the root manifests is
   expect(await scope([{ filename: "Cargo.lock" }])).toBe("true");
   const other = '@@ -10,7 +10,7 @@\n [[package]]\n name = "tokio"\n-version = "1.40.0"\n+version = "1.41.0"';
   expect(await scope([{ filename: "Cargo.lock", patch: other }])).toBe("false");
+});
+
+test("CI's own approval covers a single pull request whose provider paths path-labels asks queue jobs for", async () => {
+  const gate = (files: File[], options: Options = {}) => scope(files, options).then(() => lastOutputs.ci_approval);
+  for (const file of [
+    "crates/engine/vera/src/lib.rs",
+    "crates/engine/vera-embedded/src/lib.rs",
+    "crates/entry-points/cli/src/main.rs",
+    "crates/entry-points/defra-node/Cargo.toml",
+    "tools/integration-test/tests/vera/main.rs",
+  ]) {
+    expect([file, await gate([file])]).toEqual([file, "true"]);
+  }
+  // The workflow's own files have no path-labels rule, so they keep this workflow's own gate.
+  expect(await gate([".github/scripts/native-consumer.py"])).toBe("false");
+  // The root manifests are workspace code: path-labels asks for every queue job
+  // for them, so CI's approval covers a pin change too.
+  const lock = '@@ -9001,7 +9001,7 @@\n [[package]]\n name = "vera-rs"\n-version = "0.4.1"\n+version = "0.4.2"';
+  expect(await gate([{ filename: "Cargo.lock", patch: lock }])).toBe("true");
+  // A pull request of the workflow's own file and workspace code takes the one CI approval.
+  expect(await gate([".github/scripts/native-consumer.py", "crates/database/db/src/lib.rs"])).toBe("true");
+  // A pull request that runs the suite already carries a ci: label, which the gate reads.
+  expect(await gate(["crates/engine/vera/src/lib.rs"], { labels: ["ci:full"] })).toBe("false");
+  expect(jobs.approval.with.gate).toContain("needs.scope.outputs.ci_approval != 'true'");
 });
