@@ -239,24 +239,33 @@ func copyBlocks(archive *car.Archive, s *store.Store, blocks []cid.Cid, encrypti
 //
 // An encryption block is read from the store Go keeps document keys in, every
 // other block from the block store. A block missing from its store fails with
-// errMissingKey for an encryption block and errPruned for any other.
+// errMissingKey for an encryption block and errPruned for any other; a missing
+// history block is reported before a missing key, whatever order they are met in.
 func walkHistory(s *store.Store, heads []cid.Cid, written map[string]bool) (history, error) {
 	var walked history
 	if written == nil {
 		written = make(map[string]bool)
 	}
 	keys := make(map[string]bool)
+	// The first encryption block the history names that the store lacks. It is
+	// reported only once the walk found no missing history block, so a history
+	// that is not whole is never reported as a missing key.
+	var missingKey cid.Cid
 	type frame struct {
-		cid   cid.Cid
-		links []cid.Cid
-		next  int
+		cid    cid.Cid
+		links  []cid.Cid
+		next   int
+		absent bool
 	}
 	open := make(map[string]bool)
 	visit := func(c cid.Cid) (*frame, error) {
 		if keys[c.KeyString()] {
 			if _, err := s.ReadEncryptionBlock(c); err != nil {
 				if errors.Is(err, store.ErrMissingBlock) {
-					return nil, fmt.Errorf("%w: %s", errMissingKey, c)
+					if !missingKey.Defined() {
+						missingKey = c
+					}
+					return &frame{cid: c, absent: true}, nil
 				}
 				return nil, err
 			}
@@ -314,7 +323,7 @@ func walkHistory(s *store.Store, heads []cid.Cid, written map[string]bool) (hist
 			}
 			stack = stack[:len(stack)-1]
 			delete(open, top.cid.String())
-			if written[top.cid.String()] {
+			if top.absent || written[top.cid.String()] {
 				continue
 			}
 			written[top.cid.String()] = true
@@ -324,6 +333,9 @@ func walkHistory(s *store.Store, heads []cid.Cid, written map[string]bool) (hist
 				walked.blocks = append(walked.blocks, top.cid)
 			}
 		}
+	}
+	if missingKey.Defined() {
+		return history{}, fmt.Errorf("%w: %s", errMissingKey, missingKey)
 	}
 	return walked, nil
 }

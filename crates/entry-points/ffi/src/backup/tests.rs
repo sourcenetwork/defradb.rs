@@ -122,6 +122,17 @@ fn an_import_refuses_a_json_backup() {
     let (_directory, path) = file_with(r#"{"User": [{"_docID": "bae-1", "name": "x"}]}"#);
     assert_eq!(
         err(unsafe { defra_backup_import(node, path.as_ptr(), ptr::null(), ptr::null(), 0,) }),
+        "the file is a JSON backup, which this version no longer imports: convert a Go DefraDB \
+         node's store with `defradb-convert <go-root> -o <file.car>` and import the backup it \
+         writes"
+    );
+    assert_eq!(
+        query(node, "{ User { name } }")["data"]["User"],
+        serde_json::json!([])
+    );
+    let (_foreign_directory, foreign) = file_with("not a DefraDB backup");
+    assert_eq!(
+        err(unsafe { defra_backup_import(node, foreign.as_ptr(), ptr::null(), ptr::null(), 0,) }),
         "the file is not a DefraDB backup"
     );
     assert_eq!(

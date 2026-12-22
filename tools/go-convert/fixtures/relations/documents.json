@@ -5,8 +5,12 @@
       "User": [
         {
           "_deleted": false,
-          "_docID": "bae-61b79927-74d1-54fc-a56c-a1da5f0f1640",
-          "dogs": [],
+          "_docID": "bae-ac6a3aa6-a819-5d00-944b-49598843d1cc",
+          "dogs": [
+            {
+              "_docID": "bae-1483115b-4085-534d-8db3-42dd826c9875"
+            }
+          ],
           "name": "Ada"
         }
       ]
@@ -17,30 +21,30 @@
     "data": {
       "User": [
         {
-          "_docID": "bae-61b79927-74d1-54fc-a56c-a1da5f0f1640"
+          "_docID": "bae-ac6a3aa6-a819-5d00-944b-49598843d1cc"
         }
       ]
     }
   },
   {
-    "request": "query { _commits(docID: \"bae-61b79927-74d1-54fc-a56c-a1da5f0f1640\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-ac6a3aa6-a819-5d00-944b-49598843d1cc\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreickglt6u5d2w4xudnzfmfnmgalndm2q3o6fmnincbdnemfpfdygmi",
-          "docID": "bae-61b79927-74d1-54fc-a56c-a1da5f0f1640",
+          "cid": "bafyreiatpaaarotkdt2xvweb5qhxhjjqylh2dvijjvk7orcbwucnlieaja",
+          "docID": "bae-ac6a3aa6-a819-5d00-944b-49598843d1cc",
           "fieldName": "name",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreieucaplnbvceriiq2phkgqjoepn32ysz7svucpfp5neyen65z325q",
-          "docID": "bae-61b79927-74d1-54fc-a56c-a1da5f0f1640",
+          "cid": "bafyreieakiny3kkelxg72725rmzwbugmgszeccfyinca4yvzz3qnn7twfq",
+          "docID": "bae-ac6a3aa6-a819-5d00-944b-49598843d1cc",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreickglt6u5d2w4xudnzfmfnmgalndm2q3o6fmnincbdnemfpfdygmi",
+              "cid": "bafyreiatpaaarotkdt2xvweb5qhxhjjqylh2dvijjvk7orcbwucnlieaja",
               "fieldName": "name"
             }
           ]
@@ -54,10 +58,14 @@
       "Dog": [
         {
           "_deleted": false,
-          "_docID": "bae-ae677315-65f5-5e54-b57a-e98adb0056f2",
+          "_docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
           "name": "Rex",
-          "owner": null,
-          "parent": null
+          "owner": {
+            "_docID": "bae-ac6a3aa6-a819-5d00-944b-49598843d1cc"
+          },
+          "parent": {
+            "_docID": "bae-1483115b-4085-534d-8db3-42dd826c9875"
+          }
         }
       ]
     }
@@ -67,30 +75,68 @@
     "data": {
       "Dog": [
         {
-          "_docID": "bae-ae677315-65f5-5e54-b57a-e98adb0056f2"
+          "_docID": "bae-1483115b-4085-534d-8db3-42dd826c9875"
         }
       ]
     }
   },
   {
-    "request": "query { _commits(docID: \"bae-ae677315-65f5-5e54-b57a-e98adb0056f2\") { cid docID height fieldName links { cid fieldName } } }",
+    "request": "query { _commits(docID: \"bae-1483115b-4085-534d-8db3-42dd826c9875\") { cid docID height fieldName links { cid fieldName } } }",
     "data": {
       "_commits": [
         {
-          "cid": "bafyreie243mmiocbvzcvqb4ujvbileeozshl6eq3zm7zy4kx4p5j2dlkry",
-          "docID": "bae-ae677315-65f5-5e54-b57a-e98adb0056f2",
+          "cid": "bafyreifgtilmk2v2ldzebgko5p6e2esn3iy4vrnhj4v2ad2va7ohj4uhgm",
+          "docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
+          "fieldName": "_ownerID",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreidklrigekpogh4aqji62n5xpjklupsmwxa6tjrrzn7ihmasdc2n7y",
+          "docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
+          "fieldName": "_parentID",
+          "height": 1,
+          "links": []
+        },
+        {
+          "cid": "bafyreihswoanoispqojn6yb2umvidgkjwjy3mumbcnncl7mab22zvkanqm",
+          "docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
           "fieldName": "name",
           "height": 1,
           "links": []
         },
         {
-          "cid": "bafyreihkeaz4sqtqjijyp2qmghyjex4xjkjgplb7hjcq4zqmxqqfmnsm24",
-          "docID": "bae-ae677315-65f5-5e54-b57a-e98adb0056f2",
+          "cid": "bafyreiarvneadjov235y4fegkke33k7mhwuylashuq2hsmphht2gbwcx7e",
+          "docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
+          "fieldName": "_C",
+          "height": 3,
+          "links": [
+            {
+              "cid": "bafyreifgtilmk2v2ldzebgko5p6e2esn3iy4vrnhj4v2ad2va7ohj4uhgm",
+              "fieldName": "_ownerID"
+            }
+          ]
+        },
+        {
+          "cid": "bafyreidlwgv4aks6q7mzzpaqikv2zt3v43k33lvcqmhibbnbu2jtzbayau",
+          "docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
+          "fieldName": "_C",
+          "height": 2,
+          "links": [
+            {
+              "cid": "bafyreidklrigekpogh4aqji62n5xpjklupsmwxa6tjrrzn7ihmasdc2n7y",
+              "fieldName": "_parentID"
+            }
+          ]
+        },
+        {
+          "cid": "bafyreicdf7k3eqyx2o5je4tkd7ih72crdx23y6n3mtu36qalzw422q3coa",
+          "docID": "bae-1483115b-4085-534d-8db3-42dd826c9875",
           "fieldName": "_C",
           "height": 1,
           "links": [
             {
-              "cid": "bafyreie243mmiocbvzcvqb4ujvbileeozshl6eq3zm7zy4kx4p5j2dlkry",
+              "cid": "bafyreihswoanoispqojn6yb2umvidgkjwjy3mumbcnncl7mab22zvkanqm",
               "fieldName": "name"
             }
           ]

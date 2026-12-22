@@ -47,9 +47,9 @@
 #              `@branchable` collection under the same policy, which Go
 #              registers by its collection ID; with the policy's text
 #              (policy.yaml) and what each identity saw.
-#   unique     two documents sharing the value of a unique index Go added over
-#              them, which the restored node could not build,
-#              so the converter must refuse it naming both; archived with the
+#   unique     three documents sharing the value of a unique index Go added over
+#              them, which the restored node could not build, so the converter
+#              must refuse it naming the first two once; archived with the
 #              refusal, and no store.car.
 
 set -euo pipefail
@@ -249,6 +249,25 @@ stop_node() {
 
 cli() { "$go_bin" client "$@" --url "127.0.0.1:$port"; }
 
+# graphql <request> <jq path>: the value at the path in the node's answer to the
+# request. An answer with errors, or none at the path, stops the script: a fill
+# that asked for a field the node does not know would otherwise carry on with
+# a fixture that lacks what it was made to hold.
+graphql() {
+    local answer value
+    answer="$(cli query "$1")"
+    if ! jq -e '.errors == null and .data != null' <<<"$answer" >/dev/null; then
+        echo "error: the node refused a fixture request: $1: $answer" >&2
+        return 1
+    fi
+    value="$(jq -r "$2" <<<"$answer")"
+    if [[ -z "$value" || "$value" == "null" ]]; then
+        echo "error: the node's answer to a fixture request has nothing at $2: $answer" >&2
+        return 1
+    fi
+    printf '%s\n' "$value"
+}
+
 fill() {
     local root="$1"
     cli collection add 'type User { name: String age: Int }' >/dev/null
@@ -416,13 +435,13 @@ fill_relations() {
 
 
     cli document add --collection-name User '{"name":"Ada"}' >/dev/null
-    local dog
-    read -r dog <<<"$(cli query 'mutation { add_Dog(input: {name: "Rex"}) { _docID } }' |
-        jq -r '.data.add_Dog[0]._docID')"
-    cli query 'mutation { update_Dog(filter: {}, input: {parent_id: "'"$dog"'"}) { _docID } }' >/dev/null
-    local user
-    read -r user <<<"$(cli query 'query { User { _docID } }' | jq -r '.data.User[0]._docID')"
-    cli query 'mutation { update_Dog(filter: {}, input: {owner_id: "'"$user"'"}) { _docID } }' >/dev/null
+    local dog user
+    dog="$(graphql 'mutation { add_Dog(input: {name: "Rex"}) { _docID } }' '.data.add_Dog[0]._docID')"
+    graphql 'mutation { update_Dog(filter: {}, input: {_parentID: "'"$dog"'"}) { _docID } }' \
+        '.data.update_Dog[0]._docID' >/dev/null
+    user="$(graphql 'query { User { _docID } }' '.data.User[0]._docID')"
+    graphql 'mutation { update_Dog(filter: {}, input: {_ownerID: "'"$user"'"}) { _docID } }' \
+        '.data.update_Dog[0]._docID' >/dev/null
 
     # What the Go node reported, which the Rust oracle compares against.
     cli collection describe > "$root/collections.json"
@@ -442,6 +461,10 @@ fill_migrated() {
         "$(printf '{"lenses":[{"path":"file://%s","arguments":{"dst":"body","value":"migrated"}}]}' "$lens_wasm")" \
         >/dev/null
 
+    # `Before` is written while the source version is active, so its commits
+    # name that version and a restored node migrates its values; `After` is
+    # written at the active one.
+    cli collection set-active "$v1" >/dev/null
     cli document add --collection-name Note '{"title":"Before"}' >/dev/null
     cli collection set-active "$v2" >/dev/null
     cli document add --collection-name Note '{"title":"After"}' >/dev/null
@@ -518,15 +541,17 @@ snapshot() {
     jq . <<<"$entries" > "$root/documents.json"
 }
 
-# Two documents sharing a value, and a unique index Go adds over them: Go
+# Three documents sharing a value, and a unique index Go adds over them: Go
 # records the index and its build over the existing documents ends without
-# refusing the shared value, so the store holds a unique index two documents
-# collide on, which the restored node could not build.
+# refusing the shared value, so the store holds a unique index the documents
+# collide on, which the restored node could not build. A third shares it so the
+# refusal's one clause per value is told from a clause per pair.
 fill_unique() {
     local root="$1"
     cli collection add 'type Dup { code: String n: Int }' >/dev/null
     cli document add --collection-name Dup '{"code":"X","n":1}' >/dev/null
     cli document add --collection-name Dup '{"code":"X","n":2}' >/dev/null
+    cli document add --collection-name Dup '{"code":"X","n":3}' >/dev/null
     cli index new --collection Dup --fields code --unique --name dup_code >/dev/null
     # The build runs after the command returns: wait until it has ended
     # (Go's action status 2 is errored, 3 completed), so the node is stopped
