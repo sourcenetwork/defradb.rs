@@ -13,8 +13,7 @@ mod one_to_one {
     mod with_transform;
 }
 mod generation {
-    mod activation;
-    mod follow_up;
+    mod cleanup;
     mod truncate;
 }
 mod sync {

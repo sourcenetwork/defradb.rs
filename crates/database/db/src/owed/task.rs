@@ -155,7 +155,7 @@ impl DB {
             crate::index::vector::pending::kind(),
             crate::database::action::view_outcome_drive(self),
             self.view_registration_drive(),
-            crate::sync_query::kind(),
+            Box::new(crate::view::sweep::ViewSweepDrive::default()),
         ]
     }
 

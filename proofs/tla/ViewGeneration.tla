@@ -105,7 +105,10 @@
 \*   crates/database/views/src/generation/record.rs  GenerationRecord, read_record (h/vg/)
 \*   crates/database/views/src/generation/build.rs   start_build, write_page, complete_build,
 \*                                                  fail_build, activate, abandon_build, truncate
-\*   planned: db::view::generation::sweep   sweep_generation
+\*   crates/database/views/src/generation/sweep.rs   sweep_page (the sweep: one page of rows of
+\*                                                  generations h/vg/ does not name, read validated)
+\*   crates/database/db/src/view/sweep.rs            ViewSweepDrive (the sweep as owed work: at open,
+\*                                                  on every maintenance sweep, after each switch)
 \*   planned: db::view::maintenance::drain  drain_view_notes
 EXTENDS Naturals, Integers, FiniteSets
 
@@ -837,6 +840,10 @@ SetStorage(d, st) ==
 Sweepable(g) == IF SweepGuard = "ServingAndBuilding" THEN g \notin Named(vg) ELSE g # vg.s
 
 \* The sweep range-deletes generation g's local keys, and its counters with them.
+\* The code removes them a bounded page per transaction, each page reading
+\* h/vg/ validated. That is this one step: a generation h/vg/ stops naming is
+\* never named again and nobody writes into it, so the pages before the last
+\* change nothing anyone can see.
 Sweep(g) ==
   \* A live generation nobody serves or builds.
   /\ status[g] = "live" /\ Sweepable(g)
