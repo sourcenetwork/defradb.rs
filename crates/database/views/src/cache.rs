@@ -43,7 +43,10 @@ pub async fn replace_single_groups(
 ) -> crate::Result<()> {
     let id = generation.id;
     generation::start_build(headstore, view, generation).await?;
-    crate::single::write_single_page(headstore, datastore, view, name, id, 0, groups).await?;
+    Box::pin(crate::single::write_single_page(
+        headstore, datastore, view, name, id, 0, groups,
+    ))
+    .await?;
     generation::complete_build(headstore, datastore, view, name, id).await
 }
 

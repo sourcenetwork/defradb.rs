@@ -63,7 +63,10 @@ pub async fn write_single_page(
         .iter()
         .flat_map(|group| group.rows.iter().cloned())
         .collect();
-    generation::write_page(headstore, datastore, view, name, generation, first, &rows).await?;
+    Box::pin(generation::write_page(
+        headstore, datastore, view, name, generation, first, &rows,
+    ))
+    .await?;
     let record = read_record(headstore, view).await?;
     let Some(building) = record.building.filter(|building| building.id == generation) else {
         return Ok(());
@@ -75,7 +78,7 @@ pub async fn write_single_page(
         .map(|serving| serving.id);
     let blockstore = headstore.sibling(Namespace::Blockstore);
     for group in groups {
-        write_group(
+        Box::pin(write_group(
             headstore,
             &blockstore,
             view,
@@ -83,7 +86,7 @@ pub async fn write_single_page(
             earlier,
             definition,
             group,
-        )
+        ))
         .await?;
     }
     Ok(())

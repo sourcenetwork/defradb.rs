@@ -50,14 +50,14 @@ impl crate::database::DB {
             });
         }
         let builds = Arc::new(builds);
-        self.start_builds(context.clone(), builds.clone()).await?;
+        Box::pin(self.start_builds(context.clone(), builds.clone())).await?;
         for build in builds.iter() {
-            if let Err(error) = self.fill_generation(build).await {
-                self.fail_generation(build).await;
+            if let Err(error) = Box::pin(self.fill_generation(build)).await {
+                Box::pin(self.fail_generation(build)).await;
                 return Err(error);
             }
         }
-        self.switch_builds(builds, actions).await
+        Box::pin(self.switch_builds(builds, actions)).await
     }
 
     async fn start_builds(
@@ -101,7 +101,7 @@ impl crate::database::DB {
     /// build's generation, a page per transaction. A page whose build was
     /// abandoned fails with why.
     async fn fill_generation(self: &Arc<Self>, build: &Build) -> Result<()> {
-        match self.view_output(&build.view).await? {
+        match Box::pin(self.view_output(&build.view)).await? {
             BuildOutput::Rows(rows) => self.fill_rows(build, Arc::new(rows)).await,
             BuildOutput::Groups(groups) => self.fill_groups(build, Arc::new(groups)).await,
         }
@@ -153,7 +153,7 @@ impl crate::database::DB {
                 let build = build.clone();
                 let page = page.clone();
                 Box::pin(async move {
-                    write_single_page(
+                    Box::pin(write_single_page(
                         &txn.headstore()?,
                         &txn.datastore()?,
                         build.view.root_id,
@@ -161,7 +161,7 @@ impl crate::database::DB {
                         build.generation,
                         first,
                         &groups[page],
-                    )
+                    ))
                     .await?;
                     Ok::<_, Error>(())
                 })
@@ -177,13 +177,13 @@ impl crate::database::DB {
         let output = async {
             let collections = self.get_all_collection_versions_with_txn(&txn).await?;
             let registered = super::ops::registered_version_ids(&txn).await?;
-            self.build_output(
+            Box::pin(self.build_output(
                 &txn,
                 view,
                 &collections,
                 &registered,
                 self.lens_store().clone(),
-            )
+            ))
             .await
         }
         .await;
