@@ -55,6 +55,7 @@ impl DbTransactionRegistry {
                                 commit.landed();
                             }
                             db.after_patch(patched, commit).await;
+                            db.build_owed_views().await;
                         })
                     })))?;
                     Ok(())

@@ -126,10 +126,18 @@ pub async fn fail_build(
 
 /// Abandons the running build of the view, if any, with nothing started in
 /// its place: an activation of the definition already served, or a change
-/// of the view's storage to `OnDemand`, which also clears the truncated mark.
-pub async fn abandon_build(headstore: &NamespaceView, view: u32, on_demand: bool) -> Result<()> {
+/// of the view's storage to `OnDemand`. A change to `OnDemand` also clears the
+/// truncated mark and stops serving the stored output, whose rows it removes,
+/// so a later change back to a stored mode builds the view again.
+pub async fn abandon_build(
+    headstore: &NamespaceView,
+    datastore: &NamespaceView,
+    view: u32,
+    on_demand: bool,
+) -> Result<()> {
     let mut record = read_record(headstore, view).await?;
-    let unchanged = record.building.is_none() && !(on_demand && record.truncated);
+    let unchanged =
+        record.building.is_none() && !(on_demand && (record.truncated || record.serving.is_some()));
     if unchanged {
         return Ok(());
     }
@@ -137,6 +145,9 @@ pub async fn abandon_build(headstore: &NamespaceView, view: u32, on_demand: bool
     if on_demand {
         record.truncated = false;
         record.truncated_on_demand = false;
+        if let Some(served) = record.serving.take() {
+            delete_generation_rows(headstore, datastore, view, served.id).await?;
+        }
     }
     write_record(headstore, view, &record).await
 }
@@ -144,11 +155,12 @@ pub async fn abandon_build(headstore: &NamespaceView, view: u32, on_demand: bool
 /// An activation of the view's definition `version_id`, stored as `storage`:
 /// a running build of another definition is abandoned, and the latest
 /// activation wins (`defra.view.generation.latest_wins`); a version stored
-/// `OnDemand` also clears the truncated mark, as its queries run live
-/// (`defra.view.generation.activation_storage`). The build the activation
-/// owes is started by its caller.
+/// `OnDemand` also clears the truncated mark and stops serving the stored
+/// output, as its queries run live (`defra.view.generation.activation_storage`).
+/// The build the activation owes, [`owes_build`], starts after its commit.
 pub async fn activate(
     headstore: &NamespaceView,
+    datastore: &NamespaceView,
     view: u32,
     version_id: &str,
     storage: schema::ViewStorage,
@@ -158,18 +170,37 @@ pub async fn activate(
         .building
         .as_ref()
         .is_some_and(|building| building.version_id != version_id || !storage.is_stored());
-    let clears_mark = !storage.is_stored() && record.truncated;
-    if !abandons && !clears_mark {
+    let live = !storage.is_stored() && (record.truncated || record.serving.is_some());
+    if !abandons && !live {
         return Ok(());
     }
     if abandons {
         record.building = None;
     }
-    if clears_mark {
+    if live {
         record.truncated = false;
         record.truncated_on_demand = false;
+        if let Some(served) = record.serving.take() {
+            delete_generation_rows(headstore, datastore, view, served.id).await?;
+        }
     }
     write_record(headstore, view, &record).await
+}
+
+/// Whether a stored view whose active definition is `version_id` owes a
+/// build: none runs, and it serves no output of that definition, or it was
+/// truncated while stored `OnDemand` (`defra.view.generation.activation`,
+/// `defra.view.settings.storage.change`). After a restart, a build the record
+/// names as running is owed too, as nothing runs it any more.
+pub fn owes_build(record: &GenerationRecord, version_id: &str, after_restart: bool) -> bool {
+    if record.building.is_some() {
+        return after_restart;
+    }
+    record.truncated_on_demand
+        || record
+            .serving
+            .as_ref()
+            .is_none_or(|serving| serving.version_id != version_id)
 }
 
 /// Truncates the view: it serves `generation`, new and empty, at once, is
