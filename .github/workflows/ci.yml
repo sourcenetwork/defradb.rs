@@ -63,21 +63,244 @@ env:
 # merge-queue run ejects the pull request before that retry, so merge-queue
 # runs take on-demand instances.
 jobs:
-  # A pull request run that starts runner-billed jobs (a ci: label, or a
-  # batch's branch) waits until a maintainer approves it in the ci-approval
-  # environment, a fork's included: GitHub's own fork approval may already have
-  # been given for an earlier push, and a label added later starts RunsOn jobs
-  # running the fork's code. A single pull request runs only jobs on GitHub's
-  # hosted runners, so it starts at once, as does one below the top of its
-  # stack, which runs no suite whatever its labels (ci-scope's `lower`). Main
-  # and the queue never wait here.
+  # Work out which queue-only jobs a pull request's diff needs, so that run
+  # starts them instead of the merge queue ejecting the pull request for them
+  # later. The jobs come from the paths below and join the pull request's own
+  # ci:<job> labels in ci-scope, in this run only. Nothing is written to the
+  # pull request: a label added with GITHUB_TOKEN starts no workflow, is removed
+  # by queue-failure-labels.yml on the first green run, and goes stale when the
+  # diff changes. Every event (labeled and unlabeled too) recomputes the same
+  # answer from the diff, which keeps a run that cancels an earlier one running
+  # the jobs the earlier one would have run.
+  # Only the top of a stack answers: its diff against the default branch holds
+  # every member below it, and a lower member runs no suite anyway.
+  path-labels:
+    name: Label queue jobs from paths
+    if: github.event_name == 'pull_request'
+    # A failure here must never bypass approval or block CI scope: it is only
+    # an optimisation over the labels a pull request already carries.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      labels: ${{ steps.decide.outputs.labels }}
+      has_labels: ${{ steps.decide.outputs.has_labels }}
+      status: ${{ steps.decide.outputs.status }}
+    steps:
+      - id: decide
+        uses: actions/github-script@v9
+        with:
+          retries: 3
+          script: |
+            const pr = context.payload.pull_request;
+            const stack = pr.stack;
+            // Only the top of a stack runs CI: its whole diff against the default
+            // branch decides the jobs, and a lower member needs none.
+            if (stack && stack.position < stack.size) {
+              core.info(`#${pr.number}: stack #${stack.number} pos ${stack.position}/${stack.size}, below the top, needs no job`);
+              core.setOutput('labels', '[]');
+              core.setOutput('has_labels', 'false');
+              core.setOutput('status', 'ok');
+              return;
+            }
+            // The crates the jobs below build, from the Cargo.toml files: the path
+            // dependencies (and the [patch] path, vendor/pinc) of the crates a job names
+            // with -p, with the optional ones its feature flags switch on. A test
+            // derives the same lists and fails when one drifts.
+            const featureChecked = [
+              'crates/building-blocks/car', 'crates/building-blocks/chunk-split', 'crates/building-blocks/crdt',
+              'crates/building-blocks/document', 'crates/building-blocks/identity',
+              'crates/building-blocks/inputs', 'crates/building-blocks/net', 'crates/building-blocks/orbis',
+              'crates/building-blocks/telemetry', 'crates/building-blocks/zanzibar', 'crates/database/db',
+              'crates/database/kms', 'crates/database/p2p', 'crates/database/pg-compat', 'crates/database/pinc',
+              'crates/database/replication-filter', 'crates/engine/acp', 'crates/engine/blockstore',
+              'crates/engine/datastore', 'crates/engine/query', 'crates/engine/storage', 'crates/engine/vera',
+              'crates/engine/vera-delegation', 'crates/engine/vera-embedded', 'crates/entry-points/cli',
+              'crates/entry-points/defra-node', 'crates/entry-points/ffi', 'crates/foundation/crypto',
+              'crates/foundation/cursor', 'crates/foundation/defra-core', 'crates/foundation/defra-version',
+              'crates/foundation/edge', 'crates/foundation/events', 'crates/foundation/keyring',
+              'crates/foundation/lens', 'crates/foundation/pieces', 'crates/foundation/prolly',
+              'crates/foundation/schema', 'crates/foundation/workers', 'crates/surfaces/http',
+              'crates/surfaces/p2p-adapter', 'vendor/pinc',
+            ];
+            const featureTested = [
+              'crates/building-blocks/car', 'crates/building-blocks/chunk-split', 'crates/building-blocks/crdt',
+              'crates/building-blocks/document', 'crates/building-blocks/identity',
+              'crates/building-blocks/inputs', 'crates/building-blocks/net', 'crates/building-blocks/telemetry',
+              'crates/building-blocks/zanzibar', 'crates/database/db', 'crates/database/kms',
+              'crates/database/p2p', 'crates/database/pg-compat', 'crates/database/pinc',
+              'crates/database/replication-filter', 'crates/engine/acp', 'crates/engine/blockstore',
+              'crates/engine/datastore', 'crates/engine/query', 'crates/engine/storage', 'crates/engine/vera',
+              'crates/engine/vera-delegation', 'crates/engine/vera-embedded', 'crates/entry-points/cli',
+              'crates/entry-points/defra-node', 'crates/entry-points/ffi', 'crates/foundation/crypto',
+              'crates/foundation/cursor', 'crates/foundation/defra-core', 'crates/foundation/defra-version',
+              'crates/foundation/edge', 'crates/foundation/events', 'crates/foundation/keyring',
+              'crates/foundation/lens', 'crates/foundation/pieces', 'crates/foundation/prolly',
+              'crates/foundation/schema', 'crates/foundation/workers', 'crates/surfaces/http',
+              'crates/surfaces/p2p-adapter', 'vendor/pinc',
+            ];
+            const wasmBuilt = [
+              'crates/building-blocks/car', 'crates/building-blocks/chunk-split', 'crates/building-blocks/crdt',
+              'crates/building-blocks/document', 'crates/building-blocks/identity',
+              'crates/building-blocks/inputs', 'crates/building-blocks/telemetry',
+              'crates/building-blocks/zanzibar', 'crates/database/db', 'crates/database/kms',
+              'crates/engine/acp', 'crates/engine/blockstore', 'crates/engine/datastore', 'crates/engine/query',
+              'crates/engine/storage', 'crates/engine/vera', 'crates/engine/vera-delegation',
+              'crates/foundation/crypto', 'crates/foundation/cursor', 'crates/foundation/defra-core',
+              'crates/foundation/edge', 'crates/foundation/events', 'crates/foundation/lens',
+              'crates/foundation/pieces', 'crates/foundation/prolly', 'crates/foundation/schema',
+              'crates/foundation/workers', 'crates/surfaces/wasm', 'tools/perf',
+            ];
+            const inDirs = (dirs) => ({ test: (path) => dirs.some((dir) => path.startsWith(`${dir}/`)) });
+            // Workspace code: library crates, the vendored pinc, the proofs, the
+            // test and tooling crates queue jobs build, and the root manifests. The
+            // README of crates/ and of each level is documentation only the prose
+            // test (an `always` rule) reads.
+            const workspaceCode = /^(?:crates\/(?!(?:[^/]+\/)?README\.md$)|vendor\/|proofs\/)|^tools\/(?:integration-test|defra-harness|lens-host|ffi-test|lenses|go-convert|perf)\/|^Cargo\.(?:toml|lock)$/;
+            // Each path requests the queue-only job(s) that build or test it, by
+            // the ci:<job> label ci-scope reads. Rules are broad on purpose: a
+            // crate a job builds whole matches as a directory, and asking for a
+            // job too many costs a run where asking for one too few costs a
+            // queue ejection. minimal-ffi is part of ci:feature-checks. The
+            // scripts, actions and tool configs the jobs run (.github/scripts,
+            // .github/actions, .config/, justfile) request nothing, to keep a pull
+            // request that only edits them cheap: Format and scripts runs their
+            // own tests on every pull request.
+            const rules = [
+              // Testo scenarios run under every client in the queue. Most scenarios
+              // that restrict `client_types` exclude go-http, and a few run only
+              // in-process, which a pull request runs only for ci:testo-in-process.
+              [/^tools\/integration-test\/tests\/testo\//, ['ci:testo-in-process', 'ci:testo-go-http', 'ci:testo-cli', 'ci:testo-rust-http']],
+              [/^tools\/integration-test\/go-action-gate\//, ['ci:testo-go-http']],
+              [/^\.github\/testo\/divergences\.txt$/, ['ci:testo-go-http']],
+              [/^\.github\/testo\/known-failures\/go-http\.txt$/, ['ci:testo-go-http']],
+              [/^\.github\/testo\/known-failures\/cli\.txt$/, ['ci:testo-cli']],
+              [/^\.github\/testo\/known-failures\/rust-http\.txt$/, ['ci:testo-rust-http']],
+              [/^\.github\/testo\/known-failures\/legacy\.txt$/, ['ci:testo-legacy']],
+              [/^\.github\/testo\/known-failures\/in-process(?:-secondary-index)?\.txt$/, ['ci:testo-in-process']],
+              // The shared harness runs every testo lane and the legacy tests.
+              [/^tools\/integration-test\/(?:src\/|Cargo\.toml$)/, ['ci:testo-in-process', 'ci:testo-go-http', 'ci:testo-cli', 'ci:testo-rust-http', 'ci:testo-legacy', 'ci:integration', 'ci:feature-tests']],
+              // Legacy tests, the harness they share and the fixtures they read.
+              [/^tools\/integration-test\/tests\/legacy\/(?!http_contract\.rs$|issue1194_repro\.rs$)/, ['ci:integration']],
+              [/^tools\/integration-test\/tests\/legacy\/main\.rs$/, ['ci:testo-legacy']],
+              [/^tools\/integration-test\/tests\/legacy\/(?:http_contract|issue1194_repro)\.rs$/, ['ci:testo-legacy']],
+              [/^tools\/integration-test\/tests\/vera\//, ['ci:feature-tests']],
+              [/^tools\/integration-test\/tests\/testo\/node\/purge\.rs$/, ['ci:feature-tests']],
+              [/^tools\/integration-test\/test-lenses\//, ['ci:integration']],
+              [/^tools\/defra-harness\//, ['ci:testo-in-process', 'ci:testo-go-http', 'ci:testo-cli', 'ci:testo-rust-http', 'ci:testo-legacy', 'ci:integration', 'ci:feature-tests']],
+              [/^crates\/database\/p2p\/testdata\//, ['ci:integration']],
+              // Go converter, the lens modules every testo lane and its fixtures
+              // build, and the Go pin the Go binaries are built from.
+              [/^tools\/go-convert\//, ['ci:go-convert']],
+              [/^tools\/lenses\//, ['ci:go-convert', 'ci:testo-in-process', 'ci:testo-go-http', 'ci:testo-cli', 'ci:testo-rust-http', 'ci:testo-legacy']],
+              [/^crates\/foundation\/defra-version\/src\/lib\.rs$/, ['ci:go-convert', 'ci:integration', 'ci:testo-go-http', 'ci:testo-legacy']],
+              // What each job builds, from the crates' own manifests (the lists above).
+              [inDirs(featureChecked), ['ci:feature-checks']],
+              [inDirs(featureTested), ['ci:feature-tests']],
+              [inDirs(wasmBuilt), ['ci:wasm']],
+              // Lean and conformance: every proofs file is an input of both jobs
+              // (the conformance lib's prose test, which both run, reads every
+              // tracked file under proofs/); the sources it reads are the
+              // `always` rules below.
+              [/^proofs\//, ['ci:lean', 'ci:conformance']],
+              // Nuclei io backends and the receive-buffer switch.
+              [/^crates\/building-blocks\/net\//, ['ci:io-variants']],
+              [/^crates\/foundation\/edge\//, ['ci:io-variants']],
+              [/^crates\/entry-points\/cli\/src\/main\.rs$/, ['ci:io-variants']],
+            ];
+            // The conformance lib's prose test (proofs/src/anchor/prose.rs) reads
+            // every tracked file under crates/ and tools/ and SURVEY.md, and the
+            // lean and conformance jobs compile the vendored pinc.
+            const always = [
+              [/^(?:crates|tools)\/|^SURVEY\.md$|^vendor\/pinc\//, ['ci:lean', 'ci:conformance']],
+            ];
+            // Every queue-only job: what an unknown or unbounded diff requests.
+            const every = [...new Set([...rules, ...always].flatMap(([, labels]) => labels))].sort();
+            // A stack top answers for every pull request below it, so it reads
+            // the whole stack's diff against main; the compare lists at most 300
+            // files. A single pull request's file list caps at 3000.
+            let files = [];
+            // The compare's file list is optional in its response; without it the
+            // diff is unknown, which counts as a list too large to read.
+            let complete = true;
+            try {
+              if (stack) {
+                const listing = (await github.rest.repos.compareCommitsWithBasehead({
+                  ...context.repo, basehead: `${pr.base.repo.default_branch}...${pr.head.sha}`, per_page: 300,
+                })).data.files;
+                complete = Array.isArray(listing);
+                files = listing ?? [];
+              } else {
+                files = await github.paginate(github.rest.pulls.listFiles, {
+                  ...context.repo, pull_number: pr.number, per_page: 100,
+                });
+              }
+            } catch (error) {
+              // The jobs the diff needs are unknown, which counts like a list too
+              // large to read: every job is requested, and `status` also tells the
+              // approval gate to ask rather than assume none.
+              core.warning(`#${pr.number}: could not read changed files: ${error.message}`);
+              await core.summary
+                .addHeading('Queue-only jobs this diff needs', 3)
+                .addRaw(`${every.map((label) => `\`${label}\``).join(', ')} (the changed files could not be read, so every job is requested)`, true)
+                .write();
+              core.setOutput('labels', JSON.stringify(every));
+              core.setOutput('has_labels', 'true');
+              core.setOutput('status', 'failed');
+              return;
+            }
+            const paths = files.flatMap((file) => [file.filename, file.previous_filename].filter(Boolean));
+            const truncated = !complete || files.length >= (stack ? 300 : 3000);
+            // A path in workspace code that no rule names requests every job: a
+            // crate added or moved without a rule must over-request, never
+            // under-request. Paths outside it (docs, other workflows) request
+            // nothing unless a rule names them. The `always` rules add to what a
+            // path's own rules request and do not count as naming it.
+            const needs = (path) => {
+              const named = rules.filter(([pattern]) => pattern.test(path)).flatMap(([, labels]) => labels);
+              const added = always.filter(([pattern]) => pattern.test(path)).flatMap(([, labels]) => labels);
+              return named.length || !workspaceCode.test(path) ? [...named, ...added] : every;
+            };
+            const wanted = truncated
+              ? every
+              : [...new Set(paths.flatMap(needs))].sort();
+            core.info(`#${pr.number}: ${files.length} changed files${truncated ? ' (possibly truncated)' : ''} -> ${wanted.join(', ') || 'no label'}`);
+            await core.summary
+              .addHeading('Queue-only jobs this diff needs', 3)
+              .addRaw(wanted.length
+                ? `${wanted.map((label) => `\`${label}\``).join(', ')}${truncated ? ' (the file list is at its cap, so every job is requested)' : ''}`
+                : 'None.', true)
+              .write();
+            core.setOutput('labels', JSON.stringify(wanted));
+            core.setOutput('has_labels', wanted.length ? 'true' : 'false');
+            core.setOutput('status', 'ok');
+
+  # A pull request run that starts runner-billed jobs (a ci: label, a job a
+  # path needs, or a batch's branch) waits until a maintainer approves it in the
+  # ci-approval environment, a fork's included: GitHub's own fork approval may
+  # already have been given for an earlier push, and a label added later starts
+  # RunsOn jobs running the fork's code. A single pull request runs only jobs
+  # on GitHub's hosted runners, so it starts at once, as does one below the top
+  # of its stack, which runs no suite whatever its labels (ci-scope's `lower`).
+  # Main and the queue never wait here.
   approval:
     name: Approve run
+    needs: path-labels
+    # !cancelled() rather than success(): the gate must still decide when
+    # path-labels failed. It fails closed: any state but a finished read
+    # (`status` ok) asks for approval, since the jobs the diff needs are then
+    # unknown, and native-consumer's own gate yields to this one for exactly
+    # those paths and would otherwise be stranded with no approval to wait on.
     if: >-
+      !cancelled() &&
       github.event_name == 'pull_request' &&
       (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size) &&
       (startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') ||
-      contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:'))
+      contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:') ||
+      needs.path-labels.outputs.status != 'ok' ||
+      needs.path-labels.outputs.has_labels == 'true')
     runs-on: ubuntu-latest
     environment: ci-approval
     steps:
@@ -202,7 +425,7 @@ jobs:
 
   ci-scope:
     name: CI scope
-    needs: approval
+    needs: [approval, path-labels]
     if: ${{ !cancelled() && needs.approval.result != 'failure' }}
     runs-on: ubuntu-latest
     # In the queue it reads the head pull request's checks and runs.
@@ -234,6 +457,7 @@ jobs:
         uses: actions/github-script@v9
         env:
           COMPILER_CACHE: ${{ vars.COMPILER_CACHE }}
+          PATH_LABELS: ${{ needs.path-labels.outputs.labels }}
         with:
           retries: 3
           script: |
@@ -249,8 +473,19 @@ jobs:
             // only the builds it needs; ci:fast runs the fast checks on a single pull
             // request; ci:full runs the whole suite, heavy jobs included.
             // queue-failure-labels.yml adds the label of each job that ejected the
-            // pull request from the queue.
-            const labels = pr && !lower ? context.payload.pull_request.labels.map((l) => l.name) : [];
+            // pull request from the queue. path-labels works out the jobs the diff
+            // needs; its labels write nothing to the pull request (a label added
+            // with GITHUB_TOKEN starts no workflow), so they are read here from the
+            // job's output and last for this run only.
+            let pathLabels = [];
+            try {
+              pathLabels = JSON.parse(process.env.PATH_LABELS || '[]');
+            } catch (error) {
+              core.warning(`path-labels: unreadable labels: ${error.message}`);
+            }
+            const labels = pr && !lower
+              ? [...new Set([...context.payload.pull_request.labels.map((l) => l.name), ...pathLabels])]
+              : [];
             // A pull request runs Merge gate's own review checks and the cheap hosted
             // checks every pull request gets, plus the jobs its ci:<job> labels name.
             // The merge queue runs the suite for it, once per stack; ci:full brings it
@@ -394,13 +629,18 @@ jobs:
             // A pull request runs testo through the in-process client, plain and
             // with every field indexed (the secondary-index multiplier), so a green
             // pull request has run the scenarios; the queue runs every client. A
-            // single pull request labelled for a client runs that client alone. The
+            // single pull request labelled for a client runs that client alone;
+            // ci:testo-in-process asks for the two in-process lanes, which a
+            // single pull request otherwise never runs. The
             // lanes a run does not ask for are named anyway: `include` must hold an
             // entry, and a job whose `if` is false never starts one.
             const indexedClient = 'in-process-secondary-index';
             const extraClients = ['rust-http', 'go-http', 'cli', 'legacy'].filter((client) => want(`testo-${client}`));
-            const testo = full || extraClients.length > 0;
-            const testoClients = full || !testo ? ['in-process', indexedClient, ...extraClients] : extraClients;
+            const inProcess = want('testo-in-process');
+            const testo = full || inProcess || extraClients.length > 0;
+            const testoClients = full || !testo
+              ? ['in-process', indexedClient, ...extraClients]
+              : [...(inProcess ? ['in-process', indexedClient] : []), ...extraClients];
             core.setOutput('testo_clients', testoClients.join(','));
             core.setOutput('testo_matrix', JSON.stringify({
               include: testoClients.map((client) => client === indexedClient
@@ -483,7 +723,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2.2.0
         with:
           bun-version: 1.3.6
-      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts ./.github/scripts/perf-pr.test.ts ./.github/scripts/cancel-pr-ci.test.ts ./.github/scripts/cargo-deps-prune.test.ts
+      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts ./.github/scripts/perf-pr.test.ts ./.github/scripts/cancel-pr-ci.test.ts ./.github/scripts/cargo-deps-prune.test.ts ./.github/scripts/path-labels.test.ts ./.github/scripts/cargo-closure.test.ts
       - run: python3 .github/scripts/test-ci-timings.py
       - run: python3 .github/scripts/test-kache-promote.py
       - run: cargo fmt --all -- --check

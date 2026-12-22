@@ -498,7 +498,7 @@ reads describes the change.
 
 - While developing, run the areas the change touches through one client, `DEFRA_CLIENT=in-process`.
   A single PR runs no testo job; `ci:full` or the queue runs every client, and a `ci:testo-<client>`
-  label (`rust-http`, `go-http`, `cli`, `legacy`) runs one on the PR (the "On the pull request"
+  label (`in-process`, `rust-http`, `go-http`, `cli`, `legacy`) runs one on the PR (the "On the pull request"
   section). *Common Commands* has the command lines.
 - If you pin `CARGO_TARGET_DIR`, give each tree you compare its own: test binaries share their names, so
   a shared dir runs the last build's code in both and a "fix" run silently tests the base.
@@ -519,8 +519,8 @@ an item that could not be checked says so in the PR body.
 - A new auth or trust check covers every path that reaches the same decision and ships a denial test.
 - Where Go is the reference, an error's text and code match Go through every client a user reaches
   (in-process, rust-http, cli) and the Go reference itself (`go-http`). `ci:full` and the queue run every
-  client; a `ci:testo-<client>` label (`rust-http`, `go-http`, `cli`, `legacy`) runs one on the PR, and
-  `in-process` runs under `ci:full` or in the queue. A change that records a deliberate divergence is
+  client; a `ci:testo-<client>` label (`rust-http`, `go-http`, `cli`, `legacy`) runs one on the PR,
+  and `ci:testo-in-process` runs the two in-process lanes. A change that records a deliberate divergence is
   exempt (section 10).
 - Beyond section 8's bounds, a map, queue or cache a peer or a client can grow has an eviction rule, a
   counter, and a test that fills it.
@@ -763,18 +763,27 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   the Vera provider, its `vera` test binary or the native consumer driver: that
   PR keeps `Native ACP consumer`, since its live cases run in no other workflow
   and the queue takes only `create_gate` from that binary.
+- **Path-derived jobs:** the `Label queue jobs from paths` job reads the diff
+  (the whole stack's, on the top of a stack) and runs the queue-only jobs whose
+  code it touches, as if the PR carried their `ci:<job>` label for that run.
+  It writes no label to the PR: the jobs show in its job summary, and a
+  `ci:<job>` label you add yourself still persists. The path rules live in that
+  job's script in `ci.yml`, and a bun test checks them against the crates the
+  jobs build, worked out from the Cargo.toml files and the jobs' cargo flags.
+  A path in workspace code that no rule names (a new crate, say) requests every
+  queue-only job, so a missing rule over-requests; add a rule to narrow it.
 - **Labels add jobs:** `ci:full` runs everything, the quick benchmark and the
   native consumer included. `ci:fast` adds the fast checks (`Lint (default)`,
   `Dependency checks`, `Docs`, `OpenAPI`) to a single PR, through the same
   `ci:` approval; the suite stays in the queue. `ci:<job>` runs only the named
   queue job, with the builds it needs (integration binaries, the Go binary), and
-  leaves the PR single otherwise: no fast checks, unit tests, in-process testo,
-  benchmark or native consumer. Every pull request still runs `Format and
-  scripts`, `C API compatibility` and `CAR format check`. `ci:unit-test` runs
-  the Linux unit tests alone; `ci:macos` runs the macOS unit tests.
-  `cache:kache` compiles the PR's Linux jobs through kache instead of sccache
-  (the `COMPILER_CACHE` repository variable switches every run); it adds no
-  jobs, so it leaves a single PR single.
+  leaves the PR single otherwise: no fast checks, unit tests, in-process testo
+  (`ci:testo-in-process` adds it), benchmark or native consumer. Every pull
+  request still runs `Format and scripts`, `C API compatibility` and `CAR
+  format check`. `ci:unit-test` runs the Linux unit tests alone; `ci:macos` runs
+  the macOS unit tests. `cache:kache` compiles the PR's Linux jobs through kache
+  instead of sccache (the `COMPILER_CACHE` repository variable switches every
+  run); it adds no jobs, so it leaves a single PR single.
 - **Only the top of a stack runs CI.** A PR below the top of its stack runs as
   a single PR whatever its labels, on every push and label event: the single
   PR's own checks, no suite, no quick benchmark, no native consumer, no macOS
@@ -788,12 +797,20 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   phase. Each extra PR costs its own review, CI run, title check and stack link.
 - **A run that bills runners waits for a maintainer.** A single PR's CI runs
   only on GitHub's hosted runners and starts at once. A PR with a `ci:` label
-  (`ci:fast` included), or a batch's branch, starts CI only once a member of
+  (`ci:fast` included), a diff that needs a queue-only job (see Path-derived
+  jobs), or a batch's branch, starts CI only once a member of
   `database-team` or `database-rust-team` approves its `ci-approval`
   environment ("Review deployments" on the CI run). That one click also starts
   CI (macOS), the quick benchmark and the native consumer, which wait on it.
-  The native consumer qualifying a single PR (one that changes the Vera
-  provider) waits on its own `ci-approval` deployment instead. A fork's PR
+  A single PR whose only native-consumer-relevant changes are the consumer's
+  own files and touches no path `Label queue jobs from paths` labels (anything
+  under `crates/`, `tools/`, `vendor/` or `proofs/`, `SURVEY.md`, the root
+  `Cargo.toml` and `Cargo.lock`, and the testo known-failure and divergence
+  lists) waits on its own `ci-approval` deployment instead; any such path in
+  the diff takes CI's single approval, which
+  `Label queue jobs from paths` asks for, and that job asks for it whenever
+  it cannot read the diff (and then requests every job). A workspace path no
+  rule names asks for every job. A fork's PR
   waits there too, whatever GitHub's own fork approval said, and its CI
   (macOS), quick benchmark and native consumer each wait on a `ci-approval`
   deployment of their own, since a fork's read-only token cannot restart them.
@@ -865,10 +882,10 @@ each PR still merges on its own.
 - A failed run ejects the stack. Find the PR that broke it by testing prefixes
   of the stack locally, or by taking the PRs above a PR out of the stack so that
   PR is the top, then putting a `ci:<job>` label on it (or `ci:full` when the
-  failed job has no label: Code shape, Wizard and in-process Testo run only
-  under `ci:full`; Unit tests takes `ci:unit-test`). Fix it in that PR with a
-  new commit and merge it up the stack, or take the PR out of the stack (it
-  stays open), and queue it again.
+  failed job has no label: Code shape and Wizard run only under `ci:full`;
+  Unit tests takes `ci:unit-test` and in-process Testo `ci:testo-in-process`).
+  Fix it in that PR with a new commit and merge it up the stack, or take the PR
+  out of the stack (it stays open), and queue it again.
 - A queued PR's branch can't be pushed: dequeue the stack first. A PR from a
   fork can't be stacked; it goes through the queue on its own.
 

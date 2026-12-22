@@ -51,6 +51,7 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.decide.outputs.run }}
+      ci_approval: ${{ steps.decide.outputs.ci_approval }}
     steps:
       - id: decide
         uses: actions/github-script@v9
@@ -137,13 +138,26 @@ jobs:
               || names.some((file) => !irrelevant(file) && (!single || provider(file)));
             core.info(`${files.length} changed files; single=${single} run=${run}`);
             core.setOutput('run', run ? 'true' : 'false');
+            // ci.yml's path-labels asks for queue-only jobs for every path matching
+            // this pattern (a test checks the two agree over every tracked file), so
+            // CI's own approval already covers this run, even when the run is here
+            // for the workflow's own files too. A second gate here would ask a
+            // maintainer to approve the same run twice.
+            const pathLabelled = /^(?:crates|tools|vendor|proofs)\/|^SURVEY\.md$|^Cargo\.(?:toml|lock)$|^\.github\/testo\/(?:divergences\.txt|known-failures\/(?:go-http|cli|rust-http|legacy|in-process(?:-secondary-index)?)\.txt)$/;
+            const askedOfCi = files.length >= (stack ? 300 : 3000)
+              || names.some((file) => pathLabelled.test(file));
+            core.setOutput('ci_approval', run && single && askedOfCi ? 'true' : 'false');
 
   # A pull request run that would qualify waits for CI's approval (ci-approved.yml).
-  # A single pull request's CI run asks for none, so it waits on its own. The
-  # test repeats ci.yml's `approval` condition rather than reading the scope, so
-  # a failed scope leaves the two in step; it repeats the scope's stack check
-  # too, so a lower pull request never waits or qualifies even then. A fork's run
-  # waits on its own gate (ci-approved.yml).
+  # A single pull request's CI run asks for none unless a ci: label, a batch's
+  # branch or a path that needs a queue-only job (ci.yml's path-labels, which
+  # the scope's `ci_approval` mirrors) does, so otherwise it waits on its own.
+  # CI's gate fails closed when path-labels cannot read the diff, so a pull
+  # request that yields here always has an approval to wait on.
+  # The test repeats ci.yml's `approval` condition rather than reading the
+  # scope, so a failed scope leaves the two in step; it repeats the scope's
+  # stack check too, so a lower pull request never waits or qualifies even
+  # then. A fork's run waits on its own gate (ci-approved.yml).
   approval:
     name: Wait for CI approval
     needs: scope
@@ -156,7 +170,8 @@ jobs:
     with:
       gate: >-
         ${{ !startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') &&
-        !contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:') }}
+        !contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:') &&
+        needs.scope.outputs.ci_approval != 'true' }}
 
   native-consumer:
     # One name for both nightly legs: a skipped job shows a matrix expression in its
