@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use regolith::sync::Notify;
+use regolith::sync::{Notify, OnceCell};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::background_tasks::BackgroundTasks;
@@ -125,6 +125,7 @@ where
         compiled_queries: _,
         compiled_query_cache_bytes: _,
         compiled_query_sharing: _,
+        compiled_query_gate: _,
         replication_filter,
         index_build_gate,
         action_start_gate,
@@ -786,6 +787,7 @@ where
         wipe_target: extras.wipe_target,
         shutdown_started: AtomicBool::new(false),
         shutdown_finished: AtomicBool::new(false),
+        shutdown_failure: OnceCell::new(),
         shutdown_notify: Notify::new(),
         #[cfg(feature = "otel")]
         telemetry: crate::single_slot(extras.telemetry),

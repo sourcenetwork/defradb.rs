@@ -304,6 +304,7 @@ impl AutoCommitMutator {
                 ))
             })?;
             let index_manager = index_manager
+                .over_collection(&collection)
                 .with_vector_caches(self.db.vector_codes())
                 .with_drains(Some(&self.db.owed.requests));
             let existed = collection
@@ -541,6 +542,7 @@ impl AutoCommitMutator {
                 query::error::QueryError::execution(format!("failed to create index manager: {e}"))
             })?;
             let index_manager = index_manager
+                .over_collection(&collection)
                 .with_vector_caches(self.db.vector_codes())
                 .with_drains(Some(&self.db.owed.requests));
             let mut results = Vec::with_capacity(attempt.doc_ids.len());

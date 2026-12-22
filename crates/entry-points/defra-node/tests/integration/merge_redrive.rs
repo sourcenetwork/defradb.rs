@@ -15,7 +15,9 @@ use db::merge::governance::{FieldValue, MergeCandidate, MergeValidator, MergeVer
 use defra_node::{AccessHooks, NodeBuilder};
 use document::NormalValue;
 use outcome::Result;
-use pinc_peers::{connect, create, doc_ids, pinc_config, replicate, wait_for_docs, Node};
+use pinc_peers::{
+    connect, create, doc_ids, keep_apart, pinc_config, replicate, wait_for_docs, Node,
+};
 use std::time::Duration;
 
 const SDL: &str = "type Grant { label: String } type Note { grant: String }";
@@ -75,6 +77,10 @@ fn a_composite_merged_by_redrive_reaches_this_nodes_replicators() -> Result<()> 
             middle.add_collection(SDL).await?;
             let tail = plain_node().await?;
 
+            // The tail is reached through the middle node only: peers that
+            // share a peer would dial each other, and the author would gossip
+            // the note to the tail itself.
+            keep_apart(&author, &tail).await?;
             connect(&author, &middle).await?;
             connect(&middle, &tail).await?;
 

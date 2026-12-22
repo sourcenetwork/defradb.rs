@@ -299,14 +299,9 @@ fn documented_path(row: &Route) -> String {
     }
 }
 
-/// The method the document lists for a row. The GraphQL websocket is
-/// registered with `any()`, which OpenAPI cannot express; it is documented as
-/// `get`, the method a websocket upgrade arrives as.
+/// The method the document lists for a row.
 fn documented_method(row: &Route) -> String {
-    match &row.method {
-        Some(method) => method.as_str().to_ascii_lowercase(),
-        None => "get".to_string(),
-    }
+    row.method.as_str().to_ascii_lowercase()
 }
 
 fn operation(row: &Route, path: &str, method: &str) -> Value {
@@ -343,26 +338,13 @@ fn operation(row: &Route, path: &str, method: &str) -> Value {
 
 /// The routes whose response is not the `200` the default block declares.
 ///
-/// Both are GraphQL transports a plain request/response consumer would get
-/// wrong: the signer upgrades the connection, and the websocket route has no
-/// implementation behind it yet.
+/// The signer is a GraphQL transport a plain request/response consumer would
+/// get wrong because it upgrades the connection.
 fn responses_for(path: &str, operation: &mut Value) {
-    match path.strip_prefix("/api/v0").unwrap_or(path) {
-        "/graphql/client-sign" => {
-            operation["responses"]["101"] = json!({
-                "description": "Switching Protocols: the connection became a WebSocket."
-            });
-        }
-        "/graphql/ws" => {
-            operation["responses"]
-                .as_object_mut()
-                .expect("generated responses are an object")
-                .remove("200");
-            operation["responses"]["501"] = json!({
-                "description": "Not Implemented: subscriptions over a WebSocket are not served yet."
-            });
-        }
-        _ => {}
+    if path.strip_prefix("/api/v0").unwrap_or(path) == "/graphql/client-sign" {
+        operation["responses"]["101"] = json!({
+            "description": "Switching Protocols: the connection became a WebSocket."
+        });
     }
 }
 
@@ -373,8 +355,6 @@ fn description(path: &str) -> &'static str {
         "Back the store up into the node's backup directory (POST) or list its backups, oldest first (GET). Needs backup-store, or development mode with node ACP off. A create is not bound by the request timeout, and answers {\"id\", \"error\"} when the new backup's description does not read."
     } else if path == "/storage/backups/purge" {
         "Delete every store backup but the `keep` newest, given as {\"keep\": n}. Needs backup-store, or development mode with node ACP off. Not bound by the request timeout."
-    } else if path.strip_prefix("/api/v0").unwrap_or(path) == "/graphql/ws" {
-        "GraphQL subscriptions over a WebSocket upgrade, which this server does not serve yet: the route answers 501 Not Implemented. Any method is accepted."
     } else {
         "Served by this node. No description or request body is derived yet (#3263)."
     }
@@ -887,13 +867,9 @@ mod response_and_security_tests {
     /// The operation this server generates for `method path`, or `None` when
     /// Go's document supplies it and the row is carried verbatim.
     fn generated(method: &str, path: &str) -> Option<Value> {
-        let row = crate::route_table::ROUTES.iter().find(|row| {
-            row.path == path
-                && row
-                    .method
-                    .as_ref()
-                    .is_none_or(|own| own.as_str().eq_ignore_ascii_case(method))
-        })?;
+        let row = crate::route_table::ROUTES
+            .iter()
+            .find(|row| row.path == path && row.method.as_str().eq_ignore_ascii_case(method))?;
         Some(operation(row, path, method))
     }
 
@@ -907,22 +883,8 @@ mod response_and_security_tests {
     }
 
     #[test]
-    fn the_websocket_route_declares_not_implemented() {
-        let operation = generated("get", "/api/v0/graphql/ws").expect("generated");
-        assert!(
-            operation["responses"]["200"].is_null(),
-            "nothing implements it, so no success is advertised: {operation}"
-        );
-        assert!(
-            operation["responses"]["501"].is_object(),
-            "the handler answers 501: {operation}"
-        );
-        assert!(
-            operation["description"]
-                .as_str()
-                .is_some_and(|text| text.contains("501")),
-            "the description says the same: {operation}"
-        );
+    fn the_removed_websocket_route_is_not_documented() {
+        assert!(document()["paths"].get("/graphql/ws").is_none());
     }
 
     #[test]

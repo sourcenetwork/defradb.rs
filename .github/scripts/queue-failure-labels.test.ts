@@ -223,16 +223,18 @@ test("a green pull request run with no ci:* label on the pull request skips list
   expect(calls.removed).toEqual([]);
 });
 
-test("a bot label on the pull request whose job passed is not removed if the event replay says it is gone", async () => {
-  const unlabeled = { event: "unlabeled", label: { name: "ci:integration" }, actor: { login: "fredcarle" }, created_at: "2026-12-16T10:30:00Z" };
+test("a pull request carrying only an unmapped label skips listing jobs and events", async () => {
   const calls = await run({
     event: "pull_request",
     conclusion: "success",
     jobs: [passed("Integration (linux)")],
-    events: [botLabel("ci:integration"), unlabeled],
-    // Pinned current labels disagree with the replay; the replay wins.
-    current: ["ci:integration"],
+    events: [botLabel("ci:integration")],
+    // ci:full is not a label this workflow removes, so the early exit holds
+    // even while the event replay would have listed the job as passed.
+    current: ["ci:full"],
   });
+  expect(calls.lists).toEqual([]);
+  expect(calls.eventLists).toBe(0);
   expect(calls.removed).toEqual([]);
 });
 
