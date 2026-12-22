@@ -94,10 +94,18 @@
 \*   crates/database/db/src/view/pull.rs            DB::view_to_pull (the node's role for a pull)
 \*   crates/surfaces/p2p-adapter/src/pinc.rs        sync_documents (SyncDocuments of a view this
 \*                                                  node maintains fails)
-\*   crates/database/views/src/sync/arrival.rs     Arrival::verdict (the receive gate's verdict,
-\*                                                  for the push to call)
+\*   crates/database/views/src/sync/arrival.rs     Arrival::verdict (the receive gate's verdict)
+\*   crates/database/db/src/view/push.rs           DB::send_view_versions (the push and broadcast
+\*                                                  send check: an ineligible view sends nothing),
+\*                                                  DB::view_push_arrival (the receive gate's
+\*                                                  inputs, read on one snapshot)
+\*   crates/surfaces/p2p-adapter/src/view_push/receiver.rs ViewPushReceiver::receive,
+\*                                                  receive_broadcast, refusal_of (a direct push
+\*                                                  refused, a broadcast dropped)
+\*   crates/surfaces/p2p-adapter/src/view_push/sender.rs ViewPusher::subscribe_views (the view's
+\*                                                  topic, subscribed with its P2P collection)
 \* Planned code, named by module path as no file exists yet:
-\*   planned: p2p::sync::view_push (the push, broadcast and fetch send checks)
+\*   planned: p2p::sync::view_push (the deferred group fetch's send check)
 \*   planned: p2p::sync::view_admit (the admission check)
 \*   planned: p2p::sync::view_topic (unsubscribing and resubscribing at the activating commit)
 EXTENDS Naturals, FiniteSets

@@ -107,6 +107,13 @@ impl PincPeer {
                 Arc::clone(&database),
                 defra_pinc::MessageSigner::from_seed(&endpoint.seed)?,
             ));
+        // Direct view pushes are answered from the database too.
+        endpoint
+            .stream_protocols
+            .push(crate::view_push::view_push_registration(
+                Arc::clone(&database),
+                defra_pinc::MessageSigner::from_seed(&endpoint.seed)?,
+            ));
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
         let dyn_transport = p2p::DynTransport::from_transport(transport.clone());
@@ -310,6 +317,23 @@ impl PincPeer {
             coordinator.shutdown_handle(),
         );
 
+        // The view versions this node writes are pushed and broadcast once
+        // they commit; the views among the P2P collections are subscribed.
+        let (view_pusher, view_push_task) = crate::view_push::ViewPusher::start(
+            Arc::clone(&database),
+            transport.clone(),
+            Arc::clone(&coordinator),
+            &edge,
+        );
+        match coordinator.get_subscribed_collections().await {
+            Ok(collections) => {
+                if let Err(error) = view_pusher.subscribe_views(&collections).await {
+                    tracing::warn!(%error, "failed to subscribe to the P2P views' topics");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "failed to read the P2P collections"),
+        }
+
         let event_handler_task = spawn_event_handler(
             events,
             Arc::clone(&coordinator),
@@ -320,6 +344,7 @@ impl PincPeer {
             application_topics.clone(),
             manage_hooks.clone(),
             se_correlator.clone(),
+            Arc::clone(&view_pusher),
             &edge,
         );
 
@@ -375,7 +400,8 @@ impl PincPeer {
             Some(version_syncer),
             db::node_access_checker(database),
         )
-        .with_view_puller(view_puller);
+        .with_view_puller(view_puller)
+        .with_view_pusher(view_pusher);
         if let Some(options) = replicator_push_options {
             adapter = adapter.with_replicator_push_options_state(options);
         }
@@ -398,7 +424,7 @@ impl PincPeer {
             endpoint_task,
             retry_loop_task,
             Consumers {
-                services: vec![event_handler_task, replication_task],
+                services: vec![event_handler_task, replication_task, view_push_task],
                 merges,
             },
             failure_recorder_task,

@@ -16,6 +16,7 @@ use super::group::SourceGroup;
 use super::winner::{choose_head, serve_winner, Head, Served};
 use crate::error::{Error, Result};
 use crate::generation::{self, Generation, PAGE_MAX_BYTES, PAGE_MAX_ROWS};
+use crate::sync::PushedBlocks;
 use crate::tree::TreeEdits;
 
 /// The pages `groups` are written in: bounded by rows and by bytes as a
@@ -54,6 +55,9 @@ pub fn single_pages(groups: &[SourceGroup]) -> Vec<Range<usize>> {
 /// whose current head has the member root the build computes keeps that
 /// head, writing no version; any other group's version follows its current
 /// heads. Otherwise each version is a root.
+///
+/// Returns the versions it wrote, for the push after the page commits
+/// (`defra.view.sync.push`); a group that kept its head wrote none.
 pub async fn write_single_page(
     headstore: &NamespaceView,
     datastore: &NamespaceView,
@@ -61,10 +65,10 @@ pub async fn write_single_page(
     name: &str,
     generation: u64,
     groups: &[SourceGroup],
-) -> Result<()> {
+) -> Result<Vec<PushedBlocks>> {
     let record = generation::building_record(headstore, view, name, generation).await?;
     let Some(building) = record.building.as_ref() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let definition = view_cid(building)?;
     let earlier = record
@@ -83,11 +87,14 @@ pub async fn write_single_page(
         definition,
     };
     let mut tree = TreeEdits::new();
+    let mut written = Vec::new();
     for group in groups {
-        Box::pin(target.write_group(group, &mut tree)).await?;
+        if let Some(version) = Box::pin(target.write_group(group, &mut tree)).await? {
+            written.push(version);
+        }
     }
     tree.apply(headstore, view, generation).await?;
-    Ok(())
+    Ok(written)
 }
 
 /// Where a page's groups go: the generation the build fills, and the one of
@@ -106,7 +113,12 @@ impl Target<'_> {
     /// Writes one group: its version or the heads it keeps, then the
     /// serving-the-winner step. The generation is new to the build and holds
     /// no heads for the group yet, so the step starts from serving nothing.
-    async fn write_group(&self, group: &SourceGroup, tree: &mut TreeEdits) -> Result<()> {
+    /// Returns the version it wrote, if it wrote one.
+    async fn write_group(
+        &self,
+        group: &SourceGroup,
+        tree: &mut TreeEdits,
+    ) -> Result<Option<PushedBlocks>> {
         let grouping_id = group.grouping_id().0;
         let members = group.member_tree().await?;
         let current = match self.earlier {
@@ -121,6 +133,7 @@ impl Target<'_> {
             None => Vec::new(),
         };
         let mut write = Write::default();
+        let mut written = None;
         let served = if current.iter().any(|head| head.root == members.root) {
             for head in &current {
                 write.add(&head.cid.to_bytes(), head.priority);
@@ -147,6 +160,7 @@ impl Target<'_> {
                 self.blockstore.set(&cid.to_bytes(), bytes).await?;
             }
             write.add(&version.header_cid.to_bytes(), version.priority);
+            written = Some(version.pushed());
             Served {
                 head: version.header_cid,
                 items: version.items,
@@ -164,7 +178,8 @@ impl Target<'_> {
             Some(&served),
             tree,
         )
-        .await
+        .await?;
+        Ok(written)
     }
 }
 

@@ -1,0 +1,245 @@
+//! The sender: each version a committed build page wrote is broadcast on
+//! the view's topic and pushed directly to every replicator whose
+//! collections include the view (`defra.view.sync.push`, `.topic`,
+//! `.replicator`), signed. A version whose items pass the inline budget, or
+//! whose broadcast passes one topic message, goes with its header alone
+//! (`defra.view.sync.push.large_version`). A receiver's refusal is final and
+//! counted (`defra.view.sync.push.refusal`).
+
+use std::sync::Arc;
+
+use defra_pinc::{verify_signed, MessageSigner, PincSyncCoordinator, PincTransport};
+use p2p::message::{
+    decode_signed, encode_signed, view_topic, ViewPush, ViewPushReply, ViewRef,
+    VIEW_PUSH_INLINE_BUDGET,
+};
+use p2p::rt::mpsc;
+use p2p::sync::receive_gate::ArrivalRefusal;
+use p2p::transport::PeerId;
+use p2p::{DefraTopic, P2PTransport};
+
+use super::receiver::{receive_broadcast, ViewPushReceiver};
+use super::refusals::{RefusedPush, ViewPushRefusals};
+use super::{view_push_protocol, MAX_VIEW_PUSH_REPLY, VIEW_PUSH_DEADLINE};
+use crate::{P2PError, P2PResult};
+
+/// How many committed pages' versions wait for the sender at most; a page
+/// past that is not pushed, and the group's next version carries its output.
+const QUEUE: usize = 256;
+
+/// Sends this node's view versions, and judges the broadcasts it receives.
+pub struct ViewPusher {
+    db: Arc<db::DB>,
+    transport: PincTransport,
+    coordinator: Arc<PincSyncCoordinator>,
+    signer: MessageSigner,
+    receiver: ViewPushReceiver,
+    refusals: ViewPushRefusals,
+    queue: mpsc::Sender<db::WrittenVersions>,
+}
+
+impl ViewPusher {
+    /// A sender of `db`'s view versions over `transport`, to the replicators
+    /// `coordinator` holds, and the service on `edge` that sends them. It is
+    /// set as `db`'s view version sender.
+    pub fn start(
+        db: Arc<db::DB>,
+        transport: PincTransport,
+        coordinator: Arc<PincSyncCoordinator>,
+        edge: &edge::Edge,
+    ) -> (Arc<Self>, edge::Service) {
+        let (queue, mut written) = mpsc::channel(QUEUE);
+        let pusher = Arc::new(Self {
+            receiver: ViewPushReceiver::new(Arc::clone(&db)),
+            signer: transport.message_signer(),
+            db: Arc::clone(&db),
+            transport,
+            coordinator,
+            refusals: ViewPushRefusals::default(),
+            queue,
+        });
+        let sending = Arc::downgrade(&pusher);
+        let service = edge.spawn_service(async move {
+            while let Some(versions) = written.recv().await {
+                let Some(pusher) = sending.upgrade() else {
+                    return;
+                };
+                pusher.send(versions).await;
+            }
+        });
+        db.set_view_version_sender(Arc::new(Queue(Arc::downgrade(&pusher))));
+        (pusher, service)
+    }
+
+    /// Every refusal this node's pushes got.
+    pub fn refusals(&self) -> Vec<RefusedPush> {
+        self.refusals.snapshot()
+    }
+
+    /// Subscribes to the topics of the views among `collection_ids`
+    /// (`defra.view.sync.push.topic`).
+    pub async fn subscribe_views(&self, collection_ids: &[String]) -> P2PResult<()> {
+        for collection_id in collection_ids {
+            if self.is_view(collection_id)? {
+                self.transport
+                    .subscribe_raw(view_topic(collection_id))
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Unsubscribes from the topics of the views among `collection_ids`.
+    pub async fn unsubscribe_views(&self, collection_ids: &[String]) -> P2PResult<()> {
+        for collection_id in collection_ids {
+            if self.is_view(collection_id)? {
+                self.transport
+                    .unsubscribe(DefraTopic::Custom(view_topic(collection_id)))
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `topic` is a view's topic.
+    pub fn is_view_topic(topic: &str) -> bool {
+        topic.starts_with("view/v1/")
+    }
+
+    /// Judges a broadcast `source` published on a view's topic.
+    pub async fn receive_broadcast(&self, source: &PeerId, data: &[u8]) {
+        receive_broadcast(&self.receiver, source, data).await;
+    }
+
+    fn is_view(&self, collection_id: &str) -> P2PResult<bool> {
+        Ok(self
+            .db
+            .find_collection_by_id(collection_id)?
+            .is_some_and(|collection| collection.schema().query.is_some()))
+    }
+
+    async fn send(&self, written: db::WrittenVersions) {
+        let replicators = match self.replicators(&written.collection_id).await {
+            Ok(replicators) => replicators,
+            Err(error) => {
+                tracing::warn!(view = %written.name, %error, "could not list the replicators of a view");
+                Vec::new()
+            }
+        };
+        for blocks in written.versions {
+            let push = ViewPush::of_version(
+                ViewRef {
+                    collection: written.collection_id.clone(),
+                    definition: written.definition,
+                },
+                blocks.header,
+                blocks.items,
+                VIEW_PUSH_INLINE_BUDGET,
+            );
+            if let Err(error) = self.broadcast(&written.collection_id, &push).await {
+                tracing::debug!(view = %written.name, %error, "a view broadcast was not published");
+            }
+            for peer in &replicators {
+                match Box::pin(self.push_to(peer, &push)).await {
+                    Ok(None) => {}
+                    Ok(Some(reason)) => {
+                        tracing::debug!(view = %written.name, %peer, reason, "a view push was refused");
+                        self.refusals.record(
+                            &written.name,
+                            &written.collection_id,
+                            peer.as_str(),
+                            &reason,
+                        );
+                    }
+                    Err(error) => {
+                        tracing::debug!(view = %written.name, %peer, %error, "a view push failed");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The replicators whose collections include the view `collection_id`.
+    async fn replicators(&self, collection_id: &str) -> P2PResult<Vec<PeerId>> {
+        let replicators = self
+            .coordinator
+            .list_replicators()
+            .await
+            .map_err(|error| P2PError::transport(error.to_string()))?;
+        Ok(replicators
+            .into_iter()
+            .filter(|replicator| {
+                replicator
+                    .collections
+                    .iter()
+                    .any(|collection| collection == collection_id)
+            })
+            .filter_map(|replicator| defra_pinc::parse_canonical_peer_id(&replicator.id).ok())
+            .collect())
+    }
+
+    async fn broadcast(&self, collection_id: &str, push: &ViewPush) -> P2PResult<()> {
+        let mut bytes = self.signed(push.clone())?;
+        if bytes.len() > self.transport.max_raw_publish().unwrap_or(usize::MAX) {
+            bytes = self.signed(push.header_only())?;
+        }
+        self.transport
+            .publish_raw(view_topic(collection_id), bytes)
+            .await
+            .map_err(|error| P2PError::transport(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Pushes `push` to `peer`: `None` when it took the version, or the
+    /// reason it refused it.
+    async fn push_to(&self, peer: &PeerId, push: &ViewPush) -> P2PResult<Option<String>> {
+        let request = self.signed(push.clone())?;
+        let exchange = async {
+            let (mut send, mut recv) = self
+                .transport
+                .open_stream(peer, Vec::new(), &view_push_protocol(), request)
+                .await
+                .map_err(|error| P2PError::transport(error.to_string()))?;
+            send.finish()
+                .await
+                .map_err(|error| P2PError::transport(error.to_string()))?;
+            recv.read_to_end(MAX_VIEW_PUSH_REPLY)
+                .await
+                .map_err(|error| P2PError::transport(error.to_string()))
+        };
+        let bytes = p2p::rt::time::timeout(VIEW_PUSH_DEADLINE, exchange)
+            .await
+            .map_err(|_| P2PError::transport("a view push had no reply in time"))??;
+        let mut reply: ViewPushReply =
+            decode_signed(&bytes).map_err(|error| P2PError::transport(error.to_string()))?;
+        verify_signed(peer, &mut reply).map_err(|error| P2PError::transport(error.to_string()))?;
+        Ok(reply.refusal.map(|reason| {
+            ArrivalRefusal::from_reply(&reason)
+                .map_or(reason, |refusal| refusal.message().to_owned())
+        }))
+    }
+
+    fn signed(&self, mut push: ViewPush) -> P2PResult<Vec<u8>> {
+        self.signer
+            .sign(&mut push)
+            .map_err(|error| P2PError::transport(error.to_string()))?;
+        encode_signed(&push).map_err(|error| P2PError::transport(error.to_string()))
+    }
+}
+
+/// The database's handle on the sender: queues a committed page's versions
+/// for the sending service, without waiting.
+struct Queue(std::sync::Weak<ViewPusher>);
+
+impl db::ViewVersionSender for Queue {
+    fn versions_written(&self, written: db::WrittenVersions) {
+        let Some(pusher) = self.0.upgrade() else {
+            return;
+        };
+        if pusher.queue.try_send(written).is_err() {
+            tracing::warn!("the view push queue is full; a page's versions are not pushed");
+        }
+    }
+}

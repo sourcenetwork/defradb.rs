@@ -11,10 +11,12 @@ pub(crate) mod ops;
 mod output;
 mod paged;
 mod pull;
+mod push;
 mod switch;
 mod switch_run;
 mod sync_eligibility;
 
 pub use client::ViewError;
 pub use pull::{LocalTree, PulledView};
+pub use push::{PushArrival, ViewVersionSender, WrittenVersions};
 pub use switch_run::{RunningSwitch, ViewSwitchDriver};

@@ -117,6 +117,7 @@ pub struct PincP2PAdapter {
     nac_checker: Option<Arc<dyn db::NodeAccessChecker>>,
     network: p2p::network::Network,
     view_puller: Option<Arc<crate::view_pull::ViewPuller>>,
+    view_pusher: Option<Arc<crate::view_push::ViewPusher>>,
 }
 
 impl PincP2PAdapter {
@@ -267,7 +268,15 @@ impl PincP2PAdapter {
             nac_checker: Some(nac_checker),
             network,
             view_puller: None,
+            view_pusher: None,
         }
+    }
+
+    /// Subscribes to the topics of views added to the P2P collections, and
+    /// lists its pushes' refusals in the sync status, with `pusher`.
+    pub fn with_view_pusher(mut self, pusher: Arc<crate::view_push::ViewPusher>) -> Self {
+        self.view_pusher = Some(pusher);
+        self
     }
 
     /// Pulls views named by `SyncDocuments` with `puller`.
@@ -413,6 +422,7 @@ impl P2POperations for PincP2PAdapter {
                 .map(|checker| db::bound_node_access_checker(Arc::clone(checker), context.clone())),
             network: self.network.clone(),
             view_puller: self.view_puller.clone(),
+            view_pusher: self.view_pusher.clone(),
         }))
     }
 
@@ -464,6 +474,13 @@ impl P2POperations for PincP2PAdapter {
             object.insert(
                 "push_retry_markers".to_string(),
                 serde_json::to_value(pusher.push_retry_marker_stats().await?)
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+            );
+        }
+        if let (Some(pusher), Some(object)) = (self.view_pusher.as_ref(), status.as_object_mut()) {
+            object.insert(
+                "view_push_refused".to_string(),
+                serde_json::to_value(pusher.refusals())
                     .map_err(|error| P2PError::transport(error.to_string()))?,
             );
         }
@@ -1040,6 +1057,9 @@ impl P2POperations for PincP2PAdapter {
                 .subscribe_collections(&topic_ids)
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
+            if let Some(pusher) = self.view_pusher.as_ref() {
+                pusher.subscribe_views(&topic_ids).await?;
+            }
 
             Ok(())
         } else {
@@ -1074,6 +1094,9 @@ impl P2POperations for PincP2PAdapter {
                 .unsubscribe_collections(&topic_ids)
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
+            if let Some(pusher) = self.view_pusher.as_ref() {
+                pusher.unsubscribe_views(&topic_ids).await?;
+            }
 
             Ok(())
         } else {

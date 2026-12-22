@@ -145,7 +145,8 @@ impl crate::database::DB {
     }
 
     /// A Single view's pages: each writes its groups' view blocks and
-    /// position keys.
+    /// position keys, and once it commits, the versions it wrote are pushed
+    /// (`defra.view.sync.push`).
     async fn fill_groups(
         self: &Arc<Self>,
         build: &Build,
@@ -153,25 +154,27 @@ impl crate::database::DB {
     ) -> Result<()> {
         for page in single_pages(&groups) {
             let groups = groups.clone();
-            let build = build.clone();
-            self.transact_db_with_txn(move |txn| {
-                let groups = groups.clone();
-                let build = build.clone();
-                let page = page.clone();
-                Box::pin(async move {
-                    Box::pin(write_single_page(
-                        &txn.headstore()?,
-                        &txn.datastore()?,
-                        build.view.root_id,
-                        &build.view.name,
-                        build.generation,
-                        &groups[page],
-                    ))
-                    .await?;
-                    Ok::<_, Error>(())
+            let page_build = build.clone();
+            let written = self
+                .transact_db_with_txn(move |txn| {
+                    let groups = groups.clone();
+                    let build = page_build.clone();
+                    let page = page.clone();
+                    Box::pin(async move {
+                        let written = Box::pin(write_single_page(
+                            &txn.headstore()?,
+                            &txn.datastore()?,
+                            build.view.root_id,
+                            &build.view.name,
+                            build.generation,
+                            &groups[page],
+                        ))
+                        .await?;
+                        Ok::<_, Error>(written)
+                    })
                 })
-            })
-            .await?;
+                .await?;
+            self.send_view_versions(&build.view, written).await;
         }
         Ok(())
     }

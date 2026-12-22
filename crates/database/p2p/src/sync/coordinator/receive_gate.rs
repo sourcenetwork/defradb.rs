@@ -51,6 +51,12 @@ pub(super) async fn arrival_refusal(
                 doc_id: message.doc_id.clone(),
             })
         }
+        // A view refusal answers a view push, never a document's: the merge
+        // judges a document a gate refused with one.
+        ArrivalRefusal::ViewNotSyncable
+        | ArrivalRefusal::ViewMaintainedHere
+        | ArrivalRefusal::ViewDefinitionNotServed
+        | ArrivalRefusal::ViewBlockInvalid => None,
     }
 }
 

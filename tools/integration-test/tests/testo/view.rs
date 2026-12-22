@@ -20,6 +20,7 @@ mod sync {
     mod eligibility;
     mod maintained;
     mod pull;
+    mod push;
     mod switch;
     mod view_only;
 }
