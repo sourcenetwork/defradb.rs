@@ -239,6 +239,7 @@ func TestADefinitionIsReadAsTheRustNodeReadsIt(t *testing.T) {
 		"a key named twice by an alias": {"name: p\nmeta:\n  &k a: x\n  *k: y", "duplicate entry"},
 		"a number as key":               {"name: p\nmeta: {1: x}", "expected a string key"},
 		"no create":                     {definition: "name: p\nresources:\n- name: r\n  collection:\n    create: null"},
+		"empty create under a tag":      {"name: p\nresources:\n- name: r\n  collection:\n    create: !!str", "collection create of resource 'r' must not be empty"},
 		"over 64 KiB":                   {"name: p\ndescription: " + strings.Repeat("a", 64*1024), "exceeds 64 KiB"},
 		"two documents":                 {"name: p\n---\nname: q", "more than one document"},
 		"a number as name":              {"name: 123", "policy.name: invalid type"},
