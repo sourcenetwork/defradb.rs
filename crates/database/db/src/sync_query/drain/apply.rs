@@ -14,6 +14,7 @@ use crate::sync_query::id::TARGET;
 use crate::sync_query::record::{Fill, RootRecord};
 use crate::sync_query::registry::Registry;
 
+use super::plan::YIELD_EVERY;
 use super::{Edit, Plan, TreePage, Work};
 
 /// Edits the tree outside any transaction: the nodes it writes wait in the
@@ -34,7 +35,9 @@ pub(crate) async fn prepare(db: &DB, mut plan: Plan) -> Result<Plan> {
                     Error::Database("a sync query tree's chunk target is zero".to_string())
                 })?,
             );
+            let mut budget = workers::Budget::new(YIELD_EVERY);
             for edit in &page.edits {
+                budget.spend(1).await;
                 match edit {
                     Edit::Put { key, value, .. } => {
                         tree.insert(&mut nodes, key.clone(), value.clone()).await?

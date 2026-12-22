@@ -17,12 +17,14 @@ pub(super) const PROPERTIES: &[Property] = &[
         // moving its heads and notes it itself. A truncate notes every document
         // still present when it finishes, including one created during it.
         // A removed query is cleaned up page by page, and a tree page planned
-        // before the removal does not apply after it.
+        // before the removal does not apply after it. Three GREEN configs
+        // split the bounds: two documents and two queries with one write,
+        // one document with every kind of write, and two concurrent drains.
         family: "Sync query trees",
         name: "INV_TreeExact / INV_MemberMatchesTree / INV_RemovedCleared: once nothing is owed, each query's tree holds exactly the live matching documents at their heads, every active query's member index names exactly its tree's documents, and a removed query keeps no tree, member, log or root record",
         axis: Tla,
         anchor: "crates/database/db/src/sync_query/note.rs note; crates/database/db/src/block/heads/document.rs commit; crates/database/db/src/merge/merge_handler/field.rs note_field_merge; crates/database/db/src/collection/ops/truncate/all.rs note_created_during_truncate; crates/database/db/src/sync_query/drain/plan.rs plan; crates/database/db/src/sync_query/drain/resolve.rs resolve; crates/database/db/src/sync_query/drain/apply.rs prepare, apply; crates/database/db/src/sync_query/record.rs RootRecord::moved_to; crates/database/db/src/sync_query/version.rs restart_backfills; crates/database/db/src/sync_query/registry.rs Registry::load; crates/database/db/src/sync_query/api.rs DB::add_sync_query, DB::remove_sync_query",
-        model_ref: "MC_QueryTreeMaintenance_Green.cfg (GREEN) / MC_QueryTreeMaintenance_{Red_OweOnPersistOnly,Red_SharedLog,Red_NoMemberIndex,Red_RegistrationUnvalidated,Red_NoGeneration,Red_NoRestart,Red_RestartKeepsGeneration,Red_CleanupKeepsTree,Red_CleanupKeepsRegistration,Red_ApplyIgnoresRemoving,Red_FieldMergeNoNote,Red_TruncateMissesCreated}.cfg (RED)",
+        model_ref: "MC_QueryTreeMaintenance_{Green,Green_Writes,Green_Drains}.cfg (GREEN) / MC_QueryTreeMaintenance_{Red_OweOnPersistOnly,Red_SharedLog,Red_NoMemberIndex,Red_RegistrationUnvalidated,Red_NoGeneration,Red_NoRestart,Red_RestartKeepsGeneration,Red_CleanupKeepsTree,Red_CleanupKeepsRegistration,Red_ApplyIgnoresRemoving,Red_FieldMergeNoNote,Red_HeadsMergeNoNote,Red_TruncateMissesCreated}.cfg (RED)",
         tiers: &[Contract],
         bound_by: "crates/database/db/tests/sync_query/tree_merge.rs a_merge_that_changes_only_the_heads_updates_the_entry; crates/database/db/tests/sync_query/removal.rs a_removed_query_loses_its_tree_and_its_keys; crates/database/db/tests/sync_query/tree.rs a_write_that_read_the_registrations_before_a_registration_runs_again, delete_purge_and_truncate_take_documents_out, a_document_created_during_a_truncate_leaves_the_tree, the_documents_that_existed_at_registration_are_backfilled_after_a_restart, switching_the_active_version_backfills_again_and_keeps_the_filtered_fields, patching_a_field_into_the_active_version_backfills_again, activating_a_version_in_place_backfills_again, adding_an_active_version_backfills_again, setting_a_migration_backfills_again, changing_a_transform_in_place_backfills_again",
     },

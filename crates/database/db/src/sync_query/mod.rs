@@ -29,5 +29,5 @@ pub use kind::KIND;
 pub(crate) use kind::kind;
 pub use note::NoteTo;
 
-pub(crate) use note::note;
+pub(crate) use note::{note, note_many};
 pub(crate) use version::{forget_collection, refuse_filtered_field_change, restart_backfills};
