@@ -113,6 +113,10 @@ pub struct NewNode {
     /// The sweep interval of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_index_sweep_ms: Option<u64>,
+    /// The vector index rebuild and merge sweep interval of a Rust node
+    /// hosted by the test harness; zero disables the sweep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_index_sweep_ms: Option<u64>,
     /// The orphan block sweep schedule of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orphan_sweep: Option<OrphanSweepSpec>,
@@ -374,6 +378,7 @@ impl Op for NewNode {
         probe.max_backup_size = None;
         probe.max_txn_retries = None;
         probe.deferred_index_sweep_ms = None;
+        probe.vector_index_sweep_ms = None;
         probe.orphan_sweep = None;
         probe.vector_memory_budget = None;
         probe.query_timeout_secs = None;
@@ -431,6 +436,13 @@ impl Op for NewNode {
         {
             return Err(Failure::unsupported(
                 "deferredIndexSweepMs requires a Rust node hosted by the test harness",
+            ));
+        }
+        if self.vector_index_sweep_ms.is_some()
+            && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "vectorIndexSweepMs requires a Rust node hosted by the test harness",
             ));
         }
         if self.orphan_sweep.is_some()
@@ -561,6 +573,7 @@ impl Op for NewNode {
             max_backup_size: self.max_backup_size,
             max_txn_retries,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
+            vector_index_sweep: self.vector_index_sweep_ms.map(Duration::from_millis),
             orphan_sweep: self
                 .orphan_sweep
                 .map(|sweep| db::block::orphan_gc::OrphanSweepConfig {
