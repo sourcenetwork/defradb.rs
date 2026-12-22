@@ -7,7 +7,6 @@ use std::future::Future;
 use std::sync::Arc;
 
 use acp::nac::{NacStatus, NodePermission, COLLECTION_READER_RELATION};
-use acp::ZanzibarStore;
 use defra_core::thread_bounds::{MaybeSend, MaybeSendSync};
 use identity::Did;
 
@@ -132,10 +131,41 @@ pub enum NacCollectionLookup {
 #[cfg(not(target_arch = "wasm32"))]
 type Committed<T> = (T, NacStatus, Option<Did>);
 
-impl<S> NacManager<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+#[cfg(not(target_arch = "wasm32"))]
+type CommittedMeta = (NacStatus, Option<Did>);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn split_committed<T>(
+    outcome: acp::Result<Option<crate::Result<Committed<T>>>>,
+) -> (Option<T>, acp::Result<Option<crate::Result<CommittedMeta>>>) {
+    match outcome {
+        Ok(Some(Ok((value, status, owner)))) => (Some(value), Ok(Some(Ok((status, owner))))),
+        Ok(Some(Err(refusal))) => (None, Ok(Some(Err(refusal)))),
+        Ok(None) => (None, Ok(None)),
+        Err(error) => (None, Err(error)),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_attempt_manager(
+    store: Arc<dyn acp::ZanzibarStore>,
+    config: super::NacConfig,
+    transaction_store_bound: bool,
+) -> Arc<NacManager> {
+    Arc::new(NacManager {
+        nac: Arc::new(acp::nac::NodeACP::new(store)),
+        config,
+        transaction_store_bound,
+        edge: Arc::new(super::edge::EdgeGrants::new()),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn read_committed_meta(manager: &NacManager) -> CommittedMeta {
+    (manager.nac.status().await, manager.nac.owner().await)
+}
+
+impl NacManager {
     /// Runs `op` on a manager over a fresh write scope per try, then reloads
     /// the committed status and owner; nothing after the commit can fail it.
     /// `None` when the store has no scopes of its own and the caller writes
@@ -154,30 +184,33 @@ where
         // its own: a body this try writes is not published to the shared
         // snapshot until the commit succeeds (the reload below), so an
         // aborted attempt leaves the shared cache as it was.
-        let attempt = move |store: Arc<dyn ZanzibarStore>| {
-            let manager = Arc::new(NacManager {
-                nac: Arc::new(acp::nac::NodeACP::new(store)),
-                config: config.clone(),
-                transaction_store_bound,
-                edge: Arc::new(super::edge::EdgeGrants::new()),
-            });
+        let attempt = move |store: Arc<dyn acp::ZanzibarStore>| {
+            let manager = build_attempt_manager(store, config.clone(), transaction_store_bound);
             let op = Arc::clone(&op);
             async move {
                 manager.nac.load().await.map_err(acp_error)?;
                 let value = op(Arc::clone(&manager)).await?;
-                Ok::<_, crate::Error>((
-                    value,
-                    manager.nac.status().await,
-                    manager.nac.owner().await,
-                ))
+                let (status, owner) = read_committed_meta(&manager).await;
+                Ok::<_, crate::Error>((value, status, owner))
             }
         };
         let guard = self.refresh_guard();
-        let outcome = match self
+        let outcome = self
             .nac
             .transact::<Committed<T>, crate::Error, _, _>(self.config.attempts(), attempt)
-            .await
-        {
+            .await;
+        let (value, meta) = split_committed(outcome);
+        self.finish_in_write(guard, meta).await?;
+        Ok(value)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn finish_in_write(
+        &self,
+        guard: super::edge::RefreshGuard<'_>,
+        outcome: acp::Result<Option<crate::Result<CommittedMeta>>>,
+    ) -> crate::Result<()> {
+        let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(error) if error.is_conflict() => {
                 guard.refreshed();
@@ -193,9 +226,9 @@ where
         match outcome {
             None => {
                 guard.refreshed();
-                Ok(None)
+                Ok(())
             }
-            Some(Ok((value, status, owner))) => {
+            Some(Ok((status, owner))) => {
                 // A reload reads the newest committed state, so a later write
                 // that published first is never overwritten; only when it
                 // fails does the state this try committed stand in.
@@ -205,7 +238,7 @@ where
                 }
                 self.refresh_edge().await;
                 guard.refreshed();
-                Ok(Some(value))
+                Ok(())
             }
             Some(Err(refusal)) => {
                 guard.refreshed();
@@ -427,9 +460,6 @@ where
     Error::Acp(error.to_string())
 }
 
-pub(super) trait NacWrite<Output>: Fn(Arc<NacManager<dyn ZanzibarStore>>) -> Output {}
+pub(super) trait NacWrite<Output>: Fn(Arc<NacManager>) -> Output {}
 
-impl<Write, Output> NacWrite<Output> for Write where
-    Write: Fn(Arc<NacManager<dyn ZanzibarStore>>) -> Output + ?Sized
-{
-}
+impl<Write, Output> NacWrite<Output> for Write where Write: Fn(Arc<NacManager>) -> Output + ?Sized {}

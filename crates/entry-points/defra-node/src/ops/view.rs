@@ -4,7 +4,7 @@ use defra_core::RequestContext;
 use schema::CollectionVersion;
 
 use super::handle::NodeOps;
-use crate::Result;
+use crate::{run_on_pool, Result};
 
 impl NodeOps {
     /// [`crate::Node::add_view`].
@@ -18,11 +18,10 @@ impl NodeOps {
         let (ops, context) = (self.schema_ops.clone(), context.clone());
         let (query, sdl) = (source_query.to_owned(), target_sdl.to_owned());
         let transform = transform.map(str::to_owned);
-        self.on_pool(move || async move {
+        run_on_pool!(self.pool(), async move {
             ops.add_view(&context, &query, &sdl, transform.as_deref())
                 .await
         })
-        .await
     }
 
     /// [`crate::Node::refresh_views`].
@@ -32,7 +31,8 @@ impl NodeOps {
         selector: db::CollectionSelector,
     ) -> Result<()> {
         let (ops, context) = (self.schema_ops.clone(), context.clone());
-        self.on_pool(move || async move { ops.refresh_views(&context, selector).await })
-            .await
+        run_on_pool!(self.pool(), async move {
+            ops.refresh_views(&context, selector).await
+        })
     }
 }

@@ -23,8 +23,8 @@ use crate::error::{Error, Result};
 use identity::Identity;
 use storage::backends::DurabilityMode;
 
-pub(crate) use node::regolith_options;
 pub use node::Node;
+pub(crate) use node::{embedding_api_key, regolith_options};
 pub use pool_args::{StartCommand, WorkerArgs};
 
 const DEV_MODE_BANNER: &str = r#"
@@ -226,7 +226,8 @@ pub struct StartArgs {
     #[arg(long)]
     pub max_schema_size: Option<u64>,
 
-    /// Max backup import body size in bytes (0 = unlimited, default: 100 MiB)
+    /// Max bytes a backup import may upload over HTTP, counted as it streams;
+    /// a larger upload is refused before it is read (0 = unlimited, default)
     #[arg(long)]
     pub max_backup_size: Option<u64>,
 
@@ -319,6 +320,15 @@ pub struct StartArgs {
     #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_CAR_SERVES")]
     pub p2p_max_active_car_serves: Option<usize>,
 
+    /// Max completion events handled at once by the P2P event dispatcher, and
+    /// peers asked at once by a document or branchable collection sync. A value
+    /// below 1 counts as 1 and one above 2^58 - 1 (2^26 - 1 on a 32-bit node)
+    /// as that limit. Replies to management requests
+    /// use the same slots, so a low value can hold one past its 30-second
+    /// timeout although the peer applied the request. Default: 16.
+    #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_COMPLETIONS")]
+    pub p2p_max_active_completions: Option<usize>,
+
     /// Seconds an unacknowledged pending-DAG entry lives before eviction; an
     /// acknowledged entry does not expire. Default: 300.
     #[arg(long, env = "DEFRA_P2P_PENDING_DAG_TTL_SECS")]
@@ -356,6 +366,11 @@ pub struct StartArgs {
     #[cfg(feature = "postgres")]
     #[arg(long)]
     pub pg_address: Option<String>,
+
+    /// Working memory per Postgres JOIN in bytes (default: 64 MiB). Zero allows no working memory, not unlimited.
+    #[cfg(feature = "postgres")]
+    #[arg(long, env = "DEFRA_PG_JOIN_MEMORY_BYTES")]
+    pub pg_join_memory_bytes: Option<usize>,
 
     /// ACP request timeout in seconds for vera.rs calls (default: 5)
     #[arg(long, env = "DEFRA_ACP_REQUEST_TIMEOUT")]
@@ -407,7 +422,7 @@ impl StartArgs {
                 (self.parse_user_identity()?, None)
             };
 
-        refuse_vera_for_a_card_owner(user_identity.is_none(), config.acp.document_type.is_vera())?;
+        refuse_vera_for_a_card_owner(hardware_owner.as_ref(), config.acp.document_type.is_vera())?;
 
         // Set up Orbis remote signer if configured, held across every run
         // of the node a purge starts.
@@ -737,6 +752,9 @@ impl StartArgs {
         if let Some(max) = self.p2p_max_active_car_serves {
             config.net.p2p_max_active_car_serves = max;
         }
+        if let Some(max) = self.p2p_max_active_completions {
+            config.net.p2p_max_active_completions = max;
+        }
         if let Some(secs) = self.p2p_pending_dag_ttl_secs {
             config.net.p2p_pending_dag_ttl_secs = secs;
         }
@@ -822,6 +840,10 @@ impl StartArgs {
         if let Some(ref addr) = self.pg_address {
             config.api.pg_address = addr.clone();
         }
+        #[cfg(feature = "postgres")]
+        if let Some(bytes) = self.pg_join_memory_bytes {
+            config.api.pg_join_memory_bytes = bytes;
+        }
         if let Some(timeout) = self.acp_request_timeout {
             config.acp.request_timeout = timeout;
         }
@@ -864,8 +886,8 @@ fn yubikey_owner_slot(identity: Option<&str>) -> Result<&str> {
 ///
 /// Vera signs its submissions with an inline secp256k1 key, which a card
 /// identity never supplies, so the combination has no meaning.
-fn refuse_vera_for_a_card_owner(card_owner: bool, vera: bool) -> Result<()> {
-    if card_owner && vera {
+fn refuse_vera_for_a_card_owner(card_owner: Option<&identity::Did>, vera: bool) -> Result<()> {
+    if card_owner.is_some() && vera {
         return Err(Error::InvalidConfig(
             "YubiKey identities can own node ACP, but Vera document ACP requires an inline secp256k1 --identity".into(),
         ));
@@ -1021,12 +1043,16 @@ mod tests {
             "invalid identity: YubiKey startup requires --identity 9a or --identity 9c"
         );
         assert_eq!(yubikey_owner_slot(Some("9c")).unwrap(), "9c");
+        let owner = identity::RawIdentity::from_private_key(crypto::generate_secp256r1().unwrap())
+            .unwrap()
+            .did()
+            .unwrap();
         // Vera delegates with an inline secp256k1 key a card never supplies.
         assert_eq!(
-            refuse_vera_for_a_card_owner(true, true).unwrap_err().to_string(),
+            refuse_vera_for_a_card_owner(Some(&owner), true).unwrap_err().to_string(),
             "invalid config: YubiKey identities can own node ACP, but Vera document ACP requires an inline secp256k1 --identity"
         );
-        refuse_vera_for_a_card_owner(true, false).unwrap();
-        refuse_vera_for_a_card_owner(false, true).unwrap();
+        refuse_vera_for_a_card_owner(Some(&owner), false).unwrap();
+        refuse_vera_for_a_card_owner(None, true).unwrap();
     }
 }

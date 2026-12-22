@@ -234,15 +234,15 @@ async fn each_window_ending_is_classified_by_what_ended_it() {
             TRANSPORT_RESPONSE_DEADLINE,
         ),
     ];
-    for (fetch, expected, ends_after) in cases {
+    for (mut fetch, expected, ends_after) in cases {
         let started = crate::rt::time::Instant::now();
         let outcome = poll_fetch_blocks(
             &fetch.root_cid,
             &[fetch.child_cid],
-            &fetch.transport,
-            &fetch.blockstore,
+            &DynTransport::from_transport(fetch.transport.clone()),
+            fetch.blockstore.as_ref(),
             &PeerId::new("hub".to_string()),
-            &fetch.context,
+            &mut fetch.context,
             ClosureDepth::initial(),
         )
         .await;
@@ -260,7 +260,7 @@ async fn each_window_ending_is_classified_by_what_ended_it() {
 /// stall budget, and are still reported as refused.
 #[nuclei::test(start_paused = true)]
 async fn refusing_providers_rotate_and_are_reported_as_refused() {
-    let fetch = refused();
+    let mut fetch = refused();
     let mut providers = ProviderRotation::new(peers(&["hub", "spoke"]));
     let diagnostics = diagnostics();
     let started = crate::rt::time::Instant::now();
@@ -270,10 +270,10 @@ async fn refusing_providers_rotate_and_are_reported_as_refused() {
     let outcome = poll_fetch_blocks_rotating(
         &fetch.root_cid,
         &[fetch.child_cid],
-        &fetch.transport,
-        &fetch.blockstore,
+        &DynTransport::from_transport(fetch.transport.clone()),
+        fetch.blockstore.as_ref(),
         &mut state,
-        &fetch.context,
+        &mut fetch.context,
     )
     .await;
 

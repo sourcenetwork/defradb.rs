@@ -2,19 +2,27 @@ use std::ops::Range;
 
 use sqlparser::ast::{FromTable, SetExpr, Statement, TableObject};
 use sqlparser::dialect::PostgreSqlDialect;
-use sqlparser::parser::Parser;
+use sqlparser::keywords::Keyword;
+use sqlparser::tokenizer::{Token, Tokenizer};
 
 use super::{extract_table_name, object_name_to_string};
 use crate::error::PgCompatError;
 
-/// Replace `$1`, `$2`, ... placeholders with literal values.
-///
-/// String values are single-quoted, NULLs become `NULL`, numeric values stay as-is.
+/// Replace `$1`, `$2`, ... with their values. Untouched SQL is copied verbatim.
 pub fn substitute_params(sql: &str, params: &[Option<String>]) -> String {
     if params.is_empty() {
         return sql.to_string();
     }
 
+    // A primary-key probe takes text, including numeric relation names.
+    // Its Boolean predicates and row bounds also accept quoted bindings.
+    // Avoid a second parse on ordinary statements; only the plan decides.
+    let primary_key_probe = sql
+        .as_bytes()
+        .windows(b"regclass".len())
+        .any(|part| part.eq_ignore_ascii_case(b"regclass"))
+        && super::catalog_shape(sql)
+            .is_some_and(|plan| plan.kind == super::CatalogQuery::PkColumns);
     let mut result = String::with_capacity(sql.len());
     let mut copied = 0;
     for span in parameter_spans(sql) {
@@ -24,22 +32,25 @@ pub fn substitute_params(sql: &str, params: &[Option<String>]) -> String {
             continue;
         };
         result.push_str(&sql[copied..span.start]);
-        append_value(&mut result, value.as_deref());
+        parameter_literal(&mut result, value.as_deref(), primary_key_probe);
         copied = span.end;
     }
     result.push_str(&sql[copied..]);
     result
 }
 
-fn append_value(output: &mut String, value: Option<&str>) {
+fn parameter_literal(output: &mut String, value: Option<&str>, primary_key_probe: bool) {
     let Some(value) = value else {
         output.push_str("NULL");
         return;
     };
-    if value.parse::<f64>().is_ok()
-        || value.eq_ignore_ascii_case("true")
-        || value.eq_ignore_ascii_case("false")
-    {
+    // Keep numeric bounds numeric, but leave ambiguous text such as `+42`
+    // quoted until the destination column is known.
+    if !primary_key_probe && bind_as_bare_number(value) {
+        // Keep the two minus tokens in -$1 from forming a line comment.
+        if value.starts_with('-') && output.ends_with('-') {
+            output.push(' ');
+        }
         output.push_str(value);
         return;
     }
@@ -222,21 +233,7 @@ fn dollar_quote_end(bytes: &[u8], open: usize) -> Option<usize> {
     Some(bytes.len())
 }
 
-/// Extract the table name from a SQL string (for describe responses).
-///
-/// Returns the first table referenced in FROM or INTO clauses.
-pub fn extract_table_from_sql(sql: &str) -> Option<String> {
-    extract_table_from_statement(&first_statement(sql)?)
-}
-
-pub(crate) fn first_statement(sql: &str) -> Option<Statement> {
-    Parser::parse_sql(&PostgreSqlDialect {}, sql)
-        .ok()?
-        .into_iter()
-        .next()
-}
-
-pub(crate) fn extract_table_from_statement(stmt: &Statement) -> Option<String> {
+pub(crate) fn statement_table(stmt: &Statement) -> Option<String> {
     match stmt {
         Statement::Query(query) => extract_table_from_set_expr(query.body.as_ref()),
         Statement::Insert(insert) => match &insert.table {
@@ -256,42 +253,40 @@ pub(crate) fn extract_table_from_statement(stmt: &Statement) -> Option<String> {
     }
 }
 
-/// Check if a SQL string is a SELECT query (or has RETURNING clause).
-pub fn is_select_or_returning(sql: &str) -> bool {
-    let trimmed = sql.trim();
-    let upper = trimmed.to_uppercase();
-    // Handle parenthesized set operations: (SELECT ...) UNION (SELECT ...)
-    let stripped = upper.trim_start_matches('(');
-    stripped.starts_with("SELECT") || upper.contains("RETURNING")
-}
-
-/// Check if a SQL string references system catalog tables.
-///
-/// postgres.js sends type discovery queries against pg_catalog on connect.
-/// We return empty results for these rather than failing translation.
-pub fn is_system_catalog_query(sql: &str) -> bool {
-    let lower = sql.to_lowercase();
-    lower.contains("pg_catalog")
-        || lower.contains("information_schema")
-        || lower.contains("current_schema")
-        || has_pg_system_table(&lower)
-}
-
-/// Check if the query references a Postgres system table (pg_*).
-fn has_pg_system_table(lower: &str) -> bool {
-    for keyword in ["from ", "join "] {
-        for segment in lower.split(keyword).skip(1) {
-            let table = segment.split_whitespace().next().unwrap_or("");
-            let table = table.trim_matches('"');
-            if table.starts_with("pg_") {
-                return true;
+/// Only emit numeric tokens whose spelling survives substitution, never a
+/// bare identifier like `NaN`.
+fn bind_as_bare_number(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    // A leading plus is significant text, e.g. an international phone number.
+    let start = usize::from(bytes.first() == Some(&b'-'));
+    let mut seen_digit = false;
+    let mut seen_point = false;
+    let mut seen_exponent = false;
+    let mut index = start;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'0'..=b'9' => seen_digit = true,
+            b'.' if !seen_point && !seen_exponent => seen_point = true,
+            b'e' | b'E' if seen_digit && !seen_exponent => {
+                seen_exponent = true;
+                // The exponent needs at least one digit after its optional sign.
+                let mut next = index + 1;
+                if matches!(bytes.get(next), Some(b'+' | b'-')) {
+                    next += 1;
+                }
+                if !matches!(bytes.get(next), Some(b'0'..=b'9')) {
+                    return false;
+                }
+                index = next - 1;
             }
+            _ => return false,
         }
+        index += 1;
     }
-    false
+    seen_digit
 }
 
-fn extract_table_from_set_expr(body: &SetExpr) -> Option<String> {
+pub(crate) fn extract_table_from_set_expr(body: &SetExpr) -> Option<String> {
     match body {
         SetExpr::Select(select) => select
             .from
@@ -303,11 +298,119 @@ fn extract_table_from_set_expr(body: &SetExpr) -> Option<String> {
     }
 }
 
+const TRANSACTION_COMMANDS: [&[u8]; 5] = [b"ABORT", b"BEGIN", b"COMMIT", b"ROLLBACK", b"START"];
+
+fn may_be_transaction_control(sql: &str) -> bool {
+    let sql = sql.trim_start_matches(|character: char| character.is_ascii_whitespace());
+    if sql.starts_with("--") || sql.starts_with("/*") {
+        return true;
+    }
+    let bytes = sql.as_bytes();
+    TRANSACTION_COMMANDS.iter().any(|command| {
+        bytes.len() >= command.len()
+            && bytes[..command.len()].eq_ignore_ascii_case(command)
+            && !bytes
+                .get(command.len())
+                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+    })
+}
+
+fn may_be_abort(sql: &str) -> bool {
+    let sql = sql.trim_start_matches(|character: char| character.is_ascii_whitespace());
+    if sql.starts_with("--") || sql.starts_with("/*") {
+        return true;
+    }
+    let bytes = sql.as_bytes();
+    bytes.len() >= b"ABORT".len()
+        && bytes[..b"ABORT".len()].eq_ignore_ascii_case(b"ABORT")
+        && !bytes
+            .get(b"ABORT".len())
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+}
+
+fn command_tokens(sql: &str) -> Option<Vec<Token>> {
+    Tokenizer::new(&PostgreSqlDialect {}, sql)
+        .tokenize()
+        .ok()
+        .map(|tokens| {
+            tokens
+                .into_iter()
+                .filter(|token| !matches!(token, Token::Whitespace(_)))
+                .collect()
+        })
+}
+
+fn unquoted_keyword(token: &Token) -> Option<Keyword> {
+    match token {
+        Token::Word(word) if word.quote_style.is_none() => Some(word.keyword),
+        _ => None,
+    }
+}
+
+/// Whether tokens after `ABORT` spell PostgreSQL's optional
+/// `[WORK | TRANSACTION] [AND [NO] CHAIN] ;` suffix.
+fn is_abort_tail(tokens: &[Token]) -> bool {
+    let mut index = 0;
+    if tokens
+        .first()
+        .and_then(unquoted_keyword)
+        .is_some_and(|keyword| matches!(keyword, Keyword::WORK | Keyword::TRANSACTION))
+    {
+        index = 1;
+    }
+    if tokens
+        .get(index)
+        .and_then(unquoted_keyword)
+        .is_some_and(|keyword| keyword == Keyword::AND)
+    {
+        index += 1;
+        if tokens
+            .get(index)
+            .and_then(unquoted_keyword)
+            .is_some_and(|keyword| keyword == Keyword::NO)
+        {
+            index += 1;
+        }
+        if tokens.get(index).and_then(unquoted_keyword) != Some(Keyword::CHAIN) {
+            return false;
+        }
+        index += 1;
+    }
+    match tokens.get(index) {
+        None => true,
+        Some(Token::SemiColon) => index + 1 == tokens.len(),
+        _ => false,
+    }
+}
+
 /// Check if a SQL string is a transaction control statement.
 pub fn is_transaction_control(sql: &str) -> bool {
-    let upper = sql.trim().to_uppercase();
-    upper.starts_with("BEGIN")
-        || upper.starts_with("START TRANSACTION")
-        || upper.starts_with("COMMIT")
-        || upper.starts_with("ROLLBACK")
+    if !may_be_transaction_control(sql) {
+        return false;
+    }
+    let Some(tokens) = command_tokens(sql) else {
+        return false;
+    };
+    match tokens.first().and_then(unquoted_keyword) {
+        Some(Keyword::ABORT) => is_abort_tail(&tokens[1..]),
+        Some(Keyword::BEGIN | Keyword::COMMIT | Keyword::ROLLBACK) => true,
+        Some(Keyword::START) => {
+            tokens.get(1).and_then(unquoted_keyword) == Some(Keyword::TRANSACTION)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `sql` is exactly the top-level `ABORT` transaction command.
+pub fn is_abort_transaction(sql: &str) -> bool {
+    if !may_be_abort(sql) {
+        return false;
+    }
+    let Some(tokens) = command_tokens(sql) else {
+        return false;
+    };
+    if tokens.first().and_then(unquoted_keyword) != Some(Keyword::ABORT) {
+        return false;
+    }
+    is_abort_tail(&tokens[1..])
 }

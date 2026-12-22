@@ -25,11 +25,11 @@
 \* past the deadline rather than hanging.
 \*
 \* Models crates/foundation/keyring/src/yubikey.rs:
-\*   DeviceLock::acquire and its deadline (Request, Take, Wait, GiveUp, Release),
+\*   DeviceLock::acquire_with_wait and its deadline (Request, Take, Wait, GiveUp, Release),
 \*   `provision` and YubiKeyKeyring::set (Generate: the empty-slot check and
 \*     generation under one claim),
 \*   YubiKeyKeyring::sign (Load, Read, Verify, Sign),
-\*   check_pin_retries (Verify's floor),
+\*   DeviceLock::verify_pin and check_pin_retries (Read and Verify's floor),
 \* and crates/building-blocks/identity/src/keyring_identity.rs
 \*   KeyringIdentity::sign_message (Sign's check against the loaded key).
 EXTENDS Naturals

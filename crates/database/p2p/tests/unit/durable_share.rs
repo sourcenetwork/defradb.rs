@@ -8,11 +8,7 @@ fn head(field: &str) -> (Cid, Vec<u8>) {
     composite_node(field, leaf, 1)
 }
 
-async fn offer(
-    manager: &SyncManager<DefraBlockstore>,
-    field: &str,
-    peer: &str,
-) -> (Cid, crate::error::Result<()>) {
+async fn offer(manager: &SyncManager, field: &str, peer: &str) -> (Cid, crate::error::Result<()>) {
     let (root, bytes) = head(field);
     let outcome = manager
         .process_pushlog(&broadcast(field, root, bytes), Some(peer), false, None)
@@ -170,11 +166,104 @@ async fn an_unreadable_resident_does_not_block_a_paid_repush() {
     ));
 
     offer(&manager, "retained", "alternate").await.1.unwrap();
+    // Only the fresh head was deferred, not the paid re-push.
+    assert_eq!(
+        manager
+            .diagnostics()
+            .snapshot()
+            .pending_dag_lookup_inconclusive,
+        1
+    );
     let restored = store.restorable(&root).await.unwrap().unwrap();
     assert_eq!(restored.source_peer.as_deref(), Some("alternate"));
     assert_eq!(manager.persisted.source_count(Some("alternate")), 1);
     assert_eq!(manager.persisted.source_count(Some("owner")), 1);
     assert_eq!(manager.pending_dag_cids(), vec![test_cid(0)]);
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.pending_frontier")]
+async fn a_failed_evidence_read_preserves_gossip_deferral_only_for_an_uncertain_probe() {
+    for uncertain in [false, true] {
+        let manager = test_manager_with_config(SyncConfig {
+            max_pending_dags: 1,
+            max_pending_frontier_per_root: 1,
+            ..Default::default()
+        });
+        let mut store = BlockingRemoveStore::new(PendingDagStore::new(Arc::new(
+            RegolithStore::in_memory().unwrap(),
+        )));
+        store.unreadable_evidence = Some(head("fresh").0);
+        manager.install_pending_dag_store(Arc::new(store)).await;
+        let mut resident = pending_dag("resident", Instant::now());
+        resident.missing.insert(test_cid(1));
+        if uncertain {
+            resident.missing.insert(test_cid(2));
+        }
+        assert!(manager.insert_pending_dag(test_cid(0), resident));
+        offer(&manager, "other", "alternate").await.1.unwrap();
+        let (_, result) = offer(&manager, "fresh", "alternate").await;
+        if uncertain {
+            assert!(matches!(result, Err(Error::PendingDagLookupInconclusive)));
+        } else {
+            assert!(
+                matches!(result, Err(Error::Storage(reason)) if reason == "unreadable evidence")
+            );
+        }
+        assert_eq!(
+            manager
+                .diagnostics()
+                .snapshot()
+                .pending_dag_lookup_inconclusive,
+            u64::from(uncertain)
+        );
+    }
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.pending_frontier")]
+async fn an_off_window_waiter_needs_no_quarantine_read() {
+    use std::sync::atomic::Ordering;
+
+    let manager = test_manager_with_config(SyncConfig {
+        max_pending_dags: 1,
+        max_pending_frontier_per_root: 1,
+        ..Default::default()
+    });
+    let store = Arc::new(BlockingRemoveStore::new(PendingDagStore::new(Arc::new(
+        RegolithStore::in_memory().unwrap(),
+    ))));
+    manager.install_pending_dag_store(store.clone()).await;
+
+    // An indexed waiter takes the cheap path. Make the walk discover
+    // the dependency instead, while neither store has a free slot.
+    let (wanted, _) = head("fresh");
+    let (root, data) = composite_node("child", wanted, 2);
+    manager.blockstore.put(&root, &data).await.unwrap();
+    let mut resident = pending_dag("resident", Instant::now());
+    resident.missing.extend([test_cid(1), test_cid(2)]);
+    assert!(manager.insert_pending_dag(root, resident));
+    let capacity = manager.persisted_pending_capacity();
+    for i in 0..capacity {
+        let peer = format!("peer-{i}");
+        offer(&manager, &peer, &peer).await.1.unwrap();
+    }
+    assert_eq!(manager.persisted_pending_count(), capacity);
+    assert!(!manager.can_process_pushlog(&wanted));
+    assert!(!manager.admits_durable_only(
+        wanted,
+        &[],
+        Some("new-peer"),
+        "collection",
+        "fresh",
+        Some(1),
+    ));
+    let reads = store.evidence_reads.load(Ordering::Relaxed);
+    let (_, outcome) = offer(&manager, "fresh", "new-peer").await;
+    // Stored as a dependency, but no new durable registration fits.
+    assert!(matches!(outcome, Err(Error::PendingDagCapacity { max }) if max == capacity));
+    assert!(manager.blockstore.has(&wanted).await.unwrap());
+    assert_eq!(store.evidence_reads.load(Ordering::Relaxed), reads);
 }
 
 /// One peer's roots that never resolve cannot fill the durable store, even

@@ -148,13 +148,31 @@ DefraDB are unavailable. Manage slot deletion with YubiKey tooling.
 ```sh
 defradb identity new --keyring-backend yubikey --name 9c
 defradb identity export --keyring-backend yubikey --name 9c --output json
+```
+
+Grant access to the exported P-256 DID and set `DEFRA_YUBIKEY_PIN` before
+running the query. The client sends an ES256 bearer token signed by the card.
+
+```sh
 defradb client query --keyring-backend yubikey --identity-name 9c 'query { Users { name } }'
 ```
 
-Grant access to the exported P-256 DID. Set `DEFRA_YUBIKEY_PIN` for the client
-command. The client sends an ES256 bearer token signed by the card. Clients
-that specifically require ES256K or Vera delegations need a compatible
-identity instead.
+For an external client, `defradb identity token --keyring-backend yubikey
+--name 9c --audience localhost:5432` prints a token for that address.
+Treat the token as a secret. Only use these tokens with Rust nodes. The Go
+node rejects ES256 bearers. Vera delegations require a secp256k1 identity.
+
+If only one PIN retry remains, signing stops. Verify the correct PIN with
+your PIV management tool to restore the retry counter. At zero retries, use
+the PUK to unblock the PIN. Never guess the remaining PIN or PUK.
+
+Run clients for a card under one service account. On Unix the first client
+creates `/tmp/defradb-yubikey-<serial>.lock` with mode `0600`. For several
+accounts, an administrator can provision an empty root-owned regular file at
+that path with read access for the participating group. Never replace or
+remove the file while a client is running. Windows clients use the machine
+ProgramData known folder and require a single service account with access to
+the claim file. Other PC/SC tools do not observe these locks.
 
 For node access control, run
 `defradb start --keyring-backend yubikey --identity 9c --node-acp-enable`
@@ -372,6 +390,44 @@ collection ID, field, and block kind. Counts describe logical key/value bytes,
 not compressed disk usage; document values are never printed. Unknown or
 ambiguous keys are reported separately. `--versions` counts document ownership of field blocks,
 using memory proportional to the number of document/field pairs.
+
+## Store Backups
+
+A store backup copies a running node's whole store into its backup directory,
+`datastore.backup_path` in the config (`backups` under the root directory by
+default; an empty `backup_path` turns store backups off, and a directory
+inside the store directory is refused at start). Backups in one directory
+share the files they have in common, and a store encrypted at rest stays
+encrypted in its backups. A backup copies the store alone: the keyring (the
+at-rest encryption key, the node identity, the searchable-encryption key) and
+an embedded Vera node's `vera` and `vera-worker` directories are not in it, so
+back those up separately. While a backup copies, the store's compactions wait
+for it, so heavy writing during a long backup slows, and stopping the node
+then waits for the copy to end. With Node Access
+Control enabled, the requests need the `backup-store` permission; without it,
+only a node started with `--development` serves them.
+
+```bash
+defradb --url localhost:9181 client storage backup create
+defradb --url localhost:9181 client storage backup list
+defradb --url localhost:9181 client storage backup purge --keep 3
+```
+
+Over HTTP they are `POST /api/v1/storage/backups`, `GET /api/v1/storage/backups`
+and `POST /api/v1/storage/backups/purge` with `{"keep": 3}`.
+
+To restore one, stop the node and restore into a store directory that does
+not exist or is empty. The newest backup is restored unless `--id` names
+another; a restore refuses a directory that holds anything or that a running
+node holds. It writes the store in place, so a mounted volume or a link to a
+directory works as the store directory, and marks the directory until the
+store is whole: a node refuses to start on a store directory a restore was
+cut short in, and running the restore again clears it and restores whole.
+
+```bash
+defradb --rootdir /path/to/node storage restore --into /path/to/new-data
+defradb --rootdir /path/to/node storage restore --id 2 --into /path/to/new-data
+```
 
 Embedded callers can use `DB::storage_stats` on a live read snapshot. Use this
 API rather than the offline command for an at-rest-encrypted store.

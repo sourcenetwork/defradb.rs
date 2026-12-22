@@ -185,12 +185,22 @@ impl ClientArgs {
         }
 
         let auth_token = if let Some(name) = yubikey_name {
-            Some(super::yubikey::auth_token(
-                &config,
-                name,
-                &url,
-                authorized_account.as_deref(),
-            )?)
+            let name = name.to_owned();
+            let audience = url.clone();
+            let account = authorized_account.clone();
+            let token = edge
+                .spawn_blocking(move || {
+                    super::yubikey::auth_token(
+                        super::open_keyring(&config)?,
+                        &name,
+                        &audience,
+                        account.as_deref(),
+                        AUTH_TOKEN_LIFETIME,
+                    )
+                })
+                .await
+                .map_err(|error| Error::Keyring(error.to_string()))??;
+            Some(token)
         } else if let Some(ref key_bytes) = identity_key_bytes {
             let identity_name = self.identity_name.as_deref().unwrap_or("inline identity");
             match vera_delegation::for_node(&url, identity_name, key_bytes, &edge).await? {
@@ -298,7 +308,7 @@ where
     )
 }
 
-fn generate_auth_token_from_identity_with_lifetime<I>(
+pub(super) fn generate_auth_token_from_identity_with_lifetime<I>(
     identity: &I,
     audience: &str,
     authorized_account: Option<&str>,

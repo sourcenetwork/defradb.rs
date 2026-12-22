@@ -64,7 +64,7 @@ fn collection_id() -> String {
 }
 
 /// A merge handler over one store, as a node has.
-async fn handler() -> (DbMergeHandler<DefraBlockstore>, Arc<DefraBlockstore>) {
+async fn handler() -> (DbMergeHandler, Arc<DefraBlockstore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = database_on(Arc::clone(&store)).await;
     let blockstore = Arc::new(DefraBlockstore::new(store, false));

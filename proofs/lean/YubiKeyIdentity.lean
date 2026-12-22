@@ -72,4 +72,34 @@ theorem aPermittedSignatureLeavesRetries (retries : Nat) (permitted : mayVerifyP
   unfold afterWrongPin
   omega
 
+-- A Unix descriptor has a kind, link count, and owner. See open_claim in
+-- crates/foundation/keyring/src/yubikey/claim.rs.
+structure Claim where
+  regular : Bool -- An ordinary file, not a FIFO or directory.
+  links : Nat -- The number of names for the inode.
+  uid : Nat -- The account controlling the file.
+
+-- The opener accepts its own file or a root-provisioned shared lock.
+def accepts (c : Claim) (uid : Nat) : Prop :=
+  c.regular = true ∧ c.links = 1 ∧ (c.uid = uid ∨ c.uid = 0)
+
+-- A single file accepted by two different accounts has to be root-owned.
+theorem sharedClaimOwner (c : Claim) (a b : Nat) (distinct : a ≠ b)
+    (left : accepts c a) (right : accepts c b) : c.uid = 0 := by
+  -- The two callers cannot both be the same non-root owner.
+  rcases left.2.2 with ha | root
+  · rcases right.2.2 with hb | root
+    · exact (distinct (ha.symm.trans hb)).elim
+    · exact root
+  · exact root
+
+-- A card owner and an absent principal are different startup states.
+-- Models refuse_vera_for_a_card_owner in CLI commands/start/mod.rs.
+def refuseCard (owner : Option Nat) (vera : Bool) : Bool :=
+  owner.isSome && vera -- Only a configured card can trigger this refusal.
+
+-- Without a card, validation belongs to the selected software backend.
+theorem noCardNoRefusal (vera : Bool) : refuseCard none vera = false := by
+  simp [refuseCard] -- Neither Vera mode nor local mode has a card.
+
 end YubiKeyIdentity

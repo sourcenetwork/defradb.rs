@@ -153,18 +153,37 @@ impl ClientUpdateSignatures {
             let current = snapshot
                 .values
                 .get(name)
-                .map(|(priority, data)| {
-                    let state = crdt
-                        .block_state(field, *priority, data)
-                        .map_err(|error| ClientUpdateError::Build(error.to_string()))?;
-                    crdt.materialize(state.part())
-                        .ok_or(ClientUpdateError::InvalidSnapshot)
+                .map(|candidates| {
+                    let priority = snapshot.priorities[name];
+                    let mut states = candidates.iter().map(|data| {
+                        let delta = defra_core::block::FieldDelta {
+                            field_name: name,
+                            priority,
+                            collection_version_id: &schema.version_id,
+                            data,
+                        };
+                        crate::collection::value::replay_block_state(&*crdt, field, &delta)
+                            .map_err(|error| ClientUpdateError::Build(error.to_string()))
+                    });
+                    let mut winner = states.next().ok_or(ClientUpdateError::InvalidSnapshot)??;
+                    for candidate in states {
+                        crdt.merge(&mut winner, candidate?)
+                            .ok_or(ClientUpdateError::InvalidSnapshot)?;
+                    }
+                    let stored = winner
+                        .part()
+                        .materialize_for(&*crdt, crdt::stored::PartSchema::Field(field))
+                        .ok_or(ClientUpdateError::InvalidSnapshot)?;
+                    Ok::<_, ClientUpdateError>(document::encoding::retype_stored_value(
+                        stored,
+                        &field.kind,
+                    ))
                 })
                 .transpose()?;
-            if current
-                .as_ref()
-                .is_some_and(|current| !current.is_nil() && current == value.value())
-            {
+            if current.as_ref().is_some_and(|current| {
+                !current.is_nil()
+                    && crate::collection::value::same_register(current, value.value(), Some(field))
+            }) {
                 continue;
             }
             let data = crdt

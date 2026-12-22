@@ -243,9 +243,12 @@ Over pinc, after node A runs `DisconnectPeers` for node B, neither node dials th
 # `defra.net.peers.sticky_disconnect.pinc_inbound_refused`: Over pinc, the disconnected peer cannot connect back
 
 - **Parents:** ["defra.net.peers.sticky_disconnect"]
-- **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_cannot_connect_back"]
+- **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_cannot_connect_back", "net::pinc_sticky_disconnect::a_peer_that_dialed_in_cannot_connect_back_after_being_disconnected"]
+- **Scope:** "The admission-response-before-close window is forced by the crate regression a_close_while_the_connected_event_waits_does_not_fail_the_admitted_dial. Testo cannot hold the endpoint's event queue full to force that window."
 
-Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, which fails with `failed to connect: transport error: dial: connection closed: the peer closed during the handshake`, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. A's active peers do not list B meanwhile.
+Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. A failed `ConnectPeers` reports `failed to connect:` followed by its actual cause. A known remote `DENIED` close is an authorization error naming `dial: peer refused the connection`; a transport that reports only a handshake close keeps that cause rather than inventing a denial reason. A's active peers do not list B meanwhile. An explicit new dial is reported connected only after the remote application answers; elapsed time without a refusal is not admission.
+
+Once the remote application has answered with a valid admission response, a later close is a disconnect, not a failed `ConnectPeers`. Waiting for room to deliver the connected event does not change the admitted dial's result.
 
 # `defra.net.peers.sticky_disconnect.pinc_lift`: Over pinc, an explicit connect or a replicator lifts the disconnect
 
@@ -261,12 +264,27 @@ Over pinc, after node A runs `DisconnectPeers` for node B, A's `ConnectPeers` to
 
 Over pinc, only `DisconnectPeers` keeps a peer away. When a link ends any other way (the peer restarts, stops or times out), peer exchange dials the peer again as soon as a list names it. A restart forgets every disconnect the restarted node ran.
 
+# `defra.net.peers.sticky_disconnect.operator_revocation`: Disconnects do not grant revoke authority
+
+- **Parents:** ["defra.net.peers.sticky_disconnect"]
+- **Scenarios:** ["net::pinc_revocation::a_connect_after_disconnect_then_deny_keeps_the_denial", "net::pinc_revocation::a_connect_after_deny_then_disconnect_keeps_the_denial"]
+- **Scope:** "In-process: the allow and deny operations are embedder APIs"
+
+A disconnect does not revoke the peer. Disconnecting before or after an operator denial, explicitly reconnecting, and evicting an old disconnect do not lift that denial. An explicit connect to the locally denied peer fails with `the peer is revoked`; an authorized allow lets it connect again. Disconnect entries do not consume space in the separate operator revocation table.
+
+# `defra.net.peers.pinc_hybrid_identity`: Pinc peer authentication is hybrid
+
+- **Parents:** ["go.net.peers"]
+- **Scenarios:** ["net::pinc_hybrid_identity::two_hybrid_identity_peers_replicate", "net::pinc_hybrid_identity::a_hybrid_peer_with_one_invalid_signature_half_is_refused"]
+
+A node's pinc identity is Ed25519 plus ML-DSA-65, and neither half alone authenticates it: a peer signature whose Ed25519 or ML-DSA-65 half does not verify is refused through DefraDB's signed-sender verification. Its peer ID is pinc's tagged hybrid node ID, `04.` followed by 64 lowercase hex digits. Two hybrid-identity nodes connect and replicate a document. An existing 32-byte Ed25519 peer seed is migrated deterministically to the hybrid seed on every start, so the same store keeps the same identity from one start to the next. The first start on this release changes the node's peer ID from the legacy 64-hex Ed25519 ID to the `04.` hybrid ID, so peer IDs stored in replica configuration, allowlists and hub tickets must be updated once. A hybrid node accepts an older node's Ed25519 origins and signed senders that still identify themselves by the legacy key; an older node cannot verify a hybrid node's tagged signatures or origins, so mixed-version connectivity is one-way during the upgrade. A relayed hybrid origin must carry `SourcePublicKey`, because the tagged node ID is a digest rather than the public key.
+
 # `defra.net.peers.pinc_address`: Peer addresses are pinc addresses, not multiaddrs
 
 - **Parents:** ["go.net.peers"]
 - **Scenarios:** ["net::info::pinc_address::peer_info_and_active_peers_list_pinc_addresses"]
 
-A node's peer info lists its addresses as pinc writes them, `<peer id>@<ip>:<port>`, one per address it can be reached at, where the peer ID is the 64 lowercase hex digits of the node's 32-byte Ed25519 public key and `<ip>:<port>` is one socket address (an IPv6 address in brackets, `[::1]:9171`). Its active peers list each connected peer the same way, at the address it was dialed at or the one it connected from (the bare peer ID when neither is known). None of them is a libp2p multiaddr (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`), which a Go node lists. A Go node speaks libp2p and a Rust node speaks pinc, so the two cannot connect and documents do not replicate between them.
+A node's peer info lists its addresses as pinc writes them, `<peer id>@<ip>:<port>`, one per address it can be reached at, where a hybrid peer ID is `04.` followed by 64 lowercase hex digits and `<ip>:<port>` is one socket address (an IPv6 address in brackets, `[::1]:9171`). Its active peers list each connected peer the same way, at the address it was dialed at or the one it connected from (the bare peer ID when neither is known). None of them is a libp2p multiaddr (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`), which a Go node lists. A Go node speaks libp2p and a Rust node speaks pinc, so the two cannot connect and documents do not replicate between them.
 
 # `defra.replicator_filter`: A replicator that pushes only matching documents
 
@@ -287,6 +305,128 @@ With `{agent_did: {_in: ["did:a", "did:b"]}}`, documents for `did:a` and `did:b`
 - **Scenarios:** ["net::simple::replicator::with_filter::a_filter_the_schema_cannot_satisfy_is_refused"]
 
 Adding the replicator fails, and nothing is pushed, when the filter names a field the collection lacks (`... not found ...`), gives an `_in` value of the wrong type (`["did:a", 42]` on a String: `... does not match the field type`), or reaches a field that is not `@immutable`, even inside an `_or` (`... must be marked @immutable`).
+
+# `defra.crdt.lww_projection`: Last-write-wins register values
+
+- **Parents:** ["go.net.crdt"]
+
+# `defra.crdt.lww_projection.datetime`: Equal-priority DateTimes converge
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["net::simple::peer::crdt::lww_convergence::concurrent_datetime_updates_converge_after_reconnect"]
+
+After two disconnected writers set the same `DateTime` to `2024-01-15T10:30:00.5Z` and `2024-01-15T10:30:00.75Z`, both read `2024-01-15T10:30:00.75Z` after exchanging updates.
+
+# `defra.crdt.lww_projection.blob`: A replicated byte array competes as a Blob
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::blob_array_ties_match_local_bytes"]
+
+At equal priority, Blob `02` wins over Blob `01` whichever writer receives the other value as an array of bytes.
+
+# `defra.crdt.lww_projection.index`: Unique indexes compare stored Float32 values
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::unique_float_index_uses_the_stored_value"]
+
+After the native API stores integer `16777217` in a unique Float32 field, inserting `16777216.0` fails with `can not index a doc's field(s) that violates unique index. DocID: <new document's DocID>, x: Float32(16777216.0)`. Deleting the original document frees the rounded value. Retrying the same write returns the DocID named in the error.
+
+# `defra.crdt.lww_projection.identity`: Rejected creates leave the document ID available
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::rejected_register_does_not_reserve_identity"]
+
+Retrying a rejected create with an infinite `[Float32]` element reports `invalid LWW state` rather than a duplicate document, even after committing another create in the batch.
+
+# `defra.crdt.lww_projection.nan`: NaN payloads do not change the register
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_native::nan_payloads_do_not_create_a_commit"]
+
+Writing a second NaN to a native floating-point field creates no commit even if the payload bits change.
+
+# `defra.crdt.lww_projection.immutable_datetime`: Replaying an immutable timestamp preserves its stored value
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scope:** "The tagged scenario checks projection equality only. The merge tests `a_replicated_immutable_datetime_accepts_the_same_timestamp` and `immutable_datetime_rejects_changed_or_invalid_replay` inject field blocks directly to exercise the immutable guard. Clients cannot choose the raw replicated bytes."
+- **Scenarios:** ["mutation::update::field_kinds::register_values::immutable_datetime_compares_stored_text_with_the_wire_timestamp"]
+
+An immutable DateTime stored as `2024-01-01T00:00:00.5Z` accepts the same timestamp sent as `2024-01-01T00:00:00.500+00:00`. A different offset or instant changes the stored value. Repeating invalid timestamp text does not turn it into a valid DateTime vote.
+
+# `defra.crdt.lww_projection.float32`: Float32 writes compare and return the rounded value
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_native::float32_votes_follow_the_stored_precision"]
+
+A native update setting a Float32 to integer `16777217` returns the stored value `16777216.0`. Repeating that integer creates no commit. An immutable field holding that value accepts the repeat but rejects `16777218` with `immutable field 'fixed' cannot be changed`.
+
+# `defra.crdt.lww_projection.float64`: Float64 writes compare and return the stored value
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scope:** "The tagged native mutation scenario covers local updates. The merge test `a_replicated_immutable_float64_accepts_the_same_integer` installs the stored float and replays an integer field block against that immutable baseline. Clients cannot choose the raw block bytes or bypass the local no-op filter."
+- **Scenarios:** ["mutation::update::field_kinds::register_native::float64_votes_follow_the_stored_precision"]
+
+Setting a Float64 to integer `9007199254740993` returns `9007199254740992.0`, the value read back. Repeating the integer creates no commit. An immutable Float64 `fixed` holding `7.0` accepts integer `7` and rejects `8` with `immutable field 'fixed' cannot be changed`.
+
+# `defra.crdt.lww_projection.float_arrays`: Float array updates return the stored values
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_native::float_array_updates_return_the_stored_values"]
+
+Updating a Float32 or Float64 array with integers returns the stored values at the declared precision without changing the document ID. Repeating the same input creates no commit. Zero signs, null elements and empty arrays survive the update.
+
+# `defra.crdt.lww_projection.json_range`: JSON blocks reject integers below the signed minimum
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::json_block_rejects_integers_below_the_signed_minimum"]
+
+A replicated JSON array `[-9223372036854775809]` for `meta` fails with `cannot decode the data of field meta: invalid LWW state`. The array `[-9223372036854775808]` retains its exact value.
+
+# `defra.crdt.lww_projection.unsigned`: JSON preconditions compare exact unsigned integers
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_native::adjacent_unsigned_json_votes_conflict"]
+
+If a JSON field holds `9223372036854775808`, expecting `9223372036854775809` causes a transaction conflict on both a whole-document and a field-specific conditional update.
+
+# `defra.crdt.lww_projection.immutable_json`: Immutable JSON compares exact integers
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::immutable_json_distinguishes_adjacent_integers"]
+
+Replacing `{"x":9007199254740992}` with `{"x":9007199254740993}` on `meta: JSON @immutable` fails with `immutable field 'meta' cannot be changed` and leaves the original intact. Repeating the same value succeeds, including a JSON number written as `1.0` and read back as `1`.
+
+Scope: `json_document_seeds_keep_exact_integers` checks that JSON objects and mixed, nested arrays retain exact signed integers when repairing a stale register. The native fixture supplies the older register bytes that clients cannot submit.
+
+# `defra.crdt.lww_projection.json_repeat`: Equivalent JSON numbers preserve commits
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::repeating_integral_json_keeps_original_commits", "mutation::update::field_kinds::register_native::integral_json_satisfies_the_precondition"]
+
+Repeating an equivalent JSON number on a mutable field creates no commit and satisfies an unchanged-value precondition.
+
+# `defra.crdt.lww_projection.immutable_zero`: Immutable registers reject a change of zero sign
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::immutable_registers_reject_zero_sign_changes"]
+
+Changing the sign of zero in an immutable float or JSON value, including a JSON array of floats, fails with `immutable field '<field>' cannot be changed`. Only scalar fields accept `@immutable`, so a typed float array cannot carry the directive.
+
+# `defra.crdt.lww_projection.mutable_zero`: Mutable registers store the new zero sign
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::mutable_registers_store_zero_sign_changes", "mutation::update::field_kinds::register_native::opposite_zero_sign_is_stale"]
+
+Changing the sign of zero in a mutable float, float array or JSON value writes the new sign and invalidates an old-value precondition.
+
+# `defra.crdt.lww_projection.offset`: DateTime arrays keep replacement offsets
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::datetime_arrays_keep_replacement_offsets", "mutation::update::field_kinds::register_native::whole_document_save_retains_new_offsets"]
+
+Replacing a `[DateTime!]` or `[DateTime]` element with the same instant at a different offset stores the new offset, including on a whole-document save.
+
+Scope: `whole_document_put_preserves_only_untouched_legacy_registers` seeds a legacy document directly and checks that saving an unrelated field preserves untouched register bytes and priorities.
 
 # `defra.crdt.text_convergence`: Concurrent text edits converge with both kept
 
@@ -333,6 +473,13 @@ The increment changes the counter alone. A field the lens wrote, such as a defau
 
 A receiving node that still stores the document at the source version, as it does while the collection has no index, has nothing to translate: it adds the increment to the stored value, and each read migrates the whole document, the counter and the fields the lens writes alike.
 
+# `defra.net.sync.collection_version_field_kind`: A synced patch keeps an unnumbered self-reference's shape
+
+- **Parents:** ["go.net.sync"]
+- **Scenarios:** ["net::sync::collection_version::field_mutation::a_synced_patch_keeps_an_unnumbered_self_references_shape"]
+
+When a synced patch numbers a field the previous version held with no ID — a primary self-reference whose shape no definition block states — the receiving node merges the patch's block onto the same-name unnumbered field, keeping the field's kind, CRDT type, relation name and primary flag; the patched version's field is the source's.
+
 # `defra.net.sync.migration_transform_is_kept`: A synced migration transform stays attached
 
 - **Parents:** ["go.net.sync"]
@@ -340,9 +487,19 @@ A receiving node that still stores the document at the source version, as it doe
 
 A migration transform registered on one node stays attached to the definition a second node syncs, so a document at the source version read through that synced definition has the destination version's transformed fields.
 
+# `defra.net.sync.branchable_definition`: A synced definition keeps `@branchable`
+
+- **Parents:** ["go.net.sync.collection_version"]
+- **Scenarios:** ["net::sync::collection_version::branchable_definition::a_peer_that_only_syncs_a_branchable_definition_holds_it_branchable"]
+
+A node that declares no SDL for a `@branchable` collection learns it from the definition block alone (`SyncCollectionVersions`), and holds it branchable once the version is activated: its collection description reads `IsBranchable: true`, and the definition block it received carries the flag whether or not the schema has a governance root. Holding it so lets the node sync that collection's history: `SyncBranchableCollection` succeeds and its collection-level `_commits` list the source's blocks, not blocks of its own.
+
+A definition block records the flag in its identity, so a `@branchable` schema's collection and version IDs differ from those of the same schema without the directive, and from the IDs this node gave that schema before it recorded the flag. Go's definition block carries no such entry at all, so its collection IDs for a `@branchable` schema differ from these; this node records the flag because a peer holding only the block cannot otherwise tell a branchable collection from a flat one.
+
 # `defra.net.sync.exact_fetch`: A DAG fetch is sent only what the receiver lacks
 
 - **Parents:** ["defra"]
+- **Scope:** "The provider-rotation shed path and the 10,000-block reply cap are covered by crate tests in `crates/database/p2p/tests/unit/dag_fetch_haves.rs`: `a_busy_first_provider_leaves_the_root_named_for_the_alternate`, `a_partial_rooted_response_moves_later_requests_to_the_frontier`, `a_doc_sync_fetch_past_the_reply_cap_advances_to_the_frontier`, and `a_deferred_root_named_window_leaves_the_flag_clear`. Testo cannot force overlapping CAR serves to shed a request deterministically (whether a serve waits depends on request overlap), and the reply cap needs a history of over 4,000 updates (over 10,000 blocks) whose merge through a testo scenario is impractical; the crate tests drive the production fetch path directly on such a DAG."
 
 A node fetching a document's DAG from a defradb.rs peer names the composite heads it holds, and a few of their ancestors. The peer leaves out every block those heads reach, so the fetch carries the blocks the node is missing and not the history both already hold. A Go peer, or an older defradb.rs one, keeps today's messages and today's answers.
 
@@ -366,6 +523,13 @@ Two nodes share 20 updates of a document, then lose touch. One makes 40 more upd
 - **Scenarios:** ["net::sync::exact_fetch::a_receiver_holding_nothing_still_gets_the_whole_document"]
 
 A node that holds none of a document with 31 updates, told of its next head, fetches the whole DAG and converges on it. It is sent no block it holds besides the head it asked for (`car_received_already_held` zero), however many of the writer's heads gossip delivered before the fetch.
+
+# `defra.net.sync.exact_fetch.burst`: A burst of heads for one document is fetched without overlap
+
+- **Parents:** ["defra.net.sync.exact_fetch"]
+- **Scenarios:** ["net::sync::exact_fetch::a_burst_of_heads_for_one_document_is_fetched_without_overlap"]
+
+A node holding none of a document with 31 updates hears of five new heads of it back to back, while its first fetch is still bringing the history. It fetches them one at a time, each fetch naming the heads the fetch before it completed, and names blocks it holds without their history as present, so it is sent no block it already holds (`car_received_already_held` zero).
 
 # `defra.net.sync.documents_complete`: A document sync returns once every asked document merged
 
@@ -695,3 +859,10 @@ If an older JSON value itself exceeds the limit, the stored edits remain intact.
 An unrelated local or replicated update keeps the field's existing index entries, moving them under the new values of any other fields in a composite index. An older index record naming entries outside that document and index does not hide, move or remove those entries. A local or replicated delete, or a purge, releases the document's own entries, including unique entries.
 
 An indexed field can reuse its old entries only while its stored edits are unchanged. If a peer's valid patch changes them but leaves the field too deep to index, neither the document nor its index changes. The same patch can be retried after a whole-field replacement, whether the index is unique or deferred. A block whose own edits exceed the limit is rejected permanently.
+
+# `defra.net.head_hint.parked_until_routable`: A relayed head hint waits until its origin connects
+
+- **Parents:** ["go.net.peer.collection_topic"]
+- **Scenarios:** ["net::parked_head_hint::a_hint_from_an_unroutable_origin_is_replayed_when_it_connects"]
+
+A collection-topic head hint relayed from a signed origin that has no direct or relayed CAR route yet is kept bounded and advisory: it creates no durable fetch obligation while the origin stays disconnected. A parked hint ages out after its TTL without a full table: an expired hint is dropped, counted as an eviction in sync status and never replayed. When the origin connects, each parked hint for it that is still retained and unexpired is replayed through the ordinary gossip path and the receiver fetches and merges the head. A full parked table evicts its oldest hint first and counts the eviction in sync status.

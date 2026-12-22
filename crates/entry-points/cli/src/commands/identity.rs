@@ -33,7 +33,7 @@ pub enum IdentityCommand {
 /// Arguments for identity new command
 #[derive(Args, Debug)]
 pub struct IdentityNewArgs {
-    /// Key type to generate (secp256k1, ed25519, or secp256r1).
+    /// Key type to generate (secp256k1, ed25519, mldsa65, or secp256r1).
     /// File, system, and systemd-creds default to secp256k1; YubiKey accepts only secp256r1.
     #[arg(long = "type")]
     pub key_type: Option<String>,
@@ -330,20 +330,6 @@ impl IdentityDeleteArgs {
 
 impl IdentityTokenArgs {
     pub fn execute(&self, config: Config) -> Result<()> {
-        // clap requires exactly one of --name and --identity.
-        let (name, key_bytes) = match &self.name {
-            Some(name) => {
-                let keyring = open_keyring(&config)?;
-                let key = keyring
-                    .get(name)
-                    .map_err(|e| Error::Keyring(e.to_string()))?;
-                (name.as_str(), key.to_vec())
-            }
-            None => (
-                "inline identity",
-                super::stored_identity::from_hex(self.identity.as_deref().unwrap_or_default())?,
-            ),
-        };
         if self.token_lifetime > LONG_TOKEN_LIFETIME {
             eprintln!(
                 "warning: this token is valid for {} hours; anyone who holds it acts as this \
@@ -352,13 +338,40 @@ impl IdentityTokenArgs {
                 self.audience
             );
         }
-        let token = super::client::mint_auth_token(
-            name,
-            &key_bytes,
-            &self.audience,
-            None,
-            self.token_lifetime,
-        )?;
+        let token = match self.name.as_deref() {
+            Some(name) if config.keyring.backend == crate::config::KeyringBackend::YubiKey => {
+                super::yubikey::auth_token(
+                    open_keyring(&config)?,
+                    name,
+                    &self.audience,
+                    None,
+                    self.token_lifetime,
+                )?
+            }
+            Some(name) => {
+                let key = open_keyring(&config)?
+                    .get(name)
+                    .map_err(|e| Error::Keyring(e.to_string()))?;
+                super::client::mint_auth_token(
+                    name,
+                    &key,
+                    &self.audience,
+                    None,
+                    self.token_lifetime,
+                )?
+            }
+            None => {
+                let key =
+                    super::stored_identity::from_hex(self.identity.as_deref().unwrap_or_default())?;
+                super::client::mint_auth_token(
+                    "inline identity",
+                    &key,
+                    &self.audience,
+                    None,
+                    self.token_lifetime,
+                )?
+            }
+        };
         println!("{token}");
         Ok(())
     }

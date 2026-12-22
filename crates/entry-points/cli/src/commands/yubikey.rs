@@ -111,22 +111,24 @@ fn owner_did_with_keyring(keyring: &dyn keyring::Keyring, name: &str) -> Result<
 }
 
 pub(super) fn auth_token(
-    config: &Config,
+    keyring: Box<dyn keyring::Keyring>,
     name: &str,
     url: &str,
     account: Option<&str>,
+    lifetime: std::time::Duration,
 ) -> Result<String> {
     #[cfg(feature = "yubikey")]
     {
-        let keyring = super::open_keyring(config)?;
         let handle = keyring::KeyHandle::new(keyring.into(), name, keyring::KeyType::Secp256r1)
             .map_err(|error| Error::Keyring(error.to_string()))?;
         let identity = identity::KeyringIdentity::new(handle)?;
-        super::client::generate_auth_token_from_identity(&identity, url, account)
+        super::client::generate_auth_token_from_identity_with_lifetime(
+            &identity, url, account, lifetime,
+        )
     }
     #[cfg(not(feature = "yubikey"))]
     {
-        let _ = (config, name, url, account);
+        let _ = (keyring, name, url, account, lifetime);
         Err(unavailable())
     }
 }
@@ -196,8 +198,12 @@ mod tests {
             Ok(Zeroizing::new(self.public_key.clone()))
         }
 
-        fn sign(&self, _name: &str, _message: &[u8]) -> keyring::Result<Vec<u8>> {
-            unreachable!("generation and export do not sign")
+        fn sign(&self, name: &str, message: &[u8]) -> keyring::Result<Vec<u8>> {
+            assert_eq!(name, "9c");
+            Secp256r1PrivateKey::from_bytes(&[42; 32])
+                .unwrap()
+                .sign(message)
+                .map_err(|error| keyring::Error::YubiKey(error.to_string()))
         }
 
         fn delete(&self, _name: &str) -> keyring::Result<()> {
@@ -207,6 +213,28 @@ mod tests {
         fn list(&self) -> keyring::Result<Vec<String>> {
             Ok(vec!["9c".into()])
         }
+    }
+
+    #[cfg(feature = "yubikey")]
+    #[test]
+    #[mantra_macros::req_test("defra.identity.yubikey.bearer")]
+    fn a_card_token_binds_the_slot_and_audience_without_exporting_the_key() {
+        let slot = FakePivSlot::new();
+        let owner = owner_did_with_keyring(&slot, "9c").unwrap();
+        let now = || std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let before = now();
+        let token = auth_token(
+            Box::new(slot),
+            "9c",
+            "localhost:5432",
+            None,
+            std::time::Duration::from_secs(90),
+        )
+        .unwrap();
+        let verified = identity::auth::verify_bearer(&token, &["localhost:5432"]).unwrap();
+        assert_eq!(verified.did, owner);
+        assert!((before + 90..=now() + 90).contains(&verified.expires_at));
+        assert!(identity::auth::verify_bearer(&token, &["other:5432"]).is_err());
     }
 
     fn args(output_key: bool) -> IdentityNewArgs {

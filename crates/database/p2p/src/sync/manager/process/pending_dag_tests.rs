@@ -35,7 +35,7 @@ fn test_cid(label: usize) -> Cid {
     )
 }
 
-fn test_manager_with_config(config: SyncConfig) -> SyncManager<DefraBlockstore> {
+fn test_manager_with_config(config: SyncConfig) -> SyncManager {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let blockstore = Arc::new(DefraBlockstore::new(store, true));
     let peer_state = Arc::new(PeerStateTracker::new());
@@ -43,7 +43,7 @@ fn test_manager_with_config(config: SyncConfig) -> SyncManager<DefraBlockstore> 
     manager
 }
 
-fn test_manager() -> SyncManager<DefraBlockstore> {
+fn test_manager() -> SyncManager {
     test_manager_with_config(SyncConfig::default())
 }
 
@@ -225,9 +225,7 @@ async fn a_freed_place_wakes_only_when_the_waiting_peer_has_room() {
     );
 }
 
-async fn manager_with_rotation_waiters(
-    waiting_peer: &str,
-) -> (SyncManager<DefraBlockstore>, Cid, Cid) {
+async fn manager_with_rotation_waiters(waiting_peer: &str) -> (SyncManager, Cid, Cid) {
     use crate::sync::pending_store::{PendingDagStorage, PendingDagStore, PersistedPendingDag};
 
     let manager = test_manager_with_config(SyncConfig {
@@ -399,6 +397,8 @@ fn a_contended_return_is_due_at_once_and_does_not_count_its_dispatch() {
 /// it, and counts the transitions in flight at once.
 struct BlockingRemoveStore {
     inner: crate::sync::pending_store::PendingDagStore,
+    unreadable_evidence: Option<Cid>,
+    evidence_reads: std::sync::atomic::AtomicUsize,
     remove_calls: std::sync::atomic::AtomicUsize,
     active_writers: std::sync::atomic::AtomicUsize,
     max_active_writers: std::sync::atomic::AtomicUsize,
@@ -411,6 +411,8 @@ impl BlockingRemoveStore {
         Self {
             inner,
             remove_calls: std::sync::atomic::AtomicUsize::new(0),
+            unreadable_evidence: None,
+            evidence_reads: std::sync::atomic::AtomicUsize::new(0),
             active_writers: std::sync::atomic::AtomicUsize::new(0),
             max_active_writers: std::sync::atomic::AtomicUsize::new(0),
             first_remove_entered: regolith::sync::Notify::new(),
@@ -508,6 +510,11 @@ impl crate::sync::pending_store::PendingDagStorage for BlockingRemoveStore {
     }
 
     async fn is_quarantined(&self, root_cid: &Cid) -> crate::error::Result<bool> {
+        self.evidence_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.unreadable_evidence.as_ref() == Some(root_cid) {
+            return Err(Error::Storage("unreadable evidence".into()));
+        }
         self.inner.is_quarantined(root_cid).await
     }
 
@@ -2651,7 +2658,7 @@ fn broadcast(doc_id: &str, cid: Cid, block: Vec<u8>) -> crate::message::PushLogB
 
 /// A single-slot manager whose slot is held by `peer-1`'s priority-2 head for
 /// `doc123`, so every further head arrival meets the global cap.
-fn manager_at_global_cap() -> SyncManager<DefraBlockstore> {
+fn manager_at_global_cap() -> SyncManager {
     let manager = test_manager_with_config(SyncConfig {
         max_pending_dags: 1,
         ..Default::default()

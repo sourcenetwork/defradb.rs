@@ -184,15 +184,12 @@ pub struct DenseHybridSearchResponse {
 /// text then embeds as the field's documents do, and a request naming
 /// another provider or model is refused. A vector field with no `@embedding`
 /// takes the provider, model and URL the request names, else the node's.
-pub async fn hybrid_search_dense<E>(
-    executor: &E,
+pub async fn hybrid_search_dense(
+    executor: &dyn query::QueryExecutor,
     embedding_config: &EmbeddingClientConfig,
     field: Option<&schema::VectorEmbeddingDescription>,
     request: &DenseHybridSearchRequest,
-) -> Result<DenseHybridSearchResponse>
-where
-    E: query::QueryExecutor + ?Sized,
-{
+) -> Result<DenseHybridSearchResponse> {
     validate_request(request)?;
 
     let candidate_limit = if request.candidate_limit == 0 {

@@ -432,7 +432,7 @@ where
 
 /// The reply's bytes, read within the deadline and before the connection
 /// ends.
-async fn read_reply_bytes<H>(
+pub(super) async fn read_reply_bytes<H>(
     connection: &Connection<H>,
     recv: &mut RecvStream<H>,
     max_reply: usize,

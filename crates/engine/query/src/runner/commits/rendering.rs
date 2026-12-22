@@ -1,17 +1,14 @@
+use std::cmp::Ordering;
+
 use document::{CommitRow, Document};
 use serde_json::Value as JsonValue;
 
 use crate::error::Result;
-use crate::mapper::{Requestable, Select};
-use crate::txn::TransactionRegistry;
+use crate::mapper::{OrderBy, OrderDirection, Requestable, Select};
 
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Render a Document's fields as a JSON object using only the fields requested by a Select.
     pub(crate) fn render_document_fields(
         &self,
@@ -122,7 +119,9 @@ where
                     let field_name = &f.name;
                     let output_name = f.output_name();
 
-                    if let Some(value) = commit.get(field_name) {
+                    if field_name == "__typename" {
+                        obj.insert(output_name.to_string(), JsonValue::from(COMMIT_TYPE));
+                    } else if let Some(value) = commit.get(field_name) {
                         let json_value = crate::json_convert::normal_value_to_json(value)
                             .unwrap_or(JsonValue::Null);
                         obj.insert(output_name.to_string(), json_value);
@@ -134,58 +133,12 @@ where
                     let field_name = &nested.field.name;
                     let output_name = nested.field.output_name();
 
-                    // Handle nested selections (links, heads) with optional filter
-                    if let Some(value) = commit.get(field_name) {
-                        if let Ok(json_val) = crate::json_convert::normal_value_to_json(value) {
-                            if let Some(arr) = json_val.as_array() {
-                                // Apply filter if present on the nested selection
-                                let filtered_items: Vec<&JsonValue> =
-                                    if let Some(ref filter) = nested.filter {
-                                        arr.iter()
-                                            .filter(|item| {
-                                                // Check each filter condition against the item
-                                                self.json_item_matches_filter(item, filter)
-                                            })
-                                            .collect()
-                                    } else {
-                                        arr.iter().collect()
-                                    };
-
-                                let nested_results: Vec<JsonValue> = filtered_items
-                                    .into_iter()
-                                    .map(|item| {
-                                        let mut nested_obj = serde_json::Map::new();
-                                        for nested_field in &nested.fields {
-                                            if let Requestable::Field(nf) = nested_field {
-                                                let nf_name = &nf.name;
-                                                let nf_output = nf.output_name();
-                                                if let Some(nv) = item.get(nf_name) {
-                                                    nested_obj
-                                                        .insert(nf_output.to_string(), nv.clone());
-                                                } else {
-                                                    nested_obj.insert(
-                                                        nf_output.to_string(),
-                                                        JsonValue::Null,
-                                                    );
-                                                }
-                                            }
-                                        }
-                                        JsonValue::Object(nested_obj)
-                                    })
-                                    .collect();
-                                obj.insert(
-                                    output_name.to_string(),
-                                    JsonValue::Array(nested_results),
-                                );
-                            } else {
-                                obj.insert(output_name.to_string(), JsonValue::Null);
-                            }
-                        } else {
-                            obj.insert(output_name.to_string(), JsonValue::Null);
-                        }
-                    } else {
-                        obj.insert(output_name.to_string(), JsonValue::Array(vec![]));
-                    }
+                    let rendered = match commit.get(field_name) {
+                        Some(value) => crate::json_convert::normal_value_to_json(value)
+                            .map_or(JsonValue::Null, |json| self.render_nested(&json, nested)),
+                        None => missing_nested(field_name),
+                    };
+                    obj.insert(output_name.to_string(), rendered);
                 }
                 Requestable::Aggregate(agg) => {
                     let output_name = agg.output_name();
@@ -205,4 +158,136 @@ where
 
         Ok(JsonValue::Object(obj))
     }
+
+    /// Render a nested selection (`links`, `heads`, `signature`) of a commit
+    /// at any depth: a list keeps the items its filter matches, in its own
+    /// order, each item rendered with the selection's own fields and nested
+    /// selections.
+    fn render_nested(&self, value: &JsonValue, select: &Select) -> JsonValue {
+        match value {
+            JsonValue::Array(items) => {
+                let mut kept: Vec<&JsonValue> = items
+                    .iter()
+                    .filter(|item| {
+                        select
+                            .filter
+                            .as_ref()
+                            .is_none_or(|filter| self.json_item_matches_filter(item, filter))
+                    })
+                    .collect();
+                if let Some(order_by) = &select.order_by {
+                    kept.sort_by(|a, b| compare_by_order(a, b, order_by));
+                }
+                JsonValue::Array(
+                    kept.into_iter()
+                        .map(|item| self.render_nested_object(item, select))
+                        .collect(),
+                )
+            }
+            JsonValue::Object(_) => self.render_nested_object(value, select),
+            _ => JsonValue::Null,
+        }
+    }
+
+    fn render_nested_object(&self, item: &JsonValue, select: &Select) -> JsonValue {
+        let type_name = nested_type_name(&select.field.name);
+        let mut obj = serde_json::Map::new();
+        for requestable in &select.fields {
+            match requestable {
+                Requestable::Field(field) if field.name == "__typename" => {
+                    obj.insert(field.output_name().to_string(), JsonValue::from(type_name));
+                }
+                Requestable::Field(field) => {
+                    let value = item.get(&field.name).cloned().unwrap_or(JsonValue::Null);
+                    obj.insert(field.output_name().to_string(), value);
+                }
+                Requestable::Select(inner) => {
+                    let value = item.get(&inner.field.name).map_or_else(
+                        || missing_nested(&inner.field.name),
+                        |value| self.render_nested(value, inner),
+                    );
+                    obj.insert(inner.field.output_name().to_string(), value);
+                }
+                Requestable::Aggregate(_)
+                | Requestable::Similarity(_)
+                | Requestable::FullTextSearch(_) => {}
+            }
+        }
+        JsonValue::Object(obj)
+    }
+}
+
+/// The GraphQL type of a `_version` entry and of its `links` and `heads`.
+const COMMIT_TYPE: &str = "Commit";
+
+/// The GraphQL type of a commit's nullable `signature` object.
+const SIGNATURE_TYPE: &str = "Signature";
+
+/// The GraphQL shape of a commit's nested field: `links` and `heads` are
+/// lists of `Commit`, and `signature` is a nullable `Signature` object.
+enum NestedKind {
+    List,
+    Object,
+}
+
+/// The shape the Commit schema gives to its nested field `field`.
+fn nested_kind(field: &str) -> NestedKind {
+    match field {
+        "links" | "heads" | "GROUP" => NestedKind::List,
+        "signature" => NestedKind::Object,
+        _ => NestedKind::List,
+    }
+}
+
+/// The value a commit renders for a nested field it holds no data for: an
+/// empty list for a list field, and `null` for a nullable object field.
+pub(super) fn missing_nested(field: &str) -> JsonValue {
+    match nested_kind(field) {
+        NestedKind::List => JsonValue::Array(Vec::new()),
+        NestedKind::Object => JsonValue::Null,
+    }
+}
+
+/// The GraphQL type of a commit's nested selection named `field`.
+fn nested_type_name(field: &str) -> &'static str {
+    match nested_kind(field) {
+        NestedKind::List => COMMIT_TYPE,
+        NestedKind::Object => SIGNATURE_TYPE,
+    }
+}
+
+/// Order two nested items by `order_by`'s conditions, first condition
+/// first; a missing or null value sorts before any other.
+fn compare_by_order(a: &JsonValue, b: &JsonValue, order_by: &OrderBy) -> Ordering {
+    order_by
+        .conditions
+        .iter()
+        .map(|condition| {
+            let ordering = match (
+                value_at(a, &condition.fields),
+                value_at(b, &condition.fields),
+            ) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Less,
+                (Some(_), None) => Ordering::Greater,
+                (Some(JsonValue::Number(x)), Some(JsonValue::Number(y))) => {
+                    crate::plan::aggregate::compare_numbers(x, y)
+                }
+                (Some(JsonValue::String(x)), Some(JsonValue::String(y))) => x.cmp(y),
+                (Some(x), Some(y)) => x.to_string().cmp(&y.to_string()),
+            };
+            match condition.direction {
+                OrderDirection::Asc => ordering,
+                OrderDirection::Desc => ordering.reverse(),
+            }
+        })
+        .find(|ordering| ordering.is_ne())
+        .unwrap_or(Ordering::Equal)
+}
+
+/// The non-null value at `path` inside `item`, if there is one.
+fn value_at<'item>(item: &'item JsonValue, path: &[String]) -> Option<&'item JsonValue> {
+    path.iter()
+        .try_fold(item, |value, field| value.get(field))
+        .filter(|value| !value.is_null())
 }

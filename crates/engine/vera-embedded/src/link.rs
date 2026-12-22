@@ -24,7 +24,7 @@ use crate::SubmissionForwarder;
 /// one the link reaches.
 #[derive(Clone)]
 pub(crate) struct Link {
-    rpc: Arc<Atom<Option<LocalRpc>>>,
+    rpc: Arc<Atom<Option<Arc<LinkedRpc>>>>,
     sent: Arc<Sent>,
     forwarder: Arc<OnceCell<Arc<dyn SubmissionForwarder>>>,
     #[cfg(feature = "testing")]
@@ -35,10 +35,26 @@ pub(crate) struct Link {
     failed_submits: Arc<AtomicUsize>,
 }
 
+pub(crate) struct LinkedRpc {
+    pub rpc: LocalRpc,
+    pub backup: bool,
+    #[cfg(feature = "node")]
+    pub holder_head: Option<vera_node::HolderHeadQuery>,
+}
+
 impl Link {
-    pub(crate) fn new(rpc: LocalRpc) -> Self {
+    pub(crate) fn new(rpc: LocalRpc, backup: bool) -> Self {
+        Self::with_target(LinkedRpc {
+            rpc,
+            backup,
+            #[cfg(feature = "node")]
+            holder_head: None,
+        })
+    }
+
+    fn with_target(target: LinkedRpc) -> Self {
         Self {
-            rpc: Arc::new(Atom::new(Some(rpc))),
+            rpc: Arc::new(Atom::new(Some(Arc::new(target)))),
             sent: Arc::new(Sent::new()),
             forwarder: Arc::default(),
             #[cfg(feature = "testing")]
@@ -50,8 +66,17 @@ impl Link {
         }
     }
 
+    #[cfg(feature = "node")]
+    pub(crate) fn hosted(node: &vera_node::EmbeddedNode, backup: bool) -> Self {
+        Self::with_target(LinkedRpc::hosted(node, backup))
+    }
+
     /// The method table, unless the link is closed.
     pub(crate) fn rpc(&self) -> Option<LocalRpc> {
+        self.target().map(|target| target.rpc.clone())
+    }
+
+    pub(crate) fn target(&self) -> Option<Arc<LinkedRpc>> {
         self.rpc.load_clone()
     }
 
@@ -72,9 +97,24 @@ impl Link {
     /// Points every transport sharing the link at `rpc`, the method table of
     /// the node that replaced this one, unless the link is closed.
     #[cfg(feature = "node")]
-    pub(crate) fn open(&self, rpc: &LocalRpc) {
+    pub(crate) fn open(&self, node: &vera_node::EmbeddedNode, backup: bool) {
+        self.replace_target(LinkedRpc::hosted(node, backup));
+    }
+
+    #[cfg(all(feature = "node", test))]
+    pub(crate) fn open_local_fixture(&self, rpc: &LocalRpc, backup: bool) {
+        self.replace_target(LinkedRpc {
+            rpc: rpc.clone(),
+            backup,
+            holder_head: None,
+        });
+    }
+
+    #[cfg(feature = "node")]
+    fn replace_target(&self, target: LinkedRpc) {
+        let target = Arc::new(target);
         self.rpc
-            .rcu(|current| current.as_ref().map(|_| rpc.clone()));
+            .rcu(|current| current.as_ref().map(|_| target.clone()));
     }
 
     #[cfg(feature = "node")]
@@ -119,6 +159,17 @@ impl Link {
             self.failed_submits.fetch_add(1, Ordering::SeqCst);
         }
         should_fail
+    }
+}
+
+#[cfg(feature = "node")]
+impl LinkedRpc {
+    fn hosted(node: &vera_node::EmbeddedNode, backup: bool) -> Self {
+        Self {
+            rpc: node.rpc().clone(),
+            backup,
+            holder_head: backup.then(|| node.holder_head_query()),
+        }
     }
 }
 

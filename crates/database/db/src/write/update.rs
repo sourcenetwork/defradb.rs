@@ -57,6 +57,7 @@ pub(crate) async fn write_local(
         target.collection,
         doc,
         Some(modified_fields),
+        stores.staged_downsamples,
     )
     .await
     .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
@@ -83,7 +84,7 @@ pub(crate) async fn write_blocks(
     db: &DB,
     stores: &WriteStores<'_>,
     target: &Target<'_>,
-    doc: &Document,
+    doc: &mut Document,
     modified_fields: &rapidhash::RapidHashSet<String>,
     heads: DocHeadsSnapshot,
     context: &RequestContext,
@@ -145,6 +146,7 @@ pub(crate) async fn write_blocks(
         inputs,
     )
     .await?;
+    collection.resolve_update_fields(doc, modified_fields);
     Ok(Updated {
         cid: built.block_result.cid,
         block: built.block_result.block,

@@ -34,7 +34,7 @@ pub(crate) fn embedding_requests(
     }
     let mut requests = Vec::new();
     for doc in docs {
-        for plan in plan_chunks(parent, doc, None, None)? {
+        for plan in plan_chunks(parent, doc, None, None, db.options().cutters())? {
             let Some((_, chunks)) = embedded
                 .iter()
                 .find(|(name, _)| *name == plan.chunk_collection)

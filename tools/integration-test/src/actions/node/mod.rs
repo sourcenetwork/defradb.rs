@@ -19,7 +19,7 @@ pub use kill::Kill;
 pub use merge_hold::{ExpectHeldMergesEnded, ReleaseMerges, WaitMergeHeld};
 pub use new::{
     AdmissionSpec, GenesisReadAccessSpec, HoldMerges, LocalLinksSpec, NewNode, NodeEmbedding,
-    ReplayPacing,
+    OrphanSweepSpec, ReplayPacing,
 };
 pub use options::NodeOptions;
 pub use purge::Purge;
