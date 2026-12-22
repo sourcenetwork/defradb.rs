@@ -23,7 +23,7 @@ The story, in plain words. Stage 2 moves a view between nodes with six messages:
 - `ViewLeafSetReply`: the CIDs of the leaf's set, or none when the responder keeps no set for
   that leaf.
 Each is a DAG-CBOR map, and each carries its sender's peer ID, its public key and a signature
-over the message's bytes written with the signature empty, under the keys `SenderID`, `Pubkey`
+over the message's bytes written without the `Signature` key (`preimage`), under the keys `SenderID`, `Pubkey`
 and `Signature` that `PushLogRequest` and `DocSyncRequest` use (`Signer`): the receiver knows
 which peer sent it. Unlike theirs, the signature is required: a view message without one is
 refused (`defra.view.sync.messages_signed`). That is not the
@@ -54,6 +54,9 @@ The proofs:
 - `page_split`, `page_whole_entries`, `page_bound`, `page_nonempty`: a page is a run of whole
   entries from the front, within the byte budget unless it is one entry larger than the
   budget, never empty while entries remain;
+- `preimage_omits_signature`, `preimage_ne_empty_signature`, `*.preimage_sig`: the bytes a
+  signature covers leave the `Signature` key out, are not the message with an empty signature
+  written in, and do not depend on the signature;
 - `fetch_all`: asking from 0 and then from each reply's `next` returns every entry of the
   group exactly once, in index order.
 
@@ -352,7 +355,7 @@ structure ViewRef where
   defn : CidV1
 
 -- Who sent a message, as every P2P message says: its peer ID, its public key, and its
--- signature over the message's bytes written with the signature empty.
+-- signature over the message's bytes written without the `Signature` key (`preimage`).
 structure Signer where
   -- The sender's peer ID, as text.
   sender : Text
@@ -1227,5 +1230,102 @@ theorem fetch_all (budget : Nat) (l : List Entry) (hs : l.Pairwise (fun a b => a
       simp only [List.head?_cons, Option.map_some']
       -- By the same claim, one request fewer.
       rw [fetch_all budget l hs fuel x.1 hlen', hnext, hsplit]
+
+/-! ## The signing preimage: the message without its `Signature` key -/
+
+-- The bytes a signature covers: the message's map with the `Signature` entry left out, not
+-- written with empty bytes. Rust's `sign_with_transport` sets the signature to `None` and the
+-- field is skipped when `None`; Go's `omitempty` leaves it out the same way.
+def preimage : Wire → Wire
+  -- A map: every entry but the signature's.
+  | .map es => .map (es.filter (fun e => e.1 ≠ kSignature))
+  -- Anything else: no message is anything else, so it stays as it is.
+  | w => w
+
+-- No `Signature` entry survives in the entries the preimage keeps.
+theorem field_signature_filter (es : List (Text × Wire)) :
+    field kSignature (es.filter (fun e => e.1 ≠ kSignature)) = none := by
+  -- One entry at a time.
+  induction es with
+  -- None: nothing to find.
+  | nil => rfl
+  -- A first entry: dropped if it is the signature, kept and passed over otherwise.
+  | cons e rest ih =>
+    -- Put the rest's claim in the same form the goal takes.
+    simp only [ne_eq, decide_not] at ih
+    -- Split on whether the entry is the signature.
+    by_cases h : e.1 = kSignature
+    -- It is: the filter drops it, and the rest holds none.
+    · simpa [List.filter, h] using ih
+    -- It is not: the lookup passes over it to the rest, which holds none.
+    · simpa [List.filter, h, field] using ih
+
+-- The preimage of a map holds no `Signature` key at all.
+theorem preimage_omits_signature (es : List (Text × Wire)) :
+    ∃ es', preimage (.map es) = .map es' ∧ field kSignature es' = none :=
+  -- The kept entries, which hold no signature.
+  ⟨_, rfl, field_signature_filter es⟩
+
+-- The preimage is not the message written with an empty signature: that map holds one
+-- entry more, a `Signature` key with empty bytes, which the preimage leaves out.
+theorem preimage_ne_empty_signature (es : List (Text × Wire)) :
+    preimage (.map es) ≠ .map (es.filter (fun e => e.1 ≠ kSignature) ++ [(kSignature, .bytes ⟨[], rfl⟩)]) := by
+  -- Suppose they were the same map.
+  intro h
+  -- Then they hold the same entries.
+  simp only [preimage, Wire.map.injEq] at h
+  -- But one list is the other with an entry more, so their lengths differ.
+  have hl := congrArg List.length h
+  -- One more than itself: impossible.
+  simp at hl
+
+-- A push's preimage does not depend on its signature: the signer signs bytes that are fixed
+-- before the signature exists.
+theorem ViewPush.preimage_sig (p : ViewPush) (g : ByteStr) :
+    preimage ({ p with signer := { p.signer with sig := g } } : ViewPush).toWire = preimage p.toWire := by
+  -- The signature is the one entry the preimage drops.
+  simp [preimage, ViewPush.toWire, List.filter, kSignature, kView, kItems, kPubkey, kHeader,
+    kSender, kDeferred]
+
+-- A pull answer's preimage does not depend on its signature.
+theorem PullAnswer.preimage_sig (a : PullAnswer) (g : ByteStr) :
+    preimage ({ a with signer := { a.signer with sig := g } } : PullAnswer).toWire =
+      preimage a.toWire := by
+  -- Whatever it serves, the signature is the one entry dropped.
+  cases h : a.serves <;>
+    simp [preimage, PullAnswer.toWire, h, List.filter, kSignature, kView, kRoot, kCount,
+      kPubkey, kSender]
+
+-- A group request's preimage does not depend on its signature.
+theorem GroupRequest.preimage_sig (q : GroupRequest) (g : ByteStr) :
+    preimage ({ q with signer := { q.signer with sig := g } } : GroupRequest).toWire =
+      preimage q.toWire := by
+  -- The signature is the one entry dropped.
+  simp [preimage, GroupRequest.toWire, List.filter, kSignature, kFrom, kView, kGroup, kPubkey,
+    kHeader, kSender]
+
+-- A group reply's preimage does not depend on its signature.
+theorem GroupReply.preimage_sig (r : GroupReply) (g : ByteStr) :
+    preimage ({ r with signer := { r.signer with sig := g } } : GroupReply).toWire =
+      preimage r.toWire := by
+  -- Whether it serves the group or not, the signature is the one entry dropped.
+  cases h : r.page <;>
+    simp [preimage, GroupReply.toWire, h, List.filter, kSignature, kNext, kItems, kPubkey,
+      kHeader, kSender]
+
+-- A leaf-set request's preimage does not depend on its signature.
+theorem LeafSetRequest.preimage_sig (q : LeafSetRequest) (g : ByteStr) :
+    preimage ({ q with signer := { q.signer with sig := g } } : LeafSetRequest).toWire =
+      preimage q.toWire := by
+  -- The signature is the one entry dropped.
+  simp [preimage, LeafSetRequest.toWire, List.filter, kSignature, kLeaf, kView, kGroup, kPubkey,
+    kSender]
+
+-- A leaf-set reply's preimage does not depend on its signature.
+theorem LeafSetReply.preimage_sig (r : LeafSetReply) (g : ByteStr) :
+    preimage ({ r with signer := { r.signer with sig := g } } : LeafSetReply).toWire =
+      preimage r.toWire := by
+  -- The signature is the one entry dropped.
+  simp [preimage, LeafSetReply.toWire, List.filter, kSignature, kSet, kPubkey, kSender]
 
 end ViewSyncMessages
