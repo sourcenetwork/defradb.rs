@@ -112,6 +112,78 @@ fn a_node_with_no_vector_is_read_from_its_document_whatever_the_store_may_write(
     .unwrap();
 }
 
+/// Whether a cosine vector has a direction is judged on the values a document
+/// holds, by the write and by this read alike. `[x, x, 0, 0]` with
+/// `x = 7.071067811865476e-16` has a squared norm of 1.0000000000000003e-30 in
+/// `f64`, past the threshold, and one of 9.999999321486576e-31 once narrowed to
+/// `f32`, under it. The write indexes it, so the read may not call its node a
+/// tombstone.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann_codes_only")]
+fn a_vector_at_the_edge_of_f32_is_read_as_the_write_indexed_it() {
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(DB::new(RegolithStore::open(dir.path()).unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            &format!(
+                r#"type Notes {{
+                    embedding: [Float64!] @index(name: "by_embedding", vector: {{dimensions: {DIMENSIONS}, diskann: {{codesOnly: true}}}})
+                }}"#
+            ),
+        )
+        .await
+        .unwrap();
+        let collection = db.get_collection("Notes").unwrap().unwrap();
+        let version = Arc::new(collection.schema().clone());
+        let short_id = version.resolved_root_id();
+        let desc = collection.schema().indexes[0].clone();
+
+        let x = 7.071067811865476e-16_f64;
+        let stored = vec![x, x, 0.0, 0.0];
+        let mut txn = db.new_txn(false).await.unwrap();
+        txn.make_explicit();
+        let mutator = DbDocMutator::new(Arc::clone(&db), txn);
+        let mut doc = Document::new(Arc::clone(&version));
+        doc.set("embedding", NormalValue::Float64Array(stored.clone()))
+            .unwrap();
+        mutator.create("Notes", doc).await.unwrap();
+        mutator
+            .take_txn()
+            .await
+            .unwrap()
+            .force_commit()
+            .await
+            .unwrap();
+
+        let txn = db.new_txn(false).await.unwrap();
+        let mut view = txn.datastore().unwrap();
+        let mut writer = KvNodeStore::new(&mut view, short_id, desc.id, LIVE_EPOCH);
+        let mut node = writer
+            .get_node(NodeId(1))
+            .await
+            .unwrap()
+            .expect("the write indexed the document");
+        assert!(!node.vector.is_empty(), "the write kept its vector");
+        node.vector = Vec::new();
+        writer.put_node(node).await.unwrap();
+        drop(writer);
+
+        let expected = DistanceMetric::Cosine.engine_metric().prepare(&stored);
+        let reader = VectorField::new(collection.collection_id(), collection.crdts(), &desc)
+            .expect("a vector index over a field");
+        let store = KvNodeStore::new(&mut view, short_id, desc.id, LIVE_EPOCH)
+            .reading_documents(Some(reader));
+        let read = store.get_node(NodeId(1)).await.unwrap().unwrap();
+        assert!(!read.deleted, "the node the write stored read as deleted");
+        assert_eq!(read.vector, expected);
+        drop(store);
+        drop(view);
+        txn.discard().unwrap();
+    })
+    .unwrap();
+}
+
 /// A JSON field holds a numeric array as JSON, and a write indexes it as the
 /// vector it holds, so a node with no vector of its own must read it back the
 /// same way. `[3, 4.5, 0, 0]` mixes an integer with a float, so it is stored

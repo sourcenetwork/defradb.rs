@@ -316,6 +316,10 @@ impl crate::database::DB {
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
         creator: Option<identity::Did>,
     ) -> Result<Vec<CollectionVersion>> {
+        // A view's collections skip the checks a collection's definition runs,
+        // so a caller that does not come through `AddView` gets this one here.
+        schema::definition_validation::validate_new_vector_indexes(&schemas)
+            .map_err(Error::SchemaValidation)?;
         self.create_collections_atomic(context, schemas, document_acp, creator)
             .await
     }

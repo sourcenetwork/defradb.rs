@@ -875,6 +875,32 @@ mod tests {
         .unwrap()
     }
 
+    /// A lens a caller stages with `set_migration_in_txn` and commits itself
+    /// reaches the committed collections' flag too, as `set_migration`'s does,
+    /// or a trained CodesOnly index would go on writing nodes without a vector
+    /// for a collection whose history now holds a lens.
+    #[test]
+    fn a_lens_a_caller_stages_in_a_transaction_and_commits_is_noted_on_the_cache() {
+        workers::block_on(async {
+            let (db, stale, config) = stale_handle_and_lens().await;
+            let txn = db.new_txn(false).await.unwrap();
+            db.set_migration_in_txn(&txn, config, None).await.unwrap();
+            txn.commit().await.unwrap();
+
+            let txn = db.new_txn(false).await.unwrap();
+            let reloaded = txn
+                .load_collection_for_write_attempt("Embeddings", &stale)
+                .await
+                .unwrap();
+            assert!(
+                !reloaded.stored_values_are_indexed(),
+                "the attempt kept a reading taken before a committed lens"
+            );
+            txn.force_discard().unwrap();
+        })
+        .unwrap()
+    }
+
     /// A lens the transaction itself configured on an earlier version is on no
     /// cached handle yet, so the attempt reads it from the stored versions.
     #[test]

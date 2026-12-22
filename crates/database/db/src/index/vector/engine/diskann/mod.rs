@@ -57,10 +57,11 @@ mod reload;
 
 pub use cache::{CodeCache, Coded, Codes};
 pub use codec::State;
-pub use merge::MergePlan;
+pub use merge::{MergeOutcome, MergePlan};
 pub use params::{
     DiskAnnParams, CLUSTER_BYTES, CLUSTER_CANDIDATES, CONSOLIDATE_MIN_DELETED, MAX_ALPHA_PERCENT,
-    MAX_L, MAX_M, MAX_PLAN_PENDING, MAX_R, MERGE_MIN_BATCH, SLACK_PERCENT, TRAIN_THRESHOLD,
+    MAX_L, MAX_M, MAX_PLAN_DELETED, MAX_PLAN_PENDING, MAX_R, MERGE_MIN_BATCH, MERGE_TXN_BYTES,
+    SLACK_PERCENT, TRAIN_THRESHOLD,
 };
 pub use pending_cache::{
     Copy, PendingCache, Segment, Tag, ENTRY_OVERHEAD, MAX_PENDING_CACHE_BYTES,
@@ -73,6 +74,7 @@ pub use reload::Reload;
 use std::sync::Arc;
 
 use codec::{GraphState, Trained};
+use params::WRITE_OVERHEAD;
 
 use crate::index::error::{Error, Result};
 use crate::index::vector::engine::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
@@ -99,6 +101,12 @@ pub struct DiskAnn<S> {
     /// Where the quantizer is shared between transactions; without it each
     /// engine reads and rebuilds it from the codebooks.
     shared: Option<Arc<CodeCache>>,
+    /// Bytes of the graph's own writes this engine has staged, as the
+    /// storage engine will log them (see [`MERGE_TXN_BYTES`]). A merge reads
+    /// it to stop before its transaction outgrows what one write may log.
+    staged: u64,
+    /// What one merge may stage.
+    merge_budget: u64,
 }
 
 impl<S> DiskAnn<S>
@@ -120,12 +128,22 @@ where
             quantizer: TrainedCache::new(),
             codes: None,
             shared: None,
+            staged: 0,
+            merge_budget: MERGE_TXN_BYTES,
         })
     }
 
     pub fn with_codes(mut self, codes: Arc<CodeCache>) -> Self {
         self.shared = Some(codes.clone());
         self.codes = Some(codes);
+        self
+    }
+
+    /// Bounds what one merge stages to `bytes`, for a test that cannot write
+    /// a gigabyte. A merge always makes some progress, so a budget below one
+    /// insert's writes still links one insert a round.
+    pub fn with_merge_budget(mut self, bytes: u64) -> Self {
+        self.merge_budget = bytes;
         self
     }
 
@@ -188,9 +206,22 @@ where
     }
 
     pub(super) async fn put_graph_state(&mut self, state: &GraphState) -> Result<()> {
-        self.store_mut()
-            .put_aux(codec::GRAPH_STATE, b"", &codec::encode_graph_state(state))
+        self.stage_put(codec::GRAPH_STATE, b"", &codec::encode_graph_state(state))
             .await
+    }
+
+    /// Stages a put in a graph-owned aux kind and counts it against the
+    /// merge budget.
+    pub(super) async fn stage_put(&mut self, kind: u8, key: &[u8], value: &[u8]) -> Result<()> {
+        self.staged += WRITE_OVERHEAD + (key.len() + value.len()) as u64;
+        self.store_mut().put_aux(kind, key, value).await
+    }
+
+    /// Stages a delete in a graph-owned aux kind and counts it against the
+    /// merge budget.
+    pub(super) async fn stage_delete(&mut self, kind: u8, key: &[u8]) -> Result<()> {
+        self.staged += WRITE_OVERHEAD + key.len() as u64;
+        self.store_mut().delete_aux(kind, key).await
     }
 
     /// The trained state and the graph's, or `None` while the index is exact.
@@ -328,7 +359,7 @@ where
             None => self.train_and_build().await,
             Some(_) => {
                 let plan = self.merge_plan().await?;
-                self.merge(plan).await
+                self.merge(plan).await.map(|_| ())
             }
         }
     }

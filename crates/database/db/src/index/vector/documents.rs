@@ -17,7 +17,7 @@
 //! consolidation. An index built without one of these keeps its vectors in its
 //! nodes, as every index did before this layout.
 
-use defra_core::vector::{squared_norm, Metric, NORM_THRESHOLD};
+use defra_core::vector::{Element, Metric};
 use document::NormalValue;
 use schema::IndexDescription;
 
@@ -123,19 +123,27 @@ impl VectorField {
         // read of the document does too: `[3, 4.5, 0, 0]` is stored as JSON,
         // not as a float array.
         let value = IndexManager::vector_value(value);
-        let prepared = match &value {
-            NormalValue::Float32Array(vector) => self.metric.prepare(vector),
-            NormalValue::Float64Array(vector) => self.metric.prepare(vector),
-            NormalValue::IntArray(vector) => self.metric.prepare(vector),
-            NormalValue::NillableFloat32Array(Some(vector)) => self.metric.prepare(vector),
-            NormalValue::NillableFloat64Array(Some(vector)) => self.metric.prepare(vector),
-            NormalValue::NillableIntArray(Some(vector)) => self.metric.prepare(vector),
-            _ => return None,
-        };
-        let rankable = self.metric != Metric::Cosine || {
-            let squared = squared_norm(&prepared);
-            squared.is_finite() && squared >= NORM_THRESHOLD
-        };
-        (!prepared.is_empty() && rankable).then_some(prepared)
+        match &value {
+            NormalValue::Float32Array(vector) => self.prepared(vector),
+            NormalValue::Float64Array(vector) => self.prepared(vector),
+            NormalValue::IntArray(vector) => self.prepared(vector),
+            NormalValue::NillableFloat32Array(Some(vector)) => self.prepared(vector),
+            NormalValue::NillableFloat64Array(Some(vector)) => self.prepared(vector),
+            NormalValue::NillableIntArray(Some(vector)) => self.prepared(vector),
+            _ => None,
+        }
+    }
+
+    /// [`prepare`](Self::prepare) of one vector as it arrived. Whether it has a
+    /// direction is asked of those values, as the write asked it
+    /// (`Metric::has_direction`): asked of the narrowed ones it can come
+    /// out the other way for a vector at the edge of `f32`, and the node a
+    /// write stored would read as a tombstone.
+    fn prepared<T>(&self, vector: &[T]) -> Option<Vec<f32>>
+    where
+        T: Element,
+    {
+        (!vector.is_empty() && self.metric.has_direction(vector))
+            .then(|| self.metric.prepare(vector))
     }
 }

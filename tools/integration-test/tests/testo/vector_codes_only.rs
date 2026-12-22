@@ -285,7 +285,7 @@ struct LensScenario {
 }
 
 impl LensScenario {
-    fn execute(self) {
+    fn execute(self, id: &'static str) {
         let mut actions: Vec<ActionInstance> = Vec::new();
         if self.restart {
             actions.push(
@@ -445,7 +445,7 @@ impl LensScenario {
         );
 
         TestCase {
-            id: integration_test::scenario_id!(),
+            id,
             actions,
             client_types: Some(self.clients),
             ..Default::default()
@@ -470,7 +470,7 @@ fn a_lens_ranks_by_the_migrated_vector() {
         index_after: false,
         clients: TRAINED,
     }
-    .execute();
+    .execute(integration_test::scenario_id!());
 }
 
 /// Trained after the lens, by the writes that follow it: the training pass is
@@ -489,7 +489,7 @@ fn an_index_trained_after_a_lens_ranks_by_the_migrated_vector() {
         index_after: false,
         clients: TRAINED,
     }
-    .execute();
+    .execute(integration_test::scenario_id!());
 }
 
 /// As above with a plain patch after the lens and a restart: the patched
@@ -509,7 +509,7 @@ fn an_index_trained_after_a_lens_a_plain_patch_and_a_restart_ranks_by_the_migrat
         index_after: false,
         clients: TRAINED,
     }
-    .execute();
+    .execute(integration_test::scenario_id!());
 }
 
 /// The nodes the writes after a lens leave, trained before it: every one holds
@@ -528,7 +528,7 @@ fn a_collection_with_a_lens_in_its_history_keeps_its_vectors_in_its_nodes() {
         index_after: false,
         clients: TRAINED,
     }
-    .execute();
+    .execute(integration_test::scenario_id!());
 }
 
 /// A collection patched without a lens, restarted, trained and then read: the
@@ -539,7 +539,7 @@ fn a_collection_with_a_lens_in_its_history_keeps_its_vectors_in_its_nodes() {
 /// which holds its own handle of the collection. Neither may change what the
 /// index returns: a reader of a node with no vector reads the document whatever
 /// else the collection handle in hand knows.
-fn plain_patch_then(unrelated_index: bool, in_txn: bool) {
+fn plain_patch_then(id: &'static str, unrelated_index: bool, in_txn: bool) {
     let mut actions: Vec<testo::prelude::ActionInstance<integration_test::actions::Actions>> = vec![
         NewNode {
             database_dir: Some("".into()),
@@ -606,7 +606,7 @@ fn plain_patch_then(unrelated_index: bool, in_txn: bool) {
         );
     }
     TestCase {
-        id: integration_test::scenario_id!(),
+        id,
         actions,
         client_types: Some(TRAINED),
         ..Default::default()
@@ -617,13 +617,13 @@ fn plain_patch_then(unrelated_index: bool, in_txn: bool) {
 #[test]
 #[mantra_macros::req_test("defra.index.vector.diskann_codes_only")]
 fn a_search_after_another_index_is_created_reads_the_documents() {
-    plain_patch_then(true, false);
+    plain_patch_then(integration_test::scenario_id!(), true, false);
 }
 
 #[test]
 #[mantra_macros::req_test("defra.index.vector.diskann_codes_only")]
 fn a_search_in_an_explicit_transaction_reads_the_documents() {
-    plain_patch_then(false, true);
+    plain_patch_then(integration_test::scenario_id!(), false, true);
 }
 
 /// The lens joins an earlier version than the one the node has cached, after
@@ -643,7 +643,7 @@ fn an_index_trained_after_a_lens_on_an_earlier_version_ranks_by_the_migrated_vec
         index_after: false,
         clients: TRAINED,
     }
-    .execute();
+    .execute(integration_test::scenario_id!());
 }
 
 /// Five documents more, written after the index trained.
@@ -777,7 +777,7 @@ fn an_index_trained_in_the_transaction_that_configures_a_lens_ranks_by_the_migra
         index_after: false,
         clients: TRAINED,
     }
-    .execute();
+    .execute(integration_test::scenario_id!());
 }
 
 /// Without `codesOnly` an index keeps the vector in each node, as every
@@ -826,6 +826,17 @@ fn a_diskann_index_without_the_option_keeps_its_vectors_in_its_nodes() {
 #[test]
 #[mantra_macros::req_test("defra.index.vector.diskann_codes_only")]
 fn the_codes_only_option_is_shown_back_in_the_index_description() {
+    // Each case exports under its own name: the corpus is written by ID, and
+    // one test's four cases would otherwise leave the last of them.
+    let base = integration_test::scenario_id!();
+    let variant = |source: &str, option: Option<bool>| -> &'static str {
+        let option = if option.is_some() {
+            "with_option"
+        } else {
+            "without_option"
+        };
+        Box::leak(format!("{base}::{source}_{option}").into_boxed_str())
+    };
     let described = |option: Option<bool>| {
         let mut diskann = json!({ "R": 8, "M": 2 });
         if let Some(codes_only) = option {
@@ -870,7 +881,7 @@ fn the_codes_only_option_is_shown_back_in_the_index_description() {
     // From the index API: with the option, then with none.
     for option in [Some(true), None] {
         TestCase {
-            id: integration_test::scenario_id!(),
+            id: variant("index_api", option),
             actions: vec![
                 AddCollection {
                     sdl: "type Note { title: String embedding: [Float32!] }".into(),
@@ -888,7 +899,7 @@ fn the_codes_only_option_is_shown_back_in_the_index_description() {
     // From the SDL.
     for option in [Some(true), None] {
         TestCase {
-            id: integration_test::scenario_id!(),
+            id: variant("sdl", option),
             actions: vec![
                 AddCollection {
                     sdl: sdl_with(if option.is_some() {
@@ -928,7 +939,7 @@ fn a_codes_only_index_created_after_a_lens_keeps_its_vectors_in_its_nodes() {
         index_after: true,
         clients: TRAINED,
     }
-    .execute();
+    .execute(integration_test::scenario_id!());
 }
 
 /// A default DiskANN index in the same collection as a `CodesOnly` one: the

@@ -12,7 +12,9 @@ use storage::index::CollectionIndex;
 
 use super::documents::VectorField;
 use super::engine::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
-use super::engine::diskann::{CodeCache, CodeCaches, DiskAnn, DiskAnnParams, MergePlan};
+use super::engine::diskann::{
+    CodeCache, CodeCaches, DiskAnn, DiskAnnParams, MergeOutcome, MergePlan,
+};
 use super::engine::dispatch::Engine;
 use super::engine::flat::Flat;
 use super::engine::hnsw::Hnsw;
@@ -66,6 +68,8 @@ pub struct VectorIndex {
     /// each node indexes. `None` until a caller that has the collection hands
     /// it over, and for every other kind.
     vector_field: Option<VectorField>,
+    /// What one DiskANN merge may stage, when not the default.
+    merge_budget: Option<u64>,
 }
 
 /// Removes every stored key of vector index `index_id` over
@@ -169,7 +173,17 @@ impl VectorIndex {
             owed: Arc::default(),
             replicated: false,
             vector_field: None,
+            merge_budget: None,
         })
+    }
+
+    /// Bounds the bytes one [`merge`](Self::merge) stages to `bytes` rather
+    /// than [`MERGE_TXN_BYTES`](super::engine::diskann::MERGE_TXN_BYTES), so
+    /// a test can drive the splitting without a gigabyte of writes. Any other
+    /// index is unchanged.
+    pub fn with_merge_budget(mut self, bytes: u64) -> Self {
+        self.merge_budget = Some(bytes);
+        self
     }
 
     /// Lets a DiskANN index search with this node's shared caches: its copy of
@@ -404,13 +418,30 @@ impl VectorIndex {
         if self.vector.algorithm != VectorAlgorithm::DiskAnn {
             return Ok(None);
         }
-        let plan = self.diskann(txn)?.merge_plan().await?;
+        let plan = self.budgeted_diskann(txn)?.merge_plan().await?;
         Ok((!plan.is_empty()).then_some(plan))
     }
 
-    /// Applies a plan from [`merge_plan`](Self::merge_plan) on `txn`.
-    pub async fn merge(&self, txn: &mut dyn ReaderWriter, plan: MergePlan) -> Result<()> {
-        self.diskann(txn)?.merge(plan).await
+    /// Applies a plan from [`merge_plan`](Self::merge_plan) on `txn`. It may
+    /// stop short of the whole plan to keep the transaction's writes within
+    /// the merge budget; the outcome says how far it got.
+    pub async fn merge(&self, txn: &mut dyn ReaderWriter, plan: MergePlan) -> Result<MergeOutcome> {
+        self.budgeted_diskann(txn)?.merge(plan).await
+    }
+
+    /// The DiskANN engine on `txn`, holding the merge budget this index was
+    /// given. A plan sizes its reads by the budget and a merge stops at it, so
+    /// both must see the same one: a plan made under the default budget names
+    /// more than a smaller budget's merge can link.
+    fn budgeted_diskann<'txn>(
+        &self,
+        txn: &'txn mut dyn ReaderWriter,
+    ) -> Result<DiskAnn<KvNodeStore<'txn>>> {
+        let engine = self.diskann(txn)?;
+        Ok(match self.merge_budget {
+            Some(bytes) => engine.with_merge_budget(bytes),
+            None => engine,
+        })
     }
 
     fn diskann<'txn>(&self, txn: &'txn mut dyn ReaderWriter) -> Result<DiskAnn<KvNodeStore<'txn>>> {
@@ -495,15 +526,11 @@ impl Indexable<'_> {
 
     /// Whether the metric can rank this vector at all.
     fn has_direction(&self, metric: Metric) -> bool {
-        if metric != Metric::Cosine {
-            return true;
+        match self {
+            Indexable::Narrow(v) => metric.has_direction(v),
+            Indexable::Wide(v) => metric.has_direction(v),
+            Indexable::Integral(v) => metric.has_direction(v),
         }
-        let squared = match self {
-            Indexable::Narrow(v) => defra_core::vector::squared_norm(v),
-            Indexable::Wide(v) => defra_core::vector::squared_norm(v),
-            Indexable::Integral(v) => defra_core::vector::squared_norm(v),
-        };
-        squared.is_finite() && squared >= defra_core::vector::NORM_THRESHOLD
     }
 
     fn prepare(&self, metric: Metric) -> Vec<f32> {

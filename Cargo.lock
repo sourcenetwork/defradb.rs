@@ -5321,6 +5321,7 @@ dependencies = [
  "serial_test",
  "socket2",
  "storage",
+ "telemetry",
  "tempfile",
  "testo",
  "thiserror 2.0.21",
@@ -10018,6 +10019,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry 0.34.0",
  "tracing-subscriber",
+ "workers",
 ]
 
 [[package]]
