@@ -354,6 +354,48 @@ fn an_exhausted_index_falls_back_to_the_collection() {
     .unwrap()
 }
 
+/// A protected routed scan reads index entries for candidates the reader may not
+/// read, so what it read before giving up on the index tells how many such
+/// documents the index holds. Once it has fallen back it reports no index reads,
+/// in its explain and in the counters a join reads from it, while an unprotected
+/// scan, whose reader sees every document, keeps reporting them.
+#[test]
+fn a_protected_fallback_scan_reports_no_index_reads() {
+    workers::block_on(async {
+        let run = |protected: bool| async move {
+            let fetcher = Arc::new(WideningFetcher {
+                indexed: 2,
+                ..WideningFetcher::default()
+            });
+            let mut node = ScanNode::new(collection(), mapping())
+                .with_fetcher(fetcher.clone())
+                .with_vector_route(VectorRoute {
+                    index_id: 0,
+                    query_vector: vec![1.0],
+                    k: (CORPUS as usize) + 8,
+                });
+            if protected {
+                node = node.with_vector_page(query::planner::vector_routing::AcceptedRows::new());
+            }
+            let rows = drain(&mut node).await;
+            assert_eq!(rows, CORPUS as usize);
+            assert_eq!(fetcher.fallbacks.load(Ordering::Relaxed), 1);
+            (
+                node.exec_info().indexes_fetched,
+                node.explain_execute_inner()["indexFetches"].clone(),
+            )
+        };
+
+        let (reads, explained) = run(true).await;
+        assert_eq!(reads, 0, "a protected fallback reports no index reads");
+        assert_eq!(explained, 0, "and its explain says the same");
+
+        let (reads, _) = run(false).await;
+        assert!(reads > 0, "an unprotected scan reports the reads it made");
+    })
+    .unwrap()
+}
+
 fn definition(fields: &[&str]) -> schema::CollectionVersion {
     fields
         .iter()

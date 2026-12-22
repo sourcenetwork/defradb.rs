@@ -707,7 +707,7 @@ fn a_joined_explain_counts_only_the_rows_the_reader_may_read() {
             request: format!("query @explain(type: execute) {{ {query} }}").into(),
             expected_data: m::explain_target(
                 "selectNode",
-                false,
+                true, // Compare the whole subtree, the join and its scan included.
                 0,
                 json!({
                     "iterations": 2,

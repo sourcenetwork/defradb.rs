@@ -412,6 +412,21 @@ impl ScanNode {
             && !self.page_is_short(route.k)
     }
 
+    /// The index entries this scan reports having read.
+    ///
+    /// A protected routed scan reads entries for candidates the reader may not
+    /// read, so once it has given up on the index its count says how many such
+    /// documents the index holds: it reports none, in its explain and in the
+    /// counters a join reads from it. While the index still serves the page the
+    /// read check above caps the count at the rows it let through.
+    fn reported_index_reads(&self) -> u64 {
+        if self.vector_page.is_some() && self.vector_fell_back {
+            0
+        } else {
+            self.exec_info.indexes_fetched
+        }
+    }
+
     /// The vector index serving this scan, by name.
     ///
     /// `indexFetches` alone cannot say which index was used, so a scan narrowed
@@ -887,7 +902,10 @@ impl PlanNode for ScanNode {
     }
 
     fn exec_info(&self) -> ExecInfo {
-        self.exec_info.clone()
+        ExecInfo {
+            indexes_fetched: self.reported_index_reads(),
+            ..self.exec_info.clone()
+        }
     }
 
     fn explain_execute_inner(&self) -> serde_json::Value {
@@ -908,7 +926,7 @@ impl PlanNode for ScanNode {
         // A routed search already counted every index entry it read. A scan
         // narrowed by a search run elsewhere did not see those reads, so it
         // reports the search as one fetch.
-        let index_fetches = self.exec_info.indexes_fetched
+        let index_fetches = self.reported_index_reads()
             + u64::from(self.vector_indexed && self.vector_route.is_none());
         obj.insert("indexFetches".to_string(), serde_json::json!(index_fetches));
         if let Some(name) = self.vector_index_name() {

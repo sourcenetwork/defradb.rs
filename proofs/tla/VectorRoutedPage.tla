@@ -99,8 +99,19 @@ Accepted == delivered
 \* these in `vector_returned`, and that is what the fallback skips.
 Produced == 1..Available(budget)
 
-\* What the index can still return within the candidate budget.
-Returnable == 1..Available(budget)
+\* The widths the scan asks the index for: the page, then twice as many each
+\* time (`vector_k.saturating_mul(2)` in Rust).
+Widths == { Page * (2 ^ i) : i \in 0..MaxBudget }
+
+\* The widest search the scan can pay for by doubling from the page, or none
+\* when even the first ask passes the candidate budget.
+Widest ==
+  IF Page > MaxBudget THEN 0
+  ELSE CHOOSE w \in Widths : w <= MaxBudget /\ \A v \in Widths : v <= MaxBudget => v <= w
+
+\* What the index can return within the candidate budget, at the widest search
+\* the scan can reach.
+Returnable == 1..Available(Widest)
 
 \* Everything the model keeps has its declared type. The queue never holds more
 \* than the in-flight window.
@@ -194,8 +205,14 @@ Widen ==
   /\ HasRoom \* The filter pulled, and one more row could still fill the page.
   /\ PageShort \* The reader's page is still short.
   /\ IF 2 * budget <= MaxBudget \* The next ask is within the candidate budget.
-     THEN /\ budget' = IF Fault = "noWiden" THEN budget ELSE 2 * budget \* Ask for twice as many; the "noWiden" fault asks for the same width again, which returns nothing new.
-          /\ stopped' = stopped
+     THEN IF Fault = "noWiden"
+          \* The fault asks for the same width again. The search returns only ids
+          \* the scan has seen, so nothing is new and the scan marks the index
+          \* exhausted (`fresh.is_empty()` in Rust) with the budget unchanged.
+          THEN /\ budget' = budget
+               /\ stopped' = TRUE
+          ELSE /\ budget' = 2 * budget \* Ask for twice as many.
+               /\ stopped' = stopped
      ELSE /\ budget' = budget \* The refused ask returns no candidates.
           /\ stopped' = TRUE \* Mark exhaustion without expanding the last successful width.
   /\ UNCHANGED <<phase, pulled, pending, ready, emitted, delivered, yields, fbunread, readable>>
@@ -303,10 +320,12 @@ PageRowsEmitted ==
   phase = "done" => PageOf(readable) \subseteq delivered
 
 \* PROMISE: the fallback opens only when the readable documents the index could
-\* return — within the candidate budget — are fewer than the page, so the index
-\* truly could not fill it. A filter that pulls past the page plants the bug
-\* this names: it exhausted the index while the page's readable rows were all
-\* still in flight.
+\* return — at the widest search the candidate budget allows — are fewer than the
+\* page, so the index truly could not fill it. A filter that pulls past the page
+\* plants the bug this names: it exhausted the index while the page's readable
+\* rows were all still in flight. A scan that never widens plants it too: it
+\* gives up on the index at the first width though a wider one would have filled
+\* the page.
 NoNeedlessFallback ==
   phase = "fallback" => Cardinality(readable \cap Returnable) < Page
 
