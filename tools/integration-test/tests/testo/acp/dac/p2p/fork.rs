@@ -484,10 +484,10 @@ fn holds_blocks(node: &str, name: &str, count: Option<u64>) -> Actions {
     ObserveDocumentBlocks {
         collection: "Notes".into(),
         doc_id: Text::reference("n"),
-        expected_data: json!({
+        expected_data: m::object(json!({
             "blocks": count.map_or_else(|| m::r(name), m::length),
             "refused": 1,
-        }),
+        })),
         common: Common {
             capture: if count.is_some() {
                 captures([(name, "/blocks")])

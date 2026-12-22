@@ -28,7 +28,7 @@ mod wait;
 mod write;
 
 pub use error::DocumentError;
-pub use explain::{Awaited, BlockExplained, DocumentExplained};
+pub use explain::{Awaited, BlockExplained, DocumentExplained, Holders};
 pub(crate) use judge::is_void;
 pub(crate) use settle::{Incoming, Settled};
 pub(crate) use wait::{missing, Missing};

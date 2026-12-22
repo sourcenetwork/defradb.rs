@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cid::Cid;
 use defra_core::block::Block;
-use relationship_log::{Outcome, Refusal, Wait, FINALIZE, WRITE};
+use relationship_log::{Outcome, Refusal, Wait, DECRYPT, FINALIZE, READ, SHARE, WRITE};
 use serde::Serialize;
 use storage::corekv::Store;
 
@@ -25,7 +25,21 @@ pub struct DocumentExplained {
     #[serde(rename = "finalCreate")]
     pub final_create: bool,
     pub owner: Option<String>,
+    /// Who holds `read`, `share` and `decrypt` on it in the whole log.
+    pub holders: Holders,
     pub blocks: Vec<BlockExplained>,
+}
+
+/// The actors holding each permission that governs where a document goes,
+/// in order, with the policy's defaults and implications applied.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Holders {
+    /// Whom a node answers about the document.
+    pub read: Vec<String>,
+    /// The nodes the document's blocks may be sent to.
+    pub share: Vec<String>,
+    /// The nodes the document's key may be handed to; it gates nothing yet.
+    pub decrypt: Vec<String>,
 }
 
 /// One stored composite block and its verdict.
@@ -232,11 +246,17 @@ async fn explain(stores: &Stores, policy_id: &str, doc_id: &str) -> Result<Docum
         }
         blocks.push(block);
     }
+    let holders = |permission: &str| state.holders(&object, permission).unwrap_or_default();
     Ok(DocumentExplained {
         doc_id: doc_id.to_owned(),
         exists: judgement.exists,
         final_create: judgement.final_create,
         owner: judgement.owner.clone(),
+        holders: Holders {
+            read: holders(READ),
+            share: holders(SHARE),
+            decrypt: holders(DECRYPT),
+        },
         blocks,
     })
 }

@@ -6166,6 +6166,7 @@ dependencies = [
 name = "relationship-log"
 version = "0.5.0"
 dependencies = [
+ "mantra-macros",
  "proptest",
  "rapidhash",
  "thiserror 2.0.21",

@@ -471,6 +471,93 @@ fn explain_shows_the_kept_verdict_until_the_owed_judgement_runs() {
     .unwrap()
 }
 
+/// The policy of [`explain_names_who_reads_shares_and_decrypts`]: a relay
+/// that is sent the blocks and reads nothing.
+const RELAYED: &str = r#"
+name: relayed
+resources:
+  - name: doc
+    relations:
+      - name: reader
+        types: [actor]
+      - name: relay
+        types: [actor]
+    permissions:
+      - name: read
+        expr: reader
+      - name: update
+      - name: share
+        expr: relay
+      - name: delete
+"#;
+
+/// `explain_document` names who holds `read`, `share` and `decrypt` on a
+/// document: under a policy that names neither, `share` and `decrypt` are
+/// `read`'s; under one that gives `share` to a relay, the relay is listed
+/// for `share` alone, and readers keep all three.
+#[test]
+#[mantra_macros::req_test("defra.wasm.acp.inspect")]
+#[mantra_macros::req_test("defra.acp.policy_language.share_decrypt")]
+fn explain_names_who_reads_shares_and_decrypts() {
+    workers::block_on(async {
+        let grant = |doc: &str, relation: &str, byte: u8| {
+            ActionBody::Grant(TupleBody {
+                object: doc.to_owned(),
+                relation: relation.to_owned(),
+                subject: SubjectBody::Actor(did(byte)),
+            })
+        };
+        let sorted = |bytes: &[u8]| {
+            let mut dids: Vec<String> = bytes.iter().map(|byte| did(*byte)).collect();
+            dids.sort();
+            dids
+        };
+
+        let peer = peer().await;
+        let node = &peer.node;
+        let (_, c, doc) = owned_document(&peer).await;
+        let (g, granted) = op(node, 1, grant(&doc, "reader", 3), &[c]);
+        let (_, admin) = op(node, 1, grant(&doc, "admin", 2), &[g]);
+        node.db
+            .receive_relationship_operations(&node.policy, vec![granted, admin])
+            .await
+            .unwrap();
+        let holders = node
+            .db
+            .explain_document(&node.policy, &doc)
+            .await
+            .unwrap()
+            .holders;
+        assert_eq!(holders.read, sorted(&[1, 2, 3]));
+        assert_eq!(holders.share, holders.read);
+        assert_eq!(holders.decrypt, holders.read);
+
+        let peer = peer_on_policy(
+            RELAYED,
+            r#"type Users @policy(id: "{policy}", resource: "doc") { name: String }"#,
+        )
+        .await;
+        let node = &peer.node;
+        let (_, c, doc) = owned_document(&peer).await;
+        let (g, granted) = op(node, 1, grant(&doc, "reader", 3), &[c]);
+        let (_, relay) = op(node, 1, grant(&doc, "relay", 4), &[g]);
+        node.db
+            .receive_relationship_operations(&node.policy, vec![granted, relay])
+            .await
+            .unwrap();
+        let holders = node
+            .db
+            .explain_document(&node.policy, &doc)
+            .await
+            .unwrap()
+            .holders;
+        assert_eq!(holders.read, sorted(&[1, 3]));
+        assert_eq!(holders.share, sorted(&[1, 3, 4]));
+        assert_eq!(holders.decrypt, sorted(&[1, 3]));
+    })
+    .unwrap()
+}
+
 /// A block refused for its author's standing is kept apart: listed as
 /// refused, never counting, no head, and sent with the document. Taking it
 /// in again is skipped as already merged and changes nothing. A refusal no
