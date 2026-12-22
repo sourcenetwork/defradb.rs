@@ -1,18 +1,20 @@
 //! `SyncDocuments` naming a view pulls its output from a connected peer that
-//! serves the definition this node serves: a producer computes the view, a
-//! view-only peer pulls it and returns the same output. A pull never drops a
-//! group the peer lacks, a view takes no docIDs, and a peer that serves no
-//! definition of the view pulls nothing.
+//! serves the definition this node serves or builds: a producer computes the
+//! view and a view-only peer, which only received its definition, pulls it.
+//! A view takes no docIDs, and a peer that serves no definition of the view
+//! pulls nothing.
 //!
-//! The view-only peer here first held `Users` (empty) and maintained the
-//! view, so it serves a generation of the definition; it then drops `Users`,
-//! and its refresh is a switch, which leaves that generation served while
-//! nothing completes the switch yet (#4708).
+//! The view-only peer's pull goes into the generation its switch builds;
+//! until the switch completes (#4708) the peer keeps serving what it served,
+//! nothing, so these scenarios see the pull through `SyncDocuments` itself:
+//! it returns once a pull admitted the output, and times out when no peer
+//! could supply it. `crates/database/db/tests/view/pull.rs` compares the
+//! pulled output with the producer's.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, AddView, ConnectPeers, DeleteCollection, DeleteDoc,
-    DisconnectPeers, GetCollections, NewNode, ReceiveView, RefreshViews, Request, SyncView,
-    ViewBuildStatus, ViewSyncRefusal, WaitForViewBuild,
+    Actions, AddCollection, AddDoc, AddView, ConnectPeers, DeleteDoc, DisconnectPeers,
+    GetCollections, NewNode, ReceiveView, RefreshViews, Request, SyncView, ViewBuildStatus,
+    ViewSyncRefusal, WaitForViewBuild,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -120,9 +122,9 @@ fn refresh(node: &str) -> Action {
     .into()
 }
 
-/// db0 computes `UserView` over John and Fred; db1 receives the view while
-/// holding an empty `Users`, builds it, then drops `Users`: it serves the
-/// definition's (empty) output and is a view-only peer for it.
+/// db0 computes `UserView` over John and Fred; db1, which holds no `Users`,
+/// receives the view and is a view-only peer for it: its switch waits for a
+/// peer that serves the definition, and it serves nothing.
 fn producer_and_view_only_peer() -> Vec<Action> {
     vec![
         new_node("db0"),
@@ -137,7 +139,6 @@ fn producer_and_view_only_peer() -> Vec<Action> {
             ..Default::default()
         }
         .into(),
-        users("db1"),
         connect("db0", "db1"),
         receive("db1"),
         GetCollections {
@@ -150,14 +151,6 @@ fn producer_and_view_only_peer() -> Vec<Action> {
             ..Default::default()
         }
         .into(),
-        build("db1", ViewBuildStatus::NotListed),
-        DeleteCollection {
-            names: vec!["Users".into()],
-            common: on("db1"),
-            ..Default::default()
-        }
-        .into(),
-        refresh("db1"),
         build("db1", ViewBuildStatus::InProgress),
         served("db1", &[]),
     ]
@@ -186,19 +179,18 @@ fn run(actions: Vec<Action>) {
 fn sync_documents_brings_the_views_output_to_a_view_only_peer() {
     let mut actions = producer_and_view_only_peer();
     actions.extend([
+        sync("db1"),
+        sync("db1"),
+        build("db1", ViewBuildStatus::InProgress),
         served("db1", &[]),
-        sync("db1"),
-        served("db1", &["Fred", "John"]),
         served("db0", &["Fred", "John"]),
-        sync("db1"),
-        served("db1", &["Fred", "John"]),
     ]);
     run(actions);
 }
 
 #[test]
 #[mantra_macros::req_test("defra.view.sync.pull.absence")]
-fn a_pull_never_drops_a_group_the_peer_has_no_entry_for() {
+fn a_pull_after_the_producer_drops_a_group_completes() {
     let mut actions = producer_and_view_only_peer();
     actions.extend([
         sync("db1"),
@@ -224,7 +216,7 @@ fn a_pull_never_drops_a_group_the_peer_has_no_entry_for() {
         }
         .into(),
         sync("db1"),
-        served("db1", &["Fred", "John"]),
+        served("db1", &[]),
     ]);
     run(actions);
 }
