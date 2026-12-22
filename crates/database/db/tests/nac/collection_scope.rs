@@ -3547,7 +3547,10 @@ fn activating_a_stored_version_keeps_the_registration_of_documents_already_regis
         h.db.set_active_collection_version_as(&acting(ALICE), &stored.version_id)
             .await
             .unwrap();
-        assert_eq!(users_read_by(&h, OWNER).await, json!([{"name": "secret"}]));
+        assert_eq!(
+            users_read_by(&h, CHARLIE).await,
+            json!([{"name": "secret"}])
+        );
         assert_eq!(users_read_by(&h, BOB).await, json!([]));
     })
     .unwrap();
