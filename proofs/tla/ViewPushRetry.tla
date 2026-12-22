@@ -10,7 +10,8 @@
 \* clears a newer obligation.
 \*
 \* The replicator answers each version it is sent:
-\*   - it takes it (or already holds it): delivered;
+\*   - it takes it (or already holds it, unless it maintains the view):
+\*     delivered;
 \*   - ViewNotSyncable: the view is not eligible for sync on the replicator;
 \*   - ViewMaintainedHere: the replicator maintains the view, and so takes no
 \*     other node's versions of it until admission on maintaining nodes is

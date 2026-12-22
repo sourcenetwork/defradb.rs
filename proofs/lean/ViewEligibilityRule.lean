@@ -68,7 +68,8 @@ The proofs:
   view this node maintains takes no other node's versions yet (only a view-only peer takes
   versions until admission on maintaining nodes is built), then the pushed definition must be
   served or building, and last the pushed blocks must be valid, since checking a header needs
-  its view definition. `receive_precedence` pins that order: each verdict is given exactly
+  its view definition. A maintaining node refuses even a version it already holds as a head:
+  `ViewMaintainedHere` comes before that acknowledgement (`defra.view.sync.push.refusal`). `receive_precedence` pins that order: each verdict is given exactly
   when every check before it passes.
 
 Rust this stands for:
