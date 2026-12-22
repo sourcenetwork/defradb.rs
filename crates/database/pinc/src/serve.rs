@@ -16,8 +16,8 @@ use p2p::transport::{PeerId, TransportEvent};
 
 use super::addr::node_to_peer_id;
 use super::command::ReplyBody;
-use super::endpoint::{Node, REPLY_DEADLINE};
 use super::endpoint::MAX_TOPIC_MESSAGE;
+use super::endpoint::{Node, REPLY_DEADLINE};
 use super::inbound_budget::{InboundLease, PeerShare};
 use super::protocol_stream::{bridge, HANDLER_SEND_AHEAD};
 use super::services::{self, Service};
@@ -127,7 +127,10 @@ where
             },
             _ => None,
         };
-        let Some((payload, lease)) = self.admit(&peer_id, share, service, &mut recv).await else {
+        let Some((payload, lease)) = self
+            .admit(&peer_id, share, service, &mut send, &mut recv)
+            .await
+        else {
             return;
         };
         // The reply leaves at the class of its request.
@@ -167,6 +170,7 @@ where
         peer_id: &PeerId,
         share: &Arc<PeerShare>,
         service: &Service,
+        send: &mut SendStream<H>,
         recv: &mut RecvStream<H>,
     ) -> Option<(Vec<u8>, InboundLease)> {
         let deadlines = self.budget.deadlines();
@@ -193,7 +197,10 @@ where
             .admit(share, service.priority, len, deadlines.admit)
             .await
         else {
+            // The sender must learn of the refusal: stopping the receive half
+            // alone can look like a clean end once the small body arrived.
             recv.stop(RESET_BUSY).await;
+            send.reset(RESET_BUSY).await;
             return None;
         };
         let payload = p2p::rt::time::timeout(

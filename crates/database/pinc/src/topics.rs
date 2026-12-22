@@ -37,9 +37,11 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::future::join_all;
+use nuclei::sync::{OwnedSemaphorePermit, Semaphore};
 use pinc::{Event, Hosted, NodeId};
 use pinc_crypto::IdentityAlg;
 use serde::{Deserialize, Serialize};
@@ -73,6 +75,11 @@ pub(super) const FANOUT_TTL: Duration = Duration::from_secs(60);
 /// the rest is left to the engine's subscriptions.
 const MAX_FANOUT: usize = 64;
 
+/// How many times a direct topic send retries a receiver's busy refusal.
+const DIRECT_SEND_ATTEMPTS: u32 = 3;
+/// How long a direct topic send backs off before retrying a busy refusal.
+const DIRECT_RETRY_BACKOFF: Duration = Duration::from_millis(100);
+
 /// The publishes that failed where no caller hears of it: a waiting publish
 /// answers before it is sent. Each is counted and logged at warn.
 #[derive(Debug, Default)]
@@ -97,9 +104,38 @@ pub struct PublishStats {
     /// (`MAX_TOPIC_MESSAGE`).
     pub oversized: u64,
     /// Publishes whose send failed after their caller was answered. Direct
-    /// sends count stream-open and write failures, not receiver resets or
-    /// receive timeouts after the write, and do not acknowledge engine delivery.
+    /// sends retry a receiver-busy refusal, then count a failure if the retries
+    /// end without delivery; they do not acknowledge engine delivery.
     pub failed_after_reply: u64,
+}
+
+/// The endpoint's room for direct topic payloads retained by hubless sends.
+/// One permit per byte of a publish's fanout payload; a publish larger than
+/// the whole budget takes all of it, so it still runs alone.
+pub(super) struct OutboundTopicBudget {
+    capacity: usize,
+    room: Arc<Semaphore>,
+}
+
+impl OutboundTopicBudget {
+    pub(super) fn new(bytes: usize) -> Self {
+        let capacity = bytes.clamp(1, Semaphore::MAX_PERMITS.min(u32::MAX as usize));
+        Self {
+            capacity,
+            room: Arc::new(Semaphore::new(capacity)),
+        }
+    }
+
+    /// Takes room for `bytes` without waiting: a hubless publish with no room
+    /// is refused instead of retaining more payloads.
+    fn try_reserve(&self, bytes: usize) -> Option<OwnedSemaphorePermit> {
+        let permits = u32::try_from(bytes.clamp(1, self.capacity)).unwrap_or(u32::MAX);
+        Arc::clone(&self.room).try_acquire_many_owned(permits).ok()
+    }
+
+    fn capacity(&self) -> usize {
+        self.capacity
+    }
 }
 
 /// A topic message sent directly to a connected peer when the node names no
@@ -332,7 +368,7 @@ where
                 let _ = reply.send(Ok(id));
                 return;
             }
-            let body = match wire::encode(&DirectTopicMessage {
+            let encoded = match wire::encode(&DirectTopicMessage {
                 topic: topic.clone(),
                 payload,
             }) {
@@ -342,10 +378,18 @@ where
                     return;
                 }
             };
+            let Some(room) = self.outbound_topics.try_reserve(encoded.len()) else {
+                let _ = reply.send(Err(Error::TopicPublish(format!(
+                    "outbound topic budget of {} bytes is full",
+                    self.outbound_topics.capacity()
+                ))));
+                return;
+            };
+            let body = bytes::Bytes::from(encoded);
             let publisher = Rc::clone(self);
             let topic_for_task = topic.clone();
             let spawned = self.spawn(async move {
-                if let Err(error) = publisher.publish_directly(peers, body).await {
+                if let Err(error) = publisher.publish_directly(peers, body, room).await {
                     publisher
                         .publishes
                         .failed_after_reply
@@ -424,25 +468,39 @@ where
         self.peers.borrow().keys().map(node_to_peer_id).collect()
     }
 
-    async fn publish_directly(self: &Rc<Self>, peers: Vec<PeerId>, body: Vec<u8>) -> Result<()> {
+    async fn publish_directly(
+        self: &Rc<Self>,
+        peers: Vec<PeerId>,
+        body: bytes::Bytes,
+        _room: OwnedSemaphorePermit,
+    ) -> Result<()> {
         let sends = peers.into_iter().map(|peer| {
             let publisher = Rc::clone(self);
             let body = body.clone();
             async move {
-                let (answer, replied) = oneshot::channel();
-                publisher
-                    .request(
-                        peer.clone(),
-                        services::STREAM_GOSSIP,
-                        body,
-                        Outbound::Tell,
-                        answer,
-                    )
-                    .await;
-                match replied.await {
-                    Ok(Ok(_)) => None,
-                    Ok(Err(error)) => Some(format!("{peer}: {error}")),
-                    Err(_) => Some(format!("{peer}: response channel closed")),
+                let mut attempt = 1;
+                loop {
+                    let (answer, replied) = oneshot::channel();
+                    Rc::clone(&publisher)
+                        .request(
+                            peer.clone(),
+                            services::STREAM_GOSSIP,
+                            body.clone(),
+                            Outbound::Tell,
+                            answer,
+                        )
+                        .await;
+                    match replied.await {
+                        Ok(Ok(_)) => return None,
+                        Ok(Err(error))
+                            if is_busy_refusal(&error) && attempt < DIRECT_SEND_ATTEMPTS =>
+                        {
+                            attempt += 1;
+                            p2p::rt::time::sleep(DIRECT_RETRY_BACKOFF).await;
+                        }
+                        Ok(Err(error)) => return Some(format!("{peer}: {error}")),
+                        Err(_) => return Some(format!("{peer}: response channel closed")),
+                    }
                 }
             }
         });
@@ -615,6 +673,12 @@ type EventOut = super::command::EventOut;
 
 fn topic_name(topic: &[u8]) -> String {
     String::from_utf8_lossy(topic).into_owned()
+}
+
+/// A receiver refusal the sender can retry: its inbound budget or stream limit
+/// was busy when the direct topic stream arrived.
+fn is_busy_refusal(error: &Error) -> bool {
+    matches!(error, Error::StreamReset(code) if *code == super::serve::RESET_BUSY)
 }
 
 /// pinc verified `publisher`'s signature over the payload, or its direct peer

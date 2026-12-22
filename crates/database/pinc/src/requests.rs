@@ -3,6 +3,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use futures::FutureExt;
 use pinc::{Connection, Hosted, RecvStream, SendStream};
 use tracing::{debug, warn};
@@ -23,8 +24,10 @@ pub(super) const OPEN_STREAM_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a reply may take once the request is written. A CAR fetch waits
 /// [`PincEndpointConfig::block_sync_timeout`](super::PincEndpointConfig) instead.
 pub(super) const REQUEST_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a one-way message waits for the peer to end its side.
-const TELL_WAIT: Duration = Duration::from_secs(5);
+/// How long a one-way message waits for the peer to end its side. Longer
+/// than the inbound admit deadline so a busy refusal reaches the sender as a
+/// stream reset rather than racing this timeout.
+const TELL_WAIT: Duration = Duration::from_secs(10);
 
 /// How one provider's CAR fetch ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,12 +221,12 @@ where
         self: Rc<Self>,
         peer_id: PeerId,
         tag: &'static [u8],
-        body: Vec<u8>,
+        body: Bytes,
         outbound: Outbound,
         reply: Reply<Vec<u8>>,
     ) {
         let max_reply = services::lookup(tag).map_or(services::MAX_MESSAGE_SIZE, |s| s.max_message);
-        let opened = self.open_request(&peer_id, tag, &body).await;
+        let opened = self.open_request(&peer_id, tag, body.as_ref()).await;
         drop(body);
         let (connection, _send, mut recv) = match opened {
             Ok(opened) => opened,
@@ -234,9 +237,21 @@ where
         };
         match outbound {
             Outbound::Tell => {
-                // Keep the connection until the peer has read the message.
-                let _ = p2p::rt::time::timeout(TELL_WAIT, recv.read_to_end(16)).await;
-                let _ = reply.send(Ok(Vec::new()));
+                // Keep the connection until the peer has read the message and
+                // ended its side; a reset refusal must reach the caller.
+                let outcome = match p2p::rt::time::timeout(TELL_WAIT, recv.read_to_end(16)).await {
+                    Ok(Ok(_)) | Err(_) => Ok(Vec::new()),
+                    Ok(Err(error))
+                        if matches!(
+                            error.kind(),
+                            pinc::ErrorKind::Reset(_) | pinc::ErrorKind::Stopped(_)
+                        ) =>
+                    {
+                        Err(pinc_error("tell", error))
+                    }
+                    Ok(Err(_)) => Ok(Vec::new()),
+                };
+                let _ = reply.send(outcome);
             }
             Outbound::Ask => {
                 let _ = reply.send(read_reply_bytes(&connection, &mut recv, max_reply).await);

@@ -54,6 +54,15 @@
 \*   6. a node holds a topic it is not on (so it would miss who joins)
 \*      - INV_HeldIsJoined.
 \*
+\* What must happen in the end:
+\*   1. every pushed message is handled in the end, never left in flight
+\*      forever - LIVE_InflightDrains;
+\*   2. a message published to a node that stays subscribed to the topic and
+\*      linked while it is in flight reaches that node's engine - LIVE_Delivered.
+\*      This assumes weak fairness of Deliver: a handlable message is eventually
+\*      handled. An unsubscribe or unlink before delivery may drop it, as the
+\*      node's own subscription filter and mesh gate allow.
+\*
 \* Correspondence with the Rust code (crates/database/pinc/src/):
 \*
 \*   | Model              | Rust                                                     |
@@ -317,6 +326,14 @@ Next ==
 Spec == Init /\ [][Next]_vars
 \* Start empty and take any step.
 
+Fairness == \A n, p \in Nodes : WF_vars(Deliver(n, p))
+\* Weak fairness for every pair's Deliver: a message that stays in flight is
+\* eventually handled. Other environment actions (unlink, unsubscribe,
+\* publish, holds) need no fairness.
+
+FairSpec == Spec /\ Fairness
+\* The fair behaviours used to establish the liveness properties below.
+
 INV_NoDeliveryOffMesh ==
   \* An engine only gets a message while its node holds a peer session.
   \A n \in Nodes : \A d \in delivered[n] : d.onMesh
@@ -342,5 +359,20 @@ INV_OnlyEngineTopics ==
 INV_HeldIsJoined ==
   \* A node whose publish holds the topic is on it.
   held \subseteq joined
+
+LIVE_InflightDrains ==
+  \* Every queued message is eventually handled and leaves the flight set.
+  \A n, p \in Nodes : (<<n, p>> \in inflight) ~> (<<n, p>> \notin inflight)
+
+LIVE_Delivered ==
+  \* Under stable subscription and a stable link, a direct message in flight
+  \* reaches the engine of the node it was sent to. The assumption requires
+  \* the node to stay subscribed and linked to the publisher until delivery;
+  \* an unsubscribe or unlink first may legitimately drop the message.
+  \A n, p \in Nodes :
+    ((Direct /\ n \in engine /\ p \in engine /\ Linked(n, p)
+      /\ <<n, p>> \in inflight
+      /\ [](<<n, p>> \in inflight => (n \in engine /\ Linked(n, p))))
+     => (<<n, p>> \in inflight ~> (<<n, p>> \notin inflight /\ delivered[n] # {})))
 
 ====

@@ -1,13 +1,19 @@
 //! Topic pubsub over pinc hubs or direct sessions: JOINED and LEFT, head
 //! hints, raw topics, the message size limit, and a node on no mesh.
 
+use std::rc::Rc;
+
 use bytes::Bytes;
 
 use super::{connect, hub_with, loopback, run, seed, TestNode, IO_TIMEOUT};
-use crate::services;
+use crate::addr::{node_id, node_to_peer_id, socket_addrs};
+use crate::endpoint::NucleiIo;
+use crate::serve::RESET_BUSY;
+use crate::services::{self, ALPN_MUX};
 use crate::topics::DirectTopicMessage;
 use crate::PincEndpointConfig;
 use p2p::message::PushLogBroadcast;
+use p2p::rt::{mpsc, oneshot};
 use p2p::topics::DefraTopic;
 use p2p::transport::{P2PTransport, PeerId, TransportEvent};
 
@@ -64,6 +70,86 @@ async fn heard(node: &mut TestNode) -> bool {
     })
     .await
     .is_ok()
+}
+
+#[derive(Clone, Copy)]
+enum GossipAction {
+    ResetBusy,
+    Finish,
+    Hold,
+}
+
+/// A bare pinc peer that dials `node` and handles each direct gossip stream
+/// as `actions` says, reporting the attempt count on `seen`. A `Hold` stream
+/// is held until `hold` fires.
+async fn gossip_peer(
+    node: &crate::PincTransport,
+    actions: Vec<GossipAction>,
+    hold: oneshot::Receiver<()>,
+) -> (PeerId, edge::Task<()>, mpsc::Receiver<u32>) {
+    let mut hold = Some(hold);
+    let addrs = socket_addrs(&node.listen_addresses().await.unwrap());
+    let target = node_id(node.local_peer_id()).unwrap();
+    let peer_seed = seed();
+    let (peer_tx, peer_rx) = oneshot::channel();
+    let (seen_tx, seen_rx) = mpsc::channel(8);
+    let task = edge::testing::edge().spawn_pinned(move || async move {
+        let socket = nuclei::Handle::<std::net::UdpSocket>::bind(loopback())
+            .await
+            .unwrap();
+        let local = socket.local_addr().unwrap();
+        let ep = pinc::Pinc::builder()
+            .seed(&peer_seed)
+            .unwrap()
+            .alpn(ALPN_MUX)
+            .local_addr(local)
+            .limits(pinc::Limits {
+                connections: 2,
+                ..pinc::Limits::default()
+            })
+            .build_io(NucleiIo {
+                socket: Rc::new(socket),
+            })
+            .unwrap();
+        let runner = ep.clone();
+        let _run = nuclei::spawn_local(async move {
+            let _ = runner.run().await;
+        });
+        let mut to = pinc::NodeAddr::new(target);
+        to.direct = addrs;
+        let connection = ep.connect(to, ALPN_MUX).await.unwrap();
+        let _ = peer_tx.send(node_to_peer_id(&ep.id()));
+        let mut attempt = 0;
+        for action in actions {
+            let (mut send, mut recv) = loop {
+                let (tag, send, recv) = connection.accept_bi_tagged().await.unwrap();
+                if tag == services::STREAM_GOSSIP {
+                    break (send, recv);
+                }
+            };
+            let len = crate::wire::read_length(&mut recv).await.unwrap();
+            let mut body = vec![0; len];
+            recv.read_exact(&mut body).await.unwrap();
+            attempt += 1;
+            let _ = seen_tx.try_send(attempt);
+            match action {
+                GossipAction::ResetBusy => send.reset(RESET_BUSY).await,
+                GossipAction::Finish => {
+                    let _ = send.finish().await;
+                }
+                GossipAction::Hold => {
+                    if let Some(mut hold) = hold.take() {
+                        let _ = (&mut hold).await;
+                    }
+                    let _ = send.finish().await;
+                }
+            }
+        }
+        ep.close().await;
+    });
+    let peer = peer_rx.await.unwrap();
+    node.poll_until_connected(&peer, IO_TIMEOUT).await.unwrap();
+    (peer, task, seen_rx)
 }
 
 fn broadcast(block: Vec<u8>) -> PushLogBroadcast {
@@ -244,6 +330,81 @@ fn a_direct_connection_carries_raw_kms_messages_without_a_hub() {
         assert_eq!(response, b"key");
         a.shutdown().await;
         b.shutdown().await;
+    });
+}
+
+/// A receiver that refuses a direct topic stream with RESET_BUSY is retried
+/// with a fresh stream, so the hint is not lost on a transient refusal.
+#[test]
+fn a_hubless_publish_retries_a_receiver_busy_refusal() {
+    run(async {
+        let a = hubless_node(seed()).await;
+        let (_hold_tx, hold_rx) = oneshot::channel();
+        let (_peer, bare, mut seen) = gossip_peer(
+            &a.transport,
+            vec![GossipAction::ResetBusy, GossipAction::Finish],
+            hold_rx,
+        )
+        .await;
+        a.transport
+            .publish(DefraTopic::document("doc-1"), broadcast(vec![7]))
+            .await
+            .unwrap();
+        assert_eq!(
+            p2p::rt::time::timeout(IO_TIMEOUT, seen.recv())
+                .await
+                .expect("the first direct send never came")
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            p2p::rt::time::timeout(IO_TIMEOUT, seen.recv())
+                .await
+                .expect("the refused direct send was not retried")
+                .unwrap(),
+            2
+        );
+        bare.await.unwrap();
+        assert_eq!(a.transport.publish_stats().failed_after_reply, 0);
+        a.shutdown().await;
+    });
+}
+
+/// A hubless publish whose payload fills the outbound topic byte budget
+/// refuses a second concurrent publish instead of retaining another payload.
+#[test]
+fn a_hubless_publish_with_a_full_outbound_budget_is_refused() {
+    run(async {
+        let mut config = PincEndpointConfig::new(seed(), loopback());
+        config.max_connections = 8;
+        config.outbound_topic_bytes = 1;
+        let a = TestNode::with_config(config).await;
+        let (hold_tx, hold_rx) = oneshot::channel();
+        let (_peer, bare, mut seen) =
+            gossip_peer(&a.transport, vec![GossipAction::Hold], hold_rx).await;
+        a.transport
+            .publish(DefraTopic::document("doc-1"), broadcast(vec![7]))
+            .await
+            .unwrap();
+        assert_eq!(
+            p2p::rt::time::timeout(IO_TIMEOUT, seen.recv())
+                .await
+                .expect("the direct send never came")
+                .unwrap(),
+            1
+        );
+        let refused = a
+            .transport
+            .publish(DefraTopic::document("doc-2"), broadcast(vec![8]))
+            .await;
+        assert!(
+            matches!(refused, Err(p2p::Error::TopicPublish(ref message))
+                if message.contains("outbound topic budget")),
+            "{refused:?}"
+        );
+        let _ = hold_tx.send(());
+        bare.await.unwrap();
+        a.shutdown().await;
     });
 }
 

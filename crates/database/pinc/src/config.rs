@@ -80,6 +80,10 @@ pub struct PincEndpointConfig {
     /// one more path to a nearby peer.
     #[cfg(not(target_arch = "wasm32"))]
     pub links: Option<LinkConfig>,
+    /// The most bytes of topic payloads the endpoint holds for direct sends
+    /// at once, shared by every peer of a publish. A hubless publish with no
+    /// room is refused instead of retaining more payloads.
+    pub outbound_topic_bytes: usize,
 }
 
 impl PincEndpointConfig {
@@ -91,6 +95,9 @@ impl PincEndpointConfig {
     pub const DEFAULT_BLOCK_SYNC_TIMEOUT: Duration = Duration::from_secs(30);
     /// The default request write timeout, as long as a reply may take.
     pub const DEFAULT_REQUEST_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+    /// The default byte budget for direct topic payloads retained by the
+    /// endpoint.
+    pub const DEFAULT_OUTBOUND_TOPIC_BYTES: usize = 16 * 1024 * 1024;
 
     /// The most sessions an endpoint can hold, pinc's own ceiling.
     pub const MAX_CONNECTIONS: usize = pinc::MAX_CONNECTIONS;
@@ -123,6 +130,7 @@ impl PincEndpointConfig {
             stream_protocols: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             links: None,
+            outbound_topic_bytes: Self::DEFAULT_OUTBOUND_TOPIC_BYTES,
         }
     }
 }
@@ -138,6 +146,7 @@ impl std::fmt::Debug for PincEndpointConfig {
             .field("max_tasks", &self.max_tasks)
             .field("block_sync_timeout", &self.block_sync_timeout)
             .field("request_write_timeout", &self.request_write_timeout)
+            .field("outbound_topic_bytes", &self.outbound_topic_bytes)
             .field("hubs", &self.hubs)
             .field("hub_ca", &self.hub_ca)
             .field("stream_protocols", &self.stream_protocols.len());

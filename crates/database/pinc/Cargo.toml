@@ -12,6 +12,10 @@ description = "DefraDB's P2P transport on PINC: dial, request services, CAR sync
 [lib]
 bench = false
 
+[package.metadata.cargo-machete]
+# Used through `#[serde(with = "serde_bytes")]` on `DirectTopicMessage::payload`.
+ignored = ["serde_bytes"]
+
 [features]
 # The in-memory local link radio, for tests outside this crate.
 testing = []
