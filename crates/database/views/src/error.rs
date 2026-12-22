@@ -12,6 +12,9 @@ pub enum Error {
     /// The view's query failed.
     #[error("failed to execute view query: {0}")]
     Query(#[source] query::QueryError),
+    /// Reading the view's stored rows failed.
+    #[error(transparent)]
+    Read(#[from] query::QueryError),
     /// The view's query returned something other than its rows.
     #[error("invalid view query result: expected rows for {0}")]
     InvalidResult(String),
@@ -63,6 +66,17 @@ impl std::fmt::Display for AbandonReason {
             Self::Activated(version_id) => write!(f, "definition {version_id} was activated"),
             Self::Truncated => write!(f, "the view was truncated"),
             Self::OnDemand => write!(f, "the view's storage was changed to OnDemand"),
+        }
+    }
+}
+
+/// A stored view is read for a query: a read error goes back as the
+/// query's own, the rest with their text.
+impl From<Error> for query::QueryError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Read(error) => error,
+            other => query::QueryError::execution(other.to_string()),
         }
     }
 }

@@ -36,7 +36,7 @@ pub async fn read_cache_items(
     headstore: &NamespaceView,
     datastore: &NamespaceView,
     collection_id: u32,
-) -> query::error::Result<Vec<Bytes>> {
+) -> crate::Result<Vec<Bytes>> {
     let Some(prefix) = serving_prefix(headstore, collection_id).await? else {
         return Ok(Vec::new());
     };
@@ -66,7 +66,7 @@ pub async fn read_cache_items(
 async fn serving_prefix(
     headstore: &NamespaceView,
     collection_id: u32,
-) -> query::error::Result<Option<Vec<u8>>> {
+) -> crate::Result<Option<Vec<u8>>> {
     let serving = generation::serving_generation(headstore, collection_id)
         .await
         .map_err(|error| {
@@ -88,7 +88,7 @@ impl CacheStream {
         headstore: &NamespaceView,
         datastore: &NamespaceView,
         collection_id: u32,
-    ) -> query::error::Result<Self> {
+    ) -> crate::Result<Self> {
         let Some(prefix) = serving_prefix(headstore, collection_id).await? else {
             return Ok(Self {
                 iter: None,
