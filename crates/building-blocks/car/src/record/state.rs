@@ -285,10 +285,10 @@ pub struct VersionState {
     )]
     pub policy: Option<PolicyRef>,
     /// Whether the collection's history is a DAG of its own (`@branchable`).
-    /// A collection definition block commits to it only under a governance
-    /// root, so this record is where an import finds it. Written only when
-    /// true; an absent key, as in a file written before the key existed,
-    /// reads as false.
+    /// A collection definition block also commits to it, but a file written
+    /// before that still restores a branchable collection from this record.
+    /// Written only when true; an absent key, as in a file written before the
+    /// key existed, reads as false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub branchable: bool,
     /// The set this version is a member of, when its relations are circular.

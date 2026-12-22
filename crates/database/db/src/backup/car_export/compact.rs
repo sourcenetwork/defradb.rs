@@ -42,14 +42,17 @@ use crate::backup::BackupError;
 /// `include_keys` is the caller's consent to write the chain's encryption keys
 /// into the plaintext file it makes: without it, a chain holding one is
 /// refused before the output's first byte (`defra.backup.car.compact`).
+///
+/// Each chain file is read on `pool` (the process default pool without one).
 pub async fn compact(
     paths: &[PathBuf],
     identities: Option<crate::backup::Identities>,
     include_keys: bool,
     out: &mut dyn Emit,
+    pool: Option<&workers::Pool>,
 ) -> crate::Result<Cid> {
     let mut spool = Spool::default();
-    let result = compact_into(paths, identities, include_keys, &mut spool, out).await;
+    let result = compact_into(paths, identities, include_keys, &mut spool, out, pool).await;
     spool.cleanup().await;
     result
 }
@@ -60,8 +63,9 @@ async fn compact_into(
     include_keys: bool,
     spool: &mut Spool,
     out: &mut dyn Emit,
+    pool: Option<&workers::Pool>,
 ) -> crate::Result<Cid> {
-    let opened = open_chain(paths, identities.as_ref()).await?;
+    let opened = open_chain(paths, identities.as_ref(), pool).await?;
     let headers = opened.iter().map(|file| file.header.clone()).collect();
     let sources = opened
         .iter()
@@ -71,6 +75,7 @@ async fn compact_into(
                 file.path.clone(),
                 Some(file.header.trailer),
                 identities.clone(),
+                pool,
             )) as std::sync::Arc<dyn super::chain::ChainSource>
         })
         .collect();
@@ -80,7 +85,7 @@ async fn compact_into(
         .first()
         .ok_or_else(|| BackupError::Corrupt("compacting an empty chain".to_owned()))?;
     chain::check(&input, &base.collections, &base.node)?;
-    let gathered = gather(&opened, identities.as_ref(), include_keys, spool).await?;
+    let gathered = gather(&opened, identities.as_ref(), include_keys, spool, pool).await?;
     write(gathered, &input, spool, out).await
 }
 
@@ -275,6 +280,7 @@ async fn gather(
     identities: Option<&crate::backup::Identities>,
     include_keys: bool,
     spool: &mut Spool,
+    pool: Option<&workers::Pool>,
 ) -> crate::Result<Gathered> {
     let mut gathered = Gathered {
         prelude: Vec::new(),
@@ -298,6 +304,7 @@ async fn gather(
             &opened.path,
             Some(opened.header.trailer),
             identities,
+            pool,
         )
         .await?;
         let mut holding = Holding::Prelude;
@@ -766,13 +773,17 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("parent.car");
             std::fs::write(&path, archive(1)).unwrap();
-            let opened = open_chain(std::slice::from_ref(&path), None).await.unwrap();
+            let opened = open_chain(std::slice::from_ref(&path), None, None)
+                .await
+                .unwrap();
             let expected = opened[0].header.trailer;
             std::fs::write(&path, archive(2)).unwrap();
-            let actual = open_chain(std::slice::from_ref(&path), None).await.unwrap()[0]
+            let actual = open_chain(std::slice::from_ref(&path), None, None)
+                .await
+                .unwrap()[0]
                 .header
                 .trailer;
-            let error = match gather(&opened, None, true, &mut Spool::default()).await {
+            let error = match gather(&opened, None, true, &mut Spool::default(), None).await {
                 Ok(_) => panic!("a parent replaced after its header was validated was replayed"),
                 Err(error) => error.to_string(),
             };

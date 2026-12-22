@@ -20,11 +20,15 @@ import (
 type Options struct {
 	// Created is the Unix millisecond the backup is stamped with.
 	Created uint64
+	// IncludeKeys allows the encrypted documents' keys into the file, which
+	// holds them in plaintext. Without it a store holding one is refused.
+	IncludeKeys bool
 }
 
 // Report says what the conversion wrote, for the caller to print.
 type Report struct {
-	// Collections is each collection's name with its versions written.
+	// Collections is each collection's name with its versions and documents
+	// written.
 	Collections []CollectionReport
 	// Blocks is how many blocks were written.
 	Blocks int
@@ -34,8 +38,9 @@ type Report struct {
 
 // CollectionReport is one collection the conversion wrote.
 type CollectionReport struct {
-	Name     string
-	Versions int
+	Name      string
+	Versions  int
+	Documents int
 }
 
 // Run converts the Go store opened as s, writing the archive into w.
@@ -44,15 +49,6 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the node's peer ID: %w", err)
 	}
-	archive, err := car.NewArchive(w, car.FrameTarget, car.CompressionLevel)
-	if err != nil {
-		return nil, err
-	}
-	header := car.Header{Kind: "full", Created: options.Created, Node: peer}
-	if err := archive.Header(header); err != nil {
-		return nil, err
-	}
-
 	versions, err := s.Collections()
 	if err != nil {
 		return nil, err
@@ -67,13 +63,39 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 	if len(collections) == 0 {
 		return nil, fmt.Errorf("the store holds no collection: is it a DefraDB node's data directory?")
 	}
-
-	report := &Report{}
-	written := make(map[string]bool)
+	// Every refusal a document can bring comes before the file's first byte:
+	// a history that is not whole, a missing or unallowed key, documents the
+	// restored node could not build a unique index over, and document access
+	// control the Rust node cannot hold.
+	documents, branches, err := planDocuments(s, collections, options.IncludeKeys)
+	if err != nil {
+		return nil, err
+	}
+	// Read before the file's first byte, and before the unique check, which
+	// runs the migrations a document stored at an older version reads through.
 	lenses, err := lensBlocks(s, collections)
 	if err != nil {
 		return nil, err
 	}
+	if err := checkUnique(s, collections, documents, lenses); err != nil {
+		return nil, err
+	}
+	access, err := planAccess(s, collections, documents, branches)
+	if err != nil {
+		return nil, err
+	}
+
+	archive, err := car.NewArchive(w, car.FrameTarget, car.CompressionLevel)
+	if err != nil {
+		return nil, err
+	}
+	header := car.Header{Kind: "full", Created: options.Created, Node: peer}
+	if err := archive.Header(header); err != nil {
+		return nil, err
+	}
+
+	report := &Report{}
+	written := make(map[string]bool)
 	for _, collection := range collections {
 		// The definitions come first, oldest version first, each after the
 		// blocks it links.
@@ -88,19 +110,35 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 			}
 		}
 		report.Collections = append(report.Collections, CollectionReport{
-			Name:     collection.active.Name,
-			Versions: len(collection.versions),
+			Name:      collection.active.Name,
+			Versions:  len(collection.versions),
+			Documents: documentsOf(documents, collection.ID),
 		})
 	}
 
+	// The policies come after every version record and before the migrations,
+	// as the Rust exporter writes them: an import stores them before it names
+	// a version's policy.
+	for _, policy := range access.policies {
+		if err := archive.Policy(policy); err != nil {
+			return nil, fmt.Errorf("policy %s: %w", policy.ID, err)
+		}
+	}
 	// The migrations come after every version record, each with the blocks it
-	// runs, before the documents phase 2 writes.
+	// runs, before the documents.
 	if err := writeLenses(archive, lenses, written); err != nil {
 		return nil, err
 	}
+	if err := writeDocuments(archive, s, documents, branches, written); err != nil {
+		return nil, err
+	}
+	// The relationships come last, after every object they are on.
+	for _, relationship := range access.relationships {
+		if err := archive.Relationship(relationship); err != nil {
+			return nil, err
+		}
+	}
 
-	// No documents yet: phase 2 carries them. The trailer is written over the
-	// definitions, so the file is a valid backup of the collections alone.
 	trailer, err := archive.Finish()
 	if err != nil {
 		return nil, err
@@ -110,6 +148,17 @@ func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 	return report, nil
 }
 
+// documentsOf counts the documents of the collection whose ID is id.
+func documentsOf(documents []document, id string) int {
+	count := 0
+	for _, doc := range documents {
+		if doc.collection.ID == id {
+			count++
+		}
+	}
+	return count
+}
+
 // collection is one collection with every version it holds.
 type collection struct {
 	ID     string
@@ -117,6 +166,9 @@ type collection struct {
 	active client.CollectionVersion
 	// versions is the collection's versions, oldest first.
 	versions []client.CollectionVersion
+	// shortID is the short ID the Go node keys its documents under, or 0
+	// when it holds none.
+	shortID uint64
 }
 
 // groupVersions collects the versions by collection, oldest first, following
@@ -149,15 +201,6 @@ func groupVersions(versions []client.CollectionVersion) ([]collection, error) {
 		if _, err := cid.Parse(version.VersionID); err != nil {
 			return nil, fmt.Errorf("collection %s has a version ID that is not a CID: %w",
 				version.Name, err)
-		}
-		if policy := version.Policy.Value(); policy.ID != "" {
-			// Phase 1 carries the policy reference, never its body, so a
-			// restore would synthesize a default body under this ID: a
-			// policy nobody chose. Refused until phase 3 carries the body.
-			return nil, fmt.Errorf(
-				"collection %s is under policy %s, whose body this converter does not "+
-					"carry yet (issue #4198): convert a store without a policied collection",
-				version.Name, policy.ID)
 		}
 		byID[id] = append(byID[id], version)
 	}
@@ -402,6 +445,11 @@ func versionState(collectionID string, version client.CollectionVersion) (car.Ve
 	// with no relation needs none.
 	if len(relations) > 0 {
 		state.FieldOrder = fieldOrder(version)
+	}
+	// The policy the version is under, whose body and relationships the
+	// backup carries too (`planAccess`).
+	if policy := version.Policy.Value(); policy.ID != "" {
+		state.Policy = &car.PolicyRef{ID: policy.ID, Resource: policy.ResourceName}
 	}
 	return state, nil
 }

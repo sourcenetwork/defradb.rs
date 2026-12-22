@@ -38,7 +38,9 @@ route_to, remove, claimed, home_changed;
 crates/engine/vera/src/dac/foreign_routes.rs
 VeraDocumentACP::add_foreign_policy, unheld_here;
 crates/engine/vera/src/dac.rs VeraDocumentACP::add_policy, home,
-owned_here; crates/engine/vera/src/foreign.rs ForeignPolicies::claim,
+owned_here, register_objects, register_view_objects, register_bound_view_objects
+(a batch checks every policy before sending anything);
+crates/engine/vera/src/foreign.rs ForeignPolicies::claim,
 begin_create;
 crates/engine/vera/src/vera_rs/provider/reach.rs read_error;
 crates/database/db/src/merge/governance/deferred.rs

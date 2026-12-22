@@ -122,6 +122,17 @@ fn an_import_refuses_a_json_backup() {
     let (_directory, path) = file_with(r#"{"User": [{"_docID": "bae-1", "name": "x"}]}"#);
     assert_eq!(
         err(unsafe { defra_backup_import(node, path.as_ptr(), ptr::null(), ptr::null(), 0,) }),
+        "the file is a JSON backup, which this version no longer imports: convert a Go DefraDB \
+         node's store with `defradb-convert <go-root> -o <file.car>` and import the backup it \
+         writes"
+    );
+    assert_eq!(
+        query(node, "{ User { name } }")["data"]["User"],
+        serde_json::json!([])
+    );
+    let (_foreign_directory, foreign) = file_with("not a DefraDB backup");
+    assert_eq!(
+        err(unsafe { defra_backup_import(node, foreign.as_ptr(), ptr::null(), ptr::null(), 0,) }),
         "the file is not a DefraDB backup"
     );
     assert_eq!(
@@ -572,6 +583,125 @@ fn an_export_with_no_key_is_refused_naming_the_identity_option() {
     );
     close(target);
     close(node);
+}
+
+/// An encrypted export and import run on the node's own pool, not the process
+/// default: another node closing can take the default pool down, and the node's
+/// backup must not depend on it. A child process keeps the process default
+/// changes to this test.
+#[test]
+fn an_encrypted_export_runs_on_the_nodes_pool_when_the_process_default_is_down() {
+    const CHILD: &str = "DEFRA_FFI_BACKUP_POOL_CHILD";
+    const NAME: &str = "backup::tests::an_encrypted_export_runs_on_the_nodes_pool_when_the_process_default_is_down";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([NAME, "--exact", "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()
+            .expect("the child run starts");
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+
+    // Start the process-default pool, then let an unrelated pool hold the
+    // default slot while both nodes start with pools of their own.
+    let process_default = workers::default_pool().expect("the process default starts");
+    let unrelated =
+        workers::Pool::start(workers::Config::unplaced(1)).expect("the unrelated pool starts");
+    assert!(
+        unrelated.make_default(),
+        "the unrelated pool becomes the process default"
+    );
+    let source = development_node();
+    add_collection(source, "type User { name: String }");
+    query(
+        source,
+        r#"mutation { add_User(input: {name: "Alice"}) { _docID } }"#,
+    );
+    let target = development_node();
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("encrypted.car");
+    let path = cstr(&file.to_string_lossy());
+    let recipient = cstr(RECIPIENT);
+    let identity = text_file(&directory, "identity.txt", SECRET);
+
+    // Both pools the process default could answer with are now down; the
+    // nodes' own pools are still running.
+    process_default
+        .shutdown_blocking()
+        .expect("the process default stops");
+    unrelated
+        .shutdown_blocking()
+        .expect("the unrelated pool stops");
+
+    ok(unsafe {
+        defra_backup_export(
+            source,
+            path.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            recipient.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+        )
+    });
+    ok(unsafe { defra_backup_import(target, path.as_ptr(), identity.as_ptr(), ptr::null(), 0) });
+    let users = query(target, r#"{ User { name } }"#);
+    assert_eq!(users["data"]["User"][0]["name"], serde_json::json!("Alice"));
+
+    // An incremental export decrypts its parent and encrypts its own output on
+    // the node's pool too: both default pools are still down.
+    query(
+        source,
+        r#"mutation { add_User(input: {name: "Bob"}) { _docID } }"#,
+    );
+    let incremental = directory.path().join("incremental.car");
+    let incremental_path = cstr(&incremental.to_string_lossy());
+    ok(unsafe {
+        defra_backup_export(
+            source,
+            incremental_path.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            path.as_ptr(),
+            recipient.as_ptr(),
+            ptr::null(),
+            identity.as_ptr(),
+            0,
+        )
+    });
+    ok(unsafe {
+        defra_backup_import(
+            target,
+            incremental_path.as_ptr(),
+            identity.as_ptr(),
+            ptr::null(),
+            0,
+        )
+    });
+    let users = query(target, r#"{ User { name } }"#);
+    let names: Vec<&str> = users["data"]["User"]
+        .as_array()
+        .expect("users as an array")
+        .iter()
+        .map(|user| user["name"].as_str().expect("a user name"))
+        .collect();
+    assert_eq!(names.len(), 2, "{users}");
+    assert!(
+        names.contains(&"Alice") && names.contains(&"Bob"),
+        "{users}"
+    );
+    close(target);
+    close(source);
 }
 
 /// A second identity, the recipient's stranger.

@@ -61,7 +61,7 @@ use storage::corekv::Key as _;
 use storage::keys::blockstore::{BlockstoreKey, ToMergeIndexKey};
 use storage::stores::blockstore::{import_marker_value, marker_imported, marker_time, now_unix};
 
-use super::{record, run, state};
+use super::{record, state};
 use crate::backup::{BackupError, ChainError};
 use crate::merge::acp_merge_handler::AcpCompositeMergeHook;
 use crate::merge::{DbMergeHandler, MergeError};
@@ -902,7 +902,7 @@ impl Restore {
                 let cids = Arc::clone(&cids);
                 let (caller, database) = (caller.clone(), Arc::clone(&database));
                 Box::pin(async move {
-                    run::allowed_in(&caller, &database, txn).await?;
+                    crate::backup::allowed_in(&caller, &database, txn).await?;
                     let blockstore = txn.blockstore()?;
                     for cid in cids.iter() {
                         blockstore
@@ -953,7 +953,7 @@ impl Restore {
                     (Arc::clone(&puts), Arc::clone(&keys), Arc::clone(&marks));
                 let (caller, database) = (caller.clone(), Arc::clone(&database));
                 Box::pin(async move {
-                    run::allowed_in(&caller, &database, txn).await?;
+                    crate::backup::allowed_in(&caller, &database, txn).await?;
                     let encstore = txn.encstore()?;
                     for (cid, bytes) in keys.iter() {
                         encstore.set(&cid.to_bytes(), bytes).await?;

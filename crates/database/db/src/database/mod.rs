@@ -6,7 +6,7 @@
 use crate::error::{Error, Result};
 use crate::index::backfill::BACKFILL_BATCH_DOCS;
 pub use crate::search::EmbeddingClientConfig;
-use crate::txn::DbTxn;
+use crate::txn::{DbTxn, ViewAcpCleanupClaim};
 use crate::NacManagerApi;
 use cid::Cid;
 use datastore::BasicTxn;
@@ -73,6 +73,9 @@ pub struct DbOptions {
     pub replication_filter: Option<Arc<dyn crate::replication_filter::ReplicationFilter>>,
     /// How often maintenance retries deferred indexes and owed reindexes. `None` is five seconds.
     pub deferred_index_sweep: Option<std::time::Duration>,
+    /// How often the vector index sweep looks for HNSW rebuilds and DiskANN
+    /// merges. `None` is sixty seconds; zero disables the sweep.
+    pub vector_index_sweep: Option<std::time::Duration>,
     /// The gate every index backfill passes before each batch. `None` lets
     /// every batch run.
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
@@ -137,6 +140,7 @@ impl std::fmt::Debug for DbOptions {
             .field("pool", &self.pool)
             .field("replication_filter", &self.replication_filter.is_some())
             .field("deferred_index_sweep", &self.deferred_index_sweep)
+            .field("vector_index_sweep", &self.vector_index_sweep)
             .field("index_build_gate", &self.index_build_gate.is_some())
             .field("backup_export_gate", &self.backup_export_gate.is_some())
             .field("action_start_gate", &self.action_start_gate.is_some())
@@ -219,6 +223,20 @@ impl DbOptions {
     pub fn deferred_index_sweep(&self) -> std::time::Duration {
         self.deferred_index_sweep
             .unwrap_or(std::time::Duration::from_secs(5))
+    }
+
+    /// Sets how often the vector index sweep looks for HNSW rebuilds and
+    /// DiskANN merges.
+    pub fn with_vector_index_sweep(mut self, every: std::time::Duration) -> Self {
+        self.vector_index_sweep = Some(every);
+        self
+    }
+
+    /// How often the vector index sweep looks for HNSW rebuilds and DiskANN
+    /// merges. Zero disables the sweep.
+    pub fn vector_index_sweep(&self) -> std::time::Duration {
+        self.vector_index_sweep
+            .unwrap_or(crate::index::vector::rebuild_task::DEFAULT_VECTOR_INDEX_SWEEP)
     }
 
     /// Replaces the `@chunk` cutters this node cuts with. The builder with
@@ -479,6 +497,10 @@ pub struct DB {
     /// behind. The registry provides cancellation-safe mutual exclusion for
     /// operations running in this database instance.
     pub active_actions: Arc<crate::database::action::ActionRegistry>,
+    /// The live AddView ACP cleanups, by the collection object they own.
+    pub(crate) view_acp_cleanup_events: HopscotchMap<String, Arc<ViewAcpCleanupClaim>, RandomState>,
+    /// Names one live ACP cleanup so stale durable claims cannot be mistaken
+    /// for it.
     replication_runtime: Arc<replication::ReplicationRuntime>,
 }
 
@@ -656,6 +678,7 @@ impl DB {
             txn_broadcaster: regolith::sync::OnceCell::new(),
             peer_id: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
+            view_acp_cleanup_events: HopscotchMap::with_hasher(RandomState::default()),
             replication_runtime: Arc::default(),
         })
     }
@@ -715,9 +738,10 @@ impl DB {
     async fn finish_open(&self) -> Result<()> {
         self.check_stored_crdts().await?;
         self.load_collections().await?;
-        // Before any migration can rewrite an incompatible store, decide
-        // whether this build can read its index keys at all.
+        // Before any migration or recovery can rewrite an incompatible store,
+        // decide whether this build can read its index keys at all.
         self.check_index_format().await?;
+        self.recover_view_acp_cleanup_claims().await?;
         self.initialize_collection_roots().await?;
         self.initialize_migrations().await?;
         self.migrate_document_parts().await?;
@@ -1277,23 +1301,16 @@ impl DB {
         F: WithTxnCallback<T>,
     {
         let txn = self.new_txn(readonly).await?;
-        let result = f(&txn);
-        match result {
+        match f(&txn) {
             Ok(value) => {
                 txn.commit().await?;
                 Ok(value)
             }
-            Err(e) => {
-                // Discard and log if it fails - return original error
-                if let Err(discard_err) = txn.discard() {
-                    tracing::warn!(
-                        error = %discard_err,
-                        original_error = %e,
-                        "Transaction discard failed after operation error"
-                    );
-                }
-                Err(e)
-            }
+            Err(error) => Err(discard_txn_on_error(
+                txn,
+                error,
+                "Transaction discard failed after operation error",
+            )),
         }
     }
 
@@ -1313,17 +1330,11 @@ impl DB {
                 txn.commit().await?;
                 Ok(value)
             }
-            Err(e) => {
-                // Discard and log if it fails - return original error
-                if let Err(discard_err) = txn.discard() {
-                    tracing::warn!(
-                        error = %discard_err,
-                        original_error = %e,
-                        "Transaction discard failed after async operation error"
-                    );
-                }
-                Err(e)
-            }
+            Err(error) => Err(discard_txn_on_error(
+                txn,
+                error,
+                "Transaction discard failed after async operation error",
+            )),
         }
     }
 
@@ -1493,6 +1504,17 @@ where
     Fut: Future<Output = T>,
     CallbackImplementation: FnOnce(crate::txn::LentTxn) -> Fut + ?Sized,
 {
+}
+
+fn discard_txn_on_error(txn: DbTxn, error: Error, message: &'static str) -> Error {
+    if let Err(discard_err) = txn.discard() {
+        tracing::warn!(
+            error = %discard_err,
+            original_error = %error,
+            "{message}"
+        );
+    }
+    error
 }
 
 pub trait WithTxnCallback<T>: FnOnce(&DbTxn) -> Result<T> {}

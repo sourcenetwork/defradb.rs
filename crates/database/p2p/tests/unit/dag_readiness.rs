@@ -371,7 +371,7 @@ async fn attempt(
         &DynTransport::from_transport(transport.clone()),
         blockstore.as_ref(),
         root,
-        &context,
+        &mut { context },
         &mut state,
         missing,
     )
@@ -429,7 +429,7 @@ fn a_read_fault_after_a_rooted_reply_is_not_complete() {
             &DynTransport::from_transport(transport.clone()),
             blockstore.as_ref(),
             root,
-            &context,
+            &mut { context },
             &mut state,
             missing,
         )

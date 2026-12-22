@@ -16,6 +16,7 @@ const (
 	TrailerTag = "trailer"
 
 	VersionTag      = "version"
+	PolicyTag       = "policy"
 	RelationshipTag = "relationship"
 	LensTag         = "lens"
 )
@@ -80,6 +81,52 @@ type IndexDef struct {
 	// Kind is `ordered`, `vector` or `fulltext`.
 	Kind   string
 	Config Value
+}
+
+// DocState is a document's entry: the CID of its first commit, its collection
+// and its heads, and its DocID when its genesis does not name it.
+type DocState struct {
+	Genesis      cid.Cid
+	CollectionID cid.Cid
+	Heads        []cid.Cid
+	// DocID is written only when it is not the genesis one.
+	DocID string
+}
+
+// Encode returns the record's DAG-CBOR bytes.
+func (d DocState) Encode() ([]byte, error) {
+	record := Struct{}.
+		Field("$dbk", Text(DocTag)).
+		Field("genesis", Cid(d.Genesis)).
+		Field("collectionId", Cid(d.CollectionID)).
+		Field("heads", cidList(d.Heads))
+	if d.DocID != "" {
+		record = record.Field("docID", Text(d.DocID))
+	}
+	return Encode(record)
+}
+
+// CollState is a `@branchable` collection's entry: its own history's heads.
+type CollState struct {
+	CollectionID cid.Cid
+	Heads        []cid.Cid
+}
+
+// Encode returns the record's DAG-CBOR bytes.
+func (c CollState) Encode() ([]byte, error) {
+	return Encode(Struct{}.
+		Field("$dbk", Text(CollTag)).
+		Field("collectionId", Cid(c.CollectionID)).
+		Field("heads", cidList(c.Heads)))
+}
+
+// cidList is a list of CIDs as byte strings, the shape a record names them in.
+func cidList(cids []cid.Cid) Array {
+	list := make(Array, 0, len(cids))
+	for _, c := range cids {
+		list = append(list, Cid(c))
+	}
+	return list
 }
 
 // LensRef is one module a migration applies: the block holding its wasm, its
@@ -221,6 +268,9 @@ type VersionState struct {
 	Indexes          []IndexDef
 	EncryptedIndexes []string
 	Branchable       bool
+	// Policy is the document access-control policy the version is under, or
+	// nil for a version under none.
+	Policy *PolicyRef
 	// CollectionSet is the version's place in a collection set, when it is in
 	// one.
 	CollectionSet *CollectionSetRef
@@ -333,6 +383,13 @@ func (v VersionState) Encode() ([]byte, error) {
 		}
 		record = record.Field("vectorEmbeddings", embeddings)
 	}
+	// The policy is written only for a version under one: the format has a
+	// policy map or no `policy` key at all.
+	if policy := v.Policy; policy != nil {
+		record = record.Field("policy", Struct{}.
+			Field("id", Text(policy.ID)).
+			Field("resource", Text(policy.Resource)))
+	}
 	// The set is written only when the version is in one, and the relations
 	// only when it has any: a version with neither is the bytes it was before
 	// these keys existed.
@@ -366,6 +423,54 @@ func (v VersionState) Encode() ([]byte, error) {
 		record = record.Field("fieldOrder", order)
 	}
 	return Encode(record)
+}
+
+// PolicyRef is the policy a collection version is under: the policy's ID and
+// the resource of it the collection's documents are.
+type PolicyRef struct {
+	ID       string
+	Resource string
+}
+
+// PolicyState is a document access-control policy's state record: its ID and
+// its body, the policy as the Rust node holds it.
+type PolicyState struct {
+	ID   string
+	Body string
+}
+
+// Encode returns the record's DAG-CBOR bytes.
+func (p PolicyState) Encode() ([]byte, error) {
+	return Encode(Struct{}.
+		Field("$dbk", Text(StateTag)).
+		Field("kind", Text(PolicyTag)).
+		Field("id", Text(p.ID)).
+		Field("body", Text(p.Body)))
+}
+
+// RelationshipState is one relationship on an object the backup holds: the
+// object (a DocID, or a `@branchable` collection's ID) of a policy's
+// resource, the relation and the subject granted it.
+type RelationshipState struct {
+	Policy   string
+	Resource string
+	Object   string
+	Relation string
+	// Subject is an identity's DID, `*` for every actor, or
+	// `resource:object#relation` for the actors a relation names.
+	Subject string
+}
+
+// Encode returns the record's DAG-CBOR bytes.
+func (r RelationshipState) Encode() ([]byte, error) {
+	return Encode(Struct{}.
+		Field("$dbk", Text(StateTag)).
+		Field("kind", Text(RelationshipTag)).
+		Field("policy", Text(r.Policy)).
+		Field("resource", Text(r.Resource)).
+		Field("object", Text(r.Object)).
+		Field("relation", Text(r.Relation)).
+		Field("subject", Text(r.Subject)))
 }
 
 // item is one relation field as the record writes it: its three names, and its

@@ -240,6 +240,17 @@ A refused connection that was never announced does not emit a peer-disconnected 
 
 Over pinc, after node A runs `DisconnectPeers` for node B, neither node dials the other again through peer exchange: when a third node hands A a peer list naming B, or B a list naming A, the two stay disconnected. A dial decided before the disconnect that lands after it does not reconnect them either. Each node keeps at most 4096 peers it disconnected and 4096 peers that disconnected it; past that the oldest leaves its set, is dialed and admitted again, and the node's sync status counts it.
 
+# `defra.net.pinc.hubless`: Directly connected pinc peers exchange topic messages
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["net::hubless::a_collection_subscription_delivers_a_peer_write_without_a_hub", "net::hubless::a_direct_peer_gets_an_encrypted_documents_key_without_a_hub", "net::hubless::an_unsubscribed_collection_is_not_delivered_without_a_hub"]
+
+Two pinc nodes that name no hub and hold a direct session carry their topic messages over that session. A publish goes to every connected peer and the receiver applies its subscription filter. Sending to connected peers that did not subscribe is accepted for this version. A collection subscription receives the other node's writes, and the KMS request and response deliver the key for an encrypted document. A connected peer that did not subscribe to the topic receives neither the topic's head hints nor its raw messages in its engine.
+
+A hubless node paired with a hub-backed node is unsupported: requests can reach the hub-backed side directly, but its replies leave through its hub rather than the direct session.
+
+The hubless topic peer list contains connected peers, not confirmed subscribers. A KMS request can therefore start before its key holder subscribes. It republishes during its five-second response window; if the key holder joins after that window, the attempt can return `KeyUnavailable`.
+
 # `defra.net.peers.sticky_disconnect.pinc_inbound_refused`: Over pinc, the disconnected peer cannot connect back
 
 - **Parents:** ["defra.net.peers.sticky_disconnect"]
@@ -487,9 +498,19 @@ When a synced patch numbers a field the previous version held with no ID — a p
 
 A migration transform registered on one node stays attached to the definition a second node syncs, so a document at the source version read through that synced definition has the destination version's transformed fields.
 
+# `defra.net.sync.branchable_definition`: A synced definition keeps `@branchable`
+
+- **Parents:** ["go.net.sync.collection_version"]
+- **Scenarios:** ["net::sync::collection_version::branchable_definition::a_peer_that_only_syncs_a_branchable_definition_holds_it_branchable"]
+
+A node that declares no SDL for a `@branchable` collection learns it from the definition block alone (`SyncCollectionVersions`), and holds it branchable once the version is activated: its collection description reads `IsBranchable: true`, and the definition block it received carries the flag whether or not the schema has a governance root. Holding it so lets the node sync that collection's history: `SyncBranchableCollection` succeeds and its collection-level `_commits` list the source's blocks, not blocks of its own.
+
+A definition block records the flag in its identity, so a `@branchable` schema's collection and version IDs differ from those of the same schema without the directive, and from the IDs this node gave that schema before it recorded the flag. Go's definition block carries no such entry at all, so its collection IDs for a `@branchable` schema differ from these; this node records the flag because a peer holding only the block cannot otherwise tell a branchable collection from a flat one.
+
 # `defra.net.sync.exact_fetch`: A DAG fetch is sent only what the receiver lacks
 
 - **Parents:** ["defra"]
+- **Scope:** "The provider-rotation shed path and the 10,000-block reply cap are covered by crate tests in `crates/database/p2p/tests/unit/dag_fetch_haves.rs`: `a_busy_first_provider_leaves_the_root_named_for_the_alternate`, `a_partial_rooted_response_moves_later_requests_to_the_frontier`, `a_doc_sync_fetch_past_the_reply_cap_advances_to_the_frontier`, and `a_deferred_root_named_window_leaves_the_flag_clear`. Testo cannot force overlapping CAR serves to shed a request deterministically (whether a serve waits depends on request overlap), and the reply cap needs a history of over 4,000 updates (over 10,000 blocks) whose merge through a testo scenario is impractical; the crate tests drive the production fetch path directly on such a DAG."
 
 A node fetching a document's DAG from a defradb.rs peer names the composite heads it holds, and a few of their ancestors. The peer leaves out every block those heads reach, so the fetch carries the blocks the node is missing and not the history both already hold. A Go peer, or an older defradb.rs one, keeps today's messages and today's answers.
 
@@ -513,6 +534,13 @@ Two nodes share 20 updates of a document, then lose touch. One makes 40 more upd
 - **Scenarios:** ["net::sync::exact_fetch::a_receiver_holding_nothing_still_gets_the_whole_document"]
 
 A node that holds none of a document with 31 updates, told of its next head, fetches the whole DAG and converges on it. It is sent no block it holds besides the head it asked for (`car_received_already_held` zero), however many of the writer's heads gossip delivered before the fetch.
+
+# `defra.net.sync.exact_fetch.burst`: A burst of heads for one document is fetched without overlap
+
+- **Parents:** ["defra.net.sync.exact_fetch"]
+- **Scenarios:** ["net::sync::exact_fetch::a_burst_of_heads_for_one_document_is_fetched_without_overlap"]
+
+A node holding none of a document with 31 updates hears of five new heads of it back to back, while its first fetch is still bringing the history. It fetches them one at a time, each fetch naming the heads the fetch before it completed, and names blocks it holds without their history as present, so it is sent no block it already holds (`car_received_already_held` zero).
 
 # `defra.net.sync.documents_complete`: A document sync returns once every asked document merged
 

@@ -344,6 +344,13 @@ impl NodeBuilder {
         self
     }
 
+    /// Set the interval at which the vector index sweep looks for HNSW
+    /// rebuilds and DiskANN merges; zero disables the sweep.
+    pub fn with_vector_index_sweep(mut self, every: Duration) -> Self {
+        self.config.vector_index_sweep = Some(every);
+        self
+    }
+
     /// Set the bytes vector indexes may keep in memory between searches,
     /// across every index on the node.
     pub fn with_vector_memory_budget(mut self, bytes: u64) -> Self {

@@ -4,7 +4,7 @@ use std::convert::Infallible;
 
 use axum::{
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    http::HeaderMap,
     response::{
         sse::{Event, Sse},
         IntoResponse, Response,
@@ -275,7 +275,6 @@ pub async fn graphql_get(
         context: Default::default(),
         parsed: None,
         filter_origin: Default::default(),
-        known_inputs: None,
     };
 
     let response = execute_with_context(&state, &identity, request).await;
@@ -383,7 +382,6 @@ pub async fn graphql_transactional(
         context: Default::default(),
         parsed: None,
         filter_origin: Default::default(),
-        known_inputs: None,
     };
 
     // Check for transaction ID in header first (Go-compatible), then body
@@ -564,17 +562,6 @@ impl DeliveryQuery for SubscriberQueries {
             .await
         })
     }
-}
-
-/// GraphQL WebSocket handler for subscriptions.
-///
-/// Subscriptions over WebSocket are not yet implemented.
-/// This handler returns 501 Not Implemented.
-pub async fn graphql_ws_handler() -> impl IntoResponse {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        "GraphQL subscriptions over WebSocket are not yet implemented",
-    )
 }
 
 #[cfg(test)]

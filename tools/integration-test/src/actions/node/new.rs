@@ -113,6 +113,10 @@ pub struct NewNode {
     /// The sweep interval of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_index_sweep_ms: Option<u64>,
+    /// The vector index rebuild and merge sweep interval of a Rust node
+    /// hosted by the test harness; zero disables the sweep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_index_sweep_ms: Option<u64>,
     /// The orphan block sweep schedule of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orphan_sweep: Option<OrphanSweepSpec>,
@@ -237,6 +241,10 @@ pub struct NewNode {
     /// (`scenario::identity::peer_id`), so a hub can list it before it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_key_seed: Option<u8>,
+    /// A Rust node that names no hub, so topic messages use its direct peer
+    /// sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_hub: bool,
     /// A Rust node whose pinc endpoint binds where `defra-node` binds an
     /// embedder that names no bind, in place of the harness's loopback one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -349,6 +357,7 @@ impl Op for NewNode {
         probe.pinc_hub_ca = None;
         probe.peer_key_seed = None;
         probe.relay_hub = false;
+        probe.without_hub = false;
         probe.default_pinc_bind = false;
         probe.process = None;
         probe.no_purge_handler = false;
@@ -374,6 +383,7 @@ impl Op for NewNode {
         probe.max_backup_size = None;
         probe.max_txn_retries = None;
         probe.deferred_index_sweep_ms = None;
+        probe.vector_index_sweep_ms = None;
         probe.orphan_sweep = None;
         probe.vector_memory_budget = None;
         probe.query_timeout_secs = None;
@@ -431,6 +441,13 @@ impl Op for NewNode {
         {
             return Err(Failure::unsupported(
                 "deferredIndexSweepMs requires a Rust node hosted by the test harness",
+            ));
+        }
+        if self.vector_index_sweep_ms.is_some()
+            && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "vectorIndexSweepMs requires a Rust node hosted by the test harness",
             ));
         }
         if self.orphan_sweep.is_some()
@@ -535,6 +552,7 @@ impl Op for NewNode {
             peer_key: self
                 .peer_key_seed
                 .map(|seed| crate::scenario::identity::peer_key_seed(seed.into())),
+            without_hub: self.without_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.as_deref().cloned(),
             replay_pacing: self.replay_pacing.clone(),
@@ -561,6 +579,7 @@ impl Op for NewNode {
             max_backup_size: self.max_backup_size,
             max_txn_retries,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
+            vector_index_sweep: self.vector_index_sweep_ms.map(Duration::from_millis),
             orphan_sweep: self
                 .orphan_sweep
                 .map(|sweep| db::block::orphan_gc::OrphanSweepConfig {
@@ -1045,6 +1064,7 @@ impl NewNode {
             // `nodes.rs` names the harness's hub only for Rust, so a Go
             // process must not be told it may take one.
             default_hub: binary == ProcessBinary::Rust
+                && !self.without_hub
                 && !start.pinc_hubs_named
                 && !flag_named(&start_args, "--pinc-hubs"),
             // `defradb start` binds 9171, which holds one node, so a
@@ -1491,6 +1511,15 @@ mod tests {
         let memory = |args: &[String]| args.windows(2).any(|pair| pair == ["--store", "memory"]);
         let by_file = launch(Some("datastore:\n  store: regolith\n"), &[], false);
         assert!(!memory(&by_file), "{by_file:?}");
+        let by_file_with_unknown_mapping = launch(
+            Some("datastore: {store: regolith}\nextra: {[a, b]: c}\n"),
+            &[],
+            false,
+        );
+        assert!(
+            !memory(&by_file_with_unknown_mapping),
+            "{by_file_with_unknown_mapping:?}"
+        );
         let by_flag = launch(None, &["--store", "regolith"], false);
         assert!(!memory(&by_flag), "{by_flag:?}");
         let unnamed = launch(Some("net:\n  p2p_disabled: true\n"), &[], false);

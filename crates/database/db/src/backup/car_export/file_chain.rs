@@ -31,6 +31,9 @@ const READ_BYTES: usize = 1 << 20;
 pub struct FileCursor {
     file: Arc<nuclei::fs::File>,
     path: PathBuf,
+    /// The pool the owner gave this chain, when it has one; without it each
+    /// encrypted read runs on the process default.
+    pool: Option<workers::Pool>,
     reader: ArchiveReader,
     /// The file's plaintext, when it is encrypted: its pieces feed the reader
     /// instead of the file's own reads.
@@ -51,10 +54,12 @@ impl FileCursor {
         file: Arc<nuclei::fs::File>,
         path: PathBuf,
         identities: Option<&crate::backup::Identities>,
+        pool: Option<&workers::Pool>,
     ) -> Self {
         Self {
             file,
             path,
+            pool: pool.cloned(),
             reader: ArchiveReader::new(ReaderOptions::default())
                 .expect("the default reader is valid"),
             plain: None,
@@ -88,6 +93,7 @@ impl FileCursor {
                     BackupError::Corrupt(format!("failed to read {}: {error}", self.path.display()))
                 })?;
                 self.plain = Some(crate::backup::crypt::decrypt_file(
+                    self.pool.as_ref(),
                     self.path.clone(),
                     cloned.into_inner(),
                     identities,
@@ -145,11 +151,12 @@ pub(crate) struct OpenedFile {
 pub(crate) async fn open_chain(
     paths: &[PathBuf],
     identities: Option<&crate::backup::Identities>,
+    pool: Option<&workers::Pool>,
 ) -> crate::Result<Vec<OpenedFile>> {
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
         let file = open(path).await?;
-        let mut cursor = FileCursor::with_file(Arc::clone(&file), path.clone(), identities);
+        let mut cursor = FileCursor::with_file(Arc::clone(&file), path.clone(), identities, pool);
         let (header, trailer) = header_and_trailer(&mut cursor).await?;
         files.push(OpenedFile {
             path: path.clone(),
@@ -221,8 +228,9 @@ pub(super) async fn replay_cursor(
     path: &Path,
     expected: Option<Cid>,
     identities: Option<&crate::backup::Identities>,
+    pool: Option<&workers::Pool>,
 ) -> crate::Result<FileCursor> {
-    let mut check = FileCursor::with_file(Arc::clone(&file), path.to_path_buf(), identities);
+    let mut check = FileCursor::with_file(Arc::clone(&file), path.to_path_buf(), identities, pool);
     let mut trailer = None;
     while let Some(event) = check.next().await? {
         if let Event::Trailer { cid, record } = event {
@@ -242,15 +250,22 @@ pub(super) async fn replay_cursor(
             .into());
         }
     }
-    Ok(FileCursor::with_file(file, path.to_path_buf(), identities))
+    Ok(FileCursor::with_file(
+        file,
+        path.to_path_buf(),
+        identities,
+        pool,
+    ))
 }
 
 /// One source a chain file, in the order `paths` names them, each read with
-/// `identities` (`defra.backup.car.encrypt`).
+/// `identities` on `pool` (the process default pool without one)
+/// (`defra.backup.car.encrypt`).
 pub fn file_sources(
     paths: &[PathBuf],
     headers: &[ChainHeader],
     identities: Option<crate::backup::Identities>,
+    pool: Option<&workers::Pool>,
 ) -> Vec<std::sync::Arc<dyn ChainSource>> {
     paths
         .iter()
@@ -260,18 +275,21 @@ pub fn file_sources(
                 path,
                 headers.get(index).map(|header| header.trailer),
                 identities.clone(),
+                pool,
             )) as std::sync::Arc<dyn ChainSource>
         })
         .collect()
 }
 
 /// The header and trailer CID of each file of a chain, in order, each read
-/// with `identities` (`defra.backup.car.encrypt`).
+/// with `identities` on `pool` (the process default pool without one)
+/// (`defra.backup.car.encrypt`).
 pub async fn read_headers(
     paths: &[PathBuf],
     identities: Option<&crate::backup::Identities>,
+    pool: Option<&workers::Pool>,
 ) -> crate::Result<Vec<ChainHeader>> {
-    Ok(open_chain(paths, identities)
+    Ok(open_chain(paths, identities, pool)
         .await?
         .into_iter()
         .map(|file| file.header)
@@ -279,12 +297,14 @@ pub async fn read_headers(
 }
 
 /// The chain `paths` names, oldest first: each file is opened once, its header
-/// and trailer read, and its source reuses the same open file for every pass.
+/// and trailer read, and its source reuses the same open file for every pass,
+/// each on `pool` (the process default pool without one).
 pub async fn read_chain(
     paths: &[PathBuf],
     identities: Option<&crate::backup::Identities>,
+    pool: Option<&workers::Pool>,
 ) -> crate::Result<ChainInput> {
-    let opened = open_chain(paths, identities).await?;
+    let opened = open_chain(paths, identities, pool).await?;
     let mut headers = Vec::with_capacity(opened.len());
     let mut sources: Vec<Arc<dyn ChainSource>> = Vec::with_capacity(opened.len());
     for file in opened {
@@ -295,6 +315,7 @@ pub async fn read_chain(
             file.path,
             expected,
             identities.cloned(),
+            pool,
         )));
     }
     Ok(ChainInput::new(headers, sources))
@@ -307,6 +328,7 @@ struct FileChainDocs {
     path: PathBuf,
     expected: Option<Cid>,
     identities: Option<crate::backup::Identities>,
+    pool: Option<workers::Pool>,
     cursor: Option<FileCursor>,
 }
 
@@ -320,9 +342,14 @@ impl ChainDocs for FileChainDocs {
                     Some(file) => Arc::clone(file),
                     None => open(&self.path).await?,
                 };
-                let replay =
-                    replay_cursor(file, &self.path, self.expected, self.identities.as_ref())
-                        .await?;
+                let replay = replay_cursor(
+                    file,
+                    &self.path,
+                    self.expected,
+                    self.identities.as_ref(),
+                    self.pool.as_ref(),
+                )
+                .await?;
                 self.cursor = Some(replay);
                 self.cursor
                     .as_mut()
@@ -356,20 +383,25 @@ pub struct FileChainSource {
     expected: Option<Cid>,
     /// The keys the file's plaintext is read with, when it is encrypted.
     identities: Option<crate::backup::Identities>,
+    /// The pool its decryption runs on, when the caller has one.
+    pool: Option<workers::Pool>,
 }
 
 impl FileChainSource {
-    /// The source of the parent file at `path`, read with `identities`.
+    /// The source of the parent file at `path`, read with `identities` on
+    /// `pool` (the process default pool without one).
     pub fn new(
         path: impl Into<PathBuf>,
         expected: Option<Cid>,
         identities: Option<crate::backup::Identities>,
+        pool: Option<&workers::Pool>,
     ) -> Self {
         Self {
             file: None,
             path: path.into(),
             expected,
             identities,
+            pool: pool.cloned(),
         }
     }
 
@@ -379,12 +411,14 @@ impl FileChainSource {
         path: PathBuf,
         expected: Option<Cid>,
         identities: Option<crate::backup::Identities>,
+        pool: Option<&workers::Pool>,
     ) -> Self {
         Self {
             file: Some(file),
             path,
             expected,
             identities,
+            pool: pool.cloned(),
         }
     }
 }
@@ -398,6 +432,7 @@ impl ChainSource for FileChainSource {
             path: self.path.clone(),
             expected: self.expected,
             identities: self.identities.clone(),
+            pool: self.pool.clone(),
             cursor: None,
         })
     }

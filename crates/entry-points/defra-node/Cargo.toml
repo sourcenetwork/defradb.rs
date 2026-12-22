@@ -6,8 +6,10 @@ license.workspace = true
 description = "Reusable embedded DefraDB node builder"
 
 [features]
-default = ["native", "vera", "wasmtime-runtime", "machine-code"]
-http = ["dep:defra-http", "defra-http/server", "dep:axum"]
+default = ["native", "vera", "wasmtime-runtime", "machine-code", "car-backup"]
+http = ["dep:defra-http", "defra-http/server", "dep:axum", "car-backup"]
+# Portable CAR block archive support. Whole-store backups remain independent.
+car-backup = ["db/car-backup"]
 # HTTP/2 on the HTTP client and optional HTTP server (pulls `h2` and `tokio-util`).
 http2 = ["defra-http?/http2", "net/http2"]
 # The managed P2P system (transport kind, push options, KMS) without a transport:
@@ -120,6 +122,7 @@ document = { path = "../../building-blocks/document" }
 query = { path = "../../engine/query", features = ["testing"] }
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 edge = { path = "../../foundation/edge", features = ["testing"] }
+storage = { path = "../../engine/storage", features = ["testing"] }
 axum.workspace = true
 # The mock embedding server binds its listener through the HTTP crate.
 defra-http = { path = "../../surfaces/http" }
@@ -130,8 +133,8 @@ mantra-macros = "0.9"
 vera-client = { version = "0.3.0", default-features = false }
 # The genesis record of a home that lists several devices' voter keys, each
 # generated in its own device's directory.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
-vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "f846dbf510b4aac91f045c45c87619f3b9af6969" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
 vera-domain = "0.3.0"
 commonware-codec.workspace = true
 # One-shot submission fault injection for embedded Vera takeover retry tests.

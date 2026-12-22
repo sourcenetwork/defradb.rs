@@ -534,7 +534,7 @@ impl QueryRunner {
                                                     } else {
                                                         nested_obj.insert(
                                                             inner_output.to_string(),
-                                                            JsonValue::Array(vec![]),
+                                                            rendering::missing_nested(inner_name),
                                                         );
                                                     }
                                                 }
@@ -573,7 +573,10 @@ impl QueryRunner {
                                 obj.insert(output_name.to_string(), JsonValue::Null);
                             }
                         } else {
-                            obj.insert(output_name.to_string(), JsonValue::Array(vec![]));
+                            obj.insert(
+                                output_name.to_string(),
+                                rendering::missing_nested(field_name),
+                            );
                         }
                     }
                     Requestable::Similarity(_) => {
