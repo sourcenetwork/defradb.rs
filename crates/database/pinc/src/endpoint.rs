@@ -45,16 +45,12 @@ use super::reply_table::ReplyTable;
 use super::services::ALPN_MUX;
 use super::stream_protocols::{StreamProtocols, MAX_STREAMS_PER_CONNECTION};
 use super::token::PincResponseToken;
-use super::topics::PublishCounters;
+use super::topics::{OutboundTopicBudget, PublishCounters};
 use super::transport::PincTransport;
 use super::wire::pinc_error;
 use super::{Error as PincError, Result as PincResult};
 
-/// The largest payload one topic message carries: pinc's default, and
-/// gossipsub's too. A publish over it fails with `GossipTooLarge`, and the
-/// KMS splits a key batch whose reply would be larger
-/// ([`PincTransport::max_raw_publish`](super::PincTransport)).
-pub(super) const MAX_TOPIC_MESSAGE: usize = 64 * 1024;
+pub(super) use super::services::MAX_TOPIC_MESSAGE;
 
 /// The endpoint's sizes: `connections` sessions, [`MAX_STREAMS_PER_CONNECTION`]
 /// streams per connection, room for a topic per document (pinc's ceiling), and
@@ -362,6 +358,8 @@ async fn run(
         request_write_timeout: config.request_write_timeout,
         publishes,
         fetch_stats,
+        outbound_topics: OutboundTopicBudget::new(config.outbound_topic_bytes),
+        direct_send_retry_base: config.direct_send_retry_base,
     });
     if let Some((bridge, queues)) = links {
         let linker = Rc::clone(&node);
@@ -438,6 +436,10 @@ where
     pub(super) publishes: Arc<PublishCounters>,
     /// How each peer answered this node's CAR fetches.
     pub(super) fetch_stats: Arc<FetchStats>,
+    /// Room for direct topic payloads retained by hubless publishes.
+    pub(super) outbound_topics: OutboundTopicBudget,
+    /// The base pause before a direct topic send retries a busy refusal.
+    pub(super) direct_send_retry_base: Duration,
 }
 
 /// Reap finished endpoint tasks and check whether room remains for another.
@@ -958,7 +960,9 @@ where
             } => {
                 let requester = Rc::clone(&self);
                 let spawned = self.spawn_inline(async move {
-                    requester.request(peer_id, tag, body, outbound, reply).await;
+                    requester
+                        .request(peer_id, tag, body.into(), outbound, reply)
+                        .await;
                 });
                 if spawned.is_none() {
                     // The reply sender went with the refused future; the caller

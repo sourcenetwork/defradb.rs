@@ -14,9 +14,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "PROP_BlockOnFinishes",
         axis: Tla,
         anchor: "crates/foundation/workers/src/completion.rs park_loop, Unpark, wake_by_ref",
-        model_ref: "MC_BlockOnWake_{Green,Red_TicketOnly,Red_WipeAfterPoll,Red_TicketBeforeNote}.cfg",
+        model_ref: "MC_BlockOnWake_{Green,Green_StrayToken,Red_TicketOnly,Red_WipeAfterPoll,Red_TicketBeforeNote}.cfg",
         tiers: &[Behavioral],
-        bound_by: "crates/foundation/workers/src/completion.rs a_wake_taken_by_a_park_inside_the_poll_still_repolls",
+        bound_by: "crates/foundation/workers/src/completion.rs a_wake_taken_by_a_park_inside_the_poll_still_repolls, a_stray_park_token_does_not_make_the_loop_poll_again, a_wake_between_the_flag_swap_and_parking_is_not_lost",
     },
     Property {
         // A thread that finished its poll says so only for a done task.
