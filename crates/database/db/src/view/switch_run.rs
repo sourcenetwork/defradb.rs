@@ -126,18 +126,9 @@ impl DB {
             if running_switch(&record).is_none_or(|running| running.id != switch.generation) {
                 return Ok(None);
             }
-            let Some(mut target) =
-                views::sync::pull_target(&headstore, switch.view, &switch.definition).await?
-            else {
-                return Ok(None);
-            };
-            target
-                .generations
-                .retain(|generation| *generation != switch.generation);
-            target.generations.insert(0, switch.generation);
             let target = PullTarget {
                 compare: switch.generation,
-                generations: target.generations,
+                generations: vec![switch.generation],
             };
             let (nodes, tree) =
                 views::tree::build_in_memory(&txn.datastore()?, switch.view, switch.generation)
@@ -192,7 +183,7 @@ impl DB {
                     )
                     .await?;
                 db.publish_switch_action(
-                    &txn,
+                    txn,
                     &switch,
                     ActionStatus::IN_PROGRESS,
                     reason.to_string(),
@@ -226,7 +217,7 @@ impl DB {
                 }
                 delete_refresh_records(&txn.systemstore()?, &switch.collection_id).await?;
                 db.publish_switch_action(
-                    &txn,
+                    txn,
                     &switch,
                     ActionStatus::COMPLETED,
                     String::new(),
