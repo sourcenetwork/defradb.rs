@@ -452,7 +452,11 @@ async fn a_deferred_root_named_window_leaves_the_flag_clear() {
         receiver.as_ref(),
         &PeerId::new("remote-peer".to_string()),
         &mut context,
-        ClosureDepth::initial(),
+        FetchWindow {
+            depth: ClosureDepth::initial(),
+            quantum_ends: None,
+            failures: None,
+        },
     )
     .await;
 
