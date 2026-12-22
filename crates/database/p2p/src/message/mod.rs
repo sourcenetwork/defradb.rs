@@ -40,6 +40,7 @@ mod se;
 mod signed;
 mod traits;
 mod view;
+mod view_group;
 mod view_push;
 
 // Re-export all public types
@@ -61,6 +62,7 @@ pub use se::{
 pub use signed::{decode_signed, encode_signed, signing_bytes, SignedMessage};
 pub use traits::Message;
 pub use view::{ViewPullAnswer, ViewPullRequest, ViewRef, ViewServed};
+pub use view_group::{ViewGroupPage, ViewGroupReply, ViewGroupRequest};
 pub use view_push::{view_topic, ViewPush, ViewPushReply, VIEW_PUSH_INLINE_BUDGET};
 
 // Re-export CBOR helpers for use by other modules that need wire compatibility

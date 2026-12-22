@@ -71,8 +71,8 @@ pub async fn group_page(
         let key = ViewPositionKey::parse(&pair.key).ok_or_else(|| {
             Error::CorruptPosition(String::from_utf8_lossy(&pair.key).into_owned())
         })?;
-        let cid =
-            Cid::try_from(pair.value.as_ref()).map_err(|_| Error::CorruptPosition(key.to_string()))?;
+        let cid = Cid::try_from(pair.value.as_ref())
+            .map_err(|_| Error::CorruptPosition(key.to_string()))?;
         if key.is_empty_group() {
             header.get_or_insert(cid);
             break;
@@ -97,8 +97,9 @@ pub async fn group_page(
     if header.is_none() && from > 0 {
         let first = ViewPositionKey::new(view, serving.id, grouping_id, 0).bytes();
         if let Some(value) = datastore.get_parts(&first, &[]).await? {
-            let cid = Cid::try_from(value.as_ref())
-                .map_err(|_| Error::CorruptPosition(String::from_utf8_lossy(&first).into_owned()))?;
+            let cid = Cid::try_from(value.as_ref()).map_err(|_| {
+                Error::CorruptPosition(String::from_utf8_lossy(&first).into_owned())
+            })?;
             header = Some(item_header(&blockstore, &cid).await?);
         }
     }

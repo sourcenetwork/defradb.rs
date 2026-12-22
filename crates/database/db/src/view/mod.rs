@@ -12,6 +12,7 @@ mod output;
 mod paged;
 mod pull;
 mod push;
+mod staging;
 mod switch;
 mod sync_eligibility;
 

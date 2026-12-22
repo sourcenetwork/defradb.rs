@@ -44,6 +44,12 @@ pub struct PushArrival {
     pub verdict: Verdict,
     /// The checked version, when the gate takes it.
     pub version: Option<PushedVersion>,
+    /// The view's short ID, which its keys are under, when this node holds
+    /// it.
+    pub view: Option<u32>,
+    /// Whether the version's definition is the one a build or switch here
+    /// fills, so a switch waiting for it can try again at once.
+    pub building: bool,
 }
 
 impl DB {
@@ -106,6 +112,8 @@ impl DB {
                 name: None,
                 verdict: Arrival::default().verdict(),
                 version: None,
+                view: None,
+                building: false,
             });
         };
         let version = collection.schema().clone();
@@ -114,6 +122,8 @@ impl DB {
                 name: None,
                 verdict: Arrival::default().verdict(),
                 version: None,
+                view: None,
+                building: false,
             });
         }
         let shape = self.group_shape(&version).await?;
@@ -135,6 +145,10 @@ impl DB {
         let _ = txn.discard();
         let (eligible_here, record, role_now) = read?;
         let definition_id = definition.to_string();
+        let building = record
+            .building
+            .as_ref()
+            .is_some_and(|generation| generation.version_id == definition_id);
         let served_or_building = [record.serving.as_ref(), record.building.as_ref()]
             .into_iter()
             .flatten()
@@ -155,6 +169,8 @@ impl DB {
             name: Some(version.name.clone()),
             verdict,
             version: (verdict == Verdict::Take).then(|| checked.ok()).flatten(),
+            view: Some(version.root_id),
+            building,
         })
     }
 }

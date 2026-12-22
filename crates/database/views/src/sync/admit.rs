@@ -106,7 +106,12 @@ pub async fn admit_versions(
 
 /// Whether `heads` already hold the version `cid` at `priority`: one of them
 /// is it, or follows it.
-async fn holds(heads: &[Head], cid: &Cid, priority: u64, headers: &mut Headers<'_>) -> Result<bool> {
+async fn holds(
+    heads: &[Head],
+    cid: &Cid,
+    priority: u64,
+    headers: &mut Headers<'_>,
+) -> Result<bool> {
     for head in heads {
         if head.cid == *cid {
             return Ok(true);
