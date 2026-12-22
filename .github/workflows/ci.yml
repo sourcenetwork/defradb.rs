@@ -349,8 +349,9 @@ jobs:
             // Every gate below is a plain boolean, so a skipped job is a job the
             // scope did not ask for, whenever it was skipped. `fast` is the suite's
             // quick checks (lint, dependency checks, docs, OpenAPI); `full` is the
-            // tree jobs (unit tests, binaries, testo), with `binaries`, `go` and
-            // `testo` set below for a labelled job too; `code_shape` the lint tools.
+            // tree jobs (unit tests, binaries, testo), with `binaries`, `go`,
+            // `testo` and `run.unit_tests` set below for a labelled job too;
+            // `code_shape` the lint tools.
             // A single pull request asks for none of them: besides Merge gate's own
             // checks, Format and scripts, C API compatibility and the cheap CAR
             // format check, it runs only the jobs its ci:<job> labels name. A pull

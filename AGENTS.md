@@ -770,10 +770,11 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   queue job, with the builds it needs (integration binaries, the Go binary), and
   leaves the PR single otherwise: no fast checks, unit tests, in-process testo,
   benchmark or native consumer. Every pull request still runs `Format and
-  scripts`, `C API compatibility` and `CAR format check`. `ci:macos` runs the
-  macOS unit tests. `cache:kache` compiles the PR's Linux jobs through kache
-  instead of sccache (the `COMPILER_CACHE` repository variable switches every
-  run); it adds no jobs, so it leaves a single PR single.
+  scripts`, `C API compatibility` and `CAR format check`. `ci:unit-test` runs
+  the Linux unit tests alone; `ci:macos` runs the macOS unit tests.
+  `cache:kache` compiles the PR's Linux jobs through kache instead of sccache
+  (the `COMPILER_CACHE` repository variable switches every run); it adds no
+  jobs, so it leaves a single PR single.
 - **Only the top of a stack runs CI.** A PR below the top of its stack runs as
   a single PR whatever its labels, on every push and label event: the single
   PR's own checks, no suite, no quick benchmark, no native consumer, no macOS
