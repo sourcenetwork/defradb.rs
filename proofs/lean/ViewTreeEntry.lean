@@ -41,8 +41,13 @@ Rust this stands for:
 - `crates/foundation/prolly/src/tree.rs` `Tree` and `crates/foundation/prolly/src/node.rs`
   `Node::encode`: the tree and its byte keys, compared bytewise;
 - `crates/foundation/prolly/src/diff.rs` `diff`: the walk that relies on key order;
-- planned: the view-level tree builder over position keys, module `db::view::view_tree`
-  (planned), with `tree_key` and `EMPTY_GROUP_INDEX`, and the `h/vn/` entry count.
+- `crates/database/views/src/tree/tree_key.rs` `tree_key` (the 36-byte key) and
+  `crates/engine/storage/src/keys/view/position.rs` `ViewPositionKey::EMPTY_GROUP_INDEX`;
+- `crates/database/views/src/tree/from_positions.rs` `build_in_memory` and `persist`: the
+  tree built from the sorted position keys, in memory per pull or kept;
+- `crates/database/views/src/tree/edits.rs` `TreeEdits::apply`: the kept tree edited by the
+  position puts and deletes `crates/database/views/src/single/winner.rs` `serve_winner` makes,
+  which also moves the `h/vn/` entry count by the keys it adds and removes.
 -/
 namespace ViewTreeEntry
 

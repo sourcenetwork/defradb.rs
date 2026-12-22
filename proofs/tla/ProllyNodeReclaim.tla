@@ -40,10 +40,21 @@
 \* What must never happen: a node the live root names is missing from the
 \* store (SweepKeepsLiveRoots).
 \*
-\* Each tree's roots use an ordinary key. Regolith refuses a delete whose
-\* validated scan of the roots prefix saw any tree's key change or a new
-\* tree's key appear. The snapshot mark reads only content-addressed
-\* nodes and an unvalidated root list, so it never conflicts. A node write is blind: the later commit wins.
+\* A second kind of writer follows the same steps: a view transaction that
+\* edits a generation's view-level tree (`TreeEdits::apply` and
+\* `TxnNodes::write` in crates/database/views/src/tree/edits.rs and
+\* crates/database/views/src/tree/node_store.rs). Its root is one key per
+\* generation (`ViewTreeRootKey`, `h/vp/`), read with a validated get; it
+\* stages every node its edit put that the new root reaches and the root
+\* together in that transaction (the PublishWithNodes guard); every other
+\* node the new root names is a node of the tree under the root it read,
+\* so it reuses only what that root proves (ProveReuse). The sweep reads
+\* those roots with the publication list, in its own transaction, through
+\* a validated scan (`StoredRoots::read`, `view_tree_roots`), so each root
+\* key is one more live root of this model, kept by the same guards.
+\*
+\* The root list uses an ordinary key. Regolith refuses a delete whose
+\* validated root read changed. A node write is blind: the later commit wins.
 \* Publication keeps already-live subtrees through a validated root-list read.
 \* Any other subtree it uses is staged with the new root, even when its bytes
 \* already exist in storage. The only bytes it can stage come from its edit
