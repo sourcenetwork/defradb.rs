@@ -531,41 +531,6 @@ impl crate::database::DB {
     }
 }
 
-#[cfg(test)]
-mod tests {
-
-    #[test]
-    fn schema_head_is_not_published_when_collection_transaction_is_discarded() {
-        workers::block_on(async {
-            let db = std::sync::Arc::new(
-                crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap(),
-            );
-            let schema = query::parse_sdl("type HeadPublicationProbe { value: String }")
-                .unwrap()
-                .remove(0);
-
-            let txn = db.new_txn(false).await.unwrap();
-            let created = db
-                .create_collection_with_txn(&txn, schema, None)
-                .await
-                .unwrap();
-            let id = &created.collection_id;
-            assert!(db.schema_heads.get(id).is_none());
-            txn.discard().unwrap();
-            assert!(db.schema_heads.get(id).is_none());
-
-            db.add_collection(
-                &defra_core::RequestContext::ambient(),
-                "type HeadPublicationProbe { value: String }",
-            )
-            .await
-            .unwrap();
-            assert!(db.schema_heads.get(id).is_some());
-        })
-        .unwrap()
-    }
-}
-
 /// Stores the definition block of an embedded type under the ID the view's
 /// other types name it by: the type's definition without the view's query,
 /// which is what the parser hashed. A peer that receives the view fetches the
@@ -604,5 +569,40 @@ async fn store_embedded_type_block(
             tracing::warn!(collection_name = %name, %error, "Failed to generate an embedded type's block");
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn schema_head_is_not_published_when_collection_transaction_is_discarded() {
+        workers::block_on(async {
+            let db = std::sync::Arc::new(
+                crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap(),
+            );
+            let schema = query::parse_sdl("type HeadPublicationProbe { value: String }")
+                .unwrap()
+                .remove(0);
+
+            let txn = db.new_txn(false).await.unwrap();
+            let created = db
+                .create_collection_with_txn(&txn, schema, None)
+                .await
+                .unwrap();
+            let id = &created.collection_id;
+            assert!(db.schema_heads.get(id).is_none());
+            txn.discard().unwrap();
+            assert!(db.schema_heads.get(id).is_none());
+
+            db.add_collection(
+                &defra_core::RequestContext::ambient(),
+                "type HeadPublicationProbe { value: String }",
+            )
+            .await
+            .unwrap();
+            assert!(db.schema_heads.get(id).is_some());
+        })
+        .unwrap()
     }
 }
