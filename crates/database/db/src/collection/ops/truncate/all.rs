@@ -162,6 +162,13 @@ impl crate::database::DB {
         let headstore = txn.headstore()?;
         let blockstore = txn.blockstore()?;
         let systemstore = txn.systemstore()?;
+        // The collection history does not depend on the document, so it is
+        // read and walked once per chunk rather than once per document.
+        let collection_blocks =
+            crate::block::heads::live_collection_heads(&headstore, collection.resolved_root_id())
+                .await?
+                .live;
+        let mut removed = Vec::with_capacity(doc_short_ids.len());
         for &doc_short_id in doc_short_ids {
             for key in [
                 collection.doc_key(doc_short_id),
@@ -193,27 +200,28 @@ impl crate::database::DB {
                 })?;
             crate::document_projection::project_document(&(datastore), collection.name(), &doc_id)
                 .await?;
-            let collection_blocks = crate::block::heads::live_collection_heads(
-                &headstore,
-                collection.resolved_root_id(),
-            )
-            .await?
-            .live;
-            if collection.schema().is_local {
-                let roots: Vec<_> = collection_blocks
-                    .iter()
-                    .chain(&block_cids)
-                    .copied()
-                    .collect();
-                crate::block::cleanup::deny_dag(&blockstore, &systemstore, &roots).await?;
-            }
-            crate::block::cleanup::drop_dag_signature_owners(
-                &blockstore,
-                &systemstore,
-                &collection_blocks,
-                std::slice::from_ref(&doc_id),
-            )
-            .await?;
+            removed.push((doc_short_id, doc_id, block_cids));
+        }
+        if collection.schema().is_local {
+            let roots: Vec<_> = collection_blocks
+                .iter()
+                .chain(removed.iter().flat_map(|(_, _, cids)| cids))
+                .copied()
+                .collect();
+            crate::block::cleanup::deny_dag(&blockstore, &systemstore, &roots).await?;
+        }
+        let doc_ids: Vec<_> = removed
+            .iter()
+            .map(|(_, doc_id, _)| doc_id.clone())
+            .collect();
+        crate::block::cleanup::drop_dag_signature_owners(
+            &blockstore,
+            &systemstore,
+            &collection_blocks,
+            &doc_ids,
+        )
+        .await?;
+        for (doc_short_id, doc_id, block_cids) in removed {
             crate::block::cleanup::delete_owned_dag(
                 &blockstore,
                 &systemstore,

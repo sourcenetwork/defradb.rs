@@ -181,6 +181,29 @@ impl crate::database::DB {
             datastore.delete(&key).await.map_err(Error::from)?;
         }
 
+        // The collection history does not depend on the target, so it is
+        // walked once for every target's aliases.
+        if collection.schema().is_branchable {
+            let collection_blocks = crate::block::heads::live_collection_heads(
+                &headstore,
+                collection.resolved_root_id(),
+            )
+            .await?
+            .live;
+            if collection.schema().is_local {
+                crate::block::cleanup::deny_dag(&blockstore, &systemstore, &collection_blocks)
+                    .await?;
+            }
+            let all_aliases: Vec<String> = aliases_to_delete.iter().cloned().collect();
+            crate::block::cleanup::drop_dag_signature_owners(
+                &blockstore,
+                &systemstore,
+                &collection_blocks,
+                &all_aliases,
+            )
+            .await?;
+        }
+
         for (doc_short_id, canonical_doc_id, aliases) in &targets {
             let doc_short_id = *doc_short_id;
             // Index entries are keyed by the field values, so they go before
@@ -250,23 +273,6 @@ impl crate::database::DB {
                 crate::block::cleanup::deny_dag(&blockstore, &systemstore, &block_cids).await?;
             }
             if collection.schema().is_branchable {
-                let collection_blocks = crate::block::heads::live_collection_heads(
-                    &headstore,
-                    collection.resolved_root_id(),
-                )
-                .await?
-                .live;
-                if collection.schema().is_local {
-                    crate::block::cleanup::deny_dag(&blockstore, &systemstore, &collection_blocks)
-                        .await?;
-                }
-                crate::block::cleanup::drop_dag_signature_owners(
-                    &blockstore,
-                    &systemstore,
-                    &collection_blocks,
-                    aliases,
-                )
-                .await?;
                 crate::block::cleanup::drop_dag_owners(
                     &blockstore,
                     &systemstore,
