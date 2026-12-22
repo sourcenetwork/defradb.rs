@@ -61,6 +61,9 @@ impl From<datastore::Error> for Error {
     fn from(error: datastore::Error) -> Self {
         match error {
             datastore::Error::Engine(source) => Self::Storage(source),
+            datastore::Error::Exhausted(conflict) => {
+                Self::Storage(storage::Error::TxnRetryExhausted(conflict))
+            }
             other => Self::Datastore(other),
         }
     }
@@ -71,6 +74,7 @@ impl From<crate::Error> for Error {
         match error {
             crate::Error::Storage(source) => Self::Storage(source),
             crate::Error::Datastore(source) => Self::from(source),
+            crate::Error::SyncQuery(source) => source,
             other => Self::Database(other.to_string()),
         }
     }

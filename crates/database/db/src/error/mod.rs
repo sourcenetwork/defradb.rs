@@ -40,7 +40,7 @@ pub enum Error {
     #[error(transparent)]
     AddCollection(#[from] crate::AddCollectionError),
     #[error(transparent)]
-    SyncQuery(#[from] crate::sync_query::Error),
+    SyncQuery(crate::sync_query::Error),
     #[error(transparent)]
     Backup(#[from] crate::backup::BackupError),
     #[error(transparent)]
@@ -430,6 +430,19 @@ impl From<crate::DacPolicyError> for Error {
         match error {
             crate::DacPolicyError::Db(source) => source,
             source => Self::DacPolicy(Box::new(source)),
+        }
+    }
+}
+
+/// A storage failure a sync query reports is the database's own storage
+/// failure, so the classifiers that read `Storage` and `Datastore` (conflict,
+/// retry, full disk, may-have-committed) see it.
+impl From<crate::sync_query::Error> for Error {
+    fn from(error: crate::sync_query::Error) -> Self {
+        match error {
+            crate::sync_query::Error::Storage(source) => Self::Storage(source),
+            crate::sync_query::Error::Datastore(source) => Self::from(source),
+            source => Self::SyncQuery(source),
         }
     }
 }
