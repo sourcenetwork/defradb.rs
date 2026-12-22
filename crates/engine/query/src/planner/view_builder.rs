@@ -77,8 +77,9 @@ impl Planner {
         // Build the source plan
         let mut source_plan_result = self.plan_with_index_info(&source_select)?;
         let source_mapping = source_plan_result.plan.document_map().clone();
+        let keys = std::mem::take(&mut source_plan_result.aggregate_internal_keys);
         source_plan_result.plan =
-            ViewSourceLimitsNode::wrap(source_plan_result.plan, &source_mapping, &source_select);
+            self.finish_view_rows(source_plan_result.plan, source_select, keys);
 
         // Build the target (view) mapping
         let mut target_mapping = self.build_mapping(select, collection)?;
