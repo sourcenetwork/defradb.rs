@@ -58,9 +58,9 @@
 \* crates/database/views/src/single/page.rs write_single_page: it reads the
 \* serving generation's head key with a validated get (current_heads) and
 \* writes the building generation's with a blind merge of the head-set
-\* operand, keeping a head whose member root it computes again. The cache it
-\* still writes beside them is crates/database/db/src/view/ops.rs
-\* DB::build_view_cache's. Planned: db::view::group::serve serve_winner (the
+\* operand, keeping a head whose member root it computes again. The cache rows
+\* it still writes beside them are written by
+\* crates/database/db/src/view/paged.rs DB::fill_groups. Planned: db::view::group::serve serve_winner (the
 \* serving-the-winner step, run by every transaction that changes a group's
 \* heads), db::view::group::heads choose_head (the
 \* head-choice rule), db::view::group::drain drain_group

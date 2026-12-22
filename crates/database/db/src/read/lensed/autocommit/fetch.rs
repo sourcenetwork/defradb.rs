@@ -1,7 +1,5 @@
 //! DocFetcher trait method implementations (non-index-scan).
 
-use bytes::Bytes;
-
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::runner::FetchByIdsResult;
@@ -349,28 +347,5 @@ impl LensedAutoCommitFetcher {
                 }
                 other => query::error::QueryError::execution(other.to_string()),
             })
-    }
-
-    pub(super) async fn get_view_cache_items_impl(
-        &self,
-        collection_id: u32,
-    ) -> query::error::Result<Vec<Bytes>> {
-        let txn = self.db.new_txn(true).await.map_err(|e| {
-            query::error::QueryError::execution(format!("failed to create txn: {}", e))
-        })?;
-
-        let datastore = txn.datastore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get datastore: {}", e))
-        })?;
-        let headstore = txn.headstore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get headstore: {}", e))
-        })?;
-
-        let items = views::read_cache_items(&headstore, &datastore, collection_id)
-            .await
-            .map_err(Into::into);
-
-        let _ = txn.discard();
-        items
     }
 }

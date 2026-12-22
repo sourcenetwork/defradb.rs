@@ -25,12 +25,15 @@
 \* An autocommit AddView or RefreshViews is a transaction of one statement that
 \* commits at once, so it is a behaviour of this model too.
 \*
-\* Code it models (planned code is marked so; the rest exists today and changes):
-\*   crates/database/db/src/txn/registry/views.rs  refresh_views_in_txn, materialize_view
-\*                                                 (today they build in the caller's transaction;
-\*                                                 planned: they only record what to build at commit)
-\*   crates/database/db/src/database/action.rs     register_action_with_subject (the action record)
-\*   planned: db::view::generation start_build (a build started by the commit's callback)
+\* Code it models:
+\*   crates/database/db/src/txn/registry/views.rs  refresh_views_in_txn, add_view_attempt,
+\*                                                 stage_build_records (they write the build
+\*                                                 records and what to build at commit)
+\*   crates/database/db/src/view/builds.rs          DB::build_views_on_commit (the commit's callback
+\*                                                 hands the builds to the node), DB::build_views,
+\*                                                 DB::run_view_builds (the action and the build)
+\*   crates/database/db/src/database/action.rs     stage_view_refresh, stage_view_build_record
+\*                                                 (the action record)
 EXTENDS FiniteSets
 
 CONSTANTS

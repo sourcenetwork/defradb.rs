@@ -2,7 +2,6 @@
 //! page at a time.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use datastore::NamespaceView;
 use query::error::QueryError;
 use query::fetcher::{ViewCacheItem, ViewCachePage, ViewCacheStream};
@@ -13,8 +12,8 @@ use storage::keys::datastore::ViewCacheKey;
 use storage::keys::utils::decode_uvarint_ascending;
 
 /// Builds the view `name` (`view`) whole in the caller's transaction: a new
-/// `generation` holding `rows`, served from that transaction's commit, the
-/// one it replaces removed. A build inside an explicit transaction, and the
+/// `generation` holding `rows`, served from that transaction's commit; the
+/// sweep removes the one it replaces. A build inside an explicit transaction, and the
 /// build `AddView` runs, take this path; an autocommit refresh writes a page
 /// per transaction instead.
 pub async fn replace_cache_rows(
@@ -28,7 +27,7 @@ pub async fn replace_cache_rows(
     let id = generation.id;
     generation::start_build(headstore, view, generation).await?;
     generation::write_page(headstore, datastore, view, name, id, 0, rows).await?;
-    generation::complete_build(headstore, datastore, view, name, id).await
+    generation::complete_build(headstore, view, name, id).await
 }
 
 /// [`replace_cache_rows`] for a Single view: `groups` are written into the
@@ -47,37 +46,7 @@ pub async fn replace_single_groups(
         headstore, datastore, view, name, id, 0, groups,
     ))
     .await?;
-    generation::complete_build(headstore, datastore, view, name, id).await
-}
-
-/// Every row the view `collection_id` serves, in order.
-pub async fn read_cache_items(
-    headstore: &NamespaceView,
-    datastore: &NamespaceView,
-    collection_id: u32,
-) -> crate::Result<Vec<Bytes>> {
-    let Some(prefix) = serving_prefix(headstore, collection_id).await? else {
-        return Ok(Vec::new());
-    };
-    let opts = IterOptions::new().with_prefix(prefix);
-    let mut iter = datastore
-        .iterator(opts)
-        .await
-        .map_err(|e| QueryError::execution(format!("failed to iterate view cache: {}", e)))?;
-
-    let mut items = Vec::new();
-    while let Some(pair) = iter
-        .next()
-        .await
-        .map_err(|e| QueryError::execution(format!("view cache iteration error: {}", e)))?
-    {
-        items.push(pair.value);
-    }
-
-    iter.close().await.map_err(|e| {
-        QueryError::execution(format!("failed to close view cache iterator: {}", e))
-    })?;
-    Ok(items)
+    generation::complete_build(headstore, view, name, id).await
 }
 
 /// The key prefix of the generation the view serves, or `None` when it

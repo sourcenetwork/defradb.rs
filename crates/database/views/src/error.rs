@@ -79,6 +79,9 @@ pub enum Error {
     /// A view definition's version ID is not a CID.
     #[error("view definition version {0} is not a CID")]
     ViewDefinitionCid(String),
+    /// A build that a request joined failed with this error.
+    #[error("{0}")]
+    BuildFailed(String),
     /// A refresh selected an inactive version of a view.
     #[error(
         "refreshing inactive collection version {0} is not supported: the view cache is \

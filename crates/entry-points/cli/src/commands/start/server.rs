@@ -137,6 +137,7 @@ impl Node {
 
         let deferred_index_task = Some(database.clone().start_owed_work());
         database.start_resumed_index_backfills();
+        database.start_owed_view_builds();
 
         let acp_setup = Self::setup_document_acp(
             config,
