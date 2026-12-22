@@ -248,14 +248,17 @@ impl ActionExecutionLease {
             subject: subject.to_string(),
             refresh,
         };
-        // A view runs one build at a time whichever definition its subject
-        // names, so another refresh claim of the collection is busy too.
+        // A refresh claimed through `register_action` names no definition and
+        // holds the whole collection, so it and a view build's claim exclude
+        // each other. Builds of two definitions do not: an activation fences
+        // the older one, which ends at its next check.
         let other_refresh = action == Action::REFRESH_DATASTORE
             && !collection_id.is_empty()
             && registry.active.keys().any(|other| {
                 other.collection_id.as_ref() == collection_id
                     && other.action == action
                     && other.subject != subject
+                    && (other.subject.is_empty() || subject.is_empty())
             });
         if other_refresh || registry.active.insert_if_absent(key.clone(), ()).is_some() {
             return Err(Error::ActionInProgress {
