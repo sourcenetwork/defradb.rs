@@ -10,6 +10,8 @@ mod field_kind_tests;
 mod index_kind_tests;
 #[path = "integration/index_wire_shape.rs"]
 mod index_wire_shape;
+#[path = "integration/list_field_identity_tests.rs"]
+mod list_field_identity_tests;
 #[path = "integration/policy_binding_tests.rs"]
 mod policy_binding_tests;
 #[path = "integration/property_tests.rs"]

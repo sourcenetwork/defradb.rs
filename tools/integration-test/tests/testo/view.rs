@@ -19,6 +19,7 @@ mod generation {
 }
 mod sync {
     mod eligibility;
+    mod embedded_types;
     mod maintained;
     mod pull;
     mod push;
