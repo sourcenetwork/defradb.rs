@@ -2,7 +2,7 @@
 
 use identity::Did;
 use rapidhash::{HashSetExt, RapidHashSet};
-use zanzibar::{Subject, ZanzibarStore};
+use zanzibar::Subject;
 
 use super::{NacStatus, NodeACP, NODE_OBJECT_ID};
 use crate::error::{Error, Result};
@@ -21,10 +21,7 @@ fn source_name(object: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-impl<S> NodeACP<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl NodeACP {
     /// Every way `subject` holds each node permission in the stored
     /// relationships, for a requester who is `subject`, an admin, or holds
     /// `NacStatus`. The Zanzibar engine's explanation decides whether each

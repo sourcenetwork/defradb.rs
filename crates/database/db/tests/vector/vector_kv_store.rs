@@ -316,7 +316,7 @@ fn a_node_scan_sees_one_epoch_only() {
         .unwrap();
 
         let mut seen = Vec::new();
-        kv.iterate_nodes(|node| {
+        kv.iterate_nodes(&mut |node| {
             seen.push(node.id);
             Ok(())
         })
@@ -416,7 +416,7 @@ fn clearing_an_epoch_leaves_its_neighbours_alone() {
         let kv = KvNodeStore::new(&mut txn, COLLECTION, INDEX, EPOCH);
         assert_eq!(kv.get_meta().await.unwrap(), None);
         let mut count = 0;
-        kv.iterate_nodes(|_| {
+        kv.iterate_nodes(&mut |_| {
             count += 1;
             Ok(())
         })
@@ -437,7 +437,7 @@ fn clearing_an_epoch_leaves_its_neighbours_alone() {
         );
         let mut count = 0;
         survivor
-            .iterate_nodes(|_| {
+            .iterate_nodes(&mut |_| {
                 count += 1;
                 Ok(())
             })
@@ -465,7 +465,7 @@ fn a_corrupt_stored_value_is_an_error() {
         let kv = KvNodeStore::new(&mut txn, COLLECTION, INDEX, EPOCH);
         assert!(matches!(kv.get_node(NodeId(1)).await, Err(Error::Other(_))));
         assert!(matches!(
-            kv.iterate_nodes(|_| Ok(())).await,
+            kv.iterate_nodes(&mut |_| Ok(())).await,
             Err(Error::Other(_))
         ));
     })

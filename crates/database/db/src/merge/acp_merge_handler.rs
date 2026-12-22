@@ -805,19 +805,13 @@ impl AcpCompositeMergeHook {
     }
 }
 
-pub struct AcpMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
-    inner: Arc<DbMergeHandler<B>>,
+pub struct AcpMergeHandler {
+    inner: Arc<DbMergeHandler>,
     hook: Arc<AcpCompositeMergeHook>,
 }
 
-impl<B> AcpMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
-    pub fn new(inner: Arc<DbMergeHandler<B>>) -> Self {
+impl AcpMergeHandler {
+    pub fn new(inner: Arc<DbMergeHandler>) -> Self {
         let local_identity = inner
             .db
             .node_identity()
@@ -833,10 +827,7 @@ where
         Self { inner, hook }
     }
 
-    pub fn with_document_acp(self, acp: Arc<dyn DocumentACP>) -> Self
-    where
-        B: 'static,
-    {
+    pub fn with_document_acp(self, acp: Arc<dyn DocumentACP>) -> Self {
         self.set_document_acp(acp);
         self
     }
@@ -845,10 +836,7 @@ where
     /// external provider is gated by the registrations creates owe it, and
     /// changes parked on its refusals are re-driven when this node changes
     /// their document's relationships.
-    pub fn set_document_acp(&self, acp: Arc<dyn DocumentACP>)
-    where
-        B: 'static,
-    {
+    pub fn set_document_acp(&self, acp: Arc<dyn DocumentACP>) {
         self.inner.db.set_document_acp(acp);
         if let Some(installed) = self.inner.db.document_acp() {
             self.hook.set_document_acp(installed.clone());
@@ -870,17 +858,14 @@ where
             .load(Ordering::Relaxed)
     }
 
-    pub fn inner(&self) -> &Arc<DbMergeHandler<B>> {
+    pub fn inner(&self) -> &Arc<DbMergeHandler> {
         &self.inner
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B> MergeHandler for AcpMergeHandler<B>
-where
-    B: blockstore::Blockstore + 'static,
-{
+impl MergeHandler for AcpMergeHandler {
     type Error = AcpMergeError;
 
     async fn validate_authorization(

@@ -41,7 +41,9 @@ pub use delegation::{
     DelegationFacts, NacRelation, PermissionProvenance, PermissionVia, ADMIN_CLASS,
 };
 pub use go_order::GoOrder;
-pub use node_acp::{NacStatus, NodeACP, NodeAcpOperations, ScopeTry, NODE_OBJECT_ID};
+pub use node_acp::{
+    NacStatus, NodeACP, NodeAcpOperations, ScopeTry, TransactionNodeACP, NODE_OBJECT_ID,
+};
 pub use permission::NodePermission;
 pub use policy::{
     collection_scoped_permissions, create_collection_resource, create_node_policy,

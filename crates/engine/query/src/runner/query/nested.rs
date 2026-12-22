@@ -13,18 +13,13 @@ use crate::executor::GqlWarning;
 use crate::mapper::{Requestable, Select};
 use crate::planner::index_selection::estimate_select;
 use crate::planner::Planner;
-use crate::txn::TransactionRegistry;
 
 use super::super::fetcher::FetcherWrapper;
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 use super::nested_profile::{NestedQueryProfile, ScopedFulltextProfile};
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Execute a query with nested selections using the Planner.
     ///
     /// The Planner builds a proper join plan with TypeJoinOne/TypeJoinMany nodes.
@@ -71,7 +66,7 @@ where
         // onto the root collection through relation foreign keys.
         let precompute_fulltext_start = Instant::now();
         let fts_scores = self
-            .precompute_fulltext_scores(select, fetcher, &collections_map)
+            .precompute_fulltext_scores(select, fetcher, &collections_map, identity.as_ref())
             .await?;
         profile.precompute_fulltext_elapsed = precompute_fulltext_start.elapsed();
 
@@ -88,6 +83,7 @@ where
             .with_read_validator(self.read_validator.clone())
             .with_retry_inputs(self.retry_inputs.clone())
             .with_chunk_cut_cache(self.chunk_cuts.clone())
+            .with_cutters(self.cutters.clone())
             .with_index_estimates(index_estimates);
         if !fts_scores.is_empty() {
             planner = planner.with_fts_scores(fts_scores);
@@ -114,7 +110,7 @@ where
             plan.start().await?;
             profile.plan_start_elapsed = plan_start_start.elapsed();
 
-            let mut results = Vec::new();
+            let mut results = crate::limits::ResultRows::new(self.context().result_memory_bytes());
 
             loop {
                 let plan_iteration_start = Instant::now();
@@ -145,11 +141,11 @@ where
                 }
                 profile.ordering_only_strip_elapsed += ordering_only_strip_start.elapsed();
 
-                results.push(json);
+                results.push(json)?;
             }
 
             Ok((
-                results,
+                results.into_rows(),
                 plan.exec_info(),
                 // Capture cursor page-info BEFORE close() releases plan resources.
                 // Non-cursor selects don't need it, so skip the wrapper-node

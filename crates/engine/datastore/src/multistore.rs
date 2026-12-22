@@ -12,8 +12,9 @@ use storage::corekv::{
 };
 use storage::namespace::Namespace;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GenesisReadAccess {
-    AddressedBy(&'static str),
+    AddressedBy(String),
     Public,
 }
 

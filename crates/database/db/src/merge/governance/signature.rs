@@ -1,3 +1,4 @@
+use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::Block;
 
@@ -16,10 +17,7 @@ pub enum SignatureStatus {
     NotHeld(Cid),
 }
 
-impl<B> DbMergeHandler<B>
-where
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// A storage read failure is an error, not an invalid signature, so it
     /// cannot turn into a permanent reject.
     pub(crate) async fn frame_signature(

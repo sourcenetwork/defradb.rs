@@ -129,6 +129,17 @@ impl DocumentStatus {
     pub fn as_u8(self) -> u8 {
         self as u8
     }
+
+    /// Every status, in the order the `CommitStatus` GraphQL enum lists them.
+    pub const ALL: [Self; 2] = [Self::Active, Self::Deleted];
+
+    /// The `CommitStatus` GraphQL enum value a composite commit shows.
+    pub fn commit_status_name(self) -> &'static str {
+        match self {
+            Self::Active => "ACTIVE",
+            Self::Deleted => "DELETED",
+        }
+    }
 }
 
 impl Serialize for DocumentStatus {

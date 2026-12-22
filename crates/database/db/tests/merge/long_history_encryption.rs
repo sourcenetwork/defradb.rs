@@ -17,7 +17,7 @@ async fn put(blockstore: &DefraBlockstore, block: &Block) -> (Cid, Vec<u8>) {
     (cid, bytes)
 }
 
-async fn stored_document(handler: &DbMergeHandler<DefraBlockstore>, doc_id: &str) -> Document {
+async fn stored_document(handler: &DbMergeHandler, doc_id: &str) -> Document {
     let collection = handler
         .db()
         .find_collection_by_id(users_collection_id())

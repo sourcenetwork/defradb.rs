@@ -35,7 +35,7 @@ fn did(name: &str) -> Did {
     Did::new(format!("did:key:{name}")).unwrap()
 }
 
-async fn acp() -> (ZanzibarDocumentACP<MemoryZanzibarStore>, String) {
+async fn acp() -> (ZanzibarDocumentACP, String) {
     let policy = build_policy(&parse_policy_yaml(POLICY).unwrap(), 1).unwrap();
     let store = Arc::new(MemoryZanzibarStore::new());
     store.store_policy(&policy).await.unwrap();
@@ -47,7 +47,7 @@ async fn acp() -> (ZanzibarDocumentACP<MemoryZanzibarStore>, String) {
 }
 
 async fn observe(
-    acp: &ZanzibarDocumentACP<MemoryZanzibarStore>,
+    acp: &ZanzibarDocumentACP,
     policy: &str,
     requester: &Did,
     target: &Did,
