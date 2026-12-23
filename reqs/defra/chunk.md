@@ -844,9 +844,9 @@ An article about rivers, edited to be about music, has only its music chunk left
 # `defra.chunk.rank.access`: A reader ranks only the articles they may read
 
 - **Parents:** ["defra.chunk.rank"]
-- **Scenarios:** ["chunk::rank_access::a_reader_ranks_only_the_articles_they_may_read_through_a_grant_and_a_delete", "chunk::rank_access::a_revoked_reader_stops_ranking_the_article"]
+- **Scenarios:** ["chunk::rank_access::a_reader_ranks_only_the_articles_they_may_read_through_a_grant_and_a_delete", "chunk::rank_access::a_revoked_reader_stops_ranking_the_article", "chunk::rank_access::a_protected_chunk_embedded_similarity_warns_that_a_filter_kept_it_off_the_index"]
 
-Under a local policy, with Alice's article about rivers and a public article about engines created with no identity, `limit: 2` returns both to Alice, hers first with similarity 1. `limit: 1` returns the public article, with similarity 0, to Bob and to a request with no identity, though Alice's article is nearer. Once Alice makes Bob a reader, `limit: 1` returns her article to Bob, and still the public one to a request with no identity. Once she deletes it, `limit: 1` returns the public article to Bob and to Alice. Once she removes Bob as a reader instead, `limit: 1` returns the public article to Bob again, and still hers to her.
+Under a local policy, with Alice's article about rivers and a public article about engines created with no identity, `limit: 2` returns both to Alice, hers first with similarity 1. `limit: 1` returns the public article, with similarity 0, to Bob and to a request with no identity, though Alice's article is nearer. Once Alice makes Bob a reader, `limit: 1` returns her article to Bob, and still the public one to a request with no identity. Once she deletes it, `limit: 1` returns the public article to Bob and to Alice. Once she removes Bob as a reader instead, `limit: 1` returns the public article to Bob again, and still hers to her. On that collection the ranking runs through the article's chunks behind the read check, not through the collection's vector index, and the query warns `VECTOR_INDEX_UNUSED` with reason `filter` for `body_v`.
 
 # `defra.chunk.rank.own_app`: A chunk its own app check refuses never scores its article
 

@@ -25,10 +25,13 @@
 \* that snapshot does not have or has deleted. A merge skips it the same way.
 \*
 \* A merge links the live vectors a prefix of the log inserts, up to a
-\* position it picks (at most a plan's worth), bumps the graph's generation,
-\* and truncates the log through that position, all in one transaction.
-\* Entries past it, inserts that landed while the merge ran among them, stay
-\* for the next merge.
+\* position it picks (at most a plan's worth, and no more than the byte
+\* budget one transaction may stage lets it link), bumps the graph's
+\* generation, and truncates the log through that position, all in one
+\* transaction. Entries past it, inserts that landed while the merge ran
+\* among them and vectors the budget stopped it short of, stay for the next
+\* merge, which a backlog too large for one transaction takes as many
+\* times as it needs; each is one Merge step below.
 \*
 \* Reading the log on every search is slow, so each node keeps a copy of
 \* what is pending in memory: the pending cache. A copy is only safe if no
@@ -96,7 +99,7 @@
 \*     appends, which no log read can show it;
 \*   MC_PendingCache_Red_TruncateThroughHead: a merge truncates through the
 \*     head rather than through what it linked, and drops vectors it never
-\*     linked;
+\*     linked, such as those a budget-bounded merge left for the next one;
 \*   MC_PendingCache_Red_EveryVersion: a search scores every entry of an
 \*     updated vector, so an obsolete code competes with the current one;
 \*   MC_PendingCache_Red_FutureVersion: a search uses every entry of a cache
@@ -136,9 +139,14 @@
 \*   Delete       mod.rs delete: the staging delete and the codec::DELETED
 \*                tombstone; nothing goes to the log
 \*   Merge        merge.rs merge_plan (the log read up to MAX_PLAN_PENDING
-\*                vectors, and the position it stopped at) and merge (links
-\*                the live ones, generation += 1, truncate_pending_log
-\*                through that position)
+\*                vectors, with the position before each one's first entry
+\*                and the position it stopped at) and merge (links the live
+\*                ones until the next could pass MERGE_TXN_BYTES,
+\*                generation += 1, truncate_pending_log through
+\*                MergePlan::through_after: the position before the first
+\*                vector it did not link, or the plan's last when it linked
+\*                them all). A merge that ran out of budget consolidating
+\*                links nothing and truncates nothing, the c = trunc merge
 \*   Begin        graph.rs search_graph: the snapshot, then the cache load
 \*   OwnWrite     an insert made by the search's own transaction, read back
 \*                by store/kv.rs own_pending_log (regolith
