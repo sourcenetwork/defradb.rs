@@ -9,7 +9,9 @@ use schema::{
     ScalarKind, ViewStorage,
 };
 use serde_json::{json, Value};
-use views::eligibility::{view_sync_eligibility, SyncRefusal, SyncStatus, SyncWatch};
+use views::eligibility::{
+    generation_refusal, view_sync_eligibility, SyncRefusal, SyncStatus, SyncWatch,
+};
 use views::grouping::ViewScope;
 
 fn stored(source: &str) -> Value {
@@ -259,4 +261,21 @@ fn the_first_look_logs_nothing() {
         scope: ViewScope::Root,
     };
     assert!(watch.observe(vec![("v".into(), Some(scope))]).is_empty());
+}
+
+#[test]
+fn a_generation_is_refused_by_its_own_definitions_scope() {
+    let single = view("UserView", "User { name }");
+    let rooted = view("UserView", "Author { name books { title } }");
+    assert_eq!(
+        block_on(generation_refusal(&single, &UnsupportedTransformStore)).unwrap(),
+        None
+    );
+    assert_eq!(
+        block_on(generation_refusal(&rooted, &UnsupportedTransformStore)).unwrap(),
+        Some(SyncRefusal::Scope {
+            view: "UserView".into(),
+            scope: ViewScope::Root,
+        })
+    );
 }
