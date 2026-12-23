@@ -38,10 +38,13 @@
 \*      "not yet", not only before it sleeps: a task that rings its own bell
 \*      never lets the thread sleep, and would run past the deadline.
 \*
+\* Rust anchors: `park_loop`, `Unpark::wake_by_ref` in
+\* crates/foundation/workers/src/completion.rs.
+
 \* crates/foundation/workers/src/completion.rs: park_loop is the waiting thread
-\* (Start is its poll, Return the poll saying "not yet", Wait its sleep),
-\* Unpark::wake_by_ref is the bell (RingFirst and RingSecond), and the future's
-\* completion is Complete.
+\* (Start is its poll, Return the poll saying "not yet", Wait its wake-flag
+\* check and Park its sleep), Unpark::wake_by_ref is the bell (RingFirst and
+\* RingSecond), and the future's completion is Complete.
 
 \* Numbers and sets of a known size.
 EXTENDS Naturals
@@ -56,12 +59,15 @@ EXTENDS Naturals
 \* HasDeadline: TRUE when the thread was given a deadline, which then passes.
 \* SelfWake: TRUE when the future may ring the thread's bell during its own poll.
 \* TaskCompletes: FALSE when the task never finishes.
+\* StrayToken: TRUE when the thread starts with a park token left over from a
+\*   nested park, with no note or bell ring behind it.
 CONSTANTS NoteOfItsOwn, ConsumeOnRead, NoteBeforeTicket, DeadlineAfterPoll, InnerParks,
-          HasDeadline, SelfWake, TaskCompletes
+          HasDeadline, SelfWake, TaskCompletes, StrayToken
 
 \* pc: where the waiting thread is: "start" (about to poll), "registered" (the
 \*   poll said "not yet" and left its bell with the future, still inside the poll),
 \*   "waiting" (the poll ended, the thread looks for a reason to go on),
+\*   "parking" (the wake flag was read empty and the thread is about to sleep),
 \*   "asleep", "finished", "timedout" (the deadline passed).
 \* done: TRUE once the task finished.
 \* bell: TRUE while the future holds the thread's bell.
@@ -77,13 +83,14 @@ VARIABLES pc, done, bell, owed, note, ticket, inner, late
 vars == <<pc, done, bell, owed, note, ticket, inner, late>>
 
 \* At the start the thread is about to poll, nothing is done, no bell is kept, no
-\* ring is owed, and the thread has neither note nor ticket.
+\* ring is owed, and the thread has neither note nor ticket unless a stray park
+\* token was left behind.
 Init == /\ pc = "start"
         /\ done = FALSE
         /\ bell = FALSE
         /\ owed = "none"
         /\ note = FALSE
-        /\ ticket = FALSE
+        /\ ticket = StrayToken
         /\ inner = 0
         /\ late = FALSE
 
@@ -129,12 +136,13 @@ Return == /\ pc = "registered"
           /\ IF ConsumeOnRead THEN UNCHANGED note ELSE note' = FALSE
           /\ UNCHANGED <<done, bell, owed, ticket, inner, late>>
 
-\* The thread looks for a reason to go on. With guard 1: a note means poll again
-\* (and with guard 2 the note is taken in the same step it is read); without a
-\* note and with the deadline passed the thread stops; without either a ticket is
-\* spent and it looks again, and without a ticket it falls asleep. Without guard 1
-\* only the ticket counts: it spends it and polls again, or the deadline stops
-\* the thread, or it falls asleep.
+\* The wake check: the thread reads the wake flag and takes it empty (the swap
+\* in park_loop), then decides whether to poll again, stop at the deadline, or
+\* go on to park. With guard 1 the note is the flag; a leftover park ticket is
+\* not a wake and is only spent by Park, so a stray token cannot make the loop
+\* poll again. Without guard 1 the thread has only the ticket and takes it as
+\* the wake. The read and the park are separate steps, so a ring or a deadline
+\* that lands in between is modeled.
 Wait == /\ pc = "waiting"
         /\ IF NoteOfItsOwn
               THEN IF note THEN /\ pc' = "start"
@@ -142,18 +150,27 @@ Wait == /\ pc = "waiting"
                                 /\ UNCHANGED ticket
                    ELSE IF HasDeadline /\ late THEN /\ pc' = "timedout"
                                                   /\ UNCHANGED <<ticket, note>>
-                   ELSE IF ticket THEN /\ ticket' = FALSE
-                                       /\ UNCHANGED <<pc, note>>
-                        ELSE /\ pc' = "asleep"
-                             /\ UNCHANGED <<ticket, note>>
+                   ELSE /\ pc' = "parking"
+                        /\ UNCHANGED <<ticket, note>>
               ELSE IF ticket THEN /\ ticket' = FALSE
                                   /\ pc' = "start"
                                   /\ UNCHANGED note
                    ELSE IF HasDeadline /\ late THEN /\ pc' = "timedout"
                                                   /\ UNCHANGED <<ticket, note>>
-                   ELSE /\ pc' = "asleep"
+                   ELSE /\ pc' = "parking"
                         /\ UNCHANGED <<ticket, note>>
         /\ UNCHANGED <<done, bell, owed, inner, late>>
+
+\* The thread parks: with a ticket in hand (a wake landed after Wait read the
+\* flag empty, or a stray token was left by a nested park) the park returns at
+\* once and the thread checks the wake flag again (with guard 1 off it polls
+\* again); without one it falls asleep until a ticket or its deadline wakes it.
+Park == /\ pc = "parking"
+        /\ IF ticket THEN /\ ticket' = FALSE
+                           /\ pc' = IF NoteOfItsOwn THEN "waiting" ELSE "start"
+                        ELSE /\ pc' = "asleep"
+                             /\ UNCHANGED ticket
+        /\ UNCHANGED <<done, bell, owed, note, inner, late>>
 
 \* A ticket arrives at the sleeping thread: it spends it and looks again.
 WakeUp == /\ pc = "asleep"
@@ -200,6 +217,7 @@ Next == \/ Start
         \/ Expire
         \/ Return
         \/ Wait
+        \/ Park
         \/ WakeUp
         \/ TimeoutWake
         \/ Complete
@@ -216,6 +234,7 @@ SpecLive == /\ Spec
             /\ WF_vars(Start)
             /\ WF_vars(Return)
             /\ WF_vars(Wait)
+            /\ WF_vars(Park)
             /\ WF_vars(WakeUp)
             /\ WF_vars(TimeoutWake)
             /\ WF_vars(Complete)

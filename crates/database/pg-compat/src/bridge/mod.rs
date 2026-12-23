@@ -87,12 +87,23 @@ pub enum AggFunc {
     Max,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstantArgument {
+    /// A non-NULL constant literal argument, counting like `COUNT(*)`.
+    NonNull,
+    /// A NULL argument, whose result is always zero.
+    Null,
+    /// A `DISTINCT` non-NULL constant, which is one for any non-empty input.
+    Distinct,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AggregateExpr {
     pub func: AggFunc,
     pub field: Option<String>,
     pub alias: String,
     pub distinct: bool,
+    pub constant: Option<ConstantArgument>,
 }
 
 /// A grouped predicate bound to a projected aggregate at SQL translation.

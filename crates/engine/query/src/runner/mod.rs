@@ -402,11 +402,15 @@ impl QueryRunner {
     /// for that request's own state, and its ACP acts with the credentials
     /// the request carries.
     pub fn for_request(&self, context: RequestContext) -> Self {
-        Self {
-            acp: acp::bound_to_request(&self.acp, &context),
-            context: Some(context),
-            ..self.clone()
+        let mut runner = self.clone();
+        // Compiled and remembered queries build the entire response outside
+        // the plan's bounded row collector.
+        if context.result_memory_bytes().is_some() {
+            runner.sagax = None;
         }
+        runner.acp = acp::bound_to_request(&self.acp, &context);
+        runner.context = Some(context);
+        runner
     }
 
     /// This runner serving `request`, in its context; a request built
@@ -784,7 +788,7 @@ impl QueryRunner {
     }
 
     /// Convert a plan Doc to JSON for output.
-    pub(crate) fn doc_to_json(&self, doc: &Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
+    pub(crate) fn doc_to_json(&self, doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
         plan::doc_to_json(doc, mapping)
     }
 
