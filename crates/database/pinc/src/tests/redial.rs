@@ -9,12 +9,12 @@ use crate::{Priority, StreamProtocol};
 use p2p::transport::{P2PTransport, PeerId};
 
 fn test_protocol() -> StreamProtocol {
-    StreamProtocol {
-        tag: b"/test/no-early-data/1",
-        priority: Priority::Sync,
-        max_message: 64,
-        deadline: Duration::from_secs(1),
-    }
+    StreamProtocol::new(
+        b"/test/no-early-data/1",
+        Priority::Sync,
+        64,
+        Duration::from_secs(1),
+    )
 }
 
 /// Wait, with a bounded backoff, until `transport` no longer counts `peer` as
