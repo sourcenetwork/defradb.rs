@@ -8,6 +8,7 @@ mod gossip_admission;
 mod hub_members;
 mod hubless;
 mod large_update;
+mod manage_channel;
 mod multipart_car;
 mod nac_bootstrap;
 mod p2p_merge_shutdown;
@@ -97,6 +98,8 @@ mod simple {
         mod collection_scope;
         mod cross_version;
         mod list_shape;
+        mod remove_race;
+        mod remove_race_capability;
         mod with_add;
         mod with_add_add_field;
         mod with_add_restart;
