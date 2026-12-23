@@ -12,6 +12,10 @@ description = "DefraDB's P2P transport on PINC: dial, request services, CAR sync
 [lib]
 bench = false
 
+[package.metadata.cargo-machete]
+# Used through `#[serde(with = "serde_bytes")]` on `DirectTopicMessage::payload`.
+ignored = ["serde_bytes"]
+
 [features]
 # The in-memory local link radio, for tests outside this crate.
 testing = []
@@ -55,6 +59,8 @@ nuclei = { workspace = true }
 # Tells a session pinc carries through a relay from a direct one.
 pinc-core = { workspace = true }
 bytes = { workspace = true }
+# The direct topic envelope's payload, a CBOR byte string.
+serde_bytes = { workspace = true }
 cid = { workspace = true }
 multihash-codetable = { workspace = true }
 hex = { workspace = true }

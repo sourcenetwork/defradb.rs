@@ -141,7 +141,7 @@ impl Kind for ChunkEmbedding {
     }
 
     /// One collection, looked up by its root ID rather than listing them all.
-    fn target(&self, db: &DB, target: Target) -> Result<Option<String>> {
+    async fn target(&self, db: &DB, target: Target) -> Result<Option<String>> {
         if target == GONE {
             return Ok(Some("deleted collections".to_string()));
         }
@@ -159,7 +159,7 @@ impl Kind for ChunkEmbedding {
     }
 
     /// Every chunk collection with an embedding, labelled with its name.
-    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>> {
+    async fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>> {
         let mut targets = vec![("deleted collections".to_string(), GONE)];
         for name in db.list_collections()? {
             let Some(collection) = db.get_collection(&name)? else {
@@ -291,7 +291,7 @@ mod tests {
             let pace = Pace::default().lost(64, 0);
             kind.paces.insert(short_id, None, pace);
             kind.paces.insert(short_id + 1, None, pace);
-            let targets = Kind::targets(&kind, &db).unwrap();
+            let targets = Kind::targets(&kind, &db).await.unwrap();
             assert!(targets
                 .iter()
                 .any(|(_, target)| target.collection_short_id == short_id));

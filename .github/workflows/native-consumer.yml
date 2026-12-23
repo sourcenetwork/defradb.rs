@@ -36,8 +36,10 @@ permissions:
 concurrency:
   # A fixed run kind before the branch keeps a scheduled run, a label event and
   # a branch run (pull request or manual) apart whatever the branch is named;
-  # the source repository keeps two forks' same-named branches apart.
-  group: native-consumer-${{ github.event_name == 'schedule' && 'schedule' || (github.event.action == 'labeled' && github.event.label.name != 'ci:full') && 'label' || 'branch' }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  # the source repository keeps two forks' same-named branches apart, and a
+  # pull request whose head repository is gone (a deleted fork) uses its PR
+  # number so it never shares a group with a manual run on main.
+  group: native-consumer-${{ github.event_name == 'schedule' && 'schedule' || (github.event.action == 'labeled' && github.event.label.name != 'ci:full') && 'label' || 'branch' }}-${{ github.event.pull_request.head.repo.full_name || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -49,6 +51,7 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.decide.outputs.run }}
+      ci_approval: ${{ steps.decide.outputs.ci_approval }}
     steps:
       - id: decide
         uses: actions/github-script@v9
@@ -70,21 +73,24 @@ jobs:
               core.setOutput('run', 'false');
               return;
             }
-            // Only the top of a stack runs CI. A pull request below it qualifies
-            // nothing, whatever its labels or files: the top qualifies the whole
-            // stack's diff against main below.
-            const pr = context.payload.pull_request;
-            const stack = pr.stack;
-            if (stack && stack.position < stack.size) {
-              core.info(`#${pr.number}: stack #${stack.number} pos ${stack.position}/${stack.size}, below the top, qualifies nothing`);
-              core.setOutput('run', 'false');
-              return;
-            }
             // A single pull request runs no suite: the merge queue qualifies it once
             // with everything else (ci.yml's `single`). The live Vera cases are the
             // exception: nothing else runs them, the queue included, so a
             // single pull request that changes what they test is qualified here anyway.
+            const pr = context.payload.pull_request;
             const single = !pr.labels.some((l) => l.name === 'ci:full');
+            // Only the top of a stack runs CI, and its bottom when based on main
+            // and labelled ci:full (its PR run tests the tree the queue builds
+            // when it is queued alone). A middle pull request, and an unlabelled
+            // bottom, qualify nothing, whatever its files: the top qualifies the
+            // whole stack's diff against main below, so a Vera provider change
+            // low in the stack is qualified once.
+            const stack = pr.stack;
+            if (stack && stack.position < stack.size && (pr.base.ref !== 'main' || single)) {
+              core.info(`#${pr.number}: stack #${stack.number} pos ${stack.position}/${stack.size} base ${pr.base.ref}, not the top or a label-led bottom, qualifies nothing`);
+              core.setOutput('run', 'false');
+              return;
+            }
             const own = [
               '.github/workflows/native-consumer.yml',
               '.github/scripts/native-consumer.py',
@@ -102,6 +108,7 @@ jobs:
               /^(\.config\/.*|flake\.(nix|lock)|Dockerfile.*|\.dockerignore|justfile|deny\.toml|mantra\.json5|\.envrc|\.gitignore|rustfmt\.toml)$/.test(file);
             // The top of a stack answers for every pull request below it, so it reads
             // the stack's whole diff against main; the compare lists at most 300 files.
+            // The bottom's base is main, so its compare is its own change.
             const files = stack
               ? (await github.rest.repos.compareCommitsWithBasehead({
                 ...context.repo, basehead: `${pr.base.repo.default_branch}...${pr.head.sha}`, per_page: 300,
@@ -135,26 +142,42 @@ jobs:
               || names.some((file) => !irrelevant(file) && (!single || provider(file)));
             core.info(`${files.length} changed files; single=${single} run=${run}`);
             core.setOutput('run', run ? 'true' : 'false');
+            // ci.yml's path-labels asks for queue-only jobs for every path matching
+            // this pattern (a test checks the two agree over every tracked file), so
+            // CI's own approval already covers this run, even when the run is here
+            // for the workflow's own files too. A second gate here would ask a
+            // maintainer to approve the same run twice.
+            const pathLabelled = /^(?:crates|tools|vendor|proofs)\/|^SURVEY\.md$|^Cargo\.(?:toml|lock)$|^\.github\/testo\/(?:divergences\.txt|known-failures\/(?:go-http|cli|rust-http|legacy|in-process(?:-secondary-index)?)\.txt)$/;
+            const askedOfCi = files.length >= (stack ? 300 : 3000)
+              || names.some((file) => pathLabelled.test(file));
+            core.setOutput('ci_approval', run && single && askedOfCi ? 'true' : 'false');
 
   # A pull request run that would qualify waits for CI's approval (ci-approved.yml).
-  # A single pull request's CI run asks for none, so it waits on its own. The
-  # test repeats ci.yml's `approval` condition rather than reading the scope, so
-  # a failed scope leaves the two in step; it repeats the scope's stack check
-  # too, so a lower pull request never waits or qualifies even then. A fork's run
-  # waits on its own gate (ci-approved.yml).
+  # A single pull request's CI run asks for none unless a ci: label, a batch's
+  # branch or a path that needs a queue-only job (ci.yml's path-labels, which
+  # the scope's `ci_approval` mirrors) does, so otherwise it waits on its own.
+  # CI's gate fails closed when path-labels cannot read the diff, so a pull
+  # request that yields here always has an approval to wait on.
+  # The test repeats ci.yml's `approval` condition rather than reading the
+  # scope, so a failed scope leaves the two in step; it repeats the scope's
+  # stack check too, so a middle pull request never waits or qualifies even
+  # then. A fork's run waits on its own gate (ci-approved.yml). The bottom of a
+  # stack is based on main and honours its labels like an unstacked pull
+  # request, so it waits here too.
   approval:
     name: Wait for CI approval
     needs: scope
     if: >-
       ${{ !cancelled() && github.event_name == 'pull_request' && needs.scope.outputs.run != 'false' &&
-      (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size) }}
+      (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size || github.event.pull_request.base.ref == 'main') }}
     permissions:
       actions: read
     uses: ./.github/workflows/ci-approved.yml
     with:
       gate: >-
         ${{ !startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') &&
-        !contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:') }}
+        !contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:') &&
+        needs.scope.outputs.ci_approval != 'true' }}
 
   native-consumer:
     # One name for both nightly legs: a skipped job shows a matrix expression in its
@@ -210,6 +233,17 @@ jobs:
           cache-targets: true
           cache-workspace-crates: true
           workspaces: . -> .native/consumer-cache/defra-target
+      - uses: ./.github/actions/cargo-deps
+        with:
+          # The key includes the pinned vera.rs lockfile, so main saves its own;
+          # the two profiles of the nightly share one key.
+          save: ${{ github.ref == 'refs/heads/main' && matrix.profile == 'release' }}
+          # Its own group keeps the main-only prune of the default lockfile
+          # set from deleting this set's entry.
+          cache-group: native-consumer
+          lockfiles: |
+            Cargo.lock
+            .native/vera/Cargo.lock
       - name: Restore pinned Vera release runtime
         id: runtime
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

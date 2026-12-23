@@ -187,7 +187,14 @@ impl Update {
                 Some((&self.changed, &self.heads, Run::First)),
             )
             .await?;
-        insert_computed_blocks(&txn.blockstore(), &txn.headstore(), &self.blocks, None).await?;
+        insert_computed_blocks(
+            &txn.blockstore(),
+            &txn.headstore(),
+            &self.blocks,
+            None,
+            Some(&host.index_requests),
+        )
+        .await?;
         let block = self.blocks.block_result;
         register_block_doc_id_mappings(&systemstore, &block, &block.doc_id).await?;
         crate::event::updates::record(

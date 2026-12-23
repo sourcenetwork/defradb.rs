@@ -26,6 +26,14 @@ testo txn::patch_collection::txn_failed_patch_rolls_back_only_its_own_changes
 # Go accepts removing this indexed field; Rust refuses it. Go's indexed-field
 # patch behavior is tracked at https://github.com/sourcenetwork/defradb/issues/4722.
 testo index::remove_indexed_field::removing_an_indexed_field_names_the_index_and_keeps_the_collection_usable
+# Go accepts a patch adding a `Blob` field with no piece settings, and its `Blob` is
+# the nillable blob, kind 13; Rust refuses it with "@pieces is required on a Blob field",
+# since every `Blob` field states how it is cut.
+testo collection_version::updates::add::field::kind::blob::collection_version_updates_add_field_kind_blob
+# Same refusal, by the kind's numeric ID with a document added to the collection afterwards.
+testo collection_version::updates::add::field::kind::blob::collection_version_updates_add_field_kind_blob_with_add
+# Same refusal, with the kind by name and a document added to the collection afterwards.
+testo collection_version::updates::add::field::kind::blob::collection_version_updates_add_field_kind_blob_substitution_with_add
 # Rust names the missing path ("path /Foo/Fields does not exist"); Go reports "add operation does not apply: doc is missing path".
 testo collection_version::updates::add::simple::collection_version_updates_add_simple_errors_adding_unsupported_collection_prop
 # Rust names the missing path ("path /Foo does not exist"); Go reports "add operation does not apply: doc is missing path".
@@ -268,6 +276,15 @@ testo chunk::embed_input_limit::an_explicit_limit_cuts_the_text_before_it_is_sen
 testo chunk::embed_input_limit::an_ollama_refusal_is_cut_to_the_reported_limit
 # Go has no `create_` mutation, only `add_`; Rust still takes `create_` and answers under the name it was asked by.
 testo mutation::add::simple::a_create_mutation_answers_under_its_own_name
+# Rust records `@branchable` in a collection's definition, so a `@branchable`
+# schema's IDs differ from Go's, whose definition block has no such entry (#4291);
+# a peer that syncs only the block could not otherwise tell a branchable
+# collection from a flat one.
+testo collection_version::updates::add::branchable::branchable_collection_add_new_field_should_update_collection_definition
+testo collection_version::updates::replace::branchable::col_version_update_replace_is_branchable_updating_from_true_to_false_errors
+testo net::sync::collection_version::branchable_definition::a_peer_that_only_syncs_a_branchable_definition_holds_it_branchable
+testo query::commits::branchables::simple::query_commits_branchables_with_all_fields
+testo query::commits::branchables::field_id::query_commits_branchables_with_field_name_filter
 # Rust's indexed filter update decides on the documents its whole filter matches; Go reports a transaction conflict for a concurrent write of a document the index names and the filter rejects.
 testo index::update_filter_candidates::two_indexed_filter_updates_of_different_documents_both_commit
 testo index::update_filter_candidates::indexed_filter_updates_of_different_documents_all_commit
@@ -284,3 +301,10 @@ testo query::commits::with_status::branchable_collection_commits_have_no_status
 testo query::commits::with_status::commit_status_introspects_as_an_enum
 # Go v1.2.0 has no JSON CRDT type (`@crdt(type: json)` is refused as an invalid CRDTType), so it cannot create the schema; Rust merges JSON per path.
 testo mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch
+# Go ignores `order` on a nested `links`/`heads` selection in `_version` (ASC and DESC come back in the same
+# order); Rust honours it.
+testo query::simple::with_version_nested::version_orders_a_nested_selection_and_names_its_type
+# Go names a commit signature's `__typename` "signature", not its schema type `Signature`; Rust returns the type name.
+testo query::simple::with_version_nested::version_renders_the_commit_signature
+# Go's viewNode.Value copies each child with convertBetweenMaps, dropping the Hidden flag groupNode.Next sets, so a view over a GROUP window returns the rows outside it; Rust returns only the window.
+testo view::query_arguments::view_group_window_is_applied_once

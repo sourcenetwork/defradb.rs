@@ -40,6 +40,13 @@ A collection with a relation to itself gets a plain self kind with no base ID; c
 
 Patching an older (non-active) version creates a sibling branch of versions: each branch keeps its own fields (`Cannot query field "phone" on type "Users".` on the other branch), either branch can be activated and patched further, and `GetCollections` returns every version in the tree.
 
+# `defra.collection_version.patch.inactive_branch`: An inactive derivative does not displace the selected version
+
+- **Parents:** ["go.collection_version.version_branches"]
+- **Scenarios:** ["collection_version::updates::inactive_branch::patching_an_inactive_version_without_is_active_keeps_the_selected_version_active", "collection_version::updates::inactive_branch::patching_an_inactive_version_with_explicit_inactivity_keeps_the_selected_version_active", "collection_version::updates::inactive_branch::copying_is_active_onto_an_inactive_version_stores_the_validated_activity"]
+
+When a patch derives from an inactive version, the new version stays inactive when the patch omits `IsActive` or sets `IsActive: false`. The version selected by the collection name remains the only active version; deriving from an inactive branch never activates a second version alongside it.
+
 # `go.collection_version.patch.add_field.basic`: Added fields become queryable
 
 - **Parents:** ["go.collection_version.patch.add_field"]
@@ -122,7 +129,7 @@ Adding a `Boolean`, `String`, `DateTime` or `ID` (DocID) field by kind ID or by 
 - **Parents:** ["go.collection_version.patch.add_field.kind"]
 - **Scenarios:** ["collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-blob", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-blob-substitution-with-add", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-blob-with-add", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-json", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-json-substitution-with-add", "collection_version.updates.add.field.kind.collection-version-updates-add-field-kind-json-with-add"]
 
-Adding a `Blob` or `JSON` field by kind ID or by name makes it queryable, and documents created afterwards store and return hex blobs and JSON values.
+Adding a `JSON` field by kind ID or by name makes it queryable, and documents created afterwards store and return JSON values. A patch adding a `Blob` field without piece settings is refused: every `Blob` field states how it is cut (`defra.blob.pieces.enforced`), so a patch naming one with no `Pieces` fails with `@pieces is required on a Blob field` and nothing is stored.
 
 # `go.collection_version.patch.add_field.kind.invalid`: Invalid kinds
 
@@ -599,6 +606,13 @@ Concurrent refreshes can evaluate different source snapshots. An older
 evaluation can still publish after a newer one, including when its cache write
 retries. Preserving source snapshot order at publication is follow-up work.
 
+# `defra.view.query_arguments`: Views retain and apply the arguments of their source query
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::query_arguments::view_top_level_arguments_are_stored_and_applied", "view::query_arguments::view_nested_relation_arguments_are_stored_and_applied", "view::query_arguments::view_aggregate_target_arguments_are_stored_and_applied", "view::query_arguments::view_query_order_and_limit_reach_a_lens", "view::query_arguments::view_relation_within_relation_keeps_its_nested_fields", "view::query_arguments::view_group_window_is_applied_once", "view::query_arguments::view_relation_limit_applies_through_a_to_one_relation", "view::query_arguments::view_nested_relation_arguments_reach_a_lens"]
+
+A view stores the source query's order, limit, offset, groupBy, filters, and nested selection arguments. Running the view applies them at every relation depth, including aggregate target filters, limits, offsets, ordering, and grouping. Source ordering reaches a lens in that order. Materialized views keep the same arguments after a refresh as on-demand views do, and a relation within a relation keeps all of its selected fields. A view added before its arguments were stored cannot recover arguments that were discarded as `null`; it must be removed and added again.
+
 # `defra.view.query.streaming_cache`: Query a materialized view a page at a time
 
 - **Scenarios:** ["view::simple::streaming_cache::materialized_view_filters_orders_and_limits_a_large_cache", "view::simple::streaming_cache::a_view_orders_by_a_field_it_does_not_return", "view::simple::streaming_cache::a_materialized_view_query_reads_its_cache_a_bounded_page_at_a_time", "view::simple::streaming_cache::a_corrupt_materialized_view_cache_row_fails_the_query"]
@@ -696,7 +710,7 @@ Deleting, deactivating or dematerializing the active view removes its refresh ac
 
 An old refresh cannot block a new version's refresh or overwrite or clear its action record. This holds both for a replacement and when `PatchCollection` adds a field to a view, keeping the collection ID and making a new version active. If the selected version is no longer active at registration or publication, the refresh fails with `collection not found. collection version: <version ID>` naming the selected version.
 
-Activating a version retires the previous refresh even when the patch starts from an inactive sibling or the activated version is not materialized. If the displaced refresh queries a field absent from the sibling, it fails (for example, `Cannot query field "note" on type "UserView".`) without restoring its action. Deactivating and reactivating the same version also invalidates a refresh that already selected its generation but has not yet recorded its start.
+Activating a version retires the previous refresh even when the patch starts from an inactive sibling (by setting `IsActive: true` in the patch) or the activated version is not materialized. Patching an inactive sibling without writing `IsActive` keeps the derived version inactive and does not retire the active version's refresh. If the displaced refresh queries a field absent from the sibling, it fails (for example, `Cannot query field "note" on type "UserView".`) without restoring its action. Deactivating and reactivating the same version also invalidates a refresh that already selected its generation but has not yet recorded its start.
 
 # `defra.collection_version.transaction_branch_ids`: Branch IDs are stable inside a transaction
 

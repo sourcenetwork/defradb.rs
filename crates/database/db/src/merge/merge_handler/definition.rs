@@ -188,12 +188,14 @@ impl DbMergeHandler {
         // Build the CollectionVersion by overlaying the delta onto the version
         // it supersedes, rather than by rebuilding from the delta alone.
         //
-        // A delta carries a name, and per field a name, kind and CRDT type. It
+        // A delta carries a name, and per field a name, kind and CRDT type; it
+        // also carries the governance root and whether the history is
+        // branchable, which only the merge of an initial version reads. It
         // carries none of the rest — the policy, the indexes in all four of
         // their flavours, the embeddings, the downsample configuration, the
-        // collection set, whether the history is branchable or the collection
-        // embedded-only. Listing what to rescue gets one more entry wrong every
-        // time `CollectionVersion` grows a field, so start from everything the
+        // collection set, or whether the collection is embedded-only. Listing
+        // what to rescue gets one more entry wrong every time
+        // `CollectionVersion` grows a field, so start from everything the
         // previous version held and overlay only what this block actually says.
         //
         // Synced versions arrive inactive; a user activates one explicitly.
@@ -219,10 +221,9 @@ impl DbMergeHandler {
         schema.is_placeholder = false;
         // Both are in the delta and in the identity, so a record rebuilt from
         // one that dropped them would describe a different collection from the
-        // one the block names. Being in the identity is also why a patch never
-        // restates them: changing either would change the collection ID, so a
-        // patch inherits them from the version it supersedes like everything
-        // else the overlay carries.
+        // one the block names. Being in the identity is also why a patch writes
+        // the same values as the version it supersedes: changing either would
+        // change the collection ID.
         if previous.is_none() {
             schema.is_branchable = payload.is_branchable;
             schema.governance_root.clone_from(&payload.governance_root);
@@ -331,6 +332,12 @@ impl DbMergeHandler {
 
         if let Some(error) = definition_chunks::chunk_settings_error(previous.as_ref(), &schema) {
             return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
+        }
+        // A `Blob`'s pieces are in its field's identity and the pieces already
+        // cut were cut with them, so a peer's block cannot set other sizes on a
+        // field this node holds, exactly as a local patch cannot.
+        if let Some(error) = definition_pieces::piece_settings_error(previous.as_ref(), &schema) {
+            return Ok(definition_pieces::reject_piece_settings(&schema, &error));
         }
         // The fields it carries replace the ones they name by identity, and
         // its indexes follow them over a rename above. An index still naming a
@@ -473,7 +480,13 @@ impl DbMergeHandler {
             .map_err(MergeError::Database)?;
             let collections = std::sync::Arc::clone(&self.db.collections);
             let cache_result_for_commit = cache_result.clone();
-            txn.on_commit(OnCommit::Ordered(Box::new(move || {
+            let lensed = schema
+                .previous_version
+                .as_ref()
+                .is_some_and(|source| source.transform.is_some());
+            // Awaited by the commit: a write right after it reads a lens this
+            // version brings from this cache.
+            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                 collections.rcu(|old| {
                     // Never displace an active chunk collection version in the runtime
                     // cache with an inactive synced embedding-switch version: activation
@@ -496,6 +509,11 @@ impl DbMergeHandler {
                         offered == crate::collection::Cached::Taken,
                         std::sync::atomic::Ordering::Release,
                     );
+                    // A transform on a version the cache does not hold still
+                    // puts a lens in the history of the one it does.
+                    if lensed {
+                        cache.note_lens(collection.collection_id());
+                    }
                     cache
                 });
             })))
@@ -618,6 +636,11 @@ impl DbMergeHandler {
         if payload.policy_relation.is_some() {
             field.policy_relation.clone_from(&payload.policy_relation);
         }
+        // A `Blob`'s pieces are in its identity too. They always travel whole,
+        // since setting one field without the others would make another cutter.
+        if let Some(ref pieces) = payload.pieces {
+            field.pieces = Some(schema::PieceSettings::from(pieces));
+        }
         Ok(field)
     }
 }
@@ -655,9 +678,10 @@ fn collection_id_of(version_id: &Cid, block: &Block) -> Result<String, MergeErro
 
 /// What `stored` commits to that `incoming` does not carry.
 ///
-/// A governed collection's delta carries its root, its branchable flag and its
-/// fields' immutability, so a rebuilt record restores all three and none of
-/// them is a reason to refuse. Three things still are.
+/// A definition's delta carries its governance root, its branchable flag and —
+/// for a governed collection — its fields' immutability. A rebuilt record
+/// restores what the delta carries, and what it cannot is a reason to refuse
+/// the rebuild. Three things are.
 ///
 /// A policy survives only as a CID over its reference, which is enough to bind
 /// the version but not to reconstruct the reference itself, so a record
@@ -672,9 +696,10 @@ fn collection_id_of(version_id: &Cid, block: &Block) -> Result<String, MergeErro
 /// that drops either is a different collection too, and must not displace
 /// the record that holds them.
 ///
-/// An ungoverned collection commits to none of this in its identity, so its
-/// delta carries neither the immutable flags nor the branchable flag and a
-/// rebuild would drop them.
+/// An ungoverned collection's identity commits to branchability but not to its
+/// fields' immutability, which stays behind the root, so a rebuild of one drops
+/// the immutable flags. Branchability needs no entry here: an ungoverned delta
+/// carries the flag, and two definitions of one collection ID agree on it.
 fn uncarried_commitments(
     stored: &CollectionVersion,
     incoming: &CollectionVersion,
@@ -688,13 +713,8 @@ fn uncarried_commitments(
     } else if stored.governance_root.is_some() && stored.collection_id != incoming.collection_id {
         commitments.push("a different collection ID under the same root");
     }
-    if stored.governance_root.is_none() {
-        if stored.fields.iter().any(|field| field.immutable) {
-            commitments.push("@immutable fields");
-        }
-        if stored.is_branchable {
-            commitments.push("branchable history");
-        }
+    if stored.governance_root.is_none() && stored.fields.iter().any(|field| field.immutable) {
+        commitments.push("@immutable fields");
     }
     commitments
 }

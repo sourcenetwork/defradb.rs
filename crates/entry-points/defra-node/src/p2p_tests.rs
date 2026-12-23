@@ -2871,3 +2871,33 @@ fn remote_key_arrival_wakes_a_parked_encrypted_merge() {
         })
         .unwrap();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.p2p.completion_lane")]
+fn sync_tuning_max_active_completions_reaches_node_dispatch_status() {
+    edge::testing::edge()
+        .block_on(async {
+            for (configured, expected) in [(16, 16), (2, 2), (32, 32), (0, 1)] {
+                let mut pinc = test_p2p_config();
+                pinc.sync.max_active_completions = configured;
+                let node = Node::builder()
+                    .with_pinc(pinc)
+                    .build()
+                    .await
+                    .expect("build P2P node");
+                let status = node
+                    .p2p()
+                    .expect("P2P enabled")
+                    .sync_status()
+                    .await
+                    .expect("sync status");
+                assert_eq!(
+                    status["request_dispatch"]["completion_capacity"],
+                    serde_json::json!(expected),
+                    "configured={configured}"
+                );
+                node.shutdown().await.expect("shutdown node");
+            }
+        })
+        .unwrap();
+}

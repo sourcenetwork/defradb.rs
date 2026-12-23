@@ -77,7 +77,7 @@ impl Kind for Scripted {
         KIND
     }
 
-    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>, Error> {
+    async fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>, Error> {
         self.0.look(db);
         let targets = self.0.listed.load_clone();
         if targets.is_empty() {

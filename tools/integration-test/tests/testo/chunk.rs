@@ -70,6 +70,7 @@ mod rank_nested;
 mod rank_own_app;
 mod rank_probed;
 mod rank_ran_out;
+mod rank_stored_values;
 mod rank_superseded;
 mod rank_support;
 mod rank_unindexed;

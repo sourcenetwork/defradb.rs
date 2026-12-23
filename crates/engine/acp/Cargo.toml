@@ -30,7 +30,7 @@ hex.workspace = true
 rapidhash.workspace = true
 tracing.workspace = true
 sha2.workspace = true
-serde_yaml = "0.9"
+serde-saphyr.workspace = true
 kovan.workspace = true
 regolith.workspace = true
 # The deadline an observation waits for an owed change to settle under.
@@ -39,6 +39,7 @@ workers = { path = "../../foundation/workers" }
 [dev-dependencies]
 bytes = { workspace = true }
 mantra-macros = "0.9"
+serde-saphyr = { workspace = true, features = ["serialize"] }
 tempfile = "3"
 
 [lints]

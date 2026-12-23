@@ -1,6 +1,6 @@
 //! The OpenAPI document generated from [`ROUTES`].
 //!
-//! Go's pinned document (`handlers::openapi::OPENAPI_GO`) is the base:
+//! Go's pinned document (`handlers::openapi::openapi_go`) is the base:
 //! every operation it describes is carried verbatim, except `POST
 //! /backup/export` and `POST /backup/import`, which this server answers with
 //! a block backup instead, so a client generated from this document still
@@ -31,23 +31,35 @@
 //! executable, so a route-table change is described to clients only once the
 //! artifact is regenerated and the node rebuilt.
 
+use regolith::sync::OnceCell;
 use serde_json::{json, Map, Value};
 
-use crate::handlers::openapi::OPENAPI_GO;
+use crate::handlers::openapi::openapi_go;
 use crate::route_permissions::{Route, RoutePermission, ROUTES};
 
 /// The version the document declares: the same as Go's, because the operations
 /// it carries are Go's own and its schemas are written in that dialect.
 pub const OPENAPI_VERSION: &str = "3.0.3";
 
-/// The generated artifact served at `/openapi.json` and `/openapi.rs.json`.
-pub(crate) const OPENAPI_RS: &str = include_str!("handlers/openapi.rs.json");
+const OPENAPI_RS_ZST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openapi.rs.json.zst"));
+static OPENAPI_RS_CACHE: OnceCell<String> = OnceCell::new();
+
+/// The generated artifact served at `/openapi.json` and `/openapi.rs.json`,
+/// decompressed lazily on first access.
+pub(crate) fn openapi_rs() -> &'static str {
+    OPENAPI_RS_CACHE.get_or_init_racy(|| decompress_openapi(OPENAPI_RS_ZST))
+}
+
+pub(crate) fn decompress_openapi(compressed: &[u8]) -> String {
+    let bytes = zstd::decode_all(compressed).expect("embedded OpenAPI zstd stream decodes");
+    String::from_utf8(bytes).expect("embedded OpenAPI document is valid UTF-8")
+}
 
 /// The document: Go's operations where Go documents the path, `ROUTES`
 /// everywhere else. Only [`render`] and the tests build it; the handler serves
 /// the rendered artifact.
 pub fn document() -> Value {
-    let mut doc: Value = serde_json::from_str(OPENAPI_GO).expect("the pinned Go document parses");
+    let mut doc: Value = serde_json::from_str(openapi_go()).expect("the pinned Go document parses");
     let mut paths = doc["paths"].take();
     {
         let paths = paths
@@ -270,14 +282,9 @@ fn documented_path(row: &Route) -> String {
     }
 }
 
-/// The method the document lists for a row. The GraphQL websocket is
-/// registered with `any()`, which OpenAPI cannot express; it is documented as
-/// `get`, the method a websocket upgrade arrives as.
+/// The method the document lists for a row.
 fn documented_method(row: &Route) -> String {
-    match &row.method {
-        Some(method) => method.as_str().to_ascii_lowercase(),
-        None => "get".to_string(),
-    }
+    row.method.as_str().to_ascii_lowercase()
 }
 
 fn operation(row: &Route, path: &str, method: &str) -> Value {
@@ -314,26 +321,13 @@ fn operation(row: &Route, path: &str, method: &str) -> Value {
 
 /// The routes whose response is not the `200` the default block declares.
 ///
-/// Both are GraphQL transports a plain request/response consumer would get
-/// wrong: the signer upgrades the connection, and the websocket route has no
-/// implementation behind it yet.
+/// The signer is a GraphQL transport a plain request/response consumer would
+/// get wrong because it upgrades the connection.
 fn responses_for(path: &str, operation: &mut Value) {
-    match path.strip_prefix("/api/v0").unwrap_or(path) {
-        "/graphql/client-sign" => {
-            operation["responses"]["101"] = json!({
-                "description": "Switching Protocols: the connection became a WebSocket."
-            });
-        }
-        "/graphql/ws" => {
-            operation["responses"]
-                .as_object_mut()
-                .expect("generated responses are an object")
-                .remove("200");
-            operation["responses"]["501"] = json!({
-                "description": "Not Implemented: subscriptions over a WebSocket are not served yet."
-            });
-        }
-        _ => {}
+    if path.strip_prefix("/api/v0").unwrap_or(path) == "/graphql/client-sign" {
+        operation["responses"]["101"] = json!({
+            "description": "Switching Protocols: the connection became a WebSocket."
+        });
     }
 }
 
@@ -344,8 +338,6 @@ fn description(path: &str) -> &'static str {
         "Back the store up into the node's backup directory (POST) or list its backups, oldest first (GET). Needs backup-store, or development mode with node ACP off. A create is not bound by the request timeout, and answers {\"id\", \"error\"} when the new backup's description does not read."
     } else if path == "/storage/backups/purge" {
         "Delete every store backup but the `keep` newest, given as {\"keep\": n}. Needs backup-store, or development mode with node ACP off. Not bound by the request timeout."
-    } else if path.strip_prefix("/api/v0").unwrap_or(path) == "/graphql/ws" {
-        "GraphQL subscriptions over a WebSocket upgrade, which this server does not serve yet: the route answers 501 Not Implemented. Any method is accepted."
     } else {
         "Served by this node. No description or request body is derived yet (#3263)."
     }
@@ -557,7 +549,7 @@ mod tests {
             json!(["aborted", "indeterminate"])
         );
 
-        let go: Value = serde_json::from_str(OPENAPI_GO).expect("the pinned Go document parses");
+        let go: Value = serde_json::from_str(openapi_go()).expect("the pinned Go document parses");
         let mut generated_operations = 0;
         for (path, item) in document["paths"].as_object().expect("paths") {
             for (method, generated) in item.as_object().expect("path item") {
@@ -599,7 +591,7 @@ mod tests {
     #[mantra_macros::req_test("defra.http.openapi")]
     fn checked_in_document_matches_the_generator() {
         assert!(
-            OPENAPI_RS == render(),
+            openapi_rs() == render(),
             "handlers/openapi.rs.json is stale: run `just build-openapi`"
         );
     }
@@ -634,7 +626,7 @@ mod tests {
     /// come out identical.
     #[test]
     fn gos_operations_are_carried_verbatim() {
-        let pinned: Value = serde_json::from_str(OPENAPI_GO).expect("pinned");
+        let pinned: Value = serde_json::from_str(openapi_go()).expect("pinned");
         let document = document();
         let mut compared = 0;
         for (path, item) in pinned["paths"].as_object().expect("paths") {
@@ -708,7 +700,7 @@ mod tests {
     /// that distinction lives.
     #[test]
     fn the_envelope_and_the_mounts_are_gos() {
-        let pinned: Value = serde_json::from_str(OPENAPI_GO).expect("pinned");
+        let pinned: Value = serde_json::from_str(openapi_go()).expect("pinned");
         let document = document();
         assert_eq!(document["openapi"], OPENAPI_VERSION);
         assert_eq!(document["info"], pinned["info"]);
@@ -858,13 +850,9 @@ mod response_and_security_tests {
     /// The operation this server generates for `method path`, or `None` when
     /// Go's document supplies it and the row is carried verbatim.
     fn generated(method: &str, path: &str) -> Option<Value> {
-        let row = crate::route_table::ROUTES.iter().find(|row| {
-            row.path == path
-                && row
-                    .method
-                    .as_ref()
-                    .is_none_or(|own| own.as_str().eq_ignore_ascii_case(method))
-        })?;
+        let row = crate::route_table::ROUTES
+            .iter()
+            .find(|row| row.path == path && row.method.as_str().eq_ignore_ascii_case(method))?;
         Some(operation(row, path, method))
     }
 
@@ -878,22 +866,8 @@ mod response_and_security_tests {
     }
 
     #[test]
-    fn the_websocket_route_declares_not_implemented() {
-        let operation = generated("get", "/api/v0/graphql/ws").expect("generated");
-        assert!(
-            operation["responses"]["200"].is_null(),
-            "nothing implements it, so no success is advertised: {operation}"
-        );
-        assert!(
-            operation["responses"]["501"].is_object(),
-            "the handler answers 501: {operation}"
-        );
-        assert!(
-            operation["description"]
-                .as_str()
-                .is_some_and(|text| text.contains("501")),
-            "the description says the same: {operation}"
-        );
+    fn the_removed_websocket_route_is_not_documented() {
+        assert!(document()["paths"].get("/graphql/ws").is_none());
     }
 
     #[test]

@@ -422,6 +422,7 @@ impl DbMergeHandler {
             IndexManager::from_collection(short_id, collection.schema(), collection.crdts()).map(
                 |manager| {
                     manager
+                        .over_collection(collection)
                         .with_drains(Some(&self.db.owed.requests))
                         .for_replicated_writes()
                 },
@@ -645,6 +646,7 @@ impl DbMergeHandler {
                     IndexManager::from_collection(short_id, collection.schema(), collection.crdts())
                         .map(|manager| {
                             manager
+                                .over_collection(collection)
                                 .with_drains(Some(&self.db.owed.requests))
                                 .for_replicated_writes()
                         })

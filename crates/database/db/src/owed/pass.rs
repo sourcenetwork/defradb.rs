@@ -56,7 +56,7 @@ pub(crate) async fn pass(
     };
     let mut passed = Passed::default();
     for kind in kinds {
-        let targets = match kind.targets(db) {
+        let targets = match kind.targets(db).await {
             Ok(targets) => targets,
             Err(error) => {
                 tracing::warn!(kind = kind.name(), %error, "owed work could not list its targets; the next sweep retries");

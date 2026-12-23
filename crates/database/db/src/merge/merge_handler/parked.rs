@@ -473,7 +473,13 @@ impl DbMergeHandler {
             let error = crate::error::storage_detail(&error);
             MergeError::Storage(error.to_string())
         })?;
-        crate::block::heads::document::commit(&headstore, record.doc_short_id, &write)
+        let note = collection
+            .as_ref()
+            .map(|collection| crate::sync_query::NoteTo {
+                collection_root_id: collection.resolved_root_id(),
+                requests: Some(&self.db.owed.requests),
+            });
+        crate::block::heads::document::commit(&headstore, record.doc_short_id, &write, note)
             .await
             .map_err(|error| {
                 let error = crate::error::storage_detail(&error);
@@ -544,6 +550,7 @@ impl DbMergeHandler {
                     collection.crdts(),
                 )
                 .map_err(index_error)?
+                .over_collection(&collection)
                 .with_drains(Some(&self.db.owed.requests))
                 .for_replicated_writes()
                 .on_document_update_merge(
