@@ -107,6 +107,13 @@ impl crate::database::DB {
             .collect()
     }
 
+    /// How many requests joined the follow-up build queued in this process
+    /// for the view whose collection ID is `view`, or `None` when no
+    /// follow-up is queued (`defra.view.refresh.all_scope_follow_up`).
+    pub fn view_build_follow_up(&self, view: &str) -> Option<usize> {
+        self.view_builds.follow_up_joins(view)
+    }
+
     /// Starts the builds `asks` names once `txn` commits, and none if it is
     /// discarded or its commit fails (`proofs/tla/ViewTxnBuildStart.tla`).
     /// The commit returns once they end; a build that fails leaves its action

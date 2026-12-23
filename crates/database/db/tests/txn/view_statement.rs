@@ -661,3 +661,120 @@ fn a_committed_refresh_nobody_started_is_built_after_a_restart() {
     })
     .unwrap();
 }
+
+/// Once armed, holds every build at its start until released, counting the
+/// builds.
+#[derive(Default)]
+struct CountingHold {
+    armed: AtomicBool,
+    entries: std::sync::atomic::AtomicUsize,
+    started: regolith::sync::Event,
+    release: regolith::sync::Event,
+}
+
+impl db::ActionStartGate for CountingHold {
+    fn enter<'gate>(
+        &'gate self,
+        _collection: &'gate str,
+        _action: db::Action,
+    ) -> db::ActionStartWait<'gate> {
+        Box::pin(async move {
+            if self.armed.load(Ordering::SeqCst) {
+                self.entries.fetch_add(1, Ordering::SeqCst);
+                self.started.set();
+                self.release.wait().await;
+            }
+        })
+    }
+}
+
+/// While a build of an All-scope view runs, a second refresh queues one
+/// follow-up and a third joins it: two builds run in all, and both later
+/// refreshes get the follow-up's outcome, here a success after the first
+/// build failed.
+#[test]
+#[mantra_macros::req_test("defra.view.refresh.all_scope_follow_up")]
+fn refreshes_during_a_build_share_one_follow_up() {
+    workers::block_on(async {
+        let gate = Arc::new(CountingHold::default());
+        let refuse_cache = Arc::new(AtomicBool::new(false));
+        let refusing = refuse_cache.clone();
+        let cache_prefix = ViewCacheKey::view_cache_prefix();
+        let store = FailingWriteStore::in_memory(Arc::new(move |key: &[u8], value| {
+            let is_cache = key
+                .strip_prefix(b"d")
+                .is_some_and(|key| key.starts_with(&cache_prefix));
+            if value.is_some() && is_cache && refusing.swap(false, Ordering::SeqCst) {
+                return Err(storage::Error::Other("cache write refused".into()));
+            }
+            Ok(())
+        }));
+        let db = Arc::new(
+            DB::open_with_options(
+                store,
+                db::database::DbOptions::default().with_action_start_gate(gate.clone()),
+            )
+            .await
+            .unwrap(),
+        );
+        let context = RequestContext::ambient();
+        let registry = DbTransactionRegistry::new(db.clone());
+        let schema = db
+            .add_collection(&context, "type Source { name: String }")
+            .await
+            .unwrap()
+            .remove(0);
+        let mut doc = document::Document::new(schema);
+        doc.set("name", document::NormalValue::String("ada".into()))
+            .unwrap();
+        db::AutoCommitMutator::new(db.clone())
+            .create_as(&context, "Source", doc)
+            .await
+            .unwrap();
+        let view = registry
+            .add_view(
+                &context,
+                "Source { name }",
+                "type Everyone @storage(mode: Materialized) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        gate.armed.store(true, Ordering::SeqCst);
+        refuse_cache.store(true, Ordering::SeqCst);
+
+        let first = db.refresh_views(CollectionSelector::all());
+        let (first, (second, third)) = futures::join!(first, async {
+            gate.started.wait().await;
+            let second = db.refresh_views(CollectionSelector::all());
+            let third = db.refresh_views(CollectionSelector::all());
+            let (second, third, ()) = futures::join!(second, third, async {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while db.view_build_follow_up(&view.collection_id) != Some(1) {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the later refreshes never queued and joined a follow-up"
+                    );
+                    workers::yield_now().await;
+                }
+                gate.release.set();
+            });
+            (second, third)
+        });
+        let error = first.unwrap_err();
+        assert!(error.to_string().contains("cache write refused"), "{error}");
+        second.unwrap();
+        third.unwrap();
+        assert_eq!(
+            gate.entries.load(Ordering::SeqCst),
+            2,
+            "one build and one follow-up ran"
+        );
+        assert!(db.list_actions().await.unwrap().is_empty());
+        let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
+        assert_eq!(view_rows(&fetcher, view.root_id).await.len(), 1);
+    })
+    .unwrap();
+}
