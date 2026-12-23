@@ -111,11 +111,10 @@ impl OrderByNode {
         self
     }
 
-    fn sort_buffer(&mut self) {
-        // Pre-resolve the leading field index for each order condition so the
-        // comparator avoids repeating hash lookups on every comparison.
-        let resolved: Vec<(Option<usize>, &[String], OrderDirection)> = self
-            .order_by
+    /// Pre-resolve the leading field index for each order condition so the
+    /// comparator avoids repeating hash lookups on every comparison.
+    fn resolve_conditions(&self) -> Vec<(Option<usize>, Vec<String>, OrderDirection)> {
+        self.order_by
             .conditions
             .iter()
             .map(|condition| {
@@ -124,14 +123,14 @@ impl OrderByNode {
                         .try_find_index_from_render_key(field_name)
                         .or_else(|| self.document_mapping.first_index_of_name(field_name))
                 });
-                let nested = if condition.fields.len() > 1 {
-                    &condition.fields[1..]
-                } else {
-                    &[]
-                };
+                let nested = condition.fields.get(1..).unwrap_or_default().to_vec();
                 (index, nested, condition.direction)
             })
-            .collect();
+            .collect()
+    }
+
+    fn sort_buffer(&mut self) {
+        let resolved = self.resolve_conditions();
 
         // Sort the buffer using stable sort (preserves order of equal elements)
         self.buffer
@@ -142,9 +141,9 @@ impl OrderByNode {
     fn compare_docs_static(
         a: &Doc,
         b: &Doc,
-        resolved: &[(Option<usize>, &[String], OrderDirection)],
+        resolved: &[(Option<usize>, Vec<String>, OrderDirection)],
     ) -> Ordering {
-        for &(index, nested, direction) in resolved {
+        for (index, nested, direction) in resolved {
             let a_val = index
                 .and_then(|idx| a.get(idx))
                 .and_then(|val| Self::traverse_nested_value(val, nested));
@@ -400,7 +399,7 @@ impl PlanNode for OrderByNode {
         }
 
         if let Some(fetch_limit) = self.fetch_limit {
-            let order_by = &self.order_by;
+            let resolved = self.resolve_conditions();
             let mapping = &self.document_mapping;
             let mut ranked: BinaryHeap<RankedDoc> =
                 BinaryHeap::with_capacity(fetch_limit.min(1024));
@@ -413,19 +412,15 @@ impl PlanNode for OrderByNode {
                 let admit = ranked.len() < fetch_limit
                     || match ranked.peek() {
                         Some(worst) => {
-                            Self::compare_docs_static(
-                                &worst.doc,
-                                self.source.value(),
-                                order_by,
-                                mapping,
-                            )
-                            .then_with(|| worst.sequence.cmp(&sequence))
+                            Self::compare_docs_static(&worst.doc, self.source.value(), &resolved)
+                                .then_with(|| worst.sequence.cmp(&sequence))
                                 == Ordering::Greater
                         }
                         None => true,
                     };
                 if admit {
-                    let keys = order_by
+                    let keys = self
+                        .order_by
                         .conditions
                         .iter()
                         .map(|condition| {
