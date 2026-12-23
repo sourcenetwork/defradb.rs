@@ -30,7 +30,7 @@ use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 
 use super::{ExternalDocumentAcp, RedriveMode};
 use crate::error::{Error, Result};
-use crate::outbox::{NewOwedChange, OwedAuthority, OwedOp, OwedTuple, StagedCount};
+use crate::outbox::{NewOwedChange, OwedAuthority, OwedOp, OwedSubject, OwedTuple, StagedCount};
 use crate::owed_create::{CreateBasis, MAX_DEPTH};
 use crate::pending::{PendingRegistration, PendingRegistrations};
 use crate::replica::ReplicaMarkers;
@@ -58,17 +58,24 @@ pub enum VoidedEffect {
 /// A policy, a resource and an object.
 type ObjectName<'a> = (&'a str, &'a str, &'a str);
 
+/// An add owed again.
+struct Grant<'a> {
+    seq: u64,
+    subject: &'a OwedSubject,
+}
+
 /// What one call owed again so far.
 #[derive(Default)]
 struct OwedAgain<'a> {
     registrations: RapidHashMap<ObjectName<'a>, &'a [crate::DerivedRelationship]>,
-    grants: RapidHashMap<ObjectName<'a>, Vec<u64>>,
+    grants: RapidHashMap<ObjectName<'a>, Vec<Grant<'a>>>,
 }
 
 impl<'a> OwedAgain<'a> {
     /// What a registration with `relationships` may have been admitted on:
     /// the effects confirmed before it on every object a create's decision
-    /// could reach from it.
+    /// could reach from it, through the objects one was registered with and
+    /// those whose holders were granted a relation on it.
     fn basis(
         &self,
         policy_id: &'a str,
@@ -76,21 +83,36 @@ impl<'a> OwedAgain<'a> {
     ) -> CreateBasis {
         let mut basis = CreateBasis::default();
         let mut met = RapidHashSet::new();
-        let mut names: Vec<&'a [crate::DerivedRelationship]> = vec![relationships];
+        let named = |links: &'a [crate::DerivedRelationship]| {
+            links.iter().map(move |link| {
+                (
+                    policy_id,
+                    link.target_resource.as_str(),
+                    link.target_doc_id.as_str(),
+                )
+            })
+        };
+        let mut names: Vec<ObjectName<'a>> = named(relationships).collect();
         for _ in 0..MAX_DEPTH {
             let mut further = Vec::new();
-            for link in names.into_iter().flatten() {
-                let (resource, object) = (&link.target_resource, &link.target_doc_id);
-                let name = (policy_id, resource.as_str(), object.as_str());
+            for name in names {
                 if !met.insert(name) {
                     continue;
                 }
-                basis
-                    .changes
-                    .extend(self.grants.get(&name).into_iter().flatten());
+                for grant in self.grants.get(&name).into_iter().flatten() {
+                    basis.changes.push(grant.seq);
+                    if let OwedSubject::EntitySet {
+                        resource, object, ..
+                    } = grant.subject
+                    {
+                        further.push((policy_id, resource.as_str(), object.as_str()));
+                    }
+                }
                 if let Some(relationships) = self.registrations.get(&name) {
-                    basis.registrations.push((resource.clone(), object.clone()));
-                    further.push(*relationships);
+                    basis
+                        .registrations
+                        .push((name.1.to_owned(), name.2.to_owned()));
+                    further.extend(named(relationships));
                 }
             }
             if further.is_empty() {
@@ -199,7 +221,10 @@ impl OweAgain for ExternalDocumentAcp {
                                 tuple.object.as_str(),
                             ))
                             .or_default()
-                            .push(seq);
+                            .push(Grant {
+                                seq,
+                                subject: &tuple.subject,
+                            });
                     }
                 }
             }

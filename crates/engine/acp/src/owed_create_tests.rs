@@ -10,7 +10,7 @@ use storage::RegolithStore;
 
 use super::*;
 use crate::outbox::{NewOwedChange, OwedAuthority, OwedOp, StagedCount};
-use crate::{DocumentPermission, Error, ExternalDocumentAcp};
+use crate::{DocumentPermission, Error, ExternalDocumentAcp, OweAgain as _, Subject, VoidedEffect};
 
 const LIBRARY: &str = r#"
 name: library
@@ -79,6 +79,8 @@ struct Chain {
     drops_registrations: AtomicBool,
     /// The node may send for carol.
     carols_key: AtomicBool,
+    /// For each author, the team whose members write it.
+    teams: HopscotchMap<String, String>,
     /// For each author, the house it was registered with.
     houses: HopscotchMap<String, String>,
     lookups: AtomicUsize,
@@ -116,7 +118,9 @@ impl DocumentACP for Chain {
         if resource == "book" {
             let author = &links[0].target_doc_id;
             let owner = self.owners.get(author).is_some_and(|did| did == *actor);
-            let writer = self.writers.get(author).is_some_and(|did| did == *actor);
+            let member =
+                |object: &String| self.writers.get(object).is_some_and(|did| did == *actor);
+            let writer = member(author) || self.teams.get(author).is_some_and(|team| member(&team));
             let runs = self
                 .houses
                 .get(author)
@@ -154,9 +158,32 @@ impl DocumentACP for Chain {
         Ok(false)
     }
 
+    async fn add_relationship(
+        &self,
+        actor: &Did,
+        target: Subject,
+        policy: &str,
+        resource: &str,
+        doc: &str,
+        relation: &str,
+        managing: &[String],
+    ) -> Result<bool> {
+        let target = match target {
+            Subject::EntitySet { object_id, .. } => {
+                self.sent.push(format!("{relation} on {doc}"));
+                self.teams.insert(doc.to_owned(), object_id);
+                return Ok(false);
+            }
+            Subject::Entity(did) => did,
+            other => return Err(Error::UnsupportedSubject(other.to_string())),
+        };
+        self.add_actor_relationship(actor, &target, policy, resource, doc, relation, managing)
+            .await
+    }
+
     async fn add_actor_relationship(
         &self,
-        _: &Did,
+        actor: &Did,
         target: &Did,
         _: &str,
         _: &str,
@@ -164,6 +191,7 @@ impl DocumentACP for Chain {
         relation: &str,
         _: &[String],
     ) -> Result<bool> {
+        self.owed_authority(actor)?;
         self.sent.push(format!("{relation} on {doc}"));
         self.writers.insert(doc.to_owned(), target.clone());
         Ok(false)
@@ -785,48 +813,97 @@ fn a_provider_found_away_is_not_asked_for_what_waits() {
     .unwrap();
 }
 
+/// What a takeover voided, as the provider hands it back.
+fn voided(record: PendingRegistration) -> VoidedEffect {
+    VoidedEffect::Registration {
+        creator: record.creator,
+        policy_id: record.policy_id,
+        resource: record.resource_name,
+        object: record.doc_id,
+        relationships: record.relationships,
+        authority: OwedAuthority::NodeKey,
+        request_bound: false,
+    }
+}
+
+impl Library {
+    /// The voided grant of `relation` on `object` that `actor` made.
+    fn voided_grant(
+        &self,
+        actor: &str,
+        (resource, object, relation): (&str, &str, &str),
+        subject: OwedSubject,
+    ) -> VoidedEffect {
+        VoidedEffect::Change(NewOwedChange {
+            txn: None,
+            tuple: OwedTuple {
+                policy_id: self.policy.id.clone(),
+                resource: resource.into(),
+                object: object.into(),
+                relation: relation.into(),
+                subject,
+            },
+            op: OwedOp::Add,
+            actor: did(actor),
+            authority: OwedAuthority::NodeKey,
+            authority_checked: true,
+        })
+    }
+}
+
+fn to(name: &str) -> OwedSubject {
+    OwedSubject::Actor { did: did(name) }
+}
+
+const WRITER_OF_A: (&str, &str, &str) = ("author", "a", "writer");
+
 /// A takeover voids the author, bob's grant and bob's book: the book follows
 /// them again.
 #[test]
 fn a_registration_owed_again_follows_what_it_was_admitted_on() {
-    use crate::{OweAgain as _, VoidedEffect};
     workers::block_on(async {
         let library = Library::new();
-        let registration = |record: PendingRegistration| VoidedEffect::Registration {
-            creator: record.creator,
-            policy_id: record.policy_id,
-            resource: record.resource_name,
-            object: record.doc_id,
-            relationships: record.relationships,
-            authority: OwedAuthority::NodeKey,
-            request_bound: false,
-        };
-        let grant = VoidedEffect::Change(NewOwedChange {
-            txn: None,
-            tuple: OwedTuple {
-                policy_id: library.policy.id.clone(),
-                resource: "author".into(),
-                object: "a".into(),
-                relation: "writer".into(),
-                subject: OwedSubject::Actor { did: did("bob") },
-            },
-            op: OwedOp::Add,
-            actor: did("alice"),
-            authority: OwedAuthority::NodeKey,
-            authority_checked: true,
-        });
         library
             .gate
             .owe_again(&[
-                registration(library.author("a", "other")),
-                grant,
-                registration(library.book("b", "bob", "a")),
+                voided(library.author("a", "other")),
+                library.voided_grant("alice", WRITER_OF_A, to("bob")),
+                voided(library.book("b", "bob", "a")),
             ])
             .await
             .unwrap();
         library.drain().await;
         assert_eq!(library.owed("book", "b").await, None);
         assert_eq!(library.chain.sent(), ["a", "writer on a", "b"]);
+    })
+    .unwrap();
+}
+
+/// Bob wrote as a member of a team, and carol, who made him one, is not
+/// there to do it again.
+#[test]
+fn a_registration_owed_again_follows_the_membership_it_was_admitted_on() {
+    workers::block_on(async {
+        let library = Library::new();
+        let members = OwedSubject::EntitySet {
+            resource: "team".into(),
+            object: "t".into(),
+            relation: "member".into(),
+        };
+        library
+            .gate
+            .owe_again(&[
+                voided(library.author("a", "other")),
+                library.voided_grant("carol", ("team", "t", "member"), to("bob")),
+                library.voided_grant("alice", WRITER_OF_A, members),
+                voided(library.book("b", "bob", "a")),
+            ])
+            .await
+            .unwrap();
+        library.drain().await;
+        let book = library.owed("book", "b").await.expect("it waits");
+        assert_eq!((book.state, book.attempts), (OwedState::Staged, 0));
+        assert_eq!(library.chain.sent(), ["a", "writer on a"]);
     })
     .unwrap();
 }
