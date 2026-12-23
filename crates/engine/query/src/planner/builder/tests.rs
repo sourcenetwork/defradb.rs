@@ -650,11 +650,21 @@ fn ordered_page_uses_the_matching_suffix_in_both_catalog_orders() {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(lowered.index_scan.unwrap().params.index_name, expected);
-            assert!(
-                matches!(scan.scan_type, IndexScanType::PrefixScan { reverse, .. } if reverse == (direction == "DESC"))
-            );
+            let lowered = lowered.index_scan.unwrap().params;
+            assert_eq!(lowered.index_name, expected);
+            for params in [scan, lowered] {
+                assert!(
+                    matches!(params.scan_type, IndexScanType::PrefixScan { reverse, .. } if reverse == (direction == "DESC"))
+                );
+            }
         }
+        let mixed = crate::query_parse::parse_query(
+            r#"{ Event(filter: {tenant: {_eq: "n"}, room: {_eq: "s"}, author: {_eq: "r"}}, order: [{seq: DESC}, {key: ASC}], limit: 10) { key } }"#,
+        )
+        .unwrap();
+        let (scan, ordered) = planner.try_select_index(&mixed[0], events).unwrap();
+        assert!(!ordered);
+        assert_eq!(scan.index_name, events.indexes[0].name);
         events.indexes.reverse();
     }
 }

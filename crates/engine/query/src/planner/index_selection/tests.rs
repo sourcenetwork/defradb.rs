@@ -797,9 +797,14 @@ fn ordered_sibling_cannot_displace_a_cheaper_scan_or_retarget_a_cursor() {
     assert_eq!(winner(select, &tied), "timeline");
     assert_eq!(winner(select, &fewer), "jobs");
     assert_eq!(winner(select, &estimates(&[("jobs", 2)])), "jobs");
-    select.is_cursor = true;
-    assert_eq!(winner(select, &tied), "jobs");
-    select.is_cursor = false;
+    for seek in ["", r#", after: "opaque""#] {
+        let cursor = crate::query_parse::parse_query(&format!(
+            r#"{{ _cursor {{ Event(first: 10{seek}, filter: {{room: {{_eq: "a"}}}}, order: {{seq: ASC}}) {{ seq }} }} }}"#,
+        ))
+        .unwrap();
+        assert!(cursor[0].is_cursor);
+        assert_eq!(winner(&cursor[0], &tied), "jobs");
+    }
     select.order_by = None;
     assert_eq!(winner(select, &tied), "jobs");
 
