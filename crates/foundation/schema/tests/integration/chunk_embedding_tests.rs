@@ -20,6 +20,7 @@ fn article(extra: Vec<FieldDescription>) -> CollectionVersion {
         overlap: 0,
         splitter_version: DEFAULT_SPLITTER_VERSION,
         cutter: DEFAULT_CUTTER.into(),
+        store: defra_core::DEFAULT_STORE,
     }];
     article
 }

@@ -841,6 +841,7 @@ fn chunked_delta() -> CollectionDefinitionDeltaPayload {
             overlap: 1,
             splitter_version: crate::DEFAULT_SPLITTER_VERSION,
             cutter: crate::DEFAULT_CUTTER.to_string(),
+            store: crate::DEFAULT_STORE,
         }])
 }
 
@@ -980,6 +981,56 @@ fn an_explicit_default_cutter_decodes() {
     let decoded = crate::ChunkedFieldDelta::try_from(&Ipld::Map(setting.clone())).unwrap();
     assert_eq!(decoded, chunked_delta().chunked_fields[0]);
     setting.insert("cutter".to_string(), Ipld::Integer(1));
+    assert!(crate::ChunkedFieldDelta::try_from(&Ipld::Map(setting)).is_err());
+}
+
+/// The delta of a field on the default store is byte for byte the one made
+/// before stores existed, so its CID and the collection's IDs stay the same.
+#[test]
+fn the_default_store_leaves_the_delta_bytes_unchanged() {
+    let mut setting = BTreeMap::new();
+    setting.insert("field".to_string(), Ipld::String("body".to_string()));
+    setting.insert("maxChars".to_string(), Ipld::Integer(64));
+    setting.insert("overlap".to_string(), Ipld::Integer(1));
+    let mut before = BTreeMap::new();
+    before.insert("priority".to_string(), Ipld::Integer(1));
+    before.insert("name".to_string(), Ipld::String("Article".to_string()));
+    before.insert("chunked".to_string(), Ipld::List(vec![Ipld::Map(setting)]));
+    let before = serde_ipld_dagcbor::to_vec(&Ipld::Map(before)).unwrap();
+
+    let delta = chunked_delta();
+    assert_eq!(delta.chunked_fields[0].store, crate::DEFAULT_STORE);
+    assert_eq!(serde_ipld_dagcbor::to_vec(&delta).unwrap(), before);
+    let ipld = Ipld::try_from(&delta).unwrap();
+    assert_eq!(serde_ipld_dagcbor::to_vec(&ipld).unwrap(), before);
+    let decoded: CollectionDefinitionDeltaPayload =
+        serde_ipld_dagcbor::from_slice(&before).unwrap();
+    assert_eq!(decoded, delta);
+}
+
+#[test]
+fn the_store_changes_the_delta_bytes() {
+    let mut indexed = chunked_delta();
+    indexed.chunked_fields[0].store = crate::ChunkStore::Index;
+    let encode =
+        |delta: &CollectionDefinitionDeltaPayload| serde_ipld_dagcbor::to_vec(delta).unwrap();
+    assert_ne!(encode(&chunked_delta()), encode(&indexed));
+}
+
+/// An explicit default is a valid encoding and still decodes.
+#[test]
+fn an_explicit_default_store_decodes() {
+    let mut setting = BTreeMap::new();
+    setting.insert("field".to_string(), Ipld::String("body".to_string()));
+    setting.insert("maxChars".to_string(), Ipld::Integer(64));
+    setting.insert("overlap".to_string(), Ipld::Integer(1));
+    setting.insert(
+        "store".to_string(),
+        Ipld::String(crate::DEFAULT_STORE.as_str().to_string()),
+    );
+    let decoded = crate::ChunkedFieldDelta::try_from(&Ipld::Map(setting.clone())).unwrap();
+    assert_eq!(decoded, chunked_delta().chunked_fields[0]);
+    setting.insert("store".to_string(), Ipld::String("PARTS".to_string()));
     assert!(crate::ChunkedFieldDelta::try_from(&Ipld::Map(setting)).is_err());
 }
 

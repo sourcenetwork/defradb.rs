@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use ipld_core::ipld::Ipld;
 
 use crate::block::{
-    Block, ChunkOfDelta, ChunkedFieldDelta, CollectionDefinitionDeltaPayload,
+    Block, ChunkOfDelta, ChunkStore, ChunkedFieldDelta, CollectionDefinitionDeltaPayload,
     CollectionDeltaPayload, CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta,
     CustomDeltaPayload, DAGLink, Encryption, FieldDefinitionDeltaPayload, ImmutableDeltaPayload,
     JsonDeltaPayload, LwwDeltaPayload, PieceSettingsDelta, Signature, SignatureHeader,
@@ -544,6 +544,15 @@ impl TryFrom<&Ipld> for ChunkedFieldDelta {
             cutter: match map.contains_key("cutter") {
                 true => parse_string(map, "cutter")?,
                 false => DEFAULT_CUTTER.to_string(),
+            },
+            store: match map.contains_key("store") {
+                true => {
+                    let named = parse_string(map, "store")?;
+                    ChunkStore::from_sdl_name(&named).ok_or_else(|| {
+                        Error::IpldError(format!("Field 'store' names no store: {named}"))
+                    })?
+                }
+                false => ChunkStore::Collection,
             },
         })
     }

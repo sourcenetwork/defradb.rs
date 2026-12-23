@@ -28,6 +28,7 @@ fn chunked(splitter_version: u32) -> ChunkedField {
         overlap: 0,
         splitter_version,
         cutter: defra_core::DEFAULT_CUTTER.into(),
+        store: defra_core::DEFAULT_STORE,
     }
 }
 

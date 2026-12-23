@@ -211,6 +211,7 @@ mod tests {
                 overlap: 0,
                 splitter_version: defra_core::DEFAULT_SPLITTER_VERSION,
                 cutter: defra_core::DEFAULT_CUTTER.into(),
+                store: defra_core::DEFAULT_STORE,
             },
             chunks: "Article__body_chunk".into(),
             source_index: None,

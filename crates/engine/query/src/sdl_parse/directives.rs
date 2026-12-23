@@ -4,6 +4,7 @@
 //! arguments from GraphQL directives.
 
 use crate::error::QueryError;
+use defra_core::ChunkStore;
 use graphql_parser::schema::Directive;
 use schema::{CType, PieceSettings};
 
@@ -70,7 +71,7 @@ pub fn known_directive_arguments(directive_name: &str) -> &'static [&'static str
         "encryptedIndex" => &["type"],
         "fulltext" => &["language", "k1", "b"],
         "immutable" => &[],
-        "chunk" => &["maxChars", "overlap", "cutter"],
+        "chunk" => &["maxChars", "overlap", "cutter", "store"],
         "pieces" => &["min", "avg", "max"],
         _ => &[],
     }
@@ -254,6 +255,8 @@ pub struct ChunkDirective {
     pub overlap: u32,
     /// The cutter that cuts the field's text, by the name a definition writes.
     pub cutter: String,
+    /// Where the field keeps its chunks.
+    pub store: ChunkStore,
 }
 
 /// Full-text search configuration from @fulltext directive
