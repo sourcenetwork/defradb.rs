@@ -73,21 +73,24 @@ jobs:
               core.setOutput('run', 'false');
               return;
             }
-            // Only the top of a stack runs CI. A pull request below it qualifies
-            // nothing, whatever its labels or files: the top qualifies the whole
-            // stack's diff against main below.
-            const pr = context.payload.pull_request;
-            const stack = pr.stack;
-            if (stack && stack.position < stack.size) {
-              core.info(`#${pr.number}: stack #${stack.number} pos ${stack.position}/${stack.size}, below the top, qualifies nothing`);
-              core.setOutput('run', 'false');
-              return;
-            }
             // A single pull request runs no suite: the merge queue qualifies it once
             // with everything else (ci.yml's `single`). The live Vera cases are the
             // exception: nothing else runs them, the queue included, so a
             // single pull request that changes what they test is qualified here anyway.
+            const pr = context.payload.pull_request;
             const single = !pr.labels.some((l) => l.name === 'ci:full');
+            // Only the top of a stack runs CI, and its bottom when based on main
+            // and labelled ci:full (its PR run tests the tree the queue builds
+            // when it is queued alone). A middle pull request, and an unlabelled
+            // bottom, qualify nothing, whatever its files: the top qualifies the
+            // whole stack's diff against main below, so a Vera provider change
+            // low in the stack is qualified once.
+            const stack = pr.stack;
+            if (stack && stack.position < stack.size && (pr.base.ref !== 'main' || single)) {
+              core.info(`#${pr.number}: stack #${stack.number} pos ${stack.position}/${stack.size} base ${pr.base.ref}, not the top or a label-led bottom, qualifies nothing`);
+              core.setOutput('run', 'false');
+              return;
+            }
             const own = [
               '.github/workflows/native-consumer.yml',
               '.github/scripts/native-consumer.py',
@@ -105,6 +108,7 @@ jobs:
               /^(\.config\/.*|flake\.(nix|lock)|Dockerfile.*|\.dockerignore|justfile|deny\.toml|mantra\.json5|\.envrc|\.gitignore|rustfmt\.toml)$/.test(file);
             // The top of a stack answers for every pull request below it, so it reads
             // the stack's whole diff against main; the compare lists at most 300 files.
+            // The bottom's base is main, so its compare is its own change.
             const files = stack
               ? (await github.rest.repos.compareCommitsWithBasehead({
                 ...context.repo, basehead: `${pr.base.repo.default_branch}...${pr.head.sha}`, per_page: 300,
@@ -156,14 +160,16 @@ jobs:
   # request that yields here always has an approval to wait on.
   # The test repeats ci.yml's `approval` condition rather than reading the
   # scope, so a failed scope leaves the two in step; it repeats the scope's
-  # stack check too, so a lower pull request never waits or qualifies even
-  # then. A fork's run waits on its own gate (ci-approved.yml).
+  # stack check too, so a middle pull request never waits or qualifies even
+  # then. A fork's run waits on its own gate (ci-approved.yml). The bottom of a
+  # stack is based on main and honours its labels like an unstacked pull
+  # request, so it waits here too.
   approval:
     name: Wait for CI approval
     needs: scope
     if: >-
       ${{ !cancelled() && github.event_name == 'pull_request' && needs.scope.outputs.run != 'false' &&
-      (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size) }}
+      (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size || github.event.pull_request.base.ref == 'main') }}
     permissions:
       actions: read
     uses: ./.github/workflows/ci-approved.yml
