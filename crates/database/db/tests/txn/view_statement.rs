@@ -805,9 +805,40 @@ async fn start_a_switch(db: &Arc<DB>) -> schema::CollectionVersion {
         .unwrap()
         .remove(0);
     db.delete_collection("Users").await.unwrap();
-    let _ = db.refresh_views(CollectionSelector::all()).await;
+    {
+        let refresh = std::pin::pin!(db.refresh_views(CollectionSelector::all()));
+        let listed = std::pin::pin!(switch_listed(db, &view));
+        if let futures::future::Either::Left((outcome, _)) =
+            futures::future::select(refresh, listed).await
+        {
+            panic!("a refresh with no peer to pull from returned: {outcome:?}");
+        }
+    }
     assert_switch_running(db, &view).await;
     view
+}
+
+/// Waits until the view's switch is listed. The refresh that started it
+/// returns only once the switch completes, which it never does with no peer
+/// to pull from (`defra.view.sync.view_only.refresh`), so the caller stops
+/// waiting on it here, as one whose deadline passed does, and the switch goes
+/// on.
+async fn switch_listed(db: &Arc<DB>, view: &schema::CollectionVersion) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let actions = db.list_actions().await.unwrap();
+        if actions.iter().any(|action| {
+            action.collection_id == view.collection_id
+                && action.reason == views::switch_status::waiting_for_peer(&view.version_id)
+        }) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the switch was never listed: {actions:?}"
+        );
+        workers::yield_now().await;
+    }
 }
 
 /// The view's only action is its switch: `IN_PROGRESS`, waiting for a peer,
