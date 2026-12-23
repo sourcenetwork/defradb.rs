@@ -416,6 +416,7 @@ impl PincP2PAdapter {
     fn detached(&self) -> Self {
         Self {
             transport: self.transport.clone(),
+            watermark_catch_up: self.watermark_catch_up.clone(),
             sync_coordinator: self.sync_coordinator.clone(),
             doc_pusher: self.doc_pusher.clone(),
             event_bus: self.event_bus.clone(),
