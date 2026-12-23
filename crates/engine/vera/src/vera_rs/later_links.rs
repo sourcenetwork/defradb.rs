@@ -14,16 +14,18 @@ use vera_modules::acp::AcpModule;
 const LIBRARY: &str = "name: library
 resources:
   - name: author
+    relations:
+      - name: publisher
     permissions:
       - name: publish
-        expr: owner
+        expr: publisher
   - name: book
     relations:
       - name: author
         types: [author]
     permissions:
       - name: read
-        expr: owner + author->publish
+        expr: author->publish
     collection:
       create: author->publish
 ";
