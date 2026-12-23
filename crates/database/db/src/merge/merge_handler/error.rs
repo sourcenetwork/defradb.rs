@@ -334,6 +334,12 @@ mod tests {
             crate::sync_query::Error::Datastore(datastore::Error::Storage(
                 storage::Error::TxnConflict,
             )),
+            crate::sync_query::Error::Owed(crate::owed::Error::Storage(
+                storage::Error::TxnConflict,
+            )),
+            crate::sync_query::Error::Owed(crate::owed::Error::Datastore(
+                datastore::Error::Storage(storage::Error::TxnConflict),
+            )),
         ];
         for source in wrapped {
             let error = crate::Error::from(source);
@@ -347,6 +353,20 @@ mod tests {
                 "a transient storage failure failed the block: {parked}"
             );
         }
+    }
+
+    /// A storage failure of the owed log a sync query reads is the database's
+    /// own storage failure, not a sync query error that hides it.
+    #[test]
+    fn an_owed_log_storage_failure_is_a_database_storage_failure() {
+        let error = crate::Error::from(crate::sync_query::Error::Owed(
+            crate::owed::Error::Storage(storage::Error::TxnConflict),
+        ));
+        assert!(
+            matches!(error, crate::Error::Storage(storage::Error::TxnConflict)),
+            "an owed log failure stayed wrapped: {error:?}"
+        );
+        assert!(error.is_txn_conflict());
     }
 
     /// A datastore that ran out of conflict retries inside a sync query is
