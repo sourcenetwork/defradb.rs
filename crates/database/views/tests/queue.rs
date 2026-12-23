@@ -48,3 +48,44 @@ fn the_queued_follow_up_stays_joinable_after_the_running_build_ends() {
     drop(follow_up);
     assert!(!queue.is_busy("d"));
 }
+
+#[test]
+fn contended_requests_for_one_view_never_livelock() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    const ROUNDS: usize = 20_000;
+    let queue = BuildQueue::new();
+    let finished = Arc::new(AtomicUsize::new(0));
+    let workers: Vec<_> = (0..2)
+        .map(|worker| {
+            let queue = queue.clone();
+            let finished = finished.clone();
+            std::thread::spawn(move || {
+                for round in 0..ROUNDS {
+                    match queue.enter("contended") {
+                        Entry::Run(turn) | Entry::FollowUp(turn) if (round + worker) % 2 == 0 => {
+                            turn.finish(Ok(()));
+                        }
+                        entry => drop(entry),
+                    }
+                }
+                finished.fetch_add(1, Ordering::SeqCst);
+            })
+        })
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while finished.load(Ordering::SeqCst) < workers.len() {
+        assert!(
+            Instant::now() < deadline,
+            "two threads entering one view made no progress: enter livelocked"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for worker in workers {
+        worker.join().expect("a worker panicked");
+    }
+    assert!(!queue.is_busy("contended"));
+    assert!(!queue.has_follow_up("contended"));
+}
