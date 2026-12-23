@@ -1,0 +1,89 @@
+name: Linker bench
+
+# Throwaway experiment on fredcarle/test/mold-bench only: CI's Linux build and
+# test workloads, cold (no compiler cache), with the default linker, mold, the
+# parallel rustc frontend, and both. Never merged.
+on:
+  push:
+    branches: [fredcarle/test/mold-bench]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ${{ matrix.workload }} / ${{ matrix.variant }}
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=false/cpu=16/family=c7i/volume=80gb/env=v3/extras=s3-cache+git-cache+apt-cache
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        workload: [data, network, surfaces, binaries]
+        variant: [baseline, mold, threads, mold-threads]
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      DATA: -p query -p db -p vera -p vera-embedded -p pg-compat --features db/p2p
+      NETWORK: -p p2p -p defra-pinc -p defra-p2p-adapter -p orbis -p net -p edge -p inputs -p workers
+      SURFACES: -p defra-http -p cli -p ffi -p defra-node -p lens-host -p defra-wasm -p benches -p ffi-test
+    steps:
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: .github/scripts/install-linux-ci-deps.sh
+      - run: sudo apt-get install -y --no-install-recommends mold time
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: ./.github/actions/cargo-deps
+      - name: Pick the flags
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          flags=""
+          case "$VARIANT" in
+            mold) flags="-C link-arg=-fuse-ld=mold" ;;
+            threads) flags="-Z threads=8"; echo "RUSTC_BOOTSTRAP=1" >> "$GITHUB_ENV" ;;
+            mold-threads) flags="-C link-arg=-fuse-ld=mold -Z threads=8"; echo "RUSTC_BOOTSTRAP=1" >> "$GITHUB_ENV" ;;
+          esac
+          echo "RUSTFLAGS=$flags" >> "$GITHUB_ENV"
+          nproc; free -g; rustc -vV; mold --version
+      - name: Run the workload
+        env:
+          WORKLOAD: ${{ matrix.workload }}
+        run: |
+          ( while :; do awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{print t-a}' /proc/meminfo; sleep 1; done ) > mem.log &
+          sampler=$!
+          step() {
+            local name="$1"; shift
+            local start=$(date +%s)
+            /usr/bin/time -v -o "time-$name.txt" "$@"
+            local rc=$?
+            echo "STEP $name wall_s=$(( $(date +%s) - start )) rc=$rc max_rss_kb=$(awk -F': ' '/Maximum resident/{print $2}' "time-$name.txt")" | tee -a steps.txt
+            return $rc
+          }
+          rc=0
+          case "$WORKLOAD" in
+            data) read -r -a args <<< "$DATA" ;;
+            network) read -r -a args <<< "$NETWORK" ;;
+            surfaces) read -r -a args <<< "$SURFACES" ;;
+          esac
+          if [ "$WORKLOAD" = binaries ]; then
+            step build-cli cargo build -p cli --profile super-dev || rc=1
+            step build-cli-vera cargo build -p cli --profile super-dev --features vera || rc=1
+            readelf -p .comment target/super-dev/defradb | grep -iE 'mold|GCC' | head -3 || true
+          else
+            step compile-tests cargo nextest run --cargo-profile super-dev --no-run "${args[@]}" || rc=1
+            step run-tests cargo nextest run --cargo-profile super-dev --no-fail-fast "${args[@]}" || rc=1
+            step doctests cargo test --doc --profile super-dev "${args[@]}" || rc=1
+          fi
+          kill $sampler
+          echo "PEAK_USED_GB=$(sort -n mem.log | tail -1 | awk '{printf "%.1f", $1/1048576}')" | tee -a steps.txt
+          echo "LINKER: $(find target/super-dev -maxdepth 1 -type f -executable | head -1 | xargs -r readelf -p .comment 2>/dev/null | grep -ioE 'mold [0-9.]+' | head -1)" | tee -a steps.txt
+          {
+            echo "### ${{ matrix.workload }} / ${{ matrix.variant }}"
+            echo '```'
+            cat steps.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
