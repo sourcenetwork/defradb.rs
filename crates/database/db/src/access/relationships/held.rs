@@ -21,6 +21,21 @@ pub struct HeldOperation {
     pub height: u64,
 }
 
+/// Who wrote a held operation and who signed it, read without the rest:
+/// an operation names every head its writer saw as a parent, so a whole
+/// one can be large.
+#[derive(Deserialize)]
+pub(super) struct Authorship {
+    pub(super) author: String,
+    pub(super) signer: String,
+}
+
+/// A held operation's height, read without the rest.
+#[derive(Deserialize)]
+pub(super) struct Height {
+    pub(super) height: u64,
+}
+
 impl HeldOperation {
     pub(super) fn encode(&self) -> Result<Vec<u8>> {
         serde_ipld_dagcbor::to_vec(self).map_err(|e| RelationshipError::Judge {
@@ -47,7 +62,7 @@ impl HeldOperation {
     }
 }
 
-fn tuple(body: &TupleBody) -> Tuple<AcpDomain> {
+pub(super) fn tuple(body: &TupleBody) -> Tuple<AcpDomain> {
     Tuple {
         object: body.object.clone(),
         relation: body.relation.clone(),

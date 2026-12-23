@@ -169,9 +169,10 @@ pub(crate) async fn judgement_of(
     std::sync::Arc<crate::access::relationships::Cached>,
     Vec<(Cid, BlockRecord)>,
 )> {
+    // The records first: the judged log is held only while it is read.
+    let records = records(stores, policy_id, doc_id).await?;
     let cached = current(stores, policy_id).await?;
     let state = &cached.state;
-    let records = records(stores, policy_id, doc_id).await?;
     let mut blocks = Vec::with_capacity(records.len());
     let mut unpinned = Vec::new();
     for (cid, record) in &records {

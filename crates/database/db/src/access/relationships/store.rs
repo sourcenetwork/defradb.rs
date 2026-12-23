@@ -11,6 +11,7 @@ use storage::merge::head_set::Write;
 use storage::namespace::Namespace;
 
 use super::error::{store, Result};
+use super::held_heads;
 use super::intake::OperationBlocks;
 use super::{keys, HeldOperation};
 
@@ -75,8 +76,54 @@ pub(super) async fn held_one(
         .transpose()
 }
 
+/// One part of the held operation `cid` of `policy_id`, decoded alone.
+async fn held_part<T>(stores: &Stores, policy_id: &str, cid: &Cid) -> Result<Option<T>>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let Some(bytes) = stores
+        .systemstore
+        .get_parts(&keys::operation(policy_id, cid), &[])
+        .await
+        .map_err(store)?
+    else {
+        return Ok(None);
+    };
+    serde_ipld_dagcbor::from_slice(&bytes)
+        .map(Some)
+        .map_err(|e| super::RelationshipError::Judge {
+            policy_id: policy_id.to_owned(),
+            reason: format!("a held operation does not decode: {e}"),
+        })
+}
+
+/// The height of the held operation `cid`, when the node holds it.
+pub(super) async fn held_height(
+    stores: &Stores,
+    policy_id: &str,
+    cid: &Cid,
+) -> Result<Option<u64>> {
+    Ok(held_part::<super::held::Height>(stores, policy_id, cid)
+        .await?
+        .map(|part| part.height))
+}
+
+/// Whether the node holds the operation `cid` of `policy_id`, read without
+/// decoding it.
+pub(super) async fn holds(stores: &Stores, policy_id: &str, cid: &Cid) -> Result<bool> {
+    Ok(stores
+        .systemstore
+        .get_parts(&keys::operation(policy_id, cid), &[])
+        .await
+        .map_err(store)?
+        .is_some())
+}
+
 /// The heads of `policy_id`'s log, in CID order.
 pub(crate) async fn heads(stores: &Stores, policy_id: &str) -> Result<Vec<Cid>> {
+    if let Some(heads) = held_heads::read(&stores.systemstore, policy_id) {
+        return Ok(heads);
+    }
     let set = crate::block::heads::read_set(&stores.systemstore, &keys::heads(policy_id))
         .await
         .map_err(store)?;
@@ -85,6 +132,7 @@ pub(crate) async fn heads(stores: &Stores, policy_id: &str) -> Result<Vec<Cid>> 
         .filter_map(|(name, _)| Cid::try_from(name).ok())
         .collect();
     heads.sort();
+    held_heads::keep(&stores.systemstore, policy_id, heads.clone());
     Ok(heads)
 }
 
@@ -112,14 +160,15 @@ pub(crate) async fn writing_heads(
             .await
             .map_err(store)?
             .is_some();
-        let held = held_one(stores, policy_id, &cid).await?;
-        let passed_over =
-            refused || (!attested && held.as_ref().is_some_and(|held| held.signer != held.author));
-        if !passed_over {
+        let attesting = !attested
+            && held_part::<super::held::Authorship>(stores, policy_id, &cid)
+                .await?
+                .is_some_and(|held| held.signer != held.author);
+        if !(refused || attesting) {
             chosen.insert(cid);
             continue;
         }
-        if let Some(held) = held {
+        if let Some(held) = held_one(stores, policy_id, &cid).await? {
             pending.extend(held.parents);
         }
     }
@@ -174,9 +223,9 @@ pub(super) async fn put(
     for parent in &held.parents {
         write.supersede(&parent.to_bytes());
     }
-    crate::block::heads::merge_set(&stores.systemstore, &keys::heads(policy_id), &write)
-        .await
-        .map_err(Into::into)
+    crate::block::heads::merge_set(&stores.systemstore, &keys::heads(policy_id), &write).await?;
+    held_heads::wrote(&stores.systemstore, policy_id, cid, &held.parents, head);
+    Ok(())
 }
 
 /// Mark the held operation `cid` refused, or no longer refused.

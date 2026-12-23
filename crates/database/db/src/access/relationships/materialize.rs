@@ -198,6 +198,120 @@ pub(super) async fn materialize_one(
         })
 }
 
+/// What a revocation judged against a grown state changes in the view: the
+/// presence of its own tuple, and of every tuple, owner and link of the
+/// operations whose validity it changed. Nothing else in the view reads
+/// those operations' validity but the collection each object is in and the
+/// revision in force, which change only through an object with more than
+/// one create or a bump: for those, `false`, and the whole view is written
+/// again.
+pub(super) async fn materialize_withdrawal(
+    stores: &Stores,
+    policy_id: &str,
+    lookup: &PolicyLookup,
+    state: &LogState<AcpDomain>,
+    fresh: &Fresh,
+    changed: &[Cid],
+) -> Result<bool> {
+    let ActionBody::Revoke(revoked) = &fresh.held.action else {
+        return Ok(false);
+    };
+    let mut tuples = vec![super::held::tuple(revoked)];
+    let mut creates = Vec::new();
+    for cid in changed {
+        if *cid == fresh.cid {
+            continue;
+        }
+        let Some(held) = super::store::held_one(stores, policy_id, cid).await? else {
+            return Ok(false);
+        };
+        match &held.action {
+            ActionBody::Grant(tuple) | ActionBody::Revoke(tuple) => {
+                tuples.push(super::held::tuple(tuple))
+            }
+            ActionBody::Create(create) => {
+                if state.create_count(&create.object) > 1 {
+                    return Ok(false);
+                }
+                creates.push(create.clone());
+            }
+            ActionBody::Bump(_) => return Ok(false),
+        }
+    }
+    let resource_of = |object: &str| -> Option<String> {
+        let home = state.home(&object.to_owned())?;
+        Some(lookup.collections.get(&home)?.resource.clone())
+    };
+    let mut wanted = ViewEntries::default();
+    let mut dropped = ViewEntries::default();
+    for tuple in tuples {
+        let Some(resource) = resource_of(&tuple.object) else {
+            continue;
+        };
+        let subject = match &tuple.subject {
+            LogSubject::Actor(did) => subject(policy_id, did)?,
+            LogSubject::Userset { object, relation } => {
+                let Some(group) = resource_of(object) else {
+                    continue;
+                };
+                Subject::entity_set(group, object.clone(), relation.clone())
+            }
+        };
+        let relationship = Relationship::new(
+            resource,
+            tuple.object.clone(),
+            tuple.relation.clone(),
+            subject,
+        );
+        if state.gives(&tuple) {
+            wanted.tuple(policy_id, relationship);
+        } else {
+            dropped.tuple(policy_id, relationship);
+        }
+    }
+    for create in creates {
+        let Some(resource) = resource_of(&create.object) else {
+            continue;
+        };
+        let owner = state.counted_owner(&create.object);
+        let side = if owner.is_some() {
+            &mut wanted
+        } else {
+            &mut dropped
+        };
+        if let Some(author) = owner.as_ref().or(state.owner(&create.object).as_ref()) {
+            side.tuple(
+                policy_id,
+                Relationship::new(
+                    resource.clone(),
+                    create.object.clone(),
+                    acp::OWNER_RELATION,
+                    subject(policy_id, author)?,
+                ),
+            );
+        }
+        for link in &create.links {
+            side.tuple(
+                policy_id,
+                Relationship::new(
+                    resource.clone(),
+                    create.object.clone(),
+                    link.relation.clone(),
+                    Subject::entity_set(link.resource.clone(), link.object.clone(), ""),
+                ),
+            );
+        }
+    }
+    TransactionZanzibarStore::new(stores.acpstore.clone())
+        .write_view(policy_id, &dropped, &wanted)
+        .await
+        .map_err(|e| RelationshipError::Judge {
+            policy_id: policy_id.to_owned(),
+            reason: e.to_string(),
+        })?;
+    Ok(true)
+}
+
 /// The policy the permission engine reads for `revision` of `policy_id`.
 pub(crate) fn engine_policy(
     policy_id: &str,

@@ -263,7 +263,7 @@ pub(crate) async fn missing_operations(
 ) -> std::result::Result<Vec<Cid>, RelationshipError> {
     let mut missing = Vec::new();
     for cid in cids {
-        if store::held_one(stores, policy_id, cid).await?.is_none() {
+        if !store::holds(stores, policy_id, cid).await? {
             missing.push(*cid);
         }
     }

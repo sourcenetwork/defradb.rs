@@ -42,10 +42,12 @@ enum Placed {
 /// Record `operations` of `policy_id` in the transaction of `stores` and
 /// judge the log. `attesting` is the node, when it wrote them for callers
 /// whose keys it does not hold; received operations are recorded without,
-/// and one wrong on its own is set aside instead of failing the others. A
-/// stored revocation or bump its own past authorizes owes every document of
-/// the policy a new judgement, drained through `requests`; otherwise each
-/// stored grant and create owes the documents whose verdicts it can change.
+/// and one wrong on its own is set aside instead of failing the others. Each
+/// stored operation owes the documents whose verdicts it can change a new
+/// judgement, drained through `requests`: a grant or create the objects it
+/// reaches, a revocation the objects it and the operations it changed
+/// reach, and a bump, or a revocation judged with the whole log, every
+/// document of the policy.
 pub(crate) async fn record(
     stores: &Stores,
     policy_id: &str,
@@ -69,10 +71,7 @@ pub(crate) async fn record(
             Err(error) => return Err(error),
         };
         given.push(verified.cid);
-        if store::held_one(stores, policy_id, &verified.cid)
-            .await?
-            .is_some()
-        {
+        if store::holds(stores, policy_id, &verified.cid).await? {
             continue;
         }
         match place(stores, policy_id, &verified, received).await? {
@@ -132,7 +131,7 @@ pub(crate) async fn record(
     }
     let mut still = Vec::new();
     for cid in given.iter().filter(|cid| !stored.contains(cid)) {
-        if store::held_one(stores, policy_id, cid).await?.is_none()
+        if !store::holds(stores, policy_id, cid).await?
             && !rejected.iter().any(|(one, _)| *one == cid.to_string())
         {
             still.push(*cid);
@@ -146,21 +145,34 @@ pub(crate) async fn record(
         .filter(|one| one.held.action.withdraws() && !judgement.refused(&one.cid))
         .map(|one| one.cid)
         .next_back();
-    if let Some(cid) = withdrawing {
-        store::withdraw(stores, policy_id, &cid).await?;
-        crate::access::documents::owed::owe_judgements(&stores.systemstore, policy_id, requests)
-            .await
-            .map_err(|e| judge_failed(policy_id, e))?;
-    } else {
-        for object in owed_by(&fresh, &judgement) {
-            crate::access::documents::owed::owe_judgement(
+    let owed = match withdrawing {
+        Some(cid) => {
+            store::withdraw(stores, policy_id, &cid).await?;
+            owed_by_withdrawals(stores, policy_id, &fresh, &judgement).await?
+        }
+        None => Some(owed_by(&fresh, &judgement)),
+    };
+    match owed {
+        None => {
+            crate::access::documents::owed::owe_judgements(
                 &stores.systemstore,
                 policy_id,
-                &object,
                 requests,
             )
             .await
             .map_err(|e| judge_failed(policy_id, e))?;
+        }
+        Some(owed) => {
+            for object in owed {
+                crate::access::documents::owed::owe_judgement(
+                    &stores.systemstore,
+                    policy_id,
+                    &object,
+                    requests,
+                )
+                .await
+                .map_err(|e| judge_failed(policy_id, e))?;
+            }
         }
     }
     Ok(Recorded {
@@ -199,6 +211,46 @@ fn owed_by(fresh: &[Fresh], judgement: &Judgement) -> std::collections::BTreeSet
         owed.extend(judgement.log_state().reaching(named));
     }
     owed
+}
+
+/// The objects whose documents `fresh`, holding a withdrawal, owes a
+/// judgement, when every withdrawal among them was judged against a grown
+/// state; `None` when one was not, or is a bump, and every document is owed
+/// one. A revocation changes the verdicts that read its tuple and those
+/// that read the operations whose validity it changed, so it owes the
+/// objects those name and every object reaching them, as a grant does.
+async fn owed_by_withdrawals(
+    stores: &Stores,
+    policy_id: &str,
+    fresh: &[Fresh],
+    judgement: &Judgement,
+) -> Result<Option<std::collections::BTreeSet<String>>> {
+    let mut named: Vec<String> = Vec::new();
+    for one in fresh {
+        if !one.held.action.withdraws() || judgement.refused(&one.cid) {
+            continue;
+        }
+        let ActionBody::Revoke(tuple) = &one.held.action else {
+            return Ok(None);
+        };
+        let Some((_, changed)) = judgement.withdrew.iter().find(|(cid, _)| *cid == one.cid) else {
+            return Ok(None);
+        };
+        named.push(tuple.object.clone());
+        for cid in changed {
+            let Some(held) = store::held_one(stores, policy_id, cid).await? else {
+                return Ok(None);
+            };
+            named.push(match &held.action {
+                ActionBody::Grant(tuple) | ActionBody::Revoke(tuple) => tuple.object.clone(),
+                ActionBody::Create(create) => create.object.clone(),
+                ActionBody::Bump(_) => return Ok(None),
+            });
+        }
+    }
+    let mut owed = owed_by(fresh, judgement);
+    owed.extend(judgement.log_state().reaching(named.iter()));
+    Ok(Some(owed))
 }
 
 fn judge_failed<E>(policy_id: &str, error: E) -> RelationshipError
@@ -264,8 +316,8 @@ async fn held_with_past(
 ) -> Result<Option<HeldOperation>> {
     let mut height = 0;
     for parent in &verified.block.body.parents {
-        match store::held_one(stores, policy_id, parent).await? {
-            Some(held) => height = height.max(held.height),
+        match store::held_height(stores, policy_id, parent).await? {
+            Some(parent) => height = height.max(parent),
             None => return Ok(None),
         }
     }

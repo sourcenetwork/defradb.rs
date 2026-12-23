@@ -678,6 +678,13 @@ impl NamespaceView {
         }
     }
 
+    /// The transaction this view is of, held weakly: two views are of one
+    /// transaction when their handles are [`std::sync::Weak::ptr_eq`], which
+    /// stays true only of that transaction while either handle lives.
+    pub fn transaction(&self) -> std::sync::Weak<SharedTxn> {
+        Arc::downgrade(&self.txn)
+    }
+
     /// A handle to this view that does not keep the transaction in use, so
     /// the transaction can still commit or roll back while it is held.
     pub fn downgrade(&self) -> WeakNamespaceView {
