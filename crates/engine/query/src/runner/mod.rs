@@ -810,7 +810,7 @@ impl QueryRunner {
         operation_name: Option<&str>,
     ) -> Result<JsonValue> {
         let schema = self.request_schema().await?;
-        introspection::execute_against(&schema, query, variables, operation_name).await
+        introspection::execute_introspection_query(&schema, query, variables, operation_name)
     }
 
     #[cfg(not(feature = "introspection"))]
@@ -840,7 +840,7 @@ impl QueryRunner {
     }
 
     #[cfg(feature = "introspection")]
-    async fn request_schema(&self) -> Result<async_graphql::dynamic::Schema> {
+    async fn request_schema(&self) -> Result<Arc<introspection::IntrospectionSchema>> {
         let provider = self.effective_provider();
         let cache = &self.introspection_cache;
 
@@ -882,8 +882,7 @@ impl QueryRunner {
         }
 
         let build_start = web_time::Instant::now();
-        let schema = introspection::build_introspection_schema(&collections)
-            .map_err(|e| QueryError::introspection(format!("failed to build schema: {}", e)))?;
+        let schema = introspection::build_introspection_schema(&collections)?;
         cache.note_build();
         tracing::debug!(
             collections = collections.len(),
@@ -928,7 +927,7 @@ impl QueryRunner {
             #[cfg(feature = "introspection")]
             {
                 let schema = self.request_schema().await?;
-                crate::query_parse::variable_positions::check(&document, schema.registry())?;
+                crate::query_parse::variable_positions::check(&document, &schema)?;
             }
             #[cfg(not(feature = "introspection"))]
             {
@@ -962,7 +961,7 @@ impl QueryRunner {
         provider: &Arc<dyn CollectionProvider>,
         stamp: Option<crate::collection_provider::ViewStamp>,
         collections: Vec<Arc<CollectionVersion>>,
-        schema: &async_graphql::dynamic::Schema,
+        schema: &Arc<introspection::IntrospectionSchema>,
     ) {
         let current = stamp.filter(|stamp| provider.view_stamp() == Some(*stamp));
         self.introspection_cache
@@ -979,7 +978,7 @@ impl QueryRunner {
         &self,
         provider: &Arc<dyn CollectionProvider>,
         epoch: Option<crate::collection_provider::SchemaEpoch>,
-        schema: &async_graphql::dynamic::Schema,
+        schema: &Arc<introspection::IntrospectionSchema>,
     ) {
         if let Some(epoch) = epoch {
             if provider.schema_epoch() == Some(epoch) {

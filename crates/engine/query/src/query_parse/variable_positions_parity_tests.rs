@@ -1,5 +1,5 @@
 use super::*;
-use async_graphql::registry::{MetaType, MetaTypeName};
+use crate::runner::introspection::schema_model::TypeDef;
 
 #[test]
 fn browser_operator_positions_match_every_native_operator_field() {
@@ -16,7 +16,6 @@ fn browser_operator_positions_match_every_native_operator_field() {
     let positions = Positions::new(&collections);
     let mut names = rapidhash::RapidHashSet::new();
     let inputs: Vec<_> = schema
-        .registry()
         .types
         .iter()
         .filter_map(|(name, ty)| {
@@ -40,11 +39,11 @@ fn browser_operator_positions_match_every_native_operator_field() {
             {
                 return None;
             }
-            let MetaType::InputObject { input_fields, .. } = ty else {
+            let TypeDef::InputObject(input) = ty else {
                 return None;
             };
-            names.extend(input_fields.keys().cloned());
-            Some((name, input_fields))
+            names.extend(input.input_fields.iter().map(|field| field.name.clone()));
+            Some((name, input))
         })
         .collect();
     assert!(
@@ -55,7 +54,7 @@ fn browser_operator_positions_match_every_native_operator_field() {
         for field in &names {
             assert_eq!(
                 positions.input_field(input, field),
-                fields.get(field).map(|field| field.ty.clone()),
+                fields.input_field(field).map(|field| field.ty.to_graphql_string()),
                 "{input}.{field}",
             );
         }
@@ -96,21 +95,22 @@ fn browser_object_positions_match_every_native_object_field() {
     )];
     let schema = crate::runner::introspection::build_introspection_schema(&collections).unwrap();
     let positions = Positions::new(&collections);
-    let registry = schema.registry();
+    let registry = &schema;
     let mut compared = 0;
     for (parent, ty) in &registry.types {
         if parent.starts_with("__") {
             continue;
         }
-        let MetaType::Object { fields, .. } = ty else {
+        let TypeDef::Object(object) = ty else {
             continue;
         };
-        for (name, field) in fields {
+        for field in &object.fields {
+            let name = &field.name;
             if name.starts_with("__") {
                 continue;
             }
-            let output = MetaTypeName::concrete_typename(&field.ty);
-            if !matches!(registry.types.get(output), Some(MetaType::Object { .. })) {
+            let output = field.ty.concrete_typename();
+            if !matches!(registry.types.get(output), Some(TypeDef::Object(_))) {
                 continue;
             }
             assert_eq!(
@@ -135,16 +135,17 @@ fn browser_object_positions_match_every_native_object_field() {
         "DocumentUpdate",
         "JsonConflict",
     ] {
-        let Some(MetaType::Object { fields, .. }) = registry.types.get(parent) else {
+        let Some(TypeDef::Object(object)) = registry.types.get(parent) else {
             panic!("expected {parent} in the native registry");
         };
-        for (name, field) in fields {
+        for field in &object.fields {
+            let name = &field.name;
             if !name.starts_with("__")
                 && matches!(
                     registry
                         .types
-                        .get(MetaTypeName::concrete_typename(&field.ty)),
-                    Some(MetaType::Scalar { .. } | MetaType::Enum { .. })
+                        .get(field.ty.concrete_typename()),
+                    Some(TypeDef::Scalar(_) | TypeDef::Enum(_))
                 )
             {
                 assert_eq!(
@@ -174,21 +175,22 @@ fn browser_document_output_tables_cover_the_native_registry() {
     ];
     for collections in [&[][..], collections.as_slice()] {
         let schema = crate::runner::introspection::build_introspection_schema(collections).unwrap();
-        let registry = schema.registry();
+        let registry = &schema;
         let positions = Positions::new(collections);
         for (parent, ty) in &registry.types {
-            let MetaType::Object { fields, .. } = ty else {
+            let TypeDef::Object(object) = ty else {
                 continue;
             };
             assert!(positions.has_complete_output(parent), "{parent}");
-            for (name, field) in fields {
+            for field in &object.fields {
+                let name = &field.name;
                 if name == "__typename" {
                     continue;
                 }
-                let output = MetaTypeName::concrete_typename(&field.ty);
+                let output = field.ty.concrete_typename();
                 let expected = match registry.types.get(output) {
-                    Some(MetaType::Object { .. }) => OutputShape::Object(output.into()),
-                    Some(MetaType::Scalar { .. } | MetaType::Enum { .. }) => OutputShape::Leaf,
+                    Some(TypeDef::Object(_)) => OutputShape::Object(output.into()),
+                    Some(TypeDef::Scalar(_) | TypeDef::Enum(_)) => OutputShape::Leaf,
                     _ => panic!("{parent}.{name} has unclassified native output {output}"),
                 };
                 assert_eq!(
@@ -206,19 +208,19 @@ fn browser_document_output_tables_cover_the_native_registry() {
                         }
                     );
                     assert_eq!(position.args.len(), field.args.len(), "{parent}.{name}");
-                    for argument in field.args.keys() {
+                    for argument in field.args.iter().map(|arg| &arg.name) {
                         assert_eq!(
                             position
                                 .args
                                 .iter()
                                 .find(|(name, _)| name == argument)
                                 .map(|(_, ty)| ty),
-                            Some(&field.args[argument].ty),
+                            Some(&field.arg(argument).unwrap().ty.to_graphql_string()),
                             "{parent}.{name}({argument})"
                         );
                     }
                 }
-                for argument in field.args.keys() {
+                for argument in field.args.iter().map(|arg| &arg.name) {
                     assert!(
                         positions.has_field_argument(parent, name, argument),
                         "{parent}.{name}({argument})"

@@ -222,6 +222,7 @@ impl<'a> Positions<'a> {
                     | "docID"
                     | "fieldName"
                     | "height"
+                    | "status"
             ) | ("Signature", "identity" | "type" | "value")
                 | ("__Schema", "description")
                 | (

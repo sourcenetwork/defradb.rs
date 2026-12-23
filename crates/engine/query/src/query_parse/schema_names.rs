@@ -10,6 +10,7 @@ pub(crate) fn input_names(collections: &[Arc<CollectionVersion>]) -> RapidHashSe
     for name in [
         "Ordering",
         "ExplainType",
+        "CommitStatus",
         "CommitsFilterArg",
         "CommitsFieldNameFilterArg",
         "CommitsHeightFilterArg",
@@ -79,7 +80,7 @@ pub(crate) fn input_names(collections: &[Arc<CollectionVersion>]) -> RapidHashSe
 #[cfg(all(test, feature = "introspection"))]
 mod tests {
     use super::*;
-    use async_graphql::registry::MetaType;
+    use crate::runner::introspection::schema_model::TypeDef;
 
     #[test]
     #[mantra_macros::req_test("defra.wasm.schema_introspection")]
@@ -99,11 +100,10 @@ mod tests {
             let schema =
                 crate::runner::introspection::build_introspection_schema(collections).unwrap();
             let native: RapidHashSet<_> = schema
-                .registry()
                 .types
                 .iter()
                 .filter(|(name, ty)| {
-                    matches!(ty, MetaType::InputObject { .. } | MetaType::Enum { .. })
+                    matches!(ty, TypeDef::InputObject(_) | TypeDef::Enum(_))
                         && !name.starts_with("__")
                 })
                 .map(|(name, _)| name.clone())

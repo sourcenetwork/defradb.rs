@@ -7,6 +7,12 @@ use crate::executor::{QueryExecutor, QueryRequest};
 use crate::test_utils::MockFetcher;
 use crate::{limits::QueryLimits, StaticCollectionProvider};
 
+const VALIDATION_SUFFIX: &str = if cfg!(feature = "introspection") {
+    "."
+} else {
+    ""
+};
+
 fn runner() -> QueryRunner {
     QueryRunner::with_provider(
         MockFetcher::new(),
@@ -35,7 +41,7 @@ fn registered_fragment_conditions_match_native() {
             )).with_operation_name("A")).await;
             assert_eq!(result.errors.len(), 1, "{result:?}");
             assert_eq!(result.errors[0].message, format!(
-                "introspection error: Fragment cannot be spread here as objects of type \"__Type\" can never be of type \"{condition}\""
+                "introspection error: Fragment cannot be spread here as objects of type \"__Type\" can never be of type \"{condition}\"{VALIDATION_SUFFIX}"
             ));
         }
     }).unwrap();
@@ -331,8 +337,14 @@ fn typename_directive_validation_is_a_documented_browser_exception() {
                 .await;
             #[cfg(feature = "introspection")]
             {
-                assert!(result.errors.is_empty(), "{result:?}");
-                assert_eq!(result.data, Some(json!({"__typename": "Query"})));
+                let expected = match suffix {
+                    "" => "Directive \"@skip\" argument \"if\" of type \"Boolean!\" is required but not provided.",
+                    "(if: 123)" => "Invalid value for argument \"if\", expected type \"Boolean\".",
+                    "(if: true, if: false)" => "There can be only one argument named \"if\".",
+                    "(if: false, extra: true)" => "Unknown argument \"extra\" on directive \"@skip\".",
+                    _ => "Variable \"$missing\" is not defined by operation \"B\".",
+                };
+                assert_eq!(result.errors[0].message, format!("introspection error: {expected}"));
             }
             #[cfg(not(feature = "introspection"))]
             {
@@ -543,7 +555,7 @@ fn each_operation_must_use_its_own_variables() {
         ] {
             let result = runner.execute(request).await;
             assert_eq!(result.errors.len(), 1, "{result:?}");
-            assert_eq!(result.errors[0].message, format!("introspection error: {message}"));
+            assert_eq!(result.errors[0].message, format!("introspection error: {message}{VALIDATION_SUFFIX}"));
         }
         for query in [
             "query($x: Boolean! = true) { __typename ...A @skip(if: true) } fragment A on Query { ...B } fragment B on Query { ... @include(if: $x) { other: __typename } }",
@@ -683,7 +695,7 @@ fn fragment_depth_is_independent_of_commit_field_nesting() {
     #[cfg(feature = "introspection")]
     {
         let schema = super::introspection::build_introspection_schema(&collections).unwrap();
-        crate::query_parse::variable_positions::check(&document, schema.registry()).unwrap();
+        crate::query_parse::variable_positions::check(&document, &schema).unwrap();
     }
 }
 
@@ -702,7 +714,11 @@ fn unmodeled_roots_are_refused_as_natively() {
             ),
             (
                 "query B { ...F } fragment F on Mutation { __typename }",
-                "Unknown type \"Mutation\"",
+                if cfg!(feature = "introspection") {
+                    "Unknown type \"Mutation\"."
+                } else {
+                    "Unknown type \"Mutation\""
+                },
             ),
         ] {
             let query = format!("query A {{ __typename }} {other}");

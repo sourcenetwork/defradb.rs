@@ -190,7 +190,7 @@ fn check_document(
     {
         let schema =
             crate::runner::introspection::build_introspection_schema(collections).expect("schema");
-        check(document, schema.registry())
+        check(document, &schema)
     }
     #[cfg(not(feature = "introspection"))]
     {

@@ -1,5 +1,5 @@
 //! The browser build keeps query execution but omits GraphQL schema
-//! introspection and the async-graphql dependency that implements it.
+//! introspection and its native schema builder.
 
 use graphql_parser::query::{
     Definition, Directive, Document, OperationDefinition, Selection, Value,

@@ -606,6 +606,13 @@ Concurrent refreshes can evaluate different source snapshots. An older
 evaluation can still publish after a newer one, including when its cache write
 retries. Preserving source snapshot order at publication is follow-up work.
 
+# `defra.view.query_arguments`: Views retain and apply the arguments of their source query
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::query_arguments::view_top_level_arguments_are_stored_and_applied", "view::query_arguments::view_nested_relation_arguments_are_stored_and_applied", "view::query_arguments::view_aggregate_target_arguments_are_stored_and_applied", "view::query_arguments::view_query_order_and_limit_reach_a_lens", "view::query_arguments::view_relation_within_relation_keeps_its_nested_fields", "view::query_arguments::view_group_window_is_applied_once", "view::query_arguments::view_relation_limit_applies_through_a_to_one_relation", "view::query_arguments::view_nested_relation_arguments_reach_a_lens"]
+
+A view stores the source query's order, limit, offset, groupBy, filters, and nested selection arguments. Running the view applies them at every relation depth, including aggregate target filters, limits, offsets, ordering, and grouping. Source ordering reaches a lens in that order. Materialized views keep the same arguments after a refresh as on-demand views do, and a relation within a relation keeps all of its selected fields. A view added before its arguments were stored cannot recover arguments that were discarded as `null`; it must be removed and added again.
+
 # `defra.view.query.streaming_cache`: Query a materialized view a page at a time
 
 - **Scenarios:** ["view::simple::streaming_cache::materialized_view_filters_orders_and_limits_a_large_cache", "view::simple::streaming_cache::a_view_orders_by_a_field_it_does_not_return", "view::simple::streaming_cache::a_materialized_view_query_reads_its_cache_a_bounded_page_at_a_time", "view::simple::streaming_cache::a_corrupt_materialized_view_cache_row_fails_the_query"]
@@ -651,7 +658,7 @@ Executable directives are checked throughout a browser introspection document, b
 
 An inclusion directive must have exactly one `if` argument, a Boolean literal or variable reference, even in an unselected operation. An invalid argument shape reports `@skip requires a boolean if argument` or the corresponding `@include` error. Supplied values and defaults are evaluated only for the selected operation. Schema meta-field output shapes participate in document validation, so a scalar such as `__Type.name` cannot have child selections even below an unselected `__type` field. These shapes do not make schema data available.
 
-The browser's document validation is not a promise to reproduce every native validator exception. In particular the native validator skips the normal field visitor for `__typename`; the browser still validates that field's selections, arguments, directives, and variable references even in an unselected operation. Native execution is unchanged. Parity for ordinary input positions means matching their native argument types, not accepting every malformed document that native execution accepts.
+Both builds validate directives on `__typename` even in an unselected operation. The browser keeps its own diagnostics. Its schema metadata recognizes `Commit.status` as a leaf and `CommitStatus` as an enum.
 
 Before selection, the browser rejects an unknown field on a parent whose output fields are fully known, an unknown argument on a known field, and an object field without subfields. The exact errors are `introspection error: Unknown field "<field>" on type "<parent>".`, `introspection error: Unknown argument "<argument>" on field "<field>" of type "<parent>".`, and `introspection error: Field "<field>" of type "<output>" must have a selection of subfields`. Incomplete output metadata alone does not prove a field is unknown. Fragment conditions must be composite types; a known enum such as `__TypeKind` is not a valid condition. A document that includes an anonymous operation alongside another operation reports `introspection error: document contains multiple operations`. A repeated inclusion directive at one location reports `introspection error: Duplicate directive "<name>"`; using the directive once at different locations remains valid. Regressions are `runner::browser_validation_tests::document_guards_validate_hidden_fields_and_fragment_conditions` and `runner::browser_validation_tests::typename_directive_validation_is_a_documented_browser_exception`.
 

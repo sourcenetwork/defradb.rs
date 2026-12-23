@@ -1,9 +1,10 @@
-use async_graphql::dynamic::*;
-use async_graphql::Value as GqlValue;
+use crate::schema_targets::RelationNames;
 use schema::{CollectionVersion, FieldDescription, FieldKind, ScalarArrayKind, ScalarKind};
 
 use super::descriptions as d;
-use crate::schema_targets::RelationNames;
+use super::schema_model::{
+    FieldDef as Field, InputValueDef as InputValue, ObjectDef as Object, TypeRef,
+};
 
 const SIMILARITY_DESCRIPTION: &str = "\nReturns how similar the given vector is to the specified field's value. The metric is\n whichever one the field's vector index was created with, defaulting to cosine similarity\n when the field has no vector index. Higher values are more similar for every metric.\n";
 
@@ -28,27 +29,18 @@ pub(super) fn build_collection_type(
     if !is_view {
         named_fields.push((
             "_docID".to_string(),
-            Field::new("_docID", TypeRef::named("ID"), |_| {
-                FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-            })
-            .description(d::DOC_ID_FIELD),
+            Field::new("_docID", TypeRef::named("ID")).description(d::DOC_ID_FIELD),
         ));
         named_fields.push((
             "_deleted".to_string(),
-            Field::new("_deleted", TypeRef::named("Boolean"), |_| {
-                FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-            })
-            .description(d::DELETED_FIELD),
+            Field::new("_deleted", TypeRef::named("Boolean")).description(d::DELETED_FIELD),
         ));
     }
 
     named_fields.push((
         "GROUP".to_string(),
         list_join_args(
-            Field::new("GROUP", TypeRef::named_list(coll_name), |_| {
-                FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-            })
-            .description(d::GROUP_FIELD),
+            Field::new("GROUP", TypeRef::named_list(coll_name)).description(d::GROUP_FIELD),
             coll_name,
         ),
     ));
@@ -57,10 +49,7 @@ pub(super) fn build_collection_type(
     if !is_view {
         named_fields.push((
             "_version".to_string(),
-            Field::new("_version", TypeRef::named_list("Commit"), |_| {
-                FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-            })
-            .description(d::VERSION_FIELD),
+            Field::new("_version", TypeRef::named_list("Commit")).description(d::VERSION_FIELD),
         ));
     }
 
@@ -100,10 +89,7 @@ pub(super) fn build_collection_type(
             ));
         }
         count_args.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut count_field = Field::new("COUNT", TypeRef::named_nn("Int"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        })
-        .description(d::COUNT);
+        let mut count_field = Field::new("COUNT", TypeRef::named_nn("Int")).description(d::COUNT);
         for (_, arg) in count_args {
             count_field = count_field.argument(arg);
         }
@@ -164,10 +150,7 @@ pub(super) fn build_collection_type(
             "SUM" | "AVG" => TypeRef::named_nn(*agg_type),
             _ => TypeRef::named(*agg_type),
         };
-        let mut agg_field = Field::new(*agg_name, output_type, |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        })
-        .description(*description);
+        let mut agg_field = Field::new(*agg_name, output_type).description(*description);
         for (_, arg) in agg_args {
             agg_field = agg_field.argument(arg);
         }
@@ -207,10 +190,8 @@ pub(super) fn build_collection_type(
             }
         }
         sim_args.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut similarity_field = Field::new("SIMILARITY", TypeRef::named("Float"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        })
-        .description(SIMILARITY_DESCRIPTION);
+        let mut similarity_field =
+            Field::new("SIMILARITY", TypeRef::named("Float")).description(SIMILARITY_DESCRIPTION);
         for (_, arg) in sim_args {
             similarity_field = similarity_field.argument(arg);
         }
@@ -223,9 +204,7 @@ pub(super) fn build_collection_type(
             continue;
         }
         let type_ref = field_kind_to_type_ref(&field.kind, relation_names, collection);
-        let mut gql_field = Field::new(&field.name, type_ref, |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        });
+        let mut gql_field = Field::new(&field.name, type_ref);
         if let Some((target, is_array)) = relation_target(&field.kind, relation_names, collection) {
             gql_field = if is_array {
                 list_join_args(gql_field, target)
@@ -293,9 +272,7 @@ fn relation_target<'collection>(
 pub(super) fn build_commit_type() -> Object {
     macro_rules! null_field {
         ($name:expr, $ty:expr) => {
-            Field::new($name, $ty, |_| {
-                FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-            })
+            Field::new($name, $ty)
         };
     }
 
@@ -382,7 +359,7 @@ pub(super) fn build_commit_type() -> Object {
         .field(null_field!("status", TypeRef::named("CommitStatus")).description(d::COMMIT_STATUS))
 }
 
-/// Convert field kind to async-graphql TypeRef.
+/// Convert field kind to introspection TypeRef.
 pub(super) fn field_kind_to_type_ref(
     kind: &FieldKind,
     relation_names: &RelationNames<'_>,
