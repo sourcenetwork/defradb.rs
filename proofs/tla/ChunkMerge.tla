@@ -43,10 +43,12 @@
 \* merge guard refuses both before anything is stored.
 \*
 \* A cutter can lie too: it can report a chunk's hash as anything but its text's.
-\* Every path that cuts a text with a cutter (an edit's write, a merge's
-\* rebuild, a document sync and a peer's chunk delete) checks each chunk's hash
-\* before anything is stored, so a lying cutter's chunk is refused. Without
-\* that check a merge's rebuild stores the chunk the cutter lied about.
+\* Every path that cuts a text with a cutter to write, rebuild, sync or judge a
+\* delete (an edit's write, a merge's rebuild, a document sync and a peer's
+\* chunk delete) checks each chunk's hash, so a lying cutter's chunk is refused
+\* before anything is stored, sent or deleted. A query's cut instead hides
+\* chunks it cannot match. Without that check a merge's rebuild stores the
+\* chunk the cutter lied about.
 \*
 \* A peer may delete the article. That delete also deletes every chunk it
 \* stores, and each chunk delete travels on its own, so a chunk delete can reach
@@ -76,10 +78,11 @@
 \*
 \* Code it models:
 \*   crates/engine/query/src/plan/chunk_parent.rs  parent_hashes (the read rule: cut the text)
-\*   crates/database/db/src/chunk/config.rs         verified_cut (the one check every cut
-\*                                                     makes: an edit's chunks, a merge's
-\*                                                     rebuild, a document sync's and a
-\*                                                     peer's chunk delete's)
+\*   crates/database/db/src/chunk/config.rs         verified_cut (the check every write,
+\*                                                     rebuild, sync and delete cut makes:
+\*                                                     an edit's chunks, a merge's rebuild,
+\*                                                     a document sync's and a peer's
+\*                                                     chunk delete's; reads hide instead)
 \*   crates/database/db/src/chunk/sync/mod.rs         plan_chunks (an edit's chunks, from its text;
 \*                                                     it refuses to encrypt a Text CRDT field's chunks)
 \*   crates/building-blocks/crdt/src/field/lww.rs            merge (the LWW text's tie break)
@@ -89,7 +92,6 @@
 \*   crates/database/db/src/chunk/peer_delete.rs      delete_verdict (a chunk delete waits for its article)
 \*   crates/database/db/src/merge/merge_handler/doc_identity.rs  resolve_composite_doc_id_in_txn (a delete needs its chunk's first block)
 \*   crates/database/db/src/merge/merge_handler/composite.rs     process_composite_delta_locked (older blocks merge first)
-\*   crates/database/db/src/chunk/config.rs         verified_cut (the one hash check every cut makes)
 \*   crates/database/db/src/chunk/rebuild.rs          reconcile (a merge builds the chunks it lacks,
 \*                                                     but not those of an encrypted text)
 \*   crates/database/db/src/chunk/source.rs           set_source (a chunk made again names its new commit)
