@@ -42,6 +42,7 @@ mod dac {
         mod binding;
         mod common;
         mod immutable_relation;
+        mod link_gate;
         mod local_gate;
         mod not_encrypted;
         mod policy_section;

@@ -362,6 +362,22 @@ After a local gated create commits, a final Vera refusal of its registration mak
 
 Under the local ACP engine, `create` is decided in the create's own transaction over the relationships the document's bound fields carry, and an admitted document is registered with them, stored beside its owner relationship, so a permission that follows them (`read: author->publish`) reads through them.
 
+# `defra.acp.create_gate.link`: A later link needs the right a create needs
+
+- **Parents:** ["defra.acp.create_gate"]
+- **Scenarios:** ["acp::dac::create_gate::link_gate::a_link_needs_the_right_to_create_under_the_object_it_names", "acp::dac::create_gate::link_gate::a_link_in_a_transaction_is_decided_in_it"]
+
+Under the local ACP engine, adding a relationship through a relation the resource's `create` follows (`author` in `create: author->publish`) files the document under the object it names, so it is decided as the create of a document carrying it, in the transaction that stores it. The new relationship stands in for the ones the document already holds in that relation, which say nothing about the new object, and the document's relationships in the other relations `create` follows are kept. Managing the relation, or owning the document, is still needed and is not enough. A refused link stores nothing and fails with `permission denied: <identity> may not link <resource>/<docID> through relation '<relation>': its collection's create requires '<create>'`, in the same words whether or not the object it names exists. The relation takes only an object: an actor, `*` or a userset fails the same way. This holds for every document of the resource, in a governed collection or not, since a collection that is not governed files its documents through the relationship API alone.
+
+Deleting such a relationship, and adding one through any other relation, needs what it needs without the section. An object created earlier in the same transaction counts as it stands there.
+
+# `defra.acp.create_gate.bound_field`: A bound field never moves a document
+
+- **Parents:** ["defra.acp.create_gate"]
+- **Scenarios:** ["acp::dac::create_gate::link_gate::a_bound_field_cannot_be_set_changed_or_cleared_after_the_create"]
+
+The field a relation is bound to is `@immutable`, so no mutation changes it after the create, whoever makes it: an update that sets a field left null, names another object or clears it, by document ID, by filter or through an upsert, fails with `immutable field '_authorID' cannot be changed` and changes nothing. The related collection's side of the relation does not hold the field and cannot write it.
+
 # `defra.acp.create_gate.policy_section`: The `collection` section of a policy resource
 
 - **Parents:** ["defra.acp.create_gate"]
