@@ -97,12 +97,9 @@ pub(crate) fn map_read_access_error(err: ReadAccessError) -> QueryError {
         ReadAccessError::Unavailable { retryable, .. } => {
             QueryError::AccessCheckUnavailable { retryable }
         }
-        ReadAccessError::NeedsInput { request } => {
-            QueryError::NeedsInput(PreparedInputRequest::new(
-                PreparedInputKind::AcpDecision,
-                request,
-            ))
-        }
+        ReadAccessError::NeedsInput { request } => QueryError::NeedsInput(
+            PreparedInputRequest::new(PreparedInputKind::AcpDecision, request),
+        ),
         ReadAccessError::Internal(msg) => QueryError::execution(msg),
     }
 }

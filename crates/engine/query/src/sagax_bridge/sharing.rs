@@ -212,11 +212,9 @@ pub(super) fn peer_plan_respects_policies(
             let expected_id_col = u16::try_from(projection.len().saturating_add(2)).ok();
             *include_meta && gate_id_col.is_some() && gate_id_col == expected_id_col
         }
-        PlanNode::IndexScan { collection, .. } | PlanNode::KeyLookup { collection, .. } => {
-            bindings
-                .by_id(*collection)
-                .is_some_and(|b| b.collection.policy.is_none())
-        }
+        PlanNode::IndexScan { collection, .. } | PlanNode::KeyLookup { collection, .. } => bindings
+            .by_id(*collection)
+            .is_some_and(|b| b.collection.policy.is_none()),
         PlanNode::AccessGate { input, id_col } => {
             peer_plan_respects_policies(input, Some(*id_col), bindings)
         }
@@ -380,13 +378,10 @@ mod tests {
         assert!(rt.accept_peer_plan(&above_agg).is_err());
 
         // 6. `import_plan_artifact` must enforce the same policy gate as `accept_peer_plan`.
-        let bad_artifact = sagax::PlanArtifact::build(
-            rt.plan_key(&ungated),
-            ungated,
-            None,
-            None,
-            None,
-        );
-        assert!(rt.import_plan_artifact(&col, &bad_artifact.encode()).is_err());
+        let bad_artifact =
+            sagax::PlanArtifact::build(rt.plan_key(&ungated), ungated, None, None, None);
+        assert!(rt
+            .import_plan_artifact(&col, &bad_artifact.encode())
+            .is_err());
     }
 }

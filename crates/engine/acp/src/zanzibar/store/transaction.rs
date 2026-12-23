@@ -80,8 +80,8 @@ impl TransactionZanzibarStore {
                 has_non_owner = true;
                 continue;
             };
-            let subject_matches = subject_hash == wildcard_hash
-                || actor_hash.is_some_and(|h| h == subject_hash);
+            let subject_matches =
+                subject_hash == wildcard_hash || actor_hash.is_some_and(|h| h == subject_hash);
             if relation == crate::OWNER_RELATION {
                 has_owner = true;
                 if subject_matches {
@@ -89,15 +89,18 @@ impl TransactionZanzibarStore {
                 }
             } else {
                 has_non_owner = true;
-                if subject_matches
-                    && direct_grant_relations.iter().any(|r| r == relation)
-                {
+                if subject_matches && direct_grant_relations.iter().any(|r| r == relation) {
                     matches_direct_grant = true;
                 }
             }
         }
         let _ = iter.close().await;
-        Ok((has_owner, matches_owner, matches_direct_grant, has_non_owner))
+        Ok((
+            has_owner,
+            matches_owner,
+            matches_direct_grant,
+            has_non_owner,
+        ))
     }
 
     /// Perform one sequential keys-only range scan over `/zanzibar/<policy>/rel/<resource>/`
@@ -232,8 +235,8 @@ impl TransactionZanzibarStore {
                     has_non_owner = true;
                     continue;
                 };
-                let subject_matches = subject_hash == wildcard_hash
-                    || actor_hash.is_some_and(|h| h == subject_hash);
+                let subject_matches =
+                    subject_hash == wildcard_hash || actor_hash.is_some_and(|h| h == subject_hash);
                 if relation == crate::OWNER_RELATION {
                     has_owner = true;
                     if subject_matches {
@@ -241,9 +244,7 @@ impl TransactionZanzibarStore {
                     }
                 } else {
                     has_non_owner = true;
-                    if subject_matches
-                        && direct_grant_relations.iter().any(|r| r == relation)
-                    {
+                    if subject_matches && direct_grant_relations.iter().any(|r| r == relation) {
                         matches_direct_grant = true;
                     }
                 }

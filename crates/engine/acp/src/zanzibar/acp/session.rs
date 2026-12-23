@@ -200,6 +200,7 @@ pub(crate) struct ZanzibarReadSession {
 }
 
 impl ZanzibarReadSession {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(crate) fn new(
         acp: &ZanzibarDocumentACP,
         scope: ReadAccessScope,
@@ -232,10 +233,7 @@ impl ZanzibarReadSession {
             .did()
             .map(|did| Subject::Entity(did.clone()).storage_hash());
         let wildcard_hash = Subject::Wildcard.storage_hash();
-        let base_prefix = format!(
-            "/zanzibar/{}/rel/{}/",
-            scope.policy_id, scope.resource_name
-        );
+        let base_prefix = format!("/zanzibar/{}/rel/{}/", scope.policy_id, scope.resource_name);
         let base_prefix_len = base_prefix.len();
         let mut key_buf = Vec::with_capacity(base_prefix_len + 96);
         key_buf.extend_from_slice(base_prefix.as_bytes());
@@ -416,13 +414,7 @@ impl ZanzibarReadSession {
                 .as_mut()
                 .expect("check session initialized");
             return session
-                .check_any(
-                    &policy_id,
-                    &resource_name,
-                    doc_id,
-                    READ_RELATIONS,
-                    &subject,
-                )
+                .check_any(&policy_id, &resource_name, doc_id, READ_RELATIONS, &subject)
                 .await
                 .map_err(crate::Error::from);
         }
@@ -467,7 +459,9 @@ impl ReadAccessSession for ZanzibarReadSession {
                             let engine = acp_ref
                                 .ensure_policy(policy_id, resource_name)
                                 .await
-                                .map_err(|e| zanzibar::error::Error::Serialization(e.to_string()))?;
+                                .map_err(|e| {
+                                    zanzibar::error::Error::Serialization(e.to_string())
+                                })?;
                             let session = engine.session();
                             let fp = PolicyFastPaths::analyze(
                                 session.lookup(),

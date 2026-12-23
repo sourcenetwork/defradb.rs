@@ -60,7 +60,7 @@ env:
   CORE: >-
     -p defra-core -p crdt -p storage -p blockstore -p schema
     -p document -p crypto -p cursor -p datastore -p keyring@0.5.0 -p kms
-    -p path+file://${{ github.workspace }}/crates/building-blocks/identity -p path+file://${{ github.workspace }}/crates/building-blocks/zanzibar
+    -p acp-contract -p path+file://${{ github.workspace }}/crates/building-blocks/identity -p path+file://${{ github.workspace }}/crates/building-blocks/zanzibar
     -p path+file://${{ github.workspace }}/crates/engine/acp -p defra-version -p events -p lens
     -p replication-filter -p telemetry -p car -p pieces -p prolly -p chunk-split
   DATA: -p query -p db -p views -p vera -p vera-embedded -p pg-compat
