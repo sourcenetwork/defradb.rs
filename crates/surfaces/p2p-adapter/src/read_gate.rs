@@ -680,10 +680,14 @@ mod tests {
         .unwrap();
 
         let classifier = DbBlockClassifier::new(db.clone());
-        assert!(matches!(
-            classifier.classify(&cid, &bytes).await,
-            BlockClass::Data(_)
-        ));
+        let BlockClass::Data(meta) = classifier.classify(&cid, &bytes).await else {
+            panic!("the retained block must be attributed");
+        };
+        assert_eq!(
+            meta.policy,
+            Some(("users-policy".to_string(), "users".to_string())),
+            "the binding policy must govern the retained block before corruption"
+        );
 
         // One version row of the collection cannot be decoded.
         let txn = db.new_txn(false).await.unwrap();
@@ -705,6 +709,75 @@ mod tests {
         assert!(
             matches!(classifier.classify(&cid, &bytes).await, BlockClass::Deny),
             "a block whose policy cannot be read must not be served as public"
+        );
+    }
+
+    /// The indexed serve path resolves the retained block through the same
+    /// snapshot policy lookup, so a corrupt sibling version row makes the
+    /// indexed path unattributable as well.
+    #[nuclei::test]
+    async fn a_failed_policy_lookup_leaves_a_retained_block_unindexed_unattributable() {
+        let owner =
+            identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let context = defra_core::RequestContext::default().with_identity(Some(owner.to_string()));
+        db.add_collection(
+            &context,
+            r#"type User @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let collection = db.get_collection("User").unwrap().unwrap();
+        let mut document = Document::new(collection.schema_arc());
+        document.set("name", "Alice").unwrap();
+        let created = AutoCommitMutator::new(db.clone())
+            .create("User", document)
+            .await
+            .unwrap();
+        let cid = created.commit_cid.expect("created block CID");
+        let acp: Arc<dyn DocumentACP> = Arc::new(ZanzibarDocumentACP::new(Arc::new(
+            PersistentZanzibarStore::from_store(store),
+        )));
+        db.set_document_acp(acp);
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/User/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let classifier = DbBlockClassifier::new(db.clone());
+        let Some(BlockClass::Data(meta)) = classifier.classify_indexed(&cid).await else {
+            panic!("the retained block must be attributed through the doc index");
+        };
+        assert_eq!(
+            meta.policy,
+            Some(("users-policy".to_string(), "users".to_string())),
+            "the binding policy must govern the retained block before corruption"
+        );
+
+        // One version row of the collection cannot be decoded.
+        let txn = db.new_txn(false).await.unwrap();
+        let systemstore = txn.systemstore().unwrap();
+        systemstore
+            .set(&CollectionKey::new("corrupt-version").bytes(), b"{")
+            .await
+            .unwrap();
+        systemstore
+            .set(
+                &CollectionVersionKey::new(collection.collection_id(), "corrupt-version").bytes(),
+                b"1",
+            )
+            .await
+            .unwrap();
+        drop(systemstore);
+        txn.commit().await.unwrap();
+
+        assert!(
+            classifier.classify_indexed(&cid).await.is_none(),
+            "an indexed block whose policy cannot be read must not be served as public"
         );
     }
 

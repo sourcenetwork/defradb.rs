@@ -289,3 +289,84 @@ fn a_patch_cannot_activate_a_version_naming_a_policy_the_node_does_not_hold() {
     }
     .execute();
 }
+
+/// A patch that changes an active version by adding a `PolicyCID` would store
+/// a new active version with policy: None and policy_cid: Some, the same
+/// "must not be activated" state a synced definition has. The patch is refused
+/// and the collection keeps its version and documents.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn an_active_version_cannot_be_patched_to_name_a_policy_the_node_does_not_hold() {
+    let mut actions = setup();
+    actions.extend([
+        PatchCollection {
+            patch: r#"[{"op":"add","path":"/Users/PolicyCID","value":"bafyreifakecid"}]"#.into(),
+            expected_error: Some("which this node does not hold".into()),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        read(
+            3,
+            json!({ "Users": [{ "_docID": m::r("doc"), "name": "Alice" }] }),
+        )
+        .into(),
+        PatchCollection {
+            patch: r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"extra","Kind":11}}]"#
+                .into(),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// An added active version that names its policy only by CID would serve the
+/// collection with no policy: the added-active guard refuses it, as the stored
+/// activation is refused, and the collection is as it was.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn a_patch_cannot_add_an_active_version_naming_a_policy_the_node_does_not_hold() {
+    let mut actions = setup();
+    actions.extend([
+        PatchCollection {
+            patch: Text::concat([
+                Text::from(
+                    r#"[{"op":"copy","from":"/Users","path":"/NewUsers"},
+                    {"op":"replace","path":"/NewUsers/VersionID","value":""#,
+                ),
+                Text::reference("next"),
+                Text::from(
+                    r#""},{"op":"replace","path":"/Users/IsActive","value":false},
+                    {"op":"add","path":"/NewUsers/PolicyCID","value":"bafyreifakecid"}]"#,
+                ),
+            ]),
+            expected_error: Some("which this node does not hold".into()),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        read(
+            3,
+            json!({ "Users": [{ "_docID": m::r("doc"), "name": "Alice" }] }),
+        )
+        .into(),
+        PatchCollection {
+            patch: r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"extra","Kind":11}}]"#
+                .into(),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        client_types: Some(CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}

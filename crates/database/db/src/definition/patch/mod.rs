@@ -365,8 +365,10 @@ impl crate::database::DB {
                 ));
             }
             self.validate_changed(txn, context, memo, patched).await?;
-            if activates_stored_version(patched) {
+            if patched.new_schema.is_active {
                 refuse_unheld_policy(&patched.new_schema)?;
+            }
+            if activates_stored_version(patched) {
                 // Moving to a version with another policy would silently
                 // change who may read the collection's retained history.
                 if old_versions.iter().any(|other| {
@@ -614,10 +616,10 @@ impl crate::database::DB {
     }
 }
 
-/// A version that becomes active binds its policy by the definition it
-/// carries. One that names a policy only by CID, a synced definition for a
-/// policy this node does not hold, would serve the collection with no policy,
-/// as `SetActiveCollectionVersion` refuses.
+/// An active version binds its policy by the definition it carries. One that
+/// names a policy only by CID, a synced definition for a policy this node does
+/// not hold, would serve the collection with no policy, as
+/// `SetActiveCollectionVersion` refuses.
 fn refuse_unheld_policy(version: &CollectionVersion) -> Result<()> {
     match (&version.policy, &version.policy_cid) {
         (None, Some(policy_cid)) => Err(Error::CollectionVersionPolicyNotHeld {
