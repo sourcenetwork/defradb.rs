@@ -30,7 +30,7 @@ impl TypeJoinMany {
 
         let mut budget = workers::Budget::new(64);
         while filter_plan.next().await? {
-            let doc = filter_plan.value();
+            let doc = filter_plan.take_value();
             if let Some(fk_idx) = self.filter_child_fk_index {
                 if let Some(fk) = doc.get(fk_idx).and_then(|v| v.as_str()) {
                     if parent_scope
@@ -40,7 +40,7 @@ impl TypeJoinMany {
                         self.filter_child_cache
                             .entry(fk.to_string())
                             .or_default()
-                            .push(doc.deep_clone());
+                            .push(doc);
                     }
                 }
             }

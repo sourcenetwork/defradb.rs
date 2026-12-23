@@ -63,7 +63,7 @@ impl crate::database::DB {
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
         let collections = query::sdl_parse::SdlParser::new(sdl)
             .with_known_collections(known_collections)
-            .with_kept_collections(kept)
+            .with_kept_collections(kept.clone())
             .with_cutters(self.options().cutters().clone())
             .parse()
             .map_err(|e| match e {
@@ -73,7 +73,7 @@ impl crate::database::DB {
                 }
                 other => AddCollectionError::Parse(other.to_string()),
             })?;
-        schema::definition_validation::validate_new_collections(&collections)
+        schema::definition_validation::validate_new_collections_beside(&collections, &kept)
             .map_err(AddCollectionError::Validation)?;
         if collections.len() > 1 {
             workers::yield_now().await;

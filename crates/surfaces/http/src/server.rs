@@ -428,9 +428,7 @@ impl Server {
 
     /// Set event bus for GraphQL subscriptions.
     ///
-    /// When an event bus is configured, the server enables WebSocket
-    /// subscriptions at `/api/v0/graphql/ws`. Without an event bus,
-    /// subscription requests will receive an error.
+    /// Subscription requests answer with an error when no event bus is set.
     pub fn with_event_bus_arc(mut self, bus: Arc<dyn events::Bus>) -> Self {
         self.event_bus = Some(bus);
         self
@@ -552,6 +550,7 @@ impl Server {
                 size: (self.config.max_backup_size > 0).then_some(self.config.max_backup_size),
                 idle: (self.config.request_timeout > 0)
                     .then(|| Duration::from_secs(self.config.request_timeout)),
+                full_export: (self.config.max_body_size > 0).then_some(self.config.max_body_size),
             },
         };
         let mut router = create_router_with_state_and_body_limits(state, limits);

@@ -7,7 +7,7 @@ ${decide.with.script}
 })();`);
 
 // The scope's `run` for a pull request with these labels that changes a crate.
-async function scope({ labels = [] as string[], action = "synchronize", label = "" } = {}) {
+async function scope({ labels = [] as string[], action = "synchronize", label = "", stack = undefined as { number: number; position: number; size: number } | undefined, baseRef = "main" } = {}) {
   const outputs: Record<string, string> = {};
   await runScope(
     {
@@ -19,7 +19,8 @@ async function scope({ labels = [] as string[], action = "synchronize", label = 
           number: 1,
           labels: labels.map((name) => ({ name })),
           head: { ref: "fredcarle/feat/a-change", sha: "head" },
-          base: { sha: "base", repo: { default_branch: "main" } },
+          base: { ref: baseRef, sha: "base", repo: { default_branch: "main" } },
+          stack,
           user: { login: "fredcarle" },
         },
       },
@@ -48,4 +49,12 @@ test("a ci:<job> label measures nothing, on a push or on its own label event", a
     expect(await scope({ labels: [label] })).toBe("false");
     expect(await scope({ labels: [label, "ci:full"], action: "labeled", label })).toBe("false");
   }
+});
+
+test("the bottom of a stack with ci:full is measured, a middle member is not", async () => {
+  // The bottom's base is main, so its diff is its own change; a middle member's
+  // diff is measured once at the tip.
+  expect(await scope({ labels: ["ci:full"], stack: { number: 9, position: 1, size: 3 } })).toBe("true");
+  expect(await scope({ labels: ["ci:full"], stack: { number: 9, position: 1, size: 3 }, baseRef: "release/1.0" })).toBe("false");
+  expect(await scope({ labels: ["ci:full"], stack: { number: 9, position: 2, size: 3 }, baseRef: "fredcarle/feat/below" })).toBe("false");
 });

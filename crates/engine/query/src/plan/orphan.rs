@@ -141,7 +141,7 @@ impl PlanNode for OrphanNode {
                 if !scan.next().await? {
                     return Ok(false);
                 }
-                self.current_doc = scan.value().deep_clone();
+                self.current_doc = scan.take_value();
                 Ok(true)
             }
             Inner::SecondarySide {
@@ -155,7 +155,7 @@ impl PlanNode for OrphanNode {
                 if !parent_scan.next().await? {
                     return Ok(false);
                 }
-                let doc = parent_scan.value();
+                let doc = parent_scan.take_value();
                 self.exec_info.docs_fetched += 1;
                 self.exec_info.fields_fetched += 1;
                 if let Some(doc_id) = doc.doc_id() {
@@ -175,7 +175,7 @@ impl PlanNode for OrphanNode {
                         if !children.is_empty() {
                             continue;
                         }
-                        self.current_doc = doc.deep_clone();
+                        self.current_doc = doc;
                         return Ok(true);
                     }
                     let scan_result = fetcher
@@ -198,7 +198,7 @@ impl PlanNode for OrphanNode {
                         continue;
                     }
                 }
-                self.current_doc = doc.deep_clone();
+                self.current_doc = doc;
                 return Ok(true);
             },
         }

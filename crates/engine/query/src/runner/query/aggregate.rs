@@ -14,7 +14,6 @@ use crate::mapper::{Requestable, Select};
 use crate::plan::aggregate::{Extreme, Extremum};
 use crate::planner::index_selection::estimate_select;
 use crate::planner::{Doc, Planner};
-use crate::txn::TransactionRegistry;
 
 use super::super::fetcher::FetcherWrapper;
 use super::super::plan;
@@ -50,11 +49,7 @@ fn distinct_group_count<'a>(
     .len() as i64
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Top-level aggregates compute a single value over all documents in a collection.
     /// Unlike regular collection queries that return an array, top-level aggregates
     /// return a single value (the computed aggregate).
@@ -387,8 +382,7 @@ where
 
             let mut docs = Vec::new();
             while plan.next().await? {
-                let doc = plan.value().deep_clone();
-                docs.push(doc);
+                docs.push(plan.take_value());
             }
             Ok(docs)
         }

@@ -797,8 +797,9 @@ mod tests {
             for group in groups {
                 <SumOp as AggregateOp>::accumulate_from_group(
                     &mut acc,
-                    std::slice::from_ref(group),
+                    std::iter::once(group),
                     "SUM",
+                    None,
                 );
             }
             <SumOp as AggregateOp>::finalize(&acc)

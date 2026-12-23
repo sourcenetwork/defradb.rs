@@ -32,7 +32,7 @@ impl PlanNode for GroupByNode {
         let mut all_docs: Vec<Doc> = Vec::new();
         let mut budget = workers::Budget::new(64);
         while self.source.next().await? {
-            all_docs.push(self.source.value().deep_clone());
+            all_docs.push(self.source.take_value());
             budget.spend(1).await;
         }
 
@@ -179,7 +179,7 @@ impl PlanNode for GroupByNode {
         }
 
         // Return the representative document for the current group
-        self.current_doc = self.groups[self.position].1.representative.deep_clone();
+        self.current_doc = std::mem::take(&mut self.groups[self.position].1.representative);
 
         // Populate _group field(s) — one per alias
         for alias_idx in 0..self.group_aliases.len() {
@@ -194,6 +194,10 @@ impl PlanNode for GroupByNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

@@ -1,6 +1,5 @@
 //! Adapter to bridge NacManager to HTTP's NodeAcpOperations trait.
 
-use std::future::Future;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -41,26 +40,10 @@ impl NacAdapter {
     pub fn nac_manager(&self) -> Arc<dyn NacManagerApi> {
         self.nac.clone()
     }
+}
 
-    /// Runs `call` on the NAC manager on the adapter's pool: in place on a
-    /// worker, or without a pool.
-    async fn on_pool<T, E, F, Fut>(&self, call: F) -> Result<T, String>
-    where
-        F: OnPoolCallback<T, E, Fut> + Send + 'static,
-        Fut: Future<Output = Result<T, E>> + 'static,
-        T: Send + 'static,
-        E: std::fmt::Display + Send + 'static,
-    {
-        let nac = Arc::clone(&self.nac);
-        workers::run_on(
-            self.pool.as_ref(),
-            workers::Target::LeastLoaded,
-            move || call(nac),
-        )
-        .await
-        .map_err(|error| error.report("node access call").to_string())?
-        .map_err(|e| e.to_string())
-    }
+fn pool_error(error: workers::Error) -> String {
+    error.report("node access call").to_string()
 }
 
 #[async_trait]
@@ -106,31 +89,26 @@ impl NacAdapter {
         {
             return outcomes.remove(0).map_err(|e| e.to_string());
         }
-        let identity = identity.clone();
-        self.on_pool(move |nac| async move { nac.check_permission(&identity, permission).await })
-            .await
+        let (nac, identity) = (Arc::clone(&self.nac), identity.clone());
+        workers::run_on(
+            self.pool.as_ref(),
+            workers::Target::LeastLoaded,
+            move || async move { nac.check_permission(&identity, permission).await },
+        )
+        .await
+        .map_err(pool_error)?
+        .map_err(|e| e.to_string())
     }
 
     async fn enable_message(&self, owner: &Did) -> Result<(), String> {
-        let owner = owner.clone();
-        self.on_pool(move |nac| async move { nac.enable(&owner).await })
-            .await
+        let (nac, owner) = (Arc::clone(&self.nac), owner.clone());
+        workers::run_on(
+            self.pool.as_ref(),
+            workers::Target::LeastLoaded,
+            move || async move { nac.enable(&owner).await },
+        )
+        .await
+        .map_err(pool_error)?
+        .map_err(|e| e.to_string())
     }
-}
-
-trait OnPoolCallback<T, E, Fut>: FnOnce(Arc<dyn NacManagerApi>) -> Fut
-where
-    Fut: Future<Output = Result<T, E>> + 'static,
-    T: Send + 'static,
-    E: std::fmt::Display + Send + 'static,
-{
-}
-
-impl<CallbackImplementation, T, E, Fut> OnPoolCallback<T, E, Fut> for CallbackImplementation
-where
-    Fut: Future<Output = Result<T, E>> + 'static,
-    T: Send + 'static,
-    E: std::fmt::Display + Send + 'static,
-    CallbackImplementation: FnOnce(Arc<dyn NacManagerApi>) -> Fut + ?Sized,
-{
 }

@@ -1,5 +1,9 @@
 //! Query guardrail defaults and configuration.
 
+mod result;
+pub(crate) use result::ResultRows;
+pub use result::{debit_result_payload, RESULT_MEMORY_EXCEEDED};
+
 /// Default maximum nesting depth for GraphQL selection sets.
 pub const DEFAULT_MAX_QUERY_DEPTH: usize = 20;
 

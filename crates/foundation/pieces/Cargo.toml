@@ -1,0 +1,30 @@
+[package]
+name = "pieces"
+description = "Content-defined pieces and the flat piece list whose hash is the list's root"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+blake3.workspace = true
+cid.workspace = true
+multihash.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+serde_ipld_dagcbor.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+fastcdc = "3.2.1"
+mantra-macros = "0.9"
+proptest.workspace = true
+rapidhash.workspace = true
+
+[lints]
+workspace = true

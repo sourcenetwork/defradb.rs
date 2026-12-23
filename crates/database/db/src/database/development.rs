@@ -18,6 +18,9 @@ pub enum DevelopmentOperation {
     BackupStore,
     /// A lens module read from a file on the node's disk.
     LensFilePath,
+    /// An operation a peer asks for over the P2P management channel, when node
+    /// access control is off.
+    P2pManagement,
 }
 
 impl DevelopmentOperation {
@@ -32,6 +35,7 @@ impl DevelopmentOperation {
                 "file path not allowed: a lens module is read from a file path only in \
                  development mode; use inline module bytes instead"
             }
+            Self::P2pManagement => defra_core::P2P_MANAGEMENT_REFUSED,
         }
     }
 }

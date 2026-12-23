@@ -343,6 +343,7 @@ impl AutoCommitMutator {
                 ))
             })?;
             let index_manager = index_manager
+                .over_collection(&collection)
                 .with_vector_caches(self.db.vector_codes())
                 .with_drains(Some(&self.db.owed.requests));
             let stores = WriteStores {
@@ -350,6 +351,7 @@ impl AutoCommitMutator {
                 systemstore: &systemstore,
                 blockstore: &blockstore,
                 headstore: &headstore,
+                staged_downsamples: &[],
             };
             let mut created = Vec::with_capacity(attempt.docs.len());
             let mut persist_budget = workers::Budget::new(16);

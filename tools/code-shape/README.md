@@ -88,6 +88,7 @@ Lifetime outlives bounds, const parameter types, supertraits, and bounds inside
 `macro_rules!` bodies and authored macro arguments are checked. External macro
 expansions and included build-script output under `OUT_DIR` are excluded.
 
-From this directory, `cargo test --locked` builds the lint library and runs
+From this directory, `DYLINT_RUSTFLAGS=-Znext-solver=globally cargo test --locked`
+(the trait solver the lint passes use) builds the lint library and runs
 compiler UI fixtures. The accepted cases and checked-in diagnostics verify
 where the compiler lint does and does not report a violation.
