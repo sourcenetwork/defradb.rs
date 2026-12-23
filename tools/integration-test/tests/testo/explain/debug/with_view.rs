@@ -54,7 +54,9 @@ fn debug_explain_request_with_view() {
                                 "selectTopNode": {
                                     "selectNode": {
                                         "viewNode": {
-                                            "selectTopNode": { "selectNode": { "scanNode": {} } },
+                                            "selectTopNode": {
+                                                "orderNode": { "selectNode": { "scanNode": {} } },
+                                            },
                                         },
                                     },
                                 },
