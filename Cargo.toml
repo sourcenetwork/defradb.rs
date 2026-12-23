@@ -83,8 +83,8 @@ await_holding_lock = "warn"
 await_holding_refcell_ref = "warn"
 
 [workspace.dependencies]
-# Keep the codec identical to Vera during the 0.3 preview. Switch both to
-# the compatible upstream release before promoting this branch to main.
+# Keep the codec identical to the one Vera builds with. Both move to an
+# upstream release together (#4731).
 commonware-codec = { git = "https://github.com/sourcenetwork/commonware", rev = "d7c10151c65983d46c7fb1214f21819fcdf20b30" }
 
 defra-p2p-adapter = { path = "crates/surfaces/p2p-adapter", default-features = false }
@@ -220,8 +220,10 @@ proptest = "1.11.0"
 criterion = { version = "0.8", features = ["async"] }
 
 # Query acceleration engine
-sagax = { version = "0.1.1", default-features = false }
-sagax-jit = { version = "0.1.1", default-features = false }
+# The cache close API this needs (#4109) lives in sourcenetwork/sagax#19, pinned here at
+# 09bbeb3; switch to the published sagax 0.1.2 before merge.
+sagax = { git = "https://github.com/sourcenetwork/sagax", rev = "09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38", default-features = false }
+sagax-jit = { git = "https://github.com/sourcenetwork/sagax", rev = "09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38", default-features = false }
 
 # Synchronization (non-poisoning locks)
 

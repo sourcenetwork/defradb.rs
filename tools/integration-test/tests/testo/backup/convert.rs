@@ -871,9 +871,14 @@ fn a_store_whose_documents_break_a_unique_index_is_refused() {
             "the refusal does not name {want}: {refusal}"
         );
     }
+    // A regenerated fixture's docID can hold `bae-` inside its UUID, so the
+    // refusal's words are parsed rather than searched.
+    let doc_ids = refusal
+        .split_whitespace()
+        .filter(|word| document::DocID::from_string(word).is_ok())
+        .count();
     assert_eq!(
-        refusal.matches("bae-").count(),
-        2,
+        doc_ids, 2,
         "the refusal does not name both documents: {refusal}"
     );
     // That the converter gives this refusal for the archived store, and writes
