@@ -49,18 +49,21 @@ impl Op for PatchCollection {
         if !self.r#async {
             return self.run_now(state);
         }
-        self.spawn(state, |action, state| action.run_now(state));
+        self.spawn(state, |action, state| action.run_now(state))?;
         Ok(json!({}))
     }
 }
 
 impl PatchCollection {
     /// Runs the patch on its own thread, leaving its result for the `Await`.
-    fn spawn<F>(&self, state: &State, run: F)
+    /// Fails at once, as the sync patch would, on arguments no client supports,
+    /// and while an earlier async patch has not been awaited.
+    fn spawn<F>(&self, state: &State, run: F) -> crate::Result<()>
     where
         F: Fn(&Self, &State) -> crate::Result<Value> + Send + 'static,
     {
-        let outcome = state.pending_patch.start();
+        self.check_arguments()?;
+        let outcome = state.pending_patch.start()?;
         let action = self.clone();
         let child = state.clone();
         std::thread::spawn(move || {
@@ -70,6 +73,7 @@ impl PatchCollection {
             drop(child);
             let _ = outcome.set(result);
         });
+        Ok(())
     }
 
     /// The patch, in-process, once the thread an `async` patch started runs it.
@@ -146,7 +150,7 @@ impl HttpRun for PatchCollection {
             if !action.r#async {
                 return action.run_http_now(state);
             }
-            action.spawn(state, Self::run_http_now);
+            action.spawn(state, Self::run_http_now)?;
             Ok(json!({}))
         });
     }
@@ -183,6 +187,7 @@ mod tests {
     use super::*;
     use crate::client_type::ClientType;
     use crate::nodes::NodeSpec;
+    use crate::scenario::FailureKind;
     use std::sync::Arc;
 
     /// A restart waits for a patch nobody has awaited yet: the thread's clone
@@ -200,10 +205,12 @@ mod tests {
         };
         state.start_node(&name, spec);
         let patched = name.clone();
-        PatchCollection::default().spawn(&state, move |_, child| {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            child.node_on(&patched).map(|_| json!({ "patched": true }))
-        });
+        PatchCollection::default()
+            .spawn(&state, move |_, child| {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                child.node_on(&patched).map(|_| json!({ "patched": true }))
+            })
+            .unwrap();
 
         state.restart_node(&name).unwrap();
 
@@ -212,5 +219,42 @@ mod tests {
             let outcome = state.pending_patch.current().unwrap();
             assert_eq!(outcome.get(), Some(&Ok(json!({ "patched": true }))));
         }
+    }
+
+    /// An argument no client supports fails as unsupported, not as a patch
+    /// error an `expectedError` could match, and starts no patch.
+    #[test]
+    fn an_async_patch_with_an_unsupported_argument_fails_as_unsupported() {
+        let state = State::default();
+        let action = PatchCollection {
+            collection: Some("User".into()),
+            r#async: true,
+            ..Default::default()
+        };
+        let failure = action.spawn(&state, |_, _| Ok(json!({}))).unwrap_err();
+        assert_eq!(failure.failure_kind(), FailureKind::Unsupported);
+        assert!(state.pending_patch.current().is_none());
+    }
+
+    /// A second async patch is refused until the first is awaited, and the
+    /// first one's result stays readable.
+    #[test]
+    fn a_second_async_patch_is_refused_until_the_first_is_awaited() {
+        let state = State::default();
+        let action = PatchCollection::default();
+        action
+            .spawn(&state, |_, _| {
+                Err(Failure::operation("first failed".into()))
+            })
+            .unwrap();
+        assert!(state.pending_patch.wait());
+
+        let failure = action.spawn(&state, |_, _| Ok(json!({}))).unwrap_err();
+        assert_eq!(failure.failure_kind(), FailureKind::Operation);
+        let first = state.pending_patch.current().unwrap();
+        assert_eq!(first.get(), Some(&Err("first failed".to_owned())));
+
+        state.pending_patch.mark_awaited();
+        action.spawn(&state, |_, _| Ok(json!({}))).unwrap();
     }
 }

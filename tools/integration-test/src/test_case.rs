@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use defra_core::{RequestContext, TxnId};
@@ -82,12 +83,20 @@ impl Txns {
 /// is a message, because the failure itself is not cloneable.
 pub type PatchOutcome = Arc<regolith::sync::OnceCell<Result<Value, String>>>;
 
-/// The async patch a test started, kept after its `Await` so a retried or
-/// polled `Await` reads the same result. Shared by every clone of the state; a
+/// The async patch a test started: its result cell, and whether an `Await` has
+/// read it. Kept after its `Await` so a retried or polled `Await` reads the same
+/// result.
+#[derive(Clone)]
+struct StartedPatch {
+    outcome: PatchOutcome,
+    awaited: Arc<AtomicBool>,
+}
+
+/// The latest async patch a test started. Shared by every clone of the state; a
 /// one-slot handoff, because a thread's handle cannot be joined through a clone
 /// of the state.
 #[derive(Clone, Default)]
-pub struct PendingPatch(Arc<Atom<Option<PatchOutcome>>>);
+pub struct PendingPatch(Arc<Atom<Option<StartedPatch>>>);
 
 impl PendingPatch {
     /// How long to wait for a patch to finish before giving up.
@@ -95,16 +104,42 @@ impl PendingPatch {
     /// How long to sleep between looks at the patch's result.
     const POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
-    /// Makes a fresh cell for the patch about to start, and returns it.
-    pub fn start(&self) -> PatchOutcome {
-        let outcome: PatchOutcome = Arc::new(regolith::sync::OnceCell::new());
-        self.0.store(Some(outcome.clone()));
-        outcome
+    /// Makes a fresh cell for the patch about to start, and returns it; fails,
+    /// leaving the pending patch as it is, while an earlier patch has not been
+    /// awaited, so its result is not lost.
+    pub fn start(&self) -> crate::Result<PatchOutcome> {
+        let started = StartedPatch {
+            outcome: Arc::new(regolith::sync::OnceCell::new()),
+            awaited: Arc::new(AtomicBool::new(false)),
+        };
+        let mut busy = false;
+        self.0.rcu(|current| {
+            busy = current
+                .as_ref()
+                .is_some_and(|patch| !patch.awaited.load(Ordering::Acquire));
+            match busy {
+                true => current.clone(),
+                false => Some(started.clone()),
+            }
+        });
+        match busy {
+            true => Err(Failure::operation(
+                "an async patch is still pending: Await it before starting another".to_owned(),
+            )),
+            false => Ok(started.outcome),
+        }
+    }
+
+    /// Records that an `Await` has read the latest patch's result.
+    pub fn mark_awaited(&self) {
+        if let Some(patch) = self.0.load_clone() {
+            patch.awaited.store(true, Ordering::Release);
+        }
     }
 
     /// The outcome of the latest async patch, if the test started one.
     pub fn current(&self) -> Option<PatchOutcome> {
-        self.0.load_clone()
+        self.0.load_clone().map(|patch| patch.outcome)
     }
 
     /// Waits until the latest async patch has finished, returning whether it

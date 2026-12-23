@@ -38,6 +38,7 @@ impl Op for Await {
                 "the async patch did not finish within 60 s".to_owned(),
             ));
         }
+        state.pending_patch.mark_awaited();
         match outcome.get().expect("the patch's result") {
             Ok(value) => Ok(value.clone()),
             Err(message) => Err(Failure::operation(message.clone())),
