@@ -62,42 +62,50 @@ impl NacManager {
     async fn toggle_as(&self, caller: &NacCaller, toggle: Toggle) -> crate::Result<()> {
         let asked = caller.clone();
         let written = self
-            .in_write(move |manager| {
-                let caller = asked.clone();
-                async move { manager.decide_toggle(&caller, toggle).await }
-            })
+            .in_write_and(
+                move |manager| {
+                    let caller = asked.clone();
+                    async move { manager.decide_toggle(&caller, toggle).await }
+                },
+                |went_off| Some(*went_off),
+            )
             .await?;
         match written {
-            Some(()) => Ok(()),
-            None => Ok(self.decide_toggle(caller, toggle).await?),
+            Some(_) => Ok(()),
+            None => {
+                let went_off = self.decide_toggle(caller, toggle).await?;
+                self.tell(went_off);
+                Ok(())
+            }
         }
     }
 
     /// The checks in Go's order, then the write, all on this manager's
     /// store.
-    async fn decide_toggle(&self, caller: &NacCaller, toggle: Toggle) -> crate::Result<()> {
+    async fn decide_toggle(&self, caller: &NacCaller, toggle: Toggle) -> crate::Result<bool> {
         let status = self.nac.status().await;
         caller.served_while(status)?;
         if status == NacStatus::NotConfigured {
             return Err(Error::NotConfigured.into());
         }
-        let written = match toggle {
+        let (written, went_off) = match toggle {
             Toggle::Disable => {
                 if status == NacStatus::DisabledTemporarily {
                     return Err(Error::AlreadyDisabled.into());
                 }
                 self.require(caller, NodePermission::NacDisable).await?;
-                self.nac.disable().await
+                (self.nac.disable().await, true)
             }
             Toggle::ReEnable => {
                 self.require(caller, NodePermission::NacReEnable).await?;
                 if status == NacStatus::Enabled {
                     return Err(Error::AlreadyEnabled.into());
                 }
-                self.nac.re_enable().await
+                (self.nac.re_enable().await, false)
             }
         };
-        Ok(written.map_err(|error| Error::Acp(error.to_string()))?)
+        written.map_err(|error| Error::Acp(error.to_string()))?;
+        Ok(went_off)
     }
 
     /// Go's `checkNodeAccess` for `permission`: the node's own identity

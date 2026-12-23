@@ -1035,6 +1035,12 @@ impl DB {
         self.nac_manager.get().cloned()
     }
 
+    /// News of committed changes to node access control, when its manager can
+    /// watch.
+    pub fn nac_watch(&self) -> Option<crate::nac::NacWatch> {
+        self.nac_manager()?.watch()
+    }
+
     /// Park the KMS durable blockstore on the DB so its owning `Arc` shares the
     /// DB's lifetime (and block cache) without forming a lock-pinning cycle
     /// (#976). First call wins. Returns the stored handle (the just-set one, or

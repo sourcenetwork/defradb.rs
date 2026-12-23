@@ -41,6 +41,7 @@ pub struct CallPeer {
     pub expected_error: Option<String>,
     /// The rest of the peer's refusal, checked with `expected_error`: the
     /// `status` its HTTP API answers with, the `code` and the write `outcome`.
+    /// An array names the values a field may have.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_refusal: Value,
     #[serde(flatten)]
@@ -75,7 +76,13 @@ impl CallPeer {
                 }),
                 other => json!(other.to_string()),
             };
-            if got != self.expected_refusal {
+            let expected = self.expected_refusal.as_object();
+            if !expected.is_some_and(|fields| {
+                fields.iter().all(|(key, value)| match value.as_array() {
+                    Some(either) => either.contains(&got[key]),
+                    None => got[key] == *value,
+                })
+            }) {
                 return Failure::operation(format!(
                     "refused with {got}, not {}",
                     self.expected_refusal
@@ -84,29 +91,42 @@ impl CallPeer {
         }
         failed(error)
     }
+}
 
-    fn address(&self, state: &State, node: &str) -> crate::Result<String> {
-        match addresses_of(state, &[node]) {
-            Ok(addresses) => addresses.into_iter().next(),
-            Err(error) => match state.peer_addresses.get(node) {
-                Some(known) => Some(known.clone()),
-                None => return Err(error),
-            },
+fn address(state: &State, node: &str) -> crate::Result<String> {
+    match addresses_of(state, &[node]) {
+        Ok(addresses) => addresses.into_iter().next(),
+        Err(error) => match state.peer_addresses.get(node) {
+            Some(known) => Some(known.clone()),
+            None => return Err(error),
+        },
+    }
+    .ok_or_else(|| Failure::operation(format!("{node} has no P2P address")))
+}
+
+/// The client of `target`'s node API that the node `common` names, as the
+/// client identity of `common`: its token names `audience`, which is `target`
+/// unless another node is given. Without an identity the client has no token.
+pub(super) fn peer_client(
+    state: &State,
+    common: &Common,
+    action: &str,
+    target: &str,
+    audience: Option<&str>,
+) -> crate::Result<defra_p2p_adapter::rpc::RpcClient> {
+    let token = match common.client_identity(action)? {
+        None => None,
+        Some(identity) => {
+            let (peer, _) =
+                defra_pinc::parse_public_peer_addr(&address(state, audience.unwrap_or(target))?)
+                    .map_err(failed)?;
+            Some(mint_manage_token(&private_key_hex(identity), &peer.to_string()).map_err(failed)?)
         }
-        .ok_or_else(|| Failure::operation(format!("{node} has no P2P address")))
-    }
-
-    fn token(&self, state: &State) -> crate::Result<Option<String>> {
-        let Some(identity) = self.common.client_identity(Self::name())? else {
-            return Ok(None);
-        };
-        let audience = self.token_for.as_deref().unwrap_or(&self.target);
-        let address = self.address(state, audience)?;
-        let (peer, _) = defra_pinc::parse_public_peer_addr(&address).map_err(failed)?;
-        mint_manage_token(&private_key_hex(identity), &peer.to_string())
-            .map(Some)
-            .map_err(failed)
-    }
+    };
+    state
+        .node_on(common.node())?
+        .peer_client(&address(state, target)?, token)
+        .map_err(failed)
 }
 
 impl Op for CallPeer {
@@ -125,7 +145,7 @@ impl Op for CallPeer {
     /// Keeps the address of the target, so a call can be sent to it after the
     /// test stopped it.
     fn run_mut(&self, state: &mut State) -> crate::Result<Value> {
-        let address = self.address(state, &self.target)?;
+        let address = address(state, &self.target)?;
         state.peer_addresses.insert(self.target.clone(), address);
         let data = self.run(state)?;
         if !self.expected_refusal.is_null() {
@@ -135,10 +155,13 @@ impl Op for CallPeer {
     }
 
     fn run(&self, state: &State) -> crate::Result<Value> {
-        let node = state.node_on(self.common.node())?;
-        let client = node
-            .peer_client(&self.address(state, &self.target)?, self.token(state)?)
-            .map_err(failed)?;
+        let client = peer_client(
+            state,
+            &self.common,
+            Self::name(),
+            &self.target,
+            self.token_for.as_deref(),
+        )?;
         let txn = match self.txn {
             Some(index) => Some(
                 state

@@ -96,7 +96,7 @@
 \*   crates/database/kms/src/nac_dac_policy.rs      Delegation::covers (the delegation's collection against the block's)
 \*   crates/surfaces/p2p-adapter/src/read_gate.rs    DbBlockReadGate::may_read, DbBlockClassifier::classify (chunk block serving)
 \*   crates/database/db/src/block/verify.rs          load_authorized_block_signature (the chunk branch)
-\*   crates/surfaces/http/src/handlers/events.rs     can_observe_document_event (an unknown collection's event)
+\*   crates/database/db/src/stream/delivery/visibility.rs can_observe_document_event (an unknown collection's event)
 \*   crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info (rows_rejected_above_the_scan: no route under read rules)
 \*   crates/engine/query/src/plan/chunk_similarity/widen.rs Widening::run (nearest first, widening)
 \*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, Found::take (the checks per

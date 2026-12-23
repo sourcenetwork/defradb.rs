@@ -15,7 +15,8 @@ use regolith::sync::{Atom, Event};
 use serde_bytes::ByteBuf;
 
 use super::dispatch::{Begun, RpcService};
-use super::frame::{self, Call, Failure, FrameError, Reply, CHUNK};
+use super::frame::{self, Call, Failure, FrameError, Operation, Reply, CHUNK};
+use super::stream::Streams;
 use query::txn::WriteOutcome;
 
 /// How long a call has on a node without an HTTP server.
@@ -68,6 +69,24 @@ impl RpcSlot {
         self.0.service.store(Some(Arc::new(service)));
     }
 
+    /// What a stream to serve runs on, which counts as running until the result
+    /// drops; the refusal of a node with no core to run it on otherwise.
+    pub(super) fn admit(&self) -> Result<Admitted<'_>, Failure> {
+        let edge = self.0.calls.edge();
+        let (Some(held), Some(service)) = (edge.hold(), self.0.service.load().clone()) else {
+            let text = match edge.is_closed() {
+                true => SHUTTING_DOWN,
+                false => "node is starting",
+            };
+            return Err(Failure::new(503, text));
+        };
+        Ok(Admitted {
+            edge,
+            service,
+            _held: held,
+        })
+    }
+
     /// Serves no further call, and lets go of the core.
     pub(crate) fn close(&self) {
         self.0.calls.close();
@@ -93,7 +112,7 @@ impl RpcSlot {
     }
 
     /// Runs `call` to its end, or until the node stops it.
-    async fn unless_stopped<F>(&self, call: F)
+    pub(super) async fn unless_stopped<F>(&self, call: F)
     where
         F: Future<Output = ()>,
     {
@@ -101,6 +120,13 @@ impl RpcSlot {
             tracing::debug!("a peer's call was stopped with the node");
         }
     }
+}
+
+/// A stream the slot admitted.
+pub(super) struct Admitted<'slot> {
+    pub(super) edge: &'slot edge::Edge,
+    pub(super) service: Arc<RpcService>,
+    _held: edge::Held,
 }
 
 /// How long a call has on a node whose HTTP requests have `http_timeout`:
@@ -113,43 +139,53 @@ pub fn call_deadline(http_timeout: Option<Duration>) -> Duration {
     }
 }
 
-/// The registration of the call protocol, served by what `slot` holds.
+/// The registrations of the call and stream protocols, served by what `slot`
+/// holds. A stream has the longest deadline: it ends by its caller leaving or
+/// its token expiring.
 pub(crate) fn registrations(slot: &RpcSlot, deadline: Duration) -> Vec<DefraRegistration> {
-    vec![DefraRegistration {
-        protocol: DefraProtocol::Rpc,
-        deadline,
-        handler: Arc::new(Calls(slot.clone())),
-    }]
+    vec![
+        DefraRegistration {
+            protocol: DefraProtocol::Rpc,
+            deadline,
+            handler: Arc::new(Calls(slot.clone())),
+        },
+        DefraRegistration {
+            protocol: DefraProtocol::RpcStream,
+            deadline: MAX_STREAM_DEADLINE,
+            handler: Arc::new(Streams(slot.clone())),
+        },
+    ]
 }
+
+/// What a node that stops answers.
+pub(super) const SHUTTING_DOWN: &str = "node is shutting down";
 
 struct Calls(RpcSlot);
 
 #[async_trait]
 impl StreamHandler for Calls {
     async fn handle(&self, stream: &mut InboundStream) {
-        let slot = &self.0 .0;
-        let running = slot.calls.edge().hold();
-        let service = slot.service.load().clone();
-        let (Some(_running), Some(service)) = (running, service) else {
-            let failure = unavailable(slot.calls.edge().is_closed(), &stream.request);
-            stream.request.release();
-            let _ = write_result(&mut stream.send, Err(failure)).await;
-            return;
+        let admitted = match self.0.admit() {
+            Ok(admitted) => admitted,
+            Err(refusal) => {
+                let failure = unavailable(refusal, &stream.request);
+                stream.request.release();
+                let _ = write_result(&mut stream.send, Err(failure)).await;
+                return;
+            }
         };
-        self.0.unless_stopped(serve(&service, stream)).await;
+        self.0
+            .unless_stopped(serve(&admitted.service, stream))
+            .await;
     }
 }
 
-/// The answer of a node that has no core to run the call on, which nothing ran.
-fn unavailable(stopping: bool, body: &[u8]) -> Failure {
-    let text = match stopping {
-        true => "node is shutting down",
-        false => "node is starting",
-    };
-    let wrote = Call::decode(body).is_ok_and(|call| call.operation.may_write());
+/// `refusal` as the answer to the call `body` holds, which nothing ran.
+fn unavailable(refusal: Failure, body: &[u8]) -> Failure {
+    let wrote = Call::<Operation>::decode(body).is_ok_and(|call| call.operation.may_write());
     Failure {
         outcome: wrote.then_some(WriteOutcome::Aborted),
-        ..Failure::new(503, text)
+        ..refusal
     }
 }
 
@@ -172,7 +208,7 @@ async fn serve(service: &RpcService, stream: &mut InboundStream) {
 
 /// Writes a whole answer and ends the stream. A result too large for one piece
 /// is sent in several, and only its end makes it whole.
-async fn write_result(
+pub(super) async fn write_result(
     send: &mut ProtocolSendStream,
     result: Result<Vec<u8>, Failure>,
 ) -> Result<(), FrameError> {

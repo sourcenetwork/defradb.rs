@@ -2,6 +2,7 @@
 
 use std::future::Future;
 
+use acp::nac::NodePermission;
 use futures::Stream;
 use serde_json::{json, Value};
 
@@ -9,16 +10,16 @@ use super::{DeliveryFrame, EventVisibility};
 use crate::stream::{next_unless_closing, unless_closing};
 
 /// Deliver `subscription`'s events as JSON `{"name": …, "data": …}`, one
-/// [`DeliveryFrame::Data`] each, after [`DeliveryFrame::Ready`]. A document
-/// event the subscriber may not observe (`visibility` decides) is skipped, and
-/// a replicator report keeps its details only when `replicators_visible`.
-/// `closing` completes the stream at once, also while a visibility check is
-/// pending.
+/// [`DeliveryFrame::Data`] each, after [`DeliveryFrame::Ready`]. Each event is
+/// checked against the subscriber's node permissions and, for a document
+/// event, whether the subscriber may observe the document (`visibility`
+/// decides); an event the subscriber may not see is skipped. A replicator
+/// report keeps its details only when `replicator_details_visible`. `closing`
+/// completes the stream at once, also while a visibility check is pending.
 pub fn events<V, C>(
     mut subscription: events::Subscription,
     closing: C,
     visibility: V,
-    replicators_visible: bool,
 ) -> impl Stream<Item = DeliveryFrame<Value>>
 where
     V: EventVisibility,
@@ -27,8 +28,22 @@ where
     async_stream::stream! {
         let mut closing = std::pin::pin!(closing);
         yield DeliveryFrame::Ready;
-        while let Some(message) = next_unless_closing(closing.as_mut(), subscription.recv()).await {
+        'deliver: loop {
+            let Some(message) = next_unless_closing(closing.as_mut(), subscription.recv()).await else {
+                break;
+            };
+            macro_rules! visible {
+                ($check:expr) => {
+                    match unless_closing(closing.as_mut(), $check).await {
+                        None => break 'deliver,
+                        Some(visible) => visible,
+                    }
+                };
+            }
             let event = if let Some(data) = message.as_topic_peer_event() {
+                if !visible!(visibility.can_observe_node(NodePermission::P2pPeerInfo)) {
+                    continue;
+                }
                 json!({
                     "name": "topic-peer-event",
                     "data": {
@@ -38,11 +53,12 @@ where
                     }
                 })
             } else if let Some(update) = message.as_update() {
+                if !visible!(visibility.can_observe_node(NodePermission::DocumentRead)) {
+                    continue;
+                }
                 let subject_doc_id = update.subject_doc_id.as_deref().unwrap_or(&update.doc_id);
-                match unless_closing(closing.as_mut(), visibility.can_observe(&update.collection_id, subject_doc_id)).await {
-                    None => break,
-                    Some(false) => continue,
-                    Some(true) => {}
+                if !visible!(visibility.can_observe(&update.collection_id, subject_doc_id)) {
+                    continue;
                 }
                 json!({
                     "name": "update",
@@ -54,11 +70,12 @@ where
                     }
                 })
             } else if let Some(data) = message.as_merge_complete() {
+                if !visible!(visibility.can_observe_node(NodePermission::DocumentRead)) {
+                    continue;
+                }
                 let subject_doc_id = data.subject_doc_id.as_deref().unwrap_or(&data.doc_id);
-                match unless_closing(closing.as_mut(), visibility.can_observe(&data.collection_id, subject_doc_id)).await {
-                    None => break,
-                    Some(false) => continue,
-                    Some(true) => {}
+                if !visible!(visibility.can_observe(&data.collection_id, subject_doc_id)) {
+                    continue;
                 }
                 json!({
                     "name": "merge-complete",
@@ -70,6 +87,9 @@ where
                     }
                 })
             } else if let Some(data) = message.as_acp_height_advanced() {
+                if !visible!(visibility.can_observe_node(NodePermission::DacStatus)) {
+                    continue;
+                }
                 json!({
                     "name": "acp-height-advanced",
                     "data": {
@@ -78,6 +98,9 @@ where
                     }
                 })
             } else if let Some(data) = message.as_acp_cache_invalidated() {
+                if !visible!(visibility.can_observe_node(NodePermission::DacStatus)) {
+                    continue;
+                }
                 json!({
                     "name": "acp-cache-invalidated",
                     "data": {
@@ -88,11 +111,15 @@ where
                     }
                 })
             } else if let Some(data) = message.as_acp_takeover_reconciled() {
+                if !visible!(visibility.can_observe_node(NodePermission::DacStatus)) {
+                    continue;
+                }
                 takeover_reconciled(data)
             } else if message.name == events::EventName::ReplicatorCompleted {
+                let allow_details = visible!(visibility.replicator_details_visible());
                 let data = message
                     .as_replicator_completed()
-                    .filter(|_| replicators_visible)
+                    .filter(|_| allow_details)
                     .map_or_else(
                         || json!({}),
                         |data| json!({
