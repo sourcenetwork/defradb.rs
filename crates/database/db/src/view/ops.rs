@@ -90,16 +90,17 @@ impl crate::database::DB {
         options: CollectionSelector,
     ) -> Result<()> {
         let targets = self.select_refresh_targets(context, &options).await?;
+        let ids: Vec<String> = targets
+            .iter()
+            .map(|view| view.collection_id.clone())
+            .collect();
+        let marks = self.mark_view_switches(&ids);
         self.build_views(
             context.cloned(),
             targets.iter().map(super::builds::BuildAsk::of).collect(),
         )
         .await?;
-        let ids: Vec<String> = targets
-            .iter()
-            .map(|view| view.collection_id.clone())
-            .collect();
-        self.wait_view_switches(&ids).await
+        self.wait_view_switches(&ids, &marks).await
     }
 
     /// The views a refresh rebuilds, checked against the caller's

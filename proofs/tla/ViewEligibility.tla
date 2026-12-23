@@ -86,7 +86,10 @@
 \*   crates/database/db/src/view/sync_eligibility.rs DB::view_sync_refusal, DB::observe_view_sync
 \*   crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs refuse_unsyncable_views,
 \*                                                  refuse_unsyncable_view_pull (the add and
-\*                                                  SyncDocuments refusals)
+\*                                                  SyncDocuments refusals), without_unsyncable_views
+\*                                                  (a replicator set for every collection leaves out
+\*                                                  each view a named add would refuse, so it is never
+\*                                                  sent there; the send check still guards every send)
 \*   crates/database/views/src/sync/maintained.rs  taking_generations, maintained_here (HeldBack:
 \*                                                  only a switch's generation, and the output a
 \*                                                  switch is replacing, takes other nodes' versions;

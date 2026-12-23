@@ -483,12 +483,13 @@ impl crate::database::DB {
             if target_schema.query.is_some() {
                 views::generation::activate(
                     &txn.headstore()?,
-                    &txn.datastore()?,
                     target_schema.root_id,
                     version_id,
                     target_schema.view_storage,
                 )
                 .await?;
+                self.sweep_view_generations_on_commit(&txn.datastore()?)
+                    .await?;
             }
             target_schema.is_active = true;
 

@@ -6,7 +6,6 @@
 //! transactional semantics.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use document::Document;
 use query::doc_stream::DocStream;
 use query::runner::{DocFetcher, FetchByIdsResult};
@@ -505,27 +504,6 @@ impl DocFetcher for AutoCommitFetcher {
             })
     }
 
-    async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
-        let txn = self.db.new_txn(true).await.map_err(|e| {
-            query::error::QueryError::execution(format!("failed to create txn: {}", e))
-        })?;
-
-        let datastore = txn.datastore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get datastore: {}", e))
-        })?;
-        let headstore = txn.headstore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get headstore: {}", e))
-        })?;
-
-        let items = views::read_cache_items(&headstore, &datastore, collection_id)
-            .await
-            .map_err(Into::into);
-
-        // Clean up transaction
-        let _ = txn.discard();
-        items
-    }
-
     async fn open_view_cache_stream(
         &self,
         collection_id: u32,
@@ -660,6 +638,12 @@ impl Drop for AutoCommitDocStream {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocStream for AutoCommitDocStream {
+    fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
+        if let Some(inner) = self.inner.as_mut() {
+            inner.set_projection(projection);
+        }
+    }
+
     fn index_fetches(&self) -> u64 {
         self.inner
             .as_ref()

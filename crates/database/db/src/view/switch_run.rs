@@ -13,6 +13,7 @@ use schema::CollectionVersion;
 use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey};
 use views::generation::{running_switch, switch_abandoned, GenerationRecord};
+use views::switch_wait::SwitchMark;
 use views::sync::PullTarget;
 
 use super::pull::LocalTree;
@@ -214,7 +215,6 @@ impl DB {
             Box::pin(async move {
                 let completed = views::generation::complete_switch(
                     &txn.headstore()?,
-                    &txn.datastore()?,
                     switch.view,
                     switch.generation,
                 )
@@ -222,6 +222,8 @@ impl DB {
                 if !completed {
                     return Ok::<_, Error>(false);
                 }
+                db.sweep_view_generations_on_commit(&txn.datastore()?)
+                    .await?;
                 delete_refresh_records(&txn.systemstore()?, &switch.collection_id).await?;
                 db.publish_switch_action(
                     txn,
@@ -266,8 +268,9 @@ impl DB {
     }
 
     /// Ends the waits on switches that no longer run: a refresh waiting on
-    /// one fails with why it was abandoned, unless a rebuild of the same
-    /// definition replaced it and completed, which it returns from
+    /// one fails with why it was abandoned, unless the switch completed, or a
+    /// rebuild of the same definition replaced it and completed, which it
+    /// returns from
     /// (`defra.view.sync.view_only.second_activation`,
     /// `defra.view.sync.view_only.role`).
     pub(crate) async fn settle_view_switches(&self) {
@@ -279,7 +282,11 @@ impl DB {
             }
         };
         for view in views.iter().filter(|view| view.query.is_some()) {
-            let Some(wait) = self.view_switches.running(&view.collection_id) else {
+            let Some(wait) = self
+                .view_switches
+                .running(&view.collection_id)
+                .filter(|wait| !wait.ended())
+            else {
                 continue;
             };
             let record = match self.view_record(view.root_id).await {
@@ -295,7 +302,11 @@ impl DB {
                         && serving.version_id == wait.definition()
                         && !record.truncated
                 });
-            let outcome = if rebuilt {
+            let completed = record
+                .serving
+                .as_ref()
+                .is_some_and(|serving| serving.id == wait.generation());
+            let outcome = if rebuilt || completed {
                 Ok(())
             } else {
                 match switch_abandoned(&record, &view.name, wait.generation()) {
@@ -308,13 +319,26 @@ impl DB {
         }
     }
 
+    /// What the switches of the views `ids` look like before a refresh
+    /// starts or joins any, so [`Self::wait_view_switches`] waits only on
+    /// the switches the refresh met.
+    pub(crate) fn mark_view_switches(&self, ids: &[String]) -> Vec<SwitchMark> {
+        ids.iter().map(|id| self.view_switches.mark(id)).collect()
+    }
+
     /// Waits for the switches the views `ids` run, if any, to end: a
     /// refresh on a view-only peer returns once its full pull completes
-    /// (`defra.view.sync.view_only.refresh`).
-    pub(crate) async fn wait_view_switches(&self, ids: &[String]) -> Result<()> {
+    /// (`defra.view.sync.view_only.refresh`). `marks` are the views' switches
+    /// before the refresh: one that had ended then is not waited on, and one
+    /// that ended since returns its outcome at once.
+    pub(crate) async fn wait_view_switches(
+        &self,
+        ids: &[String],
+        marks: &[SwitchMark],
+    ) -> Result<()> {
         self.settle_view_switches().await;
-        for id in ids {
-            if let Some(wait) = self.view_switches.running(id) {
+        for (id, mark) in ids.iter().zip(marks) {
+            if let Some(wait) = self.view_switches.waited_on(id, *mark) {
                 wait.outcome()
                     .await
                     .map_err(|error| Error::Other(error.to_string()))?;

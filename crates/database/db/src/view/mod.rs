@@ -13,6 +13,7 @@ mod paged;
 mod pull;
 mod push;
 mod staging;
+pub(crate) mod sweep;
 mod switch;
 mod switch_run;
 mod sync_eligibility;
