@@ -16,7 +16,8 @@ impl DefraClient {
     /// Every block the node stores of `docId` in `collection`, each with its
     /// parents, pin, signer, verdict and the reason for it, then the blocks
     /// of it the node holds back: `{docID, exists, finalCreate, owner,
-    /// blocks, heldBack}`.
+    /// holders, frozen, blocks, heldBack}`. `frozen` says the node's own
+    /// identity does not hold `share` on a document whose create counts.
     #[wasm_bindgen(js_name = documentBlocks)]
     pub async fn document_blocks(&self, collection: &str, doc_id: &str) -> Result<JsValue> {
         let db = self.ensure_open()?;

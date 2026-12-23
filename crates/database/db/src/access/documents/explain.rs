@@ -27,6 +27,10 @@ pub struct DocumentExplained {
     pub owner: Option<String>,
     /// Who holds `read`, `share` and `decrypt` on it in the whole log.
     pub holders: Holders,
+    /// Its create counts and this node's own identity does not hold `share`
+    /// on it: nobody whose log agrees sends it more of the document, so the
+    /// copy is no longer maintained. Worked out each time, never stored.
+    pub frozen: bool,
     pub blocks: Vec<BlockExplained>,
 }
 
@@ -107,9 +111,15 @@ where
         let txn = self.new_txn(true).await?;
         let systemstore = txn.systemstore()?;
         let blockstore = txn.blockstore()?;
-        let explained = explain(&Stores::of(&systemstore), policy_id, doc_id)
-            .await
-            .map_err(|e| crate::Error::Other(e.to_string()))?;
+        let node = self.node_did().map(|did| did.to_string());
+        let explained = explain(
+            &Stores::of(&systemstore),
+            policy_id,
+            doc_id,
+            node.as_deref(),
+        )
+        .await
+        .map_err(|e| crate::Error::Other(e.to_string()))?;
         let mut explained = explained;
         for block in &mut explained.blocks {
             let Ok(cid) = block.cid.parse::<Cid>() else {
@@ -127,7 +137,13 @@ where
     }
 }
 
-async fn explain(stores: &Stores, policy_id: &str, doc_id: &str) -> Result<DocumentExplained> {
+/// `node` is this node's DID, `None` when it has no identity.
+async fn explain(
+    stores: &Stores,
+    policy_id: &str,
+    doc_id: &str,
+    node: Option<&str>,
+) -> Result<DocumentExplained> {
     let (judgement, cached, records) = judgement_of(stores, policy_id, doc_id).await?;
     let state = &cached.state;
     let object = doc_id.to_owned();
@@ -247,6 +263,13 @@ async fn explain(stores: &Stores, policy_id: &str, doc_id: &str) -> Result<Docum
         blocks.push(block);
     }
     let holders = |permission: &str| state.holders(&object, permission).unwrap_or_default();
+    let shared_here = state
+        .holds_permission(
+            &object,
+            &node.unwrap_or(super::share::EVERYONE).to_owned(),
+            SHARE,
+        )
+        .unwrap_or(false);
     Ok(DocumentExplained {
         doc_id: doc_id.to_owned(),
         exists: judgement.exists,
@@ -257,6 +280,7 @@ async fn explain(stores: &Stores, policy_id: &str, doc_id: &str) -> Result<Docum
             share: holders(SHARE),
             decrypt: holders(DECRYPT),
         },
+        frozen: judgement.exists && !shared_here,
         blocks,
     })
 }

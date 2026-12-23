@@ -11,7 +11,7 @@ use crate::database::DB;
 
 /// The actor that stands for an identity no peer proved: it holds what a
 /// grant to everyone gives.
-const EVERYONE: &str = "*";
+pub(super) const EVERYONE: &str = "*";
 
 impl<S> DB<S>
 where

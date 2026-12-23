@@ -390,8 +390,9 @@ impl Action for ObserveAccessWaits {
 /// In process only: the blocks a node holds of a document under a policy,
 /// each as `{"CID", "state", "stamp"}` in CID order (`state` is `valid`,
 /// `void`, `refused` or `waiting`), how many are refused, and the DIDs
-/// holding `read`, `share` and `decrypt` on it in the node's log, as
-/// `{"blocks": [...], "refused": n, "holders": {"read", "share", "decrypt"}}`.
+/// holding `read`, `share` and `decrypt` on it in the node's log, and
+/// whether the node shows its copy as frozen, as `{"blocks": [...],
+/// "refused": n, "holders": {"read", "share", "decrypt"}, "frozen": bool}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObserveDocumentBlocks {
@@ -450,6 +451,7 @@ impl Op for ObserveDocumentBlocks {
                 "share": holders.share,
                 "decrypt": holders.decrypt,
             },
+            "frozen": explained.frozen,
         }))
     }
 }

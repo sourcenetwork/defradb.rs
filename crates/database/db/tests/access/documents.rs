@@ -558,6 +558,70 @@ fn explain_names_who_reads_shares_and_decrypts() {
     .unwrap()
 }
 
+/// A node whose own identity does not hold `share` on a document whose
+/// create counts shows its copy as frozen: worked out from the log on each
+/// read, so a grant thaws it and a revocation freezes it again. A document
+/// whose create does not count is not frozen.
+#[test]
+#[mantra_macros::req_test("defra.acp.exchange.frozen")]
+#[mantra_macros::req_test("defra.wasm.acp.inspect")]
+fn explain_shows_a_copy_the_node_may_not_hold_as_frozen() {
+    workers::block_on(async {
+        let identity =
+            identity::RawIdentity::from_bytes(crypto::KeyType::Secp256k1, &[3; 32]).unwrap();
+        let peer = peer_on(node_with(db::DbOptions::default().with_node_identity(identity)).await);
+        let node = &peer.node;
+        let frozen = |doc: String| async move {
+            node.db
+                .explain_document(&node.policy, &doc)
+                .await
+                .unwrap()
+                .frozen
+        };
+        let (first, first_bytes) = peer.block(1, "created", 1, &[], None).await;
+        let doc = db::block::builder::derive_doc_id(&first);
+        assert!(peer.merge(&first, &first_bytes, &doc, 1).await.is_merged());
+        assert!(!frozen(doc.clone()).await, "no create counts: not frozen");
+
+        let (c, created) = op(
+            node,
+            1,
+            ActionBody::Create(CreateBody {
+                object: doc.clone(),
+                collection: node.collection.clone(),
+                links: vec![],
+            }),
+            &[],
+        );
+        let reader = TupleBody {
+            object: doc.clone(),
+            relation: "reader".to_owned(),
+            subject: SubjectBody::Actor(did(3)),
+        };
+        let (g, granted) = op(node, 1, ActionBody::Grant(reader.clone()), &[c]);
+        let (_, revoked) = op(node, 1, ActionBody::Revoke(reader), &[g]);
+        node.db
+            .receive_relationship_operations(&node.policy, vec![created])
+            .await
+            .unwrap();
+        assert!(frozen(doc.clone()).await, "the node holds no share");
+        node.db
+            .receive_relationship_operations(&node.policy, vec![granted])
+            .await
+            .unwrap();
+        assert!(!frozen(doc.clone()).await, "a reader's node holds share");
+        node.db
+            .receive_relationship_operations(&node.policy, vec![revoked])
+            .await
+            .unwrap();
+        assert!(
+            frozen(doc.clone()).await,
+            "a revoked reader's node holds none"
+        );
+    })
+    .unwrap()
+}
+
 /// A block refused for its author's standing is kept apart: listed as
 /// refused, never counting, no head, and sent with the document. Taking it
 /// in again is skipped as already merged and changes nothing. A refusal no
