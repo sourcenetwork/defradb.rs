@@ -25,11 +25,20 @@ pub const VIEW_GROUP_TAG: &[u8] = b"/defra/view-group/1";
 /// (`ViewSyncMessages`' `pageOf` budget).
 pub const VIEW_GROUP_PAGE_BUDGET: usize = 1024 * 1024;
 
+/// The largest view item block a page carries, alone when it passes the
+/// budget: the message limit document sync works under
+/// (`ViewSyncMessages`' `maxBlockBytes`). A responder refuses to send a
+/// larger one.
+pub const MAX_VIEW_GROUP_ITEM: usize = defra_pinc::services::MAX_MESSAGE_SIZE;
+
 /// The largest request: a view reference, a grouping ID and a header CID.
 const MAX_VIEW_GROUP_REQUEST: usize = 16 * 1024;
 
-/// The largest reply: a page, whose first item may pass the budget alone.
-const MAX_VIEW_GROUP_REPLY: usize = 4 * VIEW_GROUP_PAGE_BUDGET;
+/// The largest reply: a page within the budget, with room for the CIDs and
+/// lengths of its many small items, or a lone item of up to
+/// [`MAX_VIEW_GROUP_ITEM`] with its CID, the header CID and the signer's
+/// fields (`ViewSyncMessages`' `maxGroupReply`).
+const MAX_VIEW_GROUP_REPLY: usize = MAX_VIEW_GROUP_ITEM + 4 * VIEW_GROUP_PAGE_BUDGET;
 
 /// How long one page's exchange takes at most.
 const VIEW_GROUP_DEADLINE: Duration = Duration::from_secs(60);
@@ -100,6 +109,17 @@ impl ViewGroupHandler {
                 .await
         })
         .await??;
+        if let Some((cid, block)) = page.as_ref().and_then(|page| {
+            page.items
+                .iter()
+                .find(|(_, block)| block.len() > MAX_VIEW_GROUP_ITEM)
+        }) {
+            return Err(P2PError::transport(format!(
+                "view item {cid} is {} bytes; a group fetch carries one of at most \
+                 {MAX_VIEW_GROUP_ITEM} bytes",
+                block.len()
+            )));
+        }
         Ok(page.map(|page| ViewGroupPage {
             header: page.header,
             items: page.items,
