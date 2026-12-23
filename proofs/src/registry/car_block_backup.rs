@@ -233,4 +233,22 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/backup/relations.rs a_circular_pair_is_described_the_same_after_an_empty_node_import, a_one_to_many_is_described_the_same_after_an_empty_node_import, a_patched_one_to_many_is_described_the_same_after_an_empty_node_import, a_patched_self_reference_is_described_the_same_after_an_empty_node_import, a_primary_array_relation_round_trips_as_a_list, an_import_into_a_node_that_declared_the_sdl_leaves_it_as_it_served; tools/integration-test/tests/testo/backup/version_metadata.rs version_metadata_and_view_transform_survive_export_import; crates/building-blocks/car/tests/version.rs a_collection_set_and_a_versions_relations_round_trip_and_read_absent, a_targets_and_uncarried_fields_inner_keys_are_lower_camel_case, version_metadata_round_trips_and_reads_absent; crates/database/db/src/backup/car_import/state.rs a_relation_field_no_block_carries_is_refused_by_name, a_carried_field_is_restored_in_the_stated_order",
     },
+    Property {
+        family: "CAR block backup",
+        name: "Fresh: imported materialized views read merged documents before completion",
+        axis: Tla,
+        anchor: "crates/database/db/src/backup/car_import/restore.rs Restore::end; crates/database/db/src/view/ops.rs refresh_selected_views, register_refresh_actions",
+        model_ref: "MC_BackupCacheRestore_{Green,Red_Early,Red_Late}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/version_metadata.rs version_metadata_and_view_transform_survive_export_import",
+    },
+    Property {
+        family: "CAR block backup",
+        name: "omission_clears / operator_kept / mixed_chunks / wire_id: missing settings clear earlier imports but not operator definitions; transform identity uses linked bytes and either chunk shape",
+        axis: Lean,
+        anchor: "crates/database/db/src/backup/car_import/state.rs relate, apply_metadata, chunk_bytes, verified_config",
+        model_ref: "BackupVersionState (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/src/backup/car_import/metadata_tests.rs omitted_settings_clear_an_earlier_import, go_transform_keeps_its_wire_id_and_joins_both_chunk_shapes",
+    },
 ];

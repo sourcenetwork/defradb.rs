@@ -60,6 +60,10 @@ fn version_metadata_and_view_transform_survive_export_import() {
                 type User {
                     name: String @default(value: "Anonymous")
                     tags: [String!] @constraints(size: 2)
+                }
+
+                type EmbeddedNote {
+                    name: String
                     name_v: [Float32!] @embedding(
                         fields: ["name"],
                         provider: "ollama",
@@ -77,6 +81,13 @@ fn version_metadata_and_view_transform_survive_export_import() {
                 }
             "#
             .into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Note".into(),
+            doc_map: Some(json!({ "name": "John" })),
             common: on("db0"),
             ..Default::default()
         }
@@ -130,9 +141,9 @@ fn version_metadata_and_view_transform_survive_export_import() {
             ..Default::default()
         }
         .into(),
-        AddDoc {
-            collection: "Note".into(),
-            doc_map: Some(json!({ "name": "John" })),
+        Request {
+            request: "query { CachedNote { name } }".into(),
+            expected_data: json!({ "CachedNote": [{ "name": "John" }] }),
             common: on("db0"),
             ..Default::default()
         }
@@ -161,6 +172,7 @@ fn version_metadata_and_view_transform_survive_export_import() {
     ];
     for (collection, capture) in [
         ("User", "user_meta"),
+        ("EmbeddedNote", "embedding_meta"),
         ("Note", "note_meta"),
         ("NoteView", "view_meta"),
         ("CachedNote", "cached_meta"),
@@ -168,7 +180,42 @@ fn version_metadata_and_view_transform_survive_export_import() {
     ] {
         actions.extend(same_collection("db0", "db1", collection, capture));
     }
-    actions.push(
+    actions.extend([
+        Actions::from(Request {
+            request: "query { CachedNote { name } }".into(),
+            expected_data: json!({ "CachedNote": [{ "name": "John" }] }),
+            common: on("db1"),
+            ..Default::default()
+        }),
+        Request {
+            request: "query { Node { name } }".into(),
+            expected_error: Some(r#"Cannot query field "Node" on type "Query"."#.into()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({"tags": ["a", "b", "c"]})),
+            expected_error: Some("array size mismatch".into()),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({"tags": ["a", "b"]})),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { User { name } }".into(),
+            expected_data: json!({"User": [{"name": "Anonymous"}]}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
         Request {
             request: "query { NoteView { fullName } }".into(),
             expected_data: json!({ "NoteView": [{ "fullName": "John" }] }),
@@ -176,7 +223,7 @@ fn version_metadata_and_view_transform_survive_export_import() {
             ..Default::default()
         }
         .into(),
-    );
+    ]);
     TestCase {
         client_types: Some(RUST),
         without_db: true,

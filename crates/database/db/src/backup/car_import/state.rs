@@ -301,18 +301,9 @@ pub(super) async fn relate(
     caller: &RequestContext,
     database: &Arc<DB>,
     versions: &[VersionState],
-) -> crate::Result<()> {
+) -> crate::Result<Vec<(String, String)>> {
     let carried: Vec<Carried> = versions
         .iter()
-        .filter(|version| {
-            version.collection_set.is_some()
-                || !version.relations.is_empty()
-                || !version.field_order.is_empty()
-                || version.is_materialized
-                || version.is_embedded_only
-                || !version.field_metadata.is_empty()
-                || !version.vector_embeddings.is_empty()
-        })
         .map(|version| Carried {
             version_id: version.version_id.to_string(),
             set: version.collection_set.clone(),
@@ -325,7 +316,7 @@ pub(super) async fn relate(
         })
         .collect();
     if carried.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let carried = Arc::new(carried);
     let (caller, checking) = (caller.clone(), Arc::clone(database));
@@ -336,6 +327,7 @@ pub(super) async fn relate(
             Box::pin(async move {
                 crate::backup::allowed_in(&caller, &checking, txn).await?;
                 let systemstore = txn.systemstore()?;
+                let mut transforms = Vec::new();
                 for entry in carried.iter() {
                     let key = CollectionKey::new(&entry.version_id).bytes();
                     let Some(bytes) = systemstore.get(&key).await? else {
@@ -348,6 +340,9 @@ pub(super) async fn relate(
                                 entry.version_id
                             ))
                         })?;
+                    if let Some(id) = version.query.as_ref().and_then(|q| q.transform.as_ref()) {
+                        transforms.push((entry.version_id.clone(), id.clone()));
+                    }
                     // The stored schema omits the node-local root ID, which
                     // the collection published below indexes under, as every
                     // other load of a collection fills in.
@@ -429,13 +424,14 @@ pub(super) async fn relate(
                         )))?;
                     }
                 }
-                Ok(())
+                Ok(transforms)
             })
         })
         .await
 }
 
 /// The metadata one version's record carries: what no definition block states.
+#[derive(Default)]
 struct Carried {
     version_id: String,
     set: Option<CollectionSetRef>,
@@ -451,15 +447,15 @@ struct Carried {
 /// whether anything changed.
 fn apply_metadata(version: &mut CollectionVersion, carried: &Carried) -> crate::Result<bool> {
     let mut changed = false;
-    if carried.materialized && !version.is_materialized {
-        version.is_materialized = true;
+    if version.query.is_some() && version.is_materialized != carried.materialized {
+        version.is_materialized = carried.materialized;
         changed = true;
     }
-    if carried.embedded_only && !version.is_embedded_only {
-        version.is_embedded_only = true;
+    if version.is_embedded_only != carried.embedded_only {
+        version.is_embedded_only = carried.embedded_only;
         changed = true;
     }
-    if !carried.vector_embeddings.is_empty() {
+    if !carried.vector_embeddings.is_empty() || !version.vector_embeddings.is_empty() {
         let embeddings: Vec<schema::VectorEmbeddingDescription> = carried
             .vector_embeddings
             .iter()
@@ -478,18 +474,19 @@ fn apply_metadata(version: &mut CollectionVersion, carried: &Carried) -> crate::
             changed = true;
         }
     }
+    let mut fields: rapidhash::RapidHashMap<_, _> = version
+        .fields
+        .iter_mut()
+        .map(|field| (field.name.clone(), field))
+        .collect();
     for metadata in &carried.field_metadata {
-        let field = version
-            .fields
-            .iter_mut()
-            .find(|field| field.name == metadata.name)
-            .ok_or_else(|| {
-                BackupError::Corrupt(format!(
-                    "the backup's version holds metadata for field {}, which the version this \
+        let field = fields.remove(&metadata.name).ok_or_else(|| {
+            BackupError::Corrupt(format!(
+                "the backup's version holds metadata for field {}, which the version this \
                      node restored does not",
-                    metadata.name
-                ))
-            })?;
+                metadata.name
+            ))
+        })?;
         if let Some(encoded) = &metadata.default_value {
             let value: serde_json::Value = serde_json::from_str(encoded).map_err(|error| {
                 BackupError::Corrupt(format!(
@@ -497,16 +494,31 @@ fn apply_metadata(version: &mut CollectionVersion, carried: &Carried) -> crate::
                     metadata.name
                 ))
             })?;
+            if value.is_null() {
+                return Err(BackupError::Corrupt(format!(
+                    "invalid default: field {} cannot be null",
+                    metadata.name
+                ))
+                .into());
+            }
             if field.default_value.as_ref() != Some(&value) {
                 field.default_value = Some(value);
                 changed = true;
             }
+        } else if field.default_value.take().is_some() {
+            changed = true;
         }
-        if metadata.size != 0 && field.size != metadata.size {
+        if field.size != metadata.size {
             field.size = metadata.size;
             changed = true;
         }
     }
+    for field in fields.into_values() {
+        changed |= field.default_value.take().is_some() || field.size != 0;
+        field.size = 0;
+    }
+    crate::collection::Collection::validate_default_values(version)
+        .map_err(|error| BackupError::Corrupt(format!("invalid default: {error}")))?;
     Ok(changed)
 }
 
@@ -1013,83 +1025,80 @@ pub(super) async fn register_view_transforms<B>(
     database: &Arc<DB>,
     blockstore: &B,
     caller: &RequestContext,
-    versions: &[VersionState],
+    transforms: &[(String, String)],
 ) -> crate::Result<()>
 where
     B: Blockstore,
 {
     let mut seen = RapidHashSet::default();
-    let mut prepared = Vec::new();
-    for version in versions {
-        let Some(collection) = database
-            .get_collection_by_version_id_full(&version.version_id.to_string())
-            .await?
-        else {
-            continue;
-        };
-        let Some(transform) = collection
-            .schema()
-            .query
-            .as_ref()
-            .and_then(|query| query.transform.as_deref())
-        else {
-            continue;
-        };
-        if !seen.insert(transform.to_string()) {
+    for (version, transform) in transforms {
+        let id = lens::TransformId::new(transform.clone());
+        if !seen.insert(transform) || database.lens_store().has_transform(&id) {
             continue;
         }
-        let cid = transform.parse::<Cid>().map_err(|error| {
-            BackupError::Corrupt(format!(
-                "view transform {transform} on version {} is not a CID: {error}",
-                version.version_id
-            ))
-        })?;
-        let config = view_lens_config(blockstore, &cid).await?;
-        let lens = database.prepare_lens(config).await?;
-        if lens.id.to_string() != transform {
-            return Err(BackupError::Corrupt(format!(
-                "view transform {transform} on version {} rebuilds as {}, not the CID its block names",
-                version.version_id, lens.id
-            ))
-            .into());
-        }
-        prepared.push(lens);
-    }
-    if prepared.is_empty() {
-        return Ok(());
-    }
-    let registrations: Vec<_> = prepared
-        .iter()
-        .map(|lens| (lens.id.clone(), lens.config.clone()))
-        .collect();
-    let prepared = Arc::new(prepared);
-    let (checking, staged_caller) = (Arc::clone(database), caller.clone());
-    database
-        .transact_db(move |txn| {
-            let (database, caller) = (Arc::clone(&checking), staged_caller.clone());
-            let prepared = Arc::clone(&prepared);
-            Box::pin(async move {
-                crate::backup::allowed_in(&caller, &database, txn).await?;
-                for lens in prepared.iter() {
-                    lens.write(&txn.blockstore()?, &txn.systemstore()?).await?;
-                }
-                Ok(())
+        let cid = transform_cid(transform, version)?;
+        let config = Arc::new(view_lens_config(blockstore, &cid, version).await?);
+        let staged = (id.clone(), config.clone());
+        let (checking, staged_caller) = (Arc::clone(database), caller.clone());
+        database
+            .transact_db(move |txn| {
+                let (database, caller) = (Arc::clone(&checking), staged_caller.clone());
+                let (id, config) = staged.clone();
+                Box::pin(async move {
+                    crate::backup::allowed_in(&caller, &database, txn).await?;
+                    crate::definition::migration::committed_lenses::write_lens_config(
+                        &txn.systemstore()?,
+                        &id,
+                        &config,
+                    )
+                    .await
+                })
             })
-        })
-        .await?;
-    for (id, config) in registrations {
-        database.register_committed_lens(id, config).await;
+            .await?;
+        database
+            .register_committed_lens(id, Arc::unwrap_or_clone(config))
+            .await;
     }
     Ok(())
 }
 
+fn transform_cid(transform: &str, version: &str) -> crate::Result<Cid> {
+    Ok(transform.parse::<Cid>().map_err(|error| {
+        BackupError::Corrupt(format!(
+            "view transform {transform} on version {version} is not a CID: {error}"
+        ))
+    })?)
+}
+
+fn verified_config(bytes: &[u8], transform: &Cid, version: &str) -> crate::Result<LensConfigBlock> {
+    // Go preserves numeric spellings such as 1e5. Re-encoding the decoded
+    // arguments would produce a different DAG for the same executable lens.
+    let actual = car::record_cid(bytes).map_err(BackupError::from)?;
+    if actual != *transform {
+        return Err(BackupError::Corrupt(format!(
+            "view transform {transform} on version {version} rebuilds as {actual}, not the CID its block names"
+        )).into());
+    }
+    Ok(serde_ipld_dagcbor::from_slice(bytes)
+        .map_err(|_| BackupError::UndecodableBlock(*transform))?)
+}
+
 /// Reads a standalone view transform's module configuration from its linked
 /// blocks.
-async fn view_lens_config<B>(blockstore: &B, transform: &Cid) -> crate::Result<lens::LensConfig>
+async fn view_lens_config<B>(
+    blockstore: &B,
+    transform: &Cid,
+    version: &str,
+) -> crate::Result<lens::LensConfig>
 where
     B: Blockstore,
 {
-    let config: LensConfigBlock = lens_block(blockstore, transform).await?;
+    let bytes = blockstore
+        .get(transform)
+        .await
+        .map_err(BackupError::from)?
+        .ok_or(BackupError::MissingBlock(*transform))?;
+    let config = verified_config(&bytes, transform, version)?;
     let mut modules = Vec::with_capacity(config.modules.len());
     for module_cid in config.modules {
         let module: LensModuleBlock = lens_block(blockstore, &module_cid).await?;
@@ -1137,13 +1146,26 @@ async fn wasm(blockstore: &dyn Blockstore, cid: &Cid) -> crate::Result<Vec<u8>> 
         LensWasmBlock::Chunked { chunks } => {
             let mut bytes = Vec::new();
             for chunk in &chunks {
-                let part: serde_bytes::ByteBuf = decode(blockstore, chunk).await?;
+                let part = chunk_bytes(decode(blockstore, chunk).await?, chunk)?;
                 bytes.extend_from_slice(&part);
             }
             Ok(bytes)
         }
         _ => Err(BackupError::UndecodableBlock(*cid).into()),
     }
+}
+
+fn chunk_bytes(chunk: Ipld, cid: &Cid) -> crate::Result<Vec<u8>> {
+    match chunk {
+        Ipld::Bytes(bytes) => return Ok(bytes),
+        Ipld::Map(mut map) => {
+            if let Some(Ipld::Bytes(bytes)) = map.remove("wasmBytes") {
+                return Ok(bytes);
+            }
+        }
+        _ => {}
+    }
+    Err(BackupError::UndecodableBlock(*cid).into())
 }
 
 async fn decode<T>(blockstore: &dyn Blockstore, cid: &Cid) -> crate::Result<T>
@@ -1326,6 +1348,10 @@ pub(super) async fn store_relationships(
         })
         .await
 }
+
+#[cfg(test)]
+#[path = "metadata_tests.rs"]
+mod metadata_tests;
 
 #[cfg(test)]
 mod tests {

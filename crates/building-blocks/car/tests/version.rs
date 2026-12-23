@@ -1424,6 +1424,18 @@ fn version_metadata_round_trips_and_reads_absent() {
         Some(&Ipld::String("name_v".to_string()))
     );
     assert_eq!(embedding.get("maxTokens"), Some(&Ipld::Integer(100)));
+    let mut invalid = map.clone();
+    let mut nulled_embedding = embedding.clone();
+    nulled_embedding.insert("maxTokens".into(), Ipld::Null);
+    invalid.insert(
+        "vectorEmbeddings".into(),
+        Ipld::List(vec![Ipld::Map(nulled_embedding)]),
+    );
+    let invalid = serde_ipld_dagcbor::to_vec(&Ipld::Map(invalid)).unwrap();
+    assert!(matches!(
+        StateRecord::decode(&invalid, "version"),
+        Err(Error::Cbor(_))
+    ));
     match StateRecord::decode(&bytes, "version") {
         Ok(StateRecord::Version(read)) => assert_eq!(read, full),
         other => panic!("expected the version back, got {other:?}"),

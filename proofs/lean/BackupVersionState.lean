@@ -1546,3 +1546,35 @@ theorem null_metadata_is_refused :
     lookup]
 
 end BackupVersionState
+-- In car_import/state.rs apply_metadata replaces an import-owned snapshot.
+-- A field absent from the sparse list loses both its default and size.
+namespace BackupReplacement
+abbrev Settings := Option String × Nat -- JSON default and size bound.
+def restore (owned : Bool) (old : Settings) (entry : Option Settings) : Settings :=
+  if owned then entry.getD (none, 0) else old -- Operators keep their settings.
+-- A later omission clears even a value installed by an earlier file.
+theorem omission_clears (old : Settings) (entry : Option Settings) :
+    restore true (restore true old entry) none = (none, 0) := rfl
+-- No import can overwrite the operator's choice.
+theorem operator_kept (old : Settings) (entry : Option Settings) :
+    restore false old entry = old := rfl
+-- In car_import/state.rs chunk_bytes reads both forms of a WASM chunk.
+inductive Chunk where
+  | bare (bytes : List UInt8) -- A Rust byte string.
+  | wrapped (bytes : List UInt8) -- Go's wasmBytes map.
+def payload : Chunk → List UInt8
+  | .bare bytes => bytes -- Use the bytes directly.
+  | .wrapped bytes => bytes -- Remove only the wrapper.
+-- Mixed chunks give the same module in the order its links name them.
+theorem mixed_chunks (a b : List UInt8) :
+    ([Chunk.wrapped a, Chunk.bare b].flatMap payload) = a ++ b := by
+  simp [payload] -- Unwrap before joining the pieces.
+-- verified_config checks the original bytes, never a normalized argument.
+def accept (cid : List UInt8 → Nat) (wire : List UInt8) (expected : Nat) : Option Nat :=
+  if cid wire = expected then some expected else none -- A mismatch refuses the file.
+-- The registered ID stays the source ID even when re-encoding would change it.
+theorem wire_id (cid : List UInt8 → Nat) (wire normalized : List UInt8)
+    (different : cid wire ≠ cid normalized) :
+    accept cid wire (cid wire) = some (cid wire) ∧ accept cid wire (cid normalized) = none := by
+  simp [accept, different] -- Only the original bytes pass the check.
+end BackupReplacement

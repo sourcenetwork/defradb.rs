@@ -184,6 +184,7 @@ pub(super) struct Restore {
     creator: String,
     definitions: Vec<(Cid, Vec<u8>)>,
     versions: Vec<VersionState>,
+    materialized_views: RapidHashSet<String>,
     /// The `@branchable` collections the backup's version records name: the
     /// only collections a collection record or a relationship record may
     /// name. A set, so a file naming one again and again holds one place;
@@ -298,6 +299,7 @@ impl Restore {
             creator: String::new(),
             definitions: Vec::new(),
             versions: Vec::new(),
+            materialized_views: RapidHashSet::default(),
             branchable: RapidHashSet::default(),
             policies: Vec::new(),
             lenses: Vec::new(),
@@ -364,6 +366,18 @@ impl Restore {
         };
         if self.recorded.is_some() {
             return Ok(());
+        }
+        if !self.materialized_views.is_empty() {
+            self.database
+                .refresh_selected_views(
+                    Some(&self.context),
+                    Default::default(),
+                    Some(Arc::new((
+                        self.caller.clone(),
+                        std::mem::take(&mut self.materialized_views),
+                    ))),
+                )
+                .await?;
         }
         let revocations = std::mem::take(&mut self.revocations);
         record::record(
@@ -762,7 +776,13 @@ impl Restore {
             .mark_batch_as_merged(&merged)
             .await
             .map_err(BackupError::from)?;
+        drop(definitions);
         let versions = std::mem::take(&mut self.versions);
+        self.materialized_views = versions
+            .iter()
+            .filter(|v| v.active && v.is_materialized && !v.is_embedded_only)
+            .map(|v| v.version_id.to_string())
+            .collect();
         self.branchable = versions
             .iter()
             .filter(|version| version.branchable)
@@ -773,12 +793,12 @@ impl Restore {
         let header = self
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
-        state::relate(&self.caller, &self.database, &versions).await?;
+        let transforms = state::relate(&self.caller, &self.database, &versions).await?;
         state::register_view_transforms(
             &self.database,
             self.blockstore.as_ref(),
             &self.caller,
-            &versions,
+            &transforms,
         )
         .await?;
         state::activate(
