@@ -148,9 +148,8 @@ pub unsafe fn defra_acp_nac_relationship_delete(
 }
 
 /// Purges every node access-control state, Go's `PurgeNACState`, as the
-/// identity `identity_ptr` names; the core allows it in development mode
-/// only, for an admin. An embedded node runs node access control in
-/// development mode, so an admin may.
+/// identity `identity_ptr` names; the core allows it only on a node started
+/// in development mode (`enable_development`), for an admin.
 pub fn defra_acp_nac_purge(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
         let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));

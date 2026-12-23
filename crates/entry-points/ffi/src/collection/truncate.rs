@@ -1,7 +1,5 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
 use super::select::collection;
 use crate::request::Request;
 use crate::target::{go_string, CollectionArgs};
@@ -73,11 +71,7 @@ unsafe fn truncate(
     identity_ptr: usize,
     filter: Option<query::documents::Filter>,
 ) -> DefraResult {
-    let request = try_ffi!(Request::begin(
-        node_ptr,
-        identity_ptr,
-        NodePermission::CollectionTruncate
-    ));
+    let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
     let selector = CollectionArgs::read(opts).selector();
     let runner = try_ffi!(request.runner());
     let context = request.context();

@@ -11,14 +11,14 @@
 \* one: the wildcard, which holds only what was granted to everyone. It never
 \* acts as the node, which holds every permission.
 \*
-\* A request comes in process or over HTTP. Over HTTP, the server's edge
-\* checks node permissions before the database does: for a route Go serves
-\* through its `CollectionMiddleware`, `get-collection` first, then the
-\* route's own permission. The edge only adds refusals, so its refusal has to
-\* name Go's first missing permission too. The edge decides both permissions
-\* at once from an in-memory snapshot of the node's grants, where each
-\* identity's permissions were decided when the snapshot was built, so its
-\* check is one step here.
+\* A request may be checked twice. Before it runs, the database core's
+\* autocommit check (which the query runner asks for every GraphQL request,
+\* whichever surface it came from) reads an in-memory snapshot of the node's
+\* grants: `get-collection` first, then the write's own permission. Its
+\* refusal has to name Go's first missing permission too. Each identity's
+\* permissions were decided when the snapshot was built, so this check is one
+\* step here. A write the core makes directly is checked only in its
+\* transaction.
 \*
 \* That snapshot is a copy. A revoke commits to storage first; the node then
 \* builds a fresh copy and swaps it in, and only then does the revoke return
@@ -36,9 +36,10 @@
 \* against the new grants too.
 \*
 \* While a request runs, the node owner may revoke a permission. defradb.rs
-\* reads both permissions inside the write's transaction, and regolith
-\* validates those reads at commit, so a revoke that lands first sends the
-\* attempt round again, where it is decided anew.
+\* decides both permissions together, in one call, inside the write's
+\* transaction (one step here, as in the code), and regolith validates those
+\* reads at commit, so a revoke that lands first sends the attempt round
+\* again, where it is decided anew.
 \*
 \* What must never happen:
 \*   1. A write commits for a caller that lacks either permission at commit.
@@ -51,8 +52,12 @@
 \*
 \* The Rust code this models:
 \*   - the order                         crates/engine/acp/src/nac/permission.rs NodePermission::go_order
+\*   - the order decided in one          crates/engine/acp/src/nac/node_acp/operations.rs NodeACP::check_in_order;
+\*     evaluation, first missing first     crates/building-blocks/zanzibar/src/engine/mod.rs
+\*                                       PermissionEngine::check_in_order
 \*   - the checks, before and inside     crates/database/db/src/access/nac.rs DB::check_node_access_as,
-\*     the transaction                     DB::check_node_access_in_txn
+\*     the transaction                     DB::check_node_access_in_txn, DB::check_node_permissions_in_txn;
+\*                                       crates/database/db/src/nac/trait_impl.rs NacManager::decide_in_txn
 \*   - the write paths that call them    crates/database/db/src/write/doc.rs create_as, update_as, delete_as;
 \*                                       crates/database/db/src/write/autocommit/batch.rs check_attempt_node_access;
 \*                                       crates/database/db/src/collection/ops/truncate/mod.rs DB::truncate_target;
@@ -64,16 +69,18 @@
 \*                                       DB::encrypted_indexes_as, DB::all_encrypted_indexes_as
 \*                                       (an encrypted index changed or listed outside one,
 \*                                       checked in that operation's transaction)
-\*   - a write in an explicit            crates/engine/query/src/runner/turn.rs QueryRunner::lent,
-\*     transaction, whose refusal          lent_node_permission: walks go_order once, stops at
-\*     names the first missing one         the first missing permission and names it, never
+\*   - a write in an explicit            crates/engine/query/src/runner/turn.rs
+\*     transaction, whose refusal          QueryRunner::refused_by_node_access, lent_node_permission:
+\*                                         decides go_order in one call,
+\*     names the first missing one         names the first missing permission, never
 \*                                         answers empty
 \*   - the caller with no identity       crates/entry-points/defra-node/src/ops/request.rs Node::admitted_caller
-\*   - the HTTP edge's checks            crates/surfaces/http/src/auth_middleware.rs auth_middleware;
-\*                                       crates/surfaces/http/src/route_permissions.rs reads_collection_first,
-\*                                       route_permission; crates/surfaces/http/src/nac_guard.rs require_permissions;
-\*                                       crates/surfaces/http/src/nac_adapter.rs NacAdapter::check_permissions;
-\*                                       crates/database/db/src/nac/mod.rs NacManager::check_permissions
+\*   - the pre-check on the snapshot     crates/database/db/src/access/nac.rs DB::check_node_access_as,
+\*                                       asked by crates/engine/query/src/runner/executor.rs check_nac
+\*                                       (every surface's runner; the HTTP server only
+\*                                       authenticates: NodeAccessCore.tla);
+\*                                       crates/database/db/src/nac/mod.rs NacManager::decide
+\*                                       (the order in one evaluation, as inside the transaction)
 \*   - the edge snapshot and its swap    crates/database/db/src/nac/edge.rs NacManager::refresh_edge,
 \*                                       EdgeGrants::publish, NacManager::refresh_edge_on_commit
 \*                                       (only after a NAC write: NacEdgeRefreshOnWrite.tla);
@@ -120,13 +127,15 @@ Order == CASE Bug = "OwnFirst" -> <<Own, Get>>
            [] Bug = "SkipGet"  -> <<Own>>
            [] OTHER            -> GoOrder
 
-\* The order the HTTP edge checks in: `get-collection` (reads_collection_first),
-\* then the route's own permission. RED EdgeOwnOnly checks only the route's
-\* own permission, as the edge did before it read the collection first.
+\* The order the pre-check walks: `get-collection`, then the write's own
+\* permission (NodePermission::go_order). RED EdgeOwnOnly checks only the
+\* write's own permission, as the HTTP edge did before it read the
+\* collection first.
 EdgeOrder == IF Bug = "EdgeOwnOnly" THEN <<Own>> ELSE GoOrder
 
-\* Where a request comes from: in process (no edge) or over HTTP (the edge first).
-Surfaces == {"in-process", "http"}
+\* How a request reaches the core: through the runner, which pre-checks it on
+\* the snapshot (`prechecked`), or as a direct core write (`direct`).
+Surfaces == {"direct", "prechecked"}
 
 \* Everyone who can send a request.
 Requesters == {a, b, c, anon}
@@ -190,21 +199,22 @@ Init ==
   /\ bad = FALSE                                                     \* nothing committed wrongly
   /\ wrong = FALSE                                                   \* nothing refused wrongly
 
-\* Requester r's attempt, arriving over surface s, reads its permissions: over
-\* HTTP the edge's first (as r itself: the wildcard for no identity), then the
-\* database's in the code's order. The first refusal is the one r hears.
+\* Requester r's attempt, reaching the core as s, reads its permissions: a
+\* pre-checked one on the snapshot first (as r itself: the wildcard for no
+\* identity), then in the database's transaction in the code's order. The
+\* first refusal is the one r hears.
 Check(r, s) ==
   /\ checked[r] = "idle"                                             \* r has no attempt running
-  /\ LET edge == IF s = "http"                                       \* only HTTP has an edge
-                   THEN FirstMissingIn(EdgeView, r, EdgeOrder)       \* what the edge finds missing
-                   ELSE "none"                                       \* in process: nothing checked here
+  /\ LET edge == IF s = "prechecked"                                 \* only the runner pre-checks
+                   THEN FirstMissingIn(EdgeView, r, EdgeOrder)       \* what the snapshot finds missing
+                   ELSE "none"                                       \* a direct write: nothing checked here
          missing == IF edge # "none"                                 \* the edge refused first
                       THEN edge                                      \* so that is the refusal
                       ELSE FirstMissing(Acting(r), Order)            \* else what the database finds missing
      IN
        /\ checked' = [checked EXCEPT ![r] = IF missing = "none" THEN "ok" ELSE missing]  \* remember the decision
        /\ wrong' = (wrong \/ (missing # "none" /\ missing # FirstMissing(r, GoOrder)))  \* a refusal must name Go's first
-       /\ stale' = (stale \/ (s = "http" /\ (acked \/ dropped)        \* after the revoke returned or was dropped,
+       /\ stale' = (stale \/ (s = "prechecked" /\ (acked \/ dropped)  \* after the revoke returned or was dropped,
                       /\ edge # FirstMissing(r, EdgeOrder)))         \* the edge must decide on the new grants
   /\ UNCHANGED <<grants, snap, acked, dropped, live, revoked, bad>>
 

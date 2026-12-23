@@ -7,7 +7,6 @@ use datastore::BasicTxn;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use lens::TransformStore;
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 
 use super::drain::{apply, plan, Plan};
 use crate::database::DB;
@@ -27,10 +26,7 @@ pub(crate) fn target(collection_short_id: u32, index_id: u32) -> Target {
 }
 
 /// The deferred index kind, as the drain task drives it.
-pub(crate) fn kind<S>() -> Box<dyn Drive<S>>
-where
-    S: Store + 'static,
-{
+pub(crate) fn kind() -> Box<dyn Drive> {
     Box::new(Driven(Arc::new(DeferredIndex)))
 }
 
@@ -47,10 +43,7 @@ pub(crate) struct Applying {
     lens_store: Arc<dyn TransformStore>,
 }
 
-impl<S> Kind<S> for DeferredIndex
-where
-    S: Store + 'static,
-{
+impl Kind for DeferredIndex {
     type Plan = Applying;
     type Error = Error;
 
@@ -59,7 +52,7 @@ where
     }
 
     /// Every deferred index, labelled with its collection's name.
-    fn targets(&self, db: &DB<S>) -> Result<Vec<(String, Target)>> {
+    async fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>> {
         let mut indexes = Vec::new();
         for name in db
             .list_collections()
@@ -84,7 +77,7 @@ where
     /// A short plan whose every document is skipped is carried without a transaction.
     async fn plan(
         &self,
-        db: &DB<S>,
+        db: &DB,
         label: &str,
         target: Target,
         page: &Page,
@@ -147,10 +140,7 @@ where
     }
 }
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Drains every deferred index, vector indexes included, until nothing is
     /// owed but what fails, which stays owed. Each index drains on its own, so
     /// one that fails does not stop the others; the first failure is returned.
@@ -164,16 +154,13 @@ where
 /// One page of the index `index_id` of the collection `name`, or `None`
 /// when nothing is owed.
 #[cfg(test)]
-pub(crate) async fn drain_index<S>(
-    db: &DB<S>,
+pub(crate) async fn drain_index(
+    db: &DB,
     name: &str,
     index_id: u32,
     skip: &RapidHashSet<u64>,
     size: crate::owed::PageSize,
-) -> Result<Option<Worked<Error>>>
-where
-    S: Store + 'static,
-{
+) -> Result<Option<Worked<Error>>> {
     let short_id = db
         .require_collection(name)
         .map_err(|e| Error::Other(e.to_string()))?

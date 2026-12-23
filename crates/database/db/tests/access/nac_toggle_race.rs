@@ -108,6 +108,10 @@ impl ZanzibarStore for RacingStore {
         self.inner.store_policy(policy).await
     }
 
+    async fn replace_policy(&self, policy: &Policy) -> Result<bool> {
+        self.inner.replace_policy(policy).await
+    }
+
     async fn get_policy(&self, policy_id: &str) -> Result<Option<Policy>> {
         self.inner.get_policy(policy_id).await
     }
@@ -198,6 +202,17 @@ impl ZanzibarStore for RacingStore {
             .delete_object_relationships(policy_id, resource, object_id)
             .await
     }
+    async fn objects_with_relation_subject(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        relation: &str,
+        subject: &Subject,
+    ) -> Result<Vec<String>> {
+        self.inner
+            .objects_with_relation_subject(policy_id, resource, relation, subject)
+            .await
+    }
 }
 
 fn did(value: &str) -> Did {
@@ -209,21 +224,12 @@ fn acting(value: &str) -> RequestContext {
 }
 
 /// A node handle over `store`, with NAC owned by [`OWNER`].
-async fn node_over<S>(store: Arc<S>) -> (Arc<DB<RegolithStore>>, Arc<NacManager<S>>)
-where
-    S: ZanzibarStore + 'static,
-{
+async fn node_over(store: Arc<dyn ZanzibarStore>) -> (Arc<DB>, Arc<NacManager>) {
     node_with(store, NacConfig::new().with_enabled()).await
 }
 
 /// [`node_over`] with `config`.
-async fn node_with<S>(
-    store: Arc<S>,
-    config: NacConfig,
-) -> (Arc<DB<RegolithStore>>, Arc<NacManager<S>>)
-where
-    S: ZanzibarStore + 'static,
-{
+async fn node_with(store: Arc<dyn ZanzibarStore>, config: NacConfig) -> (Arc<DB>, Arc<NacManager>) {
     let nac = Arc::new(NacManager::new(store, config));
     nac.initialize(Some(&did(OWNER))).await.unwrap();
     let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
@@ -232,12 +238,12 @@ where
 }
 
 /// The NAC store both handles share.
-type Shared = Arc<PersistentZanzibarStore<RegolithStore>>;
+type Shared = Arc<PersistentZanzibarStore>;
 
 /// The first handle, whose write scopes run `race` once, and the store it
 /// shares with the second handle, which `prepare` sets up first and `race`
 /// acts through.
-async fn racing_nodes<F>(prepare: impl PrepareNacRace, race: F) -> (Arc<DB<RegolithStore>>, Shared)
+async fn racing_nodes<F>(prepare: impl PrepareNacRace, race: F) -> (Arc<DB>, Shared)
 where
     F: NacRace + Send + Sync + 'static,
 {
@@ -249,7 +255,7 @@ async fn racing_nodes_with<F>(
     config: NacConfig,
     prepare: impl PrepareNacRace,
     race: F,
-) -> (Arc<DB<RegolithStore>>, Shared)
+) -> (Arc<DB>, Shared)
 where
     F: NacRace + Send + Sync + 'static,
 {
@@ -443,21 +449,16 @@ fn a_relationship_change_decides_on_the_stored_status_not_a_stale_copy() {
     .unwrap()
 }
 
-trait NacRace: Fn(Arc<DB<RegolithStore>>) -> Pin<Box<dyn Future<Output = ()> + Send>> {}
+trait NacRace: Fn(Arc<DB>) -> Pin<Box<dyn Future<Output = ()> + Send>> {}
 
 impl<CallbackImplementation> NacRace for CallbackImplementation where
-    CallbackImplementation:
-        Fn(Arc<DB<RegolithStore>>) -> Pin<Box<dyn Future<Output = ()> + Send>> + ?Sized
+    CallbackImplementation: Fn(Arc<DB>) -> Pin<Box<dyn Future<Output = ()> + Send>> + ?Sized
 {
 }
 
-trait PrepareNacRace:
-    AsyncFnOnce(&DB<RegolithStore>, &NacManager<PersistentZanzibarStore<RegolithStore>>)
-{
-}
+trait PrepareNacRace: AsyncFnOnce(&DB, &NacManager) {}
 
 impl<CallbackImplementation> PrepareNacRace for CallbackImplementation where
-    CallbackImplementation: AsyncFnOnce(&DB<RegolithStore>, &NacManager<PersistentZanzibarStore<RegolithStore>>)
-        + ?Sized
+    CallbackImplementation: AsyncFnOnce(&DB, &NacManager) + ?Sized
 {
 }

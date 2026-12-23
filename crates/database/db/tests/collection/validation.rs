@@ -73,6 +73,40 @@ fn immutable_field_validation_rejects_key_changes() {
 }
 
 #[test]
+fn immutable_json_uses_the_same_vote_for_loaded_and_input_arrays() {
+    use document::NormalValue;
+    use serde_json::json;
+
+    let collection = Collection::new(
+        crate::common::schema::parsed("type Item { meta: JSON @immutable }"),
+        crdt::Crdts::default(),
+    );
+    let big = 9_007_199_254_740_993_i64;
+    let mut stored = Document::new(collection.schema_arc());
+    let mut input = Document::new(collection.schema_arc());
+    stored
+        .set(
+            "meta",
+            NormalValue::JsonArray(vec![json!(null), json!({"n": big})]),
+        )
+        .unwrap();
+    input
+        .set("meta", NormalValue::Json(json!([null, {"n": big}])))
+        .unwrap();
+    collection
+        .validate_immutable_fields_unchanged(&stored, &input)
+        .unwrap();
+
+    input
+        .set("meta", NormalValue::Json(json!([null, {"n": big - 1}])))
+        .unwrap();
+    assert!(matches!(
+        collection.validate_immutable_fields_unchanged(&stored, &input),
+        Err(Error::InvalidDocument(message)) if message == "immutable field 'meta' cannot be changed"
+    ));
+}
+
+#[test]
 fn non_nillable_field_rejects_null_and_missing_values() {
     let collection = Collection::new(
         CollectionVersion::new(
@@ -111,9 +145,11 @@ fn non_nillable_field_rejects_null_and_missing_values() {
 #[test]
 fn atomic_creation_rejects_an_unknown_relation_target() {
     workers::block_on(async {
-        let database = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-            .await
-            .unwrap();
+        let database = std::sync::Arc::new(
+            db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
+                .await
+                .unwrap(),
+        );
         let error = database
             .add_collection(
                 &defra_core::RequestContext::ambient(),
@@ -132,9 +168,11 @@ fn atomic_creation_rejects_an_unknown_relation_target() {
 #[test]
 fn creation_accepts_supported_scalar_defaults() {
     workers::block_on(async {
-        let database = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-            .await
-            .unwrap();
+        let database = std::sync::Arc::new(
+            db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
+                .await
+                .unwrap(),
+        );
         database
             .add_collection(
                 &defra_core::RequestContext::ambient(),
@@ -307,4 +345,74 @@ fn relation_id_of_wrong_length_is_rejected_like_go() {
     collection
         .validate_relation_ids(&invalid, Some(&invalid))
         .unwrap();
+}
+
+/// A DateTime array comes back from storage as RFC3339 text, because CBOR has
+/// no tagged time. The load path restores the declared variants, so a stored
+/// array validates; an element that is not RFC3339 leaves the value as stored
+/// and is refused.
+#[test]
+fn stored_datetime_arrays_require_every_non_null_element_to_parse() {
+    use document::NormalValue;
+
+    let collection = single_field_collection(
+        "values",
+        FieldKind::ScalarArray(schema::ScalarArrayKind::NillableDateTimeArray),
+    );
+    let stored = |json: &str| {
+        Document::from_cbor(
+            &Document::from_json_str(json, collection.schema_arc())
+                .unwrap()
+                .to_cbor()
+                .unwrap(),
+            collection.schema_arc(),
+        )
+        .unwrap()
+    };
+
+    let valid = stored(r#"{"values":["2024-01-01T00:00:00.1Z",null]}"#);
+    assert_eq!(
+        valid.get("values"),
+        Some(&NormalValue::NillableTimeElementArray(vec![
+            Some(chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00.1Z").unwrap()),
+            None
+        ]))
+    );
+    collection.validate_document(&valid).unwrap();
+    assert_eq!(
+        valid.to_map().unwrap()["values"],
+        serde_json::json!(["2024-01-01T00:00:00.1Z", null])
+    );
+
+    let invalid = stored(r#"{"values":["2024-01-01T00:00:00.1Z",null,"bad"]}"#);
+    let error = collection
+        .validate_document(&invalid)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Field 'values' has incompatible type"),
+        "{error}"
+    );
+
+    let all_null = stored(r#"{"values":[null,null]}"#);
+    collection.validate_document(&all_null).unwrap();
+
+    let non_nillable = single_field_collection(
+        "values",
+        FieldKind::ScalarArray(schema::ScalarArrayKind::DateTimeArray),
+    );
+    let timestamp_with_null = Document::from_cbor(
+        &Document::from_json_str(
+            r#"{"values":["2024-01-01T00:00:00Z",null]}"#,
+            non_nillable.schema_arc(),
+        )
+        .unwrap()
+        .to_cbor()
+        .unwrap(),
+        non_nillable.schema_arc(),
+    )
+    .unwrap();
+    assert!(non_nillable
+        .validate_document(&timestamp_with_null)
+        .is_err());
 }

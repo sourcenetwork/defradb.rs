@@ -4,6 +4,17 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error(
+        "compiled query cache size must be at least {} bytes; turn compiled queries off instead",
+        crate::compiled_queries::MIN_CACHE_BYTES
+    )]
+    CompiledQueryCacheTooSmall,
+    #[error("compiled query cache directory could not be created: {0}")]
+    CompiledQueryCacheDir(#[source] std::io::Error),
+    #[error("compiled query cache keys could not be derived from the store key")]
+    CompiledQueryKey(#[source] crypto::Error),
+    #[error("compiled queries could not be read back from disk")]
+    CompiledQueryRecovery(#[source] workers::Error),
     #[error("{0}")]
     ChunkMerge(#[from] crate::chunk::guard::ChunkMergeError),
     #[error("{0}")]
@@ -23,10 +34,13 @@ pub enum Error {
 
     #[error("{0}")]
     Merge(#[source] Box<crate::merge::MergeError>),
+    #[cfg(feature = "p2p")]
     #[error("{0}")]
     ReplayPush(#[from] crate::merge::push_docs_replay::ReplayPushSendError),
     #[error(transparent)]
     AddCollection(#[from] crate::AddCollectionError),
+    #[error(transparent)]
+    SyncQuery(crate::sync_query::Error),
     #[error(transparent)]
     Backup(#[from] crate::backup::BackupError),
     #[error(transparent)]
@@ -60,6 +74,10 @@ pub enum Error {
     ClientUpdate(#[from] crate::block::builder::ClientUpdateError),
     #[error(transparent)]
     VerifiedMutation(#[from] crate::block::builder::VerifiedMutationError),
+    #[error(transparent)]
+    ClientSigning(#[from] crate::stream::signing::ClientSigningError),
+    #[error(transparent)]
+    StreamFrame(#[from] crate::stream::FrameError),
 
     #[error(
         "transaction owner context cannot be used for database projection; create the transaction through DB::new_txn"
@@ -179,6 +197,10 @@ pub enum Error {
     #[error("collection already exists. Name: {0}")]
     CollectionAlreadyExists(String),
 
+    /// End a patch attempt to prepare IDs outside the retried transaction.
+    #[error("patch requires a reservation of {0} collection roots")]
+    NeedsCollectionRoots(usize),
+
     #[error("invalid patch: {0}")]
     InvalidPatch(String),
 
@@ -198,6 +220,12 @@ pub enum Error {
 
     #[error("vector index entry point {entry_point} is not in the store")]
     VectorEntryPointNotFound { entry_point: u64 },
+
+    /// A write that would add a pending document to a deferred vector index
+    /// whose `pendingLimit` the pending set it sees has reached. It succeeds
+    /// once the drain has applied enough of the set.
+    #[error("deferred vector index pending limit reached. Index: {index}, Limit: {limit}")]
+    DeferredVectorPendingLimit { index: String, limit: u64 },
 
     #[error("invalid document: {0}")]
     VectorDimensionMismatch(#[from] crate::index::error::VectorDimensionMismatch),
@@ -287,6 +315,7 @@ pub enum Error {
         source: std::string::FromUtf8Error,
     },
 
+    #[cfg(feature = "p2p")]
     #[error("{context}: {source}")]
     ReplicationRetryTransport {
         context: String,
@@ -294,9 +323,11 @@ pub enum Error {
         source: p2p::Error,
     },
 
+    #[cfg(feature = "p2p")]
     #[error("{0}")]
     ReplicationRetryFilter(#[source] Box<crate::merge::push_docs::FollowError>),
 
+    #[cfg(feature = "p2p")]
     #[error("{source} (parent {parent} of chunk {chunk})")]
     ReplicationRetryParent {
         parent: String,
@@ -345,9 +376,37 @@ pub enum Error {
         source: chunk_split::Error,
     },
 
+    /// A `@chunk` field's definition names a cutter this node lacks.
+    #[error("cannot cut or check the chunks of {field}: {source}")]
+    UnknownCutter {
+        field: String,
+        source: chunk_split::Error,
+    },
+
     /// A view names a lens transform CID with no committed lens config.
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),
+
+    #[error("refresh materialized views error: {0}")]
+    ViewBuild(#[source] Box<Error>),
+
+    #[error("bootstrap downsample collections error: {0}")]
+    ViewBootstrap(#[source] Box<Error>),
+
+    #[doc(hidden)]
+    #[error("view collection requires external ACP registration")]
+    ViewCollectionAcpInput(crate::txn::ViewAcpRegistrationInput),
+
+    #[doc(hidden)]
+    #[error("view collection requires refresh action registration")]
+    ViewRefreshActionInput(Vec<String>),
+
+    #[doc(hidden)]
+    #[error("view ACP cleanup is in progress; retry the transaction after cleanup completes")]
+    ViewCollectionAcpCleanup(Vec<String>),
+
+    #[error("invalid downsample definition: {0}")]
+    InvalidViewDownsample(#[source] Box<Error>),
 
     #[error("unsafe policy transition blocked: {0}")]
     UnsafePolicyTransition(String),
@@ -360,6 +419,10 @@ pub enum Error {
 
     #[error("lens error: {0}")]
     Lens(String),
+
+    /// The operation is served only in development mode.
+    #[error("{}", .0.refusal())]
+    DevelopmentModeRequired(crate::database::DevelopmentOperation),
 }
 
 impl From<crate::DacPolicyError> for Error {
@@ -367,6 +430,25 @@ impl From<crate::DacPolicyError> for Error {
         match error {
             crate::DacPolicyError::Db(source) => source,
             source => Self::DacPolicy(Box::new(source)),
+        }
+    }
+}
+
+/// A storage failure a sync query reports is the database's own storage
+/// failure, so the classifiers that read `Storage` and `Datastore` (conflict,
+/// retry, full disk, may-have-committed) see it.
+impl From<crate::sync_query::Error> for Error {
+    fn from(error: crate::sync_query::Error) -> Self {
+        match error {
+            crate::sync_query::Error::Storage(source) => Self::Storage(source),
+            crate::sync_query::Error::Datastore(source) => Self::from(source),
+            crate::sync_query::Error::Owed(crate::owed::Error::Storage(source)) => {
+                Self::Storage(source)
+            }
+            crate::sync_query::Error::Owed(crate::owed::Error::Datastore(source)) => {
+                Self::from(source)
+            }
+            source => Self::SyncQuery(source),
         }
     }
 }
@@ -478,11 +560,23 @@ impl Error {
                 .is_some_and(storage::Error::is_unique_constraint_violation)
     }
 
+    /// Whether a failed log sync latched the write-ahead log, through any of
+    /// the wrappers the database reports storage through.
+    pub fn is_wal_latched(&self) -> bool {
+        matches!(
+            self,
+            Self::Storage(storage::Error::WalLatched(_))
+                | Self::SeArtifactStorage(storage::corekv::Error::WalLatched(_))
+                | Self::Datastore(datastore::Error::Storage(storage::Error::WalLatched(_)))
+        )
+    }
+
     pub fn is_storage_full(&self) -> bool {
         match self {
             Self::Storage(source)
             | Self::SeArtifactStorage(source)
             | Self::Datastore(datastore::Error::Storage(source)) => source.is_storage_full(),
+            Self::Backup(error) => error.is_storage_full(),
             _ => self
                 .transaction_storage()
                 .is_some_and(storage::Error::is_storage_full),
@@ -611,6 +705,11 @@ where
 {
     match error {
         Error::QueryBoundary(source) => source,
+        Error::Storage(storage::Error::VectorPendingLimit(message))
+        | Error::SeArtifactStorage(storage::Error::VectorPendingLimit(message))
+        | Error::Datastore(datastore::Error::Storage(storage::Error::VectorPendingLimit(
+            message,
+        ))) => query::error::QueryError::VectorPendingLimit(message),
         Error::Storage(storage::Error::ProjectionAcpInput(request))
         | Error::SeArtifactStorage(storage::Error::ProjectionAcpInput(request))
         | Error::Datastore(datastore::Error::Storage(storage::Error::ProjectionAcpInput(
@@ -635,6 +734,15 @@ where
             };
             query::error::QueryError::Storage(storage::Error::Io(cause))
         }
+        Error::Storage(storage::Error::WalLatched(cause))
+        | Error::SeArtifactStorage(storage::Error::WalLatched(cause))
+        | Error::Datastore(datastore::Error::Storage(storage::Error::WalLatched(cause))) => {
+            let cause = match context {
+                Some(context) => cause.with_context(context),
+                None => cause,
+            };
+            query::error::QueryError::Storage(storage::Error::WalLatched(cause))
+        }
         Error::Storage(cause @ storage::Error::CommitIndeterminate(_))
         | Error::SeArtifactStorage(cause @ storage::Error::CommitIndeterminate(_))
         | Error::Datastore(datastore::Error::Storage(
@@ -651,10 +759,14 @@ pub(crate) fn transaction_error(error: Error) -> query::error::QueryError {
     };
     let cause = match error {
         Error::Storage(
-            cause @ (storage::Error::Io(_) | storage::Error::CommitIndeterminate(_)),
+            cause @ (storage::Error::Io(_)
+            | storage::Error::WalLatched(_)
+            | storage::Error::CommitIndeterminate(_)),
         )
         | Error::Datastore(datastore::Error::Storage(
-            cause @ (storage::Error::Io(_) | storage::Error::CommitIndeterminate(_)),
+            cause @ (storage::Error::Io(_)
+            | storage::Error::WalLatched(_)
+            | storage::Error::CommitIndeterminate(_)),
         )) => query::error::TransactionError::Storage(cause),
         other => query::error::TransactionError::execution(other.to_string()),
     };

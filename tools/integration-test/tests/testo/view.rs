@@ -12,9 +12,11 @@ mod one_to_one {
     mod with_transform;
 }
 mod simple {
+    mod downsample_background;
     mod materialized;
     mod refresh_atomic;
     mod simple;
+    mod streaming_cache;
     mod transform_cid_presence;
     mod transform_restart;
     mod with_alias;

@@ -97,7 +97,7 @@ async fn create(
             .unwrap()
             .attach(
                 QueryRequest::new(format!(
-                    "mutation {{ create_Related(input:{{name:\"{name}\"}}) {{ _docID }} }}"
+                    "mutation {{ add_Related(input:{{name:\"{name}\"}}) {{ _docID }} }}"
                 ))
                 .with_identity(Some(Did::new(did).unwrap())),
             ),

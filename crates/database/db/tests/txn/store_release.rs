@@ -1,4 +1,4 @@
-//! A transaction leaving the registry must release its `Arc<DB<S>>` there.
+//! A transaction leaving the registry must release its `Arc<DB>` there.
 //!
 //! The map retires the reference it removes instead of dropping it, so a
 //! retained context would hold the store, and its on-disk lock, until some

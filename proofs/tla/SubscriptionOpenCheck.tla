@@ -6,8 +6,11 @@
 \* that, so nothing the client can see happens between its request and the
 \* registration, and an update committed in that gap is no more promised than
 \* one committed before the request. So the server first subscribes to the
-\* update events, and only then runs the request once through the plain path,
-\* which checks the filter. A bad filter sends one error result and completes
+\* update events, and only then runs a supported request once through the
+\* plain path, which checks the filter. (A request its text refuses, an
+\* unsupported root, is answered before it subscribes; root checking, its
+\* error frame and the release of a subscription that ends are detailed in
+\* SubscriptionRootOpen.tla.) A bad filter sends one error result and completes
 \* the stream. A good one keeps streaming every update. The check can also
 \* fail for a reason that passes (a store read fails, a provider answers
 \* late): that says nothing about the request, so the stream is kept, and the
@@ -23,8 +26,8 @@
 \* a bad request kept past a failure that passed is found bad by an update and
 \* stays silent; closing leaves a stream open.
 \*
-\* This models `graphql_sse` in
-\* `crates/surfaces/http/src/handlers/graphql/query.rs` (the `open_failure`
+\* This models `graphql` in
+\* `crates/database/db/src/stream/delivery/graphql.rs` (the `open_failure`
 \* check before its event loop, which keeps the stream on
 \* `OpenFailure::Transient`, and the event loop, which sends an update's error
 \* and ends); `QueryError::is_invalid_request` in `crates/engine/query/src/error.rs`;

@@ -35,9 +35,56 @@ pub fn is_catalog_key(key: &[u8]) -> bool {
         .any(|prefix| key.starts_with(prefix))
 }
 
+/// The committed schema version: an `i64`, big-endian, that every transaction
+/// writing a key a collection view is read from advances, in that same
+/// transaction.
+///
+/// One value therefore names one committed collection view: two snapshots that
+/// read the same version read the same definitions, which is what lets decoded
+/// query schemas be kept against it without reading a single definition key.
+/// The value is advanced by a blind merge of one
+/// ([`crate::merge::counter_i64`]), so writers that commit at once all land and
+/// none of them conflicts over it.
+///
+/// A store written before the key existed holds no value and reads as zero:
+/// it had exactly one view.
+pub const SCHEMA_VERSION_KEY: &[u8] = b"/system/schema_version";
+
+/// The version a stored [`SCHEMA_VERSION_KEY`] value names, or zero for a key
+/// holding nothing.
+///
+/// A value that is not the eight bytes a counter merge leaves is a store the
+/// version cannot describe: reading it as the oldest version would answer a
+/// definition this key no longer vouches for, so it is reported.
+pub fn decode_schema_version(value: Option<&[u8]>) -> crate::corekv::Result<u64> {
+    let Some(value) = value else {
+        return Ok(0);
+    };
+    let invalid = || crate::corekv::Error::Other(InvalidSchemaVersion::message(value.len()));
+    let bytes = <[u8; 8]>::try_from(value).map_err(|_| invalid())?;
+    u64::try_from(i64::from_be_bytes(bytes)).map_err(|_| invalid())
+}
+
+/// A [`SCHEMA_VERSION_KEY`] value that is not a version this build wrote.
+///
+/// Not a `thiserror` type: it never leaves the crate as one, only as the
+/// message [`crate::corekv::Error::Other`] carries.
+struct InvalidSchemaVersion;
+
+impl InvalidSchemaVersion {
+    /// What a value of `length` bytes is reported as.
+    fn message(length: usize) -> String {
+        format!(
+            "the committed schema version is not an eight-byte non-negative counter \
+             ({length} bytes); the store was written by another build"
+        )
+    }
+}
+
 const ACTION_STATUS_PREFIX: &str = "/a/s";
 const ACTION_REASON_PREFIX: &str = "/a/r";
 const ACTION_PROGRESS_PREFIX: &str = "/a/p";
+const VIEW_ACP_REGISTRATION_PREFIX: &str = "/view/acp";
 
 fn action_key(prefix: &str, collection_id: &str, action: Action, subject: &str) -> Vec<u8> {
     if subject.is_empty() {
@@ -181,6 +228,40 @@ impl Key for ActionProgressKey {
             self.action,
             &self.subject,
         )
+    }
+}
+
+/// The ACP cleanup claim for a branchable view collection.
+///
+/// The key is written in the same transaction that defines or abandons the
+/// view. A cleanup that intends to unregister the collection's ACP object
+/// changes it first, so an AddView that commits between the catalog read and
+/// the provider call conflicts and retries after cleanup. Finishing cleanup
+/// leaves a tombstone at this key, so the retry checks the provider again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewAcpRegistrationKey {
+    collection_id: String,
+}
+
+impl ViewAcpRegistrationKey {
+    pub fn new(collection_id: impl Into<String>) -> Self {
+        Self {
+            collection_id: collection_id.into(),
+        }
+    }
+
+    pub fn prefix() -> Vec<u8> {
+        format!("{VIEW_ACP_REGISTRATION_PREFIX}/").into_bytes()
+    }
+}
+
+impl Key for ViewAcpRegistrationKey {
+    fn bytes(&self) -> Vec<u8> {
+        format!("{VIEW_ACP_REGISTRATION_PREFIX}/{}", self.collection_id).into_bytes()
+    }
+
+    fn to_string(&self) -> String {
+        format!("{VIEW_ACP_REGISTRATION_PREFIX}/{}", self.collection_id)
     }
 }
 
@@ -691,9 +772,9 @@ impl Key for LensConfigKey {
     }
 }
 
-/// CollectionIDSequenceKey: Monotonic sequence counter for generating collection IDs
-///
-/// Structure: /seq/collection (singleton key with value as counter)
+/// Last collection ID issued by the legacy counter. Rust wrote big-endian
+/// u32; initialization also accepts a big-endian u64 that fits in a short ID.
+/// Read only to initialize the engine's collection root allocator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectionIDSequenceKey;
 
@@ -821,6 +902,12 @@ mod tests {
         for key in document_keys {
             assert!(!is_catalog_key(&key), "{}", String::from_utf8_lossy(&key));
         }
+    }
+
+    #[test]
+    fn view_acp_claims_do_not_move_the_collection_catalog_stamp() {
+        let key = ViewAcpRegistrationKey::new("users").bytes();
+        assert!(!is_catalog_key(&key));
     }
 
     #[test]

@@ -3,7 +3,7 @@ use events::{ChannelBus, EventName};
 use storage::{backends::RegolithStore, stores::Peerstore};
 
 pub(crate) struct Harness {
-    pub(crate) store: Arc<Peerstore<RegolithStore>>,
+    pub(crate) store: Arc<Peerstore>,
     pub(crate) bus: Arc<ChannelBus>,
     waiters: Arc<ReplicatorInstalls>,
 }

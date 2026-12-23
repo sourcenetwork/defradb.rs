@@ -2,13 +2,15 @@
 //! owner thread of its own, so it is always dropped outside any async
 //! context, whoever drops the `EdgeRuntime` and wherever.
 
+use std::any::Any;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::pin::Pin;
+use std::pin::{pin, Pin};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::thread;
 
+use futures_lite::FutureExt;
 use nuclei::task::{AbortHandle, Join};
 use nuclei::{Runtime, RuntimeHandle};
 use regolith::sync::{Event, OnceCell};
@@ -17,10 +19,15 @@ use workers::topology::CpuSet;
 pub(crate) use nuclei::time::{Instant, Sleep};
 
 use crate::config::EdgeConfig;
+use crate::contain::contain;
 use crate::error::EdgeError;
-use crate::gate::Gate;
+use crate::gate::{Gate, Permit};
 use crate::handle::{drain_gate, Drained};
 use crate::shared::Shared;
+
+pub(crate) type ErasedValue = Box<dyn Any + Send>;
+pub(crate) type ErasedFuture = Pin<Box<dyn Future<Output = ErasedValue> + Send>>;
+pub(crate) type ErasedBlocking = Box<dyn FnOnce() -> ErasedValue + Send>;
 
 /// Where network work runs: the runtime's handle, and the CPUs its threads
 /// are pinned to (empty when unpinned).
@@ -34,20 +41,28 @@ pub(crate) struct Rt {
 }
 
 impl Rt {
-    pub(crate) fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
-    where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        JoinHandle::new(self.handle.spawn(future))
+    pub(crate) fn spawn(
+        &self,
+        shared: Arc<Shared>,
+        permit: Permit,
+        future: ErasedFuture,
+    ) -> JoinHandle {
+        JoinHandle::new(self.handle.spawn(async move {
+            let _permit = permit;
+            contain(&shared.stats, AssertUnwindSafe(future).catch_unwind().await)
+        }))
     }
 
-    pub(crate) fn blocking<F, T>(&self, work: F) -> JoinHandle<T>
-    where
-        F: BlockingCallback<T> + Send + 'static,
-        T: Send + 'static,
-    {
-        JoinHandle::new(self.handle.spawn_blocking(work))
+    pub(crate) fn blocking(
+        &self,
+        shared: Arc<Shared>,
+        permit: Permit,
+        work: ErasedBlocking,
+    ) -> JoinHandle {
+        JoinHandle::new(self.handle.spawn_blocking(move || {
+            let _permit = permit;
+            contain(&shared.stats, catch_unwind(AssertUnwindSafe(work)))
+        }))
     }
 
     /// Drives `future` on the calling thread. Inside a nuclei task the wait
@@ -56,7 +71,21 @@ impl Rt {
     where
         F: Future,
     {
-        self.handle.block_on(future)
+        let mut output = None;
+        {
+            let mut future = pin!(Some(future));
+            let mut slot = DriveSlot {
+                future: future.as_mut(),
+                output: &mut output,
+            };
+            self.drive_erased(ErasedDrive(&mut slot));
+        }
+        output.expect("block_on drives its future to completion")
+    }
+
+    #[inline(never)]
+    fn drive_erased(&self, future: ErasedDrive<'_>) {
+        self.handle.block_on(future);
     }
 
     pub(crate) fn sleep_until(&self, at: Instant) -> Sleep {
@@ -75,13 +104,13 @@ impl Rt {
 
 /// A spawned task's completion. Dropping it leaves the task running: nuclei
 /// cancels a task whose handle is dropped, so the handle detaches it first.
-pub(crate) struct JoinHandle<T> {
+pub(crate) struct JoinHandle {
     abort: AbortHandle,
-    join: Option<Join<T>>,
+    join: Option<Join<crate::Result<ErasedValue>>>,
 }
 
-impl<T> JoinHandle<T> {
-    fn new(task: nuclei::Task<T>) -> Self {
+impl JoinHandle {
+    fn new(task: nuclei::Task<crate::Result<ErasedValue>>) -> Self {
         Self {
             abort: task.abort_handle(),
             join: Some(task.join()),
@@ -97,8 +126,8 @@ impl<T> JoinHandle<T> {
     }
 }
 
-impl<T> Future for JoinHandle<T> {
-    type Output = crate::Result<T>;
+impl Future for JoinHandle {
+    type Output = crate::Result<crate::Result<ErasedValue>>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let Some(join) = self.join.as_mut() else {
@@ -116,7 +145,7 @@ impl<T> Future for JoinHandle<T> {
     }
 }
 
-impl<T> Drop for JoinHandle<T> {
+impl Drop for JoinHandle {
     fn drop(&mut self) {
         if let Some(join) = self.join.take() {
             join.detach();
@@ -223,17 +252,37 @@ type Started = std::sync::mpsc::SyncSender<crate::Result<Arc<Shared>>>;
 fn own(config: EdgeConfig, gate: Arc<Gate>, control: Arc<Control>, started: Started) {
     let cores = Arc::new(match config.threads {
         Some(threads) => workers::EdgeCores::unpinned(threads),
-        None => workers::EdgeCores::reserve(),
+        None => workers::EdgeCores::reserve(&config.placement),
     });
-    crate::compat::start_timer();
-    let compat = match crate::compat::runtime(&config, &cores) {
-        Ok(compat) => compat,
-        Err(error) => {
-            let _ = started.send(Err(EdgeError::Start(error.to_string())));
-            return;
+    #[cfg(feature = "compat")]
+    let compat = {
+        // Validate the stack size before starting compat threads so a
+        // below-minimum setting fails without spawning and tearing down a
+        // compat runtime first.
+        if let Some(bytes) = config.thread_stack_size {
+            if let Err(error) = Runtime::builder()
+                .worker_threads(0)
+                .thread_stack_size(bytes)
+                .build()
+            {
+                let _ = started.send(Err(EdgeError::Start(error.to_string())));
+                return;
+            }
+        }
+        crate::compat::start_timer();
+        match crate::compat::runtime(&config, &cores) {
+            Ok(compat) => compat,
+            Err(error) => {
+                let _ = started.send(Err(EdgeError::Start(error.to_string())));
+                return;
+            }
         }
     };
-    let runtime = match build(&config, &cores, compat.handle()) {
+    #[cfg(feature = "compat")]
+    let built = build(&config, &cores, compat.handle());
+    #[cfg(not(feature = "compat"))]
+    let built = build(&config, &cores);
+    let runtime = match built {
         Ok(runtime) => runtime,
         Err(error) => {
             let _ = started.send(Err(EdgeError::Start(error.to_string())));
@@ -259,11 +308,12 @@ fn own(config: EdgeConfig, gate: Arc<Gate>, control: Arc<Control>, started: Star
         "network runtime started"
     );
 
-    runtime.block_on(control.stop.wait());
+    shared.rt.drive(control.stop.wait());
     gate.close();
-    let drained = runtime.block_on(drain_gate(&gate, &shared, config.drain));
+    let drained = shared.rt.drive(drain_gate(&gate, &shared, config.drain));
     shared.stop();
     runtime.shutdown_timeout(config.stop);
+    #[cfg(feature = "compat")]
     compat.shutdown_timeout(config.stop);
 
     if drained.is_complete() {
@@ -293,25 +343,29 @@ impl Drop for Finished<'_> {
 /// own, nuclei pins each shard to one CPU of the calling thread's affinity,
 /// which [`workers::EdgeCores::reserve`] set to them, and every thread that
 /// starts later pins itself there. The hook keeps `cores`, so the hold
-/// outlives the last thread placed through it. Each thread also enters the
-/// edge's tokio runtime, so [`Compat`](crate::Compat) futures polled on it
-/// run there.
+/// outlives the last thread placed through it. When the `compat` feature is
+/// enabled, each thread also enters the edge's tokio runtime.
 fn build(
     config: &EdgeConfig,
     cores: &Arc<workers::EdgeCores>,
-    compat: &tokio::runtime::Handle,
+    #[cfg(feature = "compat")] compat: &tokio::runtime::Handle,
 ) -> std::io::Result<Runtime> {
-    let builder = Runtime::builder()
+    let mut builder = Runtime::builder()
         .thread_name(config.thread_name.clone())
         .worker_threads(cores.threads())
         .pin_workers(cores.is_pinned())
         .local_spawn_margin(0);
+    if let Some(bytes) = config.thread_stack_size {
+        builder = builder.thread_stack_size(bytes);
+    }
     let hook = config.on_thread_start.clone();
     let cores = Arc::clone(cores);
+    #[cfg(feature = "compat")]
     let compat = compat.clone();
     builder
         .on_thread_start(move || {
             cores.pin_current_thread();
+            #[cfg(feature = "compat")]
             crate::compat::enter(&compat);
             if let Some(hook) = &hook {
                 hook();
@@ -320,22 +374,60 @@ fn build(
         .build()
 }
 
-pub(crate) trait BlockingCallback<T>: FnOnce() -> T
-where
-    T: Send + 'static,
-{
-}
-
-impl<CallbackImplementation, T> BlockingCallback<T> for CallbackImplementation
-where
-    T: Send + 'static,
-    CallbackImplementation: FnOnce() -> T + ?Sized,
-{
-}
-
 pub(crate) trait WaitHereCallback<T>: FnOnce() -> T {}
 
 impl<CallbackImplementation, T> WaitHereCallback<T> for CallbackImplementation where
     CallbackImplementation: FnOnce() -> T + ?Sized
 {
+}
+
+trait DriveTask {
+    fn poll_task(&mut self, cx: &mut Context<'_>) -> Poll<()>;
+    fn drop_task(&mut self);
+}
+
+struct DriveSlot<'future, F>
+where
+    F: Future,
+{
+    future: Pin<&'future mut Option<F>>,
+    output: &'future mut Option<F::Output>,
+}
+
+impl<F> DriveTask for DriveSlot<'_, F>
+where
+    F: Future,
+{
+    fn poll_task(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        let Some(future) = self.future.as_mut().as_pin_mut() else {
+            return Poll::Ready(());
+        };
+        match future.poll(cx) {
+            Poll::Ready(value) => {
+                *self.output = Some(value);
+                Poll::Ready(())
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn drop_task(&mut self) {
+        self.future.set(None);
+    }
+}
+
+struct ErasedDrive<'task>(&'task mut dyn DriveTask);
+
+impl Future for ErasedDrive<'_> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.0.poll_task(cx)
+    }
+}
+
+impl Drop for ErasedDrive<'_> {
+    fn drop(&mut self) {
+        self.0.drop_task();
+    }
 }

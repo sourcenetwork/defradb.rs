@@ -26,6 +26,14 @@ fn test_parse_create_mutation() {
 }
 
 #[test]
+fn test_create_mutation_answers_under_the_written_name() {
+    let mutations = parse_mutations(r#"mutation { create_Users(input: {}) { _docID } }"#).unwrap();
+
+    assert_eq!(mutations.len(), 1);
+    assert_eq!(mutations[0].output_name(), "create_Users");
+}
+
+#[test]
 fn test_parse_create_multiple_documents() {
     let query = r#"
         mutation {

@@ -21,6 +21,24 @@ pub trait DocStream: MaybeSend {
     /// returning `Ok(None)`.
     async fn next(&mut self) -> Result<Option<(Document, bool)>>;
 
+    /// Advance the stream within a cooperative work budget.
+    ///
+    /// Streams that inspect entries before yielding one spend the budget for
+    /// every inspected entry. The default accounts for one pull.
+    async fn next_with_budget(
+        &mut self,
+        budget: &mut workers::Budget,
+    ) -> Result<Option<(Document, bool)>> {
+        budget.spend(1).await;
+        self.next().await
+    }
+
+    /// Tell the stream which fields the consumer reads, so a source that
+    /// decodes stored documents can skip the rest (a 768-float embedding a
+    /// query never selects costs more to decode than the rest of the document).
+    /// Called before the first pull. The default reads every field.
+    fn set_projection(&mut self, _projection: crate::fetcher::FieldProjection) {}
+
     /// Number of index entries consumed by this stream, before filtering.
     fn index_fetches(&self) -> u64 {
         0

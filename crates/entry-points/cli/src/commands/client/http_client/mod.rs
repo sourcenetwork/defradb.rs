@@ -3,7 +3,7 @@
 use regolith::sync::OnceCell;
 use std::time::Duration;
 
-use net::http::{Client, RequestBuilder, Response, StatusCode};
+use net::http::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value as JsonValue;
 use url::Url;
@@ -48,6 +48,15 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// Default connection timeout (10 seconds)
 const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10;
 
+/// How long a streamed answer's connection (a backup export) may carry
+/// nothing before TCP probes the server, how far apart the probes go, and
+/// how many may go unanswered before the connection is closed. A stream has
+/// no time limit: the server may check or scan for minutes without sending
+/// a byte, so only a server that is gone ends it.
+const STREAM_KEEPALIVE_IDLE_SECS: u64 = 30;
+const STREAM_KEEPALIVE_INTERVAL_SECS: u64 = 10;
+const STREAM_KEEPALIVE_RETRIES: u32 = 3;
+
 /// Maximum number of retry attempts for transient failures
 pub const MAX_RETRIES: u32 = 3;
 
@@ -60,20 +69,60 @@ pub const RETRYABLE_STATUS_CODES: &[u16] = &[408, 429, 500, 502, 503, 504];
 /// Global shared HTTP client for connection reuse across commands
 static SHARED_CLIENT: OnceCell<std::result::Result<Client, String>> = OnceCell::new();
 
-fn get_shared_client(edge: &edge::Edge) -> Result<&'static Client> {
-    let result = SHARED_CLIENT.get_or_init_racy(|| {
-        Client::builder(edge.clone())
-            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
-            .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
-            .pool_max_idle_per_host(5)
-            .build()
-            .map_err(|e| format!("{}", e))
-    });
+/// The shared client for streamed answers: no time limit past connecting,
+/// so a long stream is not cut off; TCP keepalive notices a server that is
+/// gone ([`build_streaming_client`]).
+static STREAMING_CLIENT: OnceCell<std::result::Result<Client, String>> = OnceCell::new();
 
-    match result {
+fn get_shared_client(edge: &edge::Edge) -> Result<&'static Client> {
+    shared(&SHARED_CLIENT, || {
+        build_client(edge, Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+    })
+}
+
+fn get_streaming_client(edge: &edge::Edge) -> Result<&'static Client> {
+    shared(&STREAMING_CLIENT, || build_streaming_client(edge))
+}
+
+/// Builds a client.
+trait BuildCallback: FnOnce() -> net::Result<Client> {}
+
+impl<CallbackImplementation> BuildCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> net::Result<Client>
+{
+}
+
+/// The client in `cell`, built by `build` the first time.
+fn shared(
+    cell: &'static OnceCell<std::result::Result<Client, String>>,
+    build: impl BuildCallback,
+) -> Result<&'static Client> {
+    match cell.get_or_init_racy(|| build().map_err(|e| e.to_string())) {
         Ok(client) => Ok(client),
         Err(msg) => Err(Error::HttpClientInit(msg.clone())),
     }
+}
+
+/// A client whose every request ends within `limit`, from connecting to
+/// the end of its body.
+fn build_client(edge: &edge::Edge, limit: Duration) -> net::Result<Client> {
+    Client::builder(edge.clone())
+        .timeout(limit)
+        .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
+        .pool_max_idle_per_host(5)
+        .build()
+}
+
+/// A client for streamed answers: connecting is bounded, nothing after it
+/// is, and TCP keepalive closes a connection whose server is gone.
+fn build_streaming_client(edge: &edge::Edge) -> net::Result<Client> {
+    Client::builder(edge.clone())
+        .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
+        .tcp_keepalive(Some(Duration::from_secs(STREAM_KEEPALIVE_IDLE_SECS)))
+        .tcp_keepalive_interval(Some(Duration::from_secs(STREAM_KEEPALIVE_INTERVAL_SECS)))
+        .tcp_keepalive_retries(Some(STREAM_KEEPALIVE_RETRIES))
+        .pool_max_idle_per_host(5)
+        .build()
 }
 
 /// Declares a simple endpoint method with no parameters.
@@ -100,7 +149,9 @@ macro_rules! endpoint {
 
 /// HTTP client for DefraDB server communication
 pub struct HttpClient {
-    client: &'static Client,
+    client: Client,
+    /// The client streamed answers are read on: see [`STREAMING_CLIENT`].
+    streaming: Client,
     base_url: String,
     auth_token: Option<String>,
     origin: Option<String>,
@@ -155,12 +206,30 @@ impl HttpClient {
             .map_err(|e| Error::InvalidUrl(normalized_url.to_string(), e.to_string()))?;
 
         Ok(Self {
-            client: get_shared_client(edge)?,
+            client: get_shared_client(edge)?.clone(),
+            streaming: get_streaming_client(edge)?.clone(),
             base_url: normalized_url.to_string(),
             auth_token: None,
             origin: None,
             verbose: false,
         })
+    }
+
+    pub fn with_fresh_connection_pool(mut self, edge: &edge::Edge) -> Result<Self> {
+        let init = |error: net::Error| Error::HttpClientInit(error.to_string());
+        self.client =
+            build_client(edge, Duration::from_secs(DEFAULT_TIMEOUT_SECS)).map_err(init)?;
+        self.streaming = build_streaming_client(edge).map_err(init)?;
+        Ok(self)
+    }
+
+    /// This client with its own pools, a whole-request `limit` on ordinary
+    /// requests.
+    #[cfg(test)]
+    fn with_limit(mut self, edge: &edge::Edge, limit: Duration) -> Self {
+        self.client = build_client(edge, limit).unwrap();
+        self.streaming = build_streaming_client(edge).unwrap();
+        self
     }
 
     /// Set the authentication token (JWT Bearer token) for ACP-protected operations
@@ -298,6 +367,30 @@ impl HttpClient {
         is_write: bool,
         commits: bool,
     ) -> Result<Answer> {
+        self.send_with_retries_on(
+            &self.client,
+            method,
+            url,
+            body,
+            max_retries,
+            is_write,
+            commits,
+        )
+        .await
+    }
+
+    /// [`Self::send_with_retries`] on `client`.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_with_retries_on(
+        &self,
+        client: &Client,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        max_retries: u32,
+        is_write: bool,
+        commits: bool,
+    ) -> Result<Answer> {
         let mut last_error = None;
         let mut backoff_ms = INITIAL_BACKOFF_MS;
 
@@ -320,9 +413,9 @@ impl HttpClient {
             }
 
             let request = match method {
-                "GET" => self.add_auth_header(self.client.get(url)),
+                "GET" => self.add_auth_header(client.get(url)),
                 "POST" => {
-                    let req = self.add_auth_header(self.client.post(url));
+                    let req = self.add_auth_header(client.post(url));
                     if let Some(b) = body {
                         req.header("Content-Type", "application/json")
                             .body(b.to_string())
@@ -331,7 +424,7 @@ impl HttpClient {
                     }
                 }
                 "PATCH" => {
-                    let req = self.add_auth_header(self.client.patch(url));
+                    let req = self.add_auth_header(client.patch(url));
                     if let Some(b) = body {
                         req.header("Content-Type", "application/json")
                             .body(b.to_string())
@@ -340,7 +433,7 @@ impl HttpClient {
                     }
                 }
                 "DELETE" => {
-                    let req = self.add_auth_header(self.client.delete(url));
+                    let req = self.add_auth_header(client.delete(url));
                     if let Some(b) = body {
                         req.header("Content-Type", "application/json")
                             .body(b.to_string())
@@ -531,18 +624,24 @@ impl HttpClient {
         response.json().await
     }
 
-    /// Helper for POST requests with a pre-serialized JSON body in
+    /// Helper for requests with a pre-serialized JSON body in
     /// transaction `txn_id`: a statement there commits nothing, so a lost
     /// answer is not a commit's.
-    async fn post_json_text(&self, url: &str, text: &str, txn_id: &str) -> Result<Answer> {
+    async fn txn_json_text(
+        &self,
+        method: Method,
+        url: &str,
+        text: &str,
+        txn_id: &str,
+    ) -> Result<Answer> {
         let request = self
-            .add_auth_header(self.client.post(url))
+            .add_auth_header(self.client.request(method.clone(), url))
             .header("Content-Type", "application/json")
             .header("x-defradb-tx", txn_id)
             .body(text.to_string());
 
         if self.verbose {
-            eprintln!(">>> POST {}", url);
+            eprintln!(">>> {method} {url}");
             eprintln!(">>> Body: {}", text);
         }
 
@@ -654,6 +753,9 @@ impl HttpClient {
     }
 
     // Lens
+
+    // Store backups
+    endpoint!(store_backup_list,   GET  "/api/v1/storage/backups" => Vec<db::backup::ListedStoreBackup>);
 
     // Node
     endpoint!(node_identity,       GET  "/api/v0/node/identity"      => JsonValue);

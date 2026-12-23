@@ -11,7 +11,7 @@ use document::Document;
 use query::doc_stream::DocStream;
 use query::runner::{DocFetcher, FetchByIdsResult};
 use std::sync::Arc;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 use tracing::warn;
 
 use crate::collection::stream::CollectionDocStream;
@@ -24,29 +24,20 @@ use crate::txn::DbTxn;
 /// This is useful for queries that don't need explicit transaction control.
 /// Each operation creates a new read-only transaction, performs the query,
 /// and commits (or discards on error).
-pub struct AutoCommitFetcher<S>
-where
-    S: Store,
-{
-    db: Arc<DB<S>>,
+pub struct AutoCommitFetcher {
+    db: Arc<DB>,
 }
 
-impl<S> AutoCommitFetcher<S>
-where
-    S: Store,
-{
+impl AutoCommitFetcher {
     /// Create a new auto-committing fetcher wrapping the given database.
-    pub fn new(db: Arc<DB<S>>) -> Self {
+    pub fn new(db: Arc<DB>) -> Self {
         Self { db }
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocFetcher for AutoCommitFetcher<S>
-where
-    S: Store + 'static,
-{
+impl DocFetcher for AutoCommitFetcher {
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,
@@ -464,6 +455,25 @@ where
             })
     }
 
+    async fn get_document_at_anchor(
+        &self,
+        collection: &std::sync::Arc<schema::CollectionVersion>,
+        doc_id: &str,
+        anchor: query::fetcher::HistoricalAnchor<'_>,
+        reader: Option<&identity::Did>,
+    ) -> query::error::Result<query::fetcher::AnchoredDocument> {
+        let kms = self.db.kms();
+        self.db
+            .read_lent(|txn| async move {
+                crate::read::versioned::VersionedFetcher::with_kms(Some(txn), kms, reader.cloned())
+                    .get_document_at_anchor(collection, doc_id, anchor)
+                    .await
+            })
+            .await
+            .map_err(crate::event::updates::query_error)?
+            .map_err(crate::event::updates::query_error)
+    }
+
     async fn get_documents_at_cid(
         &self,
         collection: &std::sync::Arc<schema::CollectionVersion>,
@@ -532,6 +542,63 @@ where
 
         Ok(items)
     }
+
+    async fn open_view_cache_stream(
+        &self,
+        collection_id: u32,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::ViewCacheStream>>> {
+        let txn = self.db.new_txn(true).await.map_err(|error| {
+            query::error::QueryError::execution(format!("failed to create txn: {error}"))
+        })?;
+        let stream =
+            crate::read::view_cache::DbViewCacheStream::open_owned(txn, collection_id).await?;
+        Ok(Some(Box::new(stream)))
+    }
+
+    async fn open_raw_collection_stream(
+        &self,
+        collection_name: &str,
+        expected_version_id: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        crate::read::sagax_raw::open_autocommit_raw_collection_stream(
+            &self.db,
+            collection_name,
+            expected_version_id,
+            show_deleted,
+            need_doc_id,
+            limit_hint,
+        )
+        .await
+    }
+
+    async fn open_raw_index_stream(
+        &self,
+        collection_name: &str,
+        expected_version_id: &str,
+        params: &query::planner::index_selection::IndexScanParams,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        crate::read::sagax_raw::open_autocommit_raw_index_stream(
+            &self.db,
+            collection_name,
+            expected_version_id,
+            params,
+            crate::read::sagax_raw::RawIndexStreamOpts {
+                show_deleted,
+                need_doc_id,
+                limit_hint,
+                lens_store: None,
+                check_owed: false,
+                dedup_limit: crate::read::sagax_raw::MAX_INDEX_DEDUP_IDS,
+            },
+        )
+        .await
+    }
 }
 
 /// Pulls documents from storage, owning the read-only transaction opened for
@@ -541,21 +608,15 @@ where
 /// `release_read_txn` drops the inner stream first so its `NamespaceView`s
 /// give up their `Arc<SharedTxn>` clones, then discards the transaction -
 /// `BasicTxn::discard` requires sole ownership of that Arc.
-pub struct AutoCommitDocStream<S>
-where
-    S: Store + 'static,
-{
+pub struct AutoCommitDocStream {
     inner: Option<Box<dyn DocStream>>,
     index_fetches: u64,
-    txn: Option<DbTxn<S>>,
+    txn: Option<DbTxn>,
 }
 
-impl<S> AutoCommitDocStream<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitDocStream {
     /// Wrap an inner stream that owns `txn` until the stream closes.
-    pub fn new(inner: Box<dyn DocStream>, txn: DbTxn<S>) -> Self {
+    pub fn new(inner: Box<dyn DocStream>, txn: DbTxn) -> Self {
         Self {
             inner: Some(inner),
             index_fetches: 0,
@@ -607,10 +668,7 @@ where
     }
 }
 
-impl<S> Drop for AutoCommitDocStream<S>
-where
-    S: Store + 'static,
-{
+impl Drop for AutoCommitDocStream {
     fn drop(&mut self) {
         self.release_read_txn();
     }
@@ -618,10 +676,13 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocStream for AutoCommitDocStream<S>
-where
-    S: Store + 'static,
-{
+impl DocStream for AutoCommitDocStream {
+    fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
+        if let Some(inner) = self.inner.as_mut() {
+            inner.set_projection(projection);
+        }
+    }
+
     fn index_fetches(&self) -> u64 {
         self.inner
             .as_ref()
@@ -632,6 +693,20 @@ where
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         let pulled = match self.inner.as_mut() {
             Some(inner) => inner.next().await?,
+            None => None,
+        };
+        if pulled.is_none() {
+            self.close_inner_then_release().await?;
+        }
+        Ok(pulled)
+    }
+
+    async fn next_with_budget(
+        &mut self,
+        budget: &mut workers::Budget,
+    ) -> query::error::Result<Option<(Document, bool)>> {
+        let pulled = match self.inner.as_mut() {
+            Some(inner) => inner.next_with_budget(budget).await?,
             None => None,
         };
         if pulled.is_none() {

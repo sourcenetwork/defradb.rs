@@ -17,15 +17,17 @@
 \*
 \* The fix: a document's fetch names the root and asks with no cut, once,
 \* when the provider can leave out all the receiver holds: the receiver names
-\* a have, or holds nothing below the root. A receiver holding blocks below
-\* the root with no have, and a branchable collection's blocks (which name no
-\* haves), keep asking for the missing frontier with a cut that doubles.
+\* a have, names the blocks it holds without their history as present (the
+\* provider walks through those and never sends them), or holds nothing below
+\* the root. A branchable collection's blocks (which name no haves) keep
+\* asking for the missing frontier with a cut that doubles.
 \*
 \* Four receivers:
 \*   "steady": holds the history C1..C5 and names C5 as its have;
 \*   "empty":  holds only C6, so names no have;
 \*   "partial": was pushed C6's update and C5 but merged none of it, so
-\*             holds blocks below C6 and names no have;
+\*             holds blocks below C6, names no have, and names all it holds
+\*             present;
 \*   "branch": the same DAG standing for a branchable collection's blocks:
 \*             holds C1..C5, names no have.
 \*
@@ -33,15 +35,24 @@
 \*   - a document's receiver is sent a block it already holds, other than
 \*     the root it asked for by name;
 \*   - a fetch that may name its root needs more than one request;
+\*   - a provider that sheds the first root-named request leaves the next
+\*     provider asking for a frontier instead of naming the root;
 \*   - a branchable fetch is sent more of its held history than one cut;
 \*   - an honest fetch stops before the whole DAG is held.
 \*
-\* Rust: crates/database/p2p/src/sync/coordinator/rooted_request.rs rooted_request
+\* Rust: crates/database/p2p/src/sync/coordinator/dag_fetcher.rs held_below_root
+\* (the present blocks); crates/database/p2p/src/sync/coordinator/rooted_request.rs
+\* rooted_request
 \* (a document whose root is a composite, or not yet held, names the root
 \* with ClosureDepth::whole; an empty doc_id, a branchable collection, keeps
 \* the missing CIDs and the current cut); crates/database/p2p/src/sync/coordinator/
 \* dag_fetcher.rs poll_fetch_blocks and poll_fetch_rooted_provider (each
-\* request a rooted transport sends asks for what rooted_request names);
+\* request a rooted transport sends asks for what rooted_request names;
+\* poll_fetch_rooted_provider and poll_fetch_blocks only set
+\* rooted_frontier_only after a root-named reply lands; a shed first provider
+\* leaves the flag clear for the next provider. The model's rooted variable
+\* is that flag and its Shed step is a provider answering Busy before any
+\* reply lands);
 \* crates/database/p2p/src/sync/coordinator/closure_depth.rs ClosureDepth::whole,
 \* initial and widen; crates/database/p2p/src/sync/car/region.rs collect_missing_region
 \* (the spine walk, and its depth-cut fallback for a want that is not a
@@ -56,8 +67,13 @@ EXTENDS Naturals, FiniteSets
 \*   "window"   a document with no haves asks with a doubling cut instead of
 \*              once with none                        -> INV_HeldNotResent
 \*   "whole"    a branchable fetch asks with no cut too -> INV_BranchCut
-\*   "rootany"  a document names its root even when it holds blocks below it
-\*              and names no have                     -> INV_HeldNotResent
+\*   "nohaves"  the provider ignores the haves, so even a root-named request
+\*              gets its shared history sent back  -> INV_HeldNotResent
+\*   "nopresent" a document holding blocks below its root, with no have,
+\*              names its root but no present block   -> INV_HeldNotResent
+\*   "predispatch" a fetch marks rooted_frontier_only when it sends a
+\*              root-named request, before any reply lands, so a shed first
+\*              provider leaves the retry naming a frontier -> INV_ShedKeepsRootNamed
 CONSTANTS Bug
 
 \* The composites, the spine.
@@ -118,41 +134,60 @@ Haves(w) == IF w = "steady" THEN {"C5"} ELSE {}
 \* Whether the receiver is fetching a document (not a branchable collection).
 IsDoc(w) == w # "branch"
 
-\* Whether a document's fetch may name its root: it names a have, or holds
-\* nothing below the root ("rootany" names it regardless).
+\* The blocks each receiver names present: the partial receiver holds its
+\* blocks without their history ("nopresent" names none).
+Present(w) == IF w = "partial" /\ Bug # "nopresent" THEN Start(w) ELSE {}
+
+\* Whether a document's fetch may name its root: it names a have or a
+\* present block, or holds nothing below the root ("nopresent" names the
+\* root as if it still named its present blocks).
 NamesRoot(w) ==
-  IsDoc(w) /\ (Haves(w) # {} \/ Links(Root) \cap Start(w) = {} \/ Bug = "rootany")
+  IsDoc(w) /\ (Haves(w) # {} \/ Present(w) # {} \/ Links(Root) \cap Start(w) = {}
+               \/ (Bug = "nopresent" /\ w = "partial"))
+
+\* Whether the next request names the root whole: the fetch may name its
+\* root, no root-named reply has switched it to the frontier, and the bug
+\* does not force a first frontier request ("frontier", "window" without
+\* haves).
+RootNamedNow(w, flag) ==
+  NamesRoot(w) /\ ~flag
+  /\ ~(Bug = "frontier" \/ (Bug = "window" /\ Haves(w) = {}))
 
 \* The missing blocks a held block links: what a frontier request names.
 Frontier(r) ==
   IF Root \notin r THEN {Root}
   ELSE {b \in Closure({Root}) \ r : \E a \in Closure({Root}) \cap r : b \in Links(a)}
 
-\* What the provider sends for `wants` at cut `cut`, given the haves. With a
-\* have and only composites asked, the spine walk: what is asked, and every
-\* block below it outside the haves' closures. Otherwise the depth cut.
-Serve(wants, cut, haves) ==
-  IF haves # {} /\ wants \subseteq Spine
-  THEN wants \cup (Closure(wants) \ Closure(haves))
-  ELSE Reach(wants, cut)
+\* What the provider sends for `wants` at cut `cut`, given the haves and
+\* the present blocks. With a held have and only composites asked, the
+\* spine walk: what is asked, and every block below it outside the haves'
+\* closures. Otherwise the depth cut, which also walks through present
+\* blocks. Present blocks are never sent. The "nohaves" bug reads the
+\* haves as none, as the sibling ExactDagFetch's does.
+Serve(wants, cut, haves, present) ==
+  (IF Bug # "nohaves" /\ haves # {} /\ wants \subseteq Spine
+   THEN wants \cup (Closure(wants) \ Closure(haves))
+   ELSE Reach(wants, cut)) \ present
 
 \* rhas: what the receiver holds. round: the request it is on. cut: the cut
 \* of the next frontier request. sentHeld: held blocks sent back, the root
 \* asked for by name left out. phase: "ask" or "done". world: the receiver.
-VARIABLES rhas, round, cut, sentHeld, phase, world
+\* rooted: rooted_frontier_only, set only once a root-named reply lands.
+\* shed: a root-named request was shed as busy before any reply landed.
+VARIABLES rhas, round, cut, sentHeld, phase, world, rooted, shed
 
 \* Every variable, for UNCHANGED.
-vars == <<rhas, round, cut, sentHeld, phase, world>>
+vars == <<rhas, round, cut, sentHeld, phase, world, rooted, shed>>
 
 \* The first request: a document names the root with no cut ("frontier" asks
 \* for the frontier at the first cut, "window" does so without haves); a
 \* branchable fetch asks for its frontier at the first cut ("whole" with none).
-FirstWants(w) ==
-  IF NamesRoot(w) /\ ~(Bug = "frontier" \/ (Bug = "window" /\ Haves(w) = {}))
+FirstWants(w, flag) ==
+  IF RootNamedNow(w, flag)
   THEN {Root}
   ELSE Frontier(Start(w))
-FirstCut(w) ==
-  IF (NamesRoot(w) /\ FirstWants(w) = {Root}) \/ (~IsDoc(w) /\ Bug = "whole")
+FirstCut(w, flag) ==
+  IF RootNamedNow(w, flag) \/ (~IsDoc(w) /\ Bug = "whole")
   THEN Whole
   ELSE 2
 
@@ -164,6 +199,8 @@ Init ==
   /\ cut = 2
   /\ sentHeld = 0
   /\ phase = "ask"
+  /\ rooted = FALSE
+  /\ shed = FALSE
 
 \* One request and its response: the first as above, each later one names
 \* the missing frontier at the current cut, which then doubles.
@@ -171,11 +208,11 @@ Ask ==
   \* Only while the fetch still asks.
   /\ phase = "ask"
   \* What this request names: the first request's choice, later the frontier.
-  /\ LET wants == IF round = 0 THEN FirstWants(world) ELSE Frontier(rhas)
+  /\ LET wants == IF round = 0 THEN FirstWants(world, rooted) ELSE Frontier(rhas)
          \* The cut it carries: the first request's, later the doubling one.
-         c     == IF round = 0 THEN FirstCut(world) ELSE cut
+         c     == IF round = 0 THEN FirstCut(world, rooted) ELSE cut
          \* What the provider sends back.
-         got   == Serve(wants, c, Haves(world))
+         got   == Serve(wants, c, Haves(world), IF round = 0 THEN Present(world) ELSE {})
          \* What the receiver holds once the response is stored.
          r     == rhas \cup got
          \* Held blocks sent back are counted, the root named by name left out.
@@ -186,18 +223,42 @@ Ask ==
         /\ round' = round + 1
         \* A later request doubles the cut for the next one.
         /\ cut' = IF round = 0 THEN cut ELSE cut * 2
+        \* A root-named reply keeps the flag as it is here; only Shed models a
+        \* provider that answers before a reply lands.
+        /\ rooted' = (rooted \/ (round = 0 /\ RootNamedNow(world, rooted)))
         \* The fetch ends once the DAG is held, or gives up after five rounds.
         /\ phase' = IF Closure({Root}) \subseteq r \/ round >= 5 THEN "done" ELSE "ask"
-  \* The receiver stays the same one.
-  /\ UNCHANGED world
+  \* The receiver stays the same one, and no shed attempt is spent by a reply.
+  /\ UNCHANGED <<world, shed>>
+
+\* A provider sheds a root-named request as busy before any reply lands: no
+\* blocks arrive and the request is tried again. The guard leaves the flag
+\* clear so the retry still names the root; the "predispatch" bug sets it
+\* before the outcome is known.
+Shed ==
+  \* Only while the fetch still asks.
+  /\ phase = "ask"
+  \* Only the first request can be shed (the rooted test path sends once).
+  /\ round = 0
+  \* A provider sheds at most one request per fetch here.
+  /\ ~shed
+  \* The request that is shed named the root whole.
+  /\ RootNamedNow(world, rooted)
+  \* The flag stays clear unless the predispatch bug sets it before the reply.
+  /\ rooted' = IF Bug = "predispatch" THEN TRUE ELSE rooted
+  \* This fetch has used its shed attempt.
+  /\ shed' = TRUE
+  \* Nothing arrived and no request round or cut changed.
+  /\ UNCHANGED <<rhas, round, cut, sentHeld, phase, world>>
 
 \* The fetch is over; it stays over.
 Done ==
   /\ phase = "done"
   /\ UNCHANGED vars
 
-\* One step of the fetch.
-Next == Ask \/ Done
+\* One step of the fetch: ask, a provider may shed the root-named request, or
+\* the fetch is over.
+Next == Ask \/ Shed \/ Done
 
 \* The fetch, from any receiver.
 Spec == Init /\ [][Next]_vars
@@ -207,12 +268,18 @@ INV_TypeOK ==
   /\ rhas \subseteq Blocks
   /\ round \in 0..6
   /\ phase \in {"ask", "done"}
+  /\ rooted \in BOOLEAN
+  /\ shed \in BOOLEAN
 
 \* A document's receiver is never sent a block it holds, but the named root.
 INV_HeldNotResent == IsDoc(world) => sentHeld = 0
 
 \* A fetch that may name its root is one request.
 INV_OneRequest == NamesRoot(world) => round <= 1
+
+\* A shed root-named request leaves the flag clear until a reply lands, so the
+\* retry still names the root.
+INV_ShedKeepsRootNamed == (shed /\ round = 0) => RootNamedNow(world, rooted)
 
 \* A branchable fetch gets back at most what its first cut reaches of its
 \* held history: the four held blocks within two links of the new head.

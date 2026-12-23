@@ -1,9 +1,9 @@
 ---- MODULE FirstHeader ----
 \* The story, in plain words.
 \*
-\* A node runs a Vera node in its own process. The node's light client
-\* learns what Vera has finalized from a header stream: it subscribes, and
-\* the Vera node then sends the header of every block that finalizes after
+\* A node reaches a Vera deployment in-process or over the network. Its
+\* light client learns what Vera has finalized from a header stream. After
+\* it subscribes, Vera sends the header of every block that finalizes after
 \* that moment, and nothing from before. The light client checks each header
 \* against the block's finalization certificate and its trusted consensus
 \* key, refuses one older than its freshness limit, and only then takes it
@@ -13,20 +13,24 @@
 \* light client subscribes. A lone validator then proposes its next block
 \* only when a request comes or its heartbeat fires, ten seconds later. With
 \* nothing streamed for the block that is already there, the start waited
-\* those ten seconds.
+\* those ten seconds. A network reconnect can miss a revocation in the
+\* same way: the revoking block already finalized before the new subscription.
 \*
-\* The transport between the two (vera-embedded EmbeddedTransport, the
-\* subscribe_headers function in crates/engine/vera-embedded/src/acp.rs) now
-\* starts the stream with the header of the newest finalized block, read once
-\* the subscription stands (crates/engine/vera-embedded/src/acp/head.rs
-\* finalized). A head older than the light client's freshness limit is not
-\* sent (head.rs recent): the light client would refuse it, and the node's
-\* next block brings a fresh one. The headers the node queued before the
-\* head was read are passed on behind it (acp.rs prepend_head): verification
-\* of the fetched head can fail transiently. A later term is also passed on: a
-\* switch of the deployment's active device voids blocks above its cut, and
-\* the light client reads such a header below its head to learn its head
-\* was voided (vera-light-client:src/header_sync.rs run_header_loop).
+\* Both transports start the stream with the newest finalized header when the
+\* head read succeeds and that header is fresh. Otherwise the stream starts
+\* without a fetched head and remains usable; the unit tests in
+\* header_catchup.rs cover a failed lookup and the subscription-first order.
+\* See EmbeddedTransport::subscribe_headers in
+\* crates/engine/vera-embedded/src/acp.rs and NetworkHeaders::subscribe_headers
+\* in crates/engine/vera/src/vera_rs/header_catchup.rs. Both call finalized
+\* once the subscription stands. A head past the light client's age limit is not
+\* sent (header_catchup.rs recent). The light client would refuse it, and
+\* the node's next block brings a fresh one. The transport forwards queued
+\* headers after the fetched head (header_catchup.rs prepend_head) because
+\* verification of the fetched head can fail transiently. It forwards later
+\* terms too. A switch of the deployment's active device voids blocks
+\* above its cut. The light client reads a later-term header even below
+\* its head to learn whether its head was voided (vera-light-client:src/header_sync.rs run_header_loop).
 \*
 \* The transport is not trusted: what it sends may be a forged header, and
 \* the light client checks the first header exactly as it checks the others
@@ -44,14 +48,14 @@
 \*
 \* The Rust code each guard models:
 \*   HeadFirst           the head that starts the stream (acp.rs
-\*                       subscribe_headers, head.rs finalized);
+\*                       subscribe_headers, header_catchup.rs finalized);
 \*   FreshOnly           a head past the freshness limit is not sent
-\*                       (head.rs recent);
+\*                       (header_catchup.rs recent);
 \*   SubscribeFirst      the head is read only after the subscription is
 \*                       accepted, so a block that finalizes in between is
-\*                       streamed (acp.rs subscribe_headers);
+\*                       streamed (both subscribe_headers implementations);
 \*   KeepLaterTerms      a queued header of a later term than the head is
-\*                       passed on even at or below it (acp.rs prepend_head);
+\*                       passed on even at or below it (header_catchup.rs prepend_head);
 \*   Verify              the light client's check of every header against
 \*                       its trusted key and freshness limit
 \*                       (vera-light-client:src/header_sync.rs

@@ -168,6 +168,9 @@ structure Block where
   links : Option (List Cid)
   encryption : Option Cid
   signature : Option Cid
+  -- The statement that the document the block creates has no owner
+  -- (`block.rs` `no_owner`); its encoding laws are in `BlockNoOwner.lean`.
+  noOwner : Bool := false
 deriving DecidableEq, Repr
 
 /-- Faithful model of `Block::new` (`block.rs:80`, `block.go:205`): normalize the

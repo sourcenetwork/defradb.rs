@@ -14,7 +14,6 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
-use crate::limits::QueryLimits;
 use crate::mapper::{parse_mutation_name_raw, FullTextSearch, Mutation, MutationType, Similarity};
 
 use super::filters::parse_filter_value;
@@ -40,9 +39,11 @@ fn is_null_argument(
 ///
 /// Mutation field names follow the format: `operation_collection`
 /// Examples: `create_Users`, `update_Posts`, `delete_Comments`
-pub(super) fn parse_field_to_mutation(
-    field: &Field<'_, String>,
+pub(super) fn parse_field_to_mutation<'source>(
+    field: &Field<'source, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
+    fragments: &FragmentMap<'_, 'source>,
+    visiting: &mut FragmentPath,
 ) -> Result<Mutation> {
     let field_name = &field.name;
 
@@ -59,9 +60,13 @@ pub(super) fn parse_field_to_mutation(
         MutationType::Truncate => Mutation::truncate(&collection_name),
     };
 
-    // Capture GraphQL alias if present (e.g., "john: update_Users(...)")
-    if let Some(ref alias) = field.alias {
-        mutation = mutation.with_alias(alias.clone());
+    // Answer under the alias, or under the name written when it is not the canonical one.
+    match &field.alias {
+        Some(alias) => mutation = mutation.with_alias(alias.clone()),
+        None if mutation.output_name() != *field_name => {
+            mutation = mutation.with_alias(field_name.clone())
+        }
+        None => {}
     }
 
     // Track if input argument was present (even if null)
@@ -249,16 +254,12 @@ pub(super) fn parse_field_to_mutation(
         return Ok(mutation);
     }
 
-    // Parse selection set (fields to return after mutation)
-    // For mutations, we don't support fragments in return fields
-    let empty_fragments: FragmentMap<'_, '_> = RapidHashMap::new();
-    let mut empty_visiting = FragmentPath::new(QueryLimits::default());
     let (fields, mapping) = parse_selection_set(
         &field.selection_set,
         &collection_name,
         variables,
-        &empty_fragments,
-        &mut empty_visiting,
+        fragments,
+        visiting,
     )?;
 
     // All mutations return [TypeName], which is an object type requiring a sub selection.

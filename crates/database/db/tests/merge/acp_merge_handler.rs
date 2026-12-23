@@ -34,11 +34,152 @@ fn hook(strict: bool) -> AcpCompositeMergeHook {
     )
 }
 
+/// A strict node is one in Vera mode, so its provider answers as Vera does
+/// ([`OnVera`]); a node that is not strict asks the local engine as it is.
 fn hook_with_acp(strict: bool, acp: Arc<LocalDocumentACP>) -> AcpCompositeMergeHook {
+    if strict {
+        return hook_on_vera(acp, &[]);
+    }
     let hook = AcpCompositeMergeHook::new(Some(Identity::Authenticated(Did::new(NODE).unwrap())));
     hook.set_document_acp(acp);
-    hook.set_strict_replicated_doc_access(strict);
     hook
+}
+
+/// A strict hook on a Vera provider that records `unowned` as documents
+/// whose signed first block states they have no owner.
+fn hook_on_vera(acp: Arc<LocalDocumentACP>, unowned: &[&str]) -> AcpCompositeMergeHook {
+    let hook = AcpCompositeMergeHook::new(Some(Identity::Authenticated(Did::new(NODE).unwrap())));
+    hook.set_document_acp(Arc::new(OnVera {
+        local: acp,
+        unowned: unowned.iter().map(|doc| (*doc).to_owned()).collect(),
+    }));
+    hook.set_strict_replicated_doc_access(true);
+    hook
+}
+
+/// The local engine's registrations and grants, answered as a node in Vera
+/// mode answers: an object with no registration waits for one, unless the
+/// node recorded that its first block states it has no owner.
+struct OnVera {
+    local: Arc<LocalDocumentACP>,
+    unowned: Vec<String>,
+}
+
+#[async_trait::async_trait]
+impl DocumentACP for OnVera {
+    fn vera_mode(&self) -> bool {
+        true
+    }
+
+    async fn document_registration(
+        &self,
+        policy: &str,
+        resource: &str,
+        object: &str,
+    ) -> acp::Result<acp::DocumentRegistration> {
+        Ok(if self.unowned.iter().any(|doc| doc == object) {
+            acp::DocumentRegistration::Public
+        } else if self
+            .local
+            .is_doc_registered(policy, resource, object)
+            .await?
+        {
+            acp::DocumentRegistration::Live
+        } else {
+            acp::DocumentRegistration::Awaited
+        })
+    }
+
+    async fn register_doc_object(
+        &self,
+        identity: &Did,
+        policy: &str,
+        resource: &str,
+        object: &str,
+        relationships: &[acp::DerivedRelationship],
+    ) -> acp::Result<()> {
+        self.local
+            .register_doc_object(identity, policy, resource, object, relationships)
+            .await
+    }
+
+    async fn is_doc_registered(
+        &self,
+        policy: &str,
+        resource: &str,
+        object: &str,
+    ) -> acp::Result<bool> {
+        Ok(!self.unowned.iter().any(|doc| doc == object)
+            && self
+                .local
+                .is_doc_registered(policy, resource, object)
+                .await?)
+    }
+
+    async fn check_doc_access(
+        &self,
+        identity: &Identity,
+        permission: acp::DocumentPermission,
+        policy: &str,
+        resource: &str,
+        object: &str,
+    ) -> acp::Result<bool> {
+        if !self
+            .local
+            .is_doc_registered(policy, resource, object)
+            .await?
+        {
+            return Ok(self.unowned.iter().any(|doc| doc == object));
+        }
+        self.local
+            .check_doc_access(identity, permission, policy, resource, object)
+            .await
+    }
+
+    async fn add_actor_relationship(
+        &self,
+        requestor: &Did,
+        target: &Did,
+        policy: &str,
+        resource: &str,
+        object: &str,
+        relation: &str,
+        context: &[String],
+    ) -> acp::Result<bool> {
+        self.local
+            .add_actor_relationship(
+                requestor, target, policy, resource, object, relation, context,
+            )
+            .await
+    }
+
+    async fn delete_actor_relationship(
+        &self,
+        requestor: &Did,
+        target: &Did,
+        policy: &str,
+        resource: &str,
+        object: &str,
+        relation: &str,
+        context: &[String],
+    ) -> acp::Result<bool> {
+        self.local
+            .delete_actor_relationship(
+                requestor, target, policy, resource, object, relation, context,
+            )
+            .await
+    }
+
+    async fn unregister_doc_object(
+        &self,
+        policy: &str,
+        resource: &str,
+        object: &str,
+    ) -> acp::Result<()> {
+        self.local
+            .unregister_doc_object(policy, resource, object)
+            .await
+    }
 }
 
 async fn registered_acp() -> Arc<LocalDocumentACP> {
@@ -102,6 +243,7 @@ fn local_acp_allows_unregistered_encrypted_document() {
                     Some("peer"),
                     false,
                 ),
+                false,
             )
             .await
             .unwrap();
@@ -125,6 +267,7 @@ fn strict_acp_retries_unregistered_encrypted_document() {
                     Some("peer"),
                     false,
                 ),
+                false,
             )
             .await
             .unwrap();
@@ -336,6 +479,7 @@ fn strict_acp_requires_the_signers_permission_even_for_the_local_node() {
                     Some("peer"),
                     false
                 ),
+                false,
             )
             .await
             .unwrap(),
@@ -401,13 +545,13 @@ fn branchable_merge_accepts_the_registered_document_before_collection_fallback()
         );
 
         assert_eq!(
-            hook.on_protected_composite("doc1", &collection, &metadata)
+            hook.on_protected_composite("doc1", &collection, &metadata, false)
                 .await
                 .unwrap(),
             None
         );
         assert_eq!(
-            hook.on_encrypted_link("doc1", &collection, &metadata)
+            hook.on_encrypted_link("doc1", &collection, &metadata, false)
                 .await
                 .unwrap(),
             None
@@ -432,6 +576,7 @@ fn strict_acp_writer_permission_does_not_replace_receiver_read_permission() {
                     Some("peer"),
                     false
                 ),
+                false,
             )
             .await
             .unwrap(),
@@ -561,6 +706,433 @@ fn strict_acp_registers_a_replicated_document_with_its_derived_relationships() {
             .await
             .expect("registered");
         assert_eq!(acp.take_registered(), vec![(OWNER.to_owned(), derived)]);
+    })
+    .unwrap()
+}
+
+fn metadata() -> BlockMetadata<'static> {
+    BlockMetadata::normal(
+        "doc1",
+        protected_collection_id(),
+        OWNER,
+        Some("peer"),
+        false,
+    )
+}
+
+/// A node in Vera mode takes only signed documents into a collection under a
+/// policy; a node that is not strict, and a collection under no policy, take
+/// unsigned ones.
+#[test]
+fn only_a_strict_node_refuses_unsigned_documents_of_a_policy_collection() {
+    let collection = protected_collection();
+    let mut open = protected_collection();
+    open.policy = None;
+    assert!(hook(true).refuses_unsigned(&collection));
+    assert!(!hook(true).refuses_unsigned(&open));
+    assert!(!hook(false).refuses_unsigned(&collection));
+    assert!(!AcpCompositeMergeHook::new(None).refuses_unsigned(&collection));
+}
+
+/// A branchable collection whose own object `NODE` registered.
+async fn branchable(acp: &LocalDocumentACP) -> CollectionVersion {
+    let mut collection = protected_collection();
+    collection.is_branchable = true;
+    acp.register_doc_object(
+        &did(NODE),
+        "policy-1",
+        "users",
+        &collection.collection_id,
+        &[],
+    )
+    .await
+    .unwrap();
+    collection
+}
+
+fn waits() -> Option<MergeOutcome> {
+    Some(MergeOutcome::retryable_skip(
+        "replicated protected document is not yet registered in local ACP",
+    ))
+}
+
+/// A document with no owner, in a branchable collection whose own
+/// registration is live, has no registration of its own: the collection's
+/// decides for it, at the gates that admit it and at the write check on its
+/// updates alike. An update passes on its signer's update permission on the
+/// collection object, and is rejected without it.
+#[test]
+fn a_live_collection_decides_for_a_document_with_no_owner_and_for_its_updates() {
+    workers::block_on(async {
+        let acp = Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
+        let collection = branchable(&acp).await;
+        acp.add_actor_relationship(
+            &did(NODE),
+            &did(OWNER),
+            "policy-1",
+            "users",
+            &collection.collection_id,
+            "updater",
+            &[],
+        )
+        .await
+        .unwrap();
+        let hook = hook_on_vera(acp, &["doc1"]);
+        let metadata = BlockMetadata::normal(
+            "doc1",
+            &collection.collection_id,
+            OWNER,
+            Some("peer"),
+            false,
+        );
+        assert_eq!(
+            hook.on_protected_composite("doc1", &collection, &metadata, false)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            hook.on_encrypted_link("doc1", &collection, &metadata, false)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            hook.on_protected_update("doc1", &collection, update(Some(&did(OWNER))))
+                .await
+                .unwrap(),
+            None,
+            "the signer may update the collection"
+        );
+        assert_eq!(
+            hook.on_protected_update("doc1", &collection, update(Some(&did(ATTACKER))))
+                .await
+                .unwrap(),
+            Some(MergeOutcome::rejected(format!(
+                "signer {ATTACKER} lacks update permission on collection {}, which decides for \
+                 document doc1 with no registration of its own",
+                collection.collection_id
+            )))
+        );
+        assert!(matches!(
+            hook.on_protected_update("doc1", &collection, update(None))
+                .await
+                .unwrap(),
+            Some(MergeOutcome::Rejected { .. })
+        ));
+    })
+    .unwrap()
+}
+
+/// A document that waits for its creator's registration is not admitted on
+/// its branchable collection's live registration, and neither is an update
+/// to it, whatever its signer holds on the collection: the collection does
+/// not stand in for the owner the document will have.
+#[test]
+fn a_live_collection_does_not_stand_in_for_a_document_awaiting_its_registration() {
+    workers::block_on(async {
+        let acp = Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
+        let collection = branchable(&acp).await;
+        let hook = hook_on_vera(acp, &[]);
+        let metadata = BlockMetadata::normal(
+            "doc1",
+            &collection.collection_id,
+            OWNER,
+            Some("peer"),
+            false,
+        );
+        assert_eq!(
+            hook.on_protected_composite("doc1", &collection, &metadata, false)
+                .await
+                .unwrap(),
+            waits()
+        );
+        assert!(hook
+            .on_encrypted_link("doc1", &collection, &metadata, false)
+            .await
+            .unwrap()
+            .is_some());
+        for signer in [did(NODE), did(OWNER)] {
+            assert_eq!(
+                hook.on_protected_update("doc1", &collection, update(Some(&signer)))
+                    .await
+                    .unwrap(),
+                waits(),
+                "an update with neither registration behind it waits"
+            );
+        }
+    })
+    .unwrap()
+}
+
+/// A document with no owner, in a collection with no registration of its
+/// own, is public to the strict gates: it is admitted, and every signed
+/// update to it passes.
+#[test]
+fn a_document_with_no_owner_is_public_to_the_strict_gates() {
+    workers::block_on(async {
+        let acp = Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
+        let hook = hook_on_vera(acp, &["doc1"]);
+        let collection = protected_collection();
+        assert_eq!(
+            hook.on_protected_composite("doc1", &collection, &metadata(), false)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            hook.on_encrypted_link("doc1", &collection, &metadata(), false)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(judge(&hook, update(Some(&did(ATTACKER)))).await, None);
+        assert_eq!(judge(&hook, delete(Some(&did(ATTACKER)))).await, None);
+    })
+    .unwrap()
+}
+
+/// After a merge into a document that has no owner, a strict node registers
+/// nobody for it: not the carrier's creator, not the signer of the change.
+#[test]
+fn strict_acp_registers_nobody_for_a_document_with_no_owner() {
+    workers::block_on(async {
+        let acp = Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
+        let hook = hook_on_vera(acp.clone(), &["doc1"]);
+        hook.post_commit_action("doc1", &protected_collection(), &metadata(), Vec::new())
+            .expect("an action")
+            .run()
+            .await
+            .expect("nothing to register");
+        assert!(!acp
+            .is_doc_registered("policy-1", "users", "doc1")
+            .await
+            .unwrap());
+
+        let awaited = hook_on_vera(acp.clone(), &[]);
+        awaited
+            .post_commit_action("doc1", &protected_collection(), &metadata(), Vec::new())
+            .expect("an action")
+            .run()
+            .await
+            .expect("registered");
+        assert!(
+            acp.is_doc_registered("policy-1", "users", "doc1")
+                .await
+                .unwrap(),
+            "a document awaiting its registration is registered to its creator"
+        );
+    })
+    .unwrap()
+}
+
+/// The genesis that states its document has no owner is admitted before
+/// the transaction that merges it records the statement; the same genesis
+/// without the statement waits for a registration.
+#[test]
+fn a_genesis_that_states_no_owner_is_admitted_before_its_record_exists() {
+    workers::block_on(async {
+        let acp = Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
+        let hook = hook_on_vera(acp, &[]);
+        let collection = protected_collection();
+        for (no_owner, expected) in [(true, None), (false, waits())] {
+            assert_eq!(
+                hook.on_protected_composite("doc1", &collection, &metadata(), no_owner)
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+        assert_eq!(
+            hook.on_encrypted_link("doc1", &collection, &metadata(), true)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(hook.awaits_genesis("doc1", &collection).await.unwrap());
+    })
+    .unwrap()
+}
+
+/// Registration lag: a document its provider never registered is never
+/// public by absence under strict access, and its creator's registration
+/// lets it through.
+#[test]
+fn strict_acp_holds_a_never_registered_document_until_its_registration_is_visible() {
+    workers::block_on(async {
+        let acp = Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
+        let hook = hook_with_acp(true, acp.clone());
+        let collection = protected_collection();
+        let waits = Some(MergeOutcome::retryable_skip(
+            "replicated protected document is not yet registered in local ACP",
+        ));
+        assert_eq!(judge(&hook, update(None)).await, waits);
+        assert_eq!(
+            hook.on_protected_composite("doc1", &collection, &metadata(), false)
+                .await
+                .unwrap(),
+            waits
+        );
+        assert_eq!(
+            hook.on_encrypted_link("doc1", &collection, &metadata(), false)
+                .await
+                .unwrap(),
+            Some(MergeOutcome::retryable_skip(
+                "encrypted replicated document is not yet registered in local ACP",
+            ))
+        );
+
+        acp.register_doc_object(&did(OWNER), "policy-1", "users", "doc1", &[])
+            .await
+            .unwrap();
+        grant(&acp, NODE, "reader").await;
+        assert_eq!(judge(&hook, update(Some(&did(OWNER)))).await, None);
+        assert!(matches!(
+            judge(&hook, update(None)).await,
+            Some(MergeOutcome::Rejected { .. })
+        ));
+        assert_eq!(
+            hook.on_protected_composite("doc1", &collection, &metadata(), false)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            hook.on_encrypted_link("doc1", &collection, &metadata(), false)
+                .await
+                .unwrap(),
+            None
+        );
+    })
+    .unwrap()
+}
+
+/// A provider that keeps archived objects: `doc1` is archived, the
+/// collection object live, and every check grants.
+struct Archived;
+
+#[async_trait::async_trait]
+impl DocumentACP for Archived {
+    async fn document_registration(
+        &self,
+        _: &str,
+        _: &str,
+        object: &str,
+    ) -> acp::Result<acp::DocumentRegistration> {
+        Ok(if object == "doc1" {
+            acp::DocumentRegistration::Closed
+        } else {
+            acp::DocumentRegistration::Live
+        })
+    }
+
+    async fn register_doc_object(
+        &self,
+        _: &Did,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &[acp::DerivedRelationship],
+    ) -> acp::Result<()> {
+        Ok(())
+    }
+
+    async fn is_doc_registered(&self, _: &str, _: &str, object: &str) -> acp::Result<bool> {
+        Ok(object != "doc1")
+    }
+
+    async fn is_doc_unregistered(&self, _: &str, _: &str, _: &str) -> acp::Result<bool> {
+        Ok(false)
+    }
+
+    async fn check_doc_access(
+        &self,
+        _: &Identity,
+        _: acp::DocumentPermission,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> acp::Result<bool> {
+        Ok(true)
+    }
+
+    async fn add_actor_relationship(
+        &self,
+        _: &Did,
+        _: &Did,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> acp::Result<bool> {
+        Ok(false)
+    }
+
+    async fn delete_actor_relationship(
+        &self,
+        _: &Did,
+        _: &Did,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &[String],
+    ) -> acp::Result<bool> {
+        Ok(false)
+    }
+
+    async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> acp::Result<()> {
+        Ok(())
+    }
+}
+
+/// An archived document of a branchable collection stays closed to the
+/// strict gates although the collection's own object is live: the
+/// collection decides only for a document never registered.
+#[test]
+fn an_archived_document_is_not_reopened_by_its_live_collection() {
+    workers::block_on(async {
+        let hook =
+            AcpCompositeMergeHook::new(Some(Identity::Authenticated(Did::new(NODE).unwrap())));
+        hook.set_document_acp(Arc::new(Archived));
+        hook.set_strict_replicated_doc_access(true);
+        let mut collection = protected_collection();
+        collection.is_branchable = true;
+        let metadata = BlockMetadata::normal(
+            "doc1",
+            &collection.collection_id,
+            OWNER,
+            Some("peer"),
+            false,
+        );
+        assert!(matches!(
+            hook.on_encrypted_link("doc1", &collection, &metadata, false)
+                .await
+                .unwrap(),
+            Some(MergeOutcome::Skipped {
+                terminal: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            hook.on_protected_composite("doc1", &collection, &metadata, false)
+                .await
+                .unwrap(),
+            Some(MergeOutcome::Skipped {
+                terminal: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            hook.on_protected_update("doc1", &collection, update(Some(&did(OWNER))))
+                .await
+                .unwrap(),
+            Some(MergeOutcome::Skipped {
+                terminal: false,
+                ..
+            })
+        ));
     })
     .unwrap()
 }

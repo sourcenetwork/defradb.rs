@@ -2,7 +2,9 @@
 //!
 //! A write into a downsample source is checked against every plan that reads
 //! the source: the time and measure must be valid, and a time must not fall in
-//! a bucket the rollup already closed. An update decides on the stored time
+//! a bucket the rollup already closed. A downsample the writing transaction
+//! created is not in the database's catalog until the commit, so its plan is
+//! built from the transaction's own collections. An update decides on the stored time
 //! and series of its document wherever it does not change them; those are
 //! read here, validated at commit over exactly those parts, so a concurrent
 //! write of any other field of the document does not conflict with it.
@@ -14,7 +16,6 @@ use crate::error::{Error, Result};
 use datastore::NamespaceView;
 use document::{Document, NormalValue};
 use rapidhash::RapidHashSet;
-use storage::corekv::Store;
 
 /// Whether a write changing `modified` (`None`: a create, every field) leaves
 /// `plan` unchecked: a raw source is checked only when its time or measure
@@ -39,10 +40,7 @@ fn read_fields(plan: &DownsamplePlan) -> impl Iterator<Item = &str> {
         .flatten()
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     pub async fn validate_downsample_write(
         &self,
         datastore: &NamespaceView,
@@ -50,9 +48,11 @@ where
         source: &Collection,
         source_doc: &Document,
         modified_fields: Option<&RapidHashSet<String>>,
+        staged: &[Collection],
     ) -> Result<()> {
         let source_collection = source.schema();
-        let plans = self.downsample_plans(None, Some(&source_collection.name))?;
+        let mut plans = self.downsample_plans(None, Some(&source_collection.name))?;
+        plans.extend(self.staged_downsample_plans(source, staged)?);
         if plans.is_empty() {
             return Ok(());
         }
@@ -133,15 +133,24 @@ where
                 continue;
             };
 
-            let Some(target_doc) = self
-                .find_downsample_target_in_txn(
-                    datastore,
-                    systemstore,
-                    &plan.target.name,
-                    series_doc_id,
-                )
-                .await?
-            else {
+            let staged_target = staged
+                .iter()
+                .find(|target| target.collection_id() == plan.target.collection_id);
+            let target_doc = match staged_target {
+                Some(target) => {
+                    Self::load_series_target(datastore, systemstore, target, series_doc_id).await?
+                }
+                None => {
+                    self.find_downsample_target_in_txn(
+                        datastore,
+                        systemstore,
+                        &plan.target.name,
+                        series_doc_id,
+                    )
+                    .await?
+                }
+            };
+            let Some(target_doc) = target_doc else {
                 continue;
             };
 

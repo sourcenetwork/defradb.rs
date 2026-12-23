@@ -16,6 +16,7 @@ use testo::prelude::*;
 use crate::test_case::State;
 
 mod peer;
+mod under_heads;
 mod vector;
 
 const SDL: &str = r#"type Article {
@@ -32,19 +33,22 @@ pub enum ParkedChunkReplay {
     PeerChanged,
     PeerComposite,
     PeerLinked,
+    VectorUnderHeads,
+    /// A later composite links the same parked vector block again.
+    VectorRelinked,
 }
 
 impl ParkedChunkReplay {
     fn field(self) -> &'static str {
         match self {
-            Self::Vector => "body_v",
+            Self::Vector | Self::VectorUnderHeads | Self::VectorRelinked => "body_v",
             Self::PeerChanged => schema::CHUNK_SOURCE_CID_FIELD,
             Self::PeerComposite | Self::PeerLinked => "probeValue",
         }
     }
 
     fn rejects(self) -> bool {
-        matches!(self, Self::Vector | Self::PeerChanged)
+        matches!(self, Self::PeerChanged)
     }
 }
 
@@ -52,7 +56,11 @@ impl Action for ParkedChunkReplay {
     type TState = State;
 
     fn execute(&self, state: &mut State) {
-        state.block_on(replay(*self));
+        match self {
+            Self::VectorUnderHeads => state.block_on(under_heads::replay()),
+            Self::VectorRelinked => state.block_on(under_heads::relinked()),
+            fixture => state.block_on(replay(*fixture)),
+        }
     }
 }
 
@@ -210,7 +218,7 @@ async fn replay(fixture: ParkedChunkReplay) {
     database.close().await.unwrap();
 }
 
-async fn install_custom_vector_fixture(database: &db::DB<RegolithStore>) -> db::Collection {
+async fn install_custom_vector_fixture(database: &db::DB) -> db::Collection {
     let collection = database.get_collection(CHUNKS).unwrap().unwrap();
     let mut definition = collection.schema().clone();
     let field = definition
@@ -226,7 +234,7 @@ async fn install_custom_vector_fixture(database: &db::DB<RegolithStore>) -> db::
     database.get_collection(CHUNKS).unwrap().unwrap()
 }
 
-async fn records(database: &db::DB<RegolithStore>, prefix: &[u8]) -> Entries {
+async fn records(database: &db::DB, prefix: &[u8]) -> Entries {
     let txn = database.new_txn(true).await.unwrap();
     let mut iter = txn
         .systemstore()
@@ -242,7 +250,7 @@ async fn records(database: &db::DB<RegolithStore>, prefix: &[u8]) -> Entries {
     records
 }
 
-async fn snapshot(database: &db::DB<RegolithStore>) -> Vec<Entries> {
+async fn snapshot(database: &db::DB) -> Vec<Entries> {
     let txn = database.new_txn(true).await.unwrap();
     let mut snapshots = Vec::new();
     for namespace in [txn.datastore().unwrap(), txn.headstore().unwrap()] {

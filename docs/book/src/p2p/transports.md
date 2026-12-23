@@ -7,7 +7,7 @@ Go node and a Rust node cannot connect and documents do not replicate between th
 info and active peers list pinc addresses (`<peer id>@<ip>:<port>`), not Go's
 multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
 
-- **Direct connections (QUIC over UDP)**: every Defra protocol, embedder stream
+- **Direct connections (pinc's own encrypted transport over UDP)**: every Defra protocol, embedder stream
   protocols included, is a tagged stream on one connection per peer. One endpoint task
   owns all pinc state and is commanded over a bounded channel
   ([`crates/database/pinc/src/endpoint.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/endpoint.rs));
@@ -16,13 +16,32 @@ multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
   topics that hubs carry to every node that joined them
   ([`crates/database/pinc/src/topics.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/topics.rs)).
   A node names its hubs (`net.pinc_hubs`); `defradb hub` runs one. A node that names
-  none syncs only over direct requests. A topic message is at most 64 KiB: a larger
-  publish fails with `GossipTooLarge` before anything is sent, and the KMS splits its
-  key requests so that each request and its reply fit (470 keys a request).
+  none publishes topic messages directly to every connected peer, whose subscription
+  filter decides whether the topic reaches its engine. Publishing to connected
+  non-subscribers is accepted for this version; hubless topic peer listings report
+  connected peers rather than subscribers, so `wait_for_subscriber` can wake before a
+  subscriber joins. The KMS republishes during its five-second response window;
+  a key holder joining after that window does not rescue the attempt, which can
+  return `KeyUnavailable`. Mixed hubless and
+  hub-backed pairs are unsupported and replies can flow only one way. A node takes a
+  hub's message only while it holds a session with some peer. A topic message is at
+  most 64 KiB: an update
+  announcement over that goes to every connected peer as a direct PushLog request
+  instead, a larger raw publish fails with `GossipTooLarge` before anything is sent, and
+  the KMS splits its key requests so that each request and its reply fit (459 keys a
+  request).
 - **Relay through a hub**: `defradb hub --relay` (off by default) also relays sessions
   between its members, so two nodes behind NATs reach each other by peer id alone,
   without knowing each other's address, until a direct path works. It relays over UDP
-  only: a node whose UDP is blocked is not reached.
+  only unless the hub serves stream carriers: `--ws <addr>` takes WebSocket carriers and
+  `--tcp <addr>` plain TCP ones (both imply `--relay`), and a node naming the hub's
+  `ws://`, `wss://` or `tcp://` ticket reaches it with no UDP path at all.
+- **Hub members**: a hub admits only the nodes it lists with `--member <peer-id>`
+  (repeatable); with none listed it admits no one and warns at start. `--open` admits
+  every node, as every hub did before members existed. A node the hub does not list
+  gets no session with it: none of the hub's topics and none of its relaying.
+  `defradb hub --diagnostics` (off by default; `127.0.0.1:9173` with no address) serves
+  how often the hub refused each peer at `GET /api/v1/hub/stats`, as JSON.
 - **Peer exchange**: a node hands each new peer the peers it is connected to, so peers of
   a peer connect ([`crates/database/pinc/src/exchange.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/exchange.rs)).
 
@@ -34,15 +53,26 @@ The browser client runs no P2P.
 ## Binding and addresses
 
 `defradb start` binds `net.pinc_bind_addr`, `127.0.0.1` when unset, on
-`net.pinc_bind_port` (a port the OS picks when unset). Bound where other hosts can
-reach it with an empty `net.pinc_allowed_peers`, it logs a warning: any peer may
-connect. An embedder (`defra-node`, the FFI) that names no bind binds `127.0.0.1` on a
-port the OS picks too; it names `0.0.0.0:<port>` to listen on every interface.
+`net.pinc_bind_port` (9171, Go's port, when unset, so a restarted node comes back on the
+address its peers hold; `0` lets the OS pick a port, which may change on each start). Bound where
+other hosts can reach it with an empty `net.pinc_allowed_peers`, it logs a warning: any
+peer may connect. An embedder (`defra-node`, the FFI) that names no bind binds
+`127.0.0.1` on a port the OS picks, as a process may run more than one; it names
+`0.0.0.0:<port>` to listen on every interface.
 
 A node bound on a wildcard address lists one address per interface, never loopback or
 IPv6 link-local. The addresses in `net.pinc_public_addrs` (`--pinc-public-addrs`; for a
 hub, `--public-addr`), such as a public address in front of a NAT, are listed first.
 A hub on a wildcard bind with no address to list fails to start.
+
+A node holds at most `net.pinc_max_connections` (`--pinc-max-connections`; the FFI's
+`pinc_max_connections`; 64 by default) established sessions with peers. pinc's session
+table, which the hubs share, holds the power of two at or above it, about 360 KiB reserved
+per slot at start. A peer past either is refused, and no open session is closed to make
+room. pinc checks the limit when a dial starts and when an incoming handshake ends, not
+when a dial completes, so racing dials can go past it, up to the table
+([pinc#786](https://github.com/sourcenetwork/pinc/issues/786)). With P2P off the setting
+is not checked, like the other pinc settings.
 
 A block sync (a CAR fetch) waits `block_sync_timeout` (30 s by default; the FFI's
 `p2p_block_sync_timeout_ms`) for a provider's blocks.
@@ -64,7 +94,7 @@ recorded in the `defradb.pinc.stream.handler.hold` histogram.
 ## Peer identity
 
 A node has one peer key (Ed25519, from the keyring: name `peer-key`); its seed is the
-pinc identity, and a peer is addressed as `<peer id>@<udp address>`. The QUIC layer
+pinc identity, and a peer is addressed as `<peer id>@<udp address>`. pinc's handshake
 authenticates the connection; on top of it, an optional Defra identity challenge binds
 the peer's Defra DID to the connection. An FFI node keeps its peer key in its store, so
 a node reopened on the same store keeps its peer id.

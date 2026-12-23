@@ -15,6 +15,8 @@ pub enum KeyType {
     Secp256r1,
     /// BLS12-381 threshold keys (Orbis ring signing)
     Bls12381,
+    /// FIPS 204 ML-DSA-65.
+    MlDsa65,
 }
 
 impl std::fmt::Display for KeyType {
@@ -23,6 +25,7 @@ impl std::fmt::Display for KeyType {
             KeyType::Secp256k1 => write!(f, "secp256k1"),
             KeyType::Ed25519 => write!(f, "ed25519"),
             KeyType::Secp256r1 => write!(f, "secp256r1"),
+            KeyType::MlDsa65 => write!(f, "mldsa65"),
             KeyType::Bls12381 => write!(f, "bls12381"),
         }
     }

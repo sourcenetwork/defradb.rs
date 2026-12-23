@@ -5,10 +5,7 @@
 use super::*;
 use acp::nac::NodePermission;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// Go's `Collection.CreateIndex` in transaction `txn_id`: the definition
     /// is visible in the transaction at once and to others once it commits,
     /// and the backfill starts only then.
@@ -27,7 +24,8 @@ where
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                check_access_in(&db, &acting, txn, NodePermission::IndexCreate).await?;
+                check_access_in(&db, &acting, txn, &collection, NodePermission::IndexCreate)
+                    .await?;
                 owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
                 let created = db
@@ -55,7 +53,8 @@ where
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                check_access_in(&db, &acting, txn, NodePermission::IndexDelete).await?;
+                check_access_in(&db, &acting, txn, &collection, NodePermission::IndexDelete)
+                    .await?;
                 owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
                 let dropped = db.drop_index_in(txn, &collection, &name).await;
@@ -82,16 +81,18 @@ where
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                check_access_in(&db, &acting, txn, NodePermission::IndexList).await?;
+                check_access_in(&db, &acting, txn, &collection, NodePermission::IndexList).await?;
                 let found = txn
                     .get_collection(&collection)
                     .await?
                     .ok_or_else(|| Error::CollectionNotFound(collection.clone()))?;
-                let actions = crate::database::action::index_listing_executions(
+                let mut actions = crate::database::action::index_listing_executions(
                     &txn.systemstore()?,
                     found.collection_id(),
                 )
                 .await?;
+                crate::index::report_pending(&txn.datastore()?, found.schema(), &mut actions)
+                    .await?;
                 Ok((found.schema().clone(), actions))
             })
         })
@@ -126,7 +127,14 @@ where
         self.in_txn_for(owner, context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                check_access_in(&db, &acting, txn, NodePermission::EncryptedIndexAdd).await?;
+                check_access_in(
+                    &db,
+                    &acting,
+                    txn,
+                    &collection,
+                    NodePermission::EncryptedIndexAdd,
+                )
+                .await?;
                 owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
                 let added = db.add_encrypted_index_in(txn, &collection, &field).await;
@@ -164,7 +172,14 @@ where
         self.in_txn_for(owner, context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                check_access_in(&db, &acting, txn, NodePermission::EncryptedIndexDelete).await?;
+                check_access_in(
+                    &db,
+                    &acting,
+                    txn,
+                    &collection,
+                    NodePermission::EncryptedIndexDelete,
+                )
+                .await?;
                 owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
                 let deleted = db.delete_encrypted_index_in(txn, &collection, &field).await;
@@ -201,7 +216,14 @@ where
         self.in_txn_for(owner, context, txn_id, move |owned| {
             Box::pin(async move {
                 let txn = owned.alone()?;
-                check_access_in(&db, &acting, txn, NodePermission::EncryptedIndexList).await?;
+                check_access_in(
+                    &db,
+                    &acting,
+                    txn,
+                    &collection,
+                    NodePermission::EncryptedIndexList,
+                )
+                .await?;
                 db.encrypted_indexes_in(txn, &collection).await
             })
         })
@@ -249,19 +271,21 @@ where
 
 /// Node access for an operation on a collection, read in `txn`:
 /// `get-collection`, as Go's collection lookup checks first, then
-/// `permission`. A revocation that commits first aborts the decision.
-pub(super) async fn check_access_in<S>(
-    db: &DB<S>,
+/// `permission`, decided in one call. A revocation that commits first aborts
+/// the decision.
+pub(super) async fn check_access_in(
+    db: &DB,
     context: &RequestContext,
-    txn: &crate::txn::DbTxn<S>,
+    txn: &crate::txn::DbTxn,
+    collection: &str,
     permission: NodePermission,
-) -> Result<()>
-where
-    S: Store,
-{
-    for needed in [NodePermission::CollectionGet, permission] {
-        db.check_node_access_in_txn(context, txn.acpstore()?, needed)
-            .await?;
-    }
-    Ok(())
+) -> Result<()> {
+    let target = txn.get_collection(collection).await?;
+    db.check_collection_or_node_permissions_in_txn(
+        context,
+        txn.acpstore()?,
+        target.as_ref().map(|col| col.collection_id()),
+        &[NodePermission::CollectionGet, permission],
+    )
+    .await
 }

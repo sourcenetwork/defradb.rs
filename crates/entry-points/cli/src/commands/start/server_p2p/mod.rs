@@ -55,13 +55,15 @@ pub(super) struct P2PSetup {
     /// Dials `net.peers` in the background. Called once node access control
     /// is wired, so no peer connects before it.
     pub(super) connect_bootstrap: Option<ConnectBootstrap>,
+    /// Application-owned raw topics on the pinc peer; `None` without P2P.
+    pub(super) application_topics: Option<defra_p2p_adapter::ApplicationTopics>,
 }
 
 impl Node {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn setup_p2p(
         store: Arc<storage::DynStore>,
-        database: Arc<db::DB<storage::DynStore>>,
+        database: Arc<db::DB>,
         event_bus: Arc<dyn events::Bus>,
         config: &Config,
         peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
@@ -87,7 +89,7 @@ impl Node {
         .await
     }
 
-    fn p2p_disabled(database: Arc<db::DB<storage::DynStore>>) -> P2PSetup {
+    fn p2p_disabled(database: Arc<db::DB>) -> P2PSetup {
         P2PSetup {
             p2p_tasks: None,
             mutator: Arc::new(db::AutoCommitMutator::new(database)),
@@ -103,6 +105,7 @@ impl Node {
             manage_query_correlator: None,
             manage_requester: None,
             connect_bootstrap: None,
+            application_topics: None,
         }
     }
 
@@ -121,6 +124,8 @@ impl Node {
             max_doc_sync_request_doc_ids: config.net.p2p_max_doc_sync_request_doc_ids,
             max_pending_dags: config.net.p2p_max_pending_dags,
             max_concurrent_dag_fetches: config.net.p2p_max_concurrent_dag_fetches,
+            max_active_car_serves: config.net.p2p_max_active_car_serves,
+            max_active_completions: config.net.p2p_max_active_completions,
             pending_dag_ttl: std::time::Duration::from_secs(config.net.p2p_pending_dag_ttl_secs),
             push_queue_capacity: config.net.p2p_push_queue_capacity,
             push_queue_byte_capacity: config.net.p2p_push_queue_byte_capacity,
@@ -142,6 +147,15 @@ mod tests {
             sync.max_concurrent_dag_fetches,
             defaults.max_concurrent_dag_fetches
         );
+        assert_eq!(sync.max_active_car_serves, defaults.max_active_car_serves);
+        assert_eq!(sync.max_active_completions, defaults.max_active_completions);
         assert_eq!(sync.pending_dag_ttl, defaults.pending_dag_ttl);
+    }
+
+    #[test]
+    fn the_configured_completion_capacity_reaches_the_sync_config() {
+        let mut config = Config::default();
+        config.net.p2p_max_active_completions = 7;
+        assert_eq!(Node::sync_config(&config).max_active_completions, 7);
     }
 }

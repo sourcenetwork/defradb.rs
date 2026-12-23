@@ -58,6 +58,24 @@ pub const DEFAULT_PEER_CAPACITY_COOLDOWN_BASE: Duration = Duration::from_secs(2)
 /// Peer-cooldown escalation cap: base << PEER_CAPACITY_COOLDOWN_MAX_SHIFT.
 const PEER_CAPACITY_COOLDOWN_MAX_SHIFT: u32 = 5;
 
+/// The cooldown after a peer's `consecutive`th (1-based) capacity refusal:
+/// `base` doubling per refusal up to a cap, with deterministic jitter in
+/// [1x, 1.5x) keyed on the peer, so peers spread out instead of re-firing
+/// together. Every retry of a receiver's capacity refusal paces itself on
+/// this one policy.
+pub fn capacity_cooldown(base: Duration, consecutive: u32, peer_key: &str) -> Duration {
+    let shift = consecutive
+        .saturating_sub(1)
+        .min(PEER_CAPACITY_COOLDOWN_MAX_SHIFT);
+    let base = base.saturating_mul(1 << shift);
+    let jitter_bp = {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&(peer_key, consecutive), &mut hasher);
+        std::hash::Hasher::finish(&hasher) % 500
+    };
+    base + (base * jitter_bp as u32) / 1000
+}
+
 /// Compact description of one outbound push to one peer.
 #[derive(Debug, Clone)]
 pub struct PushJobSpec {
@@ -291,6 +309,13 @@ pub struct PushBacklogSnapshot {
     pub head_hints_acked_collection: u64,
     pub head_hints_nacked_capacity: u64,
     pub head_hints_nacked_other: u64,
+    /// Head hints a receiver in Vera mode refused for being unsigned
+    /// documents of a collection under a policy.
+    pub head_hints_refused_unsigned: u64,
+    /// Heads replayed to a replicator that a receiver in Vera mode refused
+    /// for the same reason. The replay senders count them; the backlog's own
+    /// snapshot leaves the field at zero and the sync status fills it in.
+    pub replays_refused_unsigned: u64,
     pub head_hints_failed_transport: u64,
     pub head_hints_failed_local: u64,
     pub head_hints_parked_offline: u64,
@@ -328,6 +353,7 @@ struct Counters {
     head_hints_acked_collection: AtomicU64,
     head_hints_nacked_capacity: AtomicU64,
     head_hints_nacked_other: AtomicU64,
+    head_hints_refused_unsigned: AtomicU64,
     head_hints_failed_transport: AtomicU64,
     head_hints_failed_local: AtomicU64,
     head_hints_parked_offline: AtomicU64,
@@ -371,6 +397,8 @@ impl Counters {
             head_hints_acked_collection: self.head_hints_acked_collection.load(Ordering::Relaxed),
             head_hints_nacked_capacity: self.head_hints_nacked_capacity.load(Ordering::Relaxed),
             head_hints_nacked_other: self.head_hints_nacked_other.load(Ordering::Relaxed),
+            head_hints_refused_unsigned: self.head_hints_refused_unsigned.load(Ordering::Relaxed),
+            replays_refused_unsigned: 0,
             head_hints_failed_transport: self.head_hints_failed_transport.load(Ordering::Relaxed),
             head_hints_failed_local: self.head_hints_failed_local.load(Ordering::Relaxed),
             head_hints_parked_offline: self.head_hints_parked_offline.load(Ordering::Relaxed),
@@ -606,6 +634,7 @@ impl PushBacklog {
         let counter = match reason {
             HeadHintFailureReason::CapacityNack => &self.counters.head_hints_nacked_capacity,
             HeadHintFailureReason::OtherNack => &self.counters.head_hints_nacked_other,
+            HeadHintFailureReason::UnsignedRefused => &self.counters.head_hints_refused_unsigned,
             HeadHintFailureReason::Transport => &self.counters.head_hints_failed_transport,
             HeadHintFailureReason::Local => &self.counters.head_hints_failed_local,
         };
@@ -975,19 +1004,11 @@ impl BacklogOwner {
                 Some(inner.unreachable_spells)
             }
         };
-        let shift = (consecutive - 1).min(PEER_CAPACITY_COOLDOWN_MAX_SHIFT);
-        let base = self
-            .limits
-            .peer_capacity_cooldown_base
-            .saturating_mul(1 << shift);
-        // Deterministic jitter in [base, 1.5*base) keyed on the peer, so peers
-        // spread out instead of re-firing together.
-        let jitter_bp = {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            std::hash::Hash::hash(&(&peer_key, consecutive), &mut hasher);
-            std::hash::Hasher::finish(&hasher) % 500
-        };
-        let jittered = base + (base * jitter_bp as u32) / 1000;
+        let jittered = capacity_cooldown(
+            self.limits.peer_capacity_cooldown_base,
+            consecutive,
+            &peer_key,
+        );
         let cooldown = retry_after.map_or(jittered, |hint| hint.max(jittered));
         let until = (Instant::now() + cooldown).max(
             inner
@@ -1339,6 +1360,9 @@ impl BacklogOwner {
 pub(crate) enum HeadHintFailureReason {
     CapacityNack,
     OtherNack,
+    /// The receiver, in Vera mode, takes only signed documents into the
+    /// collection.
+    UnsignedRefused,
     Transport,
     Local,
 }

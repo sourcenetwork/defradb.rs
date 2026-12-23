@@ -40,8 +40,12 @@ arrival entry: anything that reveals a document's data goes through the same che
 NAC is one policy over a single singleton object (the node), always local (no Vera
 option), with a lifecycle: not configured -> enabled -> (optionally) temporarily
 disabled -> purged. It gates administrative surface: collection and index management,
-backup, P2P configuration, lens, views, and every management HTTP route (the route
-permission map lives in [`crates/surfaces/http/src/route_permissions.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/surfaces/http/src/route_permissions.rs)). 51 node
+backup, P2P configuration, lens, views, and document reads and writes. The database
+core makes every decision, whichever surface (embedded, FFI, CLI, HTTP GraphQL or
+REST, subscriptions) the request came through, inside an explicit transaction as in
+autocommit; the HTTP server only authenticates the caller. A refused HTTP GraphQL
+request answers with a GraphQL error, a refused REST request answers 401, and a
+refused subscription sends one error and ends. 51 node
 permissions exist (`NodePermission::all`), each held by the owner and every admin and
 grantable on its own (`this + owner + admin`, `crates/engine/acp/src/nac/policy.rs`). The
 node's own identity passes every check.
@@ -49,7 +53,9 @@ node's own identity passes every check.
 Two properties worth knowing:
 
 - **While temporarily disabled, nothing is gated but NAC itself is frozen**: every node
-  operation is allowed, as when NAC is not configured, but adding or removing NAC
+  operation is allowed, as when NAC is not configured, except managing the node over P2P,
+  which is refused outside development mode because any peer can make up an identity
+  (`defra.net.management_channel.nac_off`). Adding or removing NAC
   relationships is refused, even for the node's own identity (`operation requires ACP,
   but ACP not available`, `go.acp.nac.relationship.add`, `go.acp.nac.relationship.delete`),
   and re-enabling still needs `re-enable-nac` (`go.acp.nac.lifecycle.disable`,

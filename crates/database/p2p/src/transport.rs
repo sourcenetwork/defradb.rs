@@ -9,10 +9,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use cid::Cid;
 
+pub use crate::dyn_transport::{DynResponseToken, DynTransport};
 use crate::error::Result;
 use crate::message::{
     BranchableSyncReply, BranchableSyncRequest, CarFetchRequest, DocSyncReply, DocSyncRequest,
-    ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
+    HeldCids, ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
     PushLogReply, PushLogRequest, PushSEArtifactsRequest, QuerySEArtifactsReply,
     QuerySEArtifactsRequest,
 };
@@ -49,6 +50,48 @@ impl fmt::Display for PeerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// The canonical spelling of a pinc node id, or the input unchanged when it is
+/// not a pinc id.
+///
+/// Mirrors `defra_pinc::canonical_peer_id` without creating a dependency cycle:
+/// trim whitespace, lower-case an uppercase spelling, and accept only the two
+/// canonical pinc node forms (64 hex digits, or a known non-Ed25519 algorithm
+/// tag, a dot and 64 hex digits). Arbitrary transport peer ids stay as given.
+pub(crate) fn canonical_peer_id(peer_id: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = peer_id.trim();
+    let lowercase;
+    let candidate = if trimmed.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        lowercase = trimmed.to_ascii_lowercase();
+        lowercase.as_str()
+    } else {
+        trimmed
+    };
+    if !is_canonical_pinc_id(candidate) {
+        return std::borrow::Cow::Borrowed(peer_id);
+    }
+    if candidate == peer_id {
+        std::borrow::Cow::Borrowed(peer_id)
+    } else {
+        std::borrow::Cow::Owned(candidate.to_owned())
+    }
+}
+
+fn is_canonical_pinc_id(text: &str) -> bool {
+    let hex = match text.split_once('.') {
+        Some((tag, rest)) => {
+            if !matches!(tag, "02" | "03" | "04") {
+                return false;
+            }
+            rest
+        }
+        None => text,
+    };
+    hex.len() == 64
+        && hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Transport-agnostic peer address.
@@ -113,9 +156,14 @@ pub enum FetchFailureCause {
 /// Every transport reports these transport-agnostic types.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum TransportEvent<ResponseToken> {
+pub enum TransportEvent<ResponseToken = DynResponseToken> {
     PeerConnected(PeerId),
     PeerDisconnected(PeerId),
+    /// A local link to the peer proved its identity: the peer is near, with
+    /// no network needed between the two.
+    PeerLinkUp(PeerId),
+    /// The last local link to the peer closed.
+    PeerLinkDown(PeerId),
     PushLogRequest {
         peer_id: PeerId,
         request: PushLogRequest,
@@ -259,6 +307,8 @@ impl<ResponseToken> TransportEvent<ResponseToken> {
         match self {
             Self::PeerConnected(_) => "peer_connected",
             Self::PeerDisconnected(_) => "peer_disconnected",
+            Self::PeerLinkUp(_) => "peer_link_up",
+            Self::PeerLinkDown(_) => "peer_link_down",
             Self::PushLogRequest { .. } => "pushlog_request",
             Self::GossipMessage { .. } => "gossip_message",
             Self::GossipRawMessage { .. } => "gossip_raw_message",
@@ -308,6 +358,8 @@ impl<ResponseToken> TransportEvent<ResponseToken> {
 
             Self::PeerConnected(_)
             | Self::PeerDisconnected(_)
+            | Self::PeerLinkUp(_)
+            | Self::PeerLinkDown(_)
             | Self::BlockSyncProgress { .. }
             | Self::BlockSyncComplete { .. }
             | Self::BlockSyncBlockReceived { .. }
@@ -384,9 +436,12 @@ pub struct PeerFetchStats {
 /// The live connection to one peer, as far as the transport can see it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PeerConnectionInfo {
-    /// `direct` or `relay`: how the selected connection reaches the peer.
+    /// `direct`, `relay` or `link`: how the selected connection reaches the
+    /// peer. A session a hub relays reads `relay` until a direct path takes
+    /// over. A local link has no address to show.
     pub path: &'static str,
-    /// The peer's address on the selected connection.
+    /// The peer's address on the selected connection; none on a relayed
+    /// path, which has no address of the peer's own.
     pub remote_address: Option<String>,
     pub open_connections: u32,
     /// Round-trip time on the selected path.
@@ -402,8 +457,9 @@ pub struct PeerConnectionInfo {
 
 /// Trait abstracting the P2P transport layer.
 ///
-/// The sync coordinator is generic over this trait, allowing different transport
-/// implementations (pinc, test mocks) without modifying coordinator logic.
+/// The sync coordinator erases transports behind [`DynTransport`], allowing
+/// different transport implementations (pinc, test mocks) without modifying
+/// coordinator logic.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait P2PTransport: Clone + Send + Sync + 'static {
@@ -444,12 +500,6 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
     }
 
     async fn connected_peers(&self) -> Result<Vec<PeerId>>;
-
-    /// Peers that say they hold `collection_id`, connected or not, best
-    /// first, for transports that read service records.
-    async fn collection_providers(&self, _collection_id: &str) -> Result<Vec<PeerId>> {
-        Ok(Vec::new())
-    }
 
     /// Inbound byte budget use per class, for transports that admit message
     /// bodies against one.
@@ -650,15 +700,16 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
 
     /// [`sync_blocks`](Self::sync_blocks) with descendant closures cut
     /// `max_depth` links below each missing CID, leaving out the closures of
-    /// `haves` (merged blocks held here) where the provider holds one of them.
-    /// Exact-CID transports keep the default.
+    /// `held.haves` (blocks held here with their closures) where the provider
+    /// holds one of them, and never sending `held.present` (blocks held here
+    /// without their closures). Exact-CID transports keep the default.
     async fn sync_blocks_within(
         &self,
         root: Cid,
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
         _max_depth: u32,
-        _haves: Vec<Cid>,
+        _held: HeldCids,
     ) -> Result<QueryId> {
         self.sync_blocks(root, providers, missing).await
     }
@@ -671,6 +722,39 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
 
     async fn create_replicator_info(&self, peer_id: &PeerId, info: ReplicatorInfo) -> Result<()> {
         self.create_replicator(peer_id, info.collections).await
+    }
+
+    /// Apply an exact replicator snapshot committed at `generation`.
+    ///
+    /// A transport that keeps a live registry overrides this to ignore a
+    /// snapshot older than the one it already has for the peer, so disk and
+    /// memory follow one commit order. The default is unsupported: applying the
+    /// snapshot through [`create_replicator_info`](Self::create_replicator_info)
+    /// and [`delete_replicator`](Self::delete_replicator) is unfenced, so a
+    /// generation 8 add arriving after a generation 9 removal would restore the
+    /// peer (and `create_replicator_info` would drop every field but the
+    /// collections), yet report success.
+    ///
+    /// `removal` is `Some` when a removal committed the snapshot, naming every
+    /// collection its row keeps on disk. It is given apart from `info`, which
+    /// is `None` too when the kept row could not be paired for live use.
+    ///
+    /// Returns the live record this snapshot displaced, when the transport
+    /// keeps one and the snapshot applied. A transport that shares its registry
+    /// with the coordinator applies the update first, so this is the only
+    /// place the displaced record is seen.
+    async fn set_replicator_info_at(
+        &self,
+        _peer_id: &PeerId,
+        _info: Option<ReplicatorInfo>,
+        _generation: u64,
+        _removal: Option<Vec<String>>,
+    ) -> Result<Option<ReplicatorInfo>> {
+        Err(crate::error::Error::Transport(
+            "this transport has no fenced replicator registry; \
+             set_replicator_info_at must be overridden"
+                .to_string(),
+        ))
     }
 
     async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()>;

@@ -12,17 +12,17 @@ use crate::{Error, Result};
 /// state; a field with state of its own breaks that and belongs behind an `Arc`.
 #[derive(Clone)]
 pub(crate) struct DbBlockOps {
-    database: Arc<db::DB<storage::RegolithStore>>,
+    database: Arc<db::DB>,
     document_acp: Arc<dyn acp::DocumentACP>,
-    transaction_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+    transaction_registry: Arc<db::DbTransactionRegistry>,
     caller_identity: acp::Identity,
 }
 
 impl DbBlockOps {
     pub(crate) fn new(
-        database: Arc<db::DB<storage::RegolithStore>>,
+        database: Arc<db::DB>,
         document_acp: Arc<dyn acp::DocumentACP>,
-        transaction_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+        transaction_registry: Arc<db::DbTransactionRegistry>,
         node_identity: Option<Did>,
     ) -> Self {
         let caller_identity = node_identity.into();
@@ -32,25 +32,6 @@ impl DbBlockOps {
             transaction_registry,
             caller_identity,
         }
-    }
-
-    pub(crate) async fn signed_block_bytes(
-        &self,
-        cid: &str,
-        caller_did: Option<&str>,
-    ) -> Result<(Vec<u8>, Vec<u8>)> {
-        let caller_did = caller_did
-            .map(|did| Did::try_from(did.to_string()))
-            .transpose()?;
-        let caller_identity: acp::Identity = caller_did.into();
-        db::block::verify::authorized_signed_block_bytes(
-            &self.database,
-            self.document_acp.as_ref(),
-            cid,
-            &caller_identity,
-        )
-        .await
-        .map_err(Error::BlockAccess)
     }
 
     pub(crate) async fn verified_signer_did(&self, cid: &str) -> Result<String> {
@@ -87,17 +68,17 @@ impl DbBlockOps {
 /// state; a field with state of its own breaks that and belongs behind an `Arc`.
 #[derive(Clone)]
 pub(crate) struct DbSchemaOps {
-    database: Arc<db::DB<storage::RegolithStore>>,
+    database: Arc<db::DB>,
     query_limits: query::QueryLimits,
     /// Runs the operations a request makes inside its transaction.
-    transaction_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+    transaction_registry: Arc<db::DbTransactionRegistry>,
 }
 
 impl DbSchemaOps {
     pub(crate) fn new(
-        database: Arc<db::DB<storage::RegolithStore>>,
+        database: Arc<db::DB>,
         query_limits: query::QueryLimits,
-        transaction_registry: Arc<db::DbTransactionRegistry<storage::RegolithStore>>,
+        transaction_registry: Arc<db::DbTransactionRegistry>,
     ) -> Self {
         Self {
             database,
@@ -125,15 +106,7 @@ impl DbSchemaOps {
         fields: Vec<schema::IndexedFieldDescription>,
     ) -> Result<schema::IndexDescription> {
         self.database
-            .check_node_access_as(context, acp::nac::NodePermission::IndexCreate)
-            .await
-            .map_err(Error::from)?;
-        self.database
-            .check_node_access_as(context, acp::nac::NodePermission::IndexList)
-            .await
-            .map_err(Error::from)?;
-        self.database
-            .ensure_ordinary_index(collection, name, fields)
+            .ensure_ordinary_index_as(context, collection, name, fields)
             .await
             .map_err(Error::from)
     }

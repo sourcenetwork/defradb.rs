@@ -1,15 +1,20 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use prolly::{diff, tree::DEFAULT_TARGET, Cached, Hash, Item, MemStore, Tree};
 
-use super::{read_roots, LiveRoots, LiveRootsFuture, ProllyNodes, ReclaimPage, NODES_PER_SWEEP};
+use super::{
+    all_roots, roots_key, LiveRoots, LiveRootsFuture, Marks, ProllyNodes, ReclaimPage,
+    NODES_PER_SWEEP,
+};
 use crate::backends::RegolithStore;
+use crate::corekv::engine_retry_options;
 use crate::corekv::Dropable as _;
-use crate::corekv::{engine_retry_options, RetryTxn, Store};
 
 /// The cache's budget: far below the tree's size.
 const BUDGET: usize = 64 * 1024;
+
+/// The tree the tests publish unless they name another.
+pub(super) const TREE: &[u8] = b"tree";
 
 pub(super) fn entry(n: u32) -> (Vec<u8>, Vec<u8>) {
     (n.to_be_bytes().to_vec(), format!("heads-{n}").into_bytes())
@@ -27,7 +32,7 @@ where
     items
 }
 
-fn nodes(store: &Arc<RegolithStore>) -> Cached<ProllyNodes<RegolithStore>> {
+fn nodes(store: &Arc<RegolithStore>) -> Cached<ProllyNodes> {
     let nodes = ProllyNodes::new(Arc::clone(store), engine_retry_options(5));
     Cached::new(nodes, BUDGET)
 }
@@ -47,41 +52,37 @@ pub(super) async fn node_keys(store: &RegolithStore) -> Vec<Vec<u8>> {
     keys
 }
 
-pub(super) async fn publish<S>(nodes: &mut ProllyNodes<S>, roots: &[Hash])
-where
-    S: Store + 'static,
-{
-    nodes.publish(roots).await.unwrap();
+/// Publishes `roots` as the live roots of the tree [`TREE`].
+pub(super) async fn publish(nodes: &mut ProllyNodes, roots: &[Hash]) {
+    publish_tree(nodes, TREE, roots).await;
 }
 
-/// The roots under `ROOTS_KEY`, with a writer that publishes once, right
-/// after the sweep's first read of them.
-struct PublishedAfterTheRead {
-    store: Arc<RegolithStore>,
-    root: Hash,
-    reads: AtomicUsize,
+pub(super) async fn publish_tree(nodes: &mut ProllyNodes, tree: &[u8], roots: &[Hash]) {
+    nodes.publish(tree, roots).await.unwrap();
 }
 
-impl LiveRoots for PublishedAfterTheRead {
-    fn read<'txn>(&'txn self, txn: &'txn mut dyn RetryTxn) -> LiveRootsFuture<'txn> {
-        Box::pin(async move {
-            let roots = read_roots(txn).await?;
-            if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
-                let mut writer = ProllyNodes::new(Arc::clone(&self.store), engine_retry_options(5));
-                publish(&mut writer, &[self.root]).await;
-            }
-            Ok(roots)
-        })
-    }
+/// The stored roots of the tree `tree` names.
+pub(super) async fn tree_roots(store: &RegolithStore, tree: &[u8]) -> Option<Vec<u8>> {
+    let txn = crate::corekv::Store::new_txn(store, true).await.unwrap();
+    let value = txn.get(&roots_key(tree)).await.unwrap();
+    txn.discard();
+    value.map(|bytes| bytes.to_vec())
 }
 
+/// A sweep's mark, from a snapshot of the live roots.
+pub(super) async fn mark(store: &RegolithStore) -> Marks {
+    ProllyNodes::mark(store).await.unwrap()
+}
+
+/// One whole sweep, in one page.
 pub(super) async fn sweep(store: &RegolithStore) -> ReclaimPage {
-    ProllyNodes::reclaim(store, None, NODES_PER_SWEEP)
+    ProllyNodes::reclaim(store, &mut mark(store).await, None, NODES_PER_SWEEP)
         .await
         .unwrap()
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.reclaim.deletes_unreachable")]
 fn a_reclaim_keeps_only_the_nodes_the_live_roots_name() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -112,6 +113,7 @@ fn a_reclaim_keeps_only_the_nodes_the_live_roots_name() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.reclaim.deletes_unreachable")]
 fn a_multi_level_tree_reclaims_only_the_nodes_the_live_root_reaches() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -136,49 +138,7 @@ fn a_multi_level_tree_reclaims_only_the_nodes_the_live_root_reaches() {
 }
 
 #[test]
-fn a_root_published_while_a_page_is_swept_keeps_the_old_nodes_it_names() {
-    workers::block_on(async {
-        let store = Arc::new(RegolithStore::in_memory().unwrap());
-        let mut regolith = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
-        let first = Tree::build(&mut regolith, DEFAULT_TARGET, (0..5_000).map(entry))
-            .await
-            .unwrap();
-        publish(&mut regolith, &[first.root().unwrap()]).await;
-        let mut tree = first;
-        tree.remove(&mut regolith, &entry(2_499).0).await.unwrap();
-        let edited = tree;
-        publish(&mut regolith, &[edited.root().unwrap()]).await;
-
-        // The writer brings the removed entry back: the tree is the first
-        // one again, and the nodes only it names sit unmarked on the page
-        // until its root is published.
-        let (key, value) = entry(2_499);
-        tree.insert(&mut regolith, key, value).await.unwrap();
-        assert_eq!(tree, first);
-        let roots = Arc::new(PublishedAfterTheRead {
-            store: Arc::clone(&store),
-            root: first.root().unwrap(),
-            reads: AtomicUsize::new(0),
-        });
-
-        let report =
-            ProllyNodes::reclaim_with_roots(&*store, Arc::clone(&roots), None, NODES_PER_SWEEP)
-                .await
-                .unwrap();
-        assert_eq!(
-            roots.reads.load(Ordering::SeqCst),
-            2,
-            "the publication re-ran the delete"
-        );
-        assert!(report.deleted > 0, "the edited tree's own nodes go");
-        assert_eq!(node_keys(&store).await.len(), report.marked);
-        let fresh = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
-        assert_eq!(entries(&first, &fresh).await.len(), 5_000);
-    })
-    .unwrap()
-}
-
-#[test]
+#[mantra_macros::req_test("defra.prolly.reclaim.schedule")]
 fn a_sweep_walks_one_bounded_page_at_a_time() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -189,11 +149,14 @@ fn a_sweep_walks_one_bounded_page_at_a_time() {
         publish(&mut regolith, &[tree.root().unwrap()]).await;
         let total = node_keys(&store).await.len();
         let limit = total / 3;
+        let mut marks = mark(&store).await;
         let mut start = None;
         let mut scanned = 0;
         let mut pages = 0;
         loop {
-            let report = ProllyNodes::reclaim(&*store, start, limit).await.unwrap();
+            let report = ProllyNodes::reclaim(&*store, &mut marks, start, limit)
+                .await
+                .unwrap();
             assert!(report.scanned <= limit);
             assert_eq!(report.deleted, 0);
             scanned += report.scanned;
@@ -210,6 +173,7 @@ fn a_sweep_walks_one_bounded_page_at_a_time() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.reclaim.deletes_unreachable")]
 fn a_sweep_with_no_live_roots_reclaims_every_node_page_by_page() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -221,10 +185,13 @@ fn a_sweep_with_no_live_roots_reclaims_every_node_page_by_page() {
         publish(&mut regolith, &[]).await;
         let total = node_keys(&store).await.len();
         let limit = total / 3;
+        let mut marks = mark(&store).await;
         let mut start = None;
         let mut deleted = 0;
         loop {
-            let report = ProllyNodes::reclaim(&*store, start, limit).await.unwrap();
+            let report = ProllyNodes::reclaim(&*store, &mut marks, start, limit)
+                .await
+                .unwrap();
             assert!(report.scanned <= limit);
             deleted += report.deleted;
             start = report.next_start;
@@ -372,37 +339,48 @@ fn bench_build_and_get_at_a_size_that_misses_the_cache() {
     .unwrap()
 }
 
-/// The write path: a build and single-entry edits, each followed by the
-/// publication of its root, in regolith behind the cache. Run with
-/// `--run-ignored only`.
+/// The write path on a 200,000-entry tree. Run with `--ignored --nocapture`.
 #[test]
 #[ignore]
 fn bench_build_and_edit_then_publish() {
     const BUILD: u32 = 200_000;
-    const EDITS: u32 = 2_000;
+    const EDITS: u32 = 500;
     workers::block_on(async {
-        for _ in 0..15 {
-            let store = Arc::new(RegolithStore::in_memory().unwrap());
-            let mut regolith = nodes(&store);
-            let start = web_time::Instant::now();
-            let mut tree = Tree::build(&mut regolith, DEFAULT_TARGET, (0..BUILD).map(entry))
-                .await
-                .unwrap();
-            publish(regolith.inner_mut(), &[tree.root().unwrap()]).await;
-            let build = start.elapsed();
-            let start = web_time::Instant::now();
-            for n in 0..EDITS {
-                let (key, value) = entry(BUILD + n * 7);
-                tree.insert(&mut regolith, key, value).await.unwrap();
+        for batch in [1, 500] {
+            for _ in 0..4 {
+                let store = Arc::new(RegolithStore::in_memory().unwrap());
+                let mut regolith = nodes(&store);
+                let start = web_time::Instant::now();
+                let mut tree = Tree::build(&mut regolith, DEFAULT_TARGET, (0..BUILD).map(entry))
+                    .await
+                    .unwrap();
                 publish(regolith.inner_mut(), &[tree.root().unwrap()]).await;
+                let build = start.elapsed();
+                let start = web_time::Instant::now();
+                let reclaimed = sweep(&store).await;
+                let reclaim = start.elapsed();
+                assert_eq!(reclaimed.deleted, 0);
+                let start = web_time::Instant::now();
+                for n in 0..EDITS {
+                    let (key, value) = entry(BUILD + n * 7);
+                    tree.insert(&mut regolith, key, value).await.unwrap();
+                    if (n + 1).is_multiple_of(batch) {
+                        publish(regolith.inner_mut(), &[tree.root().unwrap()]).await;
+                    }
+                }
+                let edits = start.elapsed();
+                println!(
+                    "BENCH {} live nodes, batch {batch}, build+publish {:.0} ns/entry, edit+publish {:.0} ns/edit, reclaim {:.0} ns/page",
+                    reclaimed.marked,
+                    build.as_nanos() as f64 / f64::from(BUILD),
+                    edits.as_nanos() as f64 / f64::from(EDITS),
+                    reclaim.as_nanos()
+                );
             }
-            let edits = start.elapsed();
-            println!(
-                "BENCH build+publish {:.0} ns/entry, edit+publish {:.0} ns/edit",
-                build.as_nanos() as f64 / f64::from(BUILD),
-                edits.as_nanos() as f64 / f64::from(EDITS)
-            );
         }
     })
     .unwrap()
 }
+
+#[path = "prolly_nodes_tests/marks.rs"]
+mod marks;

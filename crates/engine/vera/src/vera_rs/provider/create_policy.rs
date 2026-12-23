@@ -6,11 +6,13 @@
 
 use alloy_sol_types::{SolCall, SolEvent};
 use vera_client::random_policy_nonce;
-use vera_domain::{RefusalKind, RefusingModule};
+use vera_domain::{NativeRequest, RefusalKind, RefusingModule};
 use vera_modules::acp::types::PolicyRecord;
 
 use super::submission::{rejected, ConfirmedSubmission};
-use super::{bearer, did_spelling, verified, ProviderError, VeraRsProvider, ACP_ADDRESS};
+use super::{
+    bearer, did_spelling, verified, ProviderError, ReadScope, VeraRsProvider, ACP_ADDRESS,
+};
 use crate::vera_rs::abi::IAcp;
 use crate::vera_rs::predict_policy_id;
 
@@ -26,6 +28,40 @@ impl VeraRsProvider {
         nonce: acp::PolicyNonce,
     ) -> crate::Result<String> {
         predict_policy_id(policy, nonce, &self.actor_did)
+    }
+
+    /// Whether the worker still holds a create of `policy_id`, including one
+    /// whose caller timed out or was cancelled.
+    pub(super) async fn pending_policy_create(
+        &self,
+        policy_id: &str,
+    ) -> Result<bool, ProviderError> {
+        let worker = nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
+            .await
+            .map_err(|_| {
+                ProviderError::Unavailable(
+                    "the worker is busy while checking for a pending policy create".into(),
+                )
+            })?;
+        let Some(wire) = worker.pending() else {
+            return Ok(false);
+        };
+        let tx = NativeRequest::decode_wire(wire)
+            .map(NativeRequest::into_native)
+            .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
+        if tx.target != ACP_ADDRESS {
+            return Ok(false);
+        }
+        let Ok(call) = IAcp::bearerCreatePolicyCall::abi_decode(&tx.calldata) else {
+            return Ok(false);
+        };
+        let Ok(policy) = std::str::from_utf8(&call.policy) else {
+            return Ok(false);
+        };
+        let Ok(created) = self.predict_policy_id(policy, acp::PolicyNonce(call.nonce.0)) else {
+            return Ok(false);
+        };
+        Ok(crate::foreign::route_key(&created)? == crate::foreign::route_key(policy_id)?)
     }
 
     /// Create `policy_yaml` as the provider's actor under `nonce`, or under a
@@ -47,13 +83,8 @@ impl VeraRsProvider {
             vera_client::DelegationScope::CreatePolicy,
         )
         .await?;
-        let call = IAcp::bearerCreatePolicyCall {
-            bearerToken: token,
-            policy: policy_yaml.as_bytes().to_vec().into(),
-            marshalType: 1,
-            nonce: nonce.0.into(),
-        };
-        let confirmed = self.confirm_tx(call.abi_encode().into()).await?;
+        let calldata = vera_delegation::abi::create_policy_calldata(token, policy_yaml, nonce.0);
+        let confirmed = self.confirm_tx(calldata).await?;
         if !confirmed.receipt.success() {
             return self.adopt_existing(policy_yaml, nonce, &confirmed).await;
         }
@@ -128,7 +159,7 @@ impl VeraRsProvider {
     /// The verified record of policy `id`, which must exist.
     async fn read_policy_record(&self, id: &str) -> crate::Result<PolicyRecord> {
         let record = self
-            .admitted_read(|| async {
+            .admitted_read(ReadScope::Policy { policy: id }, || async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.read_policy(id)
                 })

@@ -29,9 +29,7 @@ pub trait WrapRpcTransport: FnOnce(Arc<dyn RpcTransport>) -> Arc<dyn RpcTranspor
 impl<F> WrapRpcTransport for F where F: FnOnce(Arc<dyn RpcTransport>) -> Arc<dyn RpcTransport> {}
 
 impl Embedded {
-    /// Starts the node, on a new port and directory each try: the RPC port
-    /// is picked before the node binds it, and another process may take it
-    /// in between.
+    /// Starts the node, on a new directory each try.
     pub async fn start() -> Self {
         let mut last = None;
         for _ in 0..3 {
@@ -45,14 +43,13 @@ impl Embedded {
 
     async fn start_once() -> vera_embedded::Result<Self> {
         let directory = tempfile::tempdir().expect("directory");
-        // A port that was free a moment ago; the node binds it next.
-        let rpc = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("free port");
+        let rpc = edge::testing::reserved_loopback();
         let node = HostedNode::start_serving(
             HostConfig {
+                transport: Default::default(),
                 data_dir: directory.path().join("vera"),
                 deployment: Deployment {
+                    sealed_bulletin: false,
                     chain_id: DEPLOYMENT,
                     threshold: 1,
                     operator_keys: vec![OPERATOR.to_string()],
@@ -64,7 +61,7 @@ impl Embedded {
                     devices: Vec::new(),
                 },
                 device: vera_embedded::HostDevice::Alone,
-                listen: "127.0.0.1:0".parse().expect("address"),
+                listen: edge::testing::reserved_loopback(),
                 dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),
@@ -89,12 +86,11 @@ impl Embedded {
     pub async fn in_process(&self, worker: NativeWorker) -> Result<VeraRsProvider, ProviderError> {
         let tuning = AcpTuning::default();
         let transport = Arc::new(self.node.transport(tuning.request_timeout));
-        VeraRsProvider::with_transport(
+        VeraRsProvider::with_transition(
             transport.clone(),
             transport,
-            self.node.consensus_key(),
-            vera::vera_rs::GenesisSource::Hosted(self.node.genesis_id()),
-            &ACTOR_KEY,
+            self.node.home_trust().expect("home trust"),
+            Arc::new(vera::vera_rs::Secp256k1Signer::from_slice(&ACTOR_KEY).expect("actor key")),
             worker,
             &tuning,
             None,
@@ -113,12 +109,11 @@ impl Embedded {
     ) -> Result<VeraRsProvider, ProviderError> {
         let transport = Arc::new(self.node.transport(tuning.request_timeout));
         let acp: Arc<dyn AcpTransport> = transport.clone();
-        VeraRsProvider::with_transport(
+        VeraRsProvider::with_transition(
             between(transport),
             acp,
-            self.node.consensus_key(),
-            vera::vera_rs::GenesisSource::Hosted(self.node.genesis_id()),
-            &ACTOR_KEY,
+            self.node.home_trust().expect("home trust"),
+            Arc::new(vera::vera_rs::Secp256k1Signer::from_slice(&ACTOR_KEY).expect("actor key")),
             worker,
             tuning,
             None,
@@ -129,11 +124,10 @@ impl Embedded {
 
     /// A provider that reaches the same node over HTTP and a WebSocket.
     pub async fn over_http(&self, worker: NativeWorker) -> Result<VeraRsProvider, ProviderError> {
-        VeraRsProvider::new(
+        VeraRsProvider::new_with_trust(
             self.rpc_url(),
-            self.node.consensus_key(),
-            vera::vera_rs::GenesisSource::Hosted(self.node.genesis_id()),
-            &ACTOR_KEY,
+            self.node.home_trust().expect("home trust"),
+            Arc::new(vera::vera_rs::Secp256k1Signer::from_slice(&ACTOR_KEY).expect("actor key")),
             worker,
             &AcpTuning::default(),
             None,

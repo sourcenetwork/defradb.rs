@@ -11,9 +11,9 @@
 //! `proofs/lean/PincReplyTable/Table.lean`.
 
 use std::cell::{Cell, RefCell};
-use std::time::Instant;
 
 use rapidhash::{HashMapExt, RapidHashMap};
+use web_time::Instant;
 
 struct Entry<S> {
     stream: S,
@@ -80,8 +80,8 @@ impl<S> ReplyTable<S> {
     }
 
     #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.entries.borrow().len()
+    pub fn is_empty(&self) -> bool {
+        self.entries.borrow().is_empty()
     }
 
     fn drain_where<F>(&self, mut matches: F) -> Vec<S>
@@ -106,6 +106,9 @@ mod tests {
 
     use super::*;
 
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     thread_local! {
         static BASE: Instant = Instant::now();
     }
@@ -120,7 +123,7 @@ mod tests {
         let id = table.issue("a", 1, at(30)).unwrap();
         assert_eq!(table.take(id), Some("a"));
         assert_eq!(table.take(id), None);
-        assert_eq!(table.len(), 0);
+        assert!(table.is_empty());
     }
 
     #[test]

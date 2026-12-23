@@ -327,6 +327,27 @@ fn bind_falls_back_to_local_and_local_to_first_touch() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_local_memory_is_not_a_fallback() {
+    let outcome = set_memory_policy(system(), &MemoryPolicy::Local);
+    assert_eq!(outcome.fell_back, None, "{outcome:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_binding_to_its_one_node_is_not_a_fallback() {
+    let outcome = set_memory_policy(system(), &MemoryPolicy::Bind(vec![0]));
+    assert_eq!(outcome.fell_back, None, "{outcome:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_still_refuses_binding_to_another_node() {
+    let outcome = set_memory_policy(system(), &MemoryPolicy::Bind(vec![1]));
+    assert!(outcome.fell_back.is_some(), "{outcome:?}");
+}
+
 #[test]
 fn future_locking_needs_a_limit_that_holds_the_footprint() {
     let lock = |footprint| MemoryLock::Lock {

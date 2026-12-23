@@ -27,9 +27,9 @@ pub(crate) struct DocumentCall {
 }
 
 impl DocumentCall {
-    /// Resolves the call's handles, admits the caller for `permission`, and
-    /// settles how the call signs: as `opts.enable_signing` asks, the node
-    /// default otherwise.
+    /// Resolves the call's handles and settles how the call signs: as
+    /// `opts.enable_signing` asks, the node default otherwise. The requests
+    /// the call runs check the caller's node access in the core.
     ///
     /// # Safety
     ///
@@ -38,9 +38,8 @@ impl DocumentCall {
         node_ptr: usize,
         opts: &CollectionOptions,
         identity_ptr: usize,
-        permission: NodePermission,
     ) -> Result<Self, DefraResult> {
-        let request = Request::begin(node_ptr, identity_ptr, permission)?;
+        let request = Request::resolve(node_ptr, identity_ptr)?;
         let args = CollectionArgs::read(opts);
         let node = request.node();
         let (runner, node_did, node_signing) = NODES
@@ -58,14 +57,13 @@ impl DocumentCall {
             args.signing.unwrap_or(node_signing),
         );
         let dac_bypass = crate::query::resolve_dac_bypass_for(node, request.identity.as_deref());
-        let context = request.present(
-            defra_core::RequestContext::default()
-                .with_txn(request.target.txn_id())
-                .with_identity(request.identity.clone())
-                .with_dac_bypass(dac_bypass)
-                .with_batch_session(signing.as_ref().map(|s| s.public_key_hex.clone()))
-                .with_signing(signing),
-        );
+        let context = request
+            .caller_context()
+            .with_txn(request.target.txn_id())
+            .with_dac_bypass(dac_bypass)
+            .with_batch_session(signing.as_ref().map(|s| s.public_key_hex.clone()))
+            .with_signing(signing)
+            .with_signing_override(args.signing);
         Ok(Self {
             identity: request.did()?,
             target: request.target,
@@ -103,6 +101,20 @@ impl DocumentCall {
                 .with_collection_version(Some(version.clone())),
             None => self.context.clone(),
         }
+    }
+
+    /// The core's check of the caller for `permission` on `collection_id`, for
+    /// a call whose requests do not check it themselves: a document get reads
+    /// through a query, which checks only `get-collection`.
+    pub(crate) async fn check_collection_access(
+        &self,
+        collection_id: &str,
+        permission: NodePermission,
+    ) -> Result<(), String> {
+        self.runner
+            .check_collection_access_as(&self.context, collection_id, permission)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Runs the GraphQL document `query` on the call's node or in its

@@ -6,7 +6,8 @@
 use cid::Cid;
 use defra_core::{
     Block, ChunkedFieldDelta, CollectionDefinitionDeltaPayload, CollectionSetDeltaPayload,
-    CrdtDelta, DAGLink, FieldDefinitionDeltaPayload, DAG_CBOR_CODEC, SHA2_256_CODE,
+    CrdtDelta, DAGLink, FieldDefinitionDeltaPayload, VectorEmbeddingDelta,
+    VectorIndexDimensionsDelta, DAG_CBOR_CODEC, SHA2_256_CODE,
 };
 use multihash::Multihash;
 use sha2::{Digest, Sha256};
@@ -31,14 +32,16 @@ pub struct BlockWithCid {
 /// whose history is verifiable when another's is not, is a different
 /// collection.
 ///
-/// A schema opts into carrying them by declaring a governance root. Without
-/// one, nothing here but the `@chunk` settings reaches the delta, and every
-/// identity is byte-identical to what it was before any of this existed,
-/// whatever `@immutable`, `@policy(relation:)` or `@branchable` the schema
-/// carries. The gate is the root because identity is
-/// derived from the schema: an opt-in that lived in node configuration would
-/// let two nodes running the same schema disagree about what a collection is,
-/// which is the failure the commitment exists to rule out.
+/// Whether a collection's history is branchable decides how a peer that learns
+/// the collection from its definition block alone must replicate and store it,
+/// so it reaches the delta for every schema that carries it. The rest opt in by
+/// declaring a governance root: without one, nothing else here reaches the
+/// delta, and every other identity is byte-identical to what it was before any
+/// of this existed, whatever `@immutable` or `@policy(relation:)` the schema
+/// carries. Those are promises a local writer makes, and the gate is the root
+/// because identity is derived from the schema: an opt-in that lived in node
+/// configuration would let two nodes running the same schema disagree about
+/// what a collection is, which is the failure the commitment exists to rule out.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Commitments<'a> {
     /// The governance root claiming the collection, from `@governed`.
@@ -49,14 +52,51 @@ pub struct Commitments<'a> {
     ///
     /// **Version ID only.** The collection ID derivation leaves this unset, so
     /// attaching or amending a policy mints a new version without changing
-    /// which collection it is. Like the rest, it reaches the delta only for a
-    /// governed collection.
+    /// which collection it is. Like the rest but branchability, it reaches the
+    /// delta only for a governed collection.
     pub policy_cid: Option<Cid>,
     /// The `@chunk` settings. They reach the delta governed or not, because
     /// they decide how every node cuts the text.
     pub chunked_fields: &'a [crate::ChunkedField],
     /// The parent field of a generated chunk collection.
     pub chunk_of: Option<&'a crate::ChunkSource>,
+    /// Deterministic generation token for a switched chunk collection version.
+    pub embedding_generation: Option<&'a str>,
+    /// Replacement vector embeddings carried by a switched chunk collection version.
+    pub vector_embeddings: &'a [crate::VectorEmbeddingDescription],
+    /// Replacement indexes whose vector dimensions are carried by a switched chunk version.
+    pub indexes: &'a [crate::IndexDescription],
+}
+
+/// Deterministic generation identifier for a switched chunk collection version.
+///
+/// Two nodes making the same embedding switch from the same previous version
+/// compute the same generation token, the same definition block CID, and the
+/// same generation-scoped chunk DocIDs.
+pub fn embedding_generation_id(
+    previous_version_id: &str,
+    embeddings: &[crate::VectorEmbeddingDescription],
+    indexes: &[crate::IndexDescription],
+) -> crate::Result<String> {
+    let mut embedding_deltas: Vec<VectorEmbeddingDelta> =
+        embeddings.iter().map(VectorEmbeddingDelta::from).collect();
+    embedding_deltas.sort_by(|a, b| a.field_name.cmp(&b.field_name));
+
+    let mut index_deltas: Vec<VectorIndexDimensionsDelta> = indexes
+        .iter()
+        .filter_map(|index| {
+            index.vector().map(|vector| VectorIndexDimensionsDelta {
+                name: index.name.clone(),
+                dimensions: vector.dimensions,
+            })
+        })
+        .collect();
+    index_deltas.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let bytes =
+        serde_ipld_dagcbor::to_vec(&(previous_version_id, &embedding_deltas, &index_deltas))
+            .map_err(|error| crate::SchemaError::CidGeneration(error.to_string()))?;
+    Ok(generate_cid_from_bytes(&bytes)?.to_string())
 }
 
 /// The policy commitment for a collection's optional policy.
@@ -85,12 +125,22 @@ pub fn generate_policy_cid(policy: &crate::PolicyDescription) -> crate::Result<C
 impl<'a> Commitments<'a> {
     /// The commitments a collection version declares.
     pub fn of(version: &'a crate::CollectionVersion) -> Self {
+        let switched = version.is_generated() && version.embedding_generation.is_some();
         Self {
             governance_root: version.governance_root.as_deref(),
             is_branchable: version.is_branchable,
             policy_cid: policy_commitment(version.policy.as_ref()),
             chunked_fields: &version.chunked_fields,
             chunk_of: version.chunk_of.as_ref(),
+            embedding_generation: switched
+                .then_some(version.embedding_generation.as_deref())
+                .flatten(),
+            vector_embeddings: if switched {
+                &version.vector_embeddings
+            } else {
+                &[]
+            },
+            indexes: if switched { &version.indexes } else { &[] },
         }
     }
 
@@ -180,13 +230,16 @@ pub fn generate_collection_cid_with_priority_and_heads(
     generate_collection_cid_governed(name, field_cids, priority, heads, Commitments::default())
 }
 
-/// Generate a collection CID, hashing in the governance root when there is one.
+/// Generate a collection CID, hashing in what the schema commits to.
 ///
-/// `None` builds exactly the delta this function built before governance
-/// existed, so an ungoverned collection keeps its CID byte for byte. A root
-/// changes the delta and so the identity: the same schema under two roots is
-/// two collections, and a node that does not know the root is not a replica
-/// of either.
+/// A root writes itself into the delta and so moves the identity: the same
+/// schema under two roots is two collections, and a node that does not know
+/// the root is not a replica of either. With no root and no `@branchable`, the
+/// delta is exactly what it was before any of this existed, so a collection
+/// nobody declared branchable keeps its CID byte for byte. `@branchable` is
+/// written either way: it decides how a peer that learns the collection from
+/// its definition block alone must replicate and store it (see
+/// [`Commitments`]).
 pub fn generate_collection_cid_governed(
     name: &str,
     field_cids: &[Cid],
@@ -248,19 +301,21 @@ pub fn generate_collection_cid_full_with_query(
         .collect();
 
     let block = Block::new(
-        CrdtDelta::CollectionDefinition(delta),
+        CrdtDelta::CollectionDefinition(Box::new(delta)),
         heads.to_vec(),
         links,
     );
     generate_block_cid(&block)
 }
 
-/// Helper to build a CollectionDefinitionDeltaPayload with optional fields.
 /// Build the delta a collection's identity is a CID over.
 ///
-/// The commitments enter only when the schema declared a governance root:
-/// without one the bytes are exactly what they were before governance
-/// existed, so no collection anyone has today changes identity.
+/// The root, the policy and the fields' immutability enter only when the schema
+/// declared a governance root; without one, those bytes are exactly what they
+/// were before governance existed. The branchable flag is the exception: it
+/// enters for every schema, because a peer that holds only this block cannot
+/// otherwise tell a branchable collection from a flat one (#4291). A
+/// collection nobody declared branchable still writes none of it.
 fn build_collection_delta(
     name: Option<&str>,
     priority: u64,
@@ -280,11 +335,14 @@ fn build_collection_delta(
     }
     if let Some(root) = commitments.governance_root {
         delta = delta.with_governance_root(root);
-        delta = delta.with_branchable(commitments.is_branchable);
         if let Some(policy) = commitments.policy_cid {
             delta = delta.with_policy_cid(policy);
         }
     }
+    // Outside the gate: a peer that holds only this block cannot otherwise
+    // tell a branchable collection from a flat one, and would replicate and
+    // store it as flat.
+    delta = delta.with_branchable(commitments.is_branchable);
     // Sorted, so the order fields appear in the SDL doesn't change the identity.
     let mut chunked: Vec<ChunkedFieldDelta> = commitments
         .chunked_fields
@@ -295,6 +353,29 @@ fn build_collection_delta(
     delta = delta.with_chunked_fields(chunked);
     if let Some(source) = commitments.chunk_of {
         delta = delta.with_chunk_of(source.into());
+    }
+    if let Some(generation) = commitments.embedding_generation {
+        delta = delta.with_embedding_generation(generation);
+        let mut embeddings: Vec<VectorEmbeddingDelta> = commitments
+            .vector_embeddings
+            .iter()
+            .map(VectorEmbeddingDelta::from)
+            .collect();
+        embeddings.sort_by(|a, b| a.field_name.cmp(&b.field_name));
+        delta = delta.with_vector_embeddings(embeddings);
+
+        let mut index_dims: Vec<VectorIndexDimensionsDelta> = commitments
+            .indexes
+            .iter()
+            .filter_map(|index| {
+                index.vector().map(|vector| VectorIndexDimensionsDelta {
+                    name: index.name.clone(),
+                    dimensions: vector.dimensions,
+                })
+            })
+            .collect();
+        index_dims.sort_by(|a, b| a.name.cmp(&b.name));
+        delta = delta.with_vector_index_dimensions(index_dims);
     }
     delta
 }
@@ -390,7 +471,7 @@ pub fn generate_collection_block_full_with_query(
         .collect();
 
     let block = Block::new(
-        CrdtDelta::CollectionDefinition(delta),
+        CrdtDelta::CollectionDefinition(Box::new(delta)),
         heads.to_vec(),
         links,
     );
@@ -426,6 +507,9 @@ fn field_to_delta_with_priority(
         .with_crdt(field.crdt_type.to_u8())
         .with_immutable(governed && field.immutable)
         .with_policy_relation(field.policy_relation.clone().filter(|_| governed));
+    if let Some(ref pieces) = field.pieces {
+        delta = delta.with_pieces(pieces.into());
+    }
     if let Some(name) = field.crdt_type.custom_name() {
         delta = delta.with_custom_crdt(name.as_str());
     }

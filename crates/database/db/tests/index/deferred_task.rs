@@ -65,9 +65,7 @@ pub(crate) fn timeless_pool() -> workers::Pool {
     workers::Pool::start(storage::with_worker_io(config)).unwrap()
 }
 
-pub(crate) async fn start_owed_work_on_stopped_clock(
-    db: &Arc<DB<RegolithStore>>,
-) -> db::Background {
+pub(crate) async fn start_owed_work_on_stopped_clock(db: &Arc<DB>) -> db::Background {
     let pool = db.pool().unwrap();
     let db = Arc::clone(db);
     // start_owed_work stays on its caller's worker. Submit explicitly so the
@@ -94,7 +92,7 @@ async fn quiet() {
 type StatusPredicate = fn(&KindStatus) -> bool;
 
 struct Node {
-    db: Arc<DB<RegolithStore>>,
+    db: Arc<DB>,
     task: db::Background,
     short_id: u32,
     by_count: u32,

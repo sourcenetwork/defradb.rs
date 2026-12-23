@@ -1,3 +1,4 @@
+use identity::auth::Caller;
 use pgwire::api::results::Response;
 use pgwire::error::PgWireResult;
 use rapidhash::RapidHashSet;
@@ -9,38 +10,41 @@ use crate::encode;
 use super::{pg_error, DefraQueryHandler};
 
 impl DefraQueryHandler {
+    async fn translate_set_arm(&self, query: &sqlparser::ast::Query) -> PgWireResult<String> {
+        let types = match bridge::extract_table_from_set_expr(&query.body) {
+            Some(name) => self.field_types_for(&name).await,
+            None => None,
+        };
+        match bridge::dml::translate_query(query, types.as_ref())
+            .map_err(super::translation_error)?
+        {
+            SqlStatement::Query(graphql) => Ok(graphql),
+            _ => Err(pg_error("0A000", "set operation requires SELECT".into())),
+        }
+    }
+
     pub(super) async fn handle_set_operation(
         &self,
         left_query: &sqlparser::ast::Query,
         right_query: &sqlparser::ast::Query,
         op: &SetOp,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
-        // Translate both sides to SqlStatements
-        let left_stmt = bridge::dml::translate_query(left_query)
-            .map_err(|e| pg_error("42601", e.to_string()))?;
-        let right_stmt = bridge::dml::translate_query(right_query)
-            .map_err(|e| pg_error("42601", e.to_string()))?;
-
-        let left_graphql = match &left_stmt {
-            SqlStatement::Query(g) => g.clone(),
-            _ => return Err(pg_error("0A000", "set operation requires SELECT".into())),
-        };
-        let right_graphql = match &right_stmt {
-            SqlStatement::Query(g) => g.clone(),
-            _ => return Err(pg_error("0A000", "set operation requires SELECT".into())),
-        };
-
+        if bridge::join::involves_join(&left_query.body)
+            || bridge::join::involves_join(&right_query.body)
+        {
+            return Err(super::translation_error(
+                crate::error::PgCompatError::UnsupportedSetOperand,
+            ));
+        }
+        let left_graphql = self.translate_set_arm(left_query).await?;
+        let right_graphql = self.translate_set_arm(right_query).await?;
         debug!(left = %left_graphql, right = %right_graphql, "Executing set operation");
 
         // Execute both
-        let left_response = self
-            .execute_graphql(&left_graphql, txn_id, identity_did)
-            .await?;
-        let right_response = self
-            .execute_graphql(&right_graphql, txn_id, identity_did)
-            .await?;
+        let left_response = self.execute_graphql(&left_graphql, txn_id, caller).await?;
+        let right_response = self.execute_graphql(&right_graphql, txn_id, caller).await?;
 
         let left_table = super::extract_table_name_from_graphql(&left_graphql);
         let right_table = super::extract_table_name_from_graphql(&right_graphql);
@@ -92,16 +96,14 @@ impl DefraQueryHandler {
         join_column: &str,
         negated: bool,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         // Execute inner query to get values
         let inner_graphql = format!("query {{ {} {{ {} }} }}", inner_table, inner_column);
 
         debug!(graphql = %inner_graphql, "Executing subquery inner");
 
-        let inner_response = self
-            .execute_graphql(&inner_graphql, txn_id, identity_did)
-            .await?;
+        let inner_response = self.execute_graphql(&inner_graphql, txn_id, caller).await?;
 
         let inner_docs = inner_response
             .data
@@ -145,7 +147,7 @@ impl DefraQueryHandler {
 
         debug!(graphql = %outer_graphql, "Executing subquery outer");
 
-        self.handle_query_single(&outer_graphql, txn_id, identity_did)
+        self.handle_query_single(&outer_graphql, txn_id, caller)
             .await
     }
 }

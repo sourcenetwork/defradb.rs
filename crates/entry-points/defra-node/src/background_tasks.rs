@@ -41,6 +41,8 @@ impl BackgroundTasks {
 pub(crate) enum Background {
     Database(db::Background),
     Worker(workers::Background),
+    Edge(edge::Service),
+    CompiledQueries(db::compiled_queries::JobTask),
 }
 
 impl Background {
@@ -48,6 +50,8 @@ impl Background {
         match self {
             Self::Database(task) => task.abort(),
             Self::Worker(task) => task.abort(),
+            Self::Edge(task) => task.stop(),
+            Self::CompiledQueries(task) => task.abort(),
         }
     }
 
@@ -58,6 +62,10 @@ impl Background {
             }
             Self::Worker(task) => {
                 let _ = task.await;
+            }
+            Self::Edge(task) => task.stopped().await,
+            Self::CompiledQueries(task) => {
+                let _ = task.ended().await;
             }
         }
     }
@@ -75,6 +83,18 @@ impl From<workers::Background> for Background {
     }
 }
 
+impl From<db::compiled_queries::JobTask> for Background {
+    fn from(task: db::compiled_queries::JobTask) -> Self {
+        Self::CompiledQueries(task)
+    }
+}
+
+impl From<edge::Service> for Background {
+    fn from(task: edge::Service) -> Self {
+        Self::Edge(task)
+    }
+}
+
 /// A node dropped without [`shutdown`](BackgroundTasks::shutdown) still
 /// stops its tasks, so they let go of the database and its pool. The abort
 /// only signals: each task ends at its next poll on its own worker, and the
@@ -85,5 +105,77 @@ impl Drop for BackgroundTasks {
         while let Some(task) = self.tasks.pop() {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) use tests::ReclaimLifecycle;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use regolith::sync::Event;
+
+    #[derive(Default)]
+    pub(crate) struct ReclaimLifecycle {
+        started: Event,
+        stopped: Event,
+    }
+
+    impl ReclaimLifecycle {
+        pub(crate) fn start(&self) -> impl Drop + '_ {
+            self.started.set();
+            ReclaimLifetime(&self.stopped)
+        }
+    }
+
+    struct ReclaimLifetime<'task>(&'task Event);
+
+    impl Drop for ReclaimLifetime<'_> {
+        fn drop(&mut self) {
+            self.0.set();
+        }
+    }
+
+    #[test]
+    fn prolly_reclaim_starts_with_the_node_and_stops_on_shutdown_or_drop() {
+        workers::block_on(async {
+            let node = crate::Node::builder().build().await.unwrap();
+            let lifecycle = Arc::clone(&node.prolly_reclaim);
+            workers::timeout(Duration::from_secs(5), lifecycle.started.wait())
+                .await
+                .expect("the node's reclaim task started");
+            assert!(!lifecycle.stopped.is_set());
+
+            node.shutdown().await.unwrap();
+
+            workers::timeout(Duration::from_secs(5), lifecycle.stopped.wait())
+                .await
+                .expect("the node's reclaim task stopped after shutdown");
+            drop(node);
+
+            let node = crate::Node::builder().build().await.unwrap();
+            let lifecycle = Arc::clone(&node.prolly_reclaim);
+            // Keep the workers alive so only the node's task set can stop reclaim.
+            let pool = node
+                .database()
+                .pool()
+                .expect("the second node's pool")
+                .clone();
+            workers::timeout(Duration::from_secs(5), lifecycle.started.wait())
+                .await
+                .expect("the second node's reclaim task started");
+            assert!(!lifecycle.stopped.is_set());
+
+            drop(node);
+
+            workers::timeout(Duration::from_secs(5), lifecycle.stopped.wait())
+                .await
+                .expect("dropping the node stopped its reclaim task while the pool was retained");
+            drop(pool);
+        })
+        .unwrap();
     }
 }

@@ -243,6 +243,7 @@ async fn the_graph_returns_the_nearest_neighbours() {
 }
 
 #[wasm_bindgen_test]
+#[mantra_macros::req_test("defra.index.vector.browser")]
 async fn browser_refuses_a_vector_index_kind_it_cannot_run() {
     let config = serde_wasm_bindgen::to_value(&json!({ "dbName": "vector_refused" })).unwrap();
     let mut client = DefraClient::create(config).await.unwrap();
@@ -291,6 +292,7 @@ async fn browser_refuses_a_vector_index_kind_it_cannot_run() {
 /// the full-text language check makes the same split, for the same reason.
 #[allow(clippy::arc_with_non_send_sync)]
 #[wasm_bindgen_test]
+#[mantra_macros::req_test("defra.index.vector.browser")]
 async fn a_stored_index_the_browser_cannot_run_still_loads_and_patches() {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
@@ -411,6 +413,7 @@ fn expected_nearest(vectors: &[(String, [f64; 4])], query: [f64; 4], k: usize) -
 }
 
 #[wasm_bindgen_test]
+#[mantra_macros::req_test("defra.index.vector.browser")]
 async fn the_vector_index_stays_correct_across_many_writes_and_a_reload() {
     let db_name = "vector_sweep_reload";
     let mut client = library_client(db_name).await;
@@ -649,6 +652,7 @@ fn page_runner(
 /// what a completed rebuild leaves behind: nothing else writes that counter.
 #[allow(clippy::arc_with_non_send_sync)]
 #[wasm_bindgen_test]
+#[mantra_macros::req_test("defra.index.vector.browser")]
 async fn the_page_sweep_rebuilds_a_wasted_graph() {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store).await.unwrap());

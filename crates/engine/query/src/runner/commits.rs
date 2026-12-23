@@ -17,7 +17,6 @@ use serde_json::Value as JsonValue;
 use crate::collection_provider::CollectionProvider;
 use crate::error::{QueryError, Result};
 use crate::mapper::{Requestable, Select};
-use crate::txn::TransactionRegistry;
 
 use super::commits_height::{extract_commits_height_range, HeightRangeExtraction};
 use super::{DocFetcher, QueryRunner};
@@ -39,11 +38,7 @@ use aggregate::is_commit_aggregate_only_selection;
 // preserves its original effective visibility to the `commits` module and all
 // descendants without exposing it outside that module tree.
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// Execute a _commits system collection query.
     ///
     /// This handles queries to the special _commits collection which fetches
@@ -161,6 +156,12 @@ where
             let mut active_by_version: Option<
                 RapidHashMap<String, std::sync::Arc<schema::CollectionVersion>>,
             > = None;
+            // The governing policy is a property of the collection, not of the
+            // version, and a commit list names one version per document, so
+            // resolve it once per stable collection ID instead of once per
+            // commit: each miss is a systemstore scan and a decode per version.
+            let mut policies: RapidHashMap<String, Option<schema::PolicyDescription>> =
+                RapidHashMap::new();
 
             let mut chunk_reads = super::chunk_access::ChunkReads::default();
             let mut keep = Vec::with_capacity(commits.len());
@@ -204,15 +205,19 @@ where
                             self.access_check_failure(error, QueryError::commit_access_check_failed)
                         })?,
                     Some(collection) => {
-                        let policy = provider
-                            .effective_policy_for_version(collection)
-                            .await
-                            .map_err(|error| {
-                                self.access_check_failure(
-                                    error,
-                                    QueryError::commit_access_check_failed,
-                                )
-                            })?;
+                        if !policies.contains_key(&collection.collection_id) {
+                            let resolved = provider
+                                .effective_policy_for_version(collection)
+                                .await
+                                .map_err(|error| {
+                                    self.access_check_failure(
+                                        error,
+                                        QueryError::commit_access_check_failed,
+                                    )
+                                })?;
+                            policies.insert(collection.collection_id.clone(), resolved);
+                        }
+                        let policy = policies.get(&collection.collection_id).cloned().flatten();
                         match policy {
                             None => true,
                             Some(policy) => crate::txn::check_commit_read_access_as(
@@ -529,7 +534,7 @@ where
                                                     } else {
                                                         nested_obj.insert(
                                                             inner_output.to_string(),
-                                                            JsonValue::Array(vec![]),
+                                                            rendering::missing_nested(inner_name),
                                                         );
                                                     }
                                                 }
@@ -568,7 +573,10 @@ where
                                 obj.insert(output_name.to_string(), JsonValue::Null);
                             }
                         } else {
-                            obj.insert(output_name.to_string(), JsonValue::Array(vec![]));
+                            obj.insert(
+                                output_name.to_string(),
+                                rendering::missing_nested(field_name),
+                            );
                         }
                     }
                     Requestable::Similarity(_) => {

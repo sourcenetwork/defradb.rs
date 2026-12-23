@@ -2,7 +2,7 @@
 \* The fetched head is tried first, and its proof read fails transiently.
 \* The same head was queued after subscription and authenticates on retry.
 \* Suppressing the queued copy based on an unverified head loses that retry.
-\* Rust: crates/engine/vera-embedded/src/acp.rs prepend_head.
+\* Rust: crates/engine/vera/src/vera_rs/header_catchup.rs prepend_head.
 EXTENDS Naturals, Sequences
 CONSTANT KeepQueued
 VARIABLES queue, attempts, authenticated

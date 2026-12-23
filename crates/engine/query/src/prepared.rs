@@ -44,13 +44,9 @@ pub fn record_dependency_rerun() {
         .fetch_add(1, Ordering::Relaxed);
 }
 
-/// Resolves one wave of inputs, recording what the wait cost.
-async fn timed_wave<Fut>(count: usize, wave: Fut) -> Result<Vec<Arc<[u8]>>>
-where
-    Fut: Future<Output = Result<Vec<Arc<[u8]>>>>,
-{
-    let stopwatch = inputs::Stopwatch::start();
-    let answers = wave.await;
+/// Records that one wave of `count` inputs finished after `stopwatch` elapsed.
+#[inline(never)]
+fn record_wave_wait(count: usize, stopwatch: inputs::Stopwatch) {
     INPUT_WAITS.waves.fetch_add(1, Ordering::Relaxed);
     INPUT_WAITS
         .inputs
@@ -58,7 +54,6 @@ where
     INPUT_WAITS
         .suspended_micros
         .record(stopwatch.elapsed_micros());
-    answers
 }
 
 /// A network input request, represented by its complete wire request bytes.
@@ -104,6 +99,7 @@ pub enum PreparedInputKind {
     Encryption,
     AcpDecision,
     ProjectionAcp,
+    RelationshipAcp,
     /// Whether an actor may create a document in a collection whose policy
     /// gates creates, decided on the provider's certified state.
     CreateDecision,
@@ -147,22 +143,16 @@ pub enum PreparedInputKind {
 pub struct PreparedInputMemo {
     answers: Arc<HopscotchMap<PreparedInputRequest, Arc<[u8]>, RandomState>>,
     wanted: Arc<Wanted>,
-    known: Option<KnownInputs>,
 }
 
-/// Answers a caller already holds, such as a backup's chunk vectors, shared
-/// by many requests. A request copies only the ones it reads.
-pub type KnownInputs = Arc<rapidhash::RapidHashMap<PreparedInputRequest, Arc<[u8]>>>;
-
-/// The misses a pass recorded, and the projection authorities prepared for
-/// the request. The authorities' map is made only when a projection asks for
-/// one, so a request without a projector allocates nothing for it.
+/// The misses a pass recorded, and the relationship authorities prepared for
+/// the request. The map is allocated only when a relationship change uses it.
 struct Wanted {
     queue: SegQueue<PreparedInputRequest>,
-    projection_authorities: regolith::sync::OnceCell<ProjectionAuthorities>,
+    relationship_authorities: regolith::sync::OnceCell<RelationshipAuthorities>,
 }
 
-type ProjectionAuthorities =
+type RelationshipAuthorities =
     HopscotchMap<PreparedInputRequest, Arc<acp::outbox::PreparedRelationship>, RandomState>;
 
 impl Default for PreparedInputMemo {
@@ -174,9 +164,8 @@ impl Default for PreparedInputMemo {
             answers: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             wanted: Arc::new(Wanted {
                 queue: SegQueue::new(),
-                projection_authorities: regolith::sync::OnceCell::new(),
+                relationship_authorities: regolith::sync::OnceCell::new(),
             }),
-            known: None,
         }
     }
 }
@@ -192,35 +181,25 @@ impl std::fmt::Debug for PreparedInputMemo {
 }
 
 impl PreparedInputMemo {
-    pub fn projection_authority(
+    pub fn relationship_authority(
         &self,
         request: &PreparedInputRequest,
     ) -> Option<Arc<acp::outbox::PreparedRelationship>> {
-        self.wanted.projection_authorities.get()?.get(request)
+        self.wanted.relationship_authorities.get()?.get(request)
     }
 
-    pub fn insert_projection_authority(
+    pub fn insert_relationship_authority(
         &self,
         request: PreparedInputRequest,
         authority: Arc<acp::outbox::PreparedRelationship>,
     ) {
         self.wanted
-            .projection_authorities
+            .relationship_authorities
             .get_or_init_racy(|| HopscotchMap::with_hasher(RandomState::default()))
             .get_or_insert(request, authority);
     }
     pub fn get(&self, request: &PreparedInputRequest) -> Option<Arc<[u8]>> {
-        if let Some(answer) = self.answers.get(request) {
-            return Some(answer);
-        }
-        let known = self.known.as_ref()?.get(request)?;
-        Some(self.insert(request.clone(), Arc::clone(known)))
-    }
-
-    /// Lets `get` answer from `known` before asking for a wave.
-    pub fn with_known(mut self, known: KnownInputs) -> Self {
-        self.known = Some(known);
-        self
+        self.answers.get(request)
     }
 
     /// The answer to `request`, or, when the memo holds none, a note that the
@@ -245,7 +224,52 @@ impl PreparedInputMemo {
         request: PreparedInputRequest,
         response: impl Into<Arc<[u8]>>,
     ) -> Arc<[u8]> {
-        self.answers.get_or_insert(request, response.into())
+        self.insert_arc(request, response.into())
+    }
+
+    #[inline(never)]
+    fn insert_arc(&self, request: PreparedInputRequest, response: Arc<[u8]>) -> Arc<[u8]> {
+        self.answers.get_or_insert(request, response)
+    }
+
+    #[inline(never)]
+    fn check_unanswered(&self, request: &PreparedInputRequest) -> Result<()> {
+        if self.answers.contains_key(request) {
+            return Err(QueryError::execution(format!(
+                "external input {:?} was requested again after it was provided",
+                request.kind()
+            )));
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn prepare_wave(&self, request: &PreparedInputRequest) -> Result<Vec<PreparedInputRequest>> {
+        self.check_unanswered(request)?;
+        let mut wave = vec![request.clone()];
+        let mut seen = rapidhash::fast::RapidHashSet::default();
+        seen.insert(request.clone());
+        while let Some(wanted) = self.wanted.queue.pop() {
+            if !self.answers.contains_key(&wanted) && seen.insert(wanted.clone()) {
+                wave.push(wanted);
+            }
+        }
+        Ok(wave)
+    }
+
+    #[inline(never)]
+    fn record_wave(&self, wave: Vec<PreparedInputRequest>, answers: Vec<Arc<[u8]>>) -> Result<()> {
+        if answers.len() != wave.len() {
+            return Err(QueryError::execution(format!(
+                "asked for {} external inputs, got {} answers",
+                wave.len(),
+                answers.len()
+            )));
+        }
+        for (request, answer) in wave.into_iter().zip(answers) {
+            self.insert_arc(request, answer);
+        }
+        Ok(())
     }
 
     /// Answer the dependency miss that ended an attempt, so the next attempt
@@ -262,17 +286,12 @@ impl PreparedInputMemo {
         F: workers::TaskFactory<Future = Fut>,
         Fut: Future<Output = Result<Arc<[u8]>>>,
     {
-        if self.answers.contains_key(request) {
-            return Err(QueryError::execution(format!(
-                "external input {:?} was requested again after it was provided",
-                request.kind()
-            )));
-        }
-        let response = timed_wave(1, async { resolve().await.map(|answer| vec![answer]) })
-            .await?
-            .pop()
-            .ok_or_else(|| QueryError::execution("external input went unanswered"))?;
-        self.insert(request.clone(), response);
+        self.check_unanswered(request)?;
+        let resolving = resolve();
+        let stopwatch = inputs::Stopwatch::start();
+        let response = resolving.await;
+        record_wave_wait(1, stopwatch);
+        self.insert_arc(request.clone(), response?);
         Ok(())
     }
 
@@ -290,32 +309,13 @@ impl PreparedInputMemo {
         F: AnswerWaveCallback<Fut>,
         Fut: Future<Output = Result<Vec<Arc<[u8]>>>>,
     {
-        if self.answers.contains_key(request) {
-            return Err(QueryError::execution(format!(
-                "external input {:?} was requested again after it was provided",
-                request.kind()
-            )));
-        }
-        let mut wave = vec![request.clone()];
-        let mut seen = rapidhash::fast::RapidHashSet::default();
-        seen.insert(request.clone());
-        while let Some(wanted) = self.wanted.queue.pop() {
-            if !self.answers.contains_key(&wanted) && seen.insert(wanted.clone()) {
-                wave.push(wanted);
-            }
-        }
-        let answers = timed_wave(wave.len(), resolve(wave.clone())).await?;
-        if answers.len() != wave.len() {
-            return Err(QueryError::execution(format!(
-                "asked for {} external inputs, got {} answers",
-                wave.len(),
-                answers.len()
-            )));
-        }
-        for (request, answer) in wave.into_iter().zip(answers) {
-            self.insert(request, answer);
-        }
-        Ok(())
+        let wave = self.prepare_wave(request)?;
+        let count = wave.len();
+        let resolving = resolve(wave.clone());
+        let stopwatch = inputs::Stopwatch::start();
+        let answers = resolving.await;
+        record_wave_wait(count, stopwatch);
+        self.record_wave(wave, answers?)
     }
 
     pub fn len(&self) -> usize {

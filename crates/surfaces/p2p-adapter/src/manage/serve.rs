@@ -1,11 +1,20 @@
-//! Inbound management-request handlers: verify actor token, check NAC, dispatch.
+//! Inbound management-request handlers: verify the actor token, then dispatch
+//! as that actor.
 //!
 //! Security order is invariant: verify the actor JWT (bound to this node's
-//! peer-id for replay protection), then check the actor's DID against the NAC
-//! engine for the op's permission, and only THEN dispatch to the controller.
-//! On any auth failure, no mutating `P2POperations` method is called.
+//! peer-id for replay protection), then check that the token has not expired
+//! since (it is accepted within the clock skew, but acts only before its
+//! `exp`), then run the operation with the token's actor acting in it, so the
+//! core's node access check of the operation decides for that actor before
+//! anything changes. A refusal answers the `unauthorized` sentinel. Any peer
+//! can mint a token for a DID of its own, so while node access control is off
+//! the core refuses every operation, outside development mode.
 //!
 //! Replies are returned UNSIGNED; the runtime signs them before sending.
+
+use std::sync::Arc;
+
+use defra_core::RequestContext;
 
 use crate::P2pDocumentRequest;
 use crate::{P2POperations, MANAGE_UNAUTHORIZED};
@@ -13,10 +22,10 @@ use p2p::message::{
     ManageDocRef, ManageMutateOp, ManageQueryOp, ManageQueryReply, ManageQueryRequest,
     ManageQueryResult, ManageReply, ManageRequest,
 };
-use p2p::transport::PeerId;
+use p2p::transport::{DynResponseToken, DynTransport, PeerId};
 use p2p::P2PTransport;
 
-use super::auth::verify_actor_token;
+use super::auth::{ensure_live, verify_actor_token};
 use super::hooks::ManageHooks;
 
 /// Serve an inbound manage MUTATE request: authorize+dispatch (unsigned reply),
@@ -24,16 +33,14 @@ use super::hooks::ManageHooks;
 /// sign-then-send ordering is security-sensitive and lives only here. Logs and
 /// drops on send failure; silently drops if signing fails (mirrors the SE serve
 /// pattern in `db::merge::se::serve`).
-pub async fn serve_manage_request<T>(
+pub async fn serve_manage_request(
     hooks: &ManageHooks,
-    transport: &T,
+    transport: &DynTransport,
     peer_id: &PeerId,
     request: ManageRequest,
-    token: Option<T::ResponseToken>,
-) where
-    T: P2PTransport,
-{
-    let mut reply = build_manage_reply(hooks.ops.as_ref(), hooks.nac.as_ref(), request).await;
+    token: Option<DynResponseToken>,
+) {
+    let mut reply = build_manage_reply(hooks.ops.as_ref(), request).await;
     if p2p::signing::sign_with_transport(transport, &mut reply).is_ok() {
         if let Err(error) = transport.send_manage_response(peer_id, token, reply).await {
             tracing::warn!(error = %error, "failed to send manage response");
@@ -44,16 +51,14 @@ pub async fn serve_manage_request<T>(
 /// Serve an inbound manage QUERY request: authorize+dispatch (unsigned reply),
 /// sign once with this node's transport, then send the response. Same
 /// sign-then-send invariant and failure handling as [`serve_manage_request`].
-pub async fn serve_manage_query_request<T>(
+pub async fn serve_manage_query_request(
     hooks: &ManageHooks,
-    transport: &T,
+    transport: &DynTransport,
     peer_id: &PeerId,
     request: ManageQueryRequest,
-    token: Option<T::ResponseToken>,
-) where
-    T: P2PTransport,
-{
-    let mut reply = build_manage_query_reply(hooks.ops.as_ref(), hooks.nac.as_ref(), request).await;
+    token: Option<DynResponseToken>,
+) {
+    let mut reply = build_manage_query_reply(hooks.ops.as_ref(), request).await;
     if p2p::signing::sign_with_transport(transport, &mut reply).is_ok() {
         if let Err(error) = transport
             .send_manage_query_response(peer_id, token, reply)
@@ -64,41 +69,50 @@ pub async fn serve_manage_query_request<T>(
     }
 }
 
-/// Authorize and apply a mutating request; returns an UNSIGNED reply.
-pub async fn build_manage_reply(
-    ops: &dyn P2POperations,
-    nac: &dyn db::NacManagerApi,
-    request: ManageRequest,
-) -> ManageReply {
+/// Apply a mutating request as the actor its token names; returns an UNSIGNED
+/// reply.
+pub async fn build_manage_reply(ops: &dyn P2POperations, request: ManageRequest) -> ManageReply {
     let mid = request.message_id.clone();
-    match authorize_and_apply(ops, nac, &request).await {
+    match authorize_and_apply(ops, &request).await {
         Ok(()) => ManageReply::success(&mid),
         Err(e) => ManageReply::error(&mid, &e),
     }
 }
 
+/// The reply text for a refused operation: the core's node access refusal is
+/// the [`MANAGE_UNAUTHORIZED`] sentinel the requesting node maps back.
+fn reply_error(error: crate::P2PError) -> String {
+    match error {
+        crate::P2PError::Unauthorized(_) => MANAGE_UNAUTHORIZED.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// The DID `auth_token` proves, the context it acts in, and `ops` bound to that
+/// context, so the P2P adapter's node access check (`check_nac`) decides for
+/// the actor before an operation changes anything. Operations that cannot be
+/// bound would run unchecked, so they are refused.
+async fn bind_actor(
+    ops: &dyn P2POperations,
+    auth_token: &[u8],
+) -> Result<(String, RequestContext, Arc<dyn P2POperations>), String> {
+    let audience = ops.local_peer_id().await.map_err(reply_error)?;
+    let (actor, context) =
+        verify_actor_token(auth_token, &audience).map_err(|error| error.to_string())?;
+    // Accepted within the clock skew, the token still acts only before exp.
+    ensure_live(&context)?;
+    let context = context.with_node_acp_required();
+    let bound = ops
+        .bind_request(&context)
+        .ok_or_else(|| MANAGE_UNAUTHORIZED.to_string())?;
+    Ok((actor.did.to_string(), context, bound))
+}
+
 async fn authorize_and_apply(
     ops: &dyn P2POperations,
-    nac: &dyn db::NacManagerApi,
     request: &ManageRequest,
 ) -> Result<(), String> {
-    let audience = ops.local_peer_id().await.map_err(|e| e.to_string())?;
-    let actor =
-        verify_actor_token(&request.auth_token, &audience).map_err(|error| error.to_string())?;
-    if !nac
-        .check_permission(&actor, request.op.permission())
-        .await
-        .map_err(|e| e.to_string())?
-    {
-        return Err(MANAGE_UNAUTHORIZED.into());
-    }
-    let did_str = actor.to_string();
-    // The manage-authorized actor acts in the request, so the P2P adapter's
-    // DB-layer NAC check (`check_nac`) resolves this same, already authorized
-    // actor instead of the wildcard.
-    let context = defra_core::RequestContext::default().with_identity(Some(did_str.clone()));
-    let bound = ops.bind_request(&context);
-    let ops = bound.as_deref().unwrap_or(ops);
+    let (did_str, context, ops) = bind_actor(ops, &request.auth_token).await?;
     context
         .mirror(async {
             match &request.op {
@@ -119,7 +133,7 @@ async fn authorize_and_apply(
                         Some(did_str.as_str()),
                     )
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(reply_error)
                 }
                 ManageMutateOp::ReplicatorDelete {
                     addresses,
@@ -133,31 +147,30 @@ async fn authorize_and_apply(
                         addresses.first().map(|s| s.as_str()),
                     )
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(reply_error)
                 }
                 ManageMutateOp::CollectionAdd { collection_ids } => ops
                     .add_collections(collection_ids.clone())
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(reply_error),
                 ManageMutateOp::CollectionRemove { collection_ids } => ops
                     .remove_collections(collection_ids.clone())
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(reply_error),
                 ManageMutateOp::DocumentAdd { docs } => ops
                     .add_documents(to_doc_reqs(docs))
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(reply_error),
                 ManageMutateOp::DocumentRemove { docs } => ops
                     .remove_documents(to_doc_reqs(docs))
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(reply_error),
                 ManageMutateOp::PeerConnect { address } => {
-                    ops.connect_peer(address).await.map_err(|e| e.to_string())
+                    ops.connect_peer(address).await.map_err(reply_error)
                 }
-                ManageMutateOp::PeerDisconnect { address } => ops
-                    .disconnect_peer(address)
-                    .await
-                    .map_err(|e| e.to_string()),
+                ManageMutateOp::PeerDisconnect { address } => {
+                    ops.disconnect_peer(address).await.map_err(reply_error)
+                }
             }
         })
         .await
@@ -194,51 +207,35 @@ fn to_doc_reqs(docs: &[ManageDocRef]) -> Vec<P2pDocumentRequest> {
         .collect()
 }
 
-/// Authorize and run a read-only query request; returns an UNSIGNED reply.
+/// Run a read-only query request as the actor its token names; returns an
+/// UNSIGNED reply.
 pub async fn build_manage_query_reply(
     ops: &dyn P2POperations,
-    nac: &dyn db::NacManagerApi,
     request: ManageQueryRequest,
 ) -> ManageQueryReply {
     let mid = request.message_id.clone();
     let run = async {
-        let audience = ops.local_peer_id().await.map_err(|e| e.to_string())?;
-        let actor = verify_actor_token(&request.auth_token, &audience)
-            .map_err(|error| error.to_string())?;
-        if !nac
-            .check_permission(&actor, request.op.permission())
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            return Err(MANAGE_UNAUTHORIZED.to_string());
-        }
-        let did_str = actor.to_string();
-        // The manage-authorized actor acts in the request, so the P2P adapter's
-        // read-side NAC check resolves this actor instead of the wildcard (as
-        // the mutate serve path in `authorize_and_apply` does).
-        let context = defra_core::RequestContext::default().with_identity(Some(did_str));
-        let bound = ops.bind_request(&context);
-        let ops = bound.as_deref().unwrap_or(ops);
+        let (_, context, ops) = bind_actor(ops, &request.auth_token).await?;
         context
             .mirror(async move {
-                Ok(match request.op {
+                Ok::<_, String>(match request.op {
                     ManageQueryOp::ReplicatorList => ManageQueryResult::Replicators {
                         replicators: ops
                             .get_replicators()
                             .await
-                            .map_err(|e| e.to_string())?
+                            .map_err(reply_error)?
                             .into_iter()
                             .map(to_p2p_replicator_info)
                             .collect(),
                     },
                     ManageQueryOp::CollectionList => ManageQueryResult::Strings {
-                        values: ops.get_collections().await.map_err(|e| e.to_string())?,
+                        values: ops.get_collections().await.map_err(reply_error)?,
                     },
                     ManageQueryOp::DocumentList => ManageQueryResult::Documents {
                         documents: ops
                             .get_documents()
                             .await
-                            .map_err(|e| e.to_string())?
+                            .map_err(reply_error)?
                             .into_iter()
                             .map(|d| ManageDocRef {
                                 collection: d.collection,
@@ -306,7 +303,6 @@ mod tests {
         ExplicitReplayCapabilityInput, P2pDocumentInfo, P2pDocumentRequest, ReplicatorInfo,
     };
     use async_trait::async_trait;
-    use identity::Did;
     use kovan_queue::seg_queue::SegQueue;
     use p2p::message::Message;
 
@@ -322,11 +318,16 @@ mod tests {
     }
 
     /// Records mutating calls so tests can prove no side effect occurred.
+    /// A refusing one answers as the core does for an actor without the
+    /// operation's node permission: refused, nothing recorded.
+    #[derive(Clone)]
     struct MockOps {
         peer_id: String,
-        added_collections: SegQueue<String>,
-        added_replicators: SegQueue<RecordedReplicator>,
-        disconnected_peers: SegQueue<String>,
+        refuses: bool,
+        binds: bool,
+        added_collections: Arc<SegQueue<String>>,
+        added_replicators: Arc<SegQueue<RecordedReplicator>>,
+        disconnected_peers: Arc<SegQueue<String>>,
         documents: Vec<P2pDocumentInfo>,
     }
 
@@ -334,20 +335,36 @@ mod tests {
         fn new(peer_id: &str) -> Self {
             Self {
                 peer_id: peer_id.to_string(),
-                added_collections: SegQueue::new(),
-                added_replicators: SegQueue::new(),
-                disconnected_peers: SegQueue::new(),
+                refuses: false,
+                binds: true,
+                added_collections: Arc::new(SegQueue::new()),
+                added_replicators: Arc::new(SegQueue::new()),
+                disconnected_peers: Arc::new(SegQueue::new()),
                 documents: Vec::new(),
+            }
+        }
+
+        fn refusing(peer_id: &str) -> Self {
+            Self {
+                refuses: true,
+                ..Self::new(peer_id)
+            }
+        }
+
+        /// The core's refusal when this mock refuses.
+        fn check(&self) -> P2PResult<()> {
+            match self.refuses {
+                true => Err(crate::P2PError::Unauthorized(
+                    "not authorized to perform operation".into(),
+                )),
+                false => Ok(()),
             }
         }
 
         fn with_documents(peer_id: &str, documents: Vec<P2pDocumentInfo>) -> Self {
             Self {
-                peer_id: peer_id.to_string(),
-                added_collections: SegQueue::new(),
-                added_replicators: SegQueue::new(),
-                disconnected_peers: SegQueue::new(),
                 documents,
+                ..Self::new(peer_id)
             }
         }
 
@@ -366,6 +383,12 @@ mod tests {
 
     #[async_trait]
     impl P2POperations for MockOps {
+        /// Binds only a context that requires node access control, as every
+        /// management request must carry.
+        fn bind_request(&self, context: &RequestContext) -> Option<Arc<dyn P2POperations>> {
+            (self.binds && context.node_acp_required())
+                .then(|| Arc::new(self.clone()) as Arc<dyn P2POperations>)
+        }
         async fn local_peer_id(&self) -> P2PResult<String> {
             Ok(self.peer_id.clone())
         }
@@ -379,6 +402,7 @@ mod tests {
             unimplemented!()
         }
         async fn disconnect_peer(&self, addr: &str) -> P2PResult<()> {
+            self.check()?;
             self.disconnected_peers.push(addr.to_string());
             Ok(())
         }
@@ -408,6 +432,7 @@ mod tests {
             unimplemented!()
         }
         async fn add_collections(&self, collections: Vec<String>) -> P2PResult<()> {
+            self.check()?;
             for collection in collections {
                 self.added_collections.push(collection);
             }
@@ -437,87 +462,6 @@ mod tests {
             unimplemented!()
         }
         async fn sync_collection_versions(&self, _version_ids: Vec<String>) -> P2PResult<()> {
-            unimplemented!()
-        }
-    }
-
-    /// NAC mock whose `check_permission` returns the wrapped bool; every other
-    /// method is unreachable in these tests. `BoolNac(false)` denies,
-    /// `BoolNac(true)` allows.
-    struct BoolNac(bool);
-
-    #[async_trait]
-    impl db::NacManagerApi for BoolNac {
-        async fn check_permission(
-            &self,
-            _identity: &Did,
-            _permission: acp::NodePermission,
-        ) -> db::nac::Result<bool> {
-            Ok(self.0)
-        }
-        async fn initialize(&self, _owner_identity: Option<&Did>) -> db::nac::Result<()> {
-            unimplemented!()
-        }
-        async fn status(&self) -> acp::nac::NacStatus {
-            unimplemented!()
-        }
-        async fn owner(&self) -> Option<Did> {
-            unimplemented!()
-        }
-        async fn is_enabled(&self) -> bool {
-            unimplemented!()
-        }
-        async fn is_admin(&self, _identity: &Did) -> db::nac::Result<bool> {
-            unimplemented!()
-        }
-        async fn is_admin_persisted(&self, _identity: &Did) -> db::nac::Result<bool> {
-            unimplemented!()
-        }
-        async fn is_owner(&self, _identity: &Did) -> bool {
-            unimplemented!()
-        }
-        async fn enable(&self, _owner: &Did) -> db::nac::Result<()> {
-            unimplemented!()
-        }
-        async fn disable_as(&self, _caller: &db::NacCaller) -> db::nac::Result<()> {
-            unimplemented!()
-        }
-        async fn re_enable_as(&self, _caller: &db::NacCaller) -> db::nac::Result<()> {
-            unimplemented!()
-        }
-        async fn change_relationship_as(
-            &self,
-            _caller: &db::NacCaller,
-            _request: &db::NacRelationshipRequest,
-        ) -> db::nac::Result<bool> {
-            unimplemented!()
-        }
-        async fn purge(&self, _requestor: &Did) -> db::nac::Result<()> {
-            unimplemented!()
-        }
-        async fn add_admin(&self, _requestor: &Did, _target: &Did) -> db::nac::Result<bool> {
-            unimplemented!()
-        }
-        async fn remove_admin(&self, _requestor: &Did, _target: &Did) -> db::nac::Result<bool> {
-            unimplemented!()
-        }
-        async fn add_permission_grant(
-            &self,
-            _requestor: &Did,
-            _target: &Did,
-            _permission: acp::NodePermission,
-        ) -> db::nac::Result<bool> {
-            unimplemented!()
-        }
-        async fn remove_permission_grant(
-            &self,
-            _requestor: &Did,
-            _target: &Did,
-            _permission: acp::NodePermission,
-        ) -> db::nac::Result<bool> {
-            unimplemented!()
-        }
-        async fn info(&self) -> db::nac::NacInfo {
             unimplemented!()
         }
     }
@@ -583,7 +527,8 @@ mod tests {
 
     #[nuclei::test]
     async fn unauthorized_rejected_before_side_effects() {
-        let ops = MockOps::new("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let ops =
+            MockOps::refusing("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
         let token = crate::manage::auth::mint_token_for(
             "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
         )
@@ -594,7 +539,7 @@ mod tests {
             },
             token,
         );
-        let reply = build_manage_reply(&ops, &BoolNac(false), req).await;
+        let reply = build_manage_reply(&ops, req).await;
         assert_eq!(reply.err_message(), Some("unauthorized"));
         assert!(
             ops.added_collections().is_empty(),
@@ -602,11 +547,37 @@ mod tests {
         );
     }
 
+    /// Operations that cannot be bound to the actor would skip its node access
+    /// check: neither a mutation nor a query runs on them.
+    #[nuclei::test]
+    async fn operations_that_cannot_be_bound_are_refused() {
+        let this = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        let ops = MockOps {
+            binds: false,
+            ..MockOps::new(this)
+        };
+        let token = crate::manage::auth::mint_token_for(this).0;
+        let req = ManageRequest::new(
+            ManageMutateOp::CollectionAdd {
+                collection_ids: vec!["c1".into()],
+            },
+            token.clone(),
+        );
+        let reply = build_manage_reply(&ops, req).await;
+        assert_eq!(reply.err_message(), Some("unauthorized"));
+        assert!(ops.added_collections().is_empty(), "nothing was added");
+
+        let req = ManageQueryRequest::new(ManageQueryOp::DocumentList, token);
+        let reply = build_manage_query_reply(&ops, req).await;
+        assert_eq!(reply.err_message(), Some("unauthorized"));
+        assert!(reply.result.is_none(), "no documents were listed");
+    }
+
     #[nuclei::test]
     async fn invalid_token_rejected_before_side_effects() {
         let ops = MockOps::new("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
-        // Token minted for a different node must not authorize against this one,
-        // and AllowNac must never be reached.
+        // Token minted for a different node must not authorize against this
+        // one, and the operation must never run.
         let token = crate::manage::auth::mint_token_for(
             "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
         )
@@ -617,7 +588,7 @@ mod tests {
             },
             token,
         );
-        let reply = build_manage_reply(&ops, &BoolNac(true), req).await;
+        let reply = build_manage_reply(&ops, req).await;
         assert!(reply.err_message().is_some());
         assert!(
             ops.added_collections().is_empty(),
@@ -638,9 +609,50 @@ mod tests {
             },
             token,
         );
-        let reply = build_manage_reply(&ops, &BoolNac(true), req).await;
+        let reply = build_manage_reply(&ops, req).await;
         assert_eq!(reply.err_message(), None);
         assert_eq!(ops.added_collections(), vec!["c1".to_string()]);
+    }
+
+    /// A token that expired 30 seconds ago is accepted within the clock
+    /// skew, but acts only before its `exp`: neither a mutation nor a query
+    /// is dispatched for it.
+    #[nuclei::test]
+    async fn a_token_expired_within_the_skew_dispatches_nothing() {
+        let this = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        let ops = MockOps::with_documents(
+            this,
+            vec![P2pDocumentInfo {
+                collection: "User".into(),
+                doc_id: "bae-doc-1".into(),
+            }],
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = crate::manage::auth::mint_token_expiring_at(this, now - 30);
+
+        let req = ManageRequest::new(
+            ManageMutateOp::CollectionAdd {
+                collection_ids: vec!["c1".into()],
+            },
+            token.clone(),
+        );
+        let reply = build_manage_reply(&ops, req).await;
+        assert_eq!(
+            reply.err_message(),
+            Some("request authorization expired before dispatch")
+        );
+        assert!(ops.added_collections().is_empty(), "nothing was added");
+
+        let req = ManageQueryRequest::new(ManageQueryOp::DocumentList, token);
+        let reply = build_manage_query_reply(&ops, req).await;
+        assert_eq!(
+            reply.err_message(),
+            Some("request authorization expired before dispatch")
+        );
+        assert!(reply.result.is_none(), "no documents were listed");
     }
 
     #[nuclei::test]
@@ -663,7 +675,7 @@ mod tests {
             },
             token,
         );
-        let reply = build_manage_reply(&ops, &BoolNac(true), req).await;
+        let reply = build_manage_reply(&ops, req).await;
         let msg = reply.err_message().expect("expected an error reply");
         assert_ne!(msg, "unauthorized");
         assert!(
@@ -694,7 +706,7 @@ mod tests {
             },
             token,
         );
-        let reply = build_manage_reply(&ops, &BoolNac(true), req).await;
+        let reply = build_manage_reply(&ops, req).await;
         assert_eq!(reply.err_message(), None);
         assert_eq!(
             ops.added_replicators(),
@@ -734,7 +746,7 @@ mod tests {
             },
             token,
         );
-        let reply = build_manage_reply(&ops, &BoolNac(true), req).await;
+        let reply = build_manage_reply(&ops, req).await;
         assert_eq!(reply.err_message(), None);
         let recorded = ops.added_replicators();
         assert_eq!(recorded.len(), 1);
@@ -769,7 +781,7 @@ mod tests {
         )
         .0;
         let req = ManageQueryRequest::new(ManageQueryOp::DocumentList, token);
-        let reply = build_manage_query_reply(&ops, &BoolNac(true), req).await;
+        let reply = build_manage_query_reply(&ops, req).await;
         assert_eq!(reply.err_message(), None);
         match reply.result {
             Some(ManageQueryResult::Documents { documents }) => {
@@ -806,7 +818,7 @@ mod tests {
             },
             token,
         );
-        let reply = build_manage_reply(&ops, &BoolNac(true), req).await;
+        let reply = build_manage_reply(&ops, req).await;
         assert_eq!(reply.err_message(), None);
         assert_eq!(
             ops.disconnected_peers(),
@@ -819,7 +831,8 @@ mod tests {
 
     #[nuclei::test]
     async fn peer_disconnect_unauthorized_rejected_before_side_effects() {
-        let ops = MockOps::new("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let ops =
+            MockOps::refusing("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
         let token = crate::manage::auth::mint_token_for(
             "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
         )
@@ -832,7 +845,7 @@ mod tests {
             },
             token,
         );
-        let reply = build_manage_reply(&ops, &BoolNac(false), req).await;
+        let reply = build_manage_reply(&ops, req).await;
         assert_eq!(reply.err_message(), Some("unauthorized"));
         assert!(
             ops.disconnected_peers().is_empty(),

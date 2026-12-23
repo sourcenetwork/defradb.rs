@@ -1,10 +1,11 @@
 //! Topic pubsub over pinc's hub broadcast: join, leave, publish, the peers of
 //! a topic, and what the endpoint's topic events become.
 //!
-//! pinc carries topics through hubs (the relays the endpoint names), and the
-//! publisher signs every message, which pinc verifies before it hands it on.
-//! So the origin of a message is authenticated whichever hub carried it, and
-//! it is the peer that holds the blocks a head hint names.
+//! pinc carries topics through hubs (the relays the endpoint names), or
+//! directly between connected peers when the endpoint names none. A hub
+//! message is signed, and pinc verifies it before handing it on; a direct
+//! message is authenticated by the peer session. Either way the origin is the
+//! peer that holds the blocks a head hint names.
 //!
 //! What the sync engine expects of gossip (Go's gossipsub behaviour) that a hub
 //! does not do by itself, and how this file matches it:
@@ -36,10 +37,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ed25519_dalek::Verifier as _;
+use futures::stream::{self, StreamExt};
+use nuclei::sync::{OwnedSemaphorePermit, Semaphore};
 use pinc::{Event, Hosted, NodeId};
+use pinc_crypto::IdentityAlg;
+use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
 use p2p::error::{Error, Result};
@@ -49,9 +54,9 @@ use p2p::transport::{MessageId, PeerId, TransportEvent};
 
 use super::addr::node_to_peer_id;
 use super::command::Reply;
-use super::endpoint::Node;
-use super::hub::MAX_TOPIC_MESSAGE;
-use super::wire::pinc_error;
+use super::endpoint::{Node, MAX_TOPIC_MESSAGE};
+use super::services;
+use super::wire::{self, pinc_error};
 
 /// How long a waiting publish holds for a member of its topic.
 const NEIGHBOR_WAIT: Duration = Duration::from_secs(10);
@@ -66,9 +71,17 @@ const JOIN_WAIT: Duration = Duration::from_secs(12);
 pub(super) const FANOUT_TTL: Duration = Duration::from_secs(60);
 
 /// The most topics held for publishes at once, so that publish holds take a
-/// small share of the endpoint's topic room (`hub::limits`, 4096 topics) and
+/// small share of the endpoint's topic room (`endpoint::limits`, 4096 topics) and
 /// the rest is left to the engine's subscriptions.
 const MAX_FANOUT: usize = 64;
+
+/// How many times a direct topic send is attempted in all, the first included:
+/// a receiver's busy refusal is retried until they are used up.
+const DIRECT_SEND_ATTEMPTS: u32 = 3;
+
+/// Direct topic sends of one publish in flight at once, as many as a direct
+/// push of an update (`direct_push::FANOUT`).
+const DIRECT_FANOUT: usize = 8;
 
 /// The publishes that failed where no caller hears of it: a waiting publish
 /// answers before it is sent. Each is counted and logged at warn.
@@ -76,6 +89,8 @@ const MAX_FANOUT: usize = 64;
 pub(super) struct PublishCounters {
     oversized: AtomicU64,
     failed_after_reply: AtomicU64,
+    budget_refused: AtomicU64,
+    busy_retried: AtomicU64,
 }
 
 impl PublishCounters {
@@ -83,18 +98,72 @@ impl PublishCounters {
         PublishStats {
             oversized: self.oversized.load(Ordering::Relaxed),
             failed_after_reply: self.failed_after_reply.load(Ordering::Relaxed),
+            budget_refused: self.budget_refused.load(Ordering::Relaxed),
+            busy_retried: self.busy_retried.load(Ordering::Relaxed),
         }
     }
 }
 
-/// How many of a node's publishes never reached its hubs, by why.
+/// Counts of local topic publish failures.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PublishStats {
     /// Refused, to their caller, as larger than one topic message
     /// (`MAX_TOPIC_MESSAGE`).
     pub oversized: u64,
-    /// Waiting publishes that failed after their caller was answered.
+    /// Publishes whose send failed after their caller was answered. A direct
+    /// publish counts once when any peer's send ends without the peer
+    /// confirming it, retries of a busy refusal spent: a refusal other than
+    /// busy, a session lost, or a peer that never ended its side. A confirmed
+    /// send does not acknowledge engine delivery: the receiver's subscription
+    /// filter may still drop the message.
     pub failed_after_reply: u64,
+    /// Hubless publishes refused, to their caller, because the outbound topic
+    /// budget (`PincEndpointConfig::outbound_topic_bytes`) had no room.
+    pub budget_refused: u64,
+    /// Direct sends repeated after a receiver refused them busy.
+    pub busy_retried: u64,
+}
+
+/// The endpoint's room for direct topic payloads retained by hubless sends.
+/// One permit per byte of a publish's fanout payload; a publish larger than
+/// the whole budget takes all of it, so it still runs alone.
+pub(super) struct OutboundTopicBudget {
+    capacity: usize,
+    room: Arc<Semaphore>,
+}
+
+impl OutboundTopicBudget {
+    pub(super) fn new(bytes: usize) -> Self {
+        let capacity = bytes.min(Semaphore::MAX_PERMITS.min(u32::MAX as usize));
+        Self {
+            capacity,
+            room: Arc::new(Semaphore::new(capacity)),
+        }
+    }
+
+    /// Takes room for `bytes` without waiting: a hubless publish with no room
+    /// is refused instead of retaining more payloads.
+    fn try_reserve(&self, bytes: usize) -> Option<OwnedSemaphorePermit> {
+        if self.capacity == 0 {
+            return None;
+        }
+        let permits = u32::try_from(bytes.clamp(1, self.capacity)).unwrap_or(u32::MAX);
+        Arc::clone(&self.room).try_acquire_many_owned(permits).ok()
+    }
+
+    fn capacity(&self) -> usize {
+        self.capacity
+    }
+}
+
+/// A topic message sent directly to a connected peer when the node names no
+/// hub. The stream authenticates the sender; the payload keeps the topic
+/// envelope it would have carried through a hub.
+#[derive(Serialize, Deserialize)]
+pub(super) struct DirectTopicMessage {
+    pub(super) topic: String,
+    #[serde(with = "serde_bytes")]
+    pub(super) payload: Vec<u8>,
 }
 
 impl<H> Node<H>
@@ -152,7 +221,10 @@ where
             } else {
                 node.abandon_join(&topic).await;
                 Err(Error::Transport(format!(
-                    "no pinc hub confirmed the join of {topic} within {JOIN_WAIT:?}"
+                    "no pinc hub confirmed the join of {topic} within {JOIN_WAIT:?}: the hubs \
+                     may be unreachable, or a closed hub may not list this node (peer id {}); \
+                     if so, ask its operator to list it with --member, or run the hub with --open",
+                    node_to_peer_id(&node.ep.addr().node),
                 )))
             };
             if let Some(reply) = task_reply.take() {
@@ -300,6 +372,58 @@ where
             }));
             return;
         }
+        if !self.has_hubs {
+            if topic.len() > services::MAX_TOPIC_NAME {
+                let _ = reply.send(Err(Error::TopicPublish(format!(
+                    "topic name is longer than {} bytes",
+                    services::MAX_TOPIC_NAME
+                ))));
+                return;
+            }
+            let peers = self.direct_peers();
+            let id = self.next_message_id();
+            if peers.is_empty() {
+                let _ = reply.send(Ok(id));
+                return;
+            }
+            let encoded = match wire::encode(&DirectTopicMessage {
+                topic: topic.clone(),
+                payload,
+            }) {
+                Ok(body) => body,
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
+            };
+            let Some(room) = self.outbound_topics.try_reserve(encoded.len()) else {
+                self.publishes
+                    .budget_refused
+                    .fetch_add(1, Ordering::Relaxed);
+                let _ = reply.send(Err(Error::TopicPublish(format!(
+                    "outbound topic budget of {} bytes is full",
+                    self.outbound_topics.capacity()
+                ))));
+                return;
+            };
+            let body = bytes::Bytes::from(encoded);
+            let publisher = Rc::clone(self);
+            let topic_for_task = topic.clone();
+            let spawned = self.spawn(async move {
+                if let Err(error) = publisher.publish_directly(peers, body, room).await {
+                    publisher
+                        .publishes
+                        .failed_after_reply
+                        .fetch_add(1, Ordering::Relaxed);
+                    warn!(topic = topic_for_task, %error, "pinc direct publish failed after its caller was answered");
+                }
+            });
+            let _ = reply.send(match spawned {
+                Some(_) => Ok(id),
+                None => Err(Error::Transport("the pinc endpoint is busy".to_owned())),
+            });
+            return;
+        }
         // The hub tells a topic's members only to its members, so a waiting
         // publish must be on the topic to see one arrive.
         self.hold_fanout(&topic).await;
@@ -349,11 +473,78 @@ where
     }
 
     pub(super) fn topic_peers(&self, topic: &str) -> Vec<PeerId> {
+        if !self.has_hubs {
+            return self.direct_peers();
+        }
         self.ep
             .neighbors(topic.as_bytes())
             .iter()
             .map(node_to_peer_id)
             .collect()
+    }
+
+    /// Hubless delivery has no remote subscription state: every connected
+    /// peer is a candidate and the receiver applies its own topic filter.
+    fn direct_peers(&self) -> Vec<PeerId> {
+        self.peers.borrow().keys().map(node_to_peer_id).collect()
+    }
+
+    async fn publish_directly(
+        self: &Rc<Self>,
+        peers: Vec<PeerId>,
+        body: bytes::Bytes,
+        _room: OwnedSemaphorePermit,
+    ) -> Result<()> {
+        let sends = peers.into_iter().map(|peer| {
+            let publisher = Rc::clone(self);
+            let body = body.clone();
+            async move {
+                publisher
+                    .tell_peer(&peer, &body)
+                    .await
+                    .err()
+                    .map(|error| format!("{peer}: {error}"))
+            }
+        });
+        let failed: Vec<String> = stream::iter(sends)
+            .buffer_unordered(DIRECT_FANOUT)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+        if failed.is_empty() {
+            return Ok(());
+        }
+        Err(Error::TopicPublish(format!(
+            "direct topic publish failed for {} peer(s): {}",
+            failed.len(),
+            failed.join("; ")
+        )))
+    }
+
+    /// Send `body` to `peer` over the session this node holds with it, on a
+    /// fresh stream per attempt. A receiver's busy refusal is retried after the
+    /// shared capacity cooldown (`p2p::sync::capacity_cooldown`); any other
+    /// failure ends the send.
+    async fn tell_peer(self: &Rc<Self>, peer: &PeerId, body: &[u8]) -> Result<()> {
+        let mut attempt = 1;
+        loop {
+            match self
+                .tell_on_session(peer, services::STREAM_GOSSIP, body)
+                .await
+            {
+                Err(error) if is_busy_refusal(&error) && attempt < DIRECT_SEND_ATTEMPTS => {
+                    self.publishes.busy_retried.fetch_add(1, Ordering::Relaxed);
+                    p2p::rt::time::sleep(p2p::sync::capacity_cooldown(
+                        self.direct_send_retry_base,
+                        attempt,
+                        peer.as_str(),
+                    ))
+                    .await;
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
     }
 
     /// Turn the endpoint's topic events into transport events until it stops.
@@ -464,7 +655,7 @@ where
 
     /// The transport event a message becomes, or `None` when it is not
     /// delivered.
-    fn delivery(
+    pub(super) fn delivery(
         &self,
         topic: String,
         origin: NodeId,
@@ -481,6 +672,10 @@ where
         let origin_id = node_to_peer_id(&origin);
         let message_id = self.next_message_id();
         if self.raw_topics.borrow().contains(&topic) {
+            if self.ep.is_revoked(&origin) {
+                debug!(topic, %origin_id, "pinc raw topic message dropped: its origin is revoked");
+                return None;
+            }
             return Some(TransportEvent::GossipRawMessage {
                 propagation_source: node_to_peer_id(hop),
                 source: origin_id,
@@ -512,19 +707,31 @@ fn topic_name(topic: &[u8]) -> String {
     String::from_utf8_lossy(topic).into_owned()
 }
 
-/// pinc verified `publisher`'s signature over the payload, so it is the
-/// provider. A payload that names another origin must carry that origin's
-/// signature.
+/// A receiver refusal the sender can retry: its inbound budget or stream limit
+/// was busy when the direct topic stream arrived.
+fn is_busy_refusal(error: &Error) -> bool {
+    matches!(error, Error::StreamReset(code) if *code == super::serve::RESET_BUSY)
+}
+
+/// pinc verified `publisher`'s signature over the payload, or its direct peer
+/// session authenticated it, so it is the provider. A payload that names
+/// another origin must carry that origin's signature.
 fn authenticate_origin(broadcast: &mut PushLogBroadcast, publisher: &PeerId) -> Result<()> {
     let origin = match (
         broadcast.source_peer_id.clone(),
         broadcast.origin_signature.as_deref(),
+        broadcast.source_public_key.as_deref(),
     ) {
-        (Some(claimed), Some(signature)) if claimed != publisher.as_str() => {
-            verify_origin(&claimed, signature, &broadcast.origin_signing_bytes()?)?;
+        (Some(claimed), Some(signature), public_key) if claimed != publisher.as_str() => {
+            verify_origin(
+                &claimed,
+                public_key,
+                signature,
+                &broadcast.origin_signing_bytes()?,
+            )?;
             claimed
         }
-        (None, Some(_)) => return Err(Error::InvalidSignature),
+        (None, Some(_), _) => return Err(Error::InvalidSignature),
         _ => publisher.to_string(),
     };
     broadcast.source_peer_id = Some(origin.clone());
@@ -533,15 +740,24 @@ fn authenticate_origin(broadcast: &mut PushLogBroadcast, publisher: &PeerId) -> 
     Ok(())
 }
 
-fn verify_origin(claimed: &str, signature: &[u8], signed: &[u8]) -> Result<()> {
-    let key: [u8; 32] = hex::decode(claimed)
-        .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| Error::InvalidPeerId(format!("not a pinc peer id: {claimed}")))?;
-    let key = ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(|_| Error::InvalidSignature)?;
-    let signature =
-        ed25519_dalek::Signature::from_slice(signature).map_err(|_| Error::InvalidSignature)?;
-    key.verify(signed, &signature)
+fn verify_origin(
+    claimed: &str,
+    public_key: Option<&[u8]>,
+    signature: &[u8],
+    signed: &[u8],
+) -> Result<()> {
+    let node = pinc::node_from_str(claimed)
+        .map_err(|_| Error::InvalidPeerId(format!("not a pinc peer id: {claimed}")))?;
+    let public_key = match public_key {
+        Some(public_key) => public_key,
+        None if node.alg == IdentityAlg::Ed25519 => &node.bytes,
+        None => {
+            return Err(Error::PublicKeyDecode(format!(
+                "origin {claimed} requires a source public key"
+            )));
+        }
+    };
+    pinc_crypto::identity::verify_node(&node, public_key, signed, signature)
         .map_err(|_| Error::InvalidSignature)
 }
 
@@ -563,5 +779,128 @@ fn record_decode_failure(origin: &PeerId, topic: &str, payload: &[u8], error: &p
         warn!(peer_id = %origin, topic, message_size = payload.len(), total_failures = count, %error, "undecodable pinc head hint");
     } else {
         debug!(peer_id = %origin, topic, total_failures = count, %error, "undecodable pinc head hint");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use ed25519_dalek::Signer as _;
+    use pinc_crypto::{IdentityAlg, Keypair};
+
+    use super::authenticate_origin;
+    use p2p::message::PushLogBroadcast;
+    use p2p::transport::PeerId;
+
+    fn signed_origin() -> (Keypair, PushLogBroadcast) {
+        let seed = crate::identity::hybrid_seed(&[3; 32]);
+        let key = Keypair::from_seed(IdentityAlg::Hybrid, seed.as_slice()).unwrap();
+        let mut public_key = vec![0; IdentityAlg::Hybrid.public_key_len()];
+        let len = key.public_key(&mut public_key).unwrap();
+        public_key.truncate(len);
+        let mut broadcast = PushLogBroadcast::new(
+            "doc".into(),
+            Bytes::from_static(&[1]),
+            "collection".into(),
+            "creator".into(),
+            Bytes::from_static(&[2]),
+        );
+        broadcast.source_peer_id = Some(pinc::node_to_string(&key.node_id()));
+        broadcast.source_public_key = Some(public_key);
+        let bytes = broadcast.origin_signing_bytes().unwrap();
+        let mut signature = vec![0; IdentityAlg::Hybrid.signature_len()];
+        let len = key.sign(&bytes, &mut signature).unwrap();
+        signature.truncate(len);
+        broadcast.origin_signature = Some(signature);
+        (key, broadcast)
+    }
+
+    #[test]
+    fn a_relayed_hybrid_origin_signature_verifies() {
+        let (_origin, mut broadcast) = signed_origin();
+        authenticate_origin(&mut broadcast, &PeerId::new("peer".into())).unwrap();
+    }
+
+    #[test]
+    fn a_relayed_hybrid_origin_signature_with_an_invalid_half_is_refused() {
+        for half in [0, IdentityAlg::Hybrid.signature_len() - 1] {
+            let (_origin, mut broadcast) = signed_origin();
+            broadcast.origin_signature.as_mut().unwrap()[half] ^= 1;
+            assert!(authenticate_origin(&mut broadcast, &PeerId::new("peer".into())).is_err());
+        }
+    }
+
+    #[test]
+    fn a_relayed_hybrid_origin_without_a_public_key_is_refused_as_missing_its_key() {
+        let (_origin, mut broadcast) = signed_origin();
+        broadcast.source_public_key = None;
+        assert!(matches!(
+            authenticate_origin(&mut broadcast, &PeerId::new("peer".into())),
+            Err(p2p::Error::PublicKeyDecode(_))
+        ));
+    }
+
+    #[test]
+    fn a_relayed_legacy_ed25519_origin_without_a_public_key_still_verifies() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+        let mut broadcast = PushLogBroadcast::new(
+            "doc".into(),
+            Bytes::from_static(&[1]),
+            "collection".into(),
+            "creator".into(),
+            Bytes::from_static(&[2]),
+        );
+        broadcast.source_peer_id = Some(hex::encode(key.verifying_key().to_bytes()));
+        let bytes = broadcast.origin_signing_bytes().unwrap();
+        broadcast.origin_signature = Some(key.sign(&bytes).to_bytes().to_vec());
+
+        authenticate_origin(&mut broadcast, &PeerId::new("peer".into())).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::OutboundTopicBudget;
+
+    #[test]
+    fn the_budget_counts_each_payload_byte_until_its_permit_is_dropped() {
+        let budget = OutboundTopicBudget::new(100);
+        let first = budget.try_reserve(60).expect("60 of 100 bytes fit");
+        assert!(budget.try_reserve(60).is_none(), "60 more bytes do not fit");
+        let second = budget.try_reserve(40).expect("the last 40 bytes fit");
+        assert!(budget.try_reserve(1).is_none(), "the budget is spent");
+        drop(first);
+        let third = budget
+            .try_reserve(60)
+            .expect("a dropped permit gives its bytes back");
+        drop((second, third));
+        assert_eq!(budget.room.available_permits(), 100);
+    }
+
+    #[test]
+    fn a_payload_over_the_whole_budget_runs_alone() {
+        let budget = OutboundTopicBudget::new(100);
+        let alone = budget
+            .try_reserve(1000)
+            .expect("an idle budget takes it whole");
+        assert!(
+            budget.try_reserve(1).is_none(),
+            "it holds all of the budget"
+        );
+        drop(alone);
+        let held = budget.try_reserve(1).expect("room again");
+        assert!(
+            budget.try_reserve(1000).is_none(),
+            "not while another holds room"
+        );
+        drop(held);
+    }
+
+    #[test]
+    fn a_budget_of_no_bytes_takes_nothing() {
+        let budget = OutboundTopicBudget::new(0);
+        assert!(budget.try_reserve(0).is_none());
+        assert!(budget.try_reserve(1).is_none());
+        assert_eq!(budget.capacity(), 0);
     }
 }

@@ -7,7 +7,7 @@ use std::collections::BinaryHeap;
 use super::{Candidate, Hnsw};
 use crate::index::error::Result;
 use crate::index::vector::engine::ann::{Admit, AdmitAll, Neighbor};
-use crate::index::vector::engine::flat::search_prepared;
+use crate::index::vector::engine::flat::{scan_nearest, search_prepared};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 use defra_core::vector::Element;
 
@@ -17,9 +17,11 @@ where
 {
     /// Up to `k` nearest live nodes to `query`, nearest first.
     ///
-    /// Scan exactly when the stored node count fits `max(ef_search, k)`.
-    /// Otherwise descend greedily from the entry point to layer 1 and
-    /// search layer 0 with that breadth. An empty graph gives no results.
+    /// Scan exactly when the stored node count fits `max(ef_search, k)`,
+    /// which a corpus that fits within the search breadth is. Otherwise
+    /// descend greedily from the entry point at the top layer down to layer
+    /// 1, then search layer 0 with `ef = max(ef_search, k)`. An empty graph
+    /// gives no results, not an error.
     pub async fn search_with_ef<E>(
         &self,
         query: &[E],
@@ -36,20 +38,36 @@ where
     /// [`search_with_ef`](Self::search_with_ef) restricted to the nodes
     /// `admit` accepts.
     ///
-    /// The exact scan ranks every live, admitted node. The graph walk can
-    /// stop once it holds `ef >= k` admitted results and the frontier cannot
-    /// improve them. Otherwise it exhausts the reachable graph.
-    pub async fn search_with_ef_where<E, A>(
+    /// The exact scan ranks every live, admitted node, so a repeated vector
+    /// keeps its matches. The graph walk returns a full `k` whenever `k`
+    /// admitted nodes are reachable: it stops early only once it holds
+    /// `ef >= k` *admitted* results nothing in the frontier can improve on,
+    /// and otherwise runs until the reachable graph is exhausted.
+    pub async fn search_with_ef_where<E>(
         &self,
         query: &[E],
         k: usize,
         ef_search: usize,
-        admit: &A,
+        admit: &dyn Admit,
     ) -> Result<Vec<Neighbor>>
     where
         E: Element,
-        A: Admit,
     {
+        if k == 0 {
+            return Ok(Vec::new());
+        }
+        let query = self.prepared(query);
+        self.search_with_ef_prepared(&query, k, ef_search, admit)
+            .await
+    }
+
+    pub(super) async fn search_with_ef_prepared(
+        &self,
+        query: &[f32],
+        k: usize,
+        ef_search: usize,
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
         if k == 0 {
             return Ok(Vec::new());
         }
@@ -62,7 +80,6 @@ where
             return Ok(Vec::new());
         };
 
-        let query = self.prepared(query);
         if query.len() != entry.vector.len() {
             return Err(crate::index::error::VectorDimensionMismatch {
                 indexed: entry.vector.len(),
@@ -73,15 +90,24 @@ where
         // Waste includes tombstones and may overcount stale links. Legacy
         // metadata has no counts until the first rebuild.
         if meta.rebuilds != 0 && meta.live.saturating_add(meta.waste) <= ef as u64 {
-            return search_prepared(&self.store, self.metric, &query, k, admit).await;
+            return search_prepared(&self.store, self.metric, query, k, admit).await;
         }
-        let mut current = self.candidate(&query, entry);
+        // The metadata is a hint. The bounded scan checks the actual size,
+        // including graphs whose legacy metadata did not count their nodes.
+        if meta.live <= ef as u64 {
+            if let Some(found) = scan_nearest(&self.store, self.metric, query, k, ef, admit).await?
+            {
+                return Ok(found);
+            }
+        }
+
+        let mut current = self.candidate(query, entry);
 
         for layer in (1..=meta.top_layer).rev() {
             // The descent routes rather than answers, so it admits everything:
             // a layer with no admitted node would otherwise strand the walk.
             if let Some(best) = self
-                .search_greedy(&query, current.id, layer)
+                .search_greedy(query, current.id, layer)
                 .await?
                 .next_best()
             {
@@ -90,7 +116,7 @@ where
         }
 
         let mut found = self
-            .search_layer(&query, vec![current], ef, 0, admit)
+            .search_layer(query, vec![current], ef, 0, admit)
             .await?;
         found.truncate(k);
         Ok(found
@@ -128,17 +154,14 @@ where
     ///
     /// Entry points are re-read from the store rather than trusted, because the
     /// descent passes ids with a placeholder distance.
-    pub(super) async fn search_layer<A>(
+    pub(super) async fn search_layer(
         &self,
         query: &[f32],
         entry_points: Vec<Candidate>,
         ef: usize,
         layer: usize,
-        admit: &A,
-    ) -> Result<Vec<Candidate>>
-    where
-        A: Admit,
-    {
+        admit: &dyn Admit,
+    ) -> Result<Vec<Candidate>> {
         let mut visited: RapidHashSet<NodeId> = RapidHashSet::new();
         // Nearest pops first: the frontier explores closest-first.
         let mut frontier: BinaryHeap<Reverse<Candidate>> = BinaryHeap::new();

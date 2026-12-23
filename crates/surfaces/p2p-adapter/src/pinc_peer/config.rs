@@ -37,6 +37,12 @@ pub struct PincPeerConfig {
     pub load_persisted_collections: bool,
     /// Shared replicator push options, for callers that change them at runtime.
     pub replicator_push_options: Option<ReplicatorPushOptionsState>,
+    /// Where each replicator add and removal waits between its durable write
+    /// and its live apply; a test holds one change there.
+    pub replicator_change_gate: Option<Arc<dyn crate::ReplicatorChangeGate>>,
+    /// How often the governance sweep judges again what nothing else
+    /// released.
+    pub governance_sweep_interval: std::time::Duration,
 }
 
 impl PincPeerConfig {
@@ -59,6 +65,8 @@ impl PincPeerConfig {
             replay_rate_limit_rate: db::merge::push_docs_replay::DEFAULT_REPLAY_RATE_LIMIT_RATE,
             load_persisted_collections: true,
             replicator_push_options: None,
+            replicator_change_gate: None,
+            governance_sweep_interval: db::merge::governance::SWEEP_INTERVAL,
         }
     }
 }

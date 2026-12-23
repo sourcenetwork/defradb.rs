@@ -20,6 +20,7 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<JsonValue> {
         NormalValue::Bytes(b) => bytes_to_json(b),
         NormalValue::Time(t) => Ok(JsonValue::String(format_time_rfc3339_nano(t))),
         NormalValue::Json(j) => Ok(j.clone()),
+        NormalValue::UnrenderableJson(_) => Err(document::Error::StoredJsonTooDeep.into()),
         NormalValue::IntArray(arr) => Ok(JsonValue::Array(
             arr.iter().map(|i| JsonValue::Number((*i).into())).collect(),
         )),
@@ -159,7 +160,7 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<JsonValue> {
 }
 
 /// Go's `encoding/json` error for a NaN or an infinity in a result.
-fn non_finite(f: f64) -> QueryError {
+pub(crate) fn non_finite(f: f64) -> QueryError {
     QueryError::execution(
         document::Error::NonFiniteFloat(document::encoding::go_non_finite(f).to_owned())
             .to_string(),
@@ -167,39 +168,11 @@ fn non_finite(f: f64) -> QueryError {
 }
 
 fn float64_to_json(f: f64) -> Result<JsonValue> {
-    if !f.is_finite() {
-        return Err(non_finite(f));
-    }
-    // Match Go's json.Marshal behavior: whole-number floats serialize
-    // without a decimal point (e.g., float64(21.0) → "21").
-    if f.fract() == 0.0
-        && !(f == 0.0 && f.is_sign_negative())
-        && f >= i64::MIN as f64
-        && f <= i64::MAX as f64
-    {
-        return Ok(JsonValue::Number(serde_json::Number::from(f as i64)));
-    }
-    serde_json::Number::from_f64(f)
-        .map(JsonValue::Number)
-        .ok_or_else(|| non_finite(f))
+    document::encoding::float64_to_json(f).map_err(|err| QueryError::execution(err.to_string()))
 }
 
 fn float32_to_json(f: f32) -> Result<JsonValue> {
-    let f64_val = document::encoding::widen_f32(f);
-    if !f64_val.is_finite() {
-        return Err(non_finite(f64_val));
-    }
-    // Match Go's json.Marshal behavior for whole-number floats
-    if f64_val.fract() == 0.0
-        && !(f64_val == 0.0 && f64_val.is_sign_negative())
-        && f64_val >= i64::MIN as f64
-        && f64_val <= i64::MAX as f64
-    {
-        return Ok(JsonValue::Number(serde_json::Number::from(f64_val as i64)));
-    }
-    serde_json::Number::from_f64(f64_val)
-        .map(JsonValue::Number)
-        .ok_or_else(|| non_finite(f64_val))
+    float64_to_json(document::encoding::widen_f32(f))
 }
 
 fn nillable_float64_to_json(opt: Option<f64>) -> Result<JsonValue> {
@@ -223,6 +196,16 @@ fn float64_array_to_json(arr: &[f64]) -> Result<JsonValue> {
 
 fn float32_array_to_json(arr: &[f32]) -> Result<JsonValue> {
     let values: Result<Vec<_>> = arr.iter().map(|f| float32_to_json(*f)).collect();
+    Ok(JsonValue::Array(values?))
+}
+
+/// A `Float32` array at the values it stores. [`normal_value_to_json`] widens
+/// each to the `f64` nearest its shortest decimal form so a render shows
+/// `0.1`; a value no render shows is read as it is stored, which is how the
+/// reference reads a `float32` it scores, and costs no decimal round trip per
+/// element.
+pub(crate) fn float32_array_exact_to_json(arr: &[f32]) -> Result<JsonValue> {
+    let values: Result<Vec<_>> = arr.iter().map(|f| float64_to_json(f64::from(*f))).collect();
     Ok(JsonValue::Array(values?))
 }
 
@@ -256,6 +239,21 @@ fn nillable_float32_element_array_to_json(arr: &[Option<f32>]) -> Result<JsonVal
         .iter()
         .map(|opt| match opt {
             Some(f) => float32_to_json(*f),
+            None => Ok(JsonValue::Null),
+        })
+        .collect();
+    Ok(JsonValue::Array(values?))
+}
+
+/// A `NillableFloat32ElementArray` at the values it stores, preserving null
+/// elements; see [`float32_array_exact_to_json`].
+pub(crate) fn nillable_float32_element_array_exact_to_json(
+    arr: &[Option<f32>],
+) -> Result<JsonValue> {
+    let values: Result<Vec<_>> = arr
+        .iter()
+        .map(|opt| match opt {
+            Some(f) => float64_to_json(f64::from(*f)),
             None => Ok(JsonValue::Null),
         })
         .collect();
@@ -312,8 +310,49 @@ mod tests {
     }
 
     #[test]
+    fn query_float64_boundary_is_an_exact_json_integer() {
+        let two_pow_63 = (1_u64 << 63) as f64;
+        let json = normal_value_to_json(&NormalValue::Float64(two_pow_63)).unwrap();
+        assert_eq!(json.as_u64(), Some(1_u64 << 63));
+    }
+
+    #[test]
     fn test_float32_to_json_preserves_negative_zero() {
         assert_eq!(float32_to_json(-0.0).unwrap().to_string(), "-0.0");
+    }
+
+    #[test]
+    fn float32_array_exact_to_json_reads_stored_float32_values() {
+        assert_eq!(
+            float32_array_exact_to_json(&[0.1, 0.0]).unwrap(),
+            serde_json::json!([0.100_000_001_490_116_12, 0])
+        );
+        assert_eq!(
+            normal_value_to_json(&NormalValue::Float32Array(vec![0.1, 0.0])).unwrap(),
+            serde_json::json!([0.1, 0])
+        );
+        assert_eq!(
+            float32_array_exact_to_json(&[f32::NAN])
+                .unwrap_err()
+                .to_string(),
+            "json: unsupported value: NaN"
+        );
+    }
+
+    #[test]
+    fn nillable_float32_element_array_exact_keeps_null_and_stored_values() {
+        assert_eq!(
+            nillable_float32_element_array_exact_to_json(&[None, Some(0.1)]).unwrap(),
+            serde_json::json!([null, 0.100_000_001_490_116_12])
+        );
+        assert_eq!(
+            normal_value_to_json(&NormalValue::NillableFloat32ElementArray(vec![
+                None,
+                Some(0.1)
+            ]))
+            .unwrap(),
+            serde_json::json!([null, 0.1])
+        );
     }
 
     #[test]

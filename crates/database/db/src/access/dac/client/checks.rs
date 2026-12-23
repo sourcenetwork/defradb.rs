@@ -5,7 +5,6 @@
 use acp::nac::NodePermission;
 use identity::Did;
 use query::DocFetcher;
-use storage::corekv::Store;
 
 use super::{DocAcpError, DocumentRelationships, Result};
 
@@ -80,10 +79,7 @@ pub(super) struct RelationshipTarget {
     pub(super) managing_relations: Vec<String>,
 }
 
-impl<S> DocumentRelationships<S>
-where
-    S: Store + 'static,
-{
+impl DocumentRelationships {
     /// The requestor of a relationship change and what it targets, checked in
     /// Go's order: the change's node access, that document ACP is available,
     /// then `get-collection` (Go reads the collection as the caller), the
@@ -108,8 +104,17 @@ where
         if database.dac_policies().is_none() {
             return Err(crate::DacPolicyError::AcpNotAvailable.into());
         }
+        let target_cid = (!collection.is_empty())
+            .then(|| database.get_collection(collection))
+            .transpose()?
+            .flatten()
+            .map(|col| col.collection_id().to_owned());
         database
-            .check_node_access(did.as_ref(), NodePermission::CollectionGet)
+            .check_collection_or_node_access_as(
+                &crate::access::nac::ambient_as(did.as_ref()),
+                target_cid.as_deref(),
+                NodePermission::CollectionGet,
+            )
             .await?;
         if collection.is_empty() {
             return Err(DocAcpError::CollectionNameEmpty);
@@ -162,9 +167,22 @@ where
         if database.dac_policies().is_none() {
             return Err(crate::DacPolicyError::AcpNotAvailable.into());
         }
-        check_txn_node_permission(
+        let target_cid = if !collection.is_empty() {
+            fetcher
+                .transaction_collection(collection)
+                .await
+                .map_err(|error| DocAcpError::CollectionLookup {
+                    collection: collection.to_owned(),
+                    source: Box::new(crate::Error::Query(error)),
+                })?
+                .map(|col| col.collection_id.clone())
+        } else {
+            None
+        };
+        check_txn_collection_or_node_permission(
             fetcher,
             database,
+            target_cid.as_deref(),
             did.as_ref(),
             NodePermission::CollectionGet,
         )
@@ -273,15 +291,23 @@ where
 
 /// One of Go's first three relationship checks, decided from the NAC state the
 /// transaction reads. The node's own identity is admitted, as outside one.
-async fn check_txn_node_permission<S>(
+async fn check_txn_node_permission(
     fetcher: &dyn DocFetcher,
-    database: &crate::DB<S>,
+    database: &crate::DB,
     actor: Option<&Did>,
     permission: NodePermission,
-) -> Result<()>
-where
-    S: Store + 'static,
-{
+) -> Result<()> {
+    check_txn_collection_or_node_permission(fetcher, database, None, actor, permission).await
+}
+
+/// [`check_txn_node_permission`] scoped to `collection_id` when known.
+async fn check_txn_collection_or_node_permission(
+    fetcher: &dyn DocFetcher,
+    database: &crate::DB,
+    collection_id: Option<&str>,
+    actor: Option<&Did>,
+    permission: NodePermission,
+) -> Result<()> {
     if database.nac_manager().is_none() {
         return Ok(());
     }
@@ -292,12 +318,21 @@ where
         return Ok(());
     }
     let actor = actor.cloned().unwrap_or_else(Did::wildcard);
-    match fetcher
-        .check_bound_node_permission(&actor, permission, false)
-        .await?
-    {
-        Some(true) => Ok(()),
-        Some(false) => Err(crate::Error::NotAuthorized {
+    let decision = match collection_id.filter(|id| !id.is_empty()) {
+        Some(collection_id) => {
+            fetcher
+                .check_bound_collection_permissions(collection_id, &actor, &[permission], false)
+                .await?
+        }
+        None => {
+            fetcher
+                .check_bound_node_permissions(&actor, &[permission], false)
+                .await?
+        }
+    };
+    match decision {
+        Some(acp::nac::NodeDecision::Granted) => Ok(()),
+        Some(acp::nac::NodeDecision::Refused(permission)) => Err(crate::Error::NotAuthorized {
             permission: permission.as_str().to_owned(),
         }
         .into()),

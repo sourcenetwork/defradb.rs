@@ -24,6 +24,7 @@ pub(crate) struct IndexDocStream {
     show_deleted: bool,
     fetched: u64,
     exhausted: bool,
+    projection: Option<query::fetcher::FieldProjection>,
 }
 
 impl IndexDocStream {
@@ -105,6 +106,7 @@ impl IndexDocStream {
             show_deleted,
             fetched: 0,
             exhausted: false,
+            projection: None,
         })
     }
 }
@@ -113,15 +115,27 @@ impl IndexDocStream {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocStream for IndexDocStream {
     async fn next(&mut self) -> Result<Option<(Document, bool)>> {
+        let mut budget = workers::Budget::new(64);
+        self.next_with_budget(&mut budget).await
+    }
+
+    async fn next_with_budget(
+        &mut self,
+        budget: &mut workers::Budget,
+    ) -> Result<Option<(Document, bool)>> {
         if self.exhausted {
             return Ok(None);
         }
-        while let Some(entry) = self
-            .iter
-            .next()
-            .await
-            .map_err(|e| index_read_query_error(e.into(), None))?
-        {
+        loop {
+            budget.spend(1).await;
+            let Some(entry) = self
+                .iter
+                .next()
+                .await
+                .map_err(|e| index_read_query_error(e.into(), None))?
+            else {
+                break;
+            };
             self.fetched += 1;
             if let Some(filter) = &self.params.value_filter {
                 if let Some(value) = entry.values.first() {
@@ -135,11 +149,12 @@ impl DocStream for IndexDocStream {
             }
             let docs = self
                 .collection
-                .get_by_short_ids(
+                .get_by_short_ids_projected(
                     &self.datastore,
                     &self.systemstore,
                     &[entry.doc_short_id],
                     self.show_deleted,
+                    self.projection.as_deref(),
                 )
                 .await
                 .map_err(|e| QueryError::execution(e.to_string()))?;
@@ -149,6 +164,10 @@ impl DocStream for IndexDocStream {
         }
         self.exhausted = true;
         Ok(None)
+    }
+
+    fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
+        self.projection = Some(projection);
     }
 
     fn index_fetches(&self) -> u64 {

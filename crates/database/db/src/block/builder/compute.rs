@@ -12,6 +12,9 @@ pub struct ComputedBlocks {
     /// The document's new heads, merged into its head set once.
     pub head_write: storage::merge::head_set::Write,
     pub doc_short_id: u64,
+    /// The root ID of the document's collection, whose sync queries the
+    /// write notes.
+    pub collection_root_id: u32,
     pub block_result: BlockResult,
     /// The blocks a batch signing session collects once the write commits:
     /// every block that starts a field's history, and the composite.
@@ -44,10 +47,15 @@ pub fn compute_document_blocks(
         encryption_config,
         signing_config,
         None,
+        false,
     )
     .map_err(|error| error.to_string())?)
 }
 
+/// `no_owner` asks for the statement that the document has no owner in its
+/// first block ([`Block::no_owner`]); it is made only in a block that is
+/// signed.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_document_blocks_with_inputs(
     crdts: &crdt::Crdts,
     doc: &Document,
@@ -56,7 +64,9 @@ pub(crate) fn compute_document_blocks_with_inputs(
     encryption_config: Option<&EncryptionConfig>,
     signing_config: Option<&SigningConfig>,
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
+    no_owner: bool,
 ) -> Result<ComputedBlocks, BuildError> {
+    doc.check_create_ops().map_err(|error| error.to_string())?;
     let collection_version_id = schema.version_id.as_str();
     let doc_ref_bytes = identity.encode();
 
@@ -285,11 +295,15 @@ pub(crate) fn compute_document_blocks_with_inputs(
     );
 
     if let Some(signer) = signing_config {
+        // The statement is part of what is signed.
+        composite_block.no_owner = no_owner;
         if let Some((sig_cid, sig_cbor)) =
             compute_signature_prepared(&composite_block, signer, prepared_inputs)?
         {
             blockstore_entries.push((cid_bytes(&sig_cid), sig_cbor));
             composite_block.signature = Some(sig_cid);
+        } else {
+            composite_block.no_owner = false;
         }
     }
 
@@ -318,6 +332,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
         headstore_entries,
         head_write,
         doc_short_id: identity.doc_short_id,
+        collection_root_id: identity.collection_short_id,
         batch_signed,
         block_result: BlockResult {
             cid: composite_cid,
@@ -330,12 +345,14 @@ pub(crate) fn compute_document_blocks_with_inputs(
 }
 
 /// Batch-insert pre-computed blocks into blockstore and headstore, their CIDs
-/// collected into `batch_session` once they commit.
+/// collected into `batch_session` once they commit, and note the document for
+/// its collection's sync queries, asking `requests` to drain them.
 pub async fn insert_computed_blocks(
     blockstore: &NamespaceView,
     headstore: &NamespaceView,
     blocks: &ComputedBlocks,
     batch_session: Option<&str>,
+    requests: Option<&crate::owed::Requests>,
 ) -> crate::Result<()> {
     for (key, value) in &blocks.blockstore_entries {
         blockstore
@@ -349,12 +366,24 @@ pub async fn insert_computed_blocks(
             .await
             .map_err(|e| format!("Failed to write head: {}", e))?;
     }
-    crate::block::heads::document::commit(headstore, blocks.doc_short_id, &blocks.head_write)
+    let note = crate::sync_query::NoteTo {
+        collection_root_id: blocks.collection_root_id,
+        requests,
+    };
+    crate::block::heads::document::commit(
+        headstore,
+        blocks.doc_short_id,
+        &blocks.head_write,
+        Some(note),
+    )
+    .await
+    .map_err(|e| {
+        let e = crate::error::storage_detail(&e);
+        format!("Failed to write heads: {}", e)
+    })?;
+    crate::read::related_history::record(headstore, blocks.doc_short_id, &blocks.block_result.cid)
         .await
-        .map_err(|e| {
-            let e = crate::error::storage_detail(&e);
-            format!("Failed to write heads: {}", e)
-        })?;
+        .map_err(|error| format!("Failed to record document history: {error}"))?;
     collect_on_commit(
         blockstore,
         batch_session,

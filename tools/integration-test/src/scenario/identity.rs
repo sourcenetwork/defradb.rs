@@ -135,3 +135,17 @@ pub fn node_did(seed: u64) -> String {
         .expect("a valid secp256k1 key has a DID")
         .to_string()
 }
+
+/// The Ed25519 seed of pinc peer key `seed`, apart from every identity key.
+pub fn peer_key_seed(seed: u64) -> [u8; 32] {
+    let mut key = [0x50; 32];
+    key[24..].copy_from_slice(&seed.to_be_bytes());
+    key
+}
+
+/// The hybrid pinc peer ID of peer key `seed`, as the transport derives it.
+pub fn peer_id(seed: u64) -> String {
+    defra_pinc::peer_id_from_seed(&peer_key_seed(seed))
+        .expect("a 32-byte seed derives a pinc identity")
+        .to_string()
+}

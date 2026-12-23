@@ -9,15 +9,18 @@
 //! reading the mark and the block's owners validated. A merge that clears a
 //! mark or records an owner and commits first makes the batch run again, so
 //! a merged or owned block is never deleted. Model: `proofs/tla/OrphanGc.tla`.
+//!
+//! While a block backup import runs, a block it stored and has not merged is
+//! left: see `crate::backup::pending` (`proofs/tla/BackupRestoreResume.tla`).
 
 use std::future::Future as _;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use cid::Cid;
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 use storage::keys::blockstore::{BlockstoreKey, ToMergeIndexKey};
-use storage::stores::blockstore::marker_time;
+use storage::stores::blockstore::{marker_imported, marker_time};
 
 use crate::error::{Error, Result};
 
@@ -48,10 +51,7 @@ fn cancelled() -> Error {
     Error::Other("context canceled".to_string())
 }
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// Reclaim blocks fetched over P2P whose mark is older than
     /// `cutoff_unix` (unix seconds) and that no document owns, scanning at
     /// most `scan_limit` marks from `start_key` (the start of the marks when
@@ -122,9 +122,11 @@ where
     }
 
     /// Decide `nominees` again in one transaction: a block whose mark is
-    /// gone or renewed is left; an owned one loses its mark; any other is
-    /// deleted with its mark. The report counts what was reclaimed and
-    /// repaired, and how often a committing merge made the decision run again.
+    /// gone or renewed is left, and so is one an import stored and has not
+    /// merged while an import runs (`defra.orphan_gc.import`); an owned one
+    /// loses its mark; any other is deleted with its mark. The report counts
+    /// what was reclaimed and repaired, and how often a committing merge made
+    /// the decision run again.
     pub async fn decide_orphans(
         self: &Arc<Self>,
         cutoff_unix: u64,
@@ -132,40 +134,13 @@ where
     ) -> Result<SweepReport> {
         let attempts = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&attempts);
+        let database = Arc::clone(self);
         let (reclaimed, repaired) = self
             .transact_db(move |txn| {
                 counted.fetch_add(1, Ordering::Relaxed);
                 let nominees = nominees.clone();
-                Box::pin(async move {
-                    let blockstore = txn.blockstore()?;
-                    let systemstore = txn.systemstore()?;
-                    let (mut reclaimed, mut repaired) = (0, 0);
-                    for cid in nominees {
-                        let mark = ToMergeIndexKey::new(cid).bytes();
-                        let expired = blockstore
-                            .get(&mark)
-                            .await
-                            .map_err(Error::from)?
-                            .and_then(|value| marker_time(&value))
-                            .is_some_and(|fetched| fetched < cutoff_unix);
-                        if !expired {
-                            continue;
-                        }
-                        if crate::docid::map::block_has_owners(&systemstore, &cid.to_string())
-                            .await?
-                        {
-                            repaired += 1;
-                        } else {
-                            blockstore
-                                .delete(&BlockstoreKey::new(cid).bytes())
-                                .await
-                                .map_err(Error::from)?;
-                            reclaimed += 1;
-                        }
-                        blockstore.delete(&mark).await.map_err(Error::from)?;
-                    }
-                    Ok((reclaimed, repaired))
-                })
+                let database = Arc::clone(&database);
+                Box::pin(async move { database.decide_in(txn, cutoff_unix, &nominees).await })
             })
             .await?;
         Ok(SweepReport {
@@ -175,7 +150,49 @@ where
             ..SweepReport::default()
         })
     }
+
+    /// The decision of [`Self::decide_orphans`] in `txn`: how many blocks it
+    /// reclaimed and how many marks it repaired.
+    pub(crate) async fn decide_in(
+        &self,
+        txn: &crate::txn::DbTxn,
+        cutoff_unix: u64,
+        nominees: &[Cid],
+    ) -> Result<(usize, usize)> {
+        let blockstore = txn.blockstore()?;
+        let systemstore = txn.systemstore()?;
+        // The turn first, then the count: an import that begins and commits
+        // its turn before this decision does makes it run again
+        // (`defra.orphan_gc.import`).
+        systemstore.get(crate::backup::IMPORT_TURN).await?;
+        let importing = self.import_turns.running();
+        let (mut reclaimed, mut repaired) = (0, 0);
+        for cid in nominees {
+            let mark = ToMergeIndexKey::new(*cid).bytes();
+            let Some(value) = blockstore.get(&mark).await.map_err(Error::from)? else {
+                continue;
+            };
+            let expired = marker_time(&value).is_some_and(|fetched| fetched < cutoff_unix);
+            if !expired || (importing && marker_imported(&value)) {
+                continue;
+            }
+            if crate::docid::map::block_has_owners(&systemstore, &cid.to_string()).await? {
+                repaired += 1;
+            } else {
+                blockstore
+                    .delete(&BlockstoreKey::new(*cid).bytes())
+                    .await
+                    .map_err(Error::from)?;
+                reclaimed += 1;
+            }
+            blockstore.delete(&mark).await.map_err(Error::from)?;
+        }
+        Ok((reclaimed, repaired))
+    }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 
 /// The most marks one sweep examines; the next resumes where it stopped.
 pub const MARKS_PER_SWEEP: usize = 100_000;
@@ -222,12 +239,8 @@ fn now_unix() -> u64 {
 /// Sweep at `config.interval` until `stop` completes, the first sweep one TTL after
 /// the start, each examining at most [`MARKS_PER_SWEEP`] marks and resuming
 /// where the last one stopped.
-pub async fn run_orphan_sweep<S, F>(
-    db: Arc<crate::database::DB<S>>,
-    config: OrphanSweepConfig,
-    stop: F,
-) where
-    S: Store + 'static,
+pub async fn run_orphan_sweep<F>(db: Arc<crate::database::DB>, config: OrphanSweepConfig, stop: F)
+where
     F: std::future::Future<Output = ()>,
 {
     let mut stop = std::pin::pin!(stop);
@@ -272,15 +285,12 @@ pub async fn run_orphan_sweep<S, F>(
 
 /// Starts [`run_orphan_sweep`] on the database's worker pool, unless the
 /// configuration turns it off.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn start_orphan_sweep<S>(
-    db: Arc<crate::database::DB<S>>,
+#[cfg(all(not(target_arch = "wasm32"), feature = "p2p"))]
+pub fn start_orphan_sweep(
+    db: Arc<crate::database::DB>,
     config: OrphanSweepConfig,
     shutdown: p2p::sync::SyncShutdownHandle,
-) -> Option<crate::Background>
-where
-    S: Store + 'static,
-{
+) -> Option<crate::Background> {
     if !config.enabled {
         return None;
     }

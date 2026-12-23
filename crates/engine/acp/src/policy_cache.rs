@@ -2,80 +2,48 @@
 //! transaction and scope bound from it and swapped whole on change, so a check
 //! sees the old or the new policies and never a mix. No epoch guard survives
 //! an await.
-use async_trait::async_trait;
 use regolith::sync::Atom;
 use std::sync::Arc;
-use zanzibar::thread_bounds::MaybeSendSync;
 use zanzibar::{engine::PermissionEngine, lookup::PolicyLookupTable, store::ZanzibarStore, Policy};
-
-/// Reads policies as committed, never through a caller's open transaction, so
-/// only committed policies are published to the shared snapshot.
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-trait CommittedPolicies: MaybeSendSync {
-    async fn get_policy(&self, policy_id: &str) -> zanzibar::error::Result<Option<Policy>>;
-}
-
-struct Committed<S>(Arc<S>)
-where
-    S: ?Sized;
-
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> CommittedPolicies for Committed<S>
-where
-    S: ZanzibarStore + ?Sized,
-{
-    async fn get_policy(&self, policy_id: &str) -> zanzibar::error::Result<Option<Policy>> {
-        self.0.get_policy(policy_id).await
-    }
-}
 
 struct SharedPolicies {
     current: Atom<Arc<PolicyLookupTable>>,
-    committed: Arc<dyn CommittedPolicies>,
+    /// Reads policies as committed, never through a caller's open transaction, so
+    /// only committed policies are published to the shared snapshot.
+    committed: Arc<dyn ZanzibarStore>,
 }
 
-pub(crate) struct PolicyCache<S>
-where
-    S: ZanzibarStore + ?Sized,
-{
-    store: Arc<S>,
+pub(crate) struct PolicyCache {
+    store: Arc<dyn ZanzibarStore>,
     shared: Arc<SharedPolicies>,
 }
 
-impl<S> PolicyCache<S>
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
+impl PolicyCache {
     /// A snapshot whose committed policies are read from `store`.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub(crate) fn new(store: Arc<S>) -> Self {
+    pub(crate) fn new(store: Arc<dyn ZanzibarStore>) -> Self {
         Self {
             shared: Arc::new(SharedPolicies {
                 current: Atom::new(Arc::new(PolicyLookupTable::new())),
-                committed: Arc::new(Committed(store.clone())),
+                committed: store.clone(),
             }),
             store,
         }
     }
 
     /// The same snapshot, evaluated against `store` (a transaction or a scope).
-    pub(crate) fn sharing<T>(&self, store: Arc<T>) -> PolicyCache<T>
-    where
-        T: ZanzibarStore + ?Sized,
-    {
+    pub(crate) fn sharing(&self, store: Arc<dyn ZanzibarStore>) -> PolicyCache {
         PolicyCache {
             store,
             shared: self.shared.clone(),
         }
     }
 
-    pub(crate) fn snapshot(&self) -> PermissionEngine<S> {
+    pub(crate) fn snapshot(&self) -> PermissionEngine {
         PermissionEngine::with_lookup(self.store.clone(), self.shared.current.load_clone())
     }
 
-    pub(crate) fn edit(&self, edit: impl EditCallback<S>) {
+    pub(crate) fn edit(&self, edit: impl EditCallback) {
         self.shared.current.rcu(|old| {
             let mut next = PermissionEngine::with_lookup(self.store.clone(), old.clone());
             edit(&mut next);
@@ -86,8 +54,8 @@ where
     // A fetch begun before invalidation/reload must not publish over it.
     pub(crate) fn publish_if_current(
         &self,
-        expected: &PermissionEngine<S>,
-        next: PermissionEngine<S>,
+        expected: &PermissionEngine,
+        next: PermissionEngine,
     ) -> bool {
         let current = self.shared.current.load();
         if !Arc::ptr_eq(&current, &expected.lookup) {
@@ -108,16 +76,10 @@ where
     }
 }
 
-pub(crate) trait EditCallback<S>: Fn(&mut PermissionEngine<S>)
-where
-    S: ZanzibarStore + ?Sized + 'static,
-{
-}
+pub(crate) trait EditCallback: Fn(&mut PermissionEngine) {}
 
-impl<CallbackImplementation, S> EditCallback<S> for CallbackImplementation
-where
-    S: ZanzibarStore + ?Sized + 'static,
-    CallbackImplementation: Fn(&mut PermissionEngine<S>) + ?Sized,
+impl<CallbackImplementation> EditCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&mut PermissionEngine) + ?Sized
 {
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use futures::{channel::mpsc, StreamExt};
+use futures::{channel::mpsc, SinkExt, StreamExt};
 use serde_json::json;
 
 #[test]
@@ -10,7 +10,7 @@ fn large_signing_message_uses_bounded_rfc6455_fragments() {
             let value = json!({"input": "session history ✓".repeat(120_000)});
             let expected = serde_json::to_vec(&value).unwrap();
             assert!(expected.len() > MAX_FRAME);
-            assert!(send(&mut sender, &value).await.is_ok());
+            assert!(JsonSocket::new(&mut sender).send(value).await.is_ok());
             drop(sender);
             let frames: Vec<_> = receiver.collect().await;
             assert!(frames.len() > 1);
@@ -45,8 +45,8 @@ fn oversized_message_is_rejected_before_any_frame_is_sent() {
             let (mut sender, receiver) = mpsc::unbounded::<Message>();
             let value = json!({"input": "x".repeat(MAX_MESSAGE)});
             assert!(matches!(
-                send(&mut sender, &value).await,
-                Err(WireError::TooLarge)
+                JsonSocket::new(&mut sender).send(value).await,
+                Err(FrameError::TooLarge)
             ));
             drop(sender);
             assert!(receiver.collect::<Vec<_>>().await.is_empty());

@@ -61,7 +61,7 @@ impl ChunkSimilarityScanNode {
         similarity_index: usize,
         fetcher: Arc<dyn DocFetcher>,
     ) -> Self {
-        target.warn_without_splitter();
+        target.warn_without_cutter();
         Self {
             collection,
             mapping,
@@ -290,6 +290,10 @@ impl PlanNode for ChunkSimilarityScanNode {
 
     fn value(&self) -> &Doc {
         &self.current
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current)
     }
 
     async fn close(&mut self) -> Result<()> {

@@ -18,7 +18,7 @@ Compatible with Go DefraDB v1.0.0-rc1. Full feature parity across CLI, HTTP API 
 ## Features
 
 - **GraphQL query engine** — queries, mutations, subscriptions, aggregates, explain - full coverage of the defradb test suite
-- **P2P replication** — over [pinc](https://github.com/sourcenetwork/pinc): direct QUIC connections, and topics through hubs (`defradb hub`)
+- **P2P replication** — over [pinc](https://github.com/sourcenetwork/pinc) (encrypted, over UDP): blocks move on direct peer sessions; update announcements and KMS key exchange go through hubs (`defradb hub`) or directly between connected peers when no hubs are configured. A hub admits only the nodes it lists with `--member <peer-id>`; `--open` admits every node, as hubs did before members existed. `--diagnostics` serves a hub's counters, such as the peers it refused, at `GET /api/v1/hub/stats` (loopback by default)
 - **Access control** — local Zanzibar engine, and remote via [`vera.rs`](https://github.com/sourcenetwork/vera.rs) (Commonware)
 - **Full-text search** — (rust only) BM25 ranking with language-aware tokenization
 - **Schema migration** — non-destructive evolution via WASM transforms (Lens)
@@ -107,8 +107,9 @@ just ci                # Reproduce the CI pipeline locally
 ### FFI release variants
 
 Every release ships FFI families that differ in what they carry: **full**
-(`defra-ffi_*`), with P2P over pinc and Lens migrations; and **lean**
-(`defra-ffi-lean_*`), with P2P over pinc and no Lens migrations. All of them
+(`defra-ffi_*`), with P2P over pinc, Lens migrations and Vera document ACP;
+and **lean** (`defra-ffi-lean_*`), with P2P over pinc and neither Lens
+migrations nor Vera. All of them
 expose the same `defra.h`
 and the same mobile JSON schema, so the choice is a size tradeoff and not an API
 one: configuring a capability the build does not carry fails with an explicit
@@ -337,6 +338,44 @@ collection ID, field, and block kind. Counts describe logical key/value bytes,
 not compressed disk usage; document values are never printed. Unknown or
 ambiguous keys are reported separately. `--versions` counts document ownership of field blocks,
 using memory proportional to the number of document/field pairs.
+
+## Store Backups
+
+A store backup copies a running node's whole store into its backup directory,
+`datastore.backup_path` in the config (`backups` under the root directory by
+default; an empty `backup_path` turns store backups off, and a directory
+inside the store directory is refused at start). Backups in one directory
+share the files they have in common, and a store encrypted at rest stays
+encrypted in its backups. A backup copies the store alone: the keyring (the
+at-rest encryption key, the node identity, the searchable-encryption key) and
+an embedded Vera node's `vera` and `vera-worker` directories are not in it, so
+back those up separately. While a backup copies, the store's compactions wait
+for it, so heavy writing during a long backup slows, and stopping the node
+then waits for the copy to end. With Node Access
+Control enabled, the requests need the `backup-store` permission; without it,
+only a node started with `--development` serves them.
+
+```bash
+defradb --url localhost:9181 client storage backup create
+defradb --url localhost:9181 client storage backup list
+defradb --url localhost:9181 client storage backup purge --keep 3
+```
+
+Over HTTP they are `POST /api/v1/storage/backups`, `GET /api/v1/storage/backups`
+and `POST /api/v1/storage/backups/purge` with `{"keep": 3}`.
+
+To restore one, stop the node and restore into a store directory that does
+not exist or is empty. The newest backup is restored unless `--id` names
+another; a restore refuses a directory that holds anything or that a running
+node holds. It writes the store in place, so a mounted volume or a link to a
+directory works as the store directory, and marks the directory until the
+store is whole: a node refuses to start on a store directory a restore was
+cut short in, and running the restore again clears it and restores whole.
+
+```bash
+defradb --rootdir /path/to/node storage restore --into /path/to/new-data
+defradb --rootdir /path/to/node storage restore --id 2 --into /path/to/new-data
+```
 
 Embedded callers can use `DB::storage_stats` on a live read snapshot. Use this
 API rather than the offline command for an at-rest-encrypted store.

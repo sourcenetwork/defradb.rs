@@ -40,7 +40,7 @@ fn queued_headers_survive_a_failed_head_authentication() {
         Ok(header(6)),
     ])
     .boxed();
-    let mut headers = prepend_head(head, queued);
+    let mut headers = prepend_head(Some(head), queued);
 
     let first = futures::executor::block_on(headers.next())
         .expect("head")
@@ -69,7 +69,7 @@ fn a_header_of_a_later_term_at_or_below_the_fetched_head_is_emitted() {
     ])
     .boxed();
     let headers: Vec<(u64, u64)> =
-        futures::executor::block_on(prepend_head(head, queued).collect::<Vec<_>>())
+        futures::executor::block_on(prepend_head(Some(head), queued).collect::<Vec<_>>())
             .into_iter()
             .map(|header| header.expect("header"))
             .map(|header| (header.height, header.term))

@@ -3,7 +3,7 @@
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
+use crate::query_context::check_node_access;
 use crate::router::{AppState, NodePermission};
 
 /// Health check response.
@@ -27,7 +27,7 @@ pub async fn schema(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<impl IntoResponse> {
-    require_permission(&state, &identity, NodePermission::CollectionGet).await?;
+    check_node_access(&state, &identity, NodePermission::CollectionGet).await?;
 
     match state.executor.schema().await {
         Ok(sdl) => Ok((StatusCode::OK, sdl).into_response()),

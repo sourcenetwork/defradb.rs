@@ -77,7 +77,7 @@ shipped code, on two axes matching the two tools:
 | Axis | What it checks | Needs a binary? | Entry |
 |---|---|---|---|
 | **Lean (auto)** | `lean/Conformance.lean` emits a JSON contract (vocabularies derived from the Lean models); the live Rust types are asserted to still match — anti-drift | no | `tests/lean_conformance.rs` |
-| **TLA (behavioral)** | each family's invariant is driven against the **running DefraDB binary** via the backbone `defra-harness` | yes | `tests/tla_conformance.rs` |
+| **TLA (behavioral)** | each family's invariant is driven against the **running DefraDB binary** via Testo's integration launcher | yes | `tests/tla_conformance.rs` |
 
 [`src/registry.rs`](src/registry.rs) is the spine: every *Modeled* family maps
 to its family file under [`src/registry/`](src/registry) — its headline invariant,
@@ -151,10 +151,10 @@ headstore).
 | P2P delivery liveness | Boundary | the recorded replays `MC_P2PDelivery_Trace_*` run through `Trace_P2PDelivery.tla` in `run-all.sh`; the test that recorded runs from a live cluster returns with #3411; eventual connectivity, the bounded instance and the restart scenarios stay Boundary |
 | Cursor tokens | Boundary | `CursorToken`; tokens pinned by `crates/foundation/cursor/tests/go_fixtures.rs` |
 | Per-operation signing choice | Boundary | `SigningOverride`; unit tests on each edge and `signature::per_op_signing` (testo) |
-| Backup import write path | Boundary | `BackupImportWritePath.tla`, `BackupImportSigner`; unit tests on each edge and `backup::signed_import`, `backup::import_creator`, `backup::duplicate_alias`, `backup::failed_import` (testo); the drain's deadline is not modelled |
+| Backup access | Boundary | `BackupAccess.tla`; unit tests in `crates/entry-points/ffi/src/backup/tests.rs` and `backup::node_access`, `node::development` (testo) |
 | vera.rs policy creation | Boundary | over abstract IDs: that vera.rs's SHA-256 derivation separates definitions, nonces and creators is vera.rs's and acp's property (their vectors); in-process node tests in `crates/engine/vera-embedded/tests/policy_ids.rs` |
-| Policy relation binding identity | Boundary | over a field definition's entries, not its bytes; that the CBOR encoder writes an entry list the same way every time is the encoder's; pinned identities in `crates/engine/query/src/sdl_parse/identity_tests.rs`, unit tests in `crates/foundation/schema/tests/policy_binding_tests.rs` |
-| Policy nonce text | Boundary | over digit values; that a character reads back as its digit value in either case is the character table's; unit tests in `crates/engine/acp/tests/policy_nonce_tests.rs` |
+| Policy relation binding identity | Boundary | over a field definition's entries, not its bytes; that the CBOR encoder writes an entry list the same way every time is the encoder's; pinned identities in `crates/engine/query/src/sdl_parse/identity_tests.rs`, unit tests in `crates/foundation/schema/tests/integration/policy_binding_tests.rs` |
+| Policy nonce text | Boundary | over digit values; that a character reads back as its digit value in either case is the character table's; unit tests in `crates/engine/acp/tests/integration/policy_nonce_tests.rs` |
 
 ```bash
 proofs/verify-all.sh                 # TLA + Lean + conformance (behavioral if binary present)
@@ -177,8 +177,8 @@ design's knobs, with the model's invariants holding and the run settled at the
 end. A deadlock names the first event the model forbids.
 
 The test that ran a cluster of these binaries and replayed its trace ran its
-nodes through `defra-harness`, which does not start pinc nodes yet; it returns
-with #3411. The recorded replays in `tla/` (`MC_P2PDelivery_Trace_*`) still run
+nodes through the old harness, which did not start pinc nodes; it returns with
+#3411. The recorded replays in `tla/` (`MC_P2PDelivery_Trace_*`) still run
 under `run-all.sh`.
 
 Each run leaves `events.jsonl`, the module, the configuration and `tlc.out` in

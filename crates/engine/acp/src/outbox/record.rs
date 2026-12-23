@@ -112,7 +112,7 @@ pub enum OwedOp {
 
 /// The subject of an owed tuple, in a form this module owns: the stored
 /// bytes do not follow another crate's type.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OwedSubject {
     /// One actor.
@@ -173,7 +173,7 @@ impl From<OwedSubject> for Subject {
 }
 
 /// The relationship a change adds or deletes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OwedTuple {
     pub policy_id: String,
     pub resource: String,

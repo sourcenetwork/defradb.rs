@@ -1,7 +1,5 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
 use crate::request::Request;
 use crate::target::{go_string, non_empty};
 use crate::types::DefraResult;
@@ -22,7 +20,7 @@ pub unsafe fn defra_collection_patch(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::CollectionPatch));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let runner = try_ffi!(request.runner());
         let context = request.context();
         let patch = go_string(patch);

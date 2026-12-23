@@ -68,10 +68,13 @@
 //!
 //! ## Storage
 //! - `GET /api/v1/storage/stats` - Logical storage usage (Rust only)
+//! - `POST /api/v1/storage/backups` - Back the store up (Rust only)
+//! - `GET /api/v1/storage/backups` - List store backups (Rust only)
+//! - `POST /api/v1/storage/backups/purge` - Purge old store backups (Rust only)
 //!
 //! ## Backup (requires the node's `db::Client`)
-//! - `POST /api/v1/backup/export` - Export database
-//! - `POST /api/v1/backup/import` - Import database
+//! - `POST /api/v1/backup/export` - Export a block backup, streamed
+//! - `POST /api/v1/backup/import` - Import a block backup, streamed
 //!
 //! ## Views (requires the node's `db::Client`)
 //! - `POST /api/v1/view` - Add a view
@@ -98,20 +101,9 @@ pub mod auth_error;
 #[cfg(feature = "server")]
 pub mod auth_middleware;
 #[cfg(feature = "server")]
-pub mod client_signed_create;
-#[cfg(feature = "server")]
-pub mod client_signed_delete;
-#[cfg(feature = "server")]
-pub mod client_signed_update;
-#[cfg(feature = "server")]
-mod client_signer;
-#[cfg(all(test, feature = "server"))]
-#[path = "../tests/unit/client_signer.rs"]
-mod client_signer_tests;
+pub mod client_signed;
 #[cfg(feature = "server")]
 mod client_signing;
-#[cfg(feature = "server")]
-pub mod client_signing_waves;
 #[cfg(feature = "server")]
 mod client_signing_wire;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
@@ -128,8 +120,6 @@ pub mod index_adapter;
 /// The node's NAC manager, as the HTTP API's [`router::NodeAcpOperations`].
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub mod nac_adapter;
-#[cfg(feature = "server")]
-pub mod nac_guard;
 #[cfg(feature = "server")]
 pub mod openapi;
 #[cfg(feature = "server")]
@@ -157,19 +147,17 @@ pub mod mock;
 
 pub use error::{HttpError, Result};
 #[cfg(feature = "server")]
-pub use identity_extractor::{ExtractIdentity, ExtractTokenIdentity, IdentityExtractionError};
+pub use identity_extractor::{audience_for_url, ExtractIdentity, IdentityExtractionError};
 #[cfg(feature = "server")]
 pub use router::{
     create_router, create_router_with_rest, create_router_with_state, AppState, AppStateBuilder,
 };
 pub use router::{
     IndexFieldInfo, IndexInfo, IndexOperations, NacStatus, NodeAcpOperations, NodePermission,
-    PermissionCheck,
+    PurgeOperations, PurgeRefusal,
 };
 #[cfg(feature = "server")]
-pub use server::{
-    RouterTransform, Server, ServerConfig, DEFAULT_COMMIT_TIMEOUT_MS, DEFAULT_MAX_BACKUP_SIZE,
-};
+pub use server::{RouterTransform, Server, ServerConfig, DEFAULT_COMMIT_TIMEOUT_MS};
 #[cfg(feature = "server")]
 pub use tls::TlsConfig;
 

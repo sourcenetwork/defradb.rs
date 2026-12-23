@@ -1,15 +1,12 @@
 use super::*;
 use crate::collection::Cached;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// List all collection names using the transaction's cache.
     ///
     /// This loads all collections from the store into the transaction cache
     /// if they haven't been loaded yet.
-    pub async fn list_collections_with_txn(&self, txn: &mut DbTxn<S>) -> Result<Vec<String>> {
+    pub async fn list_collections_with_txn(&self, txn: &mut DbTxn) -> Result<Vec<String>> {
         txn.load_all_collections().await?;
         Ok(txn.cached_collection_names())
     }
@@ -78,7 +75,7 @@ where
     /// on first access within the transaction.
     pub async fn get_collection_with_txn(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         name: &str,
     ) -> Result<Option<Collection>> {
         txn.get_collection(name).await
@@ -107,7 +104,7 @@ where
     ///
     /// This performs lazy loading - the collection is loaded from the store
     /// on first access within the transaction.
-    pub async fn has_collection_with_txn(&self, txn: &mut DbTxn<S>, name: &str) -> Result<bool> {
+    pub async fn has_collection_with_txn(&self, txn: &mut DbTxn, name: &str) -> Result<bool> {
         Ok(txn.get_collection(name).await?.is_some())
     }
 
@@ -116,6 +113,80 @@ where
     /// Uses the process-wide cache. For transaction-scoped access, use `has_collection_with_txn`.
     pub fn has_collection(&self, name: &str) -> Result<bool> {
         Ok(self.collections.peek(|cache| cache.contains_name(name)))
+    }
+
+    /// Go's `GetCollectionByName` for the caller `context` names: the
+    /// `get-collection` permission on the collection (or on the node when no
+    /// collection carries `name`), then its definition.
+    pub async fn get_collection_by_name_as(
+        &self,
+        context: &defra_core::RequestContext,
+        name: &str,
+    ) -> Result<Option<schema::CollectionVersion>> {
+        let found = self.get_collection(name)?;
+        self.check_collection_or_node_access_as(
+            context,
+            found.as_ref().map(|col| col.collection_id()),
+            acp::nac::NodePermission::CollectionGet,
+        )
+        .await?;
+        Ok(found.map(|found| found.schema().clone()))
+    }
+
+    /// Whether a collection named `name` exists, for the caller `context`
+    /// names, which needs `get-collection` on the collection (or on the node
+    /// when none carries `name`).
+    pub async fn has_collection_as(
+        &self,
+        context: &defra_core::RequestContext,
+        name: &str,
+    ) -> Result<bool> {
+        let found = self.get_collection(name)?;
+        self.check_collection_or_node_access_as(
+            context,
+            found.as_ref().map(|col| col.collection_id()),
+            acp::nac::NodePermission::CollectionGet,
+        )
+        .await?;
+        Ok(found.is_some())
+    }
+
+    /// Find the active collection `name` names, reading the store when the
+    /// cache does not hold it.
+    ///
+    /// The cache-first form is [`get_collection`](Self::get_collection); this
+    /// one also answers for a collection this process has not touched yet,
+    /// which is the case a subscription resolving its root collection at open
+    /// hits.
+    pub async fn find_collection_by_name_full(&self, name: &str) -> Result<Option<Collection>> {
+        if let Some(collection) = self.get_collection(name)? {
+            return Ok(Some(collection));
+        }
+        let (collection, discarded) = self.read_collection_by_name(name).await?;
+        // A read-only transaction holds nothing to roll back; a failed
+        // discard is traced, and the read it served stands.
+        if let Err(error) = discarded {
+            tracing::warn!(%error, %name, "discarding the collection lookup's read transaction failed");
+        }
+        Ok(collection)
+    }
+
+    /// Read the active collection `name` names from the store, in a read-only
+    /// transaction, and say how discarding that transaction went.
+    ///
+    /// The system store view shares the transaction, so it is dropped before
+    /// the discard; a view still open would leave the transaction in use.
+    async fn read_collection_by_name(
+        &self,
+        name: &str,
+    ) -> Result<(Option<Collection>, Result<()>)> {
+        let txn = self.new_txn(true).await?;
+        let systemstore = txn.systemstore()?;
+        let collection =
+            crate::collection::loader::query_collection(&txn, &systemstore, name).await;
+        drop(systemstore);
+        let discarded = txn.discard();
+        Ok((collection.map_err(crate::Error::QueryBoundary)?, discarded))
     }
 
     /// Find a collection by its collection ID (collection version ID).
@@ -162,11 +233,6 @@ where
         self.collections.peek(|cache| cache.has_chunk_collections())
     }
 
-    pub(crate) fn forbid_collection_id(&self, collection_id: &str) {
-        self.forbidden_collection_ids
-            .insert(collection_id.to_string(), ());
-    }
-
     pub(crate) fn unforbid_collection_id(&self, collection_id: &str) -> Result<()> {
         self.forbidden_collection_ids.remove(collection_id);
         Ok(())
@@ -183,5 +249,21 @@ where
         Ok(CollectionSnapshot::new(
             self.collections.load_clone().by_name(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A store read for a name the cache does not hold releases its read
+    /// transaction: nothing still holds it when it is discarded.
+    #[test]
+    fn a_store_read_by_name_discards_its_transaction_cleanly() {
+        workers::block_on(async {
+            let db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+            let (found, discarded) = db.read_collection_by_name("Missing").await.unwrap();
+            assert!(found.is_none());
+            discarded.unwrap();
+        })
+        .unwrap()
     }
 }

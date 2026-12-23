@@ -5,12 +5,10 @@ use serde_json::Value as JsonValue;
 
 use crate::error::Result;
 use crate::executor::GqlWarning;
-use crate::fetcher::DocFetcher;
 use crate::mapper::{Mutation, Requestable, Select};
 use crate::planner::index_selection::{estimate_select, ESTIMATE_CAP};
 use crate::planner::Planner;
 use crate::query_parse::{parse_mutations_with_limits, parse_query_with_limits, ExplainType};
-use crate::txn::TransactionRegistry;
 
 use super::super::QueryRunner;
 
@@ -66,11 +64,7 @@ impl Prediction {
     }
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     pub(crate) async fn predict_query_with_vars(
         &self,
         query: &str,
@@ -361,7 +355,7 @@ where
             return Ok(false);
         }
         for cid in cids {
-            if self.fetcher.is_collection_cid(cid).await? != Some(false) {
+            if self.read_fetcher().is_collection_cid(cid).await? != Some(false) {
                 return Ok(true);
             }
         }
@@ -377,10 +371,11 @@ where
         collections: &[CollectionVersion],
         fields_per_doc: u64,
     ) -> Result<Option<Prediction>> {
-        if !self.fetcher.supports_index_queries() {
+        let fetcher = self.read_fetcher();
+        if !fetcher.supports_index_queries() {
             return Ok(None);
         }
-        let estimates = estimate_select(self.fetcher.as_ref(), collection, select).await?;
+        let estimates = estimate_select(fetcher.as_ref(), collection, select).await?;
         let planner = Planner::new(collections.to_vec()).with_index_estimates(estimates);
         let Some(mut params) = planner.select_index(select, collection) else {
             return Ok(None);

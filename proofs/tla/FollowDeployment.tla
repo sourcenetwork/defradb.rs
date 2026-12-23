@@ -27,6 +27,10 @@
 \* voided, the node cannot know what was lost: it stops deciding ("fails
 \* closed") and says so. How it then rebuilds from its own records and
 \* reopens is FollowDeploymentRecovery.tla; here a closed node stays closed.
+\* Here the node's own Vera node always takes its replays. A node that is a
+\* backup takes none: its check stops at the first, the requests stay owed
+\* under the mark, and only the reads that cannot see them are served until
+\* the device is active; that is FollowDeploymentStandby.tla.
 \*
 \* A decision is cached under the revision it was read at. The cache key
 \* carries the term the node last checked, so nothing cached before a term

@@ -30,11 +30,11 @@ use kovan_map::HopscotchMap;
 use lens::{LensConfig, LensDoc, LensDocResultStream, LensDocStream, TransformId, TransformStore};
 use rapidhash::fast::RandomState;
 use rapidhash::RapidHashMap;
-use storage::corekv::{IterOptions, Key, OnAbort, OnCommit, Store};
+use storage::corekv::{IterOptions, Key, OnAbort, OnCommit};
 use storage::keys::systemstore::LensConfigKey;
 
 use crate::error::{Error, Result};
-use crate::DB;
+use crate::{DevelopmentOperation, DB};
 
 /// Committed lenses whose registration is owed, with their configs.
 type Owed = HopscotchMap<TransformId, Arc<LensConfig>, RandomState>;
@@ -259,7 +259,9 @@ impl PreparedLens {
     /// read here on a blocking thread of `pool` (the process's default pool's
     /// without one). Path-only modules retain these bytes for execution;
     /// dual-source modules keep their existing path-first configuration.
-    pub(crate) async fn new(mut config: LensConfig, pool: Option<&workers::Pool>) -> Result<Self> {
+    /// Only [`DB::prepare_lens`] calls it, after its development mode check;
+    /// the preparation tests beside it are the one other caller.
+    pub(super) async fn new(mut config: LensConfig, pool: Option<&workers::Pool>) -> Result<Self> {
         let mut modules = Vec::with_capacity(config.lenses.len());
         for module in &config.lenses {
             modules.push((
@@ -392,14 +394,21 @@ pub(crate) async fn write_lens_config(
         .map_err(Error::from)
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
+    /// `config` ready to commit, for a caller: a module named by a file path
+    /// on the node's disk is read only in development mode, whatever the
+    /// caller; inline module bytes always are.
+    pub(crate) async fn prepare_lens(&self, config: LensConfig) -> Result<PreparedLens> {
+        if config.lenses.iter().any(|module| module.path.is_some()) {
+            self.require_development(DevelopmentOperation::LensFilePath)?;
+        }
+        PreparedLens::new(config, self.pool()).await
+    }
+
     /// Add a lens, building its IPLD blocks and storing them in the blockstore
     /// for P2P sync, with its config, in one transaction.
     pub async fn add_lens(&self, config: LensConfig) -> Result<TransformId> {
-        let lens = PreparedLens::new(config, self.pool()).await?;
+        let lens = self.prepare_lens(config).await?;
         let txn = self.new_txn(false).await?;
         lens.write(&txn.blockstore()?, &txn.systemstore()?).await?;
         txn.commit().await?;
@@ -492,7 +501,7 @@ where
     /// nothing.
     pub(crate) fn owe_lens_on_commit(
         &self,
-        txn: &crate::txn::DbTxn<S>,
+        txn: &crate::txn::DbTxn,
         id: TransformId,
         config: LensConfig,
         holder: Arc<dyn TransformStore>,

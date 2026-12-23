@@ -16,7 +16,7 @@ fn test_context(
     backlog: Arc<PushBacklog>,
     send_timeout: Duration,
 ) -> (
-    Arc<PushWorkerContext<TestTransport>>,
+    Arc<PushWorkerContext>,
     crate::rt::mpsc::Receiver<PushFailure>,
 ) {
     test_context_with_admission(transport, backlog, send_timeout, true)
@@ -28,7 +28,7 @@ fn test_context_with_admission(
     send_timeout: Duration,
     admit: bool,
 ) -> (
-    Arc<PushWorkerContext<TestTransport>>,
+    Arc<PushWorkerContext>,
     crate::rt::mpsc::Receiver<PushFailure>,
 ) {
     let (tx, mut events) = crate::rt::mpsc::channel::<PushFailure>(64);
@@ -57,7 +57,7 @@ fn test_context_with_admission(
     })
     .detach();
     let context = Arc::new(PushWorkerContext {
-        transport,
+        transport: DynTransport::from_transport(transport),
         backlog,
         selective_car_access: Arc::new(
             super::super::selective_car_access::SelectiveCarAccess::default(),
@@ -70,7 +70,7 @@ fn test_context_with_admission(
     (context, rx)
 }
 
-fn connect_job_peer<T>(context: &PushWorkerContext<T>, job: &PushJobSpec) {
+fn connect_job_peer(context: &PushWorkerContext, job: &PushJobSpec) {
     context.peer_state.peer_connected(job.peer_id.as_str());
 }
 
@@ -572,6 +572,55 @@ async fn capacity_nack_demotes_queued_peer_work_to_persisted_retry() {
     assert_eq!(backlog.snapshot().await.queued_bytes, 0);
 
     backlog.job_done(&active, completion).await;
+    backlog.close();
+}
+
+/// A receiver's refusal of an unsigned document is told apart from any other
+/// nack, counted on its own, and retried as any other nack is.
+#[nuclei::test]
+async fn unsigned_refusal_reply_is_classified_and_counted() {
+    let backlog = PushBacklog::new(64, usize::MAX, 1, 1, edge::testing::edge());
+    let transport = TestTransport::new(vec![
+        crate::message::PushLogReply::error(
+            "refused",
+            defra_core::merge::MergeOutcome::UNSIGNED_UNDER_POLICY,
+        ),
+        crate::message::PushLogReply::error("other", "rejected"),
+    ]);
+    let (context, mut failure_rx) =
+        test_context(transport, Arc::clone(&backlog), Duration::from_secs(1));
+
+    assert_eq!(
+        backlog.try_enqueue(job("peer", b"unsigned")).await,
+        EnqueueOutcome::Enqueued
+    );
+    let refused = backlog.next_job().await.expect("refused job");
+    connect_job_peer(&context, &refused);
+    let completion = run_push_job(&context, &refused).await;
+    assert_eq!(completion, JobCompletion::Failed);
+    let failure = crate::rt::time::timeout(Duration::from_secs(1), failure_rx.recv())
+        .await
+        .expect("the refusal reaches the retry recorder")
+        .expect("failure channel open");
+    assert!(failure.create_retry);
+    assert_eq!(failure.retry_after, None);
+    backlog.job_done(&refused, completion).await;
+    let state = backlog.snapshot().await;
+    assert_eq!(state.head_hints_refused_unsigned, 1);
+    assert_eq!(state.head_hints_nacked_other, 0);
+    assert_eq!(state.peer_capacity_parks_total, 0);
+
+    assert_eq!(
+        backlog.try_enqueue(job("peer", b"other")).await,
+        EnqueueOutcome::Enqueued
+    );
+    let other = backlog.next_job().await.expect("other job");
+    let completion = run_push_job(&context, &other).await;
+    assert_eq!(completion, JobCompletion::Failed);
+    backlog.job_done(&other, completion).await;
+    let state = backlog.snapshot().await;
+    assert_eq!(state.head_hints_refused_unsigned, 1);
+    assert_eq!(state.head_hints_nacked_other, 1);
     backlog.close();
 }
 
@@ -1120,10 +1169,7 @@ async fn workers_exit_on_close() {
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
-fn heads_pushed(
-    context: &PushWorkerContext<TestTransport>,
-    peer: &str,
-) -> crate::sync::SyncOutcomes {
+fn heads_pushed(context: &PushWorkerContext, peer: &str) -> crate::sync::SyncOutcomes {
     context
         .peer_state
         .history(peer)

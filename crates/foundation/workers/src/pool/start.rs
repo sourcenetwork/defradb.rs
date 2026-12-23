@@ -232,13 +232,44 @@ fn run_worker(
     };
     if watches && shared.workers.len() > 1 {
         let pool = shared.clone();
+        let me = index;
         worker.spawn_daemon("workers::monitor", async move {
             let period = monitor::period(pool.stuck_after);
-            let _ = every(period, || {
-                monitor::scan(&pool, pool.clock.now_micros());
-                async {}
-            })
-            .await;
+            loop {
+                // Rest until another worker polls: a pool at rest runs no
+                // poll to time.
+                let started = pool.polling.started();
+                let woken = started.notified();
+                if !pool.polling.running_except(Some(me)) {
+                    if pool.polling.is_closed() || pool.stopped.is_set() {
+                        return;
+                    }
+                    woken.await;
+                    if pool.polling.is_closed() || pool.stopped.is_set() {
+                        return;
+                    }
+                } else {
+                    drop(woken);
+                }
+                // Watch it at the scan period until every other worker rests.
+                loop {
+                    let tick = match crate::worker::sleep(period) {
+                        Ok(tick) => tick,
+                        Err(_) => return,
+                    };
+                    tick.await;
+                    monitor::scan(&pool, pool.clock.now_micros(), Some(me));
+                    if !pool.polling.running_except(Some(me))
+                        || pool.polling.is_closed()
+                        || pool.stopped.is_set()
+                    {
+                        break;
+                    }
+                }
+                if pool.polling.is_closed() || pool.stopped.is_set() {
+                    return;
+                }
+            }
         });
     }
     let report = placed.report.clone();

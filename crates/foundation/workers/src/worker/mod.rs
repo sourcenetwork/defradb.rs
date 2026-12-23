@@ -36,7 +36,7 @@ pub(crate) use heartbeat::{hook_word, task_word};
 use local::Local;
 pub(crate) use run::Worker;
 pub use shared::WorkerStats;
-pub(crate) use shared::{bump, Admitted, Job, WorkerShared};
+pub(crate) use shared::{bump, Admitted, Job, Start, WorkerShared};
 pub(crate) use signal::{Parker, Signal};
 pub use timers::{every, sleep, EveryCallback, Sleep};
 pub use yield_now::{yield_now, Budget, YieldNow};
@@ -83,13 +83,15 @@ pub fn current_worker() -> Option<WorkerId> {
 
 /// Runs `future` on the calling worker until it finishes; it never moves to
 /// another thread, so it need not be `Send`. Errors off a worker.
+#[track_caller]
 pub fn spawn_local<F>(future: F) -> crate::Result<Completion<F::Output>>
 where
     F: Future + 'static,
     F::Output: 'static,
 {
+    let name = std::panic::Location::caller().file();
     let local = current().ok_or(Error::NotOnWorker)?;
-    local.spawn(std::any::type_name::<F>(), future, false)
+    local.spawn(name, future, false, true)
 }
 
 /// [`spawn_local`] under `name`, the task's name in stuck and panic reports.
@@ -99,11 +101,12 @@ where
     F::Output: 'static,
 {
     let local = current().ok_or(Error::NotOnWorker)?;
-    local.spawn(name, future, false)
+    local.spawn(name, future, false, true)
 }
 
 /// [`spawn_named`] for a daemon: shutdown does not wait for it, and it is
-/// dropped (its completion failing) when the worker stops.
+/// dropped (its completion failing) when the worker stops. Its polls are
+/// timed by the stuck-poll monitor like any task's.
 pub(crate) fn spawn_daemon_named<F>(
     name: &'static str,
     future: F,
@@ -113,19 +116,20 @@ where
     F::Output: 'static,
 {
     let local = current().ok_or(Error::NotOnWorker)?;
-    local.spawn(name, future, true)
+    local.spawn(name, future, true, true)
 }
 
 /// [`spawn_local`] for background work (a periodic job, a sweep) that
-/// shutdown does not wait for: it is dropped when the worker stops.
+/// shutdown does not wait for: it is dropped when the worker stops. Its
+/// polls are timed by the stuck-poll monitor like any task's.
+#[track_caller]
 pub fn spawn_daemon<F>(future: F) -> crate::Result<()>
 where
     F: Future<Output = ()> + 'static,
 {
+    let name = std::panic::Location::caller().file();
     let local = current().ok_or(Error::NotOnWorker)?;
-    local
-        .spawn(std::any::type_name::<F>(), future, true)
-        .map(drop)
+    local.spawn(name, future, true, true).map(drop)
 }
 
 /// The text of a panic payload.

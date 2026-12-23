@@ -50,7 +50,7 @@ fn exercise_native_admin() -> Vec<bool> {
         let created = node.execute_request(EmbeddedSigner::from_config(user_signing).unwrap().attach(query::QueryRequest::new("mutation($input:AdminRecordMutationInputArg!) { create_AdminRecord(input:$input) {_docID} }")
             .with_variables(json!({"input":{"name":"foreign"}})).with_identity(Some(user.did().unwrap())))).await;
         assert!(!created.has_errors(), "{:?}", created.errors);
-        let doc = created.data.unwrap()["add_AdminRecord"][0]["_docID"].as_str().unwrap().to_owned();
+        let doc = created.data.unwrap()["create_AdminRecord"][0]["_docID"].as_str().unwrap().to_owned();
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         assert!(!node.with_transaction(txn).acting_for(identity::Did::new(&user_did).unwrap()).add_dac_actor_relationship("AdminRecord", &doc, "reader", &agent_did).await.unwrap());
         node.with_transaction(txn).commit().await.unwrap();

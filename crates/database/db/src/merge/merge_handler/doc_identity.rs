@@ -2,17 +2,13 @@ use rapidhash::{HashSetExt, RapidHashSet};
 
 use super::*;
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Resolve the owning DocID of a composite block.
     ///
     /// Mirrors Go's `resolveCompositeBlockDocRef`: prefer the recorded
     /// owner when unambiguous, otherwise derive it from the block itself —
-    /// a genesis composite's CID is the DocID seed, an update inherits it
-    /// from the genesis reached through its heads.
+    /// a genesis composite's CID is the DocID seed (a plain chunk's fields
+    /// are), an update inherits it from the genesis reached through its heads.
     pub async fn resolve_composite_doc_id(
         &self,
         cid: &Cid,
@@ -34,7 +30,7 @@ where
 
         // Avoid opening a read transaction for freshly created documents.
         if block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
-            return Ok(crate::block::builder::derive_doc_id(cid));
+            return self.genesis_doc_id(None, cid, block).await;
         }
 
         let txn = self.db.new_txn(true).await?;
@@ -56,12 +52,12 @@ where
     ) -> std::result::Result<String, MergeError> {
         self.ensure_merge_depth_merge(cid, depth)?;
 
-        // A genesis composite (no heads) seeds its own DocID from its CID, so
+        // A genesis composite (no heads) seeds its own DocID from its block, so
         // the ownership index could only ever hold that same derived value.
         // This is the hot path for freshly created documents arriving over
         // replication.
         if block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
-            return Ok(crate::block::builder::derive_doc_id(cid));
+            return self.genesis_doc_id(Some(systemstore), cid, block).await;
         }
 
         let mut visited = RapidHashSet::new();
@@ -138,7 +134,9 @@ where
                         return Ok(head_owners.into_iter().next().expect("len checked"));
                     }
 
-                    let head_data = match self.blockstore.get(&head_cid).await {
+                    // A collection walk that judged this parent hands its
+                    // bytes on.
+                    let head_data = match self.cached_block_bytes(&head_cid).await {
                         Ok(Some(data)) => data,
                         // A genuinely absent head can't help resolve
                         // identity; a blockstore failure is infrastructure
@@ -156,11 +154,13 @@ where
                 }
             };
 
-            // Genesis composite: identity is derived from the CID itself, so
+            // Genesis composite: identity is derived from the block itself, so
             // no ownership lookup is needed (see `resolve_composite_doc_id`).
             let heads = node_block.heads.as_deref().unwrap_or(&[]);
             if heads.is_empty() {
-                return Ok(crate::block::builder::derive_doc_id(&node_cid));
+                return self
+                    .genesis_doc_id(Some(systemstore), &node_cid, &node_block)
+                    .await;
             }
 
             // Field blocks can be co-owned, so the owner index is only

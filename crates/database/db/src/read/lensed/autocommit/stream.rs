@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use document::Document;
 use lens::TargetedHistoryLink;
 use query::doc_stream::DocStream;
-use storage::corekv::{IterOptions, Store};
+use storage::corekv::IterOptions;
 
 use crate::collection::stream::CollectionDocStream;
 use crate::collection::Collection;
@@ -21,26 +21,20 @@ use super::LensedAutoCommitFetcher;
 /// The source is an [`AutoCommitDocStream`], which owns the read-only
 /// transaction auto-commit fetchers open per operation and releases it when
 /// the source is exhausted, closed or dropped.
-pub struct LensedAutoCommitDocStream<S>
-where
-    S: Store + 'static,
-{
-    source: AutoCommitDocStream<S>,
-    fetcher: LensedAutoCommitFetcher<S>,
+pub struct LensedAutoCommitDocStream {
+    source: AutoCommitDocStream,
+    fetcher: LensedAutoCommitFetcher,
     collection: Collection,
     has_migrations: bool,
     preloaded_history: Option<RapidHashMap<String, TargetedHistoryLink>>,
 }
 
-impl<S> LensedAutoCommitDocStream<S>
-where
-    S: Store + 'static,
-{
+impl LensedAutoCommitDocStream {
     /// Wrap an inner stream, optionally holding the read transaction it owns.
     pub fn new(
         inner: Box<dyn DocStream>,
-        txn: Option<DbTxn<S>>,
-        fetcher: LensedAutoCommitFetcher<S>,
+        txn: Option<DbTxn>,
+        fetcher: LensedAutoCommitFetcher,
         collection: Collection,
         has_migrations: bool,
         preloaded_history: Option<RapidHashMap<String, TargetedHistoryLink>>,
@@ -61,12 +55,35 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocStream for LensedAutoCommitDocStream<S>
-where
-    S: Store + 'static,
-{
+impl DocStream for LensedAutoCommitDocStream {
+    fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
+        if !self.has_migrations {
+            self.source.set_projection(projection);
+        }
+    }
+
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         let Some((doc, is_deleted)) = self.source.next().await? else {
+            return Ok(None);
+        };
+
+        let processed = self
+            .fetcher
+            .process_document_query(
+                doc,
+                &self.collection,
+                self.has_migrations,
+                &self.preloaded_history,
+            )
+            .await?;
+        Ok(Some((processed.document, is_deleted)))
+    }
+
+    async fn next_with_budget(
+        &mut self,
+        budget: &mut workers::Budget,
+    ) -> query::error::Result<Option<(Document, bool)>> {
+        let Some((doc, is_deleted)) = self.source.next_with_budget(budget).await? else {
             return Ok(None);
         };
 
@@ -92,10 +109,7 @@ where
     }
 }
 
-impl<S> LensedAutoCommitFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedAutoCommitFetcher {
     pub(super) async fn stream_all_with_deleted_impl(
         &self,
         collection_name: &str,
@@ -152,10 +166,7 @@ where
     }
 }
 
-impl<S> LensedAutoCommitFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedAutoCommitFetcher {
     /// The seeking counterpart of
     /// [`stream_all_with_deleted_impl`](Self::stream_all_with_deleted_impl):
     /// identical but for its source, point reads instead of a prefix scan.
@@ -204,10 +215,7 @@ where
     }
 }
 
-impl<S> LensedAutoCommitFetcher<S>
-where
-    S: Store + 'static,
-{
+impl LensedAutoCommitFetcher {
     pub(super) async fn stream_index_scan_impl(
         &self,
         collection_name: &str,

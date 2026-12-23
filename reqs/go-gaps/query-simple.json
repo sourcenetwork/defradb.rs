@@ -74,8 +74,8 @@
     "rust_tests": [
       "tools/integration-test/tests/legacy/query/relation_rendering_1597.rs::duplicate_selection_via_fragment_spread_test",
       "tools/integration-test/tests/legacy/query/relation_rendering_1597.rs::duplicate_selection_via_inline_fragment_test",
-      "crates/engine/query/tests/query_parse_error_tests.rs::test_parse_undefined_fragment_returns_error",
-      "crates/engine/query/tests/query_parse_error_tests.rs::test_parse_nested_fragment_works"
+      "crates/engine/query/tests/integration/query_parse_error_tests.rs::test_parse_undefined_fragment_returns_error",
+      "crates/engine/query/tests/integration/query_parse_error_tests.rs::test_parse_nested_fragment_works"
     ],
     "evidence": "relation_rendering_1597.rs:205,219 assert results of a named fragment spread (alone and mixed with plain fields) and :242 an inline fragment; query_parse_error_tests.rs:102 asserts 'Unknown fragment'; :120 nested spread expands (parse level)",
     "note": "Unverified: fragment selecting an undefined field ('Cannot query field \"Score\" on type \"Users\".'), 'fragment X on Query { COUNT(Users: {}) }', fragment with variables, nested spreads in a real response; exact 'Unknown fragment \"UserInfo\".' text only substring-checked at parse level."
@@ -85,7 +85,7 @@
     "verdict": "missing",
     "rust_tests": [],
     "evidence": "",
-    "note": "'Must provide operation name if query contains multiple operations.' appears only in crates/engine/query/src/query_parse/parser.rs:459; no test sends a multi-operation document with or without operationName (searched operation_name/operationName in tests: only None in crates/entry-points/cli/tests/http_client_tests.rs)."
+    "note": "'Must provide operation name if query contains multiple operations.' appears only in crates/engine/query/src/query_parse/parser.rs:459; no test sends a multi-operation document with or without operationName (searched operation_name/operationName in tests: only None in crates/entry-points/cli/tests/integration/http_client_tests.rs)."
   },
   {
     "id": "go.query.simple.graphql.variables",
@@ -1072,7 +1072,7 @@
     "id": "go.query.simple.similarity.vector-index-fallback",
     "verdict": "partial",
     "rust_tests": [
-      "crates/entry-points/defra-node/tests/vector_index_query_path.rs::ascending_order_warns_vector_index_unused",
+      "crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs::ascending_order_warns_vector_index_unused",
       "tools/integration-test/tests/legacy/query/go_vector_parity.rs::go_vector_unrouted_shapes_agree"
     ],
     "evidence": "vector_index_query_path.rs:1027-1031 ASC order returns VECTOR_INDEX_UNUSED (reason notOrderedBySimilarityDesc); go_vector_parity.rs:186-190 ASC results equal Go",

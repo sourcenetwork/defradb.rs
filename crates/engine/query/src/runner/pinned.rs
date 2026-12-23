@@ -7,11 +7,18 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use schema::{CollectionVersion, PolicyDescription};
 
-use crate::collection_provider::CollectionProvider;
+use crate::collection_provider::{with_effective_policy, CollectionProvider, SchemaEpoch};
 use crate::error::Result;
 
 /// `inner`, except that the version `version_id` names answers lookups of
-/// its own collection's name.
+/// its own collection's name or ID.
+///
+/// The version it answers carries the policy that governs its collection
+/// through the active version, as `inner` resolves it, and never the pinned
+/// record's own: a request pinned to a version older than a later `@policy`
+/// binding must be authorized as the active version is
+/// (`defra.acp.bind_existing`), so a retained, policy-less record can never
+/// reach a plan as public.
 pub(crate) struct PinnedProvider {
     inner: Arc<dyn CollectionProvider>,
     version_id: String,
@@ -33,7 +40,9 @@ impl CollectionProvider for PinnedProvider {
             .await?
             .filter(|version| version.name == name)
         {
-            return Ok(Some(pinned));
+            return with_effective_policy(self.inner.as_ref(), pinned)
+                .await
+                .map(Some);
         }
         self.inner.get_collection(name).await
     }
@@ -44,8 +53,27 @@ impl CollectionProvider for PinnedProvider {
 
     /// No epoch: what this provider answers depends on the request, so a
     /// cache keyed by the schema epoch must not keep it.
-    fn schema_epoch(&self) -> Option<u64> {
+    fn schema_epoch(&self) -> Option<SchemaEpoch> {
         None
+    }
+
+    async fn get_collection_by_collection_id(
+        &self,
+        collection_id: &str,
+    ) -> Result<Option<Arc<CollectionVersion>>> {
+        if let Some(pinned) = self
+            .inner
+            .get_collection_by_version_id(&self.version_id)
+            .await?
+            .filter(|version| version.collection_id == collection_id)
+        {
+            return with_effective_policy(self.inner.as_ref(), pinned)
+                .await
+                .map(Some);
+        }
+        self.inner
+            .get_collection_by_collection_id(collection_id)
+            .await
     }
 
     async fn get_collection_by_version_id(

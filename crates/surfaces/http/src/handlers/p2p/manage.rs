@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
+use crate::query_context::check_node_access;
 use crate::router::{
     AppState, NodePermission, RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult,
 };
@@ -60,7 +60,7 @@ pub async fn manage(
     identity: ExtractIdentity,
     Json(body): Json<ManageRequestBody>,
 ) -> crate::Result<Json<()>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
+    check_node_access(&state, &identity, NodePermission::P2pPeerConnect).await?;
 
     let manage = state.require_manage()?;
 
@@ -84,7 +84,7 @@ pub async fn manage_query(
     identity: ExtractIdentity,
     Json(body): Json<ManageQueryRequestBody>,
 ) -> crate::Result<Json<RemoteManageQueryResult>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
+    check_node_access(&state, &identity, NodePermission::P2pPeerConnect).await?;
 
     let manage = state.require_manage()?;
 
@@ -104,11 +104,19 @@ mod tests {
         use axum::{http::StatusCode, response::IntoResponse};
         use std::error::Error as _;
 
+        const NODE_ACP_OFF: &str = "P2P management refused: the managed node must have node \
+                                    access control enabled, or run in development mode";
+
         for (message, status, display) in [
             (
                 crate::router::MANAGE_UNAUTHORIZED,
                 StatusCode::FORBIDDEN,
                 "forbidden: unauthorized",
+            ),
+            (
+                NODE_ACP_OFF,
+                StatusCode::FORBIDDEN,
+                &format!("forbidden: {NODE_ACP_OFF}"),
             ),
             (
                 "remote operation failed",

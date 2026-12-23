@@ -74,6 +74,7 @@ receipt proofs. The `VeraProvider` interface and delegation helpers compile on
 The `Native consumer` workflow tests the provider against its pinned Vera runtime.
 Manual runs accept a full commit SHA in `vera_revision`; this selects the service
 without changing the SDK dependencies. The driver checks the runtime checkout,
-all seven SDK declarations and staged binary hashes. Its summary records both
+all seven SDK declarations (the light client's included, which the node crates
+must declare at the same version) and staged binary hashes. Its summary records both
 source revisions, SDK revision and results for document access, revocation,
 replication and restart.

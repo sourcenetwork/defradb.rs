@@ -8,8 +8,10 @@
 //! signals its pump when it is dropped, so this holds while the pump waits
 //! on the peer: a send pump blocked writing to a peer that does not read is
 //! reset the moment its half goes, as at a handler's deadline. The node can
-//! also reset both pumps itself through [`StreamCancel`], without waiting for
+//! also reset both pumps itself through `StreamCancel`, without waiting for
 //! the handler: a handler blocked in synchronous code cannot drop its halves.
+//! The receive pump stops the upload half before the send pump resets the
+//! reply half, so an opener that sees the reset has seen the stop.
 //!
 //! A handler that returns stops the stream's receive half with
 //! [`STOP_HANDLED`], and only that stop lets the opener's finish hold: a
@@ -48,7 +50,7 @@ pub(super) const HANDLER_SEND_AHEAD: usize = 256 * 1024;
 const RECV_QUEUE: usize = 4;
 /// The most bytes a receive pump gathers into one chunk from what its stream
 /// already holds.
-const RECV_GATHER: usize = 64 * 1024;
+pub(super) const RECV_GATHER: usize = 64 * 1024;
 
 /// What a send half asks of its pump.
 pub(crate) enum SendOp {
@@ -182,7 +184,8 @@ impl ProtocolSendStream {
 }
 
 /// The receive half of a protocol stream. Dropping it stops the stream with
-/// [`RESET_CANCELLED`].
+/// [`RESET_CANCELLED`]. For a length-prefixed message, use
+/// [`read_exact`](Self::read_exact) for the prefix and for the body.
 pub struct ProtocolRecvStream {
     chunks: mpsc::Receiver<Result<Vec<u8>>>,
     pending: Vec<u8>,
@@ -210,6 +213,26 @@ impl ProtocolRecvStream {
         buf[..n].copy_from_slice(&self.pending[self.read..self.read + n]);
         self.read += n;
         Ok(Some(n))
+    }
+
+    /// Fills `buf` exactly, reading across chunk boundaries.
+    ///
+    /// Returns [`Error::UnexpectedEof`] if the stream ends before `buf` is
+    /// full, and [`Error::StreamReset`] if the peer reset or stopped it.
+    pub async fn read_exact(&mut self, mut buf: &mut [u8]) -> Result<()> {
+        let expected = buf.len();
+        let mut received = 0;
+        while !buf.is_empty() {
+            match self.read(buf).await? {
+                Some(0) => return Err(Error::UnexpectedEof { expected, received }),
+                Some(n) => {
+                    received += n;
+                    buf = &mut buf[n..];
+                }
+                None => return Err(Error::UnexpectedEof { expected, received }),
+            }
+        }
+        Ok(())
     }
 
     /// The next bytes as they arrived, without a copy: what
@@ -256,9 +279,9 @@ impl ProtocolRecvStream {
     }
 }
 
-/// Resets a bridged stream from the node's side: both pumps end the stream
-/// with [`RESET_CANCELLED`] at once, whatever its handler is doing. Dropped
-/// unfired, it does nothing.
+/// Resets a bridged stream from the node's side: the receive pump stops its
+/// half with [`RESET_CANCELLED`] first, then the send pump resets its half,
+/// whatever its handler is doing. Dropped unfired, it does nothing.
 pub(super) struct StreamCancel {
     send: oneshot::Sender<()>,
     recv: oneshot::Sender<()>,
@@ -304,6 +327,9 @@ where
     let (stop, stop_rx) = oneshot::channel();
     let (cancel_send, cancel_send_rx) = oneshot::channel();
     let (cancel_recv, cancel_recv_rx) = oneshot::channel();
+    // The send pump resets only once the receive pump has stopped its half
+    // (or is gone): the opener hears the stop before the reset.
+    let (stopped, stopped_rx) = oneshot::channel();
     (
         send_half,
         ProtocolRecvStream {
@@ -312,8 +338,8 @@ where
             read: 0,
             stop: Some(stop),
         },
-        pump_send(send, pump_end, cancel_send_rx),
-        pump_recv(recv, chunks_tx, stop_rx, cancel_recv_rx),
+        pump_send(send, pump_end, cancel_send_rx, stopped_rx),
+        pump_recv(recv, chunks_tx, stop_rx, cancel_recv_rx, stopped),
         StreamCancel {
             send: cancel_send,
             recv: cancel_recv,
@@ -323,9 +349,14 @@ where
 
 /// Run the send half's writes and its finish until it is done. A half
 /// dropped unfinished, between two writes or in the middle of one, or a
-/// cancel, resets the stream: the write in flight is abandoned with it.
-async fn pump_send<H>(mut send: SendStream<H>, end: SendPumpEnd, cancel: oneshot::Receiver<()>)
-where
+/// cancel, resets the stream: the write in flight is abandoned with it. On a
+/// cancel it waits for the receive pump's stop to go out before resetting.
+async fn pump_send<H>(
+    mut send: SendStream<H>,
+    end: SendPumpEnd,
+    cancel: oneshot::Receiver<()>,
+    stopped: oneshot::Receiver<()>,
+) where
     H: Hosted,
 {
     let SendPumpEnd {
@@ -335,16 +366,28 @@ where
     } = end;
     let cancelled = fired(cancel);
     futures::pin_mut!(cancelled);
-    let mut dropped = futures::future::select(dropped, cancelled).fuse();
+    let mut ended = futures::future::select(cancelled, dropped)
+        .map(|either| match either {
+            futures::future::Either::Left(((), _)) => true,
+            futures::future::Either::Right(_) => false,
+        })
+        .fuse();
+    let mut was_cancelled = false;
     loop {
         let op = futures::select_biased! {
-            _ = dropped => None,
+            cancelled = ended => {
+                was_cancelled = cancelled;
+                None
+            }
             op = ops.recv().fuse() => op,
         };
         match op {
             Some(SendOp::Write(bytes)) => {
                 let written = futures::select_biased! {
-                    _ = dropped => None,
+                    cancelled = ended => {
+                        was_cancelled = cancelled;
+                        None
+                    }
                     written = send.write_all(&bytes).fuse() => Some(written.map_err(stream_error)),
                 };
                 let Some(written) = written else { break };
@@ -356,7 +399,10 @@ where
             }
             Some(SendOp::Finish) => {
                 let finished = futures::select_biased! {
-                    _ = dropped => None,
+                    cancelled = ended => {
+                        was_cancelled = cancelled;
+                        None
+                    }
                     finished = send.finish().fuse() => Some(finished),
                 };
                 let Some(finished) = finished else { break };
@@ -365,6 +411,11 @@ where
             }
             None => break,
         }
+    }
+    if was_cancelled {
+        // The receive pump stops the upload half first, so the peer sees its
+        // upload stopped before the reply half resets.
+        let _ = stopped.await;
     }
     send.reset(RESET_CANCELLED).await;
 }
@@ -387,6 +438,7 @@ async fn pump_recv<H>(
     chunks: mpsc::Sender<Result<Vec<u8>>>,
     stop: oneshot::Receiver<u64>,
     cancel: oneshot::Receiver<()>,
+    stopped: oneshot::Sender<()>,
 ) where
     H: Hosted,
 {
@@ -402,10 +454,7 @@ async fn pump_recv<H>(
         let mut chunk = Vec::new();
         let read = futures::select_biased! {
             code = stop => Err(code),
-            read = recv.read_with(|bytes| {
-                chunk.extend_from_slice(bytes);
-                bytes.len()
-            }).fuse() => Ok(read),
+            read = recv.read_with(|bytes| append_gathered(&mut chunk, bytes)).fuse() => Ok(read),
         };
         match read {
             Err(code) => break code,
@@ -436,6 +485,7 @@ async fn pump_recv<H>(
         }
     };
     recv.stop(code).await;
+    let _ = stopped.send(());
 }
 
 /// Adds to `chunk` what `recv` already holds, up to [`RECV_GATHER`] bytes,
@@ -448,15 +498,18 @@ where
 {
     while chunk.len() < RECV_GATHER {
         let read = recv
-            .read_with(|bytes| {
-                chunk.extend_from_slice(bytes);
-                bytes.len()
-            })
+            .read_with(|bytes| append_gathered(chunk, bytes))
             .now_or_never();
         if !matches!(read, Some(Ok(Some(n))) if n > 0) {
             break;
         }
     }
+}
+
+fn append_gathered(chunk: &mut Vec<u8>, bytes: &[u8]) -> usize {
+    let take = bytes.len().min(RECV_GATHER.saturating_sub(chunk.len()));
+    chunk.extend_from_slice(&bytes[..take]);
+    take
 }
 
 fn stream_error(source: pinc::Error) -> Error {
@@ -475,8 +528,42 @@ fn stream_error(source: pinc::Error) -> Error {
 mod tests {
     use super::*;
 
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     fn stopped(code: u64) -> pinc::Result<()> {
         Err(pinc::Error::new(pinc::ErrorKind::Stopped(code), "stopped"))
+    }
+
+    #[test]
+    fn a_gather_never_exceeds_its_cap_and_keeps_the_bytes_in_order() {
+        let bytes: Vec<u8> = (0..RECV_GATHER + 16 * 1024)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let mut offset = 0;
+        let feeds = [16_359, 16_384];
+        let mut next_feed = 0;
+        let mut gathered = Vec::new();
+        while offset < bytes.len() {
+            let mut chunk = Vec::new();
+            while chunk.len() < RECV_GATHER && offset < bytes.len() {
+                let end = (offset + feeds[next_feed]).min(bytes.len());
+                offset += append_gathered(&mut chunk, &bytes[offset..end]);
+                next_feed = (next_feed + 1) % feeds.len();
+            }
+            assert!(chunk.len() <= RECV_GATHER);
+            gathered.extend_from_slice(&chunk);
+        }
+        assert_eq!(gathered, bytes);
+
+        let mut full = vec![1; RECV_GATHER];
+        assert_eq!(append_gathered(&mut full, &[2]), 0);
+        assert_eq!(full.len(), RECV_GATHER);
+        assert!(full.iter().all(|byte| *byte == 1));
+
+        let mut empty = Vec::new();
+        assert_eq!(append_gathered(&mut empty, &bytes), RECV_GATHER);
+        assert_eq!(empty, bytes[..RECV_GATHER]);
     }
 
     #[test]
@@ -490,5 +577,65 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.stream_protocols.read_exact")]
+    fn read_exact_fills_across_chunks_and_reports_a_short_stream() {
+        futures::executor::block_on(async {
+            let (chunks_tx, chunks) = mpsc::channel(4);
+            chunks_tx.send(Ok(vec![1, 2, 3])).await.unwrap();
+            chunks_tx.send(Ok(vec![4, 5, 6, 7])).await.unwrap();
+            let mut recv = ProtocolRecvStream {
+                chunks,
+                pending: Vec::new(),
+                read: 0,
+                stop: None,
+            };
+            let mut exact = [0; 7];
+            recv.read_exact(&mut exact).await.unwrap();
+            assert_eq!(exact, [1, 2, 3, 4, 5, 6, 7]);
+
+            let (chunks_tx, chunks) = mpsc::channel(4);
+            chunks_tx.send(Ok(vec![1, 2, 3])).await.unwrap();
+            drop(chunks_tx);
+            let mut recv = ProtocolRecvStream {
+                chunks,
+                pending: Vec::new(),
+                read: 0,
+                stop: None,
+            };
+            let error = recv.read_exact(&mut [0; 5]).await.unwrap_err();
+            assert!(matches!(
+                error,
+                Error::UnexpectedEof {
+                    expected: 5,
+                    received: 3
+                }
+            ));
+
+            let (chunks_tx, chunks) = mpsc::channel(1);
+            chunks_tx
+                .send(Err(Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    source: pinc::Error::new(pinc::ErrorKind::Reset(RESET_CANCELLED), "reset"),
+                }))
+                .await
+                .unwrap();
+            let mut recv = ProtocolRecvStream {
+                chunks,
+                pending: Vec::new(),
+                read: 0,
+                stop: None,
+            };
+            let error = recv.read_exact(&mut [0; 5]).await.unwrap_err();
+            assert!(matches!(
+                error,
+                Error::StreamReset {
+                    code: RESET_CANCELLED,
+                    ..
+                }
+            ));
+        });
     }
 }

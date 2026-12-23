@@ -59,6 +59,10 @@ pub(crate) fn create_node_identity(config: &NodeSigning) -> Result<NodeIdentity>
                     identity::RawIdentity::from_ed25519(private_key)
                         .map_err(Error::IdentityCreate)?
                 }
+                Some(SigningKey::MlDsa65(bytes)) => {
+                    RawIdentity::from_bytes(crypto::KeyType::MlDsa65, bytes)
+                        .map_err(Error::IdentityCreate)?
+                }
                 None => {
                     let private_key = crypto::generate_secp256k1().map_err(Error::KeyGenerate)?;
                     identity::RawIdentity::from_secp256k1(private_key)
@@ -71,6 +75,7 @@ pub(crate) fn create_node_identity(config: &NodeSigning) -> Result<NodeIdentity>
             let key_type = match key {
                 Some(SigningKey::Ed25519(_)) => defra_core::signing::SigningKeyType::Ed25519,
                 Some(SigningKey::Secp256r1(_)) => defra_core::signing::SigningKeyType::Secp256r1,
+                Some(SigningKey::MlDsa65(_)) => defra_core::signing::SigningKeyType::MlDsa65,
                 _ => defra_core::signing::SigningKeyType::Secp256k1,
             };
 
@@ -150,6 +155,7 @@ fn identity_key_type_from_signing_key_type(
         defra_core::signing::SigningKeyType::Ed25519 => Ok(IdentityKeyType::Ed25519),
         defra_core::signing::SigningKeyType::Secp256k1 => Ok(IdentityKeyType::Secp256k1),
         defra_core::signing::SigningKeyType::Secp256r1 => Ok(IdentityKeyType::Secp256r1),
+        defra_core::signing::SigningKeyType::MlDsa65 => Ok(IdentityKeyType::MlDsa65),
         unsupported => Err(Error::UnsupportedKeyType(unsupported.to_string())),
     }
 }

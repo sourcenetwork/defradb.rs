@@ -4,10 +4,12 @@
 //! It is a daemon task of one worker, started from anywhere
 //! ([`spawn_background`]): pool shutdown does not wait for it, and it is
 //! dropped when its worker stops. [`Background::abort`] ends it at its next
-//! poll; awaiting the [`Background`] says when it ended.
+//! poll, but never between a storage commit and that commit's post-commit
+//! work: the work's [`CommitFence`](crate::CommitFence) holds the abort off
+//! until that work ended. Awaiting the [`Background`] says when it ended.
 
-use std::future::{poll_fn, Future};
-use std::pin::{pin, Pin};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
@@ -60,9 +62,19 @@ where
 {
     let stop = Arc::new(Event::new());
     let stopped = Arc::clone(&stop);
-    let state = match spawn(pool, name, move || async move {
+    let started = spawn(pool, name, move || async move {
         crate::worker::spawn_daemon_named(name, until(stopped, make()))
-    }) {
+    });
+    build_background(name, stop, started)
+}
+
+#[inline(never)]
+fn build_background(
+    name: &'static str,
+    stop: Arc<Event>,
+    started: crate::Result<Completion<crate::Result<Completion<()>>>>,
+) -> Background {
+    let state = match started {
         Ok(started) => State::Starting(started),
         Err(error) => {
             tracing::error!(task = name, %error, "background work did not start");
@@ -72,20 +84,13 @@ where
     Background { stop, state }
 }
 
-/// `job`, ended early once `stop` is set.
+/// `job`, ended early once `stop` is set, though not while it holds its
+/// commit fence.
 async fn until<Fut>(stop: Arc<Event>, job: Fut)
 where
     Fut: Future<Output = ()>,
 {
-    let mut job = pin!(job);
-    let mut stopped = pin!(stop.wait());
-    poll_fn(|cx| {
-        if stopped.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(());
-        }
-        job.as_mut().poll(cx)
-    })
-    .await;
+    crate::stop_group::fenced(crate::Fenced::Background, stop.wait(), job).await;
 }
 
 impl Background {

@@ -3,18 +3,25 @@
 pub(crate) mod options;
 mod sanitized;
 mod transport;
+mod vera;
 
 #[cfg(test)]
 mod startup_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "vera")]
+mod vera_keyring;
+#[cfg(all(test, feature = "vera"))]
+mod vera_node_tests;
+#[cfg(all(test, feature = "vera"))]
+mod vera_tests;
 
 use std::sync::Arc;
 
 use kovan::{Atom, AtomOption};
 
 use crate::ffi_entry;
-use crate::state::{NodeIdentity, NodeState, P2PState, NODES, TXNS};
+use crate::state::{IdentityReceiver, NodeIdentity, NodeState, P2PState, NODES, TXNS};
 use crate::target::{resolve_node, ERR_INVALID_HANDLE};
 use crate::try_ffi;
 use crate::types::{DefraNewNodeResult, DefraResult, NodeInitOptions};
@@ -71,6 +78,8 @@ pub(crate) async fn build_node_state(
         signing_enabled,
         searchable_encryption_key,
         peer_key,
+        links,
+        genesis_readers,
     } = setup;
 
     let db_path = match store {
@@ -106,6 +115,18 @@ pub(crate) async fn build_node_state(
     if let Some(key) = store_encryption_key {
         builder = builder.with_at_rest_encryption_key(*key);
     }
+    let follows_genesis_receiver = !genesis_readers.is_empty();
+    if follows_genesis_receiver {
+        builder = builder.with_document_projector(genesis_readers.into_projector());
+    }
+    let links = match links {
+        Some(setup) => {
+            let (installed, links) = setup.install(builder);
+            builder = installed;
+            Some(links)
+        }
+        None => None,
+    };
     let node = builder.build().await.map_err(|error| error.to_string())?;
     let options_json = sanitized::with_node(options_json, &node);
 
@@ -121,17 +142,23 @@ pub(crate) async fn build_node_state(
             .p2p_system()
             .cloned()
             .map(|system| Arc::new(P2PState::new(system))),
-        node_identity: Atom::new(
+        node_identity: Arc::new(Atom::new(
             node.node_identity_did()
                 .map(|did| NodeIdentity::hold(did.to_owned())),
-        ),
+        )),
         signing_enabled,
         query_limits: node.query_limits(),
         se_encryption_key: searchable_encryption_key
             .map_or_else(AtomOption::none, AtomOption::some),
         options_json,
+        links,
         node: Arc::new(node),
     };
+    if follows_genesis_receiver {
+        state
+            .database
+            .follow_genesis_receiver(Arc::new(IdentityReceiver(state.node_identity.clone())));
+    }
     // The node holds the key now; the handle's state may go.
     drop(identity);
     if let Err(error) = state.sync_replicator_push_options() {

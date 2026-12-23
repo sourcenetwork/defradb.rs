@@ -55,6 +55,33 @@ const DEPTH_CUT_CONFIGS: [&str; 3] = [
 
 pub const CONSTANTS: &[Constant] = &[
     Constant {
+        file: "crates/database/pinc/src/services.rs",
+        name: "MAX_TOPIC_NAME",
+        value: Count(255),
+        models: &[Exact("proofs/lean/DirectTopicEnvelope.lean", "maxTopic")],
+    },
+    Constant {
+        file: "crates/database/pinc/src/services.rs",
+        name: "MAX_TOPIC_MESSAGE",
+        value: Count(65536),
+        models: &[Exact("proofs/lean/DirectTopicEnvelope.lean", "maxPayload")],
+    },
+    Constant {
+        file: "crates/database/pinc/src/services.rs",
+        name: "DIRECT_TOPIC_ENVELOPE_ALLOWANCE",
+        value: Count(32),
+        models: &[Exact(
+            "proofs/lean/DirectTopicEnvelope.lean",
+            "envelopeAllowance",
+        )],
+    },
+    Constant {
+        file: "crates/database/pinc/src/stream_protocols.rs",
+        name: "DEFAULT_MAX_STREAMS_PER_PEER",
+        value: Count(16),
+        models: &[Scaled("proofs/tla/StreamLimit.tla", "Limit")],
+    },
+    Constant {
         file: PENDING,
         name: "PENDING_DAG_TTL",
         value: Secs(300),
@@ -77,6 +104,18 @@ pub const CONSTANTS: &[Constant] = &[
         name: "DEFAULT_MAX_CONCURRENT_DAG_FETCHES",
         value: Count(4),
         models: &[Scaled("proofs/tla/SyncOwnership.tla", "FetchCap")],
+    },
+    Constant {
+        file: SYNC_CONFIG,
+        name: "DEFAULT_MAX_ACTIVE_CAR_SERVES",
+        value: Count(16),
+        models: &[Scaled("proofs/tla/CarServeAdmission.tla", "Capacity")],
+    },
+    Constant {
+        file: "crates/database/p2p/src/sync/car_serve_admission.rs",
+        name: "CAR_SERVE_WAIT_SHARE_DIVISOR",
+        value: Count(4),
+        models: &[Scaled("proofs/tla/CarServeAdmission.tla", "ShareDivisor")],
     },
     Constant {
         file: SYNC_CONFIG,
