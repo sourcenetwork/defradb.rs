@@ -204,7 +204,11 @@ async fn run(seed: u64, shapes: Shapes, tally: &mut Tally) {
                         continue;
                     };
                     check += 1;
-                    let limits = if check.is_multiple_of(2) { paged } else { LIMITS };
+                    let limits = if check.is_multiple_of(2) {
+                        paged
+                    } else {
+                        LIMITS
+                    };
                     let caller = acp_view::caller(&host.caller(actor)).unwrap();
                     let object = Object::new(resource, id.as_str());
                     let viewed = acp_view::holds(

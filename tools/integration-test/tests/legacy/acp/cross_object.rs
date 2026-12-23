@@ -1,16 +1,17 @@
 //! Cross-object (collection-level) ACP — end-to-end over the live HTTP stack.
 //!
-//! Proves that the node's Zanzibar `DocumentACP` resolves a
-//! cross-object `parent->read` inheritance cone, seeded entirely through the
-//! public HTTP relationship API (no store backdoor):
+//! A grant of a link relation naming an object, seeded through the public
+//! HTTP relationship API, is not a link: `parent->read` follows only the
+//! links a document's create carries through its `@policy(relation:)`
+//! fields, as the policy's relationship log reads them
+//! (`defra.acp.documents.read_decided_by_the_policy`):
 //!
 //! 1. A `directory` reader is granted to alice.
-//! 2. A cross-object `file#parent@directory:<dir>` edge is seeded over HTTP
-//!    (target string `directory:<dir_id>` parsed at the edge into a structured
-//!    subject).
-//! 3. An inheriting `File` query returns the file to alice via
-//!    `parent->read -> directory#read -> reader`; a stranger stays denied.
-//! 4. Revoking the parent edge removes alice's inherited access.
+//! 2. A `file#parent@directory:<dir>` grant is added over HTTP (target string
+//!    `directory:<dir_id>` parsed at the edge into a structured subject).
+//! 3. A `File` query still does not return the file to alice; a stranger
+//!    stays denied.
+//! 4. Revoking the grant changes nothing.
 
 use integration_test::{generate_identity, TestCluster};
 
@@ -72,7 +73,7 @@ fn file_count(node: &integration_test::DefraClient, key: &str) -> usize {
         .unwrap_or(0)
 }
 
-async fn cross_object_parent_read_inheritance(cluster: TestCluster) {
+async fn a_parent_grant_naming_an_object_is_no_link(cluster: TestCluster) {
     let node = cluster.client(0);
     let owner = generate_identity(node.binary_path()).expect("owner");
     let alice = generate_identity(node.binary_path()).expect("alice");
@@ -137,11 +138,11 @@ async fn cross_object_parent_read_inheritance(cluster: TestCluster) {
     )
     .expect("seed cross-object parent edge");
 
-    // alice now reaches the file via parent->read -> directory#read -> reader.
+    // The grant names the directory but is no link: alice reaches nothing.
     assert_eq!(
         file_count(&node, &alice.private_key_hex),
-        1,
-        "alice must see the file via cross-object parent->read inheritance"
+        0,
+        "a parent grant naming the directory must not pass its read on"
     );
     // A stranger with no grant stays denied through the cone.
     assert_eq!(
@@ -150,7 +151,7 @@ async fn cross_object_parent_read_inheritance(cluster: TestCluster) {
         "bob has no grant and must remain denied"
     );
 
-    // Revoke the parent edge — inherited access must disappear.
+    // Revoke the parent grant: still nothing.
     node.acp_relationship_delete(
         "File",
         &file_id,
@@ -162,14 +163,14 @@ async fn cross_object_parent_read_inheritance(cluster: TestCluster) {
     assert_eq!(
         file_count(&node, &alice.private_key_hex),
         0,
-        "revoking the parent edge must remove alice's inherited access"
+        "revoking the parent grant must leave alice without access"
     );
 }
 
 // Rust-only: collection-level / cross-object ACP is unimplemented in Go
 // (sourcenetwork/defradb#3883), so there is no Go-parity variant.
 #[nuclei::test]
-async fn rust_cross_object_parent_read_inheritance() {
+async fn rust_a_parent_grant_naming_an_object_is_no_link() {
     edge::compat(async {
         let cluster = TestCluster::builder()
             .rust_nodes(1)
@@ -177,7 +178,7 @@ async fn rust_cross_object_parent_read_inheritance() {
             .build()
             .await
             .unwrap();
-        cross_object_parent_read_inheritance(cluster).await;
+        a_parent_grant_naming_an_object_is_no_link(cluster).await;
     })
     .await;
 }
