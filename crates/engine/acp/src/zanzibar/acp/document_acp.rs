@@ -209,43 +209,32 @@ where
             return Ok(result);
         }
 
-        if !self
-            .is_doc_registered(policy_id, resource_name, doc_id)
-            .await?
-        {
-            return Ok(true);
-        }
-
         let subject = match identity {
             Identity::Authenticated(did) => did.clone(),
             Identity::Anonymous => Did::wildcard(),
         };
 
-        let engine = self.engine_for(policy_id, resource_name, doc_id).await?;
-
-        let granted = if permission == DocumentPermission::Read {
-            // Read access is granted if the caller has any of the
-            // implies-read permissions — matches Go's ImplyDocumentReadPerm.
-            let mut result = false;
-            for perm in DocumentPermission::implies_read_permissions() {
-                match engine
-                    .check(policy_id, resource_name, doc_id, perm.as_str(), &subject)
-                    .await
+        let decided = self
+            .acp_holds(
+                &crate::acp_view::caller(identity)?,
+                permission.as_str(),
+                policy_id,
+                resource_name,
+                doc_id,
+            )
+            .await?;
+        let granted = match decided {
+            Some(granted) => granted,
+            None => {
+                if !self
+                    .is_doc_registered(policy_id, resource_name, doc_id)
+                    .await?
                 {
-                    Ok(true) => {
-                        result = true;
-                        break;
-                    }
-                    Ok(false) => continue,
-                    Err(e) => return Err(Error::from(e)),
+                    return Ok(true);
                 }
+                self.zanzibar_doc_access(&subject, permission, policy_id, resource_name, doc_id)
+                    .await?
             }
-            result
-        } else {
-            let relation = Self::permission_to_relation(permission);
-            engine
-                .check(policy_id, resource_name, doc_id, relation, &subject)
-                .await?
         };
 
         if granted {
@@ -437,6 +426,26 @@ where
             drop(scoped);
             scope.commit().await?;
             return Ok(result);
+        }
+        let decided = self
+            .acp_holds(
+                &crate::acp_view::actor(subject)?,
+                permission,
+                policy_id,
+                resource_name,
+                doc_id,
+            )
+            .await;
+        match decided {
+            Ok(Some(held)) => return Ok(held),
+            Ok(None) => {}
+            Err(Error::Evaluation(acp_rs::eval::EvalError::UnknownName { resource, name })) => {
+                return Err(Error::RelationNotFound {
+                    resource: resource.to_string(),
+                    relation: name.to_string(),
+                })
+            }
+            Err(error) => return Err(error),
         }
         if !self
             .is_doc_registered(policy_id, resource_name, doc_id)

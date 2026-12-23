@@ -91,6 +91,13 @@ A stamp a node writes, by `finalize` or as a local authority, is announced once 
 
 Under a policy every document has an owner once the node's log holds its create, so a document the node holds blocks of but whose create its log does not hold yet (its blocks wait for the operations they pin) is not public: every read check treats it as one the caller may not read. Verifying one of its blocks' signatures fails with `missing permission` for every caller but one with the NAC `bypass-dac` privilege, and `_commits` by one of its blocks' CIDs, `showVoid` or not, returns no commit. Once the create is held the document's own rules decide (`defra.acp.deleted_history.hidden`). A node whose relationships are not a log keeps the rule that an unregistered document is public.
 
+# `defra.acp.documents.read_decided_by_the_policy`: A read check gives the permissions the log gives
+
+- **Parents:** ["defra.acp.documents"]
+- **Scenarios:** ["acp::dac::documents::read_check::a_link_carries_read_and_a_bare_object_grant_does_not", "acp::dac::documents::read_check::a_grant_to_everyone_reaches_an_anonymous_caller"]
+
+Under a policy whose relationships are a log, every read check (a query and its filters, `_commits`, an event, the blocks a peer is served, a key handed out, and a check of a named permission) gives the caller a document's permission exactly when the policy's rules give it over the tuples the log holds valid: the owner holds every permission (`defra.acp.policy_language.owner_holds_all`), `read`, `share` and `decrypt` are joined as the closure says (`defra.acp.policy_language.implied_read`, `defra.acp.policy_language.share_decrypt`), and each document is judged under the revision in force for its own collection. `<relation>-><permission>` follows the links a document's create carries through its `@policy(relation:)` fields, and nothing else: a grant of that relation naming a document (`resource:docID`, no `#relation`) gives nobody anything through it. A grant to `*` reaches every caller, an anonymous one included; no other grant reaches an anonymous caller. Holding `delete` gives `read` only to the owner, who holds both.
+
 # `defra.acp.documents.auto_finalize`: A node can stamp as a local authority
 
 - **Parents:** ["defra.acp.documents"]

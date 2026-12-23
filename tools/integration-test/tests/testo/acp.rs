@@ -124,6 +124,7 @@ mod dac {
         mod demo;
         mod encrypted;
         mod events;
+        mod read_check;
         mod rules;
     }
     mod relationship_collection {

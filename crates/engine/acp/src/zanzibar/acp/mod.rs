@@ -27,6 +27,8 @@ where
 {
     store: Arc<S>,
     engine: PolicyCache<S>,
+    /// The compiled models acp.rs's evaluator checks documents under.
+    models: Arc<crate::acp_view::Models>,
 }
 
 impl<S> ZanzibarDocumentACP<S>
@@ -37,6 +39,7 @@ where
         Self {
             store: store.clone(),
             engine: PolicyCache::new(store),
+            models: Arc::default(),
         }
     }
 
@@ -49,7 +52,54 @@ where
         ZanzibarDocumentACP {
             engine: self.engine.sharing(store.clone()),
             store,
+            models: self.models.clone(),
         }
+    }
+
+    /// Whether `actor` holds `permission` on `doc_id`, decided by acp.rs's
+    /// evaluator over the view of the policy's relationship log: `None` when
+    /// the object is in no such view (a store that keeps no log, or an object
+    /// the log does not create), so the caller decides as before.
+    async fn acp_holds(
+        &self,
+        actor: &acp_rs::domain::Actor,
+        permission: &str,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<Option<bool>> {
+        let Some(view) = self.store.as_any().and_then(|store| {
+            store.downcast_ref::<crate::zanzibar::store::TransactionZanzibarStore>()
+        }) else {
+            return Ok(None);
+        };
+        let Some(collection) = view
+            .object_collection(policy_id, resource_name, doc_id)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let compiled = self
+            .models
+            .for_collection(view, policy_id, &collection)
+            .await?
+            .ok_or_else(|| {
+                Error::InvalidPolicy(format!(
+                    "the access view of policy {policy_id} names no model for collection {collection}"
+                ))
+            })?;
+        let object = acp_rs::domain::Object::new(resource_name, doc_id);
+        crate::acp_view::holds(
+            view,
+            policy_id,
+            &compiled,
+            crate::acp_view::LIMITS,
+            &object,
+            permission,
+            actor,
+        )
+        .await
+        .map(Some)
     }
 
     pub fn create_default_policy(policy_id: &str, resource_name: &str) -> Policy {
@@ -339,6 +389,36 @@ where
             relation,
             target,
         ))
+    }
+
+    /// The zanzibar engine's decision for an object no log's view holds: a
+    /// policy whose store keeps no relationship log.
+    async fn zanzibar_doc_access(
+        &self,
+        subject: &Did,
+        permission: DocumentPermission,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        let engine = self.engine_for(policy_id, resource_name, doc_id).await?;
+        if permission != DocumentPermission::Read {
+            let relation = Self::permission_to_relation(permission);
+            return Ok(engine
+                .check(policy_id, resource_name, doc_id, relation, subject)
+                .await?);
+        }
+        // Read access is granted if the caller has any of the implies-read
+        // permissions — matches Go's ImplyDocumentReadPerm.
+        for perm in DocumentPermission::implies_read_permissions() {
+            if engine
+                .check(policy_id, resource_name, doc_id, perm.as_str(), subject)
+                .await?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn permission_to_relation(permission: DocumentPermission) -> &'static str {
