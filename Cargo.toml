@@ -8,7 +8,6 @@ members = [
     "crates/foundation/schema",
     "crates/building-blocks/chunk-split",
     "crates/building-blocks/car",
-    "crates/building-blocks/relationship-log",
     "crates/foundation/prolly",
     "crates/engine/query",
     "crates/building-blocks/document",
@@ -85,6 +84,10 @@ defra-p2p-adapter = { path = "crates/surfaces/p2p-adapter", default-features = f
 # Hashing for every map that needs no synchronization: the `fast` profile,
 # `unsafe` for unchecked reads (stable toolchain, so `nightly` is out).
 rapidhash = { version = "4.5.1", features = ["unsafe"] }
+
+# The relationship log lives in acp-rs (its ADR 0030). A local path while the
+# acp-rs branch is unpublished; a git rev at PR time.
+relationship-log = { package = "sourcenetwork-acp-log", path = "../acp-rs-acp15/crates/acp-log" }
 
 # Lock-free shared state: kovan's wait-free reclamation under Atom (RCU) and
 # AtomOption, HopscotchMap for shared maps, SegQueue and ArrayQueue for

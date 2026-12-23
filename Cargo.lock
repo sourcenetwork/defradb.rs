@@ -22,11 +22,11 @@ dependencies = [
  "mantra-macros",
  "rapidhash",
  "regolith",
- "relationship-log",
  "serde",
  "serde_json",
  "serde_yaml",
  "sha2 0.10.9",
+ "sourcenetwork-acp-log",
  "storage",
  "tempfile",
  "thiserror 2.0.21",
@@ -2035,7 +2035,6 @@ dependencies = [
  "rand 0.10.3",
  "rapidhash",
  "regolith",
- "relationship-log",
  "sagax",
  "schema",
  "serde",
@@ -2043,6 +2042,7 @@ dependencies = [
  "serde_ipld_dagcbor",
  "serde_json",
  "sha2 0.10.9",
+ "sourcenetwork-acp-log",
  "storage",
  "telemetry",
  "tempfile",
@@ -6163,16 +6163,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "relationship-log"
-version = "0.5.0"
-dependencies = [
- "mantra-macros",
- "proptest",
- "rapidhash",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "replication-filter"
 version = "0.5.0"
 dependencies = [
@@ -7069,6 +7059,14 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sourcenetwork-acp-log"
+version = "0.0.1"
+dependencies = [
+ "rapidhash",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

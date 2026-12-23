@@ -91,7 +91,7 @@ inputs = { path = "../../building-blocks/inputs" }
 # The network runtime those round trips run on.
 edge = { path = "../../foundation/edge" }
 identity = { path = "../../building-blocks/identity" }
-relationship-log = { path = "../../building-blocks/relationship-log" }
+relationship-log.workspace = true
 acp = { path = "../../engine/acp", default-features = false }
 crdt = { path = "../../building-blocks/crdt" }
 # The subscription delivery streams read their events through the channel.

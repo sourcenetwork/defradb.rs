@@ -65,7 +65,7 @@ A chunk a peer sends of a parent document under a policy the node judges with it
 # `defra.acp.exchange.refused_withdrawal`: A refused withdrawal takes nothing away
 
 - **Parents:** ["defra.acp.exchange"]
-- **Scenarios:** ["relationship-log::design::revocation::a_refused_revocation_is_taken_in_alone_and_withdraws_nothing", "access::documents::a_refused_revocation_owes_no_document_a_judgement"]
+- **Scenarios:** ["sourcenetwork-acp-log::design::revocation::a_refused_revocation_is_taken_in_alone_and_withdraws_nothing", "access::documents::a_refused_revocation_owes_no_document_a_judgement"]
 
 A revocation or a bump its own causal past does not authorize is kept, marked refused, and withdraws nothing: storing it judges only itself, and owes no document of the policy a new judgement.
 
