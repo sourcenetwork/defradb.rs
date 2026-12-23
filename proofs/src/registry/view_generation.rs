@@ -120,11 +120,11 @@ pub(super) const PROPERTIES: &[Property] = &[
         // transaction: the commit writes the build actions and hands the
         // builds over, and a discarded transaction leaves nothing behind.
         family: "View generations",
-        name: "INV_NoBuildInTxn / INV_DiscardLeavesNothing / INV_ActionOnlyCommitted / PROP_CommittedBuilds: a stored view is built only after the transaction that adds or refreshes it commits, a discarded one starts no build and leaves no action, and every build a commit asked for completes",
+        name: "INV_NoBuildInTxn / INV_DiscardLeavesNothing / INV_ActionOnlyCommitted / INV_VisibleActionOwned / PROP_CommittedBuilds: a stored view is built only after the transaction that adds or refreshes it commits, a discarded one starts no build and leaves no action, a build whose registration fails is listed ERRORED, and every build a commit asked for completes or is listed failed, across a restart too",
         axis: Tla,
-        anchor: "crates/database/db/src/txn/registry/views.rs refresh_views_in_txn, add_view_attempt; crates/database/db/src/view/builds.rs DB::build_views_on_commit, DB::run_view_builds; crates/database/db/src/database/action.rs stage_view_refresh",
-        model_ref: "MC_ViewTxnBuildStart_{Green,Red_StartOnStatement,Red_ActionOnStatement,Red_DropAsks}.cfg",
+        anchor: "crates/database/db/src/txn/registry/views.rs refresh_views_in_txn, add_view_attempt; crates/database/db/src/view/builds.rs DB::build_views_on_commit, DB::run_view_builds, DB::fail_unregistered_builds, DB::owed_view_builds; crates/database/db/src/database/action.rs stage_view_refresh, fail_unregistered_build_record, has_unstarted_build_record",
+        model_ref: "MC_ViewTxnBuildStart_{Green,Red_StartOnStatement,Red_ActionOnStatement,Red_DropAsks,Red_FailedStaysInProgress,Red_NoRestartPickUp}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "crates/database/db/tests/txn/view_statement.rs a_build_whose_registration_fails_is_listed_errored, a_committed_refresh_nobody_started_is_built_after_a_restart",
     },
 ];
