@@ -8,7 +8,7 @@ same four platforms (`linux_amd64`, `linux_arm64`, `darwin_amd64`,
 `darwin_arm64`). One binary does it:
 
 ```
-DEFRA_KEYRING_SECRET=<keyring password> defradb-convert <go-root> -o <file.car> [--include-keys]
+DEFRA_KEYRING_SECRET=<keyring password> defradb-convert <go-root> -o <file.car> [--include-keys] [--lock-broken-access [--locked-owner <did>]]
 ```
 
 `<go-root>` is the Go node's root directory, holding `data/` (the Badger store)
@@ -57,13 +57,88 @@ and a Rust node keeps the policy it builds from one, so the converter builds
 the policy from the Go definition exactly as the Rust node's `add_policy` would,
 under the Go node's policy ID, and every collection keeps naming it. The
 restored node then shows each identity the documents and commits the Go node
-showed it. The converter refuses, by name, a policy the Rust node would refuse
-to add (read within the Rust node's bounds: 64 KiB, one YAML document, alias
-expansion, value types), a policied collection whose policy the store does not
-hold (such as a node that ran on remote ACP), an archived relationship, a
-subject the Rust node cannot name, and a relationship the Rust node's import
-would refuse against its policy. A document ACP store with no LOCK file is
-refused rather than opened, because LevelDB would write one.
+showed it. A document ACP store with no LOCK file is refused rather than opened,
+because LevelDB would write one.
+
+### Rules the Rust node cannot carry
+
+Some document access control rules have no faithful form on the Rust node: a
+policy it would refuse to add (read within the Rust node's bounds: 64 KiB, one
+YAML document, alias expansion, value types), a policied collection whose
+policy the store does not hold (or of a node that ran on remote ACP, with no
+local store), an archived relationship, a subject the Rust node cannot name,
+and a relationship the Rust node's import would refuse against its policy. The
+converter collects every one over the whole store and, by default, refuses the
+store once, before writing anything, with a line per rule naming it (policy,
+relation, object, subject), the collection and every DocID it is on (and a
+`@branchable` collection's own history), so the store can be fixed on the Go
+node in one pass.
+
+`--lock-broken-access` converts such a store anyway. Everything no broken rule
+is on is carried as above. Every object a broken rule is on (every document
+under a broken policy, the ones no one registered included, or the one object a
+broken relationship is on) is carried locked: its only relationship is `owner`
+to the node's own identity, and every other relationship it had on the Go node
+is dropped, a grant to every actor included. An object a carried relationship
+of which names a locked object (`article:<docID>#reader`, `article:<docID>`) is
+locked too, until none does: the locked object's relationships are dropped, so a
+permission that subtracts what it grants (`read = reader - blocked`) would
+otherwise grant more than on the Go node. The node's identity is the key
+the Go node's keyring holds under `node-identity-key`, the identity the Go node
+reported as its own (`defradb client node-identity`); a Rust node started on
+that keyring (the Go root's `keys/`, copied, or named with `keyring.path`) has
+it as its own identity too. `--locked-owner <did>` names another owner, such as
+the identity of the node the backup is restored into, and hands the locked
+documents to whoever holds that DID's key; it must be the `did:key` of a public
+key (ed25519, secp256k1, P-256 or ML-DSA-65), checked on every run. With
+neither (a Go node that ran without a keyring), a locking conversion is
+refused.
+
+On the node the backup is restored into, a locked document is never public, and
+with the default owner belongs to no user: no identity but the owning one (not
+its owner on the Go node, its readers, strangers nor no identity) reads,
+updates or deletes any of it, in queries or `_commits`, beyond an identity a
+node administrator granted `bypass-dac` with node access control on, which
+reads every policied document. A broken policy a collection is under is
+carried under the same ID as the Rust node's own default policy for the
+collection's resource (`owner`, `admin`, `reader`, `updater`, `deleter`), and
+every object under it
+is locked; a broken policy no collection is under is dropped. The converter
+prints the owner, each locked object with the rules on it, each policy it
+carried as the default policy, and each policy it dropped.
+
+The lock holds where every restored rule does: on a node on local document
+ACP, for the documents the restore creates. A node that already holds one of
+the documents fails the import at that document's relationship and keeps its
+own registration of it, and a peer that receives a locked document's blocks
+by replication registers it by its own rules, as it does any policied
+document.
+
+To open a locked document on the Rust node, the node's administrator acts as
+the owning identity, with the client's `--identity-name node-identity-key` on
+the node's keyring (or `--identity <type>:<hex key>`, or an HTTP bearer token
+signed with that key), and shares it through the normal access control:
+
+```sh
+defradb client --identity-name node-identity-key acp document relationship add \
+    --collection Article --docID <docID> --relation reader --actor <owner DID>
+```
+
+Any relation but `owner` the document's policy declares can be granted (the Go
+policy's relations, or `reader`, `updater`, `deleter` or `admin` on the default
+stand-in), and taken back with `relationship delete`; acting as the owner, the
+administrator also reads, updates and deletes the document. With node access
+control on, the node's own identity holds every node permission and needs no
+grant; the identities it shares a document with need the node permissions any
+reader does (`get-collection`, `read-document`). A `--locked-owner` that is not
+the node's identity needs `add-dac-relation` (and `delete-dac-relation`) from a
+node administrator, as any identity sharing a document does.
+
+Ownership itself cannot move off the owning identity through the CLI or HTTP
+API today: neither has an ownership transfer, and `owner` is never added or
+deleted as a relationship. An identity a locked document is shared with holds
+the relations it is granted, never ownership; only an embedding program moves
+ownership, with the embedding API's `ActingFor::transfer_dac_object_owner`.
 
 A store holding a migration placeholder, a collection with a field default or
 an array size constraint, a GraphQL interface collection, a view whose query has
@@ -105,7 +180,9 @@ Not carried, and what the operator does instead on the Rust node:
   (`documents.go`), the unique-index pre-check (`unique.go`), the document
   access control (`acp.go`) and the Rust node's build of a policy (`policy.go`).
 - `cmd/defradb-convert/` is the binary; `cmd/go-fixture-node/` runs a Go node
-  with a block-store chunk size the Go CLI cannot set, for a fixture.
+  with a block-store chunk size the Go CLI cannot set, for a fixture, and
+  `cmd/go-fixture-archive/` archives a relationship in a stopped node's
+  document ACP store, which Go defradb never does, for the `broken` fixture.
 - `fixtures.sh` writes the test fixtures; `fixtures/` holds them, committed.
   A fixture's `secret` is test data only: it is the keyring password the
   archived node was written with, and no node or key outside a fixture uses it.
@@ -125,9 +202,12 @@ fixture directory holds:
   identity (a seed of the Rust harness) it was asked as, when one was;
 - `secret`: the keyring password the node was written with;
 - `store.car`: the converter's output for that node (with `--include-keys`),
-  which the Rust tests verify and import.
+  which the Rust tests verify and import;
+- `refusal.txt`: for a fixture the converter refuses, its refusal;
+- `node-identity`: for the `broken` fixture, the DID the Go node reported as
+  its own identity, which owns what its locking conversion locks.
 
-Seven fixtures:
+Eight fixtures:
 
 - `encrypted`: the Go default, a store encrypted at rest through its keyring,
   holding four collections: a plain one, a `@branchable` one, one with a unique
@@ -151,10 +231,23 @@ Seven fixtures:
   owner, the reader, a stranger and no one;
 - `unique`: two documents sharing the value of a unique index Go added over
   them, which the converter must refuse: it holds the refusal and no
+  `store.car`;
+- `broken`: rules the Rust node cannot carry beside ones it can. `Article` is
+  under the fixture policy: of the owner's documents, one is shared with a
+  reader and one with every actor (both carried as they are); one is shared with
+  `did:example:stranger`, which Go takes and the Rust node refuses; one is
+  shared with every actor and that actor; and one, shared with the reader, is
+  archived after the node stops. One more was added with no identity. `Note` is
+  under a policy the Rust node refuses (`description: null`), with one document
+  the owner added and one added with no identity, and so is `Diary`, a
+  `@branchable` collection with one document of the owner's. Its node identity
+  is the Rust harness's node identity 9, added to its keyring before it first
+  starts, so a Rust test restores into a node with that identity. It holds the
+  default refusal in `refusal.txt` and the `--lock-broken-access` conversion in
   `store.car`.
 
 The archives are not byte-identical between runs, because each run's node has a
-fresh keyring identity and signs its commits with it; `expected.json` is, and
+fresh keyring and signs its commits with keys it makes; `expected.json` is, and
 `documents.json` differs only in its CIDs and DocIDs.
 
 From `tools/go-convert`, `go test ./...` converts every archived fixture again

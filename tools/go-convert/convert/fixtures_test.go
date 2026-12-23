@@ -74,7 +74,17 @@ func TestFixturesConvertAsCommitted(t *testing.T) {
 					t.Fatalf("the refusal differs from the committed one:\n got: %v\nwant: %s",
 						err, strings.TrimSpace(string(refusal)))
 				}
-				return
+				if out.Len() != 0 {
+					t.Fatalf("the refusal wrote %d bytes", out.Len())
+				}
+				// One with a backup beside its refusal is one its document
+				// access control refuses, which converts when asked to lock.
+				if _, err := os.Stat(filepath.Join(dir, "store.car")); err != nil {
+					return
+				}
+				report, err = convert.Run(s, &out, convert.Options{
+					Created: fixtureCreated, IncludeKeys: true, LockBrokenAccess: true,
+				})
 			}
 			if err != nil {
 				t.Fatalf("convert: %v", err)

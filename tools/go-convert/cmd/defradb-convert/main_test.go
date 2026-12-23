@@ -47,6 +47,63 @@ func TestAnExplicitZeroStampIsKept(t *testing.T) {
 	}
 }
 
+// TestTheLockFlagConvertsAStoreItWouldRefuse requires the broken fixture,
+// which the CLI refuses by default, to convert with --lock-broken-access to
+// the committed backup, and the CLI to print every object it locked.
+func TestTheLockFlagConvertsAStoreItWouldRefuse(t *testing.T) {
+	dir := filepath.Join("..", "..", "fixtures", "broken")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	secret, err := os.ReadFile(filepath.Join(dir, "secret"))
+	if err != nil {
+		t.Fatalf("read the fixture's secret: %v", err)
+	}
+	t.Setenv("DEFRA_KEYRING_SECRET", strings.TrimSpace(string(secret)))
+	out := filepath.Join(t.TempDir(), "backup.car")
+	args := []string{root, "-o", out, "--include-keys", "--created", "1700000000000"}
+
+	if err := run(args); err == nil || !strings.Contains(err.Error(), "--lock-broken-access") {
+		t.Fatalf("the broken fixture without --lock-broken-access: %v", err)
+	}
+	if err := run(append(args, "--locked-owner", "did:key:z6MkAdministrator")); err == nil ||
+		!strings.Contains(err.Error(), "pass both") {
+		t.Fatalf("--locked-owner without --lock-broken-access: %v", err)
+	}
+	node, err := os.ReadFile(filepath.Join(dir, "node-identity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = writer
+	err = run(append(args, "--lock-broken-access"))
+	os.Stdout = stdout
+	writer.Close()
+	printed, _ := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("convert with --lock-broken-access: %v", err)
+	}
+	written, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := os.ReadFile(filepath.Join(dir, "store.car"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(written, committed) {
+		t.Error("the CLI's locked backup differs from the committed one")
+	}
+	if !strings.Contains(string(printed), "locked 7 objects: owned by "+strings.TrimSpace(string(node))+" ") ||
+		strings.Count(string(printed), "    the ") != 3 || strings.Count(string(printed), "    policy ") != 4 ||
+		!strings.Contains(string(printed), "carried as the Rust node's default policy: policy ") {
+		t.Errorf("the CLI printed:\n%s", printed)
+	}
+}
+
 // extract unpacks the node root the fixture's archive holds, as the convert
 // tests do: the CLI is given a directory, never an archive.
 func extract(t *testing.T, archive string) string {
