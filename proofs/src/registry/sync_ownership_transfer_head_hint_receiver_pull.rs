@@ -619,7 +619,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Sync ownership transfer (head hint / receiver pull)",
         name: "INV_HeardIsOwned / INV_HeardIsOwnedOrReported / INV_NothingDropped / LIVE_AllMerged / LIVE_AllSettled: a refused gossip head is kept durably, or reported past its budget",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync/event_dispatcher.rs run_event_dispatcher, kept_when_refused; crates/database/p2p/src/sync/coordinator/event_handler/mod.rs handle_transport_event, handle_transport_event_with_admission; crates/database/p2p/src/sync/coordinator/event_handler/gossip.rs handle_gossip_message, defer_refused_gossip; crates/database/p2p/src/sync/manager/process/gossip_deferral.rs defer_gossip_head, drop_gossip_head; crates/database/p2p/src/sync/pending_store/store.rs register; crates/database/p2p/src/sync/manager/process/pending_dag.rs restored_root_may_fit, resync_persisted_pending_dags; crates/database/p2p/src/sync/coordinator/mod.rs run_pending_dag_resync",
+        anchor: "crates/database/p2p/src/sync/event_dispatcher.rs run_event_dispatcher, run_event_dispatcher_erased, kept_when_refused; crates/database/p2p/src/sync/coordinator/event_handler/mod.rs handle_transport_event, handle_transport_event_with_admission; crates/database/p2p/src/sync/coordinator/event_handler/gossip.rs handle_gossip_message, defer_refused_gossip; crates/database/p2p/src/sync/manager/process/gossip_deferral.rs defer_gossip_head, drop_gossip_head; crates/database/p2p/src/sync/pending_store/store.rs register; crates/database/p2p/src/sync/manager/process/pending_dag.rs restored_root_may_fit, resync_persisted_pending_dags; crates/database/p2p/src/sync/coordinator/mod.rs run_pending_dag_resync",
         model_ref: "MC_GossipAdmission_{Green,Green_PastCap,Red_SilentShed,Red_Drop,Red_MemoryDefer,Red_NoPromote,Red_LaneDrop}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -631,12 +631,12 @@ pub(super) const PROPERTIES: &[Property] = &[
         // coalescing window holds no publish slot. Past a wait deadline it is
         // dropped and reported.
         family: "Sync ownership transfer (head hint / receiver pull)",
-        name: "INV_CommittedIsOwnedOrReported / INV_PendingBounded / INV_WindowHoldsNoSlot / INV_TasksBounded / LIVE_AllSettled: a committed write's gossip is published, or reported past a wait deadline, on one lane task",
+        name: "INV_CommittedIsOwnedOrReported / INV_PendingBounded / INV_WindowHoldsNoSlot / INV_TasksBounded / LIVE_AllSettled: a committed write's gossip is published, or reported past a wait deadline or on publish failure, on one lane task",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync/coordinator/mod.rs spawn_non_authoritative_broadcast_task, publish_slot, acquire_non_authoritative_broadcast_slot; crates/database/p2p/src/sync/coordinator/broadcast_room.rs BroadcastRoom::reserve, BroadcastRoom::run, lane; crates/database/p2p/src/sync/coordinator/broadcast.rs broadcast_local_update_with_creator; crates/database/db/src/merge/broadcast_mutator/broadcast.rs spawn_gossip_or_report, broadcast_with_creator",
-        model_ref: "MC_SenderBroadcast_{Green,Red_Shed,Red_SilentExpiry,Red_SlotAcrossWindow,Red_UnboundedPending,Red_TaskPerWrite}.cfg",
+        anchor: "crates/database/p2p/src/sync/coordinator/mod.rs spawn_non_authoritative_broadcast_task, spawn_non_authoritative_broadcast_task_boxed, publish_slot, acquire_non_authoritative_broadcast_slot; crates/database/p2p/src/sync/coordinator/broadcast_room.rs BroadcastRoom::reserve, BroadcastRoom::run, Work, lane; crates/database/p2p/src/sync/coordinator/broadcast.rs broadcast_local_update_with_creator; crates/database/db/src/merge/broadcast_mutator/broadcast.rs spawn_gossip_or_report, broadcast_with_creator",
+        model_ref: "MC_SenderBroadcast_{Green,Red_Shed,Red_SilentExpiry,Red_SilentPublishFailure,Red_SlotAcrossWindow,Red_UnboundedPending,Red_TaskPerWrite}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/net/bounded_broadcast.rs broadcast_failure_emits_p2p_broadcast_dropped; crates/database/db/tests/merge/broadcast_mutator_broadcast.rs a_failed_broadcast_emits_p2p_broadcast_dropped, a_write_whose_gossip_is_not_admitted_is_counted_as_failed",
     },
     Property {
         family: "Sync ownership transfer (head hint / receiver pull)",

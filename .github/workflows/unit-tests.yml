@@ -150,6 +150,9 @@ jobs:
         with:
           shared-key: unit
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.group == 'surfaces' || matrix.group == 'all') }}
+      - uses: ./.github/actions/cargo-deps
+        with:
+          save: ${{ github.ref == 'refs/heads/main' && runner.os == 'macOS' && matrix.group == 'all' }}
       - run: |
           read -r -a package_args <<< "$PACKAGES"
           read -r -a feature_args <<< "$FEATURES"
@@ -162,6 +165,9 @@ jobs:
         run: cargo nextest run --cargo-profile super-dev -p conformance --lib
       - if: matrix.group == 'network'
         run: cargo nextest run --cargo-profile super-dev -p edge --features compat --test compat_cores
+      - name: Test inputs without the embedding HTTP client
+        if: matrix.group == 'network'
+        run: cargo nextest run --cargo-profile super-dev -p inputs --lib --no-default-features
       # nextest does not run doctests.
       - run: |
           read -r -a package_args <<< "$PACKAGES"

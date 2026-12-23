@@ -242,6 +242,7 @@ impl SyncCoordinator {
         let max_dag_fetches = config.max_concurrent_dag_fetches.max(1);
         let max_push_tasks = config.max_concurrent_push_tasks.max(1);
         let max_car_serves = config.max_active_car_serves.max(1);
+        let max_completions = config.max_active_completions;
         let push_backlog = crate::sync::push_backlog::PushBacklog::new(
             config.push_queue_capacity,
             config.push_queue_byte_capacity,
@@ -265,6 +266,7 @@ impl SyncCoordinator {
             config.push_send_timeout.max(Duration::from_millis(1))
         };
         let broadcast_wait_deadline = config.broadcast_wait_deadline;
+        let publish_document_topics = config.publish_document_topics;
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let broadcast_room = Arc::new(super::broadcast_room::BroadcastRoom::new(
             config.broadcast_pending_bytes,
@@ -340,8 +342,13 @@ impl SyncCoordinator {
                     shutdown,
                     dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::new(
                         max_car_serves,
+                        max_completions,
                     )),
                     filter_matcher,
+                    publish_document_topics,
+                    broadcast_failure_gates: Arc::new(
+                        super::failure_gate::BroadcastFailureGates::new(),
+                    ),
                 },
                 manager,
                 access: Arc::new(SyncAccessState {

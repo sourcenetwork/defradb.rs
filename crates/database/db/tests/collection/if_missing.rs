@@ -320,3 +320,102 @@ fn a_relation_to_a_collection_kept_in_a_transaction_is_hashed_with_its_id() {
     })
     .unwrap()
 }
+
+/// A DiskANN index with codes of 768 bytes over 1,536 dimensions at R 1,024:
+/// one insert could stage more than a merge may write, so a new index with
+/// these settings is refused. An index created before that rule has them.
+const OVER_BOUND: &str = "type Items { embedding: [Float32!] @index(vector: {dimensions: 1536, diskann: {metric: COSINE, R: 1024, m: 768}}) }";
+const WITHIN_BOUND: &str = "type Items { embedding: [Float32!] @index(vector: {dimensions: 1536, diskann: {metric: COSINE, R: 1024}}) }";
+
+/// A node whose `Items` collection holds the index of [`OVER_BOUND`], as one
+/// that created it before the rule would, reopened.
+async fn node_with_an_index_older_than_the_creation_bound(dir: &std::path::Path) -> Arc<DB> {
+    use storage::corekv::Key;
+    let db = Arc::new(DB::new(RegolithStore::open(dir).unwrap()).unwrap());
+    db.add_collection(&RequestContext::default(), WITHIN_BOUND)
+        .await
+        .unwrap();
+    let stored = db
+        .get_collection("Items")
+        .unwrap()
+        .unwrap()
+        .schema()
+        .clone();
+    let mut definition = serde_json::to_value(&stored).unwrap();
+    let codes = &mut definition["Indexes"][0]["KindDescription"]["DISKANN"]["M"];
+    assert!(
+        codes.is_number(),
+        "the stored shape of the index changed: {codes}"
+    );
+    *codes = 768.into();
+    let txn = db.new_txn(false).await.unwrap();
+    txn.systemstore()
+        .unwrap()
+        .set(
+            &storage::keys::systemstore::CollectionKey::new(&stored.version_id).bytes(),
+            &serde_json::to_vec(&definition).unwrap(),
+        )
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    db.close().await.unwrap();
+    drop(db);
+
+    let db = Arc::new(DB::new(RegolithStore::open(dir).unwrap()).unwrap());
+    db.load_collections().await.unwrap();
+    assert_eq!(
+        db.get_collection("Items")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .indexes[0]
+            .vector()
+            .and_then(|vector| vector.diskann)
+            .map(|params| params.m),
+        Some(768)
+    );
+    db
+}
+
+/// Adding an SDL again keeps what is stored, and a DiskANN index the rule for
+/// new indexes would refuse is part of what is stored.
+#[test]
+fn a_kept_diskann_index_is_not_judged_by_the_creation_bound() {
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = node_with_an_index_older_than_the_creation_bound(dir.path()).await;
+        let ctx = RequestContext::default();
+        let kept = db
+            .add_collection_with(&ctx, OVER_BOUND, IfExists::KeepSame)
+            .await
+            .unwrap_or_else(|error| panic!("the stored index was judged again: {error}"));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(db.list_collections().unwrap().len(), 1);
+    })
+    .unwrap()
+}
+
+/// What an add creates is judged, kept collections or not: a new collection
+/// beside the kept one, and a change to the index of the kept one.
+#[test]
+fn what_an_add_creates_is_still_judged_by_the_creation_bound() {
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = node_with_an_index_older_than_the_creation_bound(dir.path()).await;
+        let ctx = RequestContext::default();
+        let beside = format!("{OVER_BOUND} {}", OVER_BOUND.replace("Items", "More"));
+        let error = db
+            .add_collection_with(&ctx, &beside, IfExists::KeepSame)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("lower R or m"), "{error}");
+        let changed = OVER_BOUND.replace("R: 1024", "R: 1023");
+        let error = db
+            .add_collection_with(&ctx, &changed, IfExists::KeepSame)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("lower R or m"), "{error}");
+        assert_eq!(db.list_collections().unwrap().len(), 1);
+    })
+    .unwrap()
+}

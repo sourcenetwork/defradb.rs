@@ -251,11 +251,19 @@ impl crate::database::DB {
             match old_schema {
                 Some(old_schema) if new_schema != *old_schema => {
                     let old_schema = old_schema.clone();
+                    let is_active_explicitly_set =
+                        explicitly_active.contains(old_schema.version_id.as_str());
+                    // Validation must see the activity that is stored: when the
+                    // patch does not write IsActive, a new version keeps its
+                    // parent's, so deriving from an inactive branch cannot leave
+                    // two versions active at once.
+                    if !is_active_explicitly_set {
+                        new_schema.is_active = old_schema.is_active;
+                    }
                     prepare_changed(&mut new_schema, &old_schema)?;
                     new_versions.push(new_schema.clone());
                     changed.push(PendingPatch {
-                        is_active_explicitly_set: explicitly_active
-                            .contains(old_schema.version_id.as_str()),
+                        is_active_explicitly_set,
                         policy_bound: explicitly_bound.contains(old_schema.version_id.as_str()),
                         old_schema,
                         new_schema,
@@ -365,6 +373,13 @@ impl crate::database::DB {
         });
         let mut stored = Vec::new();
         for patched in changed {
+            if patched.new_schema.is_active {
+                crate::sync_query::refuse_filtered_field_change(
+                    &txn.systemstore()?,
+                    &patched.new_schema,
+                )
+                .await?;
+            }
             if schema::definition_validation::chunk_embedding_switch(
                 &patched.old_schema,
                 &patched.new_schema,
@@ -385,6 +400,16 @@ impl crate::database::DB {
             }
             // Every new version gets the lens, as Go gives it to each one.
             let migration = migration.clone();
+            // A new version is active unless the patch says otherwise.
+            let activates = patched.new_schema.is_active || !patched.is_active_explicitly_set;
+            if activates && !patched.new_schema.is_active {
+                crate::sync_query::refuse_filtered_field_change(
+                    &txn.systemstore()?,
+                    &patched.new_schema,
+                )
+                .await?;
+            }
+            let restart = activates.then(|| patched.old_schema.resolved_root_id());
             stored.push(
                 self.store_new_version(
                     txn,
@@ -392,7 +417,6 @@ impl crate::database::DB {
                     &patched.old_schema,
                     context,
                     VersionWriteOptions {
-                        is_active_explicitly_set: patched.is_active_explicitly_set,
                         policy_bound: patched.policy_bound,
                         lens_store: lens_store.clone(),
                     },
@@ -400,6 +424,15 @@ impl crate::database::DB {
                 )
                 .await?,
             );
+            if let Some(root_id) = restart {
+                crate::sync_query::restart_backfills(
+                    &txn.systemstore()?,
+                    &txn.datastore()?,
+                    root_id,
+                    Some(&self.owed.requests),
+                )
+                .await?;
+            }
         }
         // A new version of an existing collection whose IDs name stored
         // blocks is stored as given, as Go does.
@@ -588,18 +621,25 @@ fn assign_field_ids(version: &mut CollectionVersion) {
     }
 }
 
-/// The version IDs whose `IsActive` the substituted operations write.
+/// The version IDs whose `IsActive` the substituted operations write, by any
+/// operation: `add`, `replace`, `copy` or `move` into it, a `move` or
+/// `remove` of it, or a write of the whole version.
 fn explicitly_activated(ops: &[Value]) -> RapidHashSet<&str> {
-    ops.iter()
-        .filter(|op| {
-            matches!(
-                op.get("op").and_then(Value::as_str),
-                Some("add" | "replace")
-            )
+    let targets = ops.iter().filter_map(|op| {
+        let kind = op.get("op").and_then(Value::as_str)?;
+        let path = op.get("path").and_then(Value::as_str)?;
+        let from = (kind == "move")
+            .then(|| op.get("from").and_then(Value::as_str))
+            .flatten();
+        (kind != "test").then_some(std::iter::once(path).chain(from))
+    });
+    targets
+        .flatten()
+        .filter_map(|path| {
+            let rest = path.strip_prefix('/')?;
+            let version_id = rest.strip_suffix("/IsActive").unwrap_or(rest);
+            (!version_id.is_empty() && !version_id.contains('/')).then_some(version_id)
         })
-        .filter_map(|op| op.get("path").and_then(Value::as_str))
-        .filter_map(|path| path.strip_prefix('/')?.strip_suffix("/IsActive"))
-        .filter(|version_id| !version_id.contains('/'))
         .collect()
 }
 

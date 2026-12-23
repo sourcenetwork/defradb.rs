@@ -163,20 +163,8 @@ impl NewIndex {
         Ok(())
     }
 
-    /// [`NewIndex::check_arguments`], plus descending fields, which neither
-    /// remote client can send.
-    fn check_remote_arguments(&self) -> crate::Result<()> {
-        self.check_arguments()?;
-        let descending = self.index.fields.iter().any(|field| field.descending);
-        unsupported_argument(&[("index.fields.descending", descending)])
-    }
-
     fn name_of() -> &'static str {
         <Self as Op>::name()
-    }
-
-    fn field_names(&self) -> Vec<String> {
-        self.index.fields.iter().map(|f| f.name.clone()).collect()
     }
 }
 
@@ -201,9 +189,17 @@ impl Action for NewIndex {
 impl HttpRun for NewIndex {
     fn execute_http(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
-            action.check_remote_arguments()?;
+            action.check_arguments()?;
             let collection = action.collection.clone();
-            let fields = action.field_names();
+            let fields = action
+                .index
+                .fields
+                .iter()
+                .map(|field| IndexedFieldDescription {
+                    name: field.name.clone(),
+                    descending: field.descending,
+                })
+                .collect::<Vec<_>>();
             let name = action.index_name().map(str::to_owned);
             let unique = action.unique();
             let target = collection.clone();
@@ -309,13 +305,25 @@ pub(crate) fn building(index: &Value) -> bool {
 impl CliRun for NewIndex {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
-            action.check_remote_arguments()?;
+            action.check_arguments()?;
             // `index new` has no background flag, here or in Go's CLI.
             unsupported_argument(&[
                 ("async", action.r#async),
                 ("index.fulltext", action.index.fulltext.is_some()),
             ])?;
-            let fields = action.field_names().join(",");
+            let fields = action
+                .index
+                .fields
+                .iter()
+                .map(|field| {
+                    if field.descending {
+                        format!("{}:DESC", field.name)
+                    } else {
+                        field.name.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(",");
             // Held here so the borrowed flag below outlives the argument list.
             let as_json = action
                 .index

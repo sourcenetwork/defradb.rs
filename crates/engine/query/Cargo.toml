@@ -34,7 +34,7 @@ kovan-map.workspace = true
 kovan-queue.workspace = true
 regolith.workspace = true
 # Input-wait metrics share the remote-input histogram and stopwatch.
-inputs = { path = "../../building-blocks/inputs" }
+inputs = { path = "../../building-blocks/inputs", default-features = false }
 
 # Internal crates
 chunk-split = { path = "../../building-blocks/chunk-split" }
@@ -78,9 +78,6 @@ bm25.workspace = true
 
 # GraphQL parsing
 graphql-parser.workspace = true
-
-# GraphQL introspection execution (dynamic schema only; no graphiql/playground/handlebars/email-validator)
-async-graphql = { version = "7", default-features = false, features = ["dynamic-schema"] }
 
 # Time handling (for DateTime parsing in mutations)
 chrono = { version = "0.4", features = ["serde"] }

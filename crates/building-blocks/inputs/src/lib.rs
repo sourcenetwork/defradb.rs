@@ -38,6 +38,7 @@ mod lane;
 mod network;
 mod retry;
 mod service;
+mod service_core;
 mod source;
 mod stats;
 

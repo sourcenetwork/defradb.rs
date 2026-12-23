@@ -388,7 +388,7 @@ async fn restore(
     let mut decrypted = match reading {
         db::backup::Reading::Plaintext => None,
         db::backup::Reading::Encrypted(identities) => {
-            let mut plain = db::backup::decrypt(file.to_path_buf(), identities);
+            let mut plain = db::backup::decrypt(database.pool(), file.to_path_buf(), identities);
             plain.open().await.map_err(Error::LocalImport)?;
             Some(plain)
         }

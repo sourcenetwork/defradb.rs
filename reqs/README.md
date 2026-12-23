@@ -49,12 +49,13 @@ Below the heading are a few optional lines:
 - **`Go-Tests`** lists the Go tests that prove the behaviour.
 - **`Scenarios`** lists our own tests that prove it, once it has some.
 - **`Go-Bug-Suspect`** warns that a Go test may be checking a bug. We don't copy Go's bugs. Work out what the right behaviour is and write that down.
+- **`Status`** marks a requirement whose behaviour is not in the code yet. `"proposed"` means no build does this today and no `Scenarios` line can pass until the work lands. It is written on a group heading and holds for every requirement under that heading through `Parents`, so one line covers a whole group and no leaf repeats it. A requirement with no `Status` line above it describes the code at the commit that carries it. Where a proposed requirement replaces one that holds now, its text names the one it replaces, so the list of what must hold one day stays separate from the list of what holds now; a proposed requirement that adds behaviour no live requirement covers names nothing.
 
 ## The folders
 
 - **`go/`** holds requirements written from Go's integration tests, each listing its Go tests. `root.md` says which Go commit they were taken from.
 
-- **`defra/`** holds requirements our own tests already cover. A requirement moves here from `go/` when its tests pass. It keeps its ID, and its `Go-Tests` line becomes a `Scenarios` line. New behaviour that only the Rust version has gets its requirement here from the start.
+- **`defra/`** holds requirements for behaviour of our own: the ones our tests already cover and the ones agreed on before the code exists. A requirement moves here from `go/` when its tests pass. It keeps its ID, and its `Go-Tests` line becomes a `Scenarios` line. New behaviour that only the Rust version has gets its requirement here from the start, and so does behaviour agreed on ahead of the code, under a `Status: "proposed"` heading whose `Scenarios` lines stay empty until the work lands.
 
 - **`go-gaps/`** is a one-time audit that compared every `go/` requirement with the Rust tests we had when it was written. Each entry says whether the behaviour was `covered`, `partial`, `missing`, or `diverges` (Rust deliberately does something else), which tests showed it, and what was left unchecked. It's a good place to look for a test that still needs writing.
 

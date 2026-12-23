@@ -22,6 +22,7 @@ pub mod composite_persist;
 mod create_gate;
 mod definition;
 mod definition_chunks;
+mod definition_pieces;
 mod dispatch;
 mod doc_identity;
 mod encryption;
@@ -471,7 +472,7 @@ impl DbMergeHandler {
     /// Merge for the caller a backup import runs as: every merge checks in
     /// its own transaction that `caller` may still import, so a revoked
     /// `backup-import` stops the import before it commits a document.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "car-backup")))]
     pub(crate) fn with_import_caller(&self, caller: Arc<defra_core::RequestContext>) -> Self {
         let mut handler = self.clone();
         handler.import_caller = Some(caller);
