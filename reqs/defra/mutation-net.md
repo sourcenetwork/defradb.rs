@@ -290,6 +290,13 @@ A disconnect does not revoke the peer. Disconnecting before or after an operator
 
 A node's pinc identity is Ed25519 plus ML-DSA-65, and neither half alone authenticates it: a peer signature whose Ed25519 or ML-DSA-65 half does not verify is refused through DefraDB's signed-sender verification. Its peer ID is pinc's tagged hybrid node ID, `04.` followed by 64 lowercase hex digits. Two hybrid-identity nodes connect and replicate a document. An existing 32-byte Ed25519 peer seed is migrated deterministically to the hybrid seed on every start, so the same store keeps the same identity from one start to the next. The first start on this release changes the node's peer ID from the legacy 64-hex Ed25519 ID to the `04.` hybrid ID, so peer IDs stored in replica configuration, allowlists and hub tickets must be updated once. A hybrid node accepts an older node's Ed25519 origins and signed senders that still identify themselves by the legacy key; an older node cannot verify a hybrid node's tagged signatures or origins, so mixed-version connectivity is one-way during the upgrade. A relayed hybrid origin must carry `SourcePublicKey`, because the tagged node ID is a digest rather than the public key.
 
+# `defra.net.peers.pinc_no_early_data`: No application data before a pinc peer answers
+
+- **Parents:** ["go.net.peers"]
+- **Scenarios:** ["defra_pinc::tests::redial::a_resumed_connection_does_not_write_application_data_before_the_peer_answers"]
+
+A DefraDB node sends no application stream or datagram on a pinc connection until the peer has answered the handshake, including a resumed connection whose prior access and ticket pinc still holds. Opening a stream to a peer that stopped therefore fails before any request is written, and the peer is not counted as connected.
+
 # `defra.net.peers.pinc_address`: Peer addresses are pinc addresses, not multiaddrs
 
 - **Parents:** ["go.net.peers"]
@@ -557,6 +564,13 @@ A node holding none of a document with 31 updates hears of five new heads of it 
 `SyncDocuments` on a node, asking one peer over pinc for six documents the node lacks, returns only after all six have merged: a query on the node right after the call returns all six. A merge reported more than once does not stand in for another document, and once every asked document has merged the call does not wait for more reports. A composite terminally refused without being applied is not reported as merged, so it cannot complete the sync early.
 
 The wait is per document, not per head, and in that it differs from Go. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync returns once each asked document has merged at least one head, so when two peers hold different heads of one document it can return after the first merges, with the second still on its way. A sync that ends on its timeout returns `Ok` with documents still missing, as before.
+
+# `defra.net.sync.documents_remerge_collection`: A DocSync re-merge names the stable collection
+
+- **Parents:** ["defra.net.sync.documents_complete"]
+- **Scenarios:** ["net::sync::remerge_collection::schema_patch_remerge_with_complete_dags", "net::sync::remerge_collection::schema_patch_remerge_with_incomplete_dags"]
+
+When a DocSync reply names a head the node already holds but has not merged, the re-merge carries the stable collection ID, not the schema version ID stored in the block. Heads produced before and after a schema patch of the same collection both re-merge under that one stable ID, while a head of another collection keeps its own ID. This holds whether the DAG is complete locally or missing blocks must first be fetched. A version-lookup storage error holds back that head, which is retried rather than dropped, and does not prevent fetching unrelated heads or requesting the next page. Empty versions and placeholder definitions do not supply a stable identity; a cached real definition needs no storage lookup.
 
 # `defra.net.sync.documents_already_held`: A document already held does not hold up a sync
 
