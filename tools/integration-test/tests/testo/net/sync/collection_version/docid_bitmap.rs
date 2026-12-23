@@ -155,6 +155,16 @@ fn a_synced_new_root_starts_without_the_docid_bitmap() {
             collection_name: Some("User".into()),
             filtered: true,
             expected_data: json!({
+                "collections": [m::object(json!({ "DocIDBitmap": true }))],
+            }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("User".into()),
+            filtered: true,
+            expected_data: json!({
                 "collections": [m::not(m::object(json!({ "DocIDBitmap": true })))],
             }),
             common: on("db1"),
