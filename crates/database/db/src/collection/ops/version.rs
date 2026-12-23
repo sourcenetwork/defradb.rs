@@ -137,6 +137,8 @@ impl crate::database::DB {
     ) -> Result<()> {
         let inputs = PreparedInputMemo::default();
         let version_id_owned = version_id.to_owned();
+        // An activation may rewrite chunks, and those are announced.
+        self.room_to_announce().await;
         loop {
             let db = Arc::clone(self);
             let context_for_attempt = context.clone();

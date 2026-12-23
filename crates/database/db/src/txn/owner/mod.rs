@@ -39,6 +39,7 @@ use workers::Target;
 use workers::{Pool, Submit};
 
 use actor::Message;
+pub(crate) use table::Hold;
 use table::{Entry, Table};
 
 use crate::txn::fence::{CommitFences, CommitToken, Fence, Landing};
@@ -500,6 +501,7 @@ where
             let (mailbox, inbox) = unbounded();
             let idle = Arc::new(ArrayQueue::new(1));
             let status = Arc::new(AtomicU8::new(Outcome::Open as u8));
+            let holds = Arc::default();
             let outcome = OutcomeRecord {
                 status: Arc::clone(&status),
                 owner: key.clone(),
@@ -517,11 +519,20 @@ where
                     idle: Arc::clone(&idle),
                     key,
                     ending: false,
+                    holds: Arc::clone(&holds),
                 },
             );
             tables.outcomes[worker].insert(id, outcome);
             drop(tables);
-            if let Err(error) = start(actor::own(idle, id, worker, inbox, shared.clone(), status)) {
+            if let Err(error) = start(actor::own(
+                idle,
+                id,
+                worker,
+                inbox,
+                shared.clone(),
+                status,
+                holds,
+            )) {
                 if let Some(tables) = shared.upgrade() {
                     tables.tables[worker].take(id);
                     tables.outcomes[worker].remove(id);
@@ -802,7 +813,14 @@ where
         self.table(id).abandon(id);
     }
 
-    /// Ends every transaction no request has used for at least `max_idle`,
+    /// Keeps the idle sweep from ending transaction `id` until the hold is
+    /// dropped: its caller's commit waits before it reaches the owner. None
+    /// when the transaction is gone or is another caller's.
+    pub(crate) fn hold(&self, id: TxnId, key: &K) -> Option<Hold> {
+        self.table(id).hold(id, key)
+    }
+
+    /// Ends every transaction nothing holds and no request has used for at least `max_idle`,
     /// each after the requests queued before this sweep reached it, and says
     /// how many ended.
     pub(crate) async fn expire_idle(&self, max_idle: Duration) -> Result<usize, Unavailable> {
@@ -999,6 +1017,7 @@ where
     let idle = Arc::new(ArrayQueue::new(1));
     // The slot is new and holds one: the push cannot find it full.
     let _ = idle.push(txn);
+    let holds = Arc::default();
     tables.tables[worker].insert(
         id,
         Entry {
@@ -1006,12 +1025,23 @@ where
             idle: Arc::clone(&idle),
             key,
             ending: true,
+            holds: Arc::clone(&holds),
         },
     );
     let status = tables.outcomes[worker]
         .cell(id)
         .unwrap_or_else(|| Arc::new(AtomicU8::new(Outcome::Open as u8)));
-    if start(actor::own(idle, id, worker, inbox, shared.clone(), status)).is_err() {
+    if start(actor::own(
+        idle,
+        id,
+        worker,
+        inbox,
+        shared.clone(),
+        status,
+        holds,
+    ))
+    .is_err()
+    {
         tables.tables[worker].take(id);
     }
 }

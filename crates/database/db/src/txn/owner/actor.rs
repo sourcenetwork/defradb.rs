@@ -13,6 +13,7 @@
 //! discard takes the entry out of the table before it is queued, so a
 //! request either is queued before the end or finds nothing.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -59,8 +60,8 @@ pub(super) enum Message<T> {
     },
     /// The caller let go of the transaction without finishing it.
     Abandon,
-    /// End the transaction if no request has finished for at least
-    /// this long; the reply says whether it ended.
+    /// End the transaction if nothing holds it and no request has finished
+    /// for at least this long; the reply says whether it ended.
     Expire {
         max_idle: Duration,
         reply: Option<UnboundedSender<bool>>,
@@ -88,6 +89,7 @@ pub(super) async fn own<T, K>(
     mailbox: UnboundedReceiver<Message<T>>,
     shared: Weak<Shared<T, K>>,
     _status: Arc<std::sync::atomic::AtomicU8>,
+    holds: Arc<AtomicUsize>,
 ) where
     T: MaybeSend + 'static,
     K: Clone + PartialEq + Send + Sync + 'static,
@@ -144,7 +146,9 @@ pub(super) async fn own<T, K>(
                 break;
             }
             Message::Expire { max_idle, reply } => {
-                let stale = expired(active, Instant::now(), max_idle);
+                // A held one has a commit waiting on its caller's side (#4804).
+                let stale =
+                    holds.load(Ordering::SeqCst) == 0 && expired(active, Instant::now(), max_idle);
                 if let Some(reply) = reply {
                     let _ = reply.try_send(stale);
                 }

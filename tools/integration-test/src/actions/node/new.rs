@@ -57,6 +57,15 @@ pub struct ReplayPacing {
     pub rate: f64,
 }
 
+/// How many bytes of saved writes' announcements a Rust node lets wait, and
+/// how long nothing may be published before it drops those that find no room.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnounceBacklog {
+    pub pending_bytes: usize,
+    pub wait_deadline_millis: u64,
+}
+
 /// The collection whose replicated merges a node's merge validator holds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -193,6 +202,9 @@ pub struct NewNode {
     /// A Rust node with the given admission limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<Box<AdmissionSpec>>,
+    /// A Rust node with the given bounds on its waiting announcements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announce_backlog: Option<AnnounceBacklog>,
     /// A Rust node that paces its initial replays as given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_pacing: Option<ReplayPacing>,
@@ -367,6 +379,7 @@ impl Op for NewNode {
         probe.network = false;
         probe.database_dir = None;
         probe.admission = None;
+        probe.announce_backlog = None;
         probe.replay_pacing = None;
         probe.refuse_reads = None;
         probe.genesis_read_access = None;
@@ -594,6 +607,7 @@ impl Op for NewNode {
             without_hub: self.without_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.as_deref().cloned(),
+            announce_backlog: self.announce_backlog,
             replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
             genesis_read_access: self.genesis_read_access.as_deref().cloned(),

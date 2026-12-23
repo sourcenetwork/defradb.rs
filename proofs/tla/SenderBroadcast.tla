@@ -1,42 +1,58 @@
 ---- MODULE SenderBroadcast ----
-\* The story: our node commits writes, and each committed write (a batch, a
-\* create, an update, a delete) must announce its heads over gossip so peers
-\* that follow its collection hear about it. Gossip has no retry, and a peer
-\* that only follows gossip holds no durable marker on our node, so an
-\* announcement our node never sends is never sent at all.
+\* The story: our node saves writes, and each saved write (a batch, a create,
+\* an update, a delete) must announce its heads over gossip so peers that
+\* follow its collection hear about it. Gossip has no retry, and a peer that
+\* only follows gossip holds no durable marker on our node, so an announcement
+\* our node never sends is never sent at all.
 \*
 \* An announcement first waits out a short coalescing window (a newer head of
-\* the same document may replace it), then publishes. Two bounds hold the
-\* work in: a byte budget for all announcements waiting to publish (the
-\* pending set), and a few publish slots.
+\* the same document may replace it), then takes one of a few publish slots,
+\* is signed, and is published. Signing is slow (about a millisecond with the
+\* hybrid identity), so writes can be saved faster than they are announced.
+\* The announcements waiting to be published are the pending set, and it has
+\* a byte budget.
 \*
-\* Who acts: the writers committing, a committed write taking room in the
-\* pending set, the coalescing window ending, an announcement taking a
-\* publish slot, a publish finishing, and the deadline passing on a write
-\* still waiting for room or for a slot.
+\* Who acts: a client asking for a write, the write waiting for room and then
+\* being saved, the client's query timeout passing, the coalescing window
+\* ending, an announcement taking a slot, being signed and being published,
+\* the network getting stuck and recovering, and our node noticing that
+\* nothing was published for a whole deadline.
 \*
-\* What must never happen: a committed write's announcement is forgotten
-\* (neither pending, nor published, nor reported to the application as
-\* dropped); the pending set grows past its budget; a publish slot is held
-\* through a coalescing window, which is what capped gossip near 128 writes
-\* a second; the task handles our node keeps for this work grow with the
-\* writes waiting, so every new task scans them all (#1099).
-\* What must always happen: every committed write is published, or reported.
+\* What must never happen: a client is told its write failed although it was
+\* saved (#4804); a saved write's announcement is forgotten (neither pending,
+\* nor published, nor reported to the application as dropped); an
+\* announcement is dropped although publishing works, just because many are
+\* ahead of it (#4804); the pending set grows past its budget by more than
+\* the writes running at once; more announcements are signed than can be
+\* published at once, which is how one lane spent 80 seconds signing 72,000
+\* of them and published almost none; a publish slot is held through a
+\* coalescing window, which capped gossip near 128 writes a second; the task
+\* handles our node keeps for this work grow with the writes waiting, so
+\* every new task scans them all (#1099).
+\* What must always happen: every write asked for ends refused before it was
+\* saved, published, or reported.
 \*
-\* The fix (#2489, #3940): a committed write waits for room in the pending set,
-\* the window runs without a slot, and the slot is taken only for the publish.
-\* Each wait has a deadline; when it passes, or when the publish itself fails
-\* (for example topics full, transport error, or partial topic failure), the
-\* announcement is dropped, counted and reported as the node event
-\* `p2p-broadcast-dropped`. Every announcement with room runs on one lane task,
-\* never a task of its own.
+\* The rules: a write waits for room in the pending set before it is saved,
+\* and nothing about its announcement waits on the client's time after that
+\* (#4804). The window runs without a slot, and the slot is held only to sign
+\* and publish. An announcement is dropped only when nothing was published
+\* for a whole deadline, or when its own publish fails (#3940: topics full, a
+\* transport error, one topic of two); it is then counted and reported as the
+\* node event `p2p-broadcast-dropped`. Every announcement runs on one lane task, never a
+\* task of its own, and is signed off that lane.
 \*
 \* Code it models:
-\*   crates/database/p2p/src/sync/coordinator/mod.rs  spawn_non_authoritative_broadcast_task, spawn_non_authoritative_broadcast_task_boxed  (wait for room, deadline)
-\*   crates/database/p2p/src/sync/coordinator/broadcast_room.rs  BroadcastRoom::reserve  (the pending set's byte budget)
-\*   crates/database/p2p/src/sync/coordinator/broadcast_room.rs  BroadcastRoom::run, Work, lane  (the one lane task, holding the room permit on Work)
-\*   crates/database/p2p/src/sync/coordinator/broadcast.rs  broadcast_local_update_with_creator  (the slot after the window)
-\*   crates/database/p2p/src/sync/coordinator/mod.rs  publish_slot, acquire_non_authoritative_broadcast_slot  (the publish slots)
+\*   crates/database/p2p/src/sync/coordinator/mod.rs  room_to_announce  (the wait for room before the write is saved)
+\*   crates/database/db/src/merge/broadcast_mutator/mod.rs  create_as, create_many_as, update_as, update_if_unchanged_as, delete_as  (which wait first)
+\*   crates/database/db/src/merge/broadcast_mutator/batch.rs  run, commit  (which wait first)
+\*   crates/database/db/src/txn/registry/lifecycle.rs  gated_unless_kept  (an explicit transaction commit waits first, on its caller side)
+\*   crates/database/db/src/definition/patch/mod.rs  patch_collection, and collection/ops/version.rs  set_active_collection_version_as, and backup/car_import/state.rs  activate_unserved  (which may rewrite chunks, and wait first)
+\*   crates/database/db/src/merge/merge_handler/  composite.rs, collection.rs, batch.rs, dispatch.rs  (a merge that replaces a late chunk: it waits between attempts, never inside its transaction, so its first attempt may pass the budget)
+\*   crates/database/p2p/src/sync/coordinator/broadcast_room.rs  BroadcastRoom::wait_for_room, BroadcastRoom::take, BroadcastRoom::progressed  (the pending set's byte budget, and the notice that publishing is stuck)
+\*   crates/database/p2p/src/sync/coordinator/mod.rs  spawn_non_authoritative_broadcast_task  (taking room, once saved)
+\*   crates/database/p2p/src/sync/coordinator/broadcast_room.rs  BroadcastRoom::run, Work, lane  (the one lane task, holding the room on Work)
+\*   crates/database/p2p/src/sync/coordinator/broadcast.rs  broadcast_local_update_with_creator, publish_signed  (the slot after the window, then the signature, then the publish)
+\*   crates/database/p2p/src/sync/coordinator/mod.rs  publish_slot  (the publish slots, given up only when nothing is published)
 \*   crates/database/db/src/merge/broadcast_mutator/broadcast.rs  spawn_gossip_or_report, broadcast_with_creator  (the reports)
 \* Room counts announcements here; the code counts their bytes, which the
 \* same bound covers.
@@ -64,47 +80,68 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-  Writes,           \* the writes our node commits, each announced once
-  Room,             \* how many announcements the pending set holds
+  Writes,           \* the writes clients ask for, each announced once
+  Room,             \* how many announcements fill the pending set
   Slots,            \* how many publishes may run at once
-  Shed,             \* TRUE: a full pending set drops the work at once (main)
-  ReportExpiry,     \* TRUE: a wait that passes its deadline is reported
-  ReportPublishFailure, \* TRUE: a failed publish is reported as p2p-broadcast-dropped
+  Running,          \* how many writes our node runs at once
+  WaitBeforeSave,   \* TRUE: a write waits for room before it is saved
+  DropWhenStuck,    \* TRUE: only a stuck network drops; FALSE: a long wait does
+  SignWithSlot,     \* TRUE: an announcement is signed once it holds a slot
+  Shed,             \* TRUE: a full pending set drops the work at once
+  ReportExpiry,     \* TRUE: an announcement given up on is reported
+  ReportPublishFailure, \* TRUE: a publish that fails is reported
   SlotAfterWindow,  \* TRUE: the slot is taken after the window, not before
   BoundRoom,        \* TRUE: a write waits for room in the pending set
   OneLane           \* TRUE: pending work runs on one lane task, not one task each
 
-\* There is something to commit.
+\* There is something to write.
 ASSUME Writes # {}
-\* The pending set and the slots each hold at least one.
-ASSUME Room \in Nat /\ Room >= 1 /\ Slots \in Nat /\ Slots >= 1
-\* The six guards are each on or off.
-ASSUME {Shed, ReportExpiry, ReportPublishFailure, SlotAfterWindow, BoundRoom, OneLane} \subseteq BOOLEAN
+\* The pending set and the slots each hold at least one, and a write can run.
+ASSUME Room \in Nat /\ Room >= 1 /\ Slots \in Nat /\ Slots >= 1 /\ Running \in Nat /\ Running >= 1
+\* The guards are each on or off.
+ASSUME {WaitBeforeSave, DropWhenStuck, SignWithSlot, Shed, ReportExpiry,
+        ReportPublishFailure, SlotAfterWindow, BoundRoom, OneLane} \subseteq BOOLEAN
 
-\* Where one write's announcement is.
+\* Where one write is.
 Phases == {
-  "none",         \* not committed yet
-  "roomwait",     \* committed, waiting for room in the pending set
+  "none",         \* not asked for yet
+  "roomwait",     \* asked for, not saved, waiting for room in the pending set
+  "saving",       \* it passed the wait and is being saved
+  "savedwait",    \* saved, and its client still waits for room (the bug)
   "window",       \* pending, in its coalescing window, holding no slot
   "slotwait",     \* pending, its window over, waiting for a slot
+  "signedwait",   \* pending, already signed, waiting for a slot (the bug)
   "slotwindow",   \* pending, holding a slot through its window (the bug)
-  "publishing",   \* pending, holding a slot, publishing
+  "signing",      \* pending, holding a slot, being signed
+  "publishing",   \* pending, signed, holding a slot, publishing
   "published",    \* announced over gossip
-  "reported",     \* dropped past a deadline or failed to publish, reported as a node event
-  "lost"          \* dropped and never reported
+  "reported",     \* dropped, and reported as a node event
+  "failed",       \* its publish failed, and that is reported as a node event
+  "lost",         \* saved, its announcement dropped and never reported
+  "refused"       \* its client's query timed out and it was not saved
 }
 
 VARIABLES
-  phase  \* [Writes -> Phases] where each write's announcement is
+  phase,    \* [Writes -> Phases] where each write is
+  told,     \* [Writes -> {"nothing", "saved", "failed"}] what its client heard
+  network,  \* "fresh", "stuck" or "recovered": it gets stuck at most once
+  noticed   \* TRUE: nothing was published for a whole deadline, and we know it
 
 \* Every variable, for stuttering steps.
-vars == <<phase>>
+vars == <<phase, told, network, noticed>>
 
 \* The writes whose announcement takes room in the pending set.
-Pending == {w \in Writes : phase[w] \in {"window", "slotwait", "slotwindow", "publishing"}}
+Pending == {w \in Writes :
+  phase[w] \in {"window", "slotwait", "signedwait", "slotwindow", "signing", "publishing"}}
 
 \* The writes whose announcement holds a publish slot.
-Slotted == {w \in Writes : phase[w] \in {"slotwindow", "publishing"}}
+Slotted == {w \in Writes : phase[w] \in {"slotwindow", "signing", "publishing"}}
+
+\* The announcements that are signed, or being signed, and not published yet.
+Signed == {w \in Writes : phase[w] \in {"signedwait", "signing", "publishing"}}
+
+\* The writes our node is running right now.
+Active == {w \in Writes : phase[w] \in {"roomwait", "saving", "savedwait"}}
 
 \* The pending set has no room left.
 RoomFull == Cardinality(Pending) >= Room
@@ -116,153 +153,284 @@ SlotsFull == Cardinality(Slotted) >= Slots
 \* per pending write when each runs as its own task.
 Tasks == IF OneLane THEN 1 ELSE Cardinality(Pending)
 
-\* What a wait that passed its deadline becomes.
-Expired == IF ReportExpiry THEN "reported" ELSE "lost"
+\* What an announcement our node gives up on becomes.
+GivenUp == IF ReportExpiry THEN "reported" ELSE "lost"
 
-\* What a publish that fails becomes.
-PublishFailed == IF ReportPublishFailure THEN "reported" ELSE "lost"
+\* What an announcement whose publish fails becomes.
+PublishFailed == IF ReportPublishFailure THEN "failed" ELSE "lost"
 
-\* Each write is in one known phase.
-TypeOK == phase \in [Writes -> Phases]
+\* Where an announcement with room starts: its window with no slot, or, with
+\* the slot taken too early, its window holding one.
+Started == IF SlotAfterWindow THEN "window" ELSE "slotwindow"
 
-\* Nothing has been committed.
-Init == phase = [w \in Writes |-> "none"]
+\* May our node give up on an announcement that waits? The rule: only once it
+\* noticed that nothing gets published. The bug: any long wait is enough.
+MayGiveUp == ~DropWhenStuck \/ noticed
 
-\* A writer commits write w; its announcement waits for room.
-Commit(w) ==
-  \* The write was not committed before.
+\* Every variable holds a value it may hold.
+TypeOK ==
+  \* Each write is in one known phase.
+  /\ phase \in [Writes -> Phases]
+  \* Each client heard nothing yet, a success or a failure.
+  /\ told \in [Writes -> {"nothing", "saved", "failed"}]
+  \* The network is in one known state.
+  /\ network \in {"fresh", "stuck", "recovered"}
+  \* The notice is there or not.
+  /\ noticed \in BOOLEAN
+
+\* Nothing was asked for, and the network works.
+Init ==
+  \* No write yet.
+  /\ phase = [w \in Writes |-> "none"]
+  \* No client heard anything.
+  /\ told = [w \in Writes |-> "nothing"]
+  \* The network never got stuck.
+  /\ network = "fresh"
+  \* So there is nothing to notice.
+  /\ noticed = FALSE
+
+\* Write w moves to phase p, and nothing else changes.
+Move(w, p) ==
+  \* Its phase changes.
+  /\ phase' = [phase EXCEPT ![w] = p]
+  \* No client hears anything, and the network is as it was.
+  /\ UNCHANGED <<told, network, noticed>>
+
+\* A client asks for write w. The rule makes it wait for room first; the bug
+\* saves it at once and makes its client wait afterwards.
+Ask(w) ==
+  \* It was not asked for before.
   /\ phase[w] = "none"
-  \* Now it waits for room.
-  /\ phase' = [phase EXCEPT ![w] = "roomwait"]
+  \* Our node has a worker free for it.
+  /\ Cardinality(Active) < Running
+  \* Wait first, or save first.
+  /\ Move(w, IF WaitBeforeSave THEN "roomwait" ELSE "savedwait")
 
-\* A waiting announcement takes room and starts its coalescing window. The
-\* fix waits while the set is full; without the bound it never waits.
-Reserve(w) ==
-  \* It waits for room.
+\* A waiting write finds room, or finds that nothing gets published and so
+\* that waiting is no use: it goes on to be saved.
+PassWait(w) ==
+  \* It waits for room, unsaved.
   /\ phase[w] = "roomwait"
-  \* There is room, or nothing bounds the set.
-  /\ (~BoundRoom \/ ~RoomFull)
-  \* The fix starts the window holding no slot; the bug takes a slot first.
-  /\ IF SlotAfterWindow
-       \* Into the window with no slot.
-       THEN phase' = [phase EXCEPT ![w] = "window"]
-       \* A slot first, so it must be free.
-       ELSE /\ ~SlotsFull
-            \* Through the window holding the slot.
-            /\ phase' = [phase EXCEPT ![w] = "slotwindow"]
+  \* There is room, nothing bounds the set, or publishing is stuck.
+  /\ (~BoundRoom \/ ~RoomFull \/ noticed)
+  \* It is being saved.
+  /\ Move(w, "saving")
 
-\* The bug on main: an announcement that finds the pool full is dropped at
-\* once, with no wait and no report.
-ShedFull(w) ==
-  \* Only the shedding code does this.
-  /\ Shed
-  \* It waits for room.
-  /\ phase[w] = "roomwait"
-  \* The pending set is full.
-  /\ RoomFull
-  \* It is gone, and nobody is told.
-  /\ phase' = [phase EXCEPT ![w] = "lost"]
+\* Write w is saved, and its client is told so. Its announcement takes room
+\* at once, even a little past the budget; only when the set is full and
+\* publishing is stuck is it given up.
+Save(w) ==
+  \* It is being saved.
+  /\ phase[w] = "saving"
+  \* A slot taken too early must be free.
+  /\ (SlotAfterWindow \/ ~SlotsFull)
+  \* The shedding variant drops it in silence when the set is full; the rule
+  \* gives it up only when publishing is stuck too.
+  /\ phase' = [phase EXCEPT ![w] =
+       IF RoomFull /\ Shed THEN "lost"
+       ELSE IF RoomFull /\ noticed THEN GivenUp
+       ELSE Started]
+  \* Its client hears that it was saved.
+  /\ told' = [told EXCEPT ![w] = "saved"]
+  \* The network is as it was.
+  /\ UNCHANGED <<network, noticed>>
 
-\* The deadline passes while an announcement still waits on a full set.
-ExpireRoom(w) ==
-  \* The shedding code never waits, so it has no deadline.
-  /\ ~Shed
-  \* It waits for room.
-  /\ phase[w] = "roomwait"
-  \* The set is still full.
-  /\ RoomFull
-  \* It stops waiting: reported by the fix, forgotten by the broken variant.
-  /\ phase' = [phase EXCEPT ![w] = Expired]
+\* The bug: a write already saved gets its room, and only now does its client
+\* hear about it.
+LateRoom(w) ==
+  \* It was saved and its client still waits.
+  /\ phase[w] = "savedwait"
+  \* There is room.
+  /\ ~RoomFull
+  \* Its announcement starts.
+  /\ phase' = [phase EXCEPT ![w] = Started]
+  \* Its client hears that it was saved.
+  /\ told' = [told EXCEPT ![w] = "saved"]
+  \* The network is as it was.
+  /\ UNCHANGED <<network, noticed>>
 
-\* The coalescing window ends; the announcement now needs a slot.
+\* The client's query timeout passes while its write still runs. A write not
+\* saved yet is never saved. One saved already stays saved, but its client
+\* hears a failure, and its announcement goes with the abandoned request.
+QueryTimeout(w) ==
+  \* The write still runs.
+  /\ phase[w] \in {"roomwait", "saving", "savedwait"}
+  \* Unsaved, it is refused; saved, its announcement is forgotten.
+  /\ phase' = [phase EXCEPT ![w] = IF phase[w] = "savedwait" THEN "lost" ELSE "refused"]
+  \* Its client hears that it failed.
+  /\ told' = [told EXCEPT ![w] = "failed"]
+  \* The network is as it was.
+  /\ UNCHANGED <<network, noticed>>
+
+\* The coalescing window ends; the announcement now needs a slot. The bug
+\* signs it here, however many are signed and waiting already.
 EndWindow(w) ==
   \* It is in its window without a slot.
   /\ phase[w] = "window"
-  \* It waits for a slot.
-  /\ phase' = [phase EXCEPT ![w] = "slotwait"]
+  \* It waits for a slot, unsigned or signed.
+  /\ Move(w, IF SignWithSlot THEN "slotwait" ELSE "signedwait")
 
 \* The window ends for an announcement that already holds a slot (the bug).
 EndSlotWindow(w) ==
   \* It holds a slot through its window.
   /\ phase[w] = "slotwindow"
-  \* It publishes.
-  /\ phase' = [phase EXCEPT ![w] = "publishing"]
+  \* It is signed next.
+  /\ Move(w, "signing")
 
 \* An announcement whose window ended takes a free slot.
 AcquireSlot(w) ==
   \* It waits for a slot.
-  /\ phase[w] = "slotwait"
+  /\ phase[w] \in {"slotwait", "signedwait"}
   \* A slot is free.
   /\ ~SlotsFull
-  \* It publishes.
-  /\ phase' = [phase EXCEPT ![w] = "publishing"]
+  \* It is signed next, unless it was already.
+  /\ Move(w, IF phase[w] = "slotwait" THEN "signing" ELSE "publishing")
 
-\* The deadline passes while an announcement still waits for a slot.
+\* An announcement holding a slot is signed.
+Sign(w) ==
+  \* It is being signed.
+  /\ phase[w] = "signing"
+  \* It publishes.
+  /\ Move(w, "publishing")
+
+\* Our node gives up on an announcement that waits for a slot.
 ExpireSlot(w) ==
   \* It waits for a slot.
-  /\ phase[w] = "slotwait"
+  /\ phase[w] \in {"slotwait", "signedwait"}
   \* Every slot is still taken.
   /\ SlotsFull
-  \* It stops waiting: reported by the fix, forgotten by the broken variant.
-  /\ phase' = [phase EXCEPT ![w] = Expired]
+  \* The rule allows giving up now.
+  /\ MayGiveUp
+  \* It is reported, or forgotten by the broken variant.
+  /\ Move(w, GivenUp)
 
-\* A publish finishes; its slot and its room free.
+\* A publish finishes; its slot and its room free, and our node knows again
+\* that publishing works.
 Publish(w) ==
   \* It is publishing.
   /\ phase[w] = "publishing"
+  \* A stuck network finishes nothing.
+  /\ network # "stuck"
   \* Its announcement went out.
   /\ phase' = [phase EXCEPT ![w] = "published"]
+  \* Something was published, so the notice goes.
+  /\ noticed' = FALSE
+  \* No client waits for this, and the network is as it was.
+  /\ UNCHANGED <<told, network>>
 
-\* A publish fails (topics full, transport error, or partial topic failure);
-\* its slot and room free, and the fix reports p2p-broadcast-dropped.
+\* A publish fails (topics full, a transport error, one topic of two); its slot
+\* and its room free. It finished, so our node knows that publishing moves on.
 FailPublish(w) ==
   \* It is publishing.
   /\ phase[w] = "publishing"
-  \* It did not go out: reported by the fix, forgotten by the broken variant.
+  \* It did not go out: reported, or forgotten by the broken variant.
   /\ phase' = [phase EXCEPT ![w] = PublishFailed]
+  \* A publish finished, so the notice goes.
+  /\ noticed' = FALSE
+  \* No client waits for this, and the network is as it was.
+  /\ UNCHANGED <<told, network>>
 
-\* Every write committed and settled: the run is over.
+\* The network gets stuck: no publish finishes any more.
+GetStuck ==
+  \* It happens once at most.
+  /\ network = "fresh"
+  \* Now it is stuck.
+  /\ network' = "stuck"
+  \* Nothing else changes.
+  /\ UNCHANGED <<phase, told, noticed>>
+
+\* The network works again.
+Recover ==
+  \* It was stuck.
+  /\ network = "stuck"
+  \* Now it is not.
+  /\ network' = "recovered"
+  \* Nothing else changes.
+  /\ UNCHANGED <<phase, told, noticed>>
+
+\* A whole deadline passed with announcements waiting and none published:
+\* our node notices that publishing is stuck. With the network working,
+\* publishes keep finishing, so no such deadline passes.
+Notice ==
+  \* It did not know yet.
+  /\ ~noticed
+  \* Nothing gets published.
+  /\ network = "stuck"
+  \* And something waits to be.
+  /\ Pending # {}
+  \* Now it knows.
+  /\ noticed' = TRUE
+  \* Nothing else changes.
+  /\ UNCHANGED <<phase, told, network>>
+
+\* Every write settled: the run is over.
 Done ==
-  \* No write is uncommitted or in flight.
-  /\ \A w \in Writes : phase[w] \in {"published", "reported", "lost"}
+  \* No write is still to come or in flight.
+  /\ \A w \in Writes : phase[w] \in {"published", "reported", "failed", "lost", "refused"}
   \* And it stays that way.
   /\ UNCHANGED vars
 
 \* One step: some actor acts, or the run is over.
 Next ==
-  \* A commit, a reservation, a shed, a deadline, a window ending, a slot, a publish or a publish failure.
+  \* A write's step, whichever write.
   \/ \E w \in Writes :
-       \/ Commit(w) \/ Reserve(w) \/ ShedFull(w) \/ ExpireRoom(w)
-       \/ EndWindow(w) \/ EndSlotWindow(w) \/ AcquireSlot(w) \/ ExpireSlot(w)
-       \/ Publish(w) \/ FailPublish(w)
+       \/ Ask(w) \/ PassWait(w) \/ Save(w) \/ LateRoom(w) \/ QueryTimeout(w)
+       \/ EndWindow(w) \/ EndSlotWindow(w) \/ AcquireSlot(w) \/ Sign(w)
+       \/ ExpireSlot(w) \/ Publish(w) \/ FailPublish(w)
+  \* The network's steps, and our node noticing.
+  \/ GetStuck \/ Recover \/ Notice
   \* Or the run is over.
   \/ Done
 
-\* Writers keep committing, free room and free slots get taken, windows end
-\* and publishes finish; deadlines need not pass, so they have no fairness.
+\* What keeps happening: clients ask, free room and free slots get taken,
+\* windows end, signatures and publishes finish, a stuck network recovers.
+\* No timeout and no giving up has to happen, so those have no fairness.
 Fairness ==
-  \A w \in Writes :
-    \* Each write is committed eventually.
-    /\ WF_vars(Commit(w))
-    \* A waiting announcement takes room that stays free.
-    /\ WF_vars(Reserve(w))
-    \* A coalescing window ends.
+  \* The network does not stay stuck for good.
+  /\ WF_vars(Recover)
+  \* And for every write:
+  /\ \A w \in Writes :
+    \* It is asked for once a worker stays free.
+    /\ WF_vars(Ask(w))
+    \* It passes the wait once there is room again and again.
+    /\ SF_vars(PassWait(w))
+    \* It is saved.
+    /\ SF_vars(Save(w))
+    \* The buggy order gets its room too.
+    /\ SF_vars(LateRoom(w))
+    \* Its coalescing window ends.
     /\ WF_vars(EndWindow(w))
     \* So does one held with a slot.
     /\ WF_vars(EndSlotWindow(w))
-    \* A waiting announcement takes a slot that stays free.
-    /\ WF_vars(AcquireSlot(w))
-    \* A publish finishes.
+    \* It takes a slot that frees again and again: the slots' queue is fair.
+    /\ SF_vars(AcquireSlot(w))
+    \* Its signature is made.
+    /\ WF_vars(Sign(w))
+    \* Its publish finishes.
     /\ WF_vars(Publish(w))
 
 \* The whole behaviour.
 Spec == Init /\ [][Next]_vars /\ Fairness
 
-\* Invariant: no committed write's announcement is forgotten.
+\* The writes that are saved.
+Saved == {w \in Writes : phase[w] \notin {"none", "roomwait", "saving", "refused"}}
+
+\* Invariant: a client told that its write failed has an unsaved write.
+INV_FailedMeansUnsaved == \A w \in Writes : told[w] = "failed" => w \notin Saved
+
+\* Invariant: no saved write's announcement is forgotten.
 INV_CommittedIsOwnedOrReported == \A w \in Writes : phase[w] # "lost"
 
-\* Invariant: the pending set never holds more than its budget.
-INV_PendingBounded == Cardinality(Pending) <= Room
+\* Invariant: while the network never got stuck, no announcement is given up on
+\* while it waits. One whose own publish failed is "failed", not "reported".
+INV_DropMeansStuck == \A w \in Writes : phase[w] = "reported" => network # "fresh"
+
+\* Invariant: the pending set passes its budget by less than the writes that
+\* run at once, which each found room before they were saved.
+INV_PendingBounded == Cardinality(Pending) <= Room + Running - 1
+
+\* Invariant: no more announcements are signed than can be published at once.
+INV_SignedIsPublishable == Cardinality(Signed) <= Slots
 
 \* Invariant: no announcement holds a publish slot through its window.
 INV_WindowHoldsNoSlot == \A w \in Writes : phase[w] # "slotwindow"
@@ -271,7 +439,8 @@ INV_WindowHoldsNoSlot == \A w \in Writes : phase[w] # "slotwindow"
 \* handle for them.
 INV_TasksBounded == Tasks <= 1
 
-\* Liveness: every committed write is eventually published or reported.
+\* Liveness: every write is refused before it is saved, or it is eventually
+\* published or reported.
 LIVE_AllSettled ==
-  \A w \in Writes : <>(phase[w] \in {"published", "reported"})
+  \A w \in Writes : <>(phase[w] \in {"published", "reported", "failed", "refused"})
 ====

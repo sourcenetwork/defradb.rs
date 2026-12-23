@@ -746,6 +746,8 @@ async fn activate_unserved(
         collection_id.to_owned(),
         version_id.to_owned(),
     ));
+    // An activation may rewrite chunks, and those are announced.
+    database.room_to_announce().await;
     loop {
         let (staged_caller, staged_context) = (caller.clone(), context.clone());
         let (checking, names, staged_inputs) =

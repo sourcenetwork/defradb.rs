@@ -849,29 +849,31 @@ impl SyncShutdownHandle {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// A broadcast slot, waiting for one to free while the pool is full; `None`
-    /// once `deadline` passes first, which is counted.
+    /// A broadcast slot, waiting for one to free while the pool is full. The
+    /// wait keeps its place in the slots' queue however long the queue is;
+    /// `None`, which is counted, only once no publish finished for a whole
+    /// `deadline` (#4804).
     async fn acquire_non_authoritative_broadcast_slot(
         &self,
+        room: &broadcast_room::BroadcastRoom,
         deadline: Duration,
     ) -> Option<regolith::sync::OwnedSemaphorePermit> {
-        let slots = &self.inner.non_authoritative_broadcast_slots;
-        let permit = match slots.acquire_owned(1).now_or_never() {
-            Some(permit) => permit,
-            None => match self
-                .network()
-                .timeout(deadline, slots.acquire_owned(1))
-                .await
-            {
-                Ok(permit) => permit,
-                Err(_) => {
-                    self.count_broadcast_rejected();
-                    return None;
-                }
-            },
-        };
-        self.record_broadcast_high_water();
-        Some(permit)
+        let network = self.network();
+        let mut slot = std::pin::pin!(self
+            .inner
+            .non_authoritative_broadcast_slots
+            .acquire_owned(1));
+        loop {
+            let seen = room.finished();
+            if let Ok(permit) = network.timeout(deadline, slot.as_mut()).await {
+                self.record_broadcast_high_water();
+                return Some(permit);
+            }
+            if room.stuck_since(seen) {
+                self.count_broadcast_rejected();
+                return None;
+            }
+        }
     }
 
     fn record_broadcast_high_water(&self) {
@@ -1211,11 +1213,16 @@ pub(super) struct SyncRuntime {
     /// Maximum document IDs accepted in a single DocSync request.
     pub(super) max_doc_sync_request_doc_ids: usize,
 
-    /// How long a committed write's gossip waits for room or a publish slot.
+    /// How long nothing may be published before a saved write's gossip is
+    /// given up.
     pub(super) broadcast_wait_deadline: Duration,
 
-    /// The byte budget for committed writes' gossip waiting to be published.
+    /// The byte budget for saved writes' gossip waiting to be published.
     pub(super) broadcast_room: Arc<broadcast_room::BroadcastRoom>,
+
+    /// How many announcements may be signed at once. Signing is CPU work on
+    /// the network's cores, so it leaves one of them to the network's tasks.
+    pub(super) origin_signers: Arc<regolith::sync::Semaphore>,
 
     /// Shutdown state for coordinator-owned background tasks.
     pub(super) shutdown: SyncShutdownHandle,
@@ -1758,14 +1765,27 @@ impl SyncCoordinator {
         }
     }
 
-    /// Run a committed write's gossip/artifact work on the lane, holding `bytes` of the
-    /// pending-gossip budget until it finishes. Gossip has no retry and only
-    /// replicators hold a durable marker, so a full budget makes the caller
-    /// wait for room instead of shedding the work (#2489). Its publishes take
-    /// a slot only after the coalescing window. Past the wait deadline the
-    /// work is dropped, counted and logged, and `Err` tells the caller to
-    /// report it.
-    pub async fn spawn_non_authoritative_broadcast_task<F>(
+    /// Waits until a new write's gossip finds room in the pending budget, or
+    /// until nothing was published for a whole wait deadline. A write waits
+    /// here before it is saved, so a client that stops waiting is right that
+    /// its write did not happen (#4804).
+    pub async fn room_to_announce(&self) {
+        if self.runtime.shutdown.is_shutting_down() {
+            return;
+        }
+        self.runtime
+            .broadcast_room
+            .wait_for_room(&self.network(), self.runtime.broadcast_wait_deadline)
+            .await;
+    }
+
+    /// Run a saved write's gossip/artifact work on the lane, holding `bytes` of the
+    /// pending-gossip budget until it finishes. Never waits: the write waited
+    /// in [`Self::room_to_announce`] before it was saved. Its publishes take
+    /// a slot only after the coalescing window. When the budget is full and
+    /// publishing is stuck the work is dropped, counted and logged, and `Err`
+    /// tells the caller to report it.
+    pub fn spawn_non_authoritative_broadcast_task<F>(
         &self,
         task_name: &'static str,
         bytes: usize,
@@ -1775,11 +1795,10 @@ impl SyncCoordinator {
         F: std::future::Future<Output = ()> + MaybeSend + 'static,
     {
         self.spawn_non_authoritative_broadcast_task_boxed(task_name, bytes, Box::pin(future))
-            .await
     }
 
     #[inline(never)]
-    async fn spawn_non_authoritative_broadcast_task_boxed(
+    fn spawn_non_authoritative_broadcast_task_boxed(
         &self,
         task_name: &'static str,
         bytes: usize,
@@ -1792,13 +1811,7 @@ impl SyncCoordinator {
             );
             return Ok(());
         }
-        let deadline = self.runtime.broadcast_wait_deadline;
-        let Some(room) = self
-            .runtime
-            .broadcast_room
-            .reserve(&self.network(), bytes, deadline)
-            .await
-        else {
+        let Some(room) = self.runtime.broadcast_room.take(bytes) else {
             self.runtime.shutdown.count_broadcast_rejected();
             if let Some(suppressed) = self
                 .admit_broadcast_failure_log(true, failure_gate::BROADCAST_FAILURE_SUMMARY_WINDOW)
@@ -1807,18 +1820,16 @@ impl SyncCoordinator {
                     task = task_name,
                     bytes,
                     in_use = self.runtime.broadcast_room.in_use(),
-                    deadline_ms = deadline.as_millis() as u64,
                     suppressed,
                     window_secs = failure_gate::BROADCAST_FAILURE_SUMMARY_WINDOW.as_secs(),
-                    "Pending gossip stayed full past the wait deadline; a committed write's gossip was dropped"
+                    "Pending gossip is full and nothing is being published; a saved write's gossip was dropped"
                 );
             } else {
                 tracing::debug!(
                     task = task_name,
                     bytes,
                     in_use = self.runtime.broadcast_room.in_use(),
-                    deadline_ms = deadline.as_millis() as u64,
-                    "Pending gossip stayed full past the wait deadline; a committed write's gossip was dropped (suppressed into rate-limited summary)"
+                    "Pending gossip is full and nothing is being published; a saved write's gossip was dropped (suppressed into rate-limited summary)"
                 );
             }
             return Err(crate::network::Elapsed.into());
@@ -1830,20 +1841,21 @@ impl SyncCoordinator {
     }
 
     /// A publish slot for one coalesced broadcast, waiting for one to free;
-    /// `None` past the wait deadline, which is counted and reported to the
-    /// caller's rate-limited failure summary.
+    /// `None`, which is counted and reported to the caller's rate-limited
+    /// failure summary, only when nothing was published for a whole wait
+    /// deadline.
     pub(super) async fn publish_slot(&self) -> Option<regolith::sync::OwnedSemaphorePermit> {
         let deadline = self.runtime.broadcast_wait_deadline;
         let slot = self
             .runtime
             .shutdown
-            .acquire_non_authoritative_broadcast_slot(deadline)
+            .acquire_non_authoritative_broadcast_slot(&self.runtime.broadcast_room, deadline)
             .await;
         if slot.is_none() {
             tracing::debug!(
                 limit = NON_AUTHORITATIVE_BROADCAST_TASK_LIMIT,
                 deadline_ms = deadline.as_millis() as u64,
-                "Publish slots stayed full past the wait deadline; a committed write's gossip was dropped"
+                "Nothing was published for the wait deadline; a saved write's gossip was dropped"
             );
         }
         slot
