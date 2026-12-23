@@ -327,6 +327,25 @@ pub(super) async fn release(stores: &Stores, policy_id: &str, cid: &Cid) -> Resu
         .map_err(store)
 }
 
+/// [`release`] `cid` when it waits. A delete of a key that is not there still
+/// leaves a tombstone, and the scan of what waits walks every one of them, so
+/// an operation that never waited deletes nothing. The read decides only
+/// whether to delete: a waiting entry a concurrent transaction adds for an
+/// operation held here is released by the next [`waiting`] pass.
+pub(super) async fn release_if_waiting(stores: &Stores, policy_id: &str, cid: &Cid) -> Result<()> {
+    let key = keys::waits(policy_id, cid);
+    let waits = stores
+        .systemstore
+        .get_parts(&key, &[])
+        .await
+        .map_err(store)?
+        .is_some();
+    if waits {
+        stores.systemstore.delete(&key).await.map_err(store)?;
+    }
+    Ok(())
+}
+
 /// Bind `object` to `creator`, as the document's first block does.
 pub(crate) async fn bind_creator(
     stores: &Stores,
@@ -378,6 +397,7 @@ pub(super) async fn withdraw(stores: &Stores, policy_id: &str, cid: &Cid) -> Res
         .map_err(store)?;
     let options = IterOptions::new()
         .with_prefix(keys::operations(policy_id))
+        .with_keys_only(true)
         .with_validation(true);
     let mut iter = stores.systemstore.iterator(options).await.map_err(store)?;
     while iter.next().await.map_err(store)?.is_some() {}

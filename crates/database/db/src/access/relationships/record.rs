@@ -77,7 +77,7 @@ pub(crate) async fn record(
         match place(stores, policy_id, &verified, received).await? {
             Placed::Held(held) => {
                 store::put(stores, policy_id, &verified.cid, blocks, &held, true).await?;
-                store::release(stores, policy_id, &verified.cid).await?;
+                store::release_if_waiting(stores, policy_id, &verified.cid).await?;
                 stored.push(verified.cid);
                 fresh.push(Fresh {
                     cid: verified.cid,
@@ -106,6 +106,10 @@ pub(crate) async fn record(
     loop {
         let mut released = false;
         for (cid, blocks) in store::waiting(stores, policy_id).await? {
+            if store::holds(stores, policy_id, &cid).await? {
+                store::release(stores, policy_id, &cid).await?;
+                continue;
+            }
             let verified = verify(policy_id, &blocks, None)?;
             match place(stores, policy_id, &verified, true).await? {
                 Placed::Waits => continue,

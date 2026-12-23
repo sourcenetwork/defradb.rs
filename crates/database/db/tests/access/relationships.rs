@@ -301,6 +301,39 @@ fn an_operation_waits_for_its_past_and_is_released_when_it_arrives() {
 }
 
 #[test]
+fn an_operation_given_again_with_its_past_stops_waiting() {
+    workers::block_on(async {
+        let node = node().await;
+        let doc = document(&node, 1, 1).await;
+        let d = doc.as_str();
+        let (c, created) = op(&node, 1, create(&node, d), &[]);
+        let (g, granted) = op(&node, 1, ActionBody::Grant(tuple(d, "reader", 2)), &[c]);
+        let early = node
+            .db
+            .receive_relationship_operations(&node.policy, vec![granted.clone()])
+            .await
+            .unwrap();
+        assert_eq!(early.waiting, [g]);
+
+        let late = node
+            .db
+            .receive_relationship_operations(&node.policy, vec![created, granted])
+            .await
+            .unwrap();
+        assert_eq!(late.stored, [c, g]);
+        assert!(late.waiting.is_empty());
+        assert!(node
+            .db
+            .waiting_relationship_operations_as(&RequestContext::default(), &node.policy)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(reads(&node, 2, d).await);
+    })
+    .unwrap()
+}
+
+#[test]
 fn a_refused_operation_is_kept_and_what_builds_on_it_is_judged_on_its_own() {
     workers::block_on(async {
         let node = node().await;
