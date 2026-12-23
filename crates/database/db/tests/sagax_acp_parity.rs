@@ -97,6 +97,7 @@ async fn setup_policied_db() -> (Arc<DB>, Arc<ZanzibarDocumentACP>, String, Coll
     (db, acp, policy_id, version)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn create_doc(
     db: &Arc<DB>,
     acp: &Arc<ZanzibarDocumentACP>,

@@ -103,8 +103,8 @@ resources:
             ..Default::default()
         }
         .into(),
-        // After the policy is bound, a caller it does not admit reads nothing, and
-        // the node answers nothing from a compiled or remembered plan.
+        // After the policy is bound, a caller it does not admit reads nothing even when
+        // the node compiles the newly gated plan (the old ungated plan is never reused).
         query("query { Users { name } }", 3, json!({ "Users": [] })),
         Request {
             request: Text::concat([
@@ -120,13 +120,14 @@ resources:
             ..Default::default()
         }
         .into(),
-        compiled(json!({ "enabled": true, "answered": 1 })),
-        // The owner still reads the document through the ordinary path.
+        compiled(json!({ "enabled": true, "answered": 2 })),
+        // The owner still reads the document through the gated compiled path.
         query(
             "query { Users { name } }",
             1,
             json!({ "Users": [{ "name": "Alice" }] }),
         ),
+        compiled(json!({ "enabled": true, "answered": 3 })),
     ];
     let mut case = TestCase::from_actions(actions);
     case.client_types = Some(&[ClientType::InProcess]);
