@@ -9,8 +9,9 @@ use serde_json::Value as JsonValue;
 
 use super::executor::{await_with_timeout, check_nac_scoped};
 use super::nac_scope::ScopedCheck;
-use super::turn::request_actor;
+use super::turn::{request_actor, turn_acp, Turned};
 use super::{CollectionProvider, DocFetcher, QueryRunner};
+use crate::error::QueryError;
 use crate::executor::{QueryRequest, QueryResponse, QueryResponseError};
 use crate::mapper::Select;
 use crate::sagax_bridge::remembered::{RememberedQuery, RequestView};
@@ -23,14 +24,15 @@ fn response_of(remembered: &RememberedQuery, value: JsonValue) -> QueryResponse 
 }
 
 impl QueryRunner {
-    /// `Some` when `request` ends here on `turn`, answered from `remembered`
-    /// or refused by node access control; `None` to run it the usual way.
+    /// `Some` when `request` ends here on `turn`, answered from `remembered`,
+    /// refused by node access control, or requesting a remote ACP input; `None`
+    /// to run it the usual way.
     pub(super) async fn answer_remembered(
         &self,
         turn: &mut dyn TxnTurn,
         request: &QueryRequest,
         remembered: &Arc<RememberedQuery>,
-    ) -> Option<QueryResponse> {
+    ) -> Option<Turned> {
         if request.context.collection_version().is_some()
             || request.context.transactional_authority_required()
         {
@@ -67,18 +69,60 @@ impl QueryRunner {
             )
             .await
         {
-            return Some(refusal);
+            return Some(Turned::Done(refusal));
         }
-        let value = match self.run_remembered(remembered, fetcher.as_ref()).await {
+        let access = if collection.policy.is_some() {
+            let req_runner = self.for_request(request.context.clone());
+            let bypassed = match req_runner
+                .with_decided_dac_bypass(fetcher.as_ref(), request.identity.as_ref())
+                .await
+            {
+                Ok(b) => b,
+                Err(error) => return Some(Turned::Done(QueryResponse::error(error.to_string()))),
+            };
+            let dac_bypass = bypassed
+                .as_ref()
+                .unwrap_or(&req_runner)
+                .context()
+                .dac_bypass();
+            let scoped_acp = match turn_acp(fetcher.as_ref(), self.acp.clone(), None).await {
+                Ok(p) => p,
+                Err(error) => return Some(Turned::Done(QueryResponse::error(error.to_string()))),
+            };
+            // External ACP providers (Vera) rely on statement-level `lent()` scoping and
+            // `NeedsInput` retry handling; decline on the remembered shortcut rather than
+            // triggering a wave that `Start::Text` retry would discard.
+            if !scoped_acp.supports_transactions() {
+                return None;
+            }
+            crate::sagax_bridge::access::QueryAccessContext::bind(
+                &scoped_acp,
+                request.identity.clone(),
+                dac_bypass,
+                request.context.strict_access_reads(),
+                &collection,
+                None,
+                None,
+            )
+        } else {
+            None
+        };
+        let value = match self
+            .run_remembered(remembered, fetcher.as_ref(), access)
+            .await
+        {
             Ok(Some(value)) => value,
             Ok(None) => return None,
+            Err(QueryError::NeedsInput(input)) => {
+                return Some(Turned::NeedsInput(input, txn_ctx.doc_mutator()));
+            }
             Err(error) => {
-                return Some(QueryResponse::error(QueryResponseError::from_query_error(
-                    error,
+                return Some(Turned::Done(QueryResponse::error(
+                    QueryResponseError::from_query_error(error),
                 )));
             }
         };
-        Some(response_of(remembered, value))
+        Some(Turned::Done(response_of(remembered, value)))
     }
 
     /// [`answer_remembered`](Self::answer_remembered) for a runner with no
@@ -103,6 +147,11 @@ impl QueryRunner {
         ) {
             return None;
         }
+        // External providers requiring `NeedsInput` retry loops fall through to the
+        // full embedded path where retry resolution lives.
+        if collection.policy.is_some() && !self.acp.supports_transactions() {
+            return None;
+        }
         let check = ScopedCheck::collection(
             collection.collection_id.clone(),
             NodePermission::CollectionGet,
@@ -110,7 +159,36 @@ impl QueryRunner {
         if let Some(denial) = check_nac_scoped(self, &request.identity, &check).await {
             return Some(denial);
         }
-        let value = match self.run_remembered(remembered, self.fetcher.as_ref()).await {
+        let access = if collection.policy.is_some() {
+            let req_runner = self.for_request(request.context.clone());
+            let bypassed = match req_runner
+                .with_decided_dac_bypass(self.fetcher.as_ref(), request.identity.as_ref())
+                .await
+            {
+                Ok(b) => b,
+                Err(error) => return Some(QueryResponse::error(error.to_string())),
+            };
+            let dac_bypass = bypassed
+                .as_ref()
+                .unwrap_or(&req_runner)
+                .context()
+                .dac_bypass();
+            crate::sagax_bridge::access::QueryAccessContext::bind(
+                &self.acp,
+                request.identity.clone(),
+                dac_bypass,
+                request.context.strict_access_reads(),
+                &collection,
+                self.acp_registration_projection.clone(),
+                self.retry_inputs.clone(),
+            )
+        } else {
+            None
+        };
+        let value = match self
+            .run_remembered(remembered, self.fetcher.as_ref(), access)
+            .await
+        {
             Ok(Some(value)) => value,
             Ok(None) => return None,
             Err(error) => {
@@ -150,9 +228,10 @@ impl QueryRunner {
         &self,
         remembered: &RememberedQuery,
         fetcher: &dyn DocFetcher,
+        access: Option<crate::sagax_bridge::access::QueryAccessContext>,
     ) -> crate::error::Result<Option<JsonValue>> {
         let value = match await_with_timeout(
-            crate::sagax_bridge::exec::execute_lowered(&remembered.lowered, fetcher),
+            crate::sagax_bridge::exec::execute_lowered(&remembered.lowered, fetcher, access),
             self.deadline(),
             self.deadline_pool.as_ref(),
         )

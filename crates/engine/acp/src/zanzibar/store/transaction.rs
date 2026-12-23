@@ -29,6 +29,251 @@ impl TransactionZanzibarStore {
         }
     }
 
+    /// Result of a single keys-only prefix scan over an object's tuples.
+    pub(crate) async fn has_raw_key(&self, key: &[u8]) -> Result<bool> {
+        self.has_value(key).await
+    }
+
+    /// Inspect all stored tuples on one object prefix (`/zanzibar/<policy>/rel/<resource>/<object>/`)
+    /// in a single keys-only prefix scan without JSON deserialization.
+    ///
+    /// Returns `(has_owner, matches_owner, matches_direct_grant, has_non_owner_tuple)`.
+    pub(crate) async fn scan_object_access_summary(
+        &self,
+        prefix: &[u8],
+        actor_hash: Option<&str>,
+        wildcard_hash: &str,
+        direct_grant_relations: &[String],
+    ) -> Result<(bool, bool, bool, bool)> {
+        let prefix_len = prefix.len();
+        let iter_opts = IterOptions::new()
+            .with_validation(self.validated)
+            .with_keys_only(true)
+            .with_prefix(prefix.to_vec());
+        let mut iter = self
+            .view
+            .iterator(iter_opts)
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+
+        let mut has_owner = false;
+        let mut matches_owner = false;
+        let mut matches_direct_grant = false;
+        let mut has_non_owner = false;
+
+        while let Some(kv) = iter
+            .next()
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?
+        {
+            // Key format: `/zanzibar/{policy_id}/rel/{resource}/{object_id}/{relation}/{subject_hash}`
+            // NamespaceView strips the namespace prefix, so `kv.key` starts with `prefix`.
+            let Some(tail) = kv.key.get(prefix_len..) else {
+                has_non_owner = true;
+                continue;
+            };
+            let Ok(tail_str) = std::str::from_utf8(tail) else {
+                has_non_owner = true;
+                continue;
+            };
+            let Some((relation, subject_hash)) = tail_str.split_once('/') else {
+                has_non_owner = true;
+                continue;
+            };
+            let subject_matches =
+                subject_hash == wildcard_hash || actor_hash.is_some_and(|h| h == subject_hash);
+            if relation == crate::OWNER_RELATION {
+                has_owner = true;
+                if subject_matches {
+                    matches_owner = true;
+                }
+            } else {
+                has_non_owner = true;
+                if subject_matches && direct_grant_relations.iter().any(|r| r == relation) {
+                    matches_direct_grant = true;
+                }
+            }
+        }
+        let _ = iter.close().await;
+        Ok((
+            has_owner,
+            matches_owner,
+            matches_direct_grant,
+            has_non_owner,
+        ))
+    }
+
+    /// Perform one sequential keys-only range scan over `/zanzibar/<policy>/rel/<resource>/`
+    /// to classify every registered object for an unfiltered full-collection scan.
+    ///
+    /// Returns:
+    /// - `Ok(None)` if the number of denied + complex objects exceeds `max_entries` (caller
+    ///   falls back to per-document checks with bounded memory).
+    /// - `Ok(Some(None))` if zero tuples exist under the resource prefix (every document is
+    ///   unregistered/public, without requiring policy lookup).
+    /// - `Ok(Some(Some((denied, complex))))` where any object not in `denied` or `complex`
+    ///   is guaranteed readable (public, owned, or direct-granted).
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) async fn scan_resource_visibility<T, F, Fut>(
+        &self,
+        resource_prefix: &[u8],
+        actor_hash: Option<&str>,
+        wildcard_hash: &str,
+        max_entries: usize,
+        load_fast_paths: F,
+    ) -> Result<
+        Option<
+            Option<(
+                T,
+                rapidhash::RapidHashSet<String>,
+                rapidhash::RapidHashSet<String>,
+            )>,
+        >,
+    >
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<(T, bool, bool, Vec<String>)>>,
+    {
+        use rapidhash::{HashSetExt, RapidHashSet};
+
+        let prefix_len = resource_prefix.len();
+        let iter_opts = IterOptions::new()
+            .with_validation(self.validated)
+            .with_keys_only(true)
+            .with_prefix(resource_prefix.to_vec());
+        let mut iter = self
+            .view
+            .iterator(iter_opts)
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+
+        let mut buf = Vec::with_capacity(512);
+        let mut more = iter
+            .next_page(512, 512 * 1024, &mut buf)
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+        if buf.is_empty() {
+            let _ = iter.close().await;
+            return Ok(Some(None));
+        }
+
+        // At least one tuple exists: load and validate the policy once.
+        let (loaded, owner_grants_read, unshared_denies_read, direct_grant_relations) =
+            match load_fast_paths().await {
+                Ok(fp) => fp,
+                Err(err) => {
+                    let _ = iter.close().await;
+                    return Err(err);
+                }
+            };
+
+        let mut denied = RapidHashSet::new();
+        let mut complex = RapidHashSet::new();
+        let mut cur_obj = String::new();
+        let mut has_owner = false;
+        let mut matches_owner = false;
+        let mut matches_direct_grant = false;
+        let mut has_non_owner = false;
+
+        let flush_obj = |obj: &mut String,
+                         has_owner: &mut bool,
+                         matches_owner: &mut bool,
+                         matches_direct: &mut bool,
+                         has_non_owner: &mut bool,
+                         denied: &mut RapidHashSet<String>,
+                         complex: &mut RapidHashSet<String>|
+         -> bool {
+            if !obj.is_empty() && *has_owner {
+                let allowed = (*matches_owner && owner_grants_read) || *matches_direct;
+                if !allowed {
+                    if !*matches_owner && !*has_non_owner && unshared_denies_read {
+                        denied.insert(std::mem::take(obj));
+                    } else {
+                        complex.insert(std::mem::take(obj));
+                    }
+                    if denied.len() + complex.len() > max_entries {
+                        return false;
+                    }
+                }
+            }
+            obj.clear();
+            *has_owner = false;
+            *matches_owner = false;
+            *matches_direct = false;
+            *has_non_owner = false;
+            true
+        };
+
+        loop {
+            for kv in buf.drain(..) {
+                // Key tail after `/zanzibar/{policy}/rel/{resource}/`: `{object_id}/{relation}/{subject_hash}`
+                let Some(tail) = kv.key.get(prefix_len..) else {
+                    continue;
+                };
+                let Ok(tail_str) = std::str::from_utf8(tail) else {
+                    continue;
+                };
+                let Some((obj_id, rest)) = tail_str.split_once('/') else {
+                    continue;
+                };
+                if obj_id != cur_obj {
+                    if !flush_obj(
+                        &mut cur_obj,
+                        &mut has_owner,
+                        &mut matches_owner,
+                        &mut matches_direct_grant,
+                        &mut has_non_owner,
+                        &mut denied,
+                        &mut complex,
+                    ) {
+                        let _ = iter.close().await;
+                        return Ok(None);
+                    }
+                    cur_obj.push_str(obj_id);
+                }
+                let Some((relation, subject_hash)) = rest.split_once('/') else {
+                    has_non_owner = true;
+                    continue;
+                };
+                let subject_matches =
+                    subject_hash == wildcard_hash || actor_hash.is_some_and(|h| h == subject_hash);
+                if relation == crate::OWNER_RELATION {
+                    has_owner = true;
+                    if subject_matches {
+                        matches_owner = true;
+                    }
+                } else {
+                    has_non_owner = true;
+                    if subject_matches && direct_grant_relations.iter().any(|r| r == relation) {
+                        matches_direct_grant = true;
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+            workers::yield_now().await;
+            more = iter
+                .next_page(512, 512 * 1024, &mut buf)
+                .await
+                .map_err(|e| Error::Serialization(e.to_string()))?;
+        }
+
+        let _ = iter.close().await;
+        if !flush_obj(
+            &mut cur_obj,
+            &mut has_owner,
+            &mut matches_owner,
+            &mut matches_direct_grant,
+            &mut has_non_owner,
+            &mut denied,
+            &mut complex,
+        ) {
+            return Ok(None);
+        }
+        Ok(Some(Some((loaded, denied, complex))))
+    }
+
     /// Read a point value. Unlike `get_parts` with named parts, an unvalidated
     /// read cannot make the transaction conflict.
     async fn get_value(&self, key: &[u8]) -> Result<Option<impl AsRef<[u8]>>> {

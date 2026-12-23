@@ -87,6 +87,17 @@ pub trait RawDocStream: MaybeSend {
     /// same snapshot held by this stream.
     async fn resolve_doc_ids(&mut self, short_ids: &[u64]) -> Result<Vec<Option<String>>>;
 
+    /// Open a read-authorization session bound to the exact same MVCC snapshot held
+    /// by this stream (when backed by a transactional store).
+    ///
+    /// Required on every `RawDocStream` implementation so wrapper streams cannot
+    /// silently drop the transaction's `acpstore` snapshot.
+    fn open_access_session(
+        &self,
+        acp: &Arc<dyn acp::DocumentACP>,
+        scope: &acp::ReadAccessScope,
+    ) -> Option<Box<dyn acp::ReadAccessSession>>;
+
     /// Close the stream and release any held read transaction immediately.
     async fn close(&mut self) -> Result<()>;
 }

@@ -115,3 +115,104 @@ pub async fn check_doc_read_access(
 
     Ok(true)
 }
+
+/// Open a [`crate::ReadAccessSession`] for `acp`, using its native session when
+/// implemented or falling back to [`DirectReadSession`].
+pub fn open_read_session(
+    acp: std::sync::Arc<dyn DocumentACP>,
+    scope: crate::ReadAccessScope,
+    acpstore: Option<datastore::NamespaceView>,
+) -> Box<dyn crate::ReadAccessSession> {
+    if let Some(session) = acp.open_read_session(&scope, acpstore.clone()) {
+        return session;
+    }
+    Box::new(DirectReadSession::new(acp, scope, acpstore))
+}
+
+/// Generic [`crate::ReadAccessSession`] adapter over any [`DocumentACP`].
+pub struct DirectReadSession {
+    acp: std::sync::Arc<dyn DocumentACP>,
+    scope: crate::ReadAccessScope,
+}
+
+impl DirectReadSession {
+    pub fn new(
+        acp: std::sync::Arc<dyn DocumentACP>,
+        scope: crate::ReadAccessScope,
+        acpstore: Option<datastore::NamespaceView>,
+    ) -> Self {
+        let acp = match acpstore {
+            Some(view) if scope.read_only => acp.bind_read_transaction(view).unwrap_or(acp),
+            Some(view) => acp.bind_transaction(view).unwrap_or(acp),
+            None => acp,
+        };
+        Self { acp, scope }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl crate::ReadAccessSession for DirectReadSession {
+    async fn plan(&mut self) -> crate::ReadAccessResult<crate::AccessPlan> {
+        if self.scope.identity.is_authenticated() && self.scope.dac_bypass {
+            return Ok(crate::AccessPlan::AllowAll);
+        }
+        Ok(crate::AccessPlan::FilterPages)
+    }
+
+    async fn evaluate_mask(
+        &mut self,
+        candidates: &[crate::AccessCandidate<'_>],
+        out_mask: &mut [u64],
+    ) -> crate::ReadAccessResult<()> {
+        if out_mask.len() < crate::words_for(candidates.len()) {
+            return Err(crate::ReadAccessError::Internal(
+                "access mask buffer shorter than candidate batch".into(),
+            ));
+        }
+        if self.scope.identity.is_authenticated() && self.scope.dac_bypass {
+            crate::set_all_bits(out_mask, candidates.len());
+            return Ok(());
+        }
+        crate::clear_mask(out_mask, candidates.len());
+        let checker = DirectChecker {
+            acp: self.acp.as_ref(),
+            identity: &self.scope.identity,
+        };
+        for (i, candidate) in candidates.iter().enumerate() {
+            let Some(doc_id) = candidate.doc_id else {
+                continue;
+            };
+            match check_doc_read_access(
+                &checker,
+                &self.scope.policy_id,
+                &self.scope.resource_name,
+                &self.scope.collection_id,
+                self.scope.is_branchable,
+                doc_id,
+            )
+            .await
+            {
+                Ok(true) => crate::set_bit(out_mask, i),
+                Ok(false) => {}
+                Err(err) if self.scope.strict => {
+                    return Err(crate::ReadAccessError::Unavailable {
+                        retryable: matches!(err, crate::Error::ProviderUnavailable(_)),
+                        message: err.to_string(),
+                    });
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        %doc_id,
+                        policy_id = %self.scope.policy_id,
+                        resource_name = %self.scope.resource_name,
+                        identity = %self.scope.identity,
+                        %err,
+                        "Permission check failed in DirectReadSession, denying access"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
