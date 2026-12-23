@@ -929,3 +929,37 @@ fn a_registration_owed_again_does_not_wait_for_a_grant_to_another() {
     })
     .unwrap();
 }
+
+/// The parent was parked, so no pass comes back for the child by itself.
+#[test]
+fn a_parked_registration_settled_with_others_wakes_the_drainer() {
+    workers::block_on(async {
+        for held in [false, true] {
+            let library = Library::new();
+            let mut parent = library.author("a", "other");
+            parent.state = OwedState::Refused {
+                reason: "no".into(),
+            };
+            library.record(&[parent, library.house("alice", "z")]).await;
+            if held {
+                library.chain.owners.insert("a".into(), did("alice"));
+            }
+            let policy = library.policy.id.as_str();
+            let outcomes = library
+                .gate
+                .redrive_registrations(&[
+                    crate::AcpObject::new(policy, "author", "a"),
+                    crate::AcpObject::new(policy, "house", "z"),
+                ])
+                .await;
+            assert!(outcomes.iter().all(Result::is_ok), "{outcomes:?}");
+            workers::timeout(
+                std::time::Duration::from_secs(5),
+                library.gate.staged_changes_committed(),
+            )
+            .await
+            .expect("the drainer is woken");
+        }
+    })
+    .unwrap();
+}

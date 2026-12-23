@@ -329,13 +329,7 @@ impl ExternalDocumentAcp {
         held: bool,
     ) -> std::result::Result<(), SettleError> {
         match self.registered(owed, held).await {
-            Ok(()) => {
-                // No pass was going to come back for what follows it.
-                if owed.state != OwedState::Staged {
-                    self.wake.wake_now();
-                }
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(error) => {
                 self.pending_cleanup.insert(
                     owed.key(),
@@ -425,6 +419,10 @@ impl ExternalDocumentAcp {
         let ours = !held || self.owned_by_creator(owed).await?;
         self.clear(owed, ours).await?;
         self.object_changed(&owed.policy_id, &owed.resource_name, &owed.doc_id);
+        // No pass was going to come back for what follows a parked one.
+        if owed.state != OwedState::Staged {
+            self.wake.wake_now();
+        }
         Ok(())
     }
 
