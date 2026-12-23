@@ -454,20 +454,12 @@ pub(super) fn field_kind_to_type_ref(
 
 /// Build the `Blob` object type a Blob field reads as.
 pub(super) fn build_blob_type() -> Object {
-    macro_rules! null_field {
-        ($name:expr, $ty:expr) => {
-            Field::new($name, $ty, |_| {
-                FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-            })
-        };
-    }
-
     Object::new("Blob")
         .description(d::BLOB_SCALAR)
-        .field(null_field!("hash", TypeRef::named_nn("String")).description(d::BLOB_HASH))
-        .field(null_field!("size", TypeRef::named_nn("Int")).description(d::BLOB_SIZE))
+        .field(Field::new("hash", TypeRef::named_nn("String")).description(d::BLOB_HASH))
+        .field(Field::new("size", TypeRef::named_nn("Int")).description(d::BLOB_SIZE))
         .field(
-            null_field!("bytes", TypeRef::named("String"))
+            Field::new("bytes", TypeRef::named("String"))
                 .description(d::BLOB_BYTES)
                 .argument(InputValue::new("offset", TypeRef::named("Int")))
                 .argument(InputValue::new("length", TypeRef::named("Int"))),
