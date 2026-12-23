@@ -183,7 +183,7 @@ mod tests {
             write.supersede(&document::name("name", &cid(5)));
             write.supersede_ahead(&document::name("name", &cid(6)));
             write.add(&document::name("C", &cid(7)), 2);
-            document::commit(&headstore, doc_short_id, &write)
+            document::commit(&headstore, doc_short_id, &write, None)
                 .await
                 .unwrap();
 

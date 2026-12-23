@@ -75,6 +75,9 @@ pub struct DbOptions {
     pub replication_filter: Option<Arc<dyn crate::replication_filter::ReplicationFilter>>,
     /// How often maintenance retries deferred indexes and owed reindexes. `None` is five seconds.
     pub deferred_index_sweep: Option<std::time::Duration>,
+    /// How often the vector index sweep looks for HNSW rebuilds and DiskANN
+    /// merges. `None` is sixty seconds; zero disables the sweep.
+    pub vector_index_sweep: Option<std::time::Duration>,
     /// The gate every index backfill passes before each batch. `None` lets
     /// every batch run.
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
@@ -108,6 +111,9 @@ pub struct DbOptions {
     /// field's chunks asks this set, so a node never cuts a field with another
     /// cutter than the one its definition names.
     pub cutters: chunk_split::split::Cutters,
+    /// The bytes one DiskANN merge transaction may stage. `None` is
+    /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES).
+    pub vector_merge_budget: Option<u64>,
     /// Development mode, the node's `development` option: only then does the
     /// database serve a dump, a backup import, or a lens read from a file on
     /// the node's disk, whatever the caller. A backup export needs it unless
@@ -147,6 +153,7 @@ impl std::fmt::Debug for DbOptions {
             .field("deferred_index_sweep", &self.deferred_index_sweep)
             .field("compact_idle_after", &self.compact_idle_after)
             .field("compact_on_close_budget", &self.compact_on_close_budget)
+            .field("vector_index_sweep", &self.vector_index_sweep)
             .field("index_build_gate", &self.index_build_gate.is_some())
             .field("backup_export_gate", &self.backup_export_gate.is_some())
             .field("action_start_gate", &self.action_start_gate.is_some())
@@ -155,6 +162,7 @@ impl std::fmt::Debug for DbOptions {
             .field("vector_memory_budget", &self.vector_memory_budget)
             .field("max_merge_depth", &self.max_merge_depth)
             .field("cutters", &self.cutters)
+            .field("vector_merge_budget", &self.vector_merge_budget)
             .field("development", &self.development);
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("store_backups", &self.store_backups.is_some());
@@ -200,6 +208,15 @@ impl DbOptions {
     pub fn vector_memory_budget(&self) -> u64 {
         self.vector_memory_budget
             .unwrap_or(crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET)
+    }
+
+    /// Bounds the bytes one DiskANN merge transaction stages to `bytes`
+    /// instead of
+    /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES),
+    /// so a test can make a small backlog take several merges.
+    pub fn with_vector_merge_budget(mut self, bytes: u64) -> Self {
+        self.vector_merge_budget = Some(bytes);
+        self
     }
 
     /// Sets the maximum number of transaction retries.
@@ -263,6 +280,20 @@ impl DbOptions {
                 .unwrap_or(DEFAULT_COMPACT_ON_CLOSE_BUDGET),
         )
         .filter(|d| !d.is_zero())
+    }
+
+    /// Sets how often the vector index sweep looks for HNSW rebuilds and
+    /// DiskANN merges.
+    pub fn with_vector_index_sweep(mut self, every: std::time::Duration) -> Self {
+        self.vector_index_sweep = Some(every);
+        self
+    }
+
+    /// How often the vector index sweep looks for HNSW rebuilds and DiskANN
+    /// merges. Zero disables the sweep.
+    pub fn vector_index_sweep(&self) -> std::time::Duration {
+        self.vector_index_sweep
+            .unwrap_or(crate::index::vector::rebuild_task::DEFAULT_VECTOR_INDEX_SWEEP)
     }
 
     /// Replaces the `@chunk` cutters this node cuts with. The builder with
