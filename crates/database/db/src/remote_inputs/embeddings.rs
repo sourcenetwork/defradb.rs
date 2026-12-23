@@ -19,7 +19,7 @@ use std::time::Duration;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use inputs::embeddings::{
     call_embeddings_fitting, cut_to_chars, normalized_embedding_url,
-    reported_embedding_input_limit, Client, EmbeddingCallError, RefusalLimit,
+    reported_embedding_input_limit, Client, EmbeddingCallError, EmbeddingFailure, RefusalLimit,
     EMBEDDING_LIMIT_PROBE_TIMEOUT, EMBEDDING_TIMEOUT,
 };
 use sha2::{Digest, Sha256};
@@ -225,6 +225,10 @@ impl inputs::Source for Embeddings {
         })
     }
 
+    fn log_text(&self, error: &EmbeddingCallError) -> String {
+        error.kind.to_string()
+    }
+
     fn retryable(&self, error: &EmbeddingCallError) -> bool {
         error.retryable
     }
@@ -320,6 +324,10 @@ pub(crate) fn embedding_error(error: inputs::Error<EmbeddingCallError>) -> Embed
         other => EmbeddingCallError {
             message: other.to_string(),
             retryable: false,
+            kind: match other {
+                inputs::Error::Deadline(_) => EmbeddingFailure::Timeout,
+                _ => EmbeddingFailure::Unreachable,
+            },
             too_long: false,
         },
     }

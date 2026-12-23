@@ -772,6 +772,7 @@ impl crate::database::DB {
             schema_heads: self.schema_heads.clone(),
             vector_codes: self.vector_codes.clone(),
             requests: self.owed.requests.clone(),
+            remote_requests: self.remote_owed.requests.clone(),
         }
     }
 
@@ -908,6 +909,7 @@ pub(super) struct DeleteVersions {
     schema_heads: Arc<HopscotchMap<String, (Vec<cid::Cid>, u64), RandomState>>,
     vector_codes: Arc<CodeCaches>,
     requests: crate::owed::Requests,
+    remote_requests: crate::owed::Requests,
 }
 
 impl DeleteVersions {
@@ -1006,6 +1008,10 @@ impl DeleteVersions {
         }
         if target_schema.is_active {
             crate::document_projection::project_document(&txn.datastore, &name, "").await?;
+        }
+        if target_schema.is_generated() {
+            crate::chunk::embed::gone::ask_on_commit(&txn.systemstore, &self.remote_requests)
+                .await?;
         }
 
         let remove_collection = target_schema.is_active || is_deleting_last_local_version;

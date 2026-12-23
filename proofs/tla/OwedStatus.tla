@@ -14,6 +14,9 @@
 \* Who acts: writes, the task, and one reader, each a step at a time. One
 \* target is enough: the read asks the same question of each.
 \*
+\* This is about one lane. OwedHandover.tla is about a target that moves between
+\* a lane and the router in front of it.
+\*
 \* What must never happen: a read says nothing waits although the target owed
 \* work at every moment of that read.
 \*

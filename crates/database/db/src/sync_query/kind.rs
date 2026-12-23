@@ -153,8 +153,11 @@ impl DB {
                 &label,
                 target,
                 pages,
-                RapidHashSet::default(),
-                PageSize::default(),
+                Page {
+                    size: PageSize::default(),
+                    skip: RapidHashSet::default(),
+                    retried: RapidHashSet::default(),
+                },
             )
             .await;
             let item = report

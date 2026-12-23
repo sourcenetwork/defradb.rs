@@ -231,6 +231,12 @@ impl BatchMergeRetryAttempt {
         }
 
         if let Some(error) = batch_error {
+            // A sibling's merge staged in this txn is rolled back with it.
+            tracing::debug!(
+                batch_size = self.blocks.len(),
+                error = %error,
+                "Discarding the batch txn after a block failed"
+            );
             let _ = txn.discard();
             return Err(error);
         }

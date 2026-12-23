@@ -1,12 +1,10 @@
 //! Keeps a parent's chunk documents in step with its text, in the parent's transaction.
 
 mod lookup;
-mod prefetch;
 mod remove;
 mod write;
 
 pub(crate) use lookup::Stored;
-pub(crate) use prefetch::embedding_requests;
 pub(crate) use remove::{remove, remove_superseded};
 pub(crate) use write::chunk_document;
 
@@ -30,7 +28,7 @@ use crate::index::IndexManager;
 use crate::txn::DbTxn;
 
 // As JSON, the form filtered replication matches against.
-fn json(doc: &Document) -> Option<serde_json::Value> {
+pub(crate) fn json(doc: &Document) -> Option<serde_json::Value> {
     Some(serde_json::Value::Object(
         doc.to_map().ok()?.into_iter().collect(),
     ))
@@ -191,7 +189,6 @@ impl ChunkWrites<'_> {
             .links
             .unwrap_or_default();
         let mut missing = Vec::new();
-        let mut first_miss = None;
         for plan in plans {
             let owner = ChunkOwner {
                 collection: &plan.collection,
@@ -235,45 +232,48 @@ impl ChunkWrites<'_> {
                 })?;
                 crate::chunk::source::set_source(&mut doc, &named)
                     .map_err(|e| owner.name_in(QueryError::execution(e.to_string())))?;
-                if let Some(miss) = self
-                    .embed(&target.collection, &mut doc)
-                    .map_err(|error| owner.name_in(error))?
-                {
-                    first_miss.get_or_insert(miss);
-                }
-                docs.push((doc, hash));
+                let owes = !target.collection.schema().vector_embeddings.is_empty();
+                docs.push((doc, hash, owes));
             }
             missing.push((
                 plan.collection,
                 plan.field,
                 target,
-                settled.delete,
+                settled,
                 plan.encrypt,
                 plan.sign,
                 docs,
             ));
         }
-        // On a miss nothing is written; every miss is noted for one wave.
-        if let Some(miss) = first_miss {
-            return Err(QueryError::NeedsInput(miss));
-        }
         let mut written = Vec::new();
-        for (collection, field, target, unneeded, encrypt, sign, docs) in missing {
+        for (collection, field, target, settled, encrypt, sign, docs) in missing {
             let owner = ChunkOwner {
                 collection: &collection,
                 field: &field,
                 doc_id: parent_doc_id,
             };
-            for doc_short_id in unneeded {
+            for doc_short_id in settled.delete {
                 written.extend(
                     self.delete(&target, doc_short_id)
                         .await
                         .map_err(|error| owner.name_in(error))?,
                 );
             }
-            for (doc, hash) in docs {
+            let asks = crate::chunk::embed::asks(&self.db.remote_owed.requests, &target);
+            crate::chunk::embed::owe_kept(&target, &settled.kept, &asks)
+                .await
+                .map_err(|error| owner.name_in(error))?;
+            for (doc, hash, owed) in docs {
                 let write = self
-                    .create(&target, parent_doc_id, doc, hash, encrypt, sign)
+                    .create(
+                        &target,
+                        parent_doc_id,
+                        doc,
+                        hash,
+                        encrypt,
+                        sign,
+                        owed.then_some(&asks),
+                    )
                     .await
                     .map_err(|error| owner.name_in(error))?;
                 written.push(write);

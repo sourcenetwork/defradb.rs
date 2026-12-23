@@ -54,6 +54,7 @@ pub mod view_acp_cleanup;
 pub use blockstore::{BlockstoreKey, ToMergeIndexKey, MERGE_PREFIX};
 pub use crdt::{CRDTNonceKey, CRDTNoncePrefix, CRDTPriorityKey, CRDTValueKey};
 pub use datastore::{
+    chunk_embed_log, chunk_embed_log_end, chunk_embed_log_owner, chunk_embed_logs,
     index_pending_log, index_position_key, index_position_prefix, DataStoreKey, DatastoreSE,
     IndexDataStoreKey, IndexedField, PrimaryDataStoreKey, ViewCacheKey,
     DATASTORE_DOC_VERSION_FIELD_ID,

@@ -116,6 +116,14 @@ impl Client for DbClient {
         self.registry.gc_downsample_views_as(context, names).await
     }
 
+    async fn embedding_status(
+        &self,
+        context: &RequestContext,
+        name: &str,
+    ) -> crate::Result<crate::chunk::embed::EmbeddingStatus> {
+        self.registry.db().embedding_status_as(context, name).await
+    }
+
     #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     async fn export_backup(
         &self,

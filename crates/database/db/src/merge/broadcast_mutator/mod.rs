@@ -632,16 +632,6 @@ impl DocMutator for BroadcastMutator {
             .await
     }
 
-    async fn chunk_embedding_requests(
-        &self,
-        collection_name: &str,
-        docs: &[Document],
-    ) -> query::error::Result<Vec<query::prepared::PreparedInputRequest>> {
-        self.inner
-            .chunk_embedding_requests(collection_name, docs)
-            .await
-    }
-
     fn engine_retries_batches(&self) -> bool {
         true
     }

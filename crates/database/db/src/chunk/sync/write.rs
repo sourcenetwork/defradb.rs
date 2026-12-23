@@ -13,6 +13,7 @@ use storage::keys::doc_id_index::DocRef;
 use crate::block::builder::{build_document_blocks, insert_computed_blocks, BuildError};
 use crate::collection::Collection;
 use crate::event::emission::register_update_event_callback;
+use crate::owed::Asks;
 use crate::write::autocommit::helpers::{register_created_doc, write_local_create};
 
 use super::remove::{remove, remove_superseded, Removed};
@@ -149,6 +150,7 @@ impl ChunkWrites<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create(
         &self,
         target: &ChunkCollection,
@@ -157,6 +159,7 @@ impl ChunkWrites<'_> {
         hash: String,
         encrypt: bool,
         sign: bool,
+        owes: Option<&Asks>,
     ) -> Result<DerivedWrite> {
         let collection = &target.collection;
         let encryption = encrypt.then(|| EncryptionConfig {
@@ -270,6 +273,9 @@ impl ChunkWrites<'_> {
             &target.index_manager,
         )
         .await?;
+        if let Some(asks) = owes {
+            crate::chunk::embed::owe(target, identity.doc_short_id, asks).await?;
+        }
         self.publish(
             collection,
             &doc_id,

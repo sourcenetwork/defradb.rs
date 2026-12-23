@@ -7,7 +7,7 @@ use std::sync::Arc;
 use blockstore::Blockstore as _;
 use cid::Cid;
 use db::merge::merge_handler::DbMergeHandler;
-use defra_core::merge::{BlockMetadata, MergeHandler, MergeOutcome};
+use defra_core::merge::{BlockMetadata, MergeBlock, MergeHandler, MergeOutcome};
 use defra_core::{
     Block, ChunkOfDelta, CollectionDefinitionDeltaPayload, CompositeDeltaPayload, CrdtDelta,
     DAGLink, FieldDefinitionDeltaPayload, LwwDeltaPayload, RequestContext, VectorEmbeddingDelta,
@@ -377,7 +377,7 @@ fn a_peer_chunk_whose_vector_length_differs_from_its_index_is_refused() {
         let (_cid, outcome) = merge_block(&peer, &short).await;
         match outcome {
             MergeOutcome::Rejected { reason } => assert!(
-                reason.contains("a chunk vector has 2 dimensions, expected 3. Field: body_v"),
+                reason.contains("a chunk's vector must be 3 numbers. Field: body_v"),
                 "expected a dimension refusal, got: {reason}"
             ),
             other => panic!("expected Rejected for a 2-dim vector, got {other:?}"),
@@ -1840,20 +1840,33 @@ fn late_replacement_rejects_reserved_fields_and_commits_the_valid_chunk_with_its
                 .unwrap()
                 .to_string()
         };
+        // A chunk is two blocks: the create carrying the chunk's
+        // identity, and the later vector write. Both are copied so each link can
+        // be judged on the block that owns it.
+        let v0_create_cid = composite_head_cid(&author, &v0_chunk_id).await;
+        author.db.drain_chunk_embeddings().await.unwrap();
         let v0_chunk_cid = composite_head_cid(&author, &v0_chunk_id).await;
+        assert_ne!(
+            v0_chunk_cid, v0_create_cid,
+            "the vector write is a second block of the V0 chunk"
+        );
 
         let parent_outcome =
             replicate_composite_block(&author, &peer, &parent_cid, &article_col.collection_id)
                 .await;
         assert!(parent_outcome.is_merged());
 
-        // Change only the priority in a complete, replaceable V0 chunk. Even
-        // the obsolete vector, which V1 will not reuse, must be judged.
-        let bytes = copy_composite_block(&author, &peer, &v0_chunk_cid).await;
+        // Change only the priority in a replaceable V0 chunk. Even the obsolete
+        // vector, which V1 will not reuse, must be judged.
+        let create_bytes = copy_composite_block(&author, &peer, &v0_create_cid).await;
+        let vector_bytes = copy_composite_block(&author, &peer, &v0_chunk_cid).await;
         let handler = DbMergeHandler::new(peer.db.clone(), peer.blockstore.clone());
         let metadata = || BlockMetadata::normal("", &v0.collection_id, "peer-did", Some("peer"), false);
-        for name in [schema::CHUNK_TEXT_FIELD, "body_v"] {
-            let mut chunk = Block::from_dag_cbor(&bytes).unwrap();
+        for (name, bytes) in [
+            (schema::CHUNK_TEXT_FIELD, &create_bytes),
+            ("body_v", &vector_bytes),
+        ] {
+            let mut chunk = Block::from_dag_cbor(bytes).unwrap();
             let link = chunk.links.iter_mut().flatten().find(|link| link.name == name).unwrap();
             let mut field = Block::from_dag_cbor(&peer.blockstore.get(&link.link).await.unwrap().unwrap()).unwrap();
             field.delta.set_priority(u64::MAX);
@@ -1885,7 +1898,10 @@ fn late_replacement_rejects_reserved_fields_and_commits_the_valid_chunk_with_its
             txn.force_commit().await.unwrap();
         }
 
-        let outcome = handler.handle_block(&v0_chunk_cid, &bytes, metadata()).await.unwrap();
+        let outcome = handler
+            .handle_block(&v0_chunk_cid, &vector_bytes, metadata())
+            .await
+            .unwrap();
         assert!(
             outcome.is_merged(),
             "late old-gen chunk must be replaced on arrival, got {outcome:?}"
@@ -2141,6 +2157,8 @@ fn a_switch_that_cannot_commit_leaves_the_old_generation_whole() {
             .unwrap();
             mutator.create("Article", doc).await.unwrap();
         }
+        // On this branch a chunk's vector follows its write's commit.
+        local.drain_chunk_embeddings().await.unwrap();
 
         let before = local
             .get_collection("Article__body_chunk")
@@ -3283,6 +3301,252 @@ fn synced_post_switch_descendant_validates_inherited_vs_changed_settings() {
             matches!(noop_outcome, MergeOutcome::Rejected { .. }),
             "new embeddingGeneration with unchanged settings must be rejected, got {noop_outcome:?}"
         );
+    })
+    .unwrap();
+}
+
+/// Delivers a late old-generation chunk as the two blocks a late peer writes, in one batch.
+async fn deliver_late_old_gen_pair_in_one_batch(vector_first: bool) {
+    use query::mutator::DocMutator as _;
+
+    const TEXT: &str = "Replaced on arrival paragraph.";
+    let (server, _requests) = start_counting_embedder();
+    let sdl = embedded_sdl_for(&server.url());
+    let author = node();
+    let created = author
+        .db
+        .add_collection(&RequestContext::ambient(), &sdl)
+        .await
+        .unwrap();
+    let article_col = created
+        .iter()
+        .find(|c| c.name == "Article")
+        .expect("Article")
+        .clone();
+    let v0 = created
+        .into_iter()
+        .find(|c| c.name == "Article__body_chunk")
+        .expect("chunk collection");
+
+    // The late peer works on V0: its vector arrives as a second block after the commit.
+    let author_mut = db::AutoCommitMutator::new(author.db.clone());
+    let mut article = document::Document::new(Arc::new(article_col.clone()));
+    article
+        .set("title", NormalValue::String("late".into()))
+        .unwrap();
+    article
+        .set("body", NormalValue::String(TEXT.into()))
+        .unwrap();
+    let parent_doc_id = author_mut.create("Article", article).await.unwrap().doc_id;
+    let parent_genesis_cid = composite_head_cid(&author, &parent_doc_id.to_string()).await;
+    let late_chunk_id = {
+        let txn = author.db.new_txn(true).await.unwrap();
+        let col = author
+            .db
+            .get_collection("Article__body_chunk")
+            .unwrap()
+            .unwrap();
+        col.get_all_with_datastore(&txn.datastore().unwrap(), &txn.systemstore().unwrap())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|doc| {
+                doc.get(schema::CHUNK_TEXT_FIELD)
+                    .and_then(NormalValue::as_str)
+                    == Some(TEXT)
+            })
+            .expect("late chunk on author")
+            .id()
+            .unwrap()
+            .to_string()
+    };
+    let late_chunk_cid = composite_head_cid(&author, &late_chunk_id).await;
+    // On this branch a chunk's vector is a second write after the commit.
+    author.db.drain_chunk_embeddings().await.unwrap();
+    let late_vector_cid = composite_head_cid(&author, &late_chunk_id).await;
+    assert_ne!(
+        late_vector_cid, late_chunk_cid,
+        "the vector write is a second block of the late chunk"
+    );
+
+    let peer = node();
+    peer.db
+        .add_collection(&RequestContext::ambient(), &sdl)
+        .await
+        .unwrap();
+    assert!(replicate_composite_block(
+        &author,
+        &peer,
+        &parent_genesis_cid,
+        &article_col.collection_id,
+    )
+    .await
+    .is_merged());
+    // Peer switches to V1 (m2, 2-dim) while the author stays on V0.
+    let patch = format!(
+        r#"[
+            {{"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Provider","value":"ollama"}},
+            {{"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Model","value":"m2"}},
+            {{"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/URL","value":"{}"}},
+            {{"op":"replace","path":"/Article__body_chunk/Indexes/1/KindDescription/Dimensions","value":2}}
+        ]"#,
+        server.url()
+    );
+    peer.db
+        .patch_collection(&RequestContext::ambient(), &patch, None)
+        .await
+        .unwrap();
+    let v1 = peer
+        .db
+        .get_collection("Article__body_chunk")
+        .unwrap()
+        .expect("switched chunk collection");
+
+    // Copy both blocks into the peer's blockstore without merging: the batch below delivers them.
+    let mut block_bytes = Vec::new();
+    for cid in [late_chunk_cid, late_vector_cid] {
+        let bytes = author
+            .blockstore
+            .get(&cid)
+            .await
+            .unwrap()
+            .expect("late chunk block");
+        let block = Block::from_dag_cbor(&bytes).unwrap();
+        for link in block.links.iter().flatten() {
+            let field = author
+                .blockstore
+                .get(&link.link)
+                .await
+                .unwrap()
+                .expect("linked field block");
+            peer.blockstore.put(&link.link, &field).await.unwrap();
+        }
+        peer.blockstore.put(&cid, &bytes).await.unwrap();
+        block_bytes.push((cid, bytes, block));
+    }
+    let (create_cid, create_bytes, create_block) = &block_bytes[0];
+    let (vector_block_cid, vector_bytes, vector_block) = &block_bytes[1];
+    assert!(
+        !create_block
+            .links
+            .iter()
+            .flatten()
+            .any(|link| link.name == "body_v"),
+        "the old-generation create carries no vector; the second block does"
+    );
+    assert!(
+        !vector_block.links.iter().flatten().any(|link| [
+            schema::CHUNK_SOURCE_ID_FIELD,
+            schema::CHUNK_SOURCE_CID_FIELD,
+            schema::CHUNK_TEXT_FIELD,
+            schema::CHUNK_HASH_FIELD,
+        ]
+        .contains(&link.name.as_str())),
+        "the later block restates only what it changed, never the chunk's identity"
+    );
+    assert!(
+        vector_block
+            .heads
+            .as_deref()
+            .is_some_and(|heads| heads.contains(create_cid)),
+        "the later block builds on the create"
+    );
+
+    let merge_block_of = |cid: Cid, data: &[u8]| MergeBlock {
+        cid,
+        block_data: bytes::Bytes::copy_from_slice(data),
+        doc_id: late_chunk_id.clone(),
+        collection_id: v0.collection_id.clone(),
+        creator: "peer-did".into(),
+        sender_peer: Some("peer".into()),
+        is_explicit_replicator: false,
+        explicit_replay_authorization: None,
+        verified_creator: None,
+    };
+    let create_merge = merge_block_of(*create_cid, create_bytes);
+    let vector_merge = merge_block_of(*vector_block_cid, vector_bytes);
+
+    let handler = DbMergeHandler::new(peer.db.clone(), peer.blockstore.clone());
+    let results = if vector_first {
+        handler
+            .handle_block_batch(&[vector_merge, create_merge])
+            .await
+    } else {
+        handler
+            .handle_block_batch(&[create_merge, vector_merge])
+            .await
+    };
+
+    // Neither block may fail, or the batch rolls its sibling's merge back.
+    // The block merged first as the other's ancestor reports an applied "already merged" skip.
+    assert_eq!(results.len(), 2, "one outcome per block of the batch");
+    for result in &results {
+        match result {
+            Ok(outcome) => assert!(
+                outcome.is_merged()
+                    || matches!(
+                        outcome,
+                        MergeOutcome::Skipped {
+                            reason,
+                            terminal: true,
+                        } if MergeOutcome::skip_reason_is_applied(reason)
+                    ),
+                "a late old-generation block is judged against its chunk, got {outcome:?}"
+            ),
+            Err(error) => panic!("a late old-generation block must not be refused: {error}"),
+        }
+    }
+    // The replacement must actually be stored, not skipped twice as a duplicate.
+    assert!(
+        results
+            .iter()
+            .any(|result| result.as_ref().is_ok_and(MergeOutcome::is_merged)),
+        "the batch stored the replacement instead of skipping both blocks as already merged"
+    );
+
+    let chunks = {
+        let txn = peer.db.new_txn(true).await.unwrap();
+        let col = peer
+            .db
+            .get_collection("Article__body_chunk")
+            .unwrap()
+            .unwrap();
+        col.get_all_with_datastore(&txn.datastore().unwrap(), &txn.systemstore().unwrap())
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        chunks.len(),
+        1,
+        "one ready chunk per paragraph, and none under the old generation"
+    );
+    assert_eq!(
+        chunks[0].collection_version_id(),
+        Some(v1.version_id()),
+        "the stored chunk is the active generation's replacement"
+    );
+    assert_eq!(
+        chunks[0]
+            .get(schema::CHUNK_TEXT_FIELD)
+            .and_then(NormalValue::as_str),
+        Some(TEXT)
+    );
+    assert_eq!(
+        chunks[0]
+            .get("body_v")
+            .and_then(NormalValue::scalar_array_len),
+        Some(2),
+        "the replacement carries the active generation's vector"
+    );
+}
+
+/// A late old-generation chunk arriving as two blocks of one batch is stored replaced.
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.switch.replicate")]
+fn a_late_old_gen_chunk_arriving_as_two_blocks_of_one_batch_is_stored_replaced() {
+    workers::block_on(async {
+        deliver_late_old_gen_pair_in_one_batch(false).await;
+        deliver_late_old_gen_pair_in_one_batch(true).await;
     })
     .unwrap();
 }

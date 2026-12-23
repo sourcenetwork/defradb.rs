@@ -5,7 +5,7 @@ use integration_test::actions::AddCollection;
 use integration_test::test_case::TestCase;
 use serde_json::{json, Value};
 
-use super::embed_support::{article_schema, model_embedded};
+use super::embed_support::{article_schema, model_embedded, vectors_written};
 use super::rank_support::{
     add_article, add_article_about, explained, ranked, score, ARTICLE_FIELDS, CHUNK_FIELDS,
     CHUNK_VECTOR_INDEX,
@@ -25,6 +25,7 @@ fn an_index_that_ran_out_scores_every_article_from_what_it_returned() {
         add_article_about("half", &["rivers and engines"], None),
         // No body, so no chunks and nothing in the index.
         add_article(json!({ "title": "empty" }), None, None),
+        vectors_written(None),
         ranked(
             ", limit: 5",
             json!([

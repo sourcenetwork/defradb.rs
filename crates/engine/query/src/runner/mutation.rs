@@ -1533,11 +1533,6 @@ mod tests {
         created_docs: SegQueue<Document>,
         broadcast_creators: SegQueue<Option<String>>,
         prepared_writes: AtomicUsize,
-        /// The chunk embedding request every create makes, if any.
-        chunk_request: Option<crate::prepared::PreparedInputRequest>,
-        /// How many times the provider was asked for an input; it answers
-        /// the first and is unavailable afterwards.
-        resolved_inputs: AtomicUsize,
     }
 
     #[derive(Default)]
@@ -1689,8 +1684,6 @@ mod tests {
                 created_docs: SegQueue::new(),
                 broadcast_creators: SegQueue::new(),
                 prepared_writes: AtomicUsize::new(0),
-                chunk_request: None,
-                resolved_inputs: AtomicUsize::new(0),
             }
         }
 
@@ -1844,28 +1837,6 @@ mod tests {
         ) -> Result<Option<Document>> {
             Ok(None)
         }
-
-        async fn chunk_embedding_requests(
-            &self,
-            _collection_name: &str,
-            docs: &[Document],
-        ) -> Result<Vec<crate::prepared::PreparedInputRequest>> {
-            Ok(docs
-                .iter()
-                .filter_map(|_| self.chunk_request.clone())
-                .collect())
-        }
-
-        async fn resolve_prepared_input(
-            &self,
-            _request: &crate::prepared::PreparedInputRequest,
-        ) -> Result<Arc<[u8]>> {
-            if self.resolved_inputs.fetch_add(1, Ordering::SeqCst) == 0 {
-                Ok(Arc::from(b"vector".as_slice()))
-            } else {
-                Err(crate::error::QueryError::execution("provider unavailable"))
-            }
-        }
     }
 
     #[test]
@@ -1955,64 +1926,6 @@ mod tests {
             assert_eq!(again.request_time, first.request_time);
             assert_eq!(again.inputs.get(&input).as_deref(), Some(b"ok".as_slice()));
             assert!(again.dac_bypass.bypassed);
-        })
-        .unwrap()
-    }
-
-    /// A create prepared again keeps the chunk embeddings its first
-    /// preparation was given instead of asking the provider again: an answer
-    /// it already holds is not lost to the provider failing now.
-    #[test]
-    fn a_create_prepared_again_does_not_ask_for_answered_chunk_embeddings() {
-        workers::block_on(async {
-            let collection = CollectionVersion::new(
-                "User",
-                "v1",
-                "coll-user",
-                vec![
-                    FieldDescription::new(
-                        "1",
-                        "_docID",
-                        FieldKind::doc_id(),
-                        schema::CType::LwwRegister,
-                    ),
-                    FieldDescription::new(
-                        "2",
-                        "name",
-                        FieldKind::string(),
-                        schema::CType::LwwRegister,
-                    ),
-                ],
-            );
-            let chunk = crate::prepared::PreparedInputRequest::new(
-                crate::prepared::PreparedInputKind::Embedding,
-                b"chunk".as_slice(),
-            );
-            let mutator = Arc::new(CapturingMutator {
-                chunk_request: Some(chunk.clone()),
-                ..CapturingMutator::new()
-            });
-            let runner = QueryRunner::new(MockFetcher::new(), vec![collection])
-                .with_mutator(mutator.clone());
-            let request =
-                QueryRequest::new(r#"mutation { add_User(input: [{ name: "a" }]) { _docID } }"#);
-
-            let first = runner.prepare_mutations(&request).await.unwrap().unwrap();
-            assert_eq!(
-                first.inputs.get(&chunk).as_deref(),
-                Some(b"vector".as_slice())
-            );
-
-            let again = runner
-                .prepare_mutations_again(&request, &first, true)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                again.inputs.get(&chunk).as_deref(),
-                Some(b"vector".as_slice())
-            );
-            assert_eq!(mutator.resolved_inputs.load(Ordering::SeqCst), 1);
         })
         .unwrap()
     }

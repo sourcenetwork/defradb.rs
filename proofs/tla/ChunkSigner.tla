@@ -11,6 +11,11 @@
 \* article at any time, signed by him or not signed at all; he cannot sign as
 \* Alice. The article itself may reach R before or after any chunk.
 \*
+\* Once R holds a chunk, a peer can also send a later update of that chunk,
+\* such as the vector-only update that carries its embedding. Such an update
+\* is still a change to the protected parent, so the fixed merge checks its
+\* signer against the parent on every update, not only on the first block.
+\*
 \* R merges a chunk in a transaction. With the fix, the transaction reads
 \* whether the article has arrived and whether the chunk's signer may update
 \* it. A chunk whose article has not arrived waits; one whose signer may not
@@ -28,8 +33,8 @@
 \* signed copy, and R would hold the chunk twice.
 \*
 \* What must never happen:
-\*   - R stores a chunk whose signer could not update the article when the
-\*     chunk merged (INV_NoRogueChunk);
+\*   - R stores a chunk, or a later update of one, whose signer could not
+\*     update the article when it merged (INV_NoRogueChunk);
 \*   - R refuses Alice's chunk for good (INV_WriterChunkKept);
 \*   - R holds Alice's chunk as two documents (INV_EachChunkOnce).
 \*
@@ -46,7 +51,8 @@
 \*   crates/database/db/src/merge/merge_handler/protected_update.rs  check_signed_update
 \*     (the chunk is judged by its own signature as an update of its parent)
 \*   crates/database/db/src/merge/merge_handler/composite_persist.rs  persist_merged_document
-\*     (a new chunk is checked before it is stored)
+\*     (every chunk block, first or a later vector-only update, is checked
+\*     before it is stored)
 \*   crates/database/db/src/chunk/sync/mod.rs  plan_chunks (a protected parent's chunks are signed)
 \*   crates/database/db/src/chunk/sync/write.rs  ChunkWrites::create (signs them)
 \*   crates/database/db/src/chunk/rebuild.rs  reconcile (builds no chunk of a protected parent)
@@ -66,6 +72,7 @@ EXTENDS Naturals, FiniteSets
 
 CONSTANTS
   CheckParent,   \* TRUE: a merge refuses a chunk whose signer may not update the article (the fix)
+  CheckLater,    \* TRUE: a merge refuses a later chunk update whose signer may not update the article (the fix)
   Sign,          \* TRUE: the writer signs a protected article's chunks (the fix)
   WaitForParent, \* TRUE: a chunk whose article has not arrived waits instead of being refused (the fix)
   Provider,      \* "Local": the merge reads the article and grants in its transaction | "Remote": the provider judges at the edge before it
@@ -74,6 +81,7 @@ CONSTANTS
 
 \* The switches are yes-or-no.
 ASSUME CheckParent \in BOOLEAN
+ASSUME CheckLater \in BOOLEAN
 ASSUME Sign \in BOOLEAN
 ASSUME WaitForParent \in BOOLEAN
 ASSUME Provider \in {"Local", "Remote"}
@@ -102,10 +110,15 @@ VARIABLES
   pending,  \* merges that have read R's state and not yet committed
   stored,   \* the chunk documents R stores
   rogue,    \* the chunks R stored while their signer could not update the article
-  refused   \* the chunks R refused for good
+  refused,  \* the chunks R refused for good
+  laterStage, \* where a later chunk update is: "idle", "inflight", "pending", or "done"
+  laterDoc, \* the later chunk update last sent
+  laterSaw, \* who may update the article as the later update's merge read it
+  rogueLater \* whether R stored a later update whose signer could not update the article
 
 \* All the variables, for stuttering steps.
-vars == <<arrived, updaters, flips, inflight, pending, stored, rogue, refused>>
+vars == <<arrived, updaters, flips, inflight, pending, stored, rogue, refused,
+          laterStage, laterDoc, laterSaw, rogueLater>>
 
 \* The type of every variable.
 TypeOK ==
@@ -117,6 +130,10 @@ TypeOK ==
   /\ stored \subseteq Docs                                       \* chunks R holds
   /\ rogue \subseteq Docs                                        \* chunks R should not hold
   /\ refused \subseteq Docs                                      \* chunks refused for good
+  /\ laterStage \in {"idle", "inflight", "pending", "done"}      \* later update progress
+  /\ laterDoc \in Docs                                           \* later update sent
+  /\ laterSaw \subseteq {"alice", "bob"}                         \* later merge's read
+  /\ rogueLater \in BOOLEAN                                      \* bad later update stored
 
 \* At the start Alice owns the article, nothing has reached R, and Bob may not
 \* update it.
@@ -129,12 +146,16 @@ Init ==
   /\ stored = {}            \* R holds no chunk
   /\ rogue = {}             \* nothing wrong stored
   /\ refused = {}           \* nothing refused
+  /\ laterStage = "idle"    \* no later update yet
+  /\ laterDoc = AliceChunk  \* set when a later update is sent
+  /\ laterSaw = {}          \* no later merge read
+  /\ rogueLater = FALSE     \* no bad later update
 
 \* Alice's node sends her chunk to R.
 AliceSends ==
   /\ AliceChunk \notin inflight \cup stored \cup refused   \* not sent yet
   /\ inflight' = inflight \cup {AliceChunk}                 \* now on its way
-  /\ UNCHANGED <<arrived, updaters, flips, pending, stored, rogue, refused>>  \* nothing else changes
+  /\ UNCHANGED <<arrived, updaters, flips, pending, stored, rogue, refused, laterStage, laterDoc, laterSaw, rogueLater>>  \* nothing else changes
 
 \* Bob sends R a chunk of his own text, signed by him or by nobody.
 BobSends ==
@@ -142,21 +163,21 @@ BobSends ==
     LET d == [text |-> "bob", sig |-> s]                    \* the chunk he sends
     IN /\ d \notin inflight \cup stored \cup refused        \* not sent yet
        /\ inflight' = inflight \cup {d}                     \* now on its way
-       /\ UNCHANGED <<arrived, updaters, flips, pending, stored, rogue, refused>>  \* nothing else changes
+       /\ UNCHANGED <<arrived, updaters, flips, pending, stored, rogue, refused, laterStage, laterDoc, laterSaw, rogueLater>>  \* nothing else changes
 
 \* The article reaches R. The bug also builds Alice's chunk there, unsigned.
 ParentArrives ==
   /\ ~arrived                                               \* not here yet
   /\ arrived' = TRUE                                        \* now it is
   /\ stored' = IF Rebuild THEN stored \cup {BuiltChunk} ELSE stored  \* the bug builds the chunk
-  /\ UNCHANGED <<updaters, flips, inflight, pending, rogue, refused>>  \* nothing else changes
+  /\ UNCHANGED <<updaters, flips, inflight, pending, rogue, refused, laterStage, laterDoc, laterSaw, rogueLater>>  \* nothing else changes
 
 \* Alice grants Bob the right to update the article at R, or takes it away.
 FlipBob ==
   /\ flips < MaxFlips                                       \* grants and revokes left
   /\ updaters' = IF "bob" \in updaters THEN {"alice"} ELSE {"alice", "bob"}  \* grant or revoke
   /\ flips' = flips + 1                                     \* one more flip
-  /\ UNCHANGED <<arrived, inflight, pending, stored, rogue, refused>>  \* nothing else changes
+  /\ UNCHANGED <<arrived, inflight, pending, stored, rogue, refused, laterStage, laterDoc, laterSaw, rogueLater>>  \* nothing else changes
 
 \* A merge of chunk d starts: it reads whether the article is here and who
 \* may update it.
@@ -164,7 +185,7 @@ Begin ==
   \E d \in inflight :                                       \* a chunk on its way
     /\ pending' = pending \cup {[doc |-> d, saw |-> updaters, here |-> arrived]}  \* what it read
     /\ inflight' = inflight \ {d}                           \* it is being merged
-    /\ UNCHANGED <<arrived, updaters, flips, stored, rogue, refused>>  \* nothing else changes
+    /\ UNCHANGED <<arrived, updaters, flips, stored, rogue, refused, laterStage, laterDoc, laterSaw, rogueLater>>  \* nothing else changes
 
 \* The merge decides on what it read. In its own transaction, a change to what
 \* it read since then aborts it, and the chunk goes back to wait for a re-run.
@@ -178,23 +199,66 @@ Commit ==
        /\ IF in_txn /\ stale
           THEN \* The transaction aborts and the chunk is merged again later.
                /\ inflight' = inflight \cup {d}             \* back on its way
-               /\ UNCHANGED <<stored, rogue, refused>>      \* nothing stored or refused
+               /\ UNCHANGED <<stored, rogue, refused, laterStage, laterDoc, laterSaw, rogueLater>>      \* nothing stored or refused
           ELSE IF CheckParent /\ ~p.here
           THEN \* The article had not arrived: wait for it, or (the bug) refuse.
                IF WaitForParent
                THEN /\ inflight' = inflight \cup {d}        \* back on its way
-                    /\ UNCHANGED <<stored, rogue, refused>> \* nothing stored or refused
+                    /\ UNCHANGED <<stored, rogue, refused, laterStage, laterDoc, laterSaw, rogueLater>> \* nothing stored or refused
                ELSE /\ refused' = refused \cup {d}          \* refused for good
-                    /\ UNCHANGED <<inflight, stored, rogue>>  \* nothing stored
+                    /\ UNCHANGED <<inflight, stored, rogue, laterStage, laterDoc, laterSaw, rogueLater>>  \* nothing stored
           ELSE IF CheckParent /\ ~allowed
           THEN \* The signer may not update the article: refused for good.
                /\ refused' = refused \cup {d}               \* refused
-               /\ UNCHANGED <<inflight, stored, rogue>>     \* nothing stored
+               /\ UNCHANGED <<inflight, stored, rogue, laterStage, laterDoc, laterSaw, rogueLater>>     \* nothing stored
           ELSE \* Stored. It is rogue when its signer may not update the article now.
                /\ stored' = stored \cup {d}                 \* R holds it
                /\ rogue' = IF d.sig \in updaters THEN rogue ELSE rogue \cup {d}  \* judged by now
-               /\ UNCHANGED <<inflight, refused>>           \* nothing else
-       /\ UNCHANGED <<arrived, updaters, flips>>            \* R's other state stays
+               /\ UNCHANGED <<inflight, refused, laterStage, laterDoc, laterSaw, rogueLater>>           \* nothing else
+       /\ UNCHANGED <<arrived, updaters, flips, laterStage, laterDoc, laterSaw, rogueLater>>            \* R's other state stays
+
+\* Once R holds a chunk of Alice's article and the article is here, a peer
+\* can send a later update of that chunk, signed by Alice, Bob, or nobody.
+LaterSends ==
+  /\ laterStage = "idle"                                    \* no later update sent
+  /\ arrived                                                \* the article is here
+  /\ \E target \in stored : target.text = "alice"           \* the chunk is held
+  /\ \E s \in Signers :                                     \* who signed the update
+    LET u == [text |-> "alice", sig |-> s]                  \* the later update
+    IN /\ laterStage' = "inflight"                          \* now on its way
+       /\ laterDoc' = u                                     \* this is the update
+       /\ UNCHANGED <<arrived, updaters, flips, inflight, pending, stored, rogue, refused, laterSaw, rogueLater>>
+
+\* A later update merge reads who may update the article.
+LaterBegin ==
+  /\ laterStage = "inflight"                               \* a later update on its way
+  /\ laterStage' = "pending"                               \* it is being merged
+  /\ laterSaw' = updaters                                  \* what it read
+  /\ UNCHANGED <<arrived, updaters, flips, inflight, pending, stored, rogue, refused, laterDoc, rogueLater>>
+
+\* The later update's merge decides on what it read. With CheckLater, a signer
+\* who may not update the article is refused for good; without it, the update
+\* is stored and rogueLater records whether its signer may update the article.
+LaterCommit ==
+  /\ laterStage = "pending"                                \* a later merge mid-way
+  /\ LET d == laterDoc                                     \* its update
+         stale == laterSaw # updaters                       \* what it read has changed
+         allowed == d.sig \in laterSaw                      \* its signer may update, as it read
+         in_txn == Provider = "Local"                      \* provider joins the transaction
+     IN IF in_txn /\ stale
+        THEN /\ laterStage' = "inflight"                    \* back on its way
+             /\ laterSaw' = laterSaw                        \* re-run reads again
+             /\ UNCHANGED <<arrived, updaters, flips, inflight, pending, stored, rogue, refused, laterDoc, rogueLater>>
+        ELSE IF CheckLater /\ ~allowed
+        THEN /\ laterStage' = "done"                        \* refused for good
+             /\ laterSaw' = {}                             \* no read left
+             /\ laterDoc' = AliceChunk                      \* collapse finished states
+             /\ UNCHANGED <<arrived, updaters, flips, inflight, pending, stored, rogue, refused, rogueLater>>
+        ELSE /\ laterStage' = "done"                        \* stored
+             /\ laterSaw' = {}                             \* no read left
+             /\ laterDoc' = AliceChunk                      \* collapse finished states
+             /\ rogueLater' = (rogueLater \/ (d.sig \notin updaters))  \* judged by now
+             /\ UNCHANGED <<arrived, updaters, flips, inflight, pending, stored, rogue, refused>>
 
 \* Every step that can happen.
 Next ==
@@ -203,13 +267,17 @@ Next ==
   \/ ParentArrives   \* the article arrives,
   \/ FlipBob         \* Bob is granted or revoked,
   \/ Begin           \* a merge reads R's state,
-  \/ Commit          \* or a merge decides
+  \/ Commit          \* or a merge decides,
+  \/ LaterSends      \* a later update of a held chunk is sent,
+  \/ LaterBegin      \* its merge reads R's state,
+  \/ LaterCommit     \* or its merge decides
 
 \* Start from Init and take any steps.
 Spec == Init /\ [][Next]_vars
 
-\* R never holds a chunk whose signer could not update the article when it merged.
-INV_NoRogueChunk == rogue = {}
+\* R never holds a chunk, or a later update of one, whose signer could not
+\* update the article when it merged.
+INV_NoRogueChunk == rogue = {} /\ ~rogueLater
 
 \* R never refuses Alice's chunk for good.
 INV_WriterChunkKept == AliceChunk \notin refused
