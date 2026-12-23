@@ -2,7 +2,9 @@
 //! linked after its registration. A registration is decided by the resource's
 //! `create`; a later relationship is decided by the authority over the object
 //! alone, so it links the object where a create would be refused. This records
-//! that difference from the local engine (`defra.acp.create_gate.link`).
+//! that difference from the local engine (`defra.acp.create_gate.link`) for
+//! the Vera revision the workspace pins: a revision that decides the link as
+//! a create fails here, and changes this test and the requirement with it.
 
 use vera_modules::acp::error::AcpError;
 use vera_modules::acp::relationship_values::{object_subject, relationship};
