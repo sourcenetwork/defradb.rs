@@ -1,0 +1,1 @@
+the restored node could not build a unique index, because documents share its value (collection Dup, unique index dup_code: documents bae-1f70d81a-61ac-5ecb-914b-b8b43f7499c7 and bae-3157204c-5291-5b6a-b20f-381f44e567ac both hold "X"): make the values differ on the Go node, or drop the index, then convert again

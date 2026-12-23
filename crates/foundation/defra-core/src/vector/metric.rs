@@ -116,6 +116,19 @@ impl Metric {
         }
     }
 
+    /// Whether this metric can rank `vector` at all: under cosine, only one
+    /// with a direction.
+    ///
+    /// Judged on the vector as it arrived, before [`prepare`](Self::prepare)
+    /// narrows it, so a writer and a reader that each ask it of the same values
+    /// agree whatever width the document stored them in.
+    pub fn has_direction<T>(self, vector: &[T]) -> bool
+    where
+        T: Element,
+    {
+        !self.requires_normalized() || usable_norm(squared_norm(vector))
+    }
+
     /// A vector in the form this metric compares: narrowed to the width the
     /// engines store, and scaled to unit length when the metric needs it.
     ///

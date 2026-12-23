@@ -241,6 +241,13 @@ fn default_active() -> bool {
 }
 
 impl CollectionVersion {
+    /// Whether an index of this version keeps no copy of a vector in its
+    /// nodes ([`IndexDescription::is_codes_only`]): the only indexes whose
+    /// writers need to know whether a lens sits in the collection's history.
+    pub fn has_codes_only_index(&self) -> bool {
+        self.indexes.iter().any(IndexDescription::is_codes_only)
+    }
+
     /// Returns the collection storage prefix ID used for indexes, heads, and view cache keys.
     ///
     /// New collections persist a unique sequential `root_id`. Older metadata may not have it, so

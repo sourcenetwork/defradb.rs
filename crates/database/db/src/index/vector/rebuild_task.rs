@@ -5,19 +5,75 @@
 use std::sync::Arc;
 
 use crate::database::DB;
+use crate::index::vector::engine::diskann::{MergeOutcome, MAX_PLAN_PENDING};
 use crate::index::vector::index::VectorIndex;
 use schema::VectorAlgorithm;
 
-/// How often the sweep looks for due rebuilds. A due check is one meta read
-/// per HNSW index, so a short interval would be cheap; this stays deliberate
-/// because a rebuild that fires is anything but.
-#[cfg(not(target_arch = "wasm32"))]
-const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+/// How often the sweep looks for due rebuilds when no interval is
+/// configured. A due check is one meta read per HNSW index, so a short
+/// interval would be cheap; this stays deliberate because a rebuild that
+/// fires is anything but.
+pub const DEFAULT_VECTOR_INDEX_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Logs and counts a DiskANN merge that did not commit, and returns the
+/// reason it counted it under: `conflict` for a conflict with a concurrent
+/// update, logged at `warn`, which the next sweep retries, and `failed` for
+/// anything else, logged at `error` because the next sweep plans the same
+/// merge again.
+pub fn report_merge_failure(collection: &str, index: &str, error: &crate::Error) -> &'static str {
+    if error.is_txn_conflict() {
+        telemetry::record_vector_merge_error(collection, index, "conflict");
+        tracing::warn!(collection, index, error = %error, "DiskANN merge conflicted, retrying next sweep");
+        "conflict"
+    } else {
+        telemetry::record_vector_merge_error(collection, index, "failed");
+        tracing::error!(collection, index, error = %error, "DiskANN merge failed; its pending backlog is not draining");
+        "failed"
+    }
+}
+
+/// How much one sweep does for one DiskANN index before it moves on, so one
+/// index's backlog does not hold up the others.
+///
+/// A merge plan takes at most [`MAX_PLAN_PENDING`] inserts, and a sweep stops
+/// once it has taken in eight plans' worth of them, or has run
+/// [`SweepWork::MAX_MERGES`] merges whatever each links. A merge that links
+/// no vector, one that only consolidates tombstones or ran out of budget doing
+/// it, counts as a whole plan, so a backlog of tombstones alone is worked in
+/// eight merges per sweep and the next sweep carries on.
+#[derive(Debug, Default)]
+struct SweepWork {
+    /// Pending vectors taken in, a merge that took none counting a whole plan.
+    pending: usize,
+    /// Merges run.
+    merges: usize,
+}
+
+impl SweepWork {
+    const MAX_PENDING: usize = 8 * MAX_PLAN_PENDING;
+    const MAX_MERGES: usize = 512;
+
+    /// Whether the sweep may run another merge on this index.
+    fn due(&self) -> bool {
+        self.pending < Self::MAX_PENDING && self.merges < Self::MAX_MERGES
+    }
+
+    /// Counts a merge that committed.
+    fn took(&mut self, merged: &MergeOutcome) {
+        self.merges += 1;
+        self.pending += match merged.consumed {
+            0 => MAX_PLAN_PENDING,
+            consumed => consumed,
+        };
+    }
+}
 
 impl DB {
     /// Starts the vector index rebuild job on the database's pool: a sweep
-    /// now, then one every `SWEEP_INTERVAL` on its worker's deadline queue,
-    /// until it is aborted or its worker stops.
+    /// now, then one every configured interval on its worker's deadline
+    /// queue, until it is aborted or its worker stops. The interval defaults
+    /// to [`DEFAULT_VECTOR_INDEX_SWEEP`]; a zero interval disables the sweep,
+    /// including the initial pass.
     ///
     /// HNSW maintenance is lazy by design: updates keep the graph reachable
     /// but leave waste behind, and a whole-graph rebuild is far too heavy to
@@ -29,14 +85,18 @@ impl DB {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start_vector_rebuild_task(self: Arc<Self>) -> crate::Background {
         let pool = self.pool().cloned();
+        let interval = self.options().vector_index_sweep();
         workers::spawn_background(pool.as_ref(), "db::vector_rebuild", move || async move {
+            if interval.is_zero() {
+                return;
+            }
             let sweep = || async {
                 if let Err(error) = self.rebuild_due_vector_indexes().await {
                     tracing::warn!(error = %error, "Vector index rebuild sweep failed");
                 }
             };
             sweep().await;
-            let Err(error) = workers::every(SWEEP_INTERVAL, sweep).await;
+            let Err(error) = workers::every(interval, sweep).await;
             tracing::error!(%error, "the vector rebuild job stopped: it runs only on a worker");
         })
         .into()
@@ -66,7 +126,7 @@ impl DB {
                 }
                 let mut index =
                     match VectorIndex::try_new(collection.resolved_root_id(), desc.clone()) {
-                        Ok(index) => index,
+                        Ok(index) => index.over_collection(&collection),
                         Err(error) => {
                             tracing::warn!(
                                 collection = %name,
@@ -79,6 +139,9 @@ impl DB {
                     };
                 index.defer_through(self.owed.requests.backlogs());
                 if vector.algorithm == VectorAlgorithm::DiskAnn {
+                    if let Some(bytes) = self.options().vector_merge_budget {
+                        index = index.with_merge_budget(bytes);
+                    }
                     self.merge_diskann(&name, &desc.name, &index).await;
                     continue;
                 }
@@ -143,19 +206,25 @@ impl DB {
         Ok(())
     }
 
-    /// Merges one DiskANN index a plan at a time until nothing is pending. A
-    /// failure, such as a conflict with an update to a node being merged, is
-    /// logged and retried next sweep.
+    /// Merges one DiskANN index a plan at a time until nothing is pending or
+    /// a sweep's worth of work is done. A merge stops at its byte budget
+    /// rather than outgrow what one write may log, so a large backlog takes
+    /// several merges, each on its own transaction; every one commits what it
+    /// linked, and the next plans from what is left.
+    ///
+    /// A conflict with an update to a node being merged is logged at `warn`
+    /// and retried next sweep. Any other failure is logged at `error`,
+    /// because the next sweep plans the same merge again and a merge that
+    /// cannot commit leaves the backlog where it is. Both are counted in
+    /// `defradb.vector.merge.errors`.
     async fn merge_diskann(&self, collection: &str, name: &str, index: &VectorIndex) {
-        // A plan takes at most `MAX_PLAN_PENDING` inserts; capping the rounds
-        // keeps one index's backlog from holding up the sweep.
-        const MAX_ROUNDS: usize = 8;
-        for _ in 0..MAX_ROUNDS {
+        let mut sweep = SweepWork::default();
+        while sweep.due() {
             match self.merge_diskann_once(index).await {
-                Ok(true) => {}
-                Ok(false) => return,
+                Ok(Some(merged)) => sweep.took(&merged),
+                Ok(None) => return,
                 Err(error) => {
-                    tracing::warn!(collection, index = name, error = %error, "DiskANN merge failed");
+                    report_merge_failure(collection, name, &error);
                     return;
                 }
             }
@@ -164,8 +233,8 @@ impl DB {
 
     /// Plans on a read-only snapshot and applies the plan on a write
     /// transaction, so writers appending to the pending set meanwhile neither
-    /// abort the merge nor are aborted by it. False when nothing was due.
-    async fn merge_diskann_once(&self, index: &VectorIndex) -> crate::Result<bool> {
+    /// abort the merge nor are aborted by it. `None` when nothing was due.
+    async fn merge_diskann_once(&self, index: &VectorIndex) -> crate::Result<Option<MergeOutcome>> {
         let snapshot = self.new_txn(true).await?;
         let plan: crate::Result<_> = match snapshot.datastore() {
             Ok(mut view) => index.merge_plan(&mut view).await,
@@ -173,7 +242,7 @@ impl DB {
         };
         let _ = snapshot.discard();
         let Some(plan) = plan? else {
-            return Ok(false);
+            return Ok(None);
         };
 
         let txn = self.new_txn(false).await?;
@@ -181,11 +250,55 @@ impl DB {
             Ok(mut view) => index.merge(&mut view, plan).await,
             Err(error) => Err(error),
         };
-        if let Err(error) = merged {
-            let _ = txn.discard();
-            return Err(error);
-        }
+        let merged = match merged {
+            Ok(merged) => merged,
+            Err(error) => {
+                let _ = txn.discard();
+                return Err(error);
+            }
+        };
         txn.commit().await?;
-        Ok(true)
+        Ok(Some(merged))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many merges a sweep runs when each one takes in `consumed` vectors.
+    fn merges_in_a_sweep(consumed: usize) -> usize {
+        let mut sweep = SweepWork::default();
+        let merged = MergeOutcome {
+            consumed,
+            ..MergeOutcome::default()
+        };
+        while sweep.due() {
+            sweep.took(&merged);
+        }
+        sweep.merges
+    }
+
+    /// A backlog of tombstones alone takes in no vector, and each merge of it
+    /// counts as a whole plan: the sweep ends after eight, and the next one
+    /// carries on, rather than one index holding the sweep for hundreds of
+    /// merges.
+    #[test]
+    #[mantra_macros::req_test("defra.index.vector.diskann_merge_bounded")]
+    fn a_sweep_of_merges_that_link_nothing_stops_after_eight() {
+        assert_eq!(merges_in_a_sweep(0), 8);
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.index.vector.diskann_merge_bounded")]
+    fn a_sweep_of_full_plans_stops_after_eight() {
+        assert_eq!(merges_in_a_sweep(MAX_PLAN_PENDING), 8);
+    }
+
+    /// Merges that each link a few vectors are bounded by their count.
+    #[test]
+    #[mantra_macros::req_test("defra.index.vector.diskann_merge_bounded")]
+    fn a_sweep_of_small_merges_stops_at_its_merge_limit() {
+        assert_eq!(merges_in_a_sweep(1), SweepWork::MAX_MERGES);
     }
 }

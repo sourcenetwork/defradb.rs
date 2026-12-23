@@ -2,8 +2,9 @@
 //! it serves, and `GET /openapi.rs.json` with the same document. Only a Rust
 //! node serves it, so the scenario does not run under go-http.
 
-use integration_test::actions::OpenApiDocument;
+use integration_test::actions::{HttpAuth, OpenApiDocument};
 use integration_test::m;
+use integration_test::scenario::{Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
@@ -59,14 +60,6 @@ fn served_document() -> Value {
                             "tags": ["graphql"],
                         })),
                     })),
-                    "/graphql/ws": m::object(json!({
-                        "get": m::object(json!({
-                            "responses": {
-                                "501": { "description": "Not Implemented: subscriptions over a WebSocket are not served yet." },
-                                "default": m::json_reference("#/components/responses/rust_error"),
-                            },
-                        })),
-                    })),
                     "/storage/stats": m::object(json!({
                         "get": m::object(json!({
                             "x-defra-permission": "dynamic",
@@ -94,6 +87,15 @@ fn served_document() -> Value {
                     })),
                 })),
             })),
+            m::not(m::object(json!({
+                "paths": m::object(json!({
+                    "/graphql/ws": m::object(json!({
+                        "get": m::object(json!({
+                            "operationId": m::nonempty_string(),
+                        })),
+                    })),
+                })),
+            }))),
             m::same("document"),
         ])),
     })
@@ -118,6 +120,34 @@ fn a_node_serves_the_document_of_its_routes_and_its_alias() {
             .into(),
         ],
         client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// `/graphql/ws` is not a route: every API mount answers it as an unknown
+/// path. Only the HTTP clients send a raw request with a token.
+#[test]
+#[mantra_macros::req_test("defra.http.openapi")]
+fn a_node_does_not_serve_graphql_ws() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: ["/api/v0", "/api/v1", "/api"]
+            .into_iter()
+            .map(|mount| {
+                HttpAuth {
+                    get: Some(Text::from(format!("{mount}/graphql/ws"))),
+                    expected_data: m::object(json!({ "status": 404 })),
+                    common: Common {
+                        identity_seed: Some(1),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+                .into()
+            })
+            .collect(),
+        client_types: Some(&[ClientType::RustHttp, ClientType::Cli]),
         ..Default::default()
     }
     .execute();
