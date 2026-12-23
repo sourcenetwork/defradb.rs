@@ -910,6 +910,85 @@ fn a_scoped_search_reaches_a_parent_tied_with_the_kth() {
 }
 
 #[test]
+fn a_cut_short_exclusion_lookup_still_settles_ties_of_the_page() {
+    let mut chunks = vec![
+        chunk("A", 0.99),
+        superseded("A", 0.98),
+        chunk("B", 0.8),
+        superseded("A", 0.7),
+        chunk("C", 0.8),
+        chunk("D", 0.6),
+    ];
+    // A's stored list is over the remaining budget although only four of its
+    // chunks are indexed, so the lookup is cut short before C is reached.
+    chunks.extend((0..8200).map(|i| IndexedChunk {
+        indexed: false,
+        ..superseded("A", 0.5 - i as f64 * 0.00001)
+    }));
+    let mut index = Index::new(chunks);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.99), ("B", 0.8), ("C", 0.8)]
+    );
+}
+
+#[test]
+fn a_cut_short_exclusion_lookup_does_not_force_nothing_new_fallback() {
+    let mut chunks = vec![
+        chunk("A", 0.9),
+        superseded("A", 0.8),
+        chunk("B", 0.8),
+        superseded("B", 0.8),
+    ];
+    // A's list fits, B's does not: the lookup that would list B's chunks is
+    // cut short once both parents qualify.
+    chunks.extend((0..8200).map(|i| IndexedChunk {
+        indexed: false,
+        ..superseded("B", 0.7 - i as f64 * 0.00001)
+    }));
+    let mut index = Index::new(chunks);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    assert_eq!(
+        search(&index, 2, &AnyParent).unwrap(),
+        vec![("A", 0.9), ("B", 0.8)]
+    );
+}
+
+#[test]
+fn exclusion_lookups_stay_inside_the_remaining_budget_in_total() {
+    let mut chunks = vec![
+        chunk("A", 0.99),
+        superseded("A", 0.98),
+        chunk("B", 0.9),
+        chunk("B", 0.9),
+    ];
+    chunks.extend((0..5000).map(|i| IndexedChunk {
+        indexed: false,
+        ..superseded("A", 0.5 - i as f64 * 0.00001)
+    }));
+    chunks.extend((0..5000).map(|i| IndexedChunk {
+        indexed: false,
+        ..superseded("B", 0.4 - i as f64 * 0.00001)
+    }));
+    let mut index = Index::new(chunks);
+    index.lookup = Lookup::Entries;
+    index.scope = true;
+
+    let _ = search(&index, 2, &AnyParent);
+    let entries = index.entry_limit.load(Ordering::Relaxed);
+    assert!(
+        entries > 0 && entries <= 2 * MAX_VECTOR_CANDIDATES,
+        "exclusion lookups read {entries} entries, over the {} full budget",
+        2 * MAX_VECTOR_CANDIDATES
+    );
+}
+
+#[test]
 fn a_scoped_search_reaches_every_parent_tied_with_the_kth() {
     let mut index = Index::new(vec![
         chunk("A", 0.9),

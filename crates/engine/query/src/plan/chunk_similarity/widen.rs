@@ -57,11 +57,12 @@ pub(crate) trait Candidates: MaybeSend {
     async fn take(&mut self, fresh: &[u64]) -> Result<Taken>;
 
     /// The chunks of the results this batch put on the page, for later
-    /// searches to skip, reading at most `remaining` index entries. `None` when
-    /// they can't all be listed, which ends the skipping.
-    async fn skip(&mut self, remaining: usize) -> Result<Option<RapidHashSet<u64>>> {
+    /// searches to skip, reading at most `remaining` index entries, and how
+    /// many entries the lookup read. The set is `None` when they can't all be
+    /// listed, which ends the skipping.
+    async fn skip(&mut self, remaining: usize) -> Result<(Option<RapidHashSet<u64>>, usize)> {
         let _ = remaining;
-        Ok(None)
+        Ok((None, 0))
     }
 }
 
@@ -98,11 +99,21 @@ impl Widening<'_> {
         let mut skipping = self.source_index.is_some()
             && self.fetcher.supports_index_queries()
             && self.fetcher.supports_vector_search_excluding();
+        // A search that has used scoping, or whose lookup was cut short after
+        // it began scoping, must settle the page's ties even if it continues
+        // unscoped. A search that never scoped keeps its fast stop at k.
+        let mut settle_ties = false;
+        // Index entries read by exclusion lookups, charged against the same
+        // candidate budget as the vector-index hits.
+        let mut looked_up = 0usize;
         let gave_up = loop {
             if width == 0 || width > budget {
                 break Some(GaveUp::Budget);
             }
             let was_scoped = !excluded.is_empty();
+            if was_scoped {
+                settle_ties = true;
+            }
             let ids = if was_scoped {
                 self.fetcher
                     .vector_search_with_options(
@@ -127,9 +138,9 @@ impl Widening<'_> {
             let ran_out = ids.len() < width;
             let fresh: Vec<u64> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
             if fresh.is_empty() {
-                // A scoped search that finds nothing new has seen every chunk
-                // that could tie with the page's last result.
-                if was_scoped && results >= self.k {
+                // A search that has scoped and finds nothing new has seen
+                // every chunk that could tie with the page's last result.
+                if results >= self.k && (was_scoped || settle_ties) {
                     break None;
                 }
                 break Some(GaveUp::NothingNew);
@@ -147,7 +158,8 @@ impl Widening<'_> {
             // A scoped search asks only for the results it still needs, so it
             // stops once its own batch settles the ties of the page's last
             // result: until then an unread chunk may tie with that result.
-            if results >= self.k && (!was_scoped || ran_out || taken.settled) {
+            // A search that never scoped keeps the fast stop at k.
+            if results >= self.k && (ran_out || taken.settled || !settle_ties) {
                 break None;
             }
             if ran_out {
@@ -155,14 +167,21 @@ impl Widening<'_> {
             }
             let mut placed = false;
             if skipping {
-                match candidates.skip(budget.saturating_sub(seen.len())).await? {
+                let remaining = budget.saturating_sub(seen.len()).saturating_sub(looked_up);
+                let (chunks, read) = candidates.skip(remaining).await?;
+                looked_up = looked_up.saturating_add(read);
+                match chunks {
                     Some(chunks) => {
                         placed = !chunks.is_empty();
                         excluded.extend(chunks);
                     }
                     None => {
                         // A lookup cut short lists only some of a result's
-                        // chunks: skipping from it would return the rest.
+                        // chunks: skipping from it would return the rest, and
+                        // the ties it might have hidden must still be settled.
+                        // A search that never excluded and read no entry never
+                        // scoped and keeps its unscoped fast stop.
+                        settle_ties = settle_ties || was_scoped || read > 0;
                         skipping = false;
                         excluded.clear();
                     }
@@ -176,7 +195,7 @@ impl Widening<'_> {
                 } else {
                     excluded.extend(seen.iter().copied());
                 }
-                width = if placed {
+                width = if placed && results < self.k {
                     self.k.saturating_sub(results) + 1
                 } else {
                     width.saturating_mul(2)

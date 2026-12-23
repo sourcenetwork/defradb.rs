@@ -54,3 +54,9 @@ fn fewer_than_k_parents_never_pass_the_kth() {
     let best = vec![hit("a", 0.9)];
     assert!(!passed_kth(&best, &[hit("b", 0.1)], 2));
 }
+
+#[test]
+fn a_nan_score_in_best_never_passes_the_kth() {
+    let best = vec![hit("a", f64::NAN), hit("b", 0.9), hit("c", 0.7)];
+    assert!(!passed_kth(&best, &[hit("c", 0.7)], 2));
+}

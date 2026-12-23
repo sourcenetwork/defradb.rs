@@ -7,8 +7,10 @@
 \* This fixed trace abstracts candidate widths, seen IDs, the source-index
 \* lookup's entries, the excluded set, fallback and errors. SkipFound
 \* abstracts skipping a found parent's chunks, RequireValid abstracts the
-\* chunk checks, and SettleTies abstracts the passed_kth stop rule of a scoped
-\* search. The lookup that lists a found book's chunks is capped: when it
+\* chunk checks, and SettleTies abstracts the passed_kth stop rule of a search
+\* that has scoped. Once a search has scoped, or its lookup was cut short
+\* after it began scoping, it keeps settling ties even after it continues
+\* unscoped; a search that never scoped stops as soon as enough books qualify. The lookup that lists a found book's chunks is capped: when it
 \* comes back cut short it lists only the chunks up to the one that found the
 \* book. A search that kept skipping from that list would get the book's
 \* other chunks back, in searches sized for the books it still needs, so the
@@ -28,7 +30,7 @@ CONSTANTS SkipFound, RequireValid, SettleTies, WholeLookup, EndOnPartial
 \* the search still skips found books, listed holds the positions the lookups
 \* listed for skipping, and reread counts the chunks of a book already on the
 \* page that a skipping search read all the same.
-VARIABLES next, found, read, seen, scoped, listed, reread
+VARIABLES next, found, read, seen, scoped, listed, reread, settling
 \* An invalid hit, two good hits of book 1, books 2 and 3 tied at 7, and
 \* book 4 below them.
 Hits == <<[book |-> 1, valid |-> FALSE, score |-> 9],
@@ -51,9 +53,11 @@ Best(b) == CHOOSE s \in {Hits[i].score : i \in {j \in ValidRead : Hits[j].book =
 Cut == CHOOSE s \in {Best(b) : b \in found} :
          /\ Cardinality({b \in found : Best(b) > s}) < 2
          /\ Cardinality({b \in found : Best(b) >= s}) >= 2
-\* Two books qualified and, under SettleTies, a read hit scored below the cut.
+\* Two books qualified and, under SettleTies once the search has scoped (or
+\* its lookup was cut short), a read hit scored below the cut. A search that
+\* never scoped still stops as soon as two books qualify.
 Settled == /\ Cardinality(found) >= 2
-           /\ (~SettleTies \/ \E i \in ValidRead : Hits[i].score < Cut)
+           /\ (~SettleTies \/ ~settling \/ \E i \in ValidRead : Hits[i].score < Cut)
 \* The search has stopped: it settled or the index ran out.
 Done == Settled \/ next > Len(Hits)
 \* Start before the first hit with an empty page and no reads.
@@ -66,6 +70,8 @@ Init == /\ next = 1
         /\ listed = {}
         \* Nothing was read yet, so no found book was read again.
         /\ reread = 0
+        \* The search has not scoped yet, so it has no ties to settle.
+        /\ settling = FALSE
 \* Take the next hit until the search settles or the input ends.
 Step == /\ next <= Len(Hits)
         /\ ~Settled
@@ -80,6 +86,9 @@ Step == /\ next <= Len(Hits)
            IN /\ next' = next + 1
               \* A cut-short lookup ends skipping for good under the guard.
               /\ scoped' = IF short /\ EndOnPartial THEN FALSE ELSE scoped
+              \* Once a search has scoped, or its scoping lookup was cut short,
+              \* it keeps settling ties even after it continues unscoped.
+              /\ settling' = (settling \/ scoped)
               \* Under the guard a cut-short lookup drops the whole list.
               \* Otherwise a skipping search adds what the lookup listed,
               \* which without the guard may be an incomplete list.
@@ -98,7 +107,7 @@ Step == /\ next <= Len(Hits)
               /\ found' = IF ~skip /\ (hit.valid \/ ~RequireValid)
                           THEN found \cup {hit.book} ELSE found
 \* Allow the finished query to stay finished.
-Spec == Init /\ [][Step]_<<next, found, read, seen, scoped, listed, reread>>
+Spec == Init /\ [][Step]_<<next, found, read, seen, scoped, listed, reread, settling>>
 \* Every found book has an earlier valid hit.
 INV_Checked == \A book \in found :
     \E i \in 1..(next - 1) : Hits[i].book = book /\ Hits[i].valid

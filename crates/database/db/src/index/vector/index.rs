@@ -10,7 +10,7 @@ use schema::{IndexDescription, VectorAlgorithm, VectorIndexDescription};
 use storage::corekv::ReaderWriter;
 use storage::index::CollectionIndex;
 
-use super::engine::ann::{Admit, AdmitAll, EngineKind, Neighbor, VectorIndexEngine};
+use super::engine::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
 use super::engine::diskann::{CodeCache, CodeCaches, DiskAnn, DiskAnnParams, MergePlan};
 use super::engine::dispatch::Engine;
 use super::engine::flat::Flat;

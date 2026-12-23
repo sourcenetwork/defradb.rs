@@ -284,15 +284,15 @@ where
         })
     }
 
-    async fn skip(&mut self, remaining: usize) -> Result<Option<RapidHashSet<u64>>> {
+    async fn skip(&mut self, remaining: usize) -> Result<(Option<RapidHashSet<u64>>, usize)> {
         let Some(index) = &self.search.target.source_index else {
-            return Ok(None);
+            return Ok((None, 0));
         };
         if remaining == 0 {
-            return Ok(None);
+            return Ok((None, 0));
         }
         if self.placed.is_empty() {
-            return Ok(Some(RapidHashSet::new()));
+            return Ok((Some(RapidHashSet::new()), 0));
         }
         let prefixes: Vec<_> = self
             .placed
@@ -310,20 +310,24 @@ where
             )
             .await?
         else {
-            return Ok(None);
+            return Ok((None, 0));
         };
         self.reads.index_lookups += 1;
+        let read = entries.iter().map(Vec::len).sum::<usize>();
         // A lookup that filled its limit may have left the chunks of these
         // parents unlisted: a scoped search would return them again.
-        if entries.iter().map(Vec::len).sum::<usize>() >= remaining {
-            return Ok(None);
+        if read >= remaining {
+            return Ok((None, read));
         }
-        Ok(Some(
-            entries
-                .into_iter()
-                .flatten()
-                .map(|entry| entry.doc_short_id)
-                .collect(),
+        Ok((
+            Some(
+                entries
+                    .into_iter()
+                    .flatten()
+                    .map(|entry| entry.doc_short_id)
+                    .collect(),
+            ),
+            read,
         ))
     }
 }

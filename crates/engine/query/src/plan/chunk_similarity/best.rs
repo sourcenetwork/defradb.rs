@@ -44,7 +44,8 @@ pub(crate) fn top_with_ties(best: Vec<(String, f64)>, k: usize) -> Vec<(String, 
 /// returns chunks nearest first and shows one below that cut has returned
 /// every chunk that could tie with the page's last parent.
 pub(crate) fn passed_kth(best: &[(String, f64)], hits: &[(String, f64)], k: usize) -> bool {
-    if k == 0 || best.len() < k {
+    // A NaN orders nothing, so no hit can be proven below the k-th best.
+    if k == 0 || best.len() < k || best.iter().any(|(_, score)| score.is_nan()) {
         return false;
     }
     let mut scores: Vec<f64> = best.iter().map(|(_, score)| *score).collect();

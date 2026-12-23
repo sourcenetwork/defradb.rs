@@ -188,6 +188,7 @@ pub(crate) async fn prefix_entries(
     let mut found = Vec::with_capacity(prefixes.len());
     // The limit spans every prefix, so a full earlier prefix leaves the rest empty.
     let mut remaining = limit.unwrap_or(u64::MAX);
+    let mut budget = workers::Budget::new(YIELD_EVERY);
     for prefix in prefixes {
         let mut entries = Vec::new();
         if remaining > 0 {
@@ -196,11 +197,18 @@ pub(crate) async fn prefix_entries(
                 .await
                 .map_err(|e| index_read_query_error(e, Some("index error")))?;
             while remaining > 0 {
-                let Some(entry) = iter.next().await.map_err(failed)? else {
-                    break;
-                };
-                entries.push(values_of(entry));
-                remaining -= 1;
+                match iter.next().await {
+                    Ok(Some(entry)) => {
+                        entries.push(values_of(entry));
+                        remaining -= 1;
+                        budget.spend(1).await;
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        let _ = iter.close().await;
+                        return Err(failed(error));
+                    }
+                }
             }
             iter.close().await.map_err(failed)?;
         }

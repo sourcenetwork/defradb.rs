@@ -18,7 +18,7 @@ use crate::fetcher::{
     AnchoredDocument, CommitsQueryOptions, DocFetcher, DocumentArrivalOptions, DocumentArrivalPage,
     DocumentReader, DocumentUpdateOptions, DocumentUpdatePage, FetchByIdsResult, HistoricalAnchor,
     IndexEntryValues, IndexScanResult, JsonConflict, JsonConflictOptions, RawDocStream,
-    VectorCandidates,
+    VectorCandidates, VectorSearchOptions,
 };
 use crate::planner::index_selection::{IndexScanParams, IndexScanType};
 
@@ -185,6 +185,18 @@ impl DocFetcher for Recording {
         _effort: Option<usize>,
     ) -> Result<VectorCandidates> {
         self.note("vector_search");
+        Ok(VectorCandidates::default())
+    }
+
+    async fn vector_search_with_options(
+        &self,
+        _collection_name: &str,
+        _index_id: u32,
+        _query_vector: &[f64],
+        _k: usize,
+        _options: VectorSearchOptions<'_>,
+    ) -> Result<VectorCandidates> {
+        self.note("vector_search_with_options");
         Ok(VectorCandidates::default())
     }
 
@@ -371,6 +383,20 @@ fn a_guarded_read_of_an_undecided_collection_never_reaches_the_fetcher() {
         );
         assert_refused(scoped.index_candidate_short_ids("B", &params()).await);
         assert_refused(scoped.vector_search("B", 0, &[1.0], 1, None).await);
+        assert_refused(
+            scoped
+                .vector_search_with_options(
+                    "B",
+                    0,
+                    &[1.0],
+                    1,
+                    VectorSearchOptions {
+                        effort: None,
+                        excluded: None,
+                    },
+                )
+                .await,
+        );
         assert_refused(
             scoped
                 .open_raw_collection_stream("B", "v-b", false, false, None)
