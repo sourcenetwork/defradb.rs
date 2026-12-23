@@ -480,6 +480,60 @@ pub(crate) async fn drop_unbuilt_refresh_record(
     Ok(())
 }
 
+/// Mark errored, with `reason`, the build record a committed `AddView` or
+/// explicit `RefreshViews` left `IN_PROGRESS` for a build whose registration
+/// then failed (`defra.view.status.build_action`). The record is the
+/// operation's own: it names a definition, and no recovery batch owns the
+/// view. A record a batch owns stays for the batch to settle.
+pub(crate) async fn fail_unregistered_build_record(
+    systemstore: &datastore::NamespaceView,
+    collection_id: &str,
+    reason: &str,
+) -> Result<()> {
+    if view_recovery::check_view_action_available(systemstore, collection_id)
+        .await
+        .is_err()
+    {
+        return Ok(());
+    }
+    for (subject, status) in refresh_records(systemstore, collection_id).await? {
+        if subject.is_empty() || status != Some(ActionStatus::IN_PROGRESS) {
+            continue;
+        }
+        stage_action_failure(
+            systemstore,
+            collection_id,
+            Action::REFRESH_DATASTORE,
+            &subject,
+            reason,
+        )
+        .await?;
+        let progress = ActionProgressKey::new(collection_id, Action::REFRESH_DATASTORE, &subject);
+        systemstore.delete(&progress.bytes()).await?;
+    }
+    Ok(())
+}
+
+/// Whether `collection_id` has a build record that names a definition, is
+/// `IN_PROGRESS` and that no recovery batch owns: a committed build no
+/// process started, owed again at a restart
+/// (`defra.view.atomic_materialization.restart`).
+pub(crate) async fn has_unstarted_build_record(
+    systemstore: &datastore::NamespaceView,
+    collection_id: &str,
+) -> Result<bool> {
+    if view_recovery::check_view_action_available(systemstore, collection_id)
+        .await
+        .is_err()
+    {
+        return Ok(false);
+    }
+    Ok(refresh_records(systemstore, collection_id)
+        .await?
+        .iter()
+        .any(|(subject, status)| !subject.is_empty() && *status == Some(ActionStatus::IN_PROGRESS)))
+}
+
 /// Start the durable action in the transaction that defines its work.
 pub(crate) async fn stage_action_start(
     systemstore: &datastore::NamespaceView,
