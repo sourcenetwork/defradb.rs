@@ -9,6 +9,7 @@ use db::index::vector::engine::ann::{AdmitAll, VectorIndexEngine};
 use db::index::vector::engine::diskann::codec;
 use db::index::vector::index::VectorIndex;
 use db::index::vector::store::{KvNodeStore, NodeId, VectorNodeStore};
+use defra_core::vector::Metric;
 use document::NormalValue;
 use schema::{
     DistanceMetric, IndexDescription, IndexedFieldDescription, VectorAlgorithm,
@@ -56,15 +57,16 @@ fn graph_only_search_skips_a_pending_insert() {
         let vector = fresh(0xA11D);
         index.insert(id, &vector).await.unwrap();
 
+        let query = Metric::Cosine.prepare(vector.as_slice());
         let (default_hits, left_out) = index
-            .search_where_with_pending(vector.as_slice(), K, None, &AdmitAll, true)
+            .search_prepared_with_pending(&query, K, None, &AdmitAll, true)
             .await
             .unwrap();
         assert_eq!(default_hits[0].id, id);
         assert!(!left_out);
 
         let (graph_hits, left_out) = index
-            .search_where_with_pending(vector.as_slice(), K, None, &AdmitAll, false)
+            .search_prepared_with_pending(&query, K, None, &AdmitAll, false)
             .await
             .unwrap();
         assert!(left_out);
@@ -138,7 +140,7 @@ fn a_merged_node_is_reachable_through_back_edges() {
         let limit = params().slack_limit();
         index
             .store()
-            .iterate_aux(codec::GRAPH, b"", |_, value| {
+            .iterate_aux(codec::GRAPH, b"", &mut |_, value| {
                 let record = codec::decode_record(value, m)?;
                 assert!(record.neighbors.len() <= limit);
                 pointed_at.extend(record.neighbors.into_iter().map(|(id, _)| id));
@@ -351,6 +353,61 @@ fn a_plan_applies_like_a_build() {
     .unwrap()
 }
 
+/// A tombstone with an edge into another tombstone the plan took is re-inserted
+/// before the plan is applied. It is live again, so the merge must still patch
+/// its edge into the tombstone whose record it deletes, or the node keeps an
+/// edge to a record that is gone.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann_merge_bounded")]
+fn a_tombstone_re_inserted_after_the_plan_loses_its_edges_into_deleted_records() {
+    workers::block_on(async {
+        let (vectors, _) = corpus();
+        let mut index = built(&vectors).await;
+        for id in 1..=130 {
+            index.delete(NodeId(id)).await.unwrap();
+        }
+        let plan = index.merge_plan().await.unwrap();
+        assert_eq!(plan.deleted.len(), 130);
+        for id in 1..=65 {
+            index
+                .insert(NodeId(id), &vectors[id as usize - 1])
+                .await
+                .unwrap();
+        }
+
+        index.merge(plan).await.unwrap();
+
+        let params = params();
+        let m = params.resolved_m(DIMENSIONS);
+        let mut records = rapidhash::RapidHashSet::default();
+        let mut edges = Vec::new();
+        index
+            .store()
+            .iterate_aux(codec::GRAPH, b"", &mut |key: &[u8], value: &[u8]| {
+                let id = codec::graph_id(key)?;
+                records.insert(id);
+                for neighbor in codec::neighbor_ids(value, m, params.resident_codes)? {
+                    edges.push((id, neighbor));
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let dangling: Vec<_> = edges
+            .iter()
+            .filter(|(_, neighbor)| !records.contains(neighbor))
+            .collect();
+        assert!(
+            dangling.is_empty(),
+            "edges into deleted records: {dangling:?}"
+        );
+        for id in 1..=65 {
+            assert!(records.contains(&NodeId(id)), "{id} lost its record");
+        }
+    })
+    .unwrap()
+}
+
 // --- Through `VectorIndex` on regolith, where transactions can conflict. ---
 
 const COLLECTION: u32 = 31;
@@ -421,6 +478,21 @@ pub(crate) async fn merge_due(store: &RegolithStore, index: &VectorIndex) -> boo
     index.merge(&mut write, plan).await.unwrap();
     write.commit().await.unwrap();
     true
+}
+
+/// [`merge_due`], with what the merge did.
+pub(crate) async fn merge_due_outcome(
+    store: &RegolithStore,
+    index: &VectorIndex,
+) -> Option<db::index::vector::engine::diskann::MergeOutcome> {
+    let mut snapshot = store.new_txn(true).await.unwrap();
+    let plan = index.merge_plan(&mut snapshot).await.unwrap();
+    snapshot.discard();
+    let plan = plan?;
+    let mut write = store.new_txn(false).await.unwrap();
+    let outcome = index.merge(&mut write, plan).await.unwrap();
+    write.commit().await.unwrap();
+    Some(outcome)
 }
 
 /// A trained index on regolith with nothing pending.

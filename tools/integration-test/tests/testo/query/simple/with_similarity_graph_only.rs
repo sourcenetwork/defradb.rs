@@ -94,7 +94,7 @@ fn indexed_with_a_pending_write() -> Vec<Actions> {
     vec![
         NewNode {
             deferred_index_sweep_ms: Some(NO_SWEEP_MS),
-            vector_rebuild_sweep_ms: Some(NO_SWEEP_MS),
+            vector_index_sweep_ms: Some(NO_SWEEP_MS),
             ..Default::default()
         }
         .into(),
@@ -129,7 +129,7 @@ fn trained_with_a_pending_write() -> Vec<Actions> {
     vec![
         NewNode {
             deferred_index_sweep_ms: Some(NO_SWEEP_MS),
-            vector_rebuild_sweep_ms: Some(NO_SWEEP_MS),
+            vector_index_sweep_ms: Some(NO_SWEEP_MS),
             ..Default::default()
         }
         .into(),

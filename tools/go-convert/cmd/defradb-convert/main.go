@@ -1,23 +1,27 @@
 // Command defradb-convert turns a stopped Go node's store into a block backup
 // the Rust node imports: the same collections with their versions, indexes and
-// flags, in the format `defradb backup import` reads.
+// flags, and every document with its whole history, in the format `defradb
+// backup import` reads.
 //
 // The Go node must be stopped, and its store is opened read-only, so the
 // conversion never changes what it holds. An encrypted-at-rest store needs its
 // keyring password in DEFRA_KEYRING_SECRET, as the Go node reads it.
 //
 // A version's lens migrations are carried with their wasm, so reads through a
-// migration still migrate on the Rust node.
+// migration still migrate on the Rust node. Its relation fields, both sides
+// with the shape of each field no definition block carries, and the collection
+// set a circular schema makes are carried too. Document access control is
+// carried from the node's local document ACP store: every policy, as the Rust
+// node builds it from the same definition, and every relationship on a carried
+// document or `@branchable` collection, its owner included.
 //
 // What is not carried, because a backup of this format holds none of it:
 // searchable-encryption indexes and the tags they keep, which the Rust node
 // re-creates after the migration; node access control (NAC), whose grants the
 // operator re-adds on the Rust node; and the node's own keys and identity.
-// A store holding a policied collection is refused rather than converted: the
-// policy's body and relationships live in the node's separate ACP store, and a
-// reference alone would let the Rust node synthesize a policy nobody chose. A
-// store holding a relation set, a relation's secondary side or a migration
-// placeholder is refused too, since this backup format carries none of them.
+// A store holding a migration placeholder is refused, since Go mints a version
+// it holds no definition of, and so is document access control the Rust node
+// cannot hold, by name.
 package main
 
 import (
@@ -34,36 +38,44 @@ import (
 
 const usage = `defradb-convert converts a stopped Go DefraDB node's store into a block backup.
 
-usage: defradb-convert <go-root> -o <file.car>
+usage: defradb-convert <go-root> -o <file.car> [--include-keys]
 
-  <go-root>   the Go node's root directory (the one holding data/ and keys/)
-  -o          the backup file to write
+  <go-root>       the Go node's root directory (the one holding data/ and keys/)
+  -o              the backup file to write
+  --include-keys  write the keys of encrypted documents, in plaintext; without
+                  it a store holding an encrypted document is refused
 
 The store is opened read-only and the node must be stopped. An encrypted-at-rest
 store needs its keyring password in DEFRA_KEYRING_SECRET, as the Go node reads it.
 
-A version's lens migrations are carried, with their wasm, so reads through a
-migration still migrate.
+Every document is carried with its whole history, byte for byte, so the restored
+node has the same document IDs and commits; deleted documents stay deleted. A
+version's lens migrations are carried, with their wasm, so reads through a
+migration still migrate. Its relation fields and collection set are carried
+too. Indexes are rebuilt by the restore, so a store two of whose documents share
+a unique index's value is refused, naming them. Document access control is
+carried from the node's local document ACP store: every policy, and every
+relationship on a carried document or @branchable collection, its owner
+included, so the restored node shows each identity what the Go node showed it.
 
 Not carried, because this backup format holds none of it:
-  - documents: the collections arrive empty, and moving the documents is the
-    phase that follows;
   - searchable-encryption indexes: the Rust node re-creates them after the
     migration;
   - node access control (NAC): the operator re-grants it on the Rust node;
   - the node's keys and identity.
 
-A store holding a policied collection, a collection in a relation set, a
-collection with a relation field's secondary or primary side, a collection with
-a field default or an array size constraint, a GraphQL interface collection, a
-migration placeholder, a view whose query has a lens transform, a materialized
-view, or a collection that generates embedding vectors automatically is refused
-by name rather than converted: this backup format does not carry a policy's
-body, a relation set, a relation's secondary or primary side, a field default
-or size constraint, an interface's embedded-only bit, a placeholder's
-definition, a view's transform or materialization, or an embedding
-configuration. A backup path inside the source node's root is refused before
-anything is written.
+A store holding a collection with a field default or an array size constraint,
+a GraphQL interface collection, a migration placeholder, a view whose query has
+a lens transform, a materialized view, or a collection that generates embedding
+vectors automatically is refused by name rather than converted: this backup
+format does not carry a field default or size constraint, an interface's
+embedded-only bit, a placeholder's definition, a view's transform or
+materialization, or an embedding configuration. So is a policy the Rust node
+would refuse to add, a policied collection whose policy the node's local
+document ACP store does not hold, an archived relationship, a relationship the
+Rust node's import would refuse against its policy, and a document ACP store
+with no LOCK file. A backup path inside the source node's root is refused
+before anything is written.
 `
 
 func main() {
@@ -81,6 +93,8 @@ func run(args []string) error {
 	flags.Usage = func() { fmt.Fprint(flags.Output(), usage) }
 	out := flags.String("o", "", "the backup file to write")
 	created := flags.Uint64("created", 0, "the Unix millisecond to stamp the backup with (default: now)")
+	includeKeys := flags.Bool("include-keys", false,
+		"write the keys of encrypted documents into the backup, in plaintext")
 	// Flags may come before or after the root directory, as a user types them.
 	reordered := make([]string, 0, len(args))
 	var positional []string
@@ -134,7 +148,7 @@ func run(args []string) error {
 	if !stamped {
 		stamp = uint64(time.Now().UnixMilli())
 	}
-	report, err := convert.WriteFile(*out, s, convert.Options{Created: stamp})
+	report, err := convert.WriteFile(*out, s, convert.Options{Created: stamp, IncludeKeys: *includeKeys})
 	if err != nil {
 		return err
 	}
@@ -145,11 +159,15 @@ func run(args []string) error {
 		if collection.Versions == 1 {
 			versions = "version"
 		}
-		names = append(names, fmt.Sprintf("%s (%d %s)", collection.Name, collection.Versions, versions))
+		documents := "documents"
+		if collection.Documents == 1 {
+			documents = "document"
+		}
+		names = append(names, fmt.Sprintf("%s (%d %s, %d %s)",
+			collection.Name, collection.Versions, versions, collection.Documents, documents))
 	}
 	fmt.Printf("wrote %s: %d collections, %d blocks, trailer %s\n",
 		*out, len(report.Collections), report.Blocks, report.Trailer)
 	fmt.Printf("collections: %s\n", strings.Join(names, ", "))
-	fmt.Println("the collections' documents are not carried: the restored node starts with them empty")
 	return nil
 }

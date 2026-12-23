@@ -8,8 +8,8 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use defra_core::thread_bounds::MaybeSendSync;
-use defra_core::vector::Element;
+use defra_core::thread_bounds::{MaybeBoxFuture, MaybeSendSync};
+use defra_core::vector::{Element, Metric};
 
 use crate::index::error::Result;
 use crate::index::vector::store::NodeId;
@@ -52,15 +52,31 @@ pub trait VectorIndexEngine: MaybeSendSync {
     /// Which algorithm this is.
     fn kind(&self) -> EngineKind;
 
+    /// How this engine prepares and scores vectors.
+    fn metric(&self) -> Metric;
+
     /// Adds `vector` under `id`, replacing any vector already there.
     ///
     /// Generic over the element width because a vector reaches an index as
     /// `f64` at least as often as `f32`: JSON and GraphQL have no other number
     /// type. Narrowing at the call site would make every caller decide how to
     /// do it; here it happens once, where the stored width is known.
-    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
+    fn insert<'engine, 'fut, E>(
+        &'engine mut self,
+        id: NodeId,
+        vector: &[E],
+    ) -> MaybeBoxFuture<'fut, Result<()>>
     where
-        E: Element;
+        E: Element,
+        'engine: 'fut,
+        Self: 'fut,
+    {
+        let prepared = self.metric().prepare(vector);
+        self.insert_prepared(id, prepared)
+    }
+
+    /// Adds an already-prepared `vector` under `id`.
+    async fn insert_prepared(&mut self, id: NodeId, vector: Vec<f32>) -> Result<()>;
 
     /// Removes `id`, returning whether this call was the one that did it.
     async fn delete(&mut self, id: NodeId) -> Result<bool>;
@@ -96,7 +112,8 @@ pub trait VectorIndexEngine: MaybeSendSync {
     ///
     /// Takes any element width, for the same reason [`insert`](Self::insert)
     /// does. Defaulted, so a kind implements
-    /// [`search_where`](Self::search_where) alone and the two cannot disagree.
+    /// [`search_prepared`](Self::search_prepared) alone and the two cannot
+    /// disagree.
     ///
     /// `effort` is how hard to look, in the kind's own unit: `ef_search` for
     /// HNSW, probes for an IVF kind, ignored by an exact one. `None` takes the
@@ -106,7 +123,11 @@ pub trait VectorIndexEngine: MaybeSendSync {
     where
         E: Element,
     {
-        self.search_where(query, k, effort, &AdmitAll).await
+        if k == 0 {
+            return Ok(Vec::new());
+        }
+        let prepared = self.metric().prepare(query);
+        self.search_prepared(&prepared, k, effort, &AdmitAll).await
     }
 
     /// Up to `k` nearest live nodes that `admit` accepts, nearest first.
@@ -116,33 +137,45 @@ pub trait VectorIndexEngine: MaybeSendSync {
     /// A selective filter never fills the `ef` result slots, so the walk keeps
     /// expanding and degrades toward a full traversal. That is bounded by the
     /// corpus, which is what the unrouted query would have read anyway.
-    async fn search_where<E, A>(
+    async fn search_where<E>(
         &self,
         query: &[E],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
+        admit: &dyn Admit,
     ) -> Result<Vec<Neighbor>>
     where
         E: Element,
-        A: Admit;
+    {
+        if k == 0 {
+            return Ok(Vec::new());
+        }
+        let prepared = self.metric().prepare(query);
+        self.search_prepared(&prepared, k, effort, admit).await
+    }
 
-    /// [`search_where`](Self::search_where), optionally leaving out the kind's
-    /// deferred pending candidates, and whether it left any out. Kinds without a
-    /// separate pending set ignore the choice.
-    async fn search_where_with_pending<E, A>(
+    /// Up to `k` nearest live nodes to an already-prepared `query` that `admit`
+    /// accepts, nearest first.
+    async fn search_prepared(
         &self,
-        query: &[E],
+        query: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>>;
+
+    /// [`search_prepared`](Self::search_prepared), optionally leaving out the
+    /// kind's deferred pending candidates, and whether it left any out. Kinds
+    /// without a separate pending set ignore the choice.
+    async fn search_prepared_with_pending(
+        &self,
+        query: &[f32],
+        k: usize,
+        effort: Option<usize>,
+        admit: &dyn Admit,
         _include_pending: bool,
-    ) -> Result<(Vec<Neighbor>, bool)>
-    where
-        E: Element,
-        A: Admit,
-    {
-        Ok((self.search_where(query, k, effort, admit).await?, false))
+    ) -> Result<(Vec<Neighbor>, bool)> {
+        Ok((self.search_prepared(query, k, effort, admit).await?, false))
     }
 }
 

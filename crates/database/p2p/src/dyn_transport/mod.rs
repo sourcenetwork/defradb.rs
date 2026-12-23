@@ -26,9 +26,10 @@ use cid::Cid;
 
 use crate::error::Result;
 use crate::message::{
-    BranchableSyncReply, BranchableSyncRequest, DocSyncReply, DocSyncRequest, ManageQueryReply,
-    ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast, PushLogReply, PushLogRequest,
-    PushSEArtifactsRequest, QuerySEArtifactsReply, QuerySEArtifactsRequest,
+    BranchableSyncReply, BranchableSyncRequest, DocSyncReply, DocSyncRequest, HeldCids,
+    ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
+    PushLogReply, PushLogRequest, PushSEArtifactsRequest, QuerySEArtifactsReply,
+    QuerySEArtifactsRequest,
 };
 use crate::replicator::ReplicatorInfo;
 use crate::topics::DefraTopic;
@@ -498,14 +499,14 @@ impl P2PTransport for DynTransport {
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
         max_depth: u32,
-        haves: Vec<Cid>,
+        held: HeldCids,
     ) -> TransportFuture<'async_trait, Result<QueryId>>
     where
         'life0: 'async_trait,
         Self: 'async_trait,
     {
         self.inner
-            .sync_blocks_within(root, providers, missing, max_depth, haves)
+            .sync_blocks_within(root, providers, missing, max_depth, held)
     }
 
     fn cancel_sync<'life0, 'async_trait>(
@@ -543,6 +544,22 @@ impl P2PTransport for DynTransport {
         Self: 'async_trait,
     {
         self.inner.create_replicator_info(peer_id, info)
+    }
+
+    fn set_replicator_info_at<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        peer_id: &'life1 PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removal: Option<Vec<String>>,
+    ) -> TransportFuture<'async_trait, Result<Option<ReplicatorInfo>>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        self.inner
+            .set_replicator_info_at(peer_id, info, generation, removal)
     }
 
     fn delete_replicator<'life0, 'life1, 'async_trait>(

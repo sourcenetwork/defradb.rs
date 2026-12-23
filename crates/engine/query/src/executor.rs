@@ -141,11 +141,6 @@ pub struct QueryRequest {
     /// client cannot turn filter input validation off.
     #[serde(skip)]
     pub filter_origin: FilterOrigin,
-
-    /// Inputs the caller already holds, such as a backup's chunk vectors.
-    /// Never read from the wire, so a client cannot plant an answer.
-    #[serde(skip)]
-    pub known_inputs: Option<crate::prepared::KnownInputs>,
 }
 
 /// Who wrote a request's filters, which decides whether they are checked
@@ -172,14 +167,7 @@ impl QueryRequest {
             context: RequestContext::default(),
             parsed: None,
             filter_origin: FilterOrigin::Request,
-            known_inputs: None,
         }
-    }
-
-    /// Attach answers the request's attempts use instead of asking for them.
-    pub fn with_known_inputs(mut self, inputs: crate::prepared::KnownInputs) -> Self {
-        self.known_inputs = Some(inputs);
-        self
     }
 
     /// Set who wrote the request's filters.
@@ -769,6 +757,20 @@ pub trait QueryExecutor: MaybeSendSync {
         request: QueryRequest,
         handle: &TransactionHandle,
     ) -> QueryResponse;
+
+    /// Resolve query inputs against the same snapshot as `execute_in_txn`.
+    /// An executor without transactional schema access must not bind against
+    /// a newer global schema.
+    fn collections_in_txn(
+        &self,
+        _context: RequestContext,
+        _handle: &TransactionHandle,
+    ) -> crate::Result<std::sync::Arc<dyn crate::CollectionProvider>> {
+        Err(TransactionError::not_supported(
+            "transactional schema lookup is not supported by this executor",
+        )
+        .into())
+    }
 
     /// Observe owners of known documents through the existing transaction's
     /// actor, read gates and actually bound local authorization snapshot.

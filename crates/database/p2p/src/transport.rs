@@ -13,7 +13,7 @@ pub use crate::dyn_transport::{DynResponseToken, DynTransport};
 use crate::error::Result;
 use crate::message::{
     BranchableSyncReply, BranchableSyncRequest, CarFetchRequest, DocSyncReply, DocSyncRequest,
-    ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
+    HeldCids, ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
     PushLogReply, PushLogRequest, PushSEArtifactsRequest, QuerySEArtifactsReply,
     QuerySEArtifactsRequest,
 };
@@ -700,15 +700,16 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
 
     /// [`sync_blocks`](Self::sync_blocks) with descendant closures cut
     /// `max_depth` links below each missing CID, leaving out the closures of
-    /// `haves` (merged blocks held here) where the provider holds one of them.
-    /// Exact-CID transports keep the default.
+    /// `held.haves` (blocks held here with their closures) where the provider
+    /// holds one of them, and never sending `held.present` (blocks held here
+    /// without their closures). Exact-CID transports keep the default.
     async fn sync_blocks_within(
         &self,
         root: Cid,
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
         _max_depth: u32,
-        _haves: Vec<Cid>,
+        _held: HeldCids,
     ) -> Result<QueryId> {
         self.sync_blocks(root, providers, missing).await
     }
@@ -721,6 +722,39 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
 
     async fn create_replicator_info(&self, peer_id: &PeerId, info: ReplicatorInfo) -> Result<()> {
         self.create_replicator(peer_id, info.collections).await
+    }
+
+    /// Apply an exact replicator snapshot committed at `generation`.
+    ///
+    /// A transport that keeps a live registry overrides this to ignore a
+    /// snapshot older than the one it already has for the peer, so disk and
+    /// memory follow one commit order. The default is unsupported: applying the
+    /// snapshot through [`create_replicator_info`](Self::create_replicator_info)
+    /// and [`delete_replicator`](Self::delete_replicator) is unfenced, so a
+    /// generation 8 add arriving after a generation 9 removal would restore the
+    /// peer (and `create_replicator_info` would drop every field but the
+    /// collections), yet report success.
+    ///
+    /// `removal` is `Some` when a removal committed the snapshot, naming every
+    /// collection its row keeps on disk. It is given apart from `info`, which
+    /// is `None` too when the kept row could not be paired for live use.
+    ///
+    /// Returns the live record this snapshot displaced, when the transport
+    /// keeps one and the snapshot applied. A transport that shares its registry
+    /// with the coordinator applies the update first, so this is the only
+    /// place the displaced record is seen.
+    async fn set_replicator_info_at(
+        &self,
+        _peer_id: &PeerId,
+        _info: Option<ReplicatorInfo>,
+        _generation: u64,
+        _removal: Option<Vec<String>>,
+    ) -> Result<Option<ReplicatorInfo>> {
+        Err(crate::error::Error::Transport(
+            "this transport has no fenced replicator registry; \
+             set_replicator_info_at must be overridden"
+                .to_string(),
+        ))
     }
 
     async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()>;

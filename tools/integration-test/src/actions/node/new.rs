@@ -113,10 +113,10 @@ pub struct NewNode {
     /// The sweep interval of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_index_sweep_ms: Option<u64>,
-    /// The vector rebuild and merge sweep interval of a Rust node hosted by the
-    /// test harness: raised, it keeps a write made after open out of the graph.
+    /// The vector index rebuild and merge sweep interval of a Rust node
+    /// hosted by the test harness; zero disables the sweep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vector_rebuild_sweep_ms: Option<u64>,
+    pub vector_index_sweep_ms: Option<u64>,
     /// The orphan block sweep schedule of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orphan_sweep: Option<OrphanSweepSpec>,
@@ -147,6 +147,12 @@ pub struct NewNode {
     /// in place of the default limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compiled_query_cache_bytes: Option<u64>,
+    /// A Rust node whose first compiled-query round waits at the test's gate until the job task
+    /// begins stopping, so the round is still in flight when the node closes; every later round
+    /// passes at once. `WaitCompiledQueryHeld` waits for a round to reach the gate, a `Close` is what
+    /// lets it go, and `ExpectHeldCompiledQueryRan` checks it ran.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compiled_query_gate: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_dir: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -160,6 +166,10 @@ pub struct NewNode {
     /// A Rust node whose explicit commits pass the test's commit gate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commit_gate: bool,
+    /// A Rust node whose replicator adds and removals pass the test's
+    /// replicator gate between their durable write and their live apply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replicator_gate: bool,
     /// A Rust node whose HTTP server bounds its answer on a commit to this
     /// many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -241,6 +251,10 @@ pub struct NewNode {
     /// (`scenario::identity::peer_id`), so a hub can list it before it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_key_seed: Option<u8>,
+    /// A Rust node that names no hub, so topic messages use its direct peer
+    /// sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_hub: bool,
     /// A Rust node whose pinc endpoint binds where `defra-node` binds an
     /// embedder that names no bind, in place of the harness's loopback one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -353,6 +367,7 @@ impl Op for NewNode {
         probe.pinc_hub_ca = None;
         probe.peer_key_seed = None;
         probe.relay_hub = false;
+        probe.without_hub = false;
         probe.default_pinc_bind = false;
         probe.process = None;
         probe.no_purge_handler = false;
@@ -374,17 +389,19 @@ impl Op for NewNode {
         probe.embedder_transactions = false;
         probe.index_gate = None;
         probe.commit_gate = false;
+        probe.replicator_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_backup_size = None;
         probe.max_txn_retries = None;
         probe.deferred_index_sweep_ms = None;
-        probe.vector_rebuild_sweep_ms = None;
+        probe.vector_index_sweep_ms = None;
         probe.orphan_sweep = None;
         probe.vector_memory_budget = None;
         probe.query_timeout_secs = None;
         probe.compiled_queries = None;
         probe.compiled_query_sharing = None;
         probe.compiled_query_cache_bytes = None;
+        probe.compiled_query_gate = false;
         probe.query_max_join_rows = None;
         probe.query_max_fragment_nesting = None;
         probe.own_process = false;
@@ -422,6 +439,7 @@ impl Op for NewNode {
         self.check_own_process(state.client_type())?;
         self.check_process()?;
         self.check_refuse_reads(state.client_type())?;
+        self.check_sweep_settings(state.client_type())?;
         let client = state.client_type();
         if self.accept_truncate.is_some() && client != ClientType::InProcess {
             return Err(Failure::unsupported(format!(
@@ -431,7 +449,6 @@ impl Op for NewNode {
         }
         let embedding_url = self.embedding_url(client)?;
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
-        self.check_sweep_settings(state.client_type())?;
         if self.orphan_sweep.is_some()
             && (self.own_process || state.client_type() == ClientType::GoHttp)
         {
@@ -534,6 +551,7 @@ impl Op for NewNode {
             peer_key: self
                 .peer_key_seed
                 .map(|seed| crate::scenario::identity::peer_key_seed(seed.into())),
+            without_hub: self.without_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.as_deref().cloned(),
             replay_pacing: self.replay_pacing.clone(),
@@ -557,10 +575,14 @@ impl Op for NewNode {
                 .then(crate::commit_gate::TestCommitGate::default)
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
+            replicator_gate: self
+                .replicator_gate
+                .then(crate::replicator_gate::TestReplicatorGate::default)
+                .map(Arc::new),
             max_backup_size: self.max_backup_size,
             max_txn_retries,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
-            vector_rebuild_sweep: self.vector_rebuild_sweep_ms.map(Duration::from_millis),
+            vector_index_sweep: self.vector_index_sweep_ms.map(Duration::from_millis),
             orphan_sweep: self
                 .orphan_sweep
                 .map(|sweep| db::block::orphan_gc::OrphanSweepConfig {
@@ -573,6 +595,10 @@ impl Op for NewNode {
             compiled_queries: self.compiled_queries,
             compiled_query_sharing: self.compiled_query_sharing,
             compiled_query_cache_bytes: self.compiled_query_cache_bytes,
+            compiled_query_gate: self
+                .compiled_query_gate
+                .then(crate::compiled_query_gate::TestCompiledQueryGate::default)
+                .map(std::sync::Arc::new),
             max_join_rows: self.query_max_join_rows,
             max_fragment_nesting: self.query_max_fragment_nesting,
             vera: Self::shared_vera(state)?,
@@ -1045,6 +1071,7 @@ impl NewNode {
             // `nodes.rs` names the harness's hub only for Rust, so a Go
             // process must not be told it may take one.
             default_hub: binary == ProcessBinary::Rust
+                && !self.without_hub
                 && !start.pinc_hubs_named
                 && !flag_named(&start_args, "--pinc-hubs"),
             // `defradb start` binds 9171, which holds one node, so a
@@ -1211,10 +1238,7 @@ impl NewNode {
                 "deferredIndexSweepMs",
                 self.deferred_index_sweep_ms.is_some(),
             ),
-            (
-                "vectorRebuildSweepMs",
-                self.vector_rebuild_sweep_ms.is_some(),
-            ),
+            ("vectorIndexSweepMs", self.vector_index_sweep_ms.is_some()),
         ]
         .into_iter()
         .filter_map(|(name, supplied)| supplied.then_some(name))
@@ -1361,18 +1385,18 @@ mod tests {
     }
 
     /// Only the sweep options the scenario set are named, so a scenario that
-    /// sets just the vector rebuild sweep is not told about the deferred one.
+    /// sets just the vector index sweep is not told about the deferred one.
     #[test]
     fn the_sweep_refusal_names_the_option_the_scenario_set() {
         let refuses = |node: NewNode, client: ClientType| {
             node.check_sweep_settings(client).unwrap_err().to_string()
         };
-        let rebuild = NewNode {
-            vector_rebuild_sweep_ms: Some(1),
+        let index = NewNode {
+            vector_index_sweep_ms: Some(1),
             ..Default::default()
         };
-        let message = refuses(rebuild.clone(), ClientType::GoHttp);
-        assert!(message.contains("vectorRebuildSweepMs"), "{message}");
+        let message = refuses(index.clone(), ClientType::GoHttp);
+        assert!(message.contains("vectorIndexSweepMs"), "{message}");
         assert!(!message.contains("deferredIndexSweepMs"), "{message}");
 
         let deferred = NewNode {
@@ -1384,11 +1408,11 @@ mod tests {
 
         let both = NewNode {
             deferred_index_sweep_ms: Some(1),
-            ..rebuild
+            ..index
         };
         let message = refuses(both, ClientType::GoHttp);
         assert!(message.contains("deferredIndexSweepMs"), "{message}");
-        assert!(message.contains("vectorRebuildSweepMs"), "{message}");
+        assert!(message.contains("vectorIndexSweepMs"), "{message}");
     }
 
     /// A Rust node the harness hosts takes either sweep interval.
@@ -1396,7 +1420,7 @@ mod tests {
     fn a_hosted_rust_node_takes_a_sweep_interval() {
         let node = NewNode {
             deferred_index_sweep_ms: Some(1),
-            vector_rebuild_sweep_ms: Some(1),
+            vector_index_sweep_ms: Some(1),
             ..Default::default()
         };
         assert!(node.check_sweep_settings(ClientType::InProcess).is_ok());
@@ -1564,6 +1588,15 @@ mod tests {
         let memory = |args: &[String]| args.windows(2).any(|pair| pair == ["--store", "memory"]);
         let by_file = launch(Some("datastore:\n  store: regolith\n"), &[], false);
         assert!(!memory(&by_file), "{by_file:?}");
+        let by_file_with_unknown_mapping = launch(
+            Some("datastore: {store: regolith}\nextra: {[a, b]: c}\n"),
+            &[],
+            false,
+        );
+        assert!(
+            !memory(&by_file_with_unknown_mapping),
+            "{by_file_with_unknown_mapping:?}"
+        );
         let by_flag = launch(None, &["--store", "regolith"], false);
         assert!(!memory(&by_flag), "{by_flag:?}");
         let unnamed = launch(Some("net:\n  p2p_disabled: true\n"), &[], false);

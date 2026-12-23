@@ -1,0 +1,534 @@
+info: experimental features enabled: setup-scripts
+    Blocking waiting for file lock on build directory
+   Compiling proc-macro2 v1.0.107
+   Compiling subtle v2.6.1
+   Compiling cmov v0.5.4
+   Compiling rand_core v0.10.1
+   Compiling serde_core v1.0.229
+   Compiling getrandom v0.4.3
+   Compiling ctutils v0.4.8
+   Compiling foldhash v0.2.0
+   Compiling portable-atomic v1.15.0
+   Compiling cpubits v0.1.1
+   Compiling pin-project-lite v0.2.17
+   Compiling num-traits v0.2.19
+   Compiling futures-core v0.3.34
+   Compiling quote v1.0.47
+   Compiling kovan v0.2.6
+   Compiling rapidhash v4.5.1
+   Compiling syn v2.0.119
+   Compiling syn v3.0.9
+   Compiling crossbeam-utils v0.8.23
+   Compiling rustix v1.1.6
+   Compiling futures-io v0.3.34
+   Compiling syn v1.0.109
+   Compiling kovan-queue v0.2.6
+   Compiling kovan-map v0.2.6
+   Compiling serde_json v1.0.157
+   Compiling data-encoding-macro-internal v0.1.19
+   Compiling tracing-core v0.1.36
+   Compiling data-encoding v2.11.1
+   Compiling const-str v0.4.3
+   Compiling data-encoding-macro v0.1.21
+   Compiling synstructure v0.14.0
+   Compiling kovan-channel v0.2.5
+   Compiling unsigned-varint v0.8.0
+   Compiling base-x v0.2.11
+   Compiling base45 v3.2.0
+   Compiling smallvec v1.16.4
+   Compiling twox-hash v2.1.5
+   Compiling lz4_flex v0.11.6
+   Compiling snap v1.1.2
+   Compiling serde_bytes v0.11.19
+   Compiling core-foundation-sys v0.8.7
+   Compiling xxhash-rust v0.8.19
+   Compiling hashbrown v0.17.1
+   Compiling base64ct v1.8.3
+   Compiling pem-rfc7468 v1.0.0
+   Compiling stable_deref_trait v1.2.1
+   Compiling cbor4ii v1.2.4
+   Compiling ciborium-io v0.2.2
+   Compiling base16ct v1.0.0
+   Compiling blake3 v1.8.9
+   Compiling ff v0.14.0
+   Compiling slab v0.4.12
+   Compiling futures-sink v0.3.34
+   Compiling sha1_smol v1.0.1
+   Compiling uuid v1.29.0
+   Compiling futures-channel v0.3.34
+   Compiling nuclei v0.5.10
+   Compiling constant_time_eq v0.6.2
+   Compiling futures-task v0.3.34
+   Compiling arrayvec v0.7.8
+   Compiling curve25519-dalek v5.1.0
+   Compiling group v0.14.0
+   Compiling base64 v0.23.1
+   Compiling indexmap v2.14.2
+   Compiling fnv v1.0.7
+   Compiling wasmtime-internal-core v51.0.2
+   Compiling zeroize_derive v1.5.0
+   Compiling match-lookup v0.1.3
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.21
+   Compiling zeroize v1.9.1
+   Compiling hybrid-array v0.4.15
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling digest v0.11.3
+   Compiling inout v0.2.5
+   Compiling cipher v0.5.2
+   Compiling universal-hash v0.6.1
+   Compiling aead v0.6.1
+   Compiling polyval v0.7.3
+   Compiling sha2 v0.11.1
+   Compiling aes v0.9.4
+   Compiling ctr v0.10.1
+   Compiling thiserror-impl v1.0.69
+   Compiling thiserror v2.0.21
+   Compiling tracing-attributes v0.1.31
+   Compiling serde v1.0.229
+   Compiling bytes v1.12.1
+   Compiling base256emoji v1.0.2
+   Compiling thiserror v1.0.69
+   Compiling multibase v0.9.3
+   Compiling multihash v0.19.5
+   Compiling aes-gcm-siv v0.12.1
+   Compiling chacha20 v0.10.2
+   Compiling zerocopy-derive v0.8.63
+   Compiling cid v0.11.3
+   Compiling zerofrom-derive v0.1.8
+   Compiling ipld-core v0.4.3
+   Compiling async-trait v0.1.92
+   Compiling tracing v0.1.44
+   Compiling regolith v0.2.6 (https://github.com/sourcenetwork/regolith?tag=v0.2.6#6621f2e6)
+   Compiling zerocopy v0.8.63
+   Compiling zerofrom v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling serde_ipld_dagcbor v0.7.0
+   Compiling half v2.7.1
+   Compiling rand v0.10.3
+   Compiling ciborium-ll v0.2.2
+   Compiling serdect v0.4.3
+   Compiling crypto-bigint v0.7.10
+   Compiling der v0.8.3
+   Compiling ciborium v0.2.2
+   Compiling sponge-cursor v0.1.0
+   Compiling zerovec-derive v0.11.7
+   Compiling futures-macro v0.3.34
+   Compiling yoke v0.8.4
+   Compiling defra-core v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/foundation/defra-core)
+   Compiling zerovec v0.11.9
+   Compiling spki v0.8.1
+   Compiling futures-util v0.3.34
+   Compiling signature v3.0.0
+   Compiling hmac v0.13.0
+   Compiling displaydoc v0.2.7
+   Compiling pkcs8 v0.11.0
+   Compiling sec1 v0.8.1
+   Compiling elliptic-curve v0.14.3
+   Compiling shake v0.1.0
+   Compiling primefield v0.14.0
+   Compiling module-lattice v0.2.4
+   Compiling wnaf v0.14.1
+   Compiling rfc6979 v0.6.0
+   Compiling sha3 v0.12.0
+   Compiling kem v0.3.0
+   Compiling writeable v0.6.4
+   Compiling utf_types v1.0.0
+   Compiling tinystr v0.8.5
+   Compiling litemap v0.8.3
+   Compiling cranelift-codegen-meta v0.138.2
+   Compiling icu_locale_core v2.4.0
+   Compiling utf8_iter v1.1.0
+   Compiling zerotrie v0.2.5
+   Compiling ml-kem v0.3.4
+   Compiling ecdsa v0.17.1
+   Compiling x25519-dalek v3.0.0
+   Compiling primeorder v0.14.0
+   Compiling futures-executor v0.3.34
+   Compiling potential_utf v0.1.6
+   Compiling http v1.5.0
+   Compiling poly1305 v0.9.1
+   Compiling cranelift-bitset v0.138.2
+   Compiling blst v0.3.17
+   Compiling num_cpus v1.17.0
+   Compiling aws-lc-rs v1.19.0
+   Compiling hex v0.4.3
+   Compiling allocator-api2 v0.2.21
+   Compiling bumpalo v3.20.3
+   Compiling threadpool v1.8.1
+   Compiling cranelift-entity v0.138.2
+   Compiling chacha20poly1305 v0.11.0
+   Compiling icu_collections v2.4.0
+   Compiling futures v0.3.34
+   Compiling x-wing v0.1.1
+   Compiling icu_provider v2.4.0
+   Compiling hkdf v0.13.0
+   Compiling ed25519 v3.0.0
+   Compiling turboshake v0.7.1
+   Compiling workers v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/foundation/workers)
+   Compiling sagax-core v0.1.2 (https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f)
+   Compiling cranelift-codegen v0.138.2
+   Compiling ghash v0.6.0
+   Compiling hashbrown v0.16.1
+   Compiling percent-encoding v2.3.2
+   Compiling arbitrary v1.5.0
+   Compiling rustc-hash v2.1.3
+   Compiling regalloc2 v0.15.2
+   Compiling cranelift-control v0.138.2
+   Compiling gimli v0.33.0
+   Compiling aes-gcm v0.11.1
+   Compiling hpke v0.15.2
+   Compiling ed25519-dalek v3.0.0
+   Compiling cranelift-bforest v0.138.2
+   Compiling cranelift-assembler-x64 v0.138.2
+   Compiling httparse v1.10.1
+   Compiling target-lexicon v0.13.5
+   Compiling icu_normalizer_data v2.4.0
+   Compiling icu_properties_data v2.4.0
+   Compiling k256 v0.14.0
+   Compiling p256 v0.14.0
+   Compiling aws-lc-sys v0.47.0
+   Compiling ml-dsa v0.1.2
+   Compiling rustls-pki-types v1.15.1
+   Compiling iana-time-zone v0.1.65
+   Compiling simdutf8 v0.1.5
+   Compiling parking v2.2.1
+   Compiling encoding_rs v0.8.44
+   Compiling futures-lite v2.6.1
+   Compiling chrono v0.4.45
+   Compiling crypto v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/foundation/crypto)
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling form_urlencoded v1.2.3
+   Compiling http-body v1.1.0
+   Compiling schema v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/foundation/schema)
+   Compiling mio v1.2.4
+   Compiling socket2 v0.6.5
+   Compiling untrusted v0.9.0
+   Compiling byteorder v1.5.0
+   Compiling try-lock v0.2.5
+   Compiling web-time v1.1.0
+   Compiling rustls v0.23.46
+   Compiling darling_core v0.23.0
+   Compiling document v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/building-blocks/document)
+   Compiling storage v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/engine/storage)
+   Compiling want v0.3.2
+   Compiling fxhash v0.2.1
+   Compiling rustls-webpki v0.103.16
+   Compiling tokio v1.54.2
+   Compiling idna_adapter v1.2.2
+   Compiling system-configuration-sys v0.6.0
+   Compiling sagax-plan v0.1.2 (https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f)
+   Compiling sagax-data v0.1.2 (https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f)
+   Compiling core-foundation v0.10.1
+   Compiling security-framework-sys v2.17.0
+   Compiling core-foundation v0.9.4
+   Compiling toml_datetime v1.1.2+spec-1.1.0
+   Compiling mach2 v0.6.0
+   Compiling atomic-waker v1.1.2
+   Compiling ryu v1.0.23
+   Compiling serde_urlencoded v0.7.1
+   Compiling darling_macro v0.23.0
+   Compiling hyper v1.12.0
+   Compiling cranelift-native v0.138.2
+   Compiling toml_edit v0.25.17+spec-1.1.0
+   Compiling system-configuration v0.7.0
+   Compiling security-framework v3.7.0
+   Compiling idna v1.1.0
+   Compiling async-graphql-value v7.2.1
+   Compiling bm25 v2.3.2
+   Compiling cranelift-frontend v0.138.2
+   Compiling crdt v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/building-blocks/crdt)
+   Compiling sagax-simd v0.1.2 (https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f)
+   Compiling pieces v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/foundation/pieces)
+   Compiling telemetry v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/building-blocks/telemetry)
+   Compiling rust-stemmers v1.2.0
+   Compiling prolly v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/foundation/prolly)
+   Compiling strum_macros v0.27.2
+   Compiling anstyle v1.0.14
+   Compiling ipnet v2.12.2
+   Compiling arraydeque v0.5.1
+   Compiling unicode-width v0.2.3
+   Compiling tower-service v0.3.3
+   Compiling hyper-util v0.1.21
+   Compiling annotate-snippets v0.12.18
+   Compiling granit-parser v2.2.0
+   Compiling sagax-vm v0.1.2 (https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f)
+   Compiling futures-rustls v0.26.0
+   Compiling sagax-jit v0.1.2 (https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f)
+   Compiling strum v0.27.2
+   Compiling async-graphql-parser v7.2.1
+   Compiling rustls-native-certs v0.8.5
+   Compiling url v2.5.9
+   Compiling darling v0.23.0
+   Compiling proc-macro-crate v3.5.0
+   Compiling identity v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/building-blocks/identity)
+   Compiling http-body-util v0.1.5
+   Compiling encoding_rs_io v0.1.8
+   Compiling edge v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/foundation/edge)
+   Compiling polling v3.11.0
+   Compiling concurrent-queue v2.5.0
+   Compiling spin v0.9.9
+   Compiling multer v3.1.0
+   Compiling async-graphql-derive v7.2.1
+   Compiling async-io v2.6.0
+   Compiling net v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/building-blocks/net)
+   Compiling serde-saphyr v2.2.0
+   Compiling zanzibar v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/building-blocks/zanzibar)
+   Compiling tempfile v3.27.0
+   Compiling datastore v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/engine/datastore)
+   Compiling sagax-cache v0.1.2 (https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f)
+   Compiling combine v4.6.9
+   Compiling asynk-strim v0.1.5
+   Compiling wait-timeout v0.2.1
+   Compiling bit-vec v0.10.1
+   Compiling static_assertions_next v1.1.2
+   Compiling base64 v0.22.1
+   Compiling quick-error v1.2.3
+   Compiling rusty-fork v0.3.1
+   Compiling bit-set v0.11.1
+   Compiling graphql-parser v0.4.1
+   Compiling acp v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/engine/acp)
+   Compiling sagax v0.1.2 (https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f)
+   Compiling inputs v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/building-blocks/inputs)
+   Compiling chunk-split v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/building-blocks/chunk-split)
+   Compiling lens v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/foundation/lens)
+   Compiling cursor v0.1.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/foundation/cursor)
+   Compiling rand_xorshift v0.5.0
+   Compiling core_detect v1.0.0
+   Compiling sync_wrapper v1.0.2
+   Compiling unarray v0.1.4
+   Compiling mantra-macros v0.9.0
+   Compiling proptest v1.12.0
+   Compiling async-graphql v7.2.1
+   Compiling query v0.5.0 (/Users/islam/dev/sourcenetwork/defradb.rs-2208/crates/engine/query)
+    Finished `super-dev` profile [unoptimized + debuginfo] target(s) in 14m 46s
+────────────
+ Nextest run ID 4c7b7ec6-c488-48ea-a952-86eef622090f with nextest profile: default
+    Starting 222 tests across 4 binaries (1151 tests skipped)
+        PASS [   0.039s] (  1/222) query plan::chunk_similarity::listed::tests::a_bytes_entry_gives_its_hash_as_text
+        PASS [   0.043s] (  2/222) query mapper::filter::filter_tests::test_to_explain_json_without_docid_returns_null_when_only_docid_remains
+        PASS [   0.056s] (  3/222) query plan::chunk_similarity::best::tests::a_top_no_longer_than_k_keeps_everything
+        PASS [   0.055s] (  4/222) query plan::chunk_similarity::listed::tests::a_hash_of_another_kind_gives_none
+        PASS [   0.055s] (  5/222) query plan::chunk_similarity::best::tests::the_top_keeps_every_parent_tied_with_the_kth_in_order
+        PASS [   0.065s] (  6/222) query explain_asserter::tests::a_missing_node_names_the_full_path
+        PASS [   0.064s] (  7/222) query plan::chunk_similarity::best::tests::a_parent_keeps_its_best_chunk_whatever_order_its_chunks_come_in
+        PASS [   0.078s] (  8/222) query document::mapping::tests::test_child_mappings
+        PASS [   0.077s] (  9/222) query plan::chunk_similarity::best::tests::no_chunks_rank_no_parents
+        PASS [   0.083s] ( 10/222) query explain_asserter::tests::a_missing_or_nonnumeric_count_fails_with_its_path
+        PASS [   0.083s] ( 11/222) query explain_asserter::tests::range_and_upper_bound_counts_are_enforced
+        PASS [   0.083s] ( 12/222) query plan::chunk_similarity::best::tests::a_nan_score_keeps_every_parent
+        PASS [   0.083s] ( 13/222) query explain_asserter::tests::asserts_counts_while_chaining_deeper
+        PASS [   0.045s] ( 14/222) query plan::chunk_similarity::listed::tests::a_string_entry_gives_its_hash
+        PASS [   0.088s] ( 15/222) query mapper::filter::filter_tests::test_to_explain_json_without_docid_preserves_shape
+        PASS [   0.088s] ( 16/222) query plan::chunk_similarity::best::tests::each_parent_appears_once_in_the_order_it_was_first_seen
+        PASS [   0.122s] ( 17/222) query explain_asserter::tests::follows_objects_arrays_and_named_array_children
+        PASS [   0.080s] ( 18/222) query plan::chunk_similarity::listed::tests::an_entry_without_a_hash_gives_none
+        PASS [   0.122s] ( 19/222) query plan::aggregate::sum::tests::a_group_sum_resolves_through_the_child_aggregate
+        PASS [   0.061s] ( 20/222) query plan::chunk_similarity::nearest::tests::a_row_without_a_finite_score_comes_last
+        PASS [   0.122s] ( 21/222) query explain_asserter::tests::a_wrong_count_names_the_path_expected_and_actual
+        PASS [   0.089s] ( 22/222) query plan::chunk_similarity::listed::tests::bytes_that_are_not_text_give_no_hash
+        PASS [   0.067s] ( 23/222) query plan::chunk_similarity::routed::tests::a_parent_the_search_could_not_use_reads_its_listed_chunks
+        PASS [   0.096s] ( 24/222) query plan::chunk_similarity::nearest::tests::keeping_the_best_is_sorting_everything_and_taking_the_first
+        PASS [   0.056s] ( 25/222) query plan::chunk_similarity::search::tests::a_collection_whose_entries_cannot_be_read_lists_nothing
+        PASS [   0.086s] ( 26/222) query plan::chunk_similarity::routed::tests::a_parent_outside_the_rest_that_was_never_returned_scores_null_unread
+        PASS [   0.155s] ( 27/222) query plan::chunk_similarity::node::tests::a_deleted_row_lists_no_chunks
+        PASS [   0.176s] ( 28/222) query plan::chunk_similarity::nearest::tests::the_best_rows_stay_and_equal_scores_keep_their_order
+        PASS [   0.156s] ( 29/222) query plan::chunk_similarity::search::tests::a_chunk_read_that_fails_still_closes_its_stream
+        PASS [   0.209s] ( 30/222) query plan::chunk_similarity::routed::tests::a_parent_whose_text_changed_since_the_search_is_read_again
+        PASS [   0.196s] ( 31/222) query plan::chunk_similarity::routed::tests::a_parent_in_the_rest_reads_only_its_chunks_there
+        PASS [   0.212s] ( 32/222) query plan::chunk_similarity::routed::tests::a_returned_parent_outside_the_rest_scores_its_best_returned_chunk_unread
+        PASS [   0.149s] ( 33/222) query plan::chunk_similarity::search::tests::a_graph_only_search_leaves_out_a_pending_chunk
+        PASS [   0.095s] ( 34/222) query plan::chunk_similarity::search::tests::a_parent_the_search_could_not_use_has_no_known_rest
+        PASS [   0.215s] ( 35/222) query plan::chunk_similarity::search::tests::a_chunk_its_own_app_check_refuses_never_scores_its_parent
+        PASS [   0.087s] ( 36/222) query plan::chunk_similarity::search::tests::a_parent_tied_with_the_kth_stays_on_the_page
+        PASS [   0.281s] ( 37/222) query plan::chunk_similarity::node::tests::a_row_lists_nothing_where_the_splitter_is_unknown
+        PASS [   0.259s] ( 38/222) query plan::chunk_similarity::search::tests::a_forged_chunk_never_ranks_its_parent
+        PASS [   0.241s] ( 39/222) query plan::chunk_similarity::search::tests::a_deleted_parent_never_ranks
+        PASS [   0.259s] ( 40/222) query plan::chunk_similarity::search::tests::a_graph_only_search_keeps_the_scores_the_index_gave
+        PASS [   0.318s] ( 41/222) query plan::chunk_similarity::search::tests::a_page_looks_up_only_the_parents_whose_rest_is_unknown
+        PASS [   0.140s] ( 42/222) query plan::chunk_similarity::search::tests::a_superseded_chunk_never_ranks_its_parent
+        PASS [   0.245s] ( 43/222) query plan::chunk_similarity::search::tests::a_parent_scores_the_best_chunk_the_index_returned_not_one_it_missed
+        PASS [   0.424s] ( 44/222) query plan::chunk_similarity::nearest::tests::fewer_rows_than_asked_for_all_stay
+        PASS [   0.140s] ( 45/222) query plan::chunk_similarity::search::tests::a_wider_search_that_finds_nothing_new_lists_what_it_was_not_given
+        PASS [   0.207s] ( 46/222) query plan::chunk_similarity::search::tests::a_routed_parent_reads_only_the_chunks_the_index_returned
+        PASS [   0.431s] ( 47/222) query plan::chunk_similarity::node::tests::a_live_row_lists_the_chunks_of_its_text
+        PASS [   0.214s] ( 48/222) query plan::chunk_similarity::search::tests::a_rest_that_does_not_fit_its_bound_is_not_used
+        PASS [   0.224s] ( 49/222) query plan::chunk_similarity::search::tests::a_search_that_runs_out_keeps_what_it_scored_for_the_fallback
+        PASS [   0.046s] ( 50/222) query plan::chunk_similarity::search::tests::the_search_widens_until_its_chunks_name_k_parents
+        PASS [   0.165s] ( 51/222) query plan::chunk_similarity::search::tests::an_index_that_runs_out_before_k_parents_reports_it
+        PASS [   0.376s] ( 52/222) query plan::chunk_similarity::search::tests::a_page_whose_rest_is_known_reads_those_chunks_and_no_index
+        PASS [   0.088s] ( 53/222) query plan::chunk_similarity::target::tests::stored_vector_reads_exact_nillable_float32_array_values
+        PASS [   0.383s] ( 54/222) query plan::chunk_similarity::search::tests::a_parent_below_the_top_k_is_dropped
+        PASS [   0.218s] ( 55/222) query plan::chunk_similarity::search::tests::an_index_that_runs_out_lists_the_stored_chunks_it_was_not_given
+        PASS [   0.105s] ( 56/222) query plan::index_scan::tests::explain_keeps_both_distinct_scan_filters
+        PASS [   0.147s] ( 57/222) query plan::chunk_similarity::target::tests::stored_vector_reads_exact_float32_array_values
+        PASS [   0.109s] ( 58/222) query plan::permission_filter::tests::a_general_join_explain_redacts_the_select_and_invents_no_counters
+        PASS [   0.074s] ( 59/222) query plan::permission_filter::tests::execute_explain_redacts_the_root_scan_not_an_orphan_scan
+        PASS [   0.062s] ( 60/222) query plan::permission_filter::tests::execute_explain_reports_an_empty_scan_when_every_row_is_hidden
+        PASS [   0.083s] ( 61/222) query plan::permission_filter::tests::execute_explain_keeps_ordinary_counters_when_nothing_is_hidden
+        PASS [   0.147s] ( 62/222) query plan::permission_filter::tests::execute_explain_does_not_count_rows_the_caller_cannot_read
+        PASS [   0.304s] ( 63/222) query plan::chunk_similarity::search::tests::the_exact_score_skips_a_chunk_its_own_app_check_refuses
+        PASS [   0.618s] ( 64/222) query plan::chunk_similarity::routed::tests::without_a_list_of_the_rest_every_parent_reads_its_listed_chunks
+        PASS [   0.077s] ( 65/222) query plan::scan::tests::explain_strips_docid_filter_when_doc_ids_are_supplied_separately
+        PASS [   0.249s] ( 66/222) query plan::chunk_similarity::search::tests::two_copies_of_one_hash_read_together_rank_by_the_better
+        PASS [   0.361s] ( 67/222) query plan::chunk_similarity::search::tests::the_exact_score_reads_a_held_hash_again_when_the_index_missed_a_better_copy
+        PASS [   0.237s] ( 68/222) query plan::index_scan::tests::explain_keeps_docid_filter_conditions
+        PASS [   0.489s] ( 69/222) query plan::chunk_similarity::search::tests::a_rejected_parent_is_skipped_and_the_search_widens_past_it
+        PASS [   0.272s] ( 70/222) query plan::index_scan::tests::explain_names_the_selected_index
+        PASS [   0.077s] ( 71/222) query planner::builder::tests::a_filtered_similarity_query_warns_that_its_vector_index_is_unused
+        PASS [   0.083s] ( 72/222) query plan::type_join::type_join_many::plan_node_tests::init_restricts_child_cache_to_parent_scope_when_enabled
+        PASS [   0.061s] ( 73/222) query planner::builder::tests::test_plan_one_to_many_child_limit_does_not_bound_index_scan
+        PASS [   0.216s] ( 74/222) query plan::scan::stream_tests::with_point_doc_id_seeks_without_changing_explain
+        PASS [   0.294s] ( 75/222) query plan::index_scan::tests::explain_uses_go_scan_shape_with_filter_and_prefixes
+        PASS [   0.173s] ( 76/222) query plan::type_join::explain_tests::direct_lookup_index_takes_precedence_over_child_plan_index
+        PASS [   0.105s] ( 77/222) query planner::builder::tests::a_review_and_wrapped_filter_warns_that_its_vector_index_is_unused
+        PASS [   0.311s] ( 78/222) query plan::permission_filter::tests::a_joined_execute_explain_redacts_the_select_the_join_and_the_root_scan
+        PASS [   0.087s] ( 79/222) query planner::chunk_passage_tests::page::a_graph_only_index_that_runs_out_keeps_the_passages_it_found
+        PASS [   0.390s] ( 80/222) query plan::chunk_similarity::search::tests::the_search_stops_at_the_candidate_budget
+        PASS [   0.066s] ( 81/222) query planner::chunk_similarity::tests::a_child_under_an_app_read_validator_is_refused
+        PASS [   0.059s] ( 82/222) query planner::chunk_similarity::tests::a_chunk_index_named_like_its_parents_still_refuses_a_graph_only_query
+        PASS [   0.263s] ( 83/222) query plan::type_join::type_join_many::plan_node_tests::child_limit_iterations_include_terminal_call_per_parent
+        PASS [   0.294s] ( 84/222) query plan::select::tests::explain_preserves_select_node_shape_while_stripping_docid_filter
+        PASS [   0.162s] ( 85/222) query planner::chunk_passage_tests::page::a_page_the_index_fills_leaves_out_a_chunk_without_a_vector
+        PASS [   0.243s] ( 86/222) query plan::type_join::type_join_many::plan_node_tests::debug_explain_wraps_grouped_child_in_group_and_pipe_nodes
+        PASS [   0.253s] ( 87/222) query plan::type_join::type_join_many::plan_node_tests::init_keeps_all_children_without_parent_scope_restriction
+        PASS [   0.090s] ( 88/222) query planner::joins::relation_filter_execution_tests::no_matching_child_reads_no_parent
+        PASS [   0.606s] ( 89/222) query plan::chunk_similarity::search::tests::the_budget_grows_with_the_parents_the_page_needs
+        PASS [   0.161s] ( 90/222) query planner::chunk_similarity::tests::a_ranking_narrowed_by_doc_ids_scores_the_chunks_of_its_documents
+        PASS [   0.186s] ( 91/222) query planner::chunk_similarity::tests::a_graph_only_similarity_inside_a_group_is_refused
+        PASS [   0.219s] ( 92/222) query planner::chunk_passage_tests::page::a_vector_of_another_length_fails_like_the_exhaustive_query
+        PASS [   0.162s] ( 93/222) query planner::chunk_similarity::tests::the_chunk_collections_own_app_validator_keeps_the_ranking_off_the_chunk_index
+        PASS [   0.330s] ( 94/222) query plan::type_join::type_join_many::plan_node_tests::init_builds_child_cache_from_indexed_fetch
+        PASS [   0.225s] ( 95/222) query planner::chunk_similarity::tests::a_child_similarity_without_read_rules_routes_through_the_childs_index
+        PASS [   0.068s] ( 96/222) query runner::scoped_fetcher_install_tests::the_explain_execute_batch_installs_the_walks_set
+        PASS [   0.183s] ( 97/222) query planner::joins::relation_filter_execution_tests::filter_on_an_indexed_child_keeps_relations_joined_into_the_parent
+        PASS [   0.215s] ( 98/222) query planner::chunk_similarity::tests::an_app_read_validator_keeps_the_ranking_off_the_chunk_index
+        PASS [   0.428s] ( 99/222) query plan::scan::tests::explain_keeps_docid_filter_without_doc_id_prefix_scan
+        PASS [   0.215s] (100/222) query planner::chunk_similarity::tests::a_ranking_without_read_rules_routes_through_the_chunk_index
+        PASS [   0.145s] (101/222) query planner::joins::relation_filter_execution_tests::no_matching_child_reads_no_parent_of_an_index_ordered_scan
+        PASS [   0.081s] (102/222) query runner::similarity_validation_tests::a_graph_only_selection_under_a_join_target_is_refused_before_opening
+        PASS [   0.141s] (103/222) query runner::mutation::tests::truncate_explain_does_not_ask_validator
+        PASS [   0.199s] (104/222) query planner::joins::relation_filter_execution_tests::filter_on_an_indexed_child_reads_the_parents_once
+        PASS [   0.128s] (105/222) query runner::similarity_validation_tests::graph_only_subscription_on_a_diskann_index_is_refused_before_opening
+        PASS [   0.094s] (106/222) query::integration query_parse_explain_tests::test_parse_bare_query_without_explain
+        PASS [   0.135s] (107/222) query runner::similarity_validation_tests::similarity_in_a_fragment_under_a_relation_fails_like_go
+        PASS [   0.229s] (108/222) query runner::encrypted_select_tests::explaining_an_encrypted_query_without_searchable_encryption_is_unknown_field
+        PASS [   0.086s] (109/222) query::integration query_parse_explain_tests::test_parse_query_without_explain
+        PASS [   0.104s] (110/222) query::integration query_parse_explain_tests::test_parse_explain_directive_with_type_execute
+        PASS [   0.161s] (111/222) query runner::similarity_validation_tests::similarity_in_a_mutation_selection_fails_like_go
+        PASS [   0.145s] (112/222) query runner::similarity_validation_tests::similarity_on_unknown_field_keeps_unknown_argument_error
+        PASS [   0.107s] (113/222) query::integration query_parse_explain_tests::test_parse_explain_directive_with_type_simple
+        PASS [   0.242s] (114/222) query runner::similarity_validation_tests::a_graph_only_selection_under_a_group_is_refused_before_opening
+        PASS [   0.253s] (115/222) query runner::similarity_validation_tests::a_join_target_selected_with_pending_writes_is_not_refused
+        PASS [   0.210s] (116/222) query runner::similarity_validation_tests::similarity_on_non_vector_field_fails_like_go
+        PASS [   0.154s] (117/222) query::integration query_parse_explain_tests::test_parse_explain_directive
+        PASS [   0.083s] (118/222) query::integration scan_projection::a_vector_routed_scan_reads_only_the_plans_fields_on_every_stream
+        PASS [   0.073s] (119/222) query::integration scan_vector_widening::a_fallback_scan_keeps_checks_in_flight
+        PASS [   0.205s] (120/222) query runner::similarity_validation_tests::similarity_without_argument_names_the_missing_target
+        PASS [   0.212s] (121/222) query::integration query_parse_explain_tests::test_parse_explain_directive_with_type_predict
+        PASS [   0.217s] (122/222) query::integration query_parse_explain_tests::test_parse_explain_directive_with_type_debug
+        PASS [   0.138s] (123/222) query::integration query_parse_explain_tests::test_parse_top_level_aggregate
+        PASS [   0.248s] (124/222) query runner::similarity_validation_tests::similarity_on_vector_field_passes_validation
+        PASS [   0.345s] (125/222) query runner::explain::predict::tests::point_reads_stop_at_the_probe_cap
+        PASS [   0.144s] (126/222) query::integration query_parse_explain_tests::test_parse_top_level_count
+        PASS [   0.119s] (127/222) query::integration scan_vector_widening::a_full_page_stops_the_widened_batch_before_its_tail
+        PASS [   0.039s] (128/222) query::integration scan_vector_widening::oversized_initial_page_skips_the_index
+        PASS [   0.100s] (129/222) query::integration scan_vector_widening::a_nested_parent_drain_keeps_the_scan_off_the_index_until_the_outer_drain_ends
+        PASS [   0.072s] (130/222) query::integration scan_vector_widening::a_protected_fallback_scan_reports_no_index_reads
+        PASS [   0.143s] (131/222) query::integration scan_vector_widening::a_lagging_check_does_not_widen_past_the_page
+        PASS [   0.030s] (132/222) query::integration vector_index_sdl::a_metric_beside_dimensions_is_refused
+        PASS [   0.095s] (133/222) query::integration vector_index_sdl::a_field_takes_more_than_one_index
+        PASS [   0.101s] (134/222) query::integration vector_index_sdl::a_field_takes_an_ordered_and_a_vector_index
+        PASS [   0.085s] (135/222) query::integration vector_index_sdl::a_matching_kind_and_configuration_agree
+        PASS [   0.086s] (136/222) query::integration vector_index_sdl::a_partial_hnsw_config_keeps_the_other_defaults
+        PASS [   0.086s] (137/222) query::integration vector_index_sdl::a_vector_configuration_is_refused_on_a_type
+        PASS [   0.182s] (138/222) query::integration scan_vector_widening::an_exhausted_index_falls_back_to_the_collection
+        PASS [   0.265s] (139/222) query::integration scan_short_id_restriction::a_vector_routed_scan_reports_an_index_fetch
+        PASS [   0.285s] (140/222) query::integration query_parse_explain_tests::test_parse_top_level_aggregate_with_alias
+        PASS [   0.241s] (141/222) query::integration scan_vector_widening::a_lagging_read_check_neither_duplicates_nor_drops_a_page_row
+        PASS [   0.203s] (142/222) query::integration scan_vector_widening::a_parent_drain_reads_the_collection_without_touching_the_index
+        PASS [   0.127s] (143/222) query::integration vector_index_sdl::a_nested_ordered_configuration_is_read_on_a_type
+        PASS [   0.082s] (144/222) query::integration vector_index_sdl::a_vector_index_can_be_named
+        PASS [   0.134s] (145/222) query::integration vector_index_sdl::a_property_set_twice_is_refused
+        PASS [   0.108s] (146/222) query::integration vector_index_sdl::an_alg_that_contradicts_its_block_is_refused
+        PASS [   0.241s] (147/222) query::integration scan_vector_widening::initialising_a_scan_clears_the_page_target_of_an_earlier_run
+        PASS [   0.109s] (148/222) query::integration vector_index_sdl::a_vector_index_joins_the_ordinary_index_list
+        PASS [   0.092s] (149/222) query::integration vector_index_sdl::an_index_without_a_vector_argument_is_ordered
+        PASS [   0.056s] (150/222) query::integration vector_index_sdl::deferred_maintenance_reads_its_pending_limit
+        PASS [   0.266s] (151/222) query::integration scan_vector_widening::every_replaced_stream_is_closed
+        PASS [   0.283s] (152/222) query::integration scan_vector_widening::a_single_batch_closes_its_stream
+        PASS [   0.098s] (153/222) query::integration vector_index_sdl::an_unknown_algorithm_is_refused
+        PASS [   0.099s] (154/222) query::integration vector_index_sdl::an_unknown_block_argument_is_refused
+        PASS [   0.109s] (155/222) query::integration vector_index_sdl::an_unknown_maintenance_is_refused
+        PASS [   0.090s] (156/222) query::integration vector_index_sdl::deferred_pending_limit_must_be_present_and_integral
+        PASS [   0.135s] (157/222) query::integration vector_index_sdl::an_unknown_argument_names_itself
+        PASS [   0.095s] (158/222) query::integration vector_index_sdl::diskann_codes_only_is_read_and_defaults_to_false
+        PASS [   0.151s] (159/222) query::integration vector_index_sdl::deferred_parameters_require_deferred_maintenance
+        PASS [   0.083s] (160/222) query::integration vector_index_sdl::every_algorithm_block_carries_every_metric
+        PASS [   0.099s] (161/222) query::integration vector_index_sdl::diskann_codes_only_must_be_a_boolean
+        PASS [   0.107s] (162/222) query::integration vector_index_sdl::hnsw_parameters_are_read_by_gos_names
+        PASS [   0.119s] (163/222) query::integration vector_index_sdl::flat_carries_no_build_parameters
+        PASS [   0.130s] (164/222) query::integration vector_index_sdl::every_algorithm_is_selectable_by_alg
+        PASS [   0.103s] (165/222) query::integration vector_index_sdl::ivfflat_parameters_are_read
+        PASS [   0.113s] (166/222) query::integration vector_index_sdl::ivfpq_defaults_are_kept
+        PASS [   0.403s] (167/222) query::integration vector_index_sdl::a_float32_field_takes_a_vector_index
+        PASS [   0.178s] (168/222) query::integration vector_index_sdl::every_algorithm_is_selectable_by_its_block
+        PASS [   0.105s] (169/222) query::integration vector_index_sdl::nested_and_legacy_ordered_configurations_merge
+        PASS [   0.275s] (170/222) query::integration vector_index_sdl::competing_kind_selectors_are_refused
+        PASS [   0.182s] (171/222) query::integration vector_index_sdl::ivfflat_defaults_are_kept
+        PASS [   0.249s] (172/222) query::integration vector_index_sdl::diskann_defaults_are_kept
+        PASS [   0.087s] (173/222) query::integration vector_index_sdl::ssg_parameters_are_read
+        PASS [   0.171s] (174/222) query::integration vector_index_sdl::ivfpq_parameters_are_read
+        PASS [   0.095s] (175/222) query::integration vector_index_sdl::the_old_directive_is_gone
+        PASS [   0.285s] (176/222) query::integration vector_index_sdl::diskann_resident_codes_must_be_a_boolean
+        PASS [   0.493s] (177/222) query::integration vector_index_sdl::a_matching_kind_and_legacy_configuration_agree
+        PASS [   0.337s] (178/222) query::integration vector_index_sdl::dimensions_are_never_inferred
+        PASS [   0.044s] (179/222) query::integration vector_index_warnings::vector_index_unused_warning_has_the_exact_shape
+        PASS [   0.076s] (180/222) query::integration vector_index_warnings::empty_extensions_are_omitted_from_the_response
+        PASS [   0.161s] (181/222) query::integration vector_index_sdl::ssg_defaults_are_kept
+        PASS [   0.323s] (182/222) query::integration vector_index_sdl::diskann_parameters_are_read
+        PASS [   0.241s] (183/222) query::integration vector_index_sdl::maintenance_selects_the_mode_and_defaults_to_sync
+        PASS [   0.093s] (184/222) query::integration vector_index_warnings::filtered_warning_does_not_claim_a_full_collection_scan
+        PASS [   0.152s] (185/222) query::integration vector_index_sdl::the_vector_kind_cannot_be_named_without_a_configuration
+        PASS [   0.064s] (186/222) query::integration vector_routing::a_metric_no_index_carries_does_not_route
+        PASS [   0.160s] (187/222) query::integration vector_index_warnings::a_response_with_one_warning_serializes_with_extensions
+        PASS [   0.215s] (188/222) query::integration vector_index_sdl::the_algorithm_defaults_to_hnsw
+        PASS [   0.180s] (189/222) query::integration vector_index_sdl::the_vector_argument_selects_the_kind
+        PASS [   0.101s] (190/222) query::integration vector_routing::a_dimension_mismatch_does_not_route
+        PASS [   0.184s] (191/222) query::integration vector_index_sdl::the_ordered_kind_can_be_named
+        PASS [   0.118s] (192/222) query::integration vector_index_warnings::vector_index_unused_warning_is_none_only_for_no_vector_index
+        PASS [   0.086s] (193/222) query::integration vector_routing::a_filter_is_not_a_reason_to_refuse
+        PASS [   0.215s] (194/222) query::integration vector_index_sdl::unknown_or_mistyped_arguments_are_refused
+        PASS [   0.117s] (195/222) query::integration vector_routing::a_field_without_a_vector_index_does_not_route
+        PASS [   0.112s] (196/222) query::integration vector_routing::a_named_metric_selects_its_own_index_among_several
+        PASS [   0.139s] (197/222) query::integration vector_routing::an_alias_ordered_query_routes
+        PASS [   0.238s] (198/222) query::integration vector_index_warnings::every_not_routed_variant_maps_to_its_reason_string
+        PASS [   0.167s] (199/222) query::integration vector_routing::a_query_without_a_usable_limit_does_not_route
+        PASS [   0.144s] (200/222) query::integration vector_routing::a_single_index_routes_without_a_named_metric
+        PASS [   0.171s] (201/222) query::integration vector_routing::a_show_deleted_query_does_not_route
+        PASS [   0.082s] (202/222) query::integration vector_routing::the_offset_is_added_to_k
+        PASS [   0.148s] (203/222) query::integration vector_routing::every_algorithm_and_metric_routes
+        PASS [   0.144s] (204/222) query::integration vector_routing::the_index_on_the_target_field_is_chosen
+        PASS [   0.049s] (205/222) query::integration vector_routing_hybrid::include_pending_false_reaches_the_route_of_an_index_with_pending_writes
+        PASS [   0.150s] (206/222) query::integration vector_routing_hybrid::an_unrouted_graph_only_query_is_refused_by_the_index_of_its_metric
+        PASS [   0.119s] (207/222) query::integration vector_routing_hybrid::the_bm25_ranked_variant_does_not_route
+        PASS [   0.131s] (208/222) query::integration vector_routing_hybrid::include_pending_false_changes_nothing_on_an_index_without_pending_writes
+        PASS [   0.113s] (209/222) query::integration vector_routing_hybrid::the_dense_ranked_hybrid_query_routes
+        PASS [   0.179s] (210/222) query::integration vector_routing_hybrid::the_bm25_field_is_not_a_second_similarity
+        PASS [   0.138s] (211/222) query::integration vector_routing_hybrid::the_offset_is_added_to_k
+        PASS [   0.293s] (212/222) query::integration vector_routing::several_indexes_without_a_named_metric_do_not_route
+        PASS [   0.284s] (213/222) query::integration vector_routing::the_ordering_must_be_that_similarity_alone_descending
+        PASS [   0.157s] (214/222) query::integration vector_routing_hybrid::the_filter_does_not_change_the_route
+        PASS [   0.262s] (215/222) query::integration vector_routing_hybrid::a_routed_doc_id_graph_only_query_is_refused
+        PASS [   0.219s] (216/222) query::integration vector_routing_hybrid::the_alias_ordering_resolves_to_the_bare_alias
+        PASS [   0.311s] (217/222) query::integration vector_routing::zero_or_several_similarities_do_not_route
+        PASS [   0.344s] (218/222) query::integration vector_routing::an_unfixed_dimension_accepts_any_length
+        PASS [   0.311s] (219/222) query::integration vector_routing::the_scoring_metric_follows_the_field_index
+        PASS [   0.275s] (220/222) query::integration vector_routing_hybrid::a_wrong_length_vector_is_refused
+        PASS [   0.338s] (221/222) query::integration vector_routing::the_canonical_shape_routes
+        PASS [   1.023s] (222/222) query::integration scan_vector_widening::widening_has_a_fixed_budget_and_falls_back_without_losing_matches
+────────────
+     Summary [   2.321s] 222 tests run: 222 passed, 1151 skipped
+EXIT=0

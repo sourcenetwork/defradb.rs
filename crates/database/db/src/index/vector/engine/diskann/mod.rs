@@ -11,9 +11,10 @@
 //! and a walk expands at most a fixed multiple of its candidate list `L`, so
 //! it holds `O(L * R)` ids and codes whatever the corpus size.
 //!
-//! Once trained, an insert stores its vector and joins a pending set with its
-//! code; it writes no graph record and no shared state, so concurrent writers
-//! do not conflict. A delete tombstones the node, and walks still pass through
+//! Once trained, an insert stores its node -- an id and a tombstone, the vector
+//! being the document's -- and joins a pending set with its code; it writes no
+//! graph record and no shared state, so concurrent writers do not conflict. A
+//! delete tombstones the node, and walks still pass through
 //! any record it has until a merge consolidates it. Searches walk the graph,
 //! scan the pending codes unless the query asks for graph-only results, and
 //! re-rank the candidates.
@@ -57,10 +58,11 @@ mod reload;
 
 pub use cache::{CodeCache, Coded, Codes};
 pub use codec::State;
-pub use merge::MergePlan;
+pub use merge::{MergeOutcome, MergePlan};
 pub use params::{
     DiskAnnParams, CLUSTER_BYTES, CLUSTER_CANDIDATES, CONSOLIDATE_MIN_DELETED, MAX_ALPHA_PERCENT,
-    MAX_L, MAX_M, MAX_PLAN_PENDING, MAX_R, MERGE_MIN_BATCH, SLACK_PERCENT, TRAIN_THRESHOLD,
+    MAX_L, MAX_M, MAX_PLAN_DELETED, MAX_PLAN_PENDING, MAX_R, MERGE_MIN_BATCH, MERGE_TXN_BYTES,
+    SLACK_PERCENT, TRAIN_THRESHOLD,
 };
 pub use pending_cache::{
     Copy, PendingCache, Segment, Tag, ENTRY_OVERHEAD, MAX_PENDING_CACHE_BYTES,
@@ -73,6 +75,7 @@ pub use reload::Reload;
 use std::sync::Arc;
 
 use codec::{GraphState, Trained};
+use params::WRITE_OVERHEAD;
 
 use crate::index::error::{Error, Result};
 use crate::index::vector::engine::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
@@ -81,7 +84,7 @@ use crate::index::vector::engine::ivf;
 use crate::index::vector::engine::trained_cache::TrainedCache;
 use crate::index::vector::quantize::{ProductQuantizer, Quantizer};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
-use defra_core::vector::{Element, Metric};
+use defra_core::vector::Metric;
 
 #[derive(Debug, Clone)]
 pub struct DiskAnn<S> {
@@ -99,6 +102,12 @@ pub struct DiskAnn<S> {
     /// Where the quantizer is shared between transactions; without it each
     /// engine reads and rebuilds it from the codebooks.
     shared: Option<Arc<CodeCache>>,
+    /// Bytes of the graph's own writes this engine has staged, as the
+    /// storage engine will log them (see [`MERGE_TXN_BYTES`]). A merge reads
+    /// it to stop before its transaction outgrows what one write may log.
+    staged: u64,
+    /// What one merge may stage.
+    merge_budget: u64,
 }
 
 impl<S> DiskAnn<S>
@@ -120,12 +129,22 @@ where
             quantizer: TrainedCache::new(),
             codes: None,
             shared: None,
+            staged: 0,
+            merge_budget: MERGE_TXN_BYTES,
         })
     }
 
     pub fn with_codes(mut self, codes: Arc<CodeCache>) -> Self {
         self.shared = Some(codes.clone());
         self.codes = Some(codes);
+        self
+    }
+
+    /// Bounds what one merge stages to `bytes`, for a test that cannot write
+    /// a gigabyte. A merge always makes some progress, so a budget below one
+    /// insert's writes still links one insert a round.
+    pub fn with_merge_budget(mut self, bytes: u64) -> Self {
+        self.merge_budget = bytes;
         self
     }
 
@@ -142,6 +161,30 @@ where
 
     pub fn store_mut(&mut self) -> &mut S {
         self.staging.store_mut()
+    }
+
+    /// Whether a node's vector is left out of its stored value because the
+    /// document it indexes holds it.
+    ///
+    /// True for a store that can read documents: once, and only once, the
+    /// index is trained, since an untrained index answers by scanning the
+    /// nodes and has no document to scan instead.
+    fn nodes_hold_no_vector(&self) -> bool {
+        self.staging.store().leaves_vectors_out()
+    }
+
+    /// Writes a node of the graph. What a trained insert does with its vector:
+    /// the node keeps the id and the tombstone, and the vector lives on in the
+    /// document.
+    async fn write_node(&mut self, id: NodeId, vector: Vec<f32>) -> Result<()> {
+        self.store_mut()
+            .put_node(crate::index::vector::store::Node {
+                id,
+                vector,
+                layers: Vec::new(),
+                deleted: false,
+            })
+            .await
     }
 
     pub fn params(&self) -> DiskAnnParams {
@@ -164,9 +207,22 @@ where
     }
 
     pub(super) async fn put_graph_state(&mut self, state: &GraphState) -> Result<()> {
-        self.store_mut()
-            .put_aux(codec::GRAPH_STATE, b"", &codec::encode_graph_state(state))
+        self.stage_put(codec::GRAPH_STATE, b"", &codec::encode_graph_state(state))
             .await
+    }
+
+    /// Stages a put in a graph-owned aux kind and counts it against the
+    /// merge budget.
+    pub(super) async fn stage_put(&mut self, kind: u8, key: &[u8], value: &[u8]) -> Result<()> {
+        self.staged += WRITE_OVERHEAD + (key.len() + value.len()) as u64;
+        self.store_mut().put_aux(kind, key, value).await
+    }
+
+    /// Stages a delete in a graph-owned aux kind and counts it against the
+    /// merge budget.
+    pub(super) async fn stage_delete(&mut self, kind: u8, key: &[u8]) -> Result<()> {
+        self.staged += WRITE_OVERHEAD + key.len() as u64;
+        self.store_mut().delete_aux(kind, key).await
     }
 
     /// The trained state and the graph's, or `None` while the index is exact.
@@ -216,20 +272,22 @@ where
         EngineKind::DiskAnn
     }
 
-    /// The vector is always stored, trained or not: it is what training
-    /// samples, what re-ranking reads, and what keeps the index exact until
-    /// training.
+    fn metric(&self) -> Metric {
+        self.metric
+    }
+
+    /// Untrained, the vector is stored: it is what training samples and what
+    /// keeps the index exact until then. Trained, a store that leaves vectors
+    /// out writes the node without one, the document being the copy re-ranking
+    /// reads.
     ///
     /// Once trained it joins the pending set with its code: one append to the
     /// pending log. The writes are blind, so an insert reads nothing a merge
     /// writes but the node itself.
-    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
-    where
-        E: Element,
-    {
+    async fn insert_prepared(&mut self, id: NodeId, vector: Vec<f32>) -> Result<()> {
         self.params.validate_dimensions(vector.len())?;
         let Some(trained) = self.trained().await? else {
-            return self.staging.insert(id, vector).await;
+            return self.staging.insert_prepared(id, vector).await;
         };
         if vector.len() != trained.dimensions as usize {
             return Err(crate::index::error::VectorDimensionMismatch {
@@ -238,10 +296,16 @@ where
             }
             .into());
         }
-        self.staging.insert(id, vector).await?;
         let pq = self.quantizer(&trained).await?;
         let mut code = vec![0u8; pq.code_len()];
-        pq.encode(&self.metric.prepare(vector), &mut code);
+        pq.encode(&vector, &mut code);
+        // Trained, the node keeps no copy: the document holds the vector.
+        let stored = if self.nodes_hold_no_vector() {
+            Vec::new()
+        } else {
+            vector
+        };
+        self.write_node(id, stored).await?;
         self.store_mut()
             .delete_aux(codec::DELETED, &codec::record_key(id))
             .await?;
@@ -296,44 +360,38 @@ where
             None => self.train_and_build().await,
             Some(_) => {
                 let plan = self.merge_plan().await?;
-                self.merge(plan).await
+                self.merge(plan).await.map(|_| ())
             }
         }
     }
 
-    async fn search_where<E, A>(
+    async fn search_prepared(
         &self,
-        query: &[E],
+        query: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
-    ) -> Result<Vec<Neighbor>>
-    where
-        E: Element,
-        A: Admit,
-    {
-        self.search_where_with_pending(query, k, effort, admit, true)
+        admit: &dyn Admit,
+    ) -> Result<Vec<Neighbor>> {
+        self.search_prepared_with_pending(query, k, effort, admit, true)
             .await
             .map(|(hits, _)| hits)
     }
 
-    async fn search_where_with_pending<E, A>(
+    async fn search_prepared_with_pending(
         &self,
-        query: &[E],
+        query: &[f32],
         k: usize,
         effort: Option<usize>,
-        admit: &A,
+        admit: &dyn Admit,
         include_pending: bool,
-    ) -> Result<(Vec<Neighbor>, bool)>
-    where
-        E: Element,
-        A: Admit,
-    {
+    ) -> Result<(Vec<Neighbor>, bool)> {
         match self.trained().await? {
             // Before training every vector is in the exact staging set and
             // nothing is pending, so a graph-only search reads it too.
             None => Ok((
-                self.staging.search_where(query, k, effort, admit).await?,
+                self.staging
+                    .search_prepared(query, k, effort, admit)
+                    .await?,
                 false,
             )),
             Some(trained) => Ok((

@@ -107,9 +107,12 @@ async fn native_worker_recovers_pending_and_rejected_submissions() {
         std::fs::create_dir(&state).unwrap();
         assert!(worker.acknowledge(&failed, &trusted).is_err());
         assert_eq!(worker.next_sequence(), 1);
-        assert_eq!(worker.pending().unwrap(), rejected);
+        assert!(worker.pending().is_none());
         std::fs::remove_dir(&state).unwrap();
         std::fs::rename(directory.join("saved.json"), &state).unwrap();
+        drop(worker);
+        let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
+        assert_eq!(worker.pending().unwrap(), rejected);
         assert!(!worker.acknowledge(&failed, &trusted).unwrap().success());
         assert!(other.acknowledge(&succeeded, &trusted).unwrap().success());
         drop(worker);

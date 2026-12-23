@@ -322,6 +322,10 @@ impl PlanNode for ChunkSimilarityScanNode {
         &self.current
     }
 
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current)
+    }
+
     async fn close(&mut self) -> Result<()> {
         if let Some(mut stream) = self.fallback.take() {
             stream.close().await?;

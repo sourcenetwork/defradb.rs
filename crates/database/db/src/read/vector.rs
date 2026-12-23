@@ -41,6 +41,7 @@ pub(crate) async fn search_vector_index(
 
     let index = VectorIndex::try_new(collection.resolved_root_id(), desc)
         .map_err(|e| execution(format!("vector index: {e}")))?
+        .over_collection(collection)
         .with_code_caches(codes);
 
     let mut view = datastore.clone();

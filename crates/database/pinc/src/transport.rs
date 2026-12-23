@@ -16,7 +16,7 @@ use p2p::access::ReplicatorRegistry;
 use p2p::error::{Error, Result};
 use p2p::message::{
     BranchableSyncReply, BranchableSyncRequest, CarFetchRequest, DocSyncReply, DocSyncRequest,
-    ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
+    HeldCids, ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
     PushLogReply, PushLogRequest, PushSEArtifactsRequest, QuerySEArtifactsReply,
     QuerySEArtifactsRequest,
 };
@@ -30,8 +30,8 @@ use p2p::QueryId;
 
 use super::admission::AdmissionAuthority;
 use super::command::{Command, CommandSender, EndpointStopped, Outbound, ReplyBody};
+use super::endpoint::MAX_TOPIC_MESSAGE;
 use super::fetch_stats::FetchStats;
-use super::hub::MAX_TOPIC_MESSAGE;
 use super::identity::PincIdentity;
 use super::protocol_stream::{ProtocolRecvStream, ProtocolSendStream};
 use super::services;
@@ -46,6 +46,25 @@ trait CommandFactory<T, E>: FnOnce(oneshot::Sender<PincResult<T, E>>) -> Command
 impl<T, E, F> CommandFactory<T, E> for F where
     F: FnOnce(oneshot::Sender<PincResult<T, E>>) -> Command
 {
+}
+
+/// Non-generic core for queuing a command onto the endpoint's bounded channel.
+async fn dispatch_command(commands: &mpsc::Sender<Command>, command: Command) -> Result<()> {
+    commands.send(command).await.map_err(|_| Error::ChannelSend)
+}
+
+/// Queue `command` and await its oneshot reply, parameterized only on `(T, E)`
+/// rather than each call site's command-construction closure.
+async fn send_and_recv<T, E>(
+    commands: &mpsc::Sender<Command>,
+    command: Command,
+    rx: oneshot::Receiver<PincResult<T, E>>,
+) -> PincResult<T, E>
+where
+    E: From<Error>,
+{
+    dispatch_command(commands, command).await?;
+    rx.await.map_err(|_| E::from(Error::ChannelReceive))?
 }
 
 #[derive(Clone)]
@@ -93,7 +112,8 @@ impl PincTransport {
         .await
     }
 
-    /// How many of this node's publishes never reached its hubs.
+    /// The publishes of this node that failed where no caller heard of it
+    /// (hub or direct), were refused, or were retried.
     pub fn publish_stats(&self) -> PublishStats {
         self.publishes.snapshot()
     }
@@ -118,16 +138,18 @@ impl PincTransport {
         .await
     }
 
-    async fn send_command<T, E>(&self, make: impl CommandFactory<T, E>) -> PincResult<T, E>
+    fn send_command<'transport, T, E, F>(
+        &'transport self,
+        make: F,
+    ) -> impl std::future::Future<Output = PincResult<T, E>> + 'transport
     where
-        E: From<Error>,
+        T: 'transport,
+        E: From<Error> + 'transport,
+        F: CommandFactory<T, E>,
     {
         let (tx, rx) = oneshot::channel();
-        self.commands
-            .send(make(tx))
-            .await
-            .map_err(|_| Error::ChannelSend)?;
-        rx.await.map_err(|_| E::from(Error::ChannelReceive))?
+        let command = make(tx);
+        send_and_recv(&self.commands, command, rx)
     }
 
     pub(super) async fn request(
@@ -150,15 +172,16 @@ impl PincTransport {
     async fn reply(&self, token: PincResponseToken, body: ReplyBody) -> Result<()> {
         let (id, commands) = token.spend();
         let (tx, rx) = oneshot::channel();
-        commands
-            .send(Command::Reply {
+        send_and_recv(
+            &commands,
+            Command::Reply {
                 id,
                 body,
                 reply: tx,
-            })
-            .await
-            .map_err(|_| Error::ChannelSend)?;
-        rx.await.map_err(|_| Error::ChannelReceive)?
+            },
+            rx,
+        )
+        .await
     }
 
     async fn reply_message<T>(&self, token: PincResponseToken, reply: &T) -> Result<()>
@@ -181,6 +204,25 @@ impl PincTransport {
                 peer_id.as_str(),
                 collection_id,
                 capability,
+            )
+            .map_err(PincError::P2p)
+    }
+
+    /// Replace the peer's capabilities with `capabilities`, as the add
+    /// committed at `generation` wrote them, filtered by any newer removal.
+    /// Returns false when a newer add already replaced them.
+    pub fn replace_explicit_replay_capabilities_at(
+        &self,
+        peer_id: &PeerId,
+        capabilities: &[(String, String)],
+        generation: u64,
+    ) -> PincResult<bool> {
+        self.explicit_replay_capabilities
+            .replace_at(
+                self.local_peer_id().as_str(),
+                peer_id.as_str(),
+                capabilities,
+                generation,
             )
             .map_err(PincError::P2p)
     }
@@ -725,8 +767,11 @@ impl P2PTransport for PincTransport {
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
     ) -> Result<QueryId> {
-        self.sync(car_request(root, missing, None, Vec::new()), providers)
-            .await
+        self.sync(
+            car_request(root, missing, None, HeldCids::default()),
+            providers,
+        )
+        .await
     }
 
     async fn sync_blocks_within(
@@ -735,13 +780,10 @@ impl P2PTransport for PincTransport {
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
         max_depth: u32,
-        haves: Vec<Cid>,
+        held: HeldCids,
     ) -> Result<QueryId> {
-        self.sync(
-            car_request(root, missing, Some(max_depth), haves),
-            providers,
-        )
-        .await
+        self.sync(car_request(root, missing, Some(max_depth), held), providers)
+            .await
     }
 
     async fn cancel_sync(&self, query_id: QueryId) -> Result<bool> {
@@ -762,6 +804,29 @@ impl P2PTransport for PincTransport {
         info.id = peer_id.to_string();
         self.replicators.set_replicator_info(info);
         Ok(())
+    }
+
+    async fn set_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removal: Option<Vec<String>>,
+    ) -> Result<Option<ReplicatorInfo>> {
+        if let Some(remaining) = removal {
+            self.explicit_replay_capabilities
+                .retain_at(peer_id.as_str(), &remaining, generation);
+        }
+        let update = match info {
+            Some(mut info) => {
+                info.id = peer_id.to_string();
+                self.replicators.set_replicator_info_at(info, generation)
+            }
+            None => self
+                .replicators
+                .remove_peer_at(peer_id.as_str(), generation),
+        };
+        Ok(update.into_displaced())
     }
 
     async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()> {
@@ -819,7 +884,7 @@ fn car_request(
     root: Cid,
     missing: Vec<Cid>,
     max_depth: Option<u32>,
-    haves: Vec<Cid>,
+    held: HeldCids,
 ) -> CarFetchRequest {
     if missing.is_empty() {
         CarFetchRequest::full_dag(root)
@@ -828,7 +893,7 @@ fn car_request(
             max_depth,
             ..CarFetchRequest::selective_dag(root, missing)
         }
-        .with_haves(haves)
+        .with_held(held)
     }
 }
 

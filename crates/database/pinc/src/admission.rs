@@ -119,6 +119,7 @@ impl Allowlist {
 
     /// How many distinct peers an explicit allowlist lists; `None` when it
     /// accepts all.
+    #[cfg(any(test, feature = "hub"))]
     pub(super) fn listed(&self) -> Option<usize> {
         self.only
             .try_borrow()
