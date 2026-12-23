@@ -5,6 +5,24 @@ pub(super) const CRATES: &str = "db, p2p";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Certified compaction",
+        name: "AtomicInstall",
+        axis: Tla,
+        anchor: "crates/database/db/src/block/compaction/snapshot.rs recover_staged_lww",
+        model_ref: "MC_CheckpointFetch_{Green,Red_*}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/block/compaction.rs protected_checkpoint_requires_current_read_access_and_preserves_ownership",
+    },
+    Property {
+        family: "Certified compaction",
+        name: "denied / aborted / installed",
+        axis: Lean,
+        anchor: "crates/database/db/src/block/compaction/snapshot.rs recover_staged_lww",
+        model_ref: "CheckpointFetch (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/block/compaction.rs protected_checkpoint_requires_current_read_access_and_preserves_ownership",
+    },
+    Property {
+        family: "Certified compaction",
         name: "Preserved / Visible / Replaced",
         axis: Tla,
         anchor: "crates/database/db/src/collection/value.rs prepare_document_value; crates/database/db/src/definition/migration/helpers.rs changes_block_state",

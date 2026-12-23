@@ -2169,17 +2169,17 @@ fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
             )
             .await
             .unwrap();
-        {
-            let txn = database.new_txn(false).await.unwrap();
-            txn.blockstore()
-                .unwrap()
-                .set(&cut.to_bytes(), &composite.to_dag_cbor().unwrap())
-                .await
-                .unwrap();
-            txn.commit().await.unwrap();
-        }
+        let limits = SliceLimits {
+            blocks: 1,
+            bytes: 4096,
+        };
+        let composite = &composite;
+        let fetch = |cid: Cid, _: usize| async move {
+            assert_eq!(cid, cut);
+            Ok(bytes::Bytes::from(composite.to_dag_cbor().unwrap()))
+        };
         let denied = checkpoints
-            .restore_lww_checkpoint("Entry", &doc_id, &missing, &cut)
+            .recover_staged_lww("Entry", &doc_id, &missing, &cut, limits, fetch)
             .await
             .unwrap_err();
         assert!(
@@ -2188,6 +2188,15 @@ fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
                 .contains("checkpoint document has no live ACP registration"),
             "{denied}"
         );
+        {
+            let txn = database.new_txn(true).await.unwrap();
+            assert!(!txn
+                .blockstore()
+                .unwrap()
+                .has(&cut.to_bytes())
+                .await
+                .unwrap());
+        }
         acp.register_doc_object(&owner, "policy1", "entries", &doc_id, &[])
             .await
             .unwrap();
@@ -2214,7 +2223,7 @@ fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
         .await
         .unwrap();
         let denied = checkpoints
-            .restore_lww_checkpoint("Entry", &doc_id, &missing, &cut)
+            .recover_staged_lww("Entry", &doc_id, &missing, &cut, limits, fetch)
             .await
             .unwrap_err();
         assert!(
@@ -2224,6 +2233,15 @@ fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
             "{denied}"
         );
         assert!(checkpoints.get(&cut).await.unwrap().is_none());
+        {
+            let txn = database.new_txn(true).await.unwrap();
+            assert!(!txn
+                .blockstore()
+                .unwrap()
+                .has(&cut.to_bytes())
+                .await
+                .unwrap());
+        }
         acp.add_actor_relationship(
             &owner,
             &reader,
@@ -2236,7 +2254,7 @@ fn protected_checkpoint_requires_current_read_access_and_preserves_ownership() {
         .await
         .unwrap();
         checkpoints
-            .restore_lww_checkpoint("Entry", &doc_id, &missing, &cut)
+            .recover_staged_lww("Entry", &doc_id, &missing, &cut, limits, fetch)
             .await
             .unwrap();
         assert_eq!(

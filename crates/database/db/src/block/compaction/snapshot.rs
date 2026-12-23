@@ -413,7 +413,7 @@ where
     ///
     /// The fetcher must enforce the sync request's read authorization and
     /// response size limit. Fetched blocks are checked against their CIDs
-    /// before they enter the blockstore. A failed restore can reuse them.
+    /// before the authorized restore commits them with the document.
     pub async fn recover_staged_lww<F, Fetch>(
         &self,
         collection_name: &str,
@@ -456,17 +456,10 @@ where
             verify_checkpoint_block(&cid, &block, checkpoint_profile(collection.schema()))?;
             fetched.push((cid, block));
         }
-        if !fetched.is_empty() {
-            let txn = self.db.new_txn(false).await?;
-            let blocks = txn.blockstore()?;
-            for (cid, block) in fetched {
-                blocks.set(&cid.to_bytes(), &block).await?;
-            }
-            drop(blocks);
-            txn.commit().await?;
-        }
-        self.restore_lww_checkpoint(collection_name, doc_id, missing, cut)
-            .await
+        let access = self
+            .prepare_lww_restore_access(collection_name, doc_id, missing, cut)
+            .await?;
+        self.restore_with_heads(access, fetched).await
     }
 
     /// Restore an LWW checkpoint into a new local document history. All heads
@@ -541,6 +534,14 @@ where
 
     /// Install only into the collection version authorized for the document.
     pub async fn restore_prepared_lww_checkpoint(&self, access: LwwRestoreAccess) -> Result<()> {
+        self.restore_with_heads(access, Vec::new()).await
+    }
+
+    async fn restore_with_heads(
+        &self,
+        access: LwwRestoreAccess,
+        fetched: Vec<(Cid, bytes::Bytes)>,
+    ) -> Result<()> {
         if !Arc::ptr_eq(self.db.store(), &access.store)
             || access.reader.as_ref().is_some_and(|(provider, did)| {
                 self.db
@@ -632,6 +633,12 @@ where
                                 &doc_id,
                             )
                             .await?;
+                        }
+                    }
+                    if !fetched.is_empty() {
+                        let blocks = txn.blockstore()?;
+                        for (cid, block) in fetched {
+                            blocks.set(&cid.to_bytes(), &block).await?;
                         }
                     }
                     Ok(())
