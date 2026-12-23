@@ -168,8 +168,9 @@ impl DB {
     /// The page this node answers a fetch of the group `grouping_id` of the
     /// view `collection_id` with, from output index `from`, within `budget`
     /// bytes, from snapshot reads: `None` when the view is not one this node
-    /// holds and syncs, or it serves no version of the group
-    /// (`defra.view.sync.eligibility.ineligible`).
+    /// holds and syncs, in the generation it serves too, or it serves no
+    /// version of the group (`defra.view.sync.eligibility.ineligible`,
+    /// `defra.view.sync.eligibility.scope_refusal`).
     pub async fn view_group_page(
         &self,
         collection_id: &str,
@@ -186,8 +187,12 @@ impl DB {
         }
         let txn = self.new_txn(true).await?;
         let result = async {
+            let record = views::generation::read_record(&txn.headstore()?, version.root_id).await?;
+            let Some(serving) = record.serving else {
+                return Ok(None);
+            };
             if self
-                .view_sync_refusal_in(&txn, collection_id)
+                .view_generation_refusal_in(&txn, collection_id, &serving.version_id)
                 .await?
                 .is_some()
             {
