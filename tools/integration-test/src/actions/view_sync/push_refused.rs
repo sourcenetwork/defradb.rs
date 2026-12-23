@@ -13,7 +13,10 @@ use crate::test_case::State;
 /// `defradb.view.push.refused` for `view` and `reason` reads `count`
 /// (`defra.view.sync.push.refusal`). The node's sync status lists the
 /// refusals its pushes got; it is read until the count is reached, within
-/// `timeoutMillis`, and a count past it fails at once.
+/// `timeoutMillis`, and a count past it fails at once. A `count` of 0 is
+/// reached only once the node's pushes have settled: nothing waits for the
+/// sender or is being pushed, so a refusal still on its way cannot be
+/// missed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExpectViewPushRefused {
@@ -58,7 +61,7 @@ impl Op for ExpectViewPushRefused {
                 .block_on(p2p.sync_status())
                 .map_err(|error| Failure::operation(error.to_string()))?;
             let count = self.refused(&status, &peer);
-            if count == self.count {
+            if count == self.count && (self.count > 0 || settled(&status)) {
                 return Ok(json!({ "count": count }));
             }
             if count > self.count || Instant::now() >= deadline {
@@ -74,6 +77,15 @@ impl Op for ExpectViewPushRefused {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// Whether the node's view pushes have all been answered: nothing waits
+/// for its sender or is being pushed.
+fn settled(status: &Value) -> bool {
+    status
+        .get("view_push_pending_bytes")
+        .and_then(Value::as_u64)
+        .is_some_and(|pending| pending == 0)
 }
 
 /// How long the step waits for the count by default.

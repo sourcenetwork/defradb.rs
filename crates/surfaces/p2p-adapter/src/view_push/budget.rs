@@ -35,6 +35,11 @@ impl QueueBudget {
             .is_ok()
     }
 
+    /// The bytes waiting for the sender or being sent now.
+    pub(super) fn used(&self) -> usize {
+        self.used.load(Ordering::Acquire)
+    }
+
     /// Gives back `size` bytes once their page has been sent or dropped.
     pub(super) fn release(&self, size: usize) {
         self.used.fetch_sub(size, Ordering::AcqRel);

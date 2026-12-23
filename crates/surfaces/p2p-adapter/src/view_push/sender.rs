@@ -80,6 +80,12 @@ impl ViewPusher {
         self.refusals.snapshot()
     }
 
+    /// The bytes of committed pages' versions that wait for the sender or
+    /// are being pushed now: 0 once every page's pushes are answered.
+    pub fn pending_bytes(&self) -> usize {
+        self.queued.used()
+    }
+
     /// Subscribes to the topics of the views among `collection_ids`
     /// (`defra.view.sync.push.topic`).
     pub async fn subscribe_views(&self, collection_ids: &[String]) -> P2PResult<()> {

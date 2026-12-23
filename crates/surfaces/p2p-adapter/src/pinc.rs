@@ -496,6 +496,10 @@ impl P2POperations for PincP2PAdapter {
                 serde_json::to_value(pusher.refusals())
                     .map_err(|error| P2PError::transport(error.to_string()))?,
             );
+            object.insert(
+                "view_push_pending_bytes".to_string(),
+                serde_json::Value::from(pusher.pending_bytes()),
+            );
         }
         Ok(status)
     }
