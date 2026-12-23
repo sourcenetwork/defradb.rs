@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use testo::prelude::*;
 
+use super::listing::listed_views;
 use super::poll::{self, Seen};
-use crate::scenario::{match_expected, Bindings, Common, Failure, Op, Options};
+use crate::scenario::{m, match_expected, Bindings, Common, Failure, Op, Options};
 use crate::test_case::State;
 
 /// The fields of a view listing entry's `Status`
@@ -64,6 +65,37 @@ impl Op for ExpectViewStatus {
 }
 
 impl ExpectViewStatus {
+    /// Waits until `view`'s queries return the output of `definition`, a
+    /// view CID or a matcher, and no build of it runs or failed: its
+    /// `ServingDefinition` matches and its `Execution` is `Status` 3. A build
+    /// that completed already passes at once; one not started yet passes only
+    /// once it completes, so it follows an asynchronous trigger (a switch a
+    /// push, a pull or a received definition starts) where
+    /// [`super::ViewBuildStatus::NotListed`] could pass before anything ran.
+    pub fn serving(view: &str, definition: Value) -> Self {
+        Self {
+            view: view.to_owned(),
+            status: BTreeMap::from([(field::SERVING_DEFINITION.to_owned(), definition)]),
+            execution: m::object(json!({"Status": 3})),
+            ..Default::default()
+        }
+    }
+
+    /// This wait also requiring `Staged` to be `staged`.
+    #[must_use]
+    pub fn with_staged(mut self, staged: u64) -> Self {
+        self.status.insert(field::STAGED.to_owned(), json!(staged));
+        self
+    }
+
+    /// This wait also requiring `Truncated` to be `truncated`.
+    #[must_use]
+    pub fn with_truncated(mut self, truncated: bool) -> Self {
+        self.status
+            .insert(field::TRUNCATED.to_owned(), json!(truncated));
+        self
+    }
+
     fn seen(&self, read: crate::Result<Value>) -> crate::Result<Seen> {
         let missing = format!("view '{}' does not exist", self.view);
         match (self.absent, read) {
@@ -102,11 +134,14 @@ impl ExpectViewStatus {
 }
 
 /// Node `node`'s view listing entry for `view`, through the test's client.
-fn listing_entry(_state: &State, _node: &str, view: &str) -> crate::Result<Value> {
-    Err(Failure::unsupported(format!(
-        "the view listing (defra.view.status.listing) of view {view}: not supported by this \
-         node yet"
-    )))
+fn listing_entry(state: &State, node: &str, view: &str) -> crate::Result<Value> {
+    let listed = listed_views(state, node, None, Some(view))?;
+    match listed.as_array().map(Vec::as_slice) {
+        Some([entry]) => Ok(entry.clone()),
+        _ => Err(Failure::operation(format!(
+            "the view listing of {view} holds one entry; got {listed}"
+        ))),
+    }
 }
 
 impl Action for ExpectViewStatus {

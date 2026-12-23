@@ -185,6 +185,8 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/batch/sign", POST, Dynamic),
     // Views
     row("/api/v0/view", POST, Dynamic),
+    // Go has no view listing.
+    row("/api/v0/view", GET, Dynamic),
     row("/api/v0/view/refresh", POST, Dynamic),
     // Go has no view GC route.
     row("/api/v0/views/gc", POST, Dynamic),

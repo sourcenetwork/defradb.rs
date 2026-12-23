@@ -13,6 +13,7 @@ mod member;
 mod page;
 mod reads;
 mod sources;
+mod split;
 mod winner;
 
 pub use group::{GroupVersion, SourceGroup};
@@ -20,6 +21,7 @@ pub use member::MemberTree;
 pub use page::{single_pages, write_single_page};
 pub use reads::read_fields;
 pub use sources::{source_groups, MemberHeads, SourceRead};
+pub use split::split_groups;
 pub use winner::{
     choose_head, competing, entry_count, equivalent_heads, serve_winner, Head, Served,
 };

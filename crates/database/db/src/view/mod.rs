@@ -6,6 +6,7 @@ pub(crate) mod builds;
 mod cache_replace;
 mod client;
 mod lens_scope;
+mod listing;
 mod member_heads;
 pub(crate) mod ops;
 mod output;
@@ -19,6 +20,7 @@ mod switch_run;
 mod sync_eligibility;
 
 pub use client::ViewError;
+pub use listing::{ViewListing, ViewStatus};
 pub use pull::{LocalTree, PulledView};
 pub use push::{PushArrival, ViewVersionSender, WrittenVersions};
 pub use switch_run::{RunningSwitch, ViewSwitchDriver};

@@ -434,6 +434,44 @@ async fn refresh_records(
     Ok(records)
 }
 
+/// The running or failed build of the view `view` as the view listing's
+/// `Execution` shows it (`defra.view.status.listing`), with its `Reason`
+/// and `Pending`; with none, a completed action whose `Subject` is the
+/// view's active definition. A view lists at most one build
+/// (`defra.view.status.build_action`).
+pub(crate) async fn view_build_execution(
+    systemstore: &datastore::NamespaceView,
+    view: &schema::CollectionVersion,
+) -> Result<ActionExecution> {
+    let listed = refresh_records(systemstore, &view.collection_id)
+        .await?
+        .into_iter()
+        .find_map(|(subject, status)| {
+            status
+                .filter(|status| *status != ActionStatus::COMPLETED)
+                .map(|status| (subject, status))
+        });
+    let Some((subject, status)) = listed else {
+        return Ok(ActionExecution {
+            collection_id: view.collection_id.clone(),
+            action: Action::REFRESH_DATASTORE,
+            subject: view.version_id.clone(),
+            status: ActionStatus::COMPLETED,
+            ..Default::default()
+        });
+    };
+    let key =
+        ActionStatusKey::with_subject(&view.collection_id, Action::REFRESH_DATASTORE, subject);
+    Ok(ActionExecution {
+        reason: action_reason(systemstore, &key).await?,
+        pending: switch_pending(systemstore, &key).await?,
+        collection_id: key.collection_id,
+        action: key.action,
+        subject: key.subject,
+        status,
+    })
+}
+
 /// Write the build record of `view` in the transaction that asks for its
 /// build: an `AddView` adding it, or an explicit transaction's
 /// `RefreshViews`. The build that runs after the commit takes the record

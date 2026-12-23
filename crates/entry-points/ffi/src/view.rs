@@ -64,3 +64,31 @@ pub unsafe fn defra_view_refresh(
         })
     }
 }
+
+/// Lists the views with an active version, in name order, each with its
+/// build action and status (`defra.view.status.listing`), or only the view
+/// `name` names (null or empty for every view), as JSON.
+///
+/// # Safety
+///
+/// `name` must be null or a valid null-terminated string.
+pub unsafe fn defra_view_list(
+    node_ptr: usize,
+    name: *const c_char,
+    identity_ptr: usize,
+) -> DefraResult {
+    ffi_entry! {
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
+        let name = non_empty(name);
+        let node = try_ffi!(request.require_node("view list"));
+        let database = try_ffi!(request.database());
+        let context = request.context();
+        ffi_async!(node, {
+            let listed = database
+                .list_views_as(&context, name.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_string(&listed).map_err(|e| format!("failed to serialize views: {}", e))
+        })
+    }
+}

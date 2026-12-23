@@ -36,6 +36,16 @@ pub struct DefraViewRefreshOptions {
     pub _reserved0: u32,
 }
 
+/// Options of `defra_view_list`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DefraViewListOptions {
+    /// The caller's identity (0 for none).
+    pub identity: usize,
+    /// The one view to list (null or empty for every view).
+    pub name: *const c_char,
+}
+
 /// Options of the three lens calls.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -119,6 +129,7 @@ pub struct DefraPrintDumpOptions {
 zero_default!(
     DefraViewAddOptions,
     DefraViewRefreshOptions,
+    DefraViewListOptions,
     DefraLensOptions,
     DefraBackupExportOptions,
     DefraBackupImportOptions,
@@ -165,6 +176,22 @@ pub unsafe extern "C" fn defra_view_refresh_sized(
         0,
     );
     view::defra_view_refresh(target, chosen, opts.identity)
+}
+
+/// Lists the views with an active version, with their build action and
+/// status, or only the view the options name.
+///
+/// # Safety
+///
+/// As [`defra_view_add_sized`].
+#[no_mangle]
+pub unsafe extern "C" fn defra_view_list_sized(
+    target: usize,
+    opts: *const DefraViewListOptions,
+    opts_size: u32,
+) -> DefraResult {
+    let opts = options!(opts, opts_size);
+    view::defra_view_list(target, opts.name, opts.identity)
 }
 
 /// Adds the lens `config` describes, and answers with its CID.

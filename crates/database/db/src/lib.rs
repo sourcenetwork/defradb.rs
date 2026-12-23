@@ -147,9 +147,10 @@ pub use txn::registry::{
 pub use txn::DbTxn;
 pub use view::ops::is_refreshable_view;
 pub use view::{
-    LocalTree, PulledView, PushArrival, RunningSwitch, ViewError, ViewSwitchDriver,
-    ViewVersionSender, WrittenVersions,
+    LocalTree, PulledView, PushArrival, RunningSwitch, ViewError, ViewListing, ViewStatus,
+    ViewSwitchDriver, ViewVersionSender, WrittenVersions,
 };
+pub use views::eligibility::SyncStatus as ViewSyncStatus;
 pub use write::autocommit::AutoCommitMutator;
 pub use write::doc::DbDocMutator;
 
