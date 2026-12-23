@@ -980,7 +980,7 @@ Adding `Note { body: String @chunk @crdt(type: text) }` and writing `body` store
 - **Parents:** ["defra.chunk.only"]
 - **Scenarios:** ["chunk::only_read::a_read_joins_the_chunks_in_list_order"]
 
-After a write of a three-chunk text, `Note(docID: [<id>]) { body }` returns the text the three chunks' `text` fields give when joined in the order of the parent's list, character for character. The same holds after a restart and for a node that received the parent and the chunks from a peer in any order.
+After a write of a three-chunk text, `Note(docID: [<id>]) { body }` returns the text the three chunks give when joined in the order of the parent's list, character for character. Every chunk's `text` holds its own text after any overlap prefix, the sentences it repeats from the chunk before it (`defra.chunk.write.overlap`); the chunk's first character, which names it (`defra.chunk.only.id`), is the first character of its own text, after that prefix. Each chunk document records, beside `text`, the length in characters of its overlap prefix: the field's cutter gives that length for each chunk as `text`'s character count minus the length of the chunk's own span, `end - start` (`defra.chunk.cutter`), so every node that cuts the same text records the same length, and the length travels with the chunk document. Reading the field drops each chunk's recorded prefix before joining, so the parent's text comes back character for character with no sentence repeated; a reader uses the recorded length and never matches sentences itself, since repeated sentences make a guess ambiguous. Chunk queries still return each chunk's full `text`, its overlap included. The same holds after a restart and for a node that received the parent and the chunks from a peer in any order.
 
 # `defra.chunk.only.page`: A chunk query still pages over chunks
 
@@ -996,12 +996,12 @@ After a write of a three-chunk text, `Note(docID: [<id>]) { body }` returns the 
 
 `Note__body_chunk(docID: [<chunk id>]) { text }` returns a chunk whose `text` merges with the same Text CRDT rules as the parent's field did: two nodes that edit the same chunk apart keep every character of both edits in the merged chunk text, in one order both compute alike.
 
-# `defra.chunk.only.edit`: An edit changes only the chunks it touches
+# `defra.chunk.only.edit`: An edit keeps the chunks before it
 
 - **Parents:** ["defra.chunk.only"]
-- **Scenarios:** ["chunk::only_edit::an_edit_changes_only_the_chunks_it_touches"]
+- **Scenarios:** ["chunk::only_edit::chunks_before_an_edit_keep_their_ids_and_text"]
 
-Editing one paragraph of a ten-chunk text leaves the parent's list equal before and after except for the IDs of the chunks the edit changed, keeps the `_docID` and `text` of every other chunk of `Note__body_chunk`, and writes no new commit to them. Two edits in the same paragraph change the same chunk or chunks.
+Editing one paragraph of a ten-chunk text keeps the `_docID`, `text` and parent-list position of every chunk that ends before the first changed character, and writes no new commit to those chunks. The chunk holding the first changed character and the chunks after it may be re-cut, since greedy cuts can move later boundaries: each re-cut chunk gets the `_docID` of its new first character and its `text` from its new span, and the parent's list names them after the kept chunks. Two edits in the same paragraph change the same chunk or chunks.
 
 # `defra.chunk.only.concurrent`: Concurrent edits all survive
 
@@ -1027,9 +1027,9 @@ A text cut into chunks with `@chunk(maxChars: 64)` gives no chunk whose `text` i
 # `defra.chunk.only.pack`: A small chunk is packed with its neighbour
 
 - **Parents:** ["defra.chunk.only"]
-- **Scenarios:** ["chunk::only_pack::no_two_neighbours_would_fit_in_one_chunk"]
+- **Scenarios:** ["chunk::only_pack::no_two_neighbours_fit_unless_the_cutter_breaks_there"]
 
-No two neighbouring chunks of the parent's list have `text` fields that together fit in `maxChars`: a text that fits in `maxChars` is one chunk, and a chunk too small to keep is put together with its neighbour.
+No two neighbouring chunks of the parent's list have `text` fields that together fit in `maxChars`, except where the field's cutter places a boundary on purpose: a heading boundary, where the built-in text cutter starts a new chunk before a heading once the current chunk is half full or when the heading and the text under it would not fit beside it, or a segment boundary. Outside those boundaries, a text that fits in `maxChars` is one chunk, and a chunk too small to keep is put together with its neighbour.
 
 # `defra.chunk.only.delete`: Deleting the parent deletes its chunks
 
