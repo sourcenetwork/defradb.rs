@@ -789,12 +789,15 @@ where
         compiled_queries,
         #[cfg(all(test, not(target_arch = "wasm32")))]
         prolly_reclaim,
+        #[cfg(feature = "p2p")]
+        _stream_node_stop: crate::stream_protocols::StopOnDrop {
+            stopped: Arc::clone(&shutdown_started),
+            peer: p2p.as_ref().map(Arc::downgrade).unwrap_or_default(),
+        },
         #[cfg(feature = "managed-p2p")]
         p2p,
         #[cfg(feature = "p2p")]
         stream_node,
-        #[cfg(feature = "p2p")]
-        _stream_node_stop: crate::stream_protocols::StopOnDrop::new(Arc::clone(&shutdown_started)),
         #[cfg(feature = "p2p")]
         application_topics,
         #[cfg(not(target_arch = "wasm32"))]

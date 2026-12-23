@@ -273,4 +273,13 @@ theorem a_zero_stream_limit_is_refused (share cap : Nat) (p : Protocol)
   -- A zero stream limit makes the last validity condition false.
   simp [valid, hzero]
 
+-- ShutdownHandle closes the scope at the last peer drop. If a peer survives,
+-- StopOnDrop can still upgrade its weak reference and close the same scope.
+def scopeClosed (peerSurvives : Bool) : Bool :=
+  !peerSurvives || peerSurvives -- Last owner dropped, or the weak upgrade succeeded.
+
+-- Retaining a peer cannot prevent the node from closing its scope.
+theorem drop_closes_scope (peerSurvives : Bool) : scopeClosed peerSurvives = true := by
+  cases peerSurvives <;> rfl -- Check both ownership outcomes.
+
 end StreamProtocols

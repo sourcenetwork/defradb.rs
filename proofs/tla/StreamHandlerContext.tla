@@ -10,7 +10,8 @@
 \* or code the embedder runs) may hold a NodeHandle it took from the context.
 \* The node has a stop flag: shutdown sets it, and so does dropping the node
 \* (StopOnDrop), so the context and every held handle refuse once the node is
-\* stopping or gone. Dropping the node also closes the peer's scope, which
+\* stopping or gone. Even if the embedder retains the P2P system, the node
+\* closes the peer's scope through its weak reference on drop. This
 \* ends the endpoint and frees the handler, on the node's own runtime or on
 \* one the embedder gave it. A handler that instead keeps a strong Arc<Node>
 \* forms a cycle, so the builder docs forbid it.
@@ -36,7 +37,7 @@
 \*     NodeBuilder::with_stream_protocol_with, NodeBuilder::build;
 \*   crates/entry-points/defra-node/src/assemble.rs Node.stream_node,
 \*     Node._stream_node_stop;
-\*   crates/entry-points/defra-node/src/managed_p2p.rs ShutdownHandle::drop;
+\*   crates/entry-points/defra-node/src/managed_p2p.rs ManagedP2PSystem::close_scope;
 \*   crates/database/pinc/src/stream_protocols.rs InboundStream::local.
 EXTENDS Naturals
 
@@ -44,7 +45,7 @@ CONSTANTS
   HandlerMode,    \* "Weak": handler uses the weak context; "CapturesNode": it also keeps the node strongly
   PendingMode,    \* "Reset": a stream handled before install is reset; "Serve": the bug serves it anyway
   ContextMode,    \* "Filter": node() and held handles check the stop flag; "NoFilter": the bug skips that check
-  DropMode        \* "Stop": dropping the node sets the stop flag; "NoStop": the bug leaves it unset
+  DropMode        \* "NoStop" misses the flag; "LastPeer" waits for the final P2P reference.
 
 VARIABLES
   nodeAlive,      \* whether the assembled node still exists
@@ -155,10 +156,11 @@ DropNode == /\ ~outsideDropped
                THEN UNCHANGED <<nodeAlive, handlerAlive, handlerHoldsNode,
                                 installed, stopFlag>>
                ELSE /\ nodeAlive' = FALSE
-                    /\ handlerAlive' = FALSE
+                    /\ handlerAlive' = (handlerAlive /\ DropMode = "LastPeer" /\ ~shuttingDown)
+                    \* The retained P2P handle cannot postpone closing the peer's scope.
                     /\ handlerHoldsNode' = FALSE
                     /\ installed' = FALSE
-                    /\ stopFlag' = (stopFlag \/ DropMode = "Stop")
+                    /\ stopFlag' = (stopFlag \/ DropMode /= "NoStop")
             /\ stream' = IF stream = "none" THEN "none" ELSE "reset"
             /\ UNCHANGED <<shuttingDown, handleHeld>>
 

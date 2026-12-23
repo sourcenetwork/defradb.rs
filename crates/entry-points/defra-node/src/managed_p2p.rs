@@ -132,6 +132,11 @@ impl ManagedP2PSystem {
     pub(crate) async fn stop_transport(&self) {
         self.shutdown.stop().await;
     }
+
+    #[cfg(feature = "p2p")]
+    pub(crate) fn close_scope(&self) {
+        self.shutdown.close_scope();
+    }
 }
 
 pub struct ShutdownHandle {
@@ -156,13 +161,18 @@ enum ShutdownKind {
 impl Drop for ShutdownHandle {
     fn drop(&mut self) {
         #[cfg(feature = "p2p")]
-        match &self.inner {
-            ShutdownKind::Pinc { scope, .. } => scope.close(),
-        }
+        self.close_scope();
     }
 }
 
 impl ShutdownHandle {
+    #[cfg(feature = "p2p")]
+    fn close_scope(&self) {
+        match &self.inner {
+            ShutdownKind::Pinc { scope, .. } => scope.close(),
+        }
+    }
+
     #[cfg(feature = "p2p")]
     pub(crate) fn pinc(peer: defra_p2p_adapter::PincPeerShutdown, scope: edge::Scope) -> Self {
         Self {

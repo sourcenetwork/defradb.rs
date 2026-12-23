@@ -82,23 +82,27 @@ fn a_node_given_an_edge_frees_its_handler_when_dropped() {
     let drop_flag = Arc::clone(&dropped);
     let edge = edge::testing::edge();
     let given = edge.clone();
-    edge.block_on(async move {
-        let node = Node::builder()
-            .with_edge(given)
-            .with_pinc(crate::pinc_peers::pinc_config())
-            .with_stream_protocol_with(protocol("/test/edge-drop/1"), move |_| {
-                Arc::new(DropHandler { dropped: drop_flag }) as Arc<dyn StreamHandler>
-            })
-            .build()
-            .await
-            .unwrap();
-        drop(node);
-    })
-    .unwrap();
+    let peer = edge
+        .block_on(async move {
+            let node = Node::builder()
+                .with_edge(given)
+                .with_pinc(crate::pinc_peers::pinc_config())
+                .with_stream_protocol_with(protocol("/test/edge-drop/1"), move |_| {
+                    Arc::new(DropHandler { dropped: drop_flag }) as Arc<dyn StreamHandler>
+                })
+                .build()
+                .await
+                .unwrap();
+            let peer = Arc::clone(node.p2p_system().unwrap());
+            drop(node);
+            peer
+        })
+        .unwrap();
     assert!(
         wait_for(&dropped),
         "dropping a node given an edge did not free its stream handler"
     );
+    drop(peer);
 }
 
 type MakeHandler = Box<dyn FnOnce(StreamContext) -> Arc<dyn StreamHandler> + Send>;

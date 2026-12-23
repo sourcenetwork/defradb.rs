@@ -14,17 +14,18 @@ const STOPPED: &str = "the node is shutting down";
 
 /// Marks the node stopped when the node is dropped, so a handle a handler
 /// still holds refuses requests even when the node was never shut down.
-pub(crate) struct StopOnDrop(Arc<AtomicBool>);
-
-impl StopOnDrop {
-    pub(crate) fn new(stopped: Arc<AtomicBool>) -> Self {
-        Self(stopped)
-    }
+pub(crate) struct StopOnDrop {
+    pub(crate) stopped: Arc<AtomicBool>,
+    pub(crate) peer: Weak<crate::ManagedP2PSystem>,
 }
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.stopped.store(true, Ordering::SeqCst);
+        // An embedder may retain p2p_system() beyond the node's lifetime.
+        if let Some(peer) = self.peer.upgrade() {
+            peer.close_scope();
+        }
     }
 }
 
@@ -40,8 +41,9 @@ impl Drop for StopOnDrop {
 /// Queries run as the node: a request that names no identity runs under the
 /// node's own identity, with no trace of the peer that opened the stream. A
 /// handler that runs a remote peer's request sets [`QueryRequest::identity`]
-/// (or `context`) to the identity it has authenticated for that peer, and
-/// runs it through [`execute_request`](Self::execute_request).
+/// to the authenticated peer's identity before calling
+/// [`execute_request`](Self::execute_request). Setting only the request
+/// context does not override the node's identity.
 pub struct NodeHandle {
     runner: Arc<dyn QueryExecutor>,
     node_signs: bool,
