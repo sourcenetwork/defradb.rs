@@ -173,6 +173,16 @@ pub(crate) async fn disable(datastore: &NamespaceView, collection_short_id: u32)
     Ok(deleted)
 }
 
+/// Whether a collection root has either bitmap state key.
+pub(crate) async fn has_state(datastore: &NamespaceView, collection_short_id: u32) -> Result<bool> {
+    for key in [key(collection_short_id), built_key(collection_short_id)] {
+        if datastore.get(&key).await.map_err(Error::from)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Live documents of the named collection, read in `txn` so an explicit
 /// transaction counts its own uncommitted creates and deletes.
 ///

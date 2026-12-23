@@ -22,7 +22,9 @@ pub(super) fn track(
             affected.insert(version.to_owned());
         } else if kind != "remove" {
             if let Some(version) = path.strip_prefix('/').filter(|id| !id.contains('/')) {
-                // New unflagged versions inherit their root's setting.
+                // Replacing an existing version affects its root. A new version
+                // is affected only when it opts in; an unflagged new version of
+                // a flagged root is refused by root-consistency validation.
                 if before.contains_key(version)
                     || after
                         .get(version)

@@ -26,10 +26,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "DocID bitmap",
         name: "INV_RootFlag / INV_Count — reused roots and whole-version patches preserve the count",
         axis: Tla,
-        anchor: "crates/database/db/src/collection/ops/create.rs create_collection_with_txn; crates/database/db/src/definition/patch/docid_bitmap.rs apply_docid_bitmap_to_every_version; crates/database/db/src/docid/backfill.rs run, rebuild, seed",
+        anchor: "crates/database/db/src/collection/ops/create.rs create_collection_with_txn; crates/database/db/src/definition/patch/docid_bitmap.rs apply_docid_bitmap_to_every_version; crates/database/db/src/docid/backfill.rs run, pending_roots, apply_root, seed",
         model_ref: "MC_DocIDBitmapLifecycle_{Green,Red_EmptyReusedRoot,Red_WholeVersionFlag,Red_WholeVersionMarker}.cfg",
         tiers: &[Contract],
-        bound_by: "crates/database/db/tests/docid/bitmap_lifecycle.rs readding_a_flagged_root_keeps_retained_rows_visible, replacing_a_version_disables_the_roots_bitmap; tools/integration-test/tests/testo/query/docid_bitmap_lifecycle.rs whole_version_disable_then_enable_never_reuses_a_stale_bitmap",
+        bound_by: "crates/database/db/tests/docid/bitmap_lifecycle.rs replacing_a_version_disables_the_roots_bitmap; tools/integration-test/tests/testo/query/docid_bitmap.rs deleting_a_collection_drops_its_bitmap; tools/integration-test/tests/testo/query/docid_bitmap_lifecycle.rs whole_version_disable_then_enable_never_reuses_a_stale_bitmap",
     },
     Property {
         family: "DocID bitmap",
@@ -38,7 +38,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/docid/bitmap.rs count_in_txn; crates/database/db/src/definition/patch/docid_bitmap.rs apply_docid_bitmap_to_every_version",
         model_ref: "DocIDBitmapLifecycle (lake build)",
         tiers: &[Contract],
-        bound_by: "crates/database/db/tests/docid/bitmap_lifecycle.rs readding_a_flagged_root_keeps_retained_rows_visible, replacing_a_version_disables_the_roots_bitmap",
+        bound_by: "crates/database/db/tests/docid/bitmap_lifecycle.rs replacing_a_version_disables_the_roots_bitmap; tools/integration-test/tests/testo/query/docid_bitmap.rs deleting_a_collection_drops_its_bitmap",
     },
     Property {
         family: "DocID bitmap",

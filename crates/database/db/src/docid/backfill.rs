@@ -17,20 +17,33 @@ use crate::DB;
 const SEED_IDS: usize = 8_000;
 
 pub(crate) async fn run(db: &DB) -> Result<()> {
-    let attempt = Backfill {
-        crdts: db.crdts().clone(),
+    let roots = {
+        let txn = db.new_txn(true).await?;
+        let roots = pending_roots(&txn).await;
+        let _ = txn.discard();
+        roots?
     };
-    db.store()
-        .transact_retry(db.options().retry_options(), Box::new(attempt))
-        .await
-        .map_err(|error| match error.downcast_abort::<Error>() {
-            Ok(error) => error,
-            Err(error) => Error::Storage(error.into_storage()),
-        })?;
+
+    for (short_id, root) in roots {
+        let attempt = Backfill {
+            short_id,
+            root,
+            crdts: db.crdts().clone(),
+        };
+        db.store()
+            .transact_retry(db.options().retry_options(), Box::new(attempt))
+            .await
+            .map_err(|error| match error.downcast_abort::<Error>() {
+                Ok(error) => error,
+                Err(error) => Error::Storage(error.into_storage()),
+            })?;
+    }
     Ok(())
 }
 
 struct Backfill {
+    short_id: u32,
+    root: Root,
     crdts: storage::Crdts,
 }
 
@@ -42,7 +55,7 @@ impl RetryAttemptFn for Backfill {
         Box::pin(async move {
             let txn =
                 BasicTxn::from_retry_attempt_io(retry.begin_attempt_io()?, 0, self.crdts.clone());
-            rebuild(&txn)
+            apply_root(&txn, self.short_id, &self.root)
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
             let (io, callbacks) = txn
@@ -60,8 +73,8 @@ struct Root {
     enabled: bool,
 }
 
-async fn rebuild(txn: &BasicTxn) -> Result<()> {
-    let systemstore = txn.systemstore();
+async fn pending_roots(txn: &crate::txn::DbTxn) -> Result<Vec<(u32, Root)>> {
+    let systemstore = txn.systemstore()?;
     let mut iter = systemstore
         .iterator(
             IterOptions::new()
@@ -80,40 +93,49 @@ async fn rebuild(txn: &BasicTxn) -> Result<()> {
             }
         };
         crate::collection::populate_collection_root_id(&systemstore, &mut version).await?;
-        let root = roots
-            .entry(version.resolved_root_id())
-            .or_insert_with(|| Root {
-                collection_id: version.collection_id.clone(),
-                name: version.name.clone(),
-                enabled: false,
-            });
+        let resolved_root_id = version.resolved_root_id();
+        let root = roots.entry(resolved_root_id).or_insert_with(|| Root {
+            collection_id: version.collection_id.clone(),
+            name: version.name.clone(),
+            enabled: false,
+        });
         root.enabled |= version.docid_bitmap;
     }
     iter.close().await.map_err(Error::Storage)?;
-    let datastore = txn.datastore();
+
+    let datastore = txn.datastore()?;
+    let mut pending = Vec::new();
     for (short_id, root) in roots {
-        if root.enabled {
-            // The reset, marker and all seed chunks commit together, or none do.
-            super::bitmap::rebuild(&datastore, short_id, [], []).await?;
-            seed(
-                &datastore,
-                &root,
-                short_id,
-                false,
-                storage::keys::DOC_KEY_PREFIX,
-            )
-            .await?;
-            seed(
-                &datastore,
-                &root,
-                short_id,
-                true,
-                storage::keys::DELETED_KEY_PREFIX,
-            )
-            .await?;
-        } else {
-            super::bitmap::disable(&datastore, short_id).await?;
+        if root.enabled || super::bitmap::has_state(&datastore, short_id).await? {
+            pending.push((short_id, root));
         }
+    }
+    Ok(pending)
+}
+
+async fn apply_root(txn: &BasicTxn, short_id: u32, root: &Root) -> Result<()> {
+    let datastore = txn.datastore();
+    if root.enabled {
+        // The reset, marker and all seed chunks commit together, or none do.
+        super::bitmap::rebuild(&datastore, short_id, [], []).await?;
+        seed(
+            &datastore,
+            root,
+            short_id,
+            false,
+            storage::keys::DOC_KEY_PREFIX,
+        )
+        .await?;
+        seed(
+            &datastore,
+            root,
+            short_id,
+            true,
+            storage::keys::DELETED_KEY_PREFIX,
+        )
+        .await?;
+    } else {
+        super::bitmap::disable(&datastore, short_id).await?;
     }
     Ok(())
 }

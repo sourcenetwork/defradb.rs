@@ -17,8 +17,9 @@ merges, so concurrent creates and deletes to different documents commit without
 conflicts.
 
 The flag is node-local: it decides storage this node keeps, so it is not in the
-collection's CID and is not replicated. A synced definition arrives with the
-bitmap off.
+collection's CID and is not replicated. A collection root learned from a synced
+definition starts with the bitmap off; a synced successor keeps this node's
+existing flag for the root.
 
 Every version of one collection root carries the same flag, and a patch that
 sets or clears it on any version sets it on all of them: the bitmap is keyed by
@@ -26,10 +27,10 @@ the root's short ID, so versions disagreeing would change what a count means
 when another version is activated.
 
 A newly allocated collection root with the directive has an empty bitmap built
-in its create transaction. Re-adding a collection whose root is reused leaves
-its bitmap unbuilt: retained rows remain visible, and its count scans them until
-the next open. Enabling an existing collection by patch also scans until that
-open. That open rebuilds the bitmap of every flagged root from scratch, from
+in its create transaction. Re-adding a collection whose root is reused starts
+with any old bitmap removed and leaves its bitmap unbuilt, so its count scans
+until the next open. Enabling an existing collection by patch also scans until
+that open. That open rebuilds the bitmap of every flagged root from scratch, from
 its document rows and deletion markers, in operands below the store's
 value-size limit, never trusting a stored value, and commits it with a built marker.
 It deletes the value and marker of every unflagged root. A count reads a bitmap
@@ -40,7 +41,7 @@ the patch's transaction.
 ## `defra.docid_bitmap.count`: A no-filter top-level count follows live documents
 
 - **Parents:** ["defra.docid_bitmap"]
-- **Scenarios:** ["query::docid_bitmap::count_without_the_directive_scans", "query::docid_bitmap::count_tracks_live_documents", "query::docid_bitmap::count_follows_purge_and_re_add", "query::docid_bitmap::count_in_a_transaction_sees_its_own_creates", "query::docid_bitmap::enabling_at_the_next_open_counts_the_stored_documents", "query::docid_bitmap::disabling_drops_the_bitmap_and_the_count_scans", "db::collection::truncate_under_writers::a_create_during_truncate_is_not_left_in_the_bitmap", "query::docid_bitmap::the_flag_written_on_one_version_holds_for_every_version", "query::docid_bitmap::a_compiled_plan_does_not_shadow_the_bitmap_count", "query::docid_bitmap::the_bitmap_answers_the_same_count_with_compiled_queries_off", "query::docid_bitmap::setting_the_flag_with_a_field_change_persists_it_on_the_old_version", "query::docid_bitmap::a_migration_placeholder_does_not_refuse_a_patch_of_a_flagged_collection", "query::docid_bitmap::deleting_a_collection_drops_its_bitmap", "query::docid_bitmap_lifecycle::whole_version_disable_then_enable_never_reuses_a_stale_bitmap", "db::docid::bitmap_lifecycle::readding_a_flagged_root_keeps_retained_rows_visible", "db::docid::bitmap_lifecycle::replacing_a_version_disables_the_roots_bitmap"]
+- **Scenarios:** ["query::docid_bitmap::count_without_the_directive_scans", "query::docid_bitmap::count_tracks_live_documents", "query::docid_bitmap::count_follows_purge_and_re_add", "query::docid_bitmap::count_in_a_transaction_sees_its_own_creates", "query::docid_bitmap::enabling_at_the_next_open_counts_the_stored_documents", "query::docid_bitmap::disabling_drops_the_bitmap_and_the_count_scans", "db::collection::truncate_under_writers::a_create_during_truncate_is_not_left_in_the_bitmap", "query::docid_bitmap::the_flag_written_on_one_version_holds_for_every_version", "query::docid_bitmap::a_compiled_plan_does_not_shadow_the_bitmap_count", "query::docid_bitmap::the_bitmap_answers_the_same_count_with_compiled_queries_off", "query::docid_bitmap::setting_the_flag_with_a_field_change_persists_it_on_the_old_version", "query::docid_bitmap::a_migration_placeholder_does_not_refuse_a_patch_of_a_flagged_collection", "query::docid_bitmap::deleting_a_collection_drops_its_bitmap", "query::docid_bitmap_lifecycle::whole_version_disable_then_enable_never_reuses_a_stale_bitmap", "db::docid::bitmap_lifecycle::replacing_a_version_disables_the_roots_bitmap"]
 
 `COUNT(Users: {})` returns the number of live documents in `Users`. Adding a
 document raises the count by one; deleting, purging, or truncating live
@@ -63,13 +64,24 @@ off, and the two answer the same.
 Deleting a collection's last version deletes its bitmap value and built marker
 in the delete's transaction. A collection added again under the same name keeps
 the same root, so it starts without the deleted collection's bitmap, and its
-count scans until an open rebuilds one for it. This preserves rows retained by
-the singular collection-delete operation.
+count scans until an open rebuilds one for it. A collection with documents
+cannot be deleted, so an operation that removed all rows before the delete is
+what leaves the reused root empty.
 
 A whole-version replacement that changes `DocIDBitmap` has the same effect as
 a leaf patch: the flag propagates to every version of the root, and disabling
 it deletes the bitmap and built marker in that same transaction. Re-enabling
 after writes while disabled cannot reuse an obsolete built marker.
+
+## `defra.docid_bitmap.sync`: Synced definitions keep the flag node-local
+
+- **Parents:** ["defra.docid_bitmap"]
+- **Scenarios:** ["net::sync::collection_version::docid_bitmap::a_synced_patch_keeps_the_local_docid_bitmap", "net::sync::collection_version::docid_bitmap::a_synced_new_root_starts_without_the_docid_bitmap"]
+
+A synced patch that supersedes a local version of a root carrying
+`@docIDBitmap` keeps this node's flag on the successor version. A collection
+root learned only from a synced definition starts with `@docIDBitmap` off, even
+when the sender had it on.
 
 ## `defra.docid_bitmap.patch`: Ordered patches preserve the effective root flag
 

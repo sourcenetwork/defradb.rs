@@ -7,41 +7,6 @@ use storage::RegolithStore;
 
 #[test]
 #[mantra_macros::req_test("defra.docid_bitmap.count")]
-fn readding_a_flagged_root_keeps_retained_rows_visible() {
-    workers::block_on(async {
-        let db = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
-        let context = RequestContext::ambient();
-        db.add_collection(&context, BITMAP_SDL).await.unwrap();
-        create_user(&db, "alice").await;
-        create_user(&db, "bob").await;
-        assert_eq!(count(&db).await, Some(2));
-        db.delete_collection_as(&context, "Users").await.unwrap();
-        db.add_collection(&context, BITMAP_SDL).await.unwrap();
-        assert_eq!(count(&db).await, None);
-        assert_eq!(
-            AutoCommitFetcher::new(db.clone())
-                .get_all("Users")
-                .await
-                .unwrap()
-                .len(),
-            2
-        );
-        create_user(&db, "carol").await;
-        assert_eq!(count(&db).await, None);
-        assert_eq!(
-            AutoCommitFetcher::new(db)
-                .get_all("Users")
-                .await
-                .unwrap()
-                .len(),
-            3
-        );
-    })
-    .unwrap();
-}
-
-#[test]
-#[mantra_macros::req_test("defra.docid_bitmap.count")]
 fn replacing_a_version_disables_the_roots_bitmap() {
     workers::block_on(async {
         let db = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
