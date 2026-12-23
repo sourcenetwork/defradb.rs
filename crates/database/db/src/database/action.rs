@@ -531,22 +531,19 @@ pub(crate) async fn has_unstarted_build_record(
     {
         return Ok(false);
     }
-    for (subject, status) in refresh_records(systemstore, collection_id).await? {
-        if !subject.is_empty()
-            && status == Some(ActionStatus::IN_PROGRESS)
-            && !is_switch_record(systemstore, collection_id, &subject).await?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    // A view-only peer's switch has such a record too; its view owes a build
+    // at a restart anyway, through the generation the switch names as
+    // building, and starting that build joins the switch.
+    Ok(refresh_records(systemstore, collection_id)
+        .await?
+        .iter()
+        .any(|(subject, status)| !subject.is_empty() && *status == Some(ActionStatus::IN_PROGRESS)))
 }
 
 /// Whether the refresh record of `collection_id` for `subject` is a view-only
 /// peer's switch, which carries its `Pending` count where a rebuild's record
 /// carries none (`defra.view.sync.view_only.switch_status`). A switch's
-/// record is its switch's to settle, and a switch is resumed at a restart
-/// through the generation record it names as building.
+/// record is its switch's to settle.
 async fn is_switch_record(
     systemstore: &datastore::NamespaceView,
     collection_id: &str,
