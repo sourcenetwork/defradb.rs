@@ -297,3 +297,5 @@ testo mutation::json_depth::nested_json_round_trips_and_accepts_a_local_patch
 testo query::simple::with_version_nested::version_orders_a_nested_selection_and_names_its_type
 # Go names a commit signature's `__typename` "signature", not its schema type `Signature`; Rust returns the type name.
 testo query::simple::with_version_nested::version_renders_the_commit_signature
+# Go's viewNode.Value copies each child with convertBetweenMaps, dropping the Hidden flag groupNode.Next sets, so a view over a GROUP window returns the rows outside it; Rust returns only the window.
+testo view::query_arguments::view_group_window_is_applied_once
