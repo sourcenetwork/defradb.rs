@@ -34,7 +34,8 @@ impl Pull {
     ///
     /// An answer that is not the peer's, signed, and well formed is taken as
     /// no answer: the pull fails with [`Error::PullUnanswered`], so the caller
-    /// asks the next peer.
+    /// asks the next peer. So does every bad reply after it, a node that
+    /// fails the walk's checks included.
     pub async fn open<E>(
         transport: &PincTransport,
         peer: &PeerId,
@@ -153,7 +154,8 @@ impl Pull {
                     return Err(self.unanswered("it sent a node out of the order asked"));
                 }
                 if let Some(hash) = wanted.pop_front() {
-                    walk.accept(&hash, &bytes)?;
+                    walk.accept(&hash, &bytes)
+                        .map_err(|error| self.refused_node(error))?;
                     self.received += 1;
                 }
             }
@@ -168,6 +170,23 @@ impl Pull {
         Error::PullUnanswered {
             peer: self.peer.to_string(),
             reason: reason.to_string(),
+            cause: None,
+        }
+    }
+
+    /// The pull's error for a walk error: a node the peer sent that fails the
+    /// walk's checks is a bad reply like any other ([`Error::PullUnanswered`],
+    /// with the check as its cause); a local error stays as it is.
+    fn refused_node(&self, error: prolly::Error) -> Error {
+        match error {
+            prolly::Error::BadRemoteNode { .. } | prolly::Error::UnaskedNode(_) => {
+                Error::PullUnanswered {
+                    peer: self.peer.to_string(),
+                    reason: "it sent a node that fails the walk's checks".to_owned(),
+                    cause: Some(error),
+                }
+            }
+            local => local.into(),
         }
     }
 }
@@ -189,7 +208,12 @@ where
     /// once every difference is out, after finishing the stream.
     pub async fn next(&mut self, out: &mut Vec<Difference>, page: NonZeroUsize) -> Result<bool> {
         loop {
-            match self.walk.advance(out, page).await? {
+            let progress = self
+                .walk
+                .advance(out, page)
+                .await
+                .map_err(|error| self.pull.refused_node(error))?;
+            match progress {
                 Progress::Done => {
                     self.pull.send.finish().await?;
                     return Ok(true);
