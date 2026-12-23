@@ -5,6 +5,7 @@ use std::sync::Arc;
 use schema::{CType, CollectionVersion, FieldDescription, FieldKind, ScalarKind};
 use serde_json::{json, Value as JsonValue};
 
+use super::executor::{leaf_collect_calls, reset_leaf_collect_calls};
 use super::schema_builder::IntrospectionSchema;
 use super::schema_model::{
     EnumDef, EnumValueDef, FieldDef, InputObjectDef, InputValueDef, ObjectDef, TypeRef,
@@ -1155,6 +1156,53 @@ fn multi_subset_bucket_fragment_dag_validates_in_polynomial_time() {
     let conflicting = build_multi_subset_bucket_fragment_dag(14, true);
     let err = execute_via_production_path(&schema, &conflicting)
         .expect_err("depth-14 multi-subset bucket DAG with conflicting leaf must fail");
+    assert!(
+        err.to_string().contains("conflict"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn non_leaf_sibling_groups_collect_leaf_fragments_once_per_group() {
+    let schema = user_schema();
+    let n = 24;
+    let k = 64;
+    let mut query = String::from("{");
+    for i in 0..n {
+        query.push_str(&format!(
+            " t: __type(name: \"User\") {{ o{i}: ofType {{ name }} ...A ...B }}"
+        ));
+    }
+    query.push_str(" } fragment A on __Type {");
+    for i in 0..k {
+        query.push_str(&format!(" a{i}: name"));
+    }
+    query.push_str(" } fragment B on __Type {");
+    for i in 0..k {
+        query.push_str(&format!(" b{i}: name"));
+    }
+    query.push_str(" }");
+
+    reset_leaf_collect_calls();
+    let data = execute_via_production_path(&schema, &query)
+        .expect("repeated non-leaf sibling groups over leaf-only fragments must validate");
+    assert_eq!(data["t"]["a0"], "User");
+    assert_eq!(data["t"]["b63"], "User");
+    assert_eq!(data["t"]["o23"], JsonValue::Null);
+    assert_eq!(
+        leaf_collect_calls(),
+        2,
+        "each leaf-only fragment must be collected once, not once per sibling pair"
+    );
+
+    let conflicting = query
+        .replace("b63: name", "b63: name shared: name")
+        .replace(
+            " fragment A on __Type {",
+            " fragment A on __Type { shared: kind",
+        );
+    let err = execute_via_production_path(&schema, &conflicting)
+        .expect_err("conflicting leaf-only fragments under repeated sibling groups must fail");
     assert!(
         err.to_string().contains("conflict"),
         "unexpected error: {err}"

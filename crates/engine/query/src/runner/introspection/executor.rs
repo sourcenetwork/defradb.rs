@@ -629,14 +629,40 @@ struct CanonSelectionSet<'exec, 'src> {
     fragments: Vec<&'exec str>,
 }
 
+#[derive(Clone, Copy, Debug, Hash, Eq, PartialEq, Ord, PartialOrd)]
+struct GroupId(usize);
+
+/// The flattened leaf-only fields and non-leaf members of one sibling group.
+struct SetGroup<'exec, 'src> {
+    leaf_fields: RapidHashMap<&'exec str, FieldBucket<'exec, 'src>>,
+    leaf_keys: Vec<&'exec str>,
+    non_leaf: Vec<CanonSetId>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static LEAF_COLLECT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_leaf_collect_calls() {
+    LEAF_COLLECT_CALLS.with(|calls| calls.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn leaf_collect_calls() -> usize {
+    LEAF_COLLECT_CALLS.with(std::cell::Cell::get)
+}
+
 /// Pair-memoized GraphQL `OverlappingFieldsCanBeMerged` validator with bottom-up
-/// structural `SelectionSet` interning and linear leaf-only group collapse.
+/// structural `SelectionSet` interning and memoized leaf-only group collapse.
 ///
 /// Repeated identical leaf or composite fields collapse to a single entry per
 /// response key in O(N) time with O(1) pair-memo entries; transitively leaf-only
-/// selection sets and fragments merge linearly; all non-leaf cross-set and
-/// fragment-DAG comparisons go through canonical pair memoization, guaranteeing
-/// strictly polynomial worst-case work on every fragment DAG.
+/// selection sets and fragments merge linearly once per sibling group and sibling
+/// group pair; all non-leaf cross-set and fragment-DAG comparisons go through
+/// canonical pair memoization, guaranteeing strictly polynomial worst-case work
+/// on every fragment DAG.
 struct ConflictValidator<'exec, 'src> {
     schema: &'exec IntrospectionSchema,
     fragments: &'exec RapidHashMap<&'exec str, &'exec FragmentDefinition<'src, String>>,
@@ -644,6 +670,9 @@ struct ConflictValidator<'exec, 'src> {
     canon_interner: RapidHashMap<CanonSetKey<'exec>, CanonSetId>,
     sets: Vec<Rc<CanonSelectionSet<'exec, 'src>>>,
     leaf_only_cache: RapidHashMap<CanonSetId, bool>,
+    groups: Vec<Rc<SetGroup<'exec, 'src>>>,
+    group_ids: RapidHashMap<Vec<CanonSetId>, GroupId>,
+    seen_group_pairs: RapidHashSet<(&'exec str, GroupId, GroupId)>,
     seen_selection_sets: RapidHashSet<(&'exec str, CanonSetId)>,
     seen_between_sets: RapidHashSet<(&'exec str, CanonSetId, CanonSetId)>,
     seen_fields_and_frag: RapidHashSet<(&'exec str, CanonSetId, CanonSetId)>,
@@ -661,6 +690,9 @@ impl<'exec, 'src> ConflictValidator<'exec, 'src> {
             canon_interner: RapidHashMap::new(),
             sets: Vec::new(),
             leaf_only_cache: RapidHashMap::new(),
+            groups: Vec::new(),
+            group_ids: RapidHashMap::new(),
+            seen_group_pairs: RapidHashSet::new(),
             seen_selection_sets: RapidHashSet::new(),
             seen_between_sets: RapidHashSet::new(),
             seen_fields_and_frag: RapidHashSet::new(),
@@ -822,6 +854,8 @@ impl<'exec, 'src> ConflictValidator<'exec, 'src> {
         if !visited.insert(id) {
             return Ok(());
         }
+        #[cfg(test)]
+        LEAF_COLLECT_CALLS.with(|calls| calls.set(calls.get() + 1));
         let set = Rc::clone(&self.sets[id.0]);
         for &key in &set.field_keys {
             let src = &set.fields[key];
@@ -884,22 +918,15 @@ impl<'exec, 'src> ConflictValidator<'exec, 'src> {
         Ok(())
     }
 
-    /// Validates pairwise consistency among a set of sibling selection sets or fragments.
-    ///
-    /// Transitively leaf-only sets cannot recurse into composite children, so
-    /// they collapse linearly into one map and compare once against each
-    /// non-leaf set; non-leaf pairs use memoized `check_between_sets`.
-    fn check_set_group(&mut self, parent_type: &'exec str, set_ids: &[CanonSetId]) -> Result<()> {
-        if set_ids.len() < 2 {
-            return Ok(());
+    fn intern_group(&mut self, set_ids: &[CanonSetId]) -> Result<GroupId> {
+        if let Some(&id) = self.group_ids.get(set_ids) {
+            return Ok(id);
         }
-
         let mut leaf_fields: RapidHashMap<&'exec str, FieldBucket<'exec, 'src>> =
             RapidHashMap::new();
         let mut leaf_keys: Vec<&'exec str> = Vec::new();
         let mut visited_leaf = RapidHashSet::new();
         let mut non_leaf: Vec<CanonSetId> = Vec::new();
-
         for &id in set_ids {
             if self.is_leaf_only(id)? {
                 self.collect_leaf_only_fields(
@@ -912,23 +939,44 @@ impl<'exec, 'src> ConflictValidator<'exec, 'src> {
                 non_leaf.push(id);
             }
         }
+        let id = GroupId(self.groups.len());
+        self.groups.push(Rc::new(SetGroup {
+            leaf_fields,
+            leaf_keys,
+            non_leaf,
+        }));
+        self.group_ids.insert(set_ids.to_vec(), id);
+        Ok(id)
+    }
 
-        if !leaf_keys.is_empty() && !non_leaf.is_empty() {
+    /// Validates pairwise consistency among a set of sibling selection sets or fragments.
+    ///
+    /// Transitively leaf-only sets cannot recurse into composite children, so
+    /// they collapse linearly into one memoized map per group and compare once
+    /// against each non-leaf set; non-leaf pairs use memoized `check_between_sets`.
+    fn check_set_group(&mut self, parent_type: &'exec str, set_ids: &[CanonSetId]) -> Result<()> {
+        if set_ids.len() < 2 {
+            return Ok(());
+        }
+        let group_id = self.intern_group(set_ids)?;
+        let group = Rc::clone(&self.groups[group_id.0]);
+
+        if !group.leaf_keys.is_empty() && !group.non_leaf.is_empty() {
             let mut visited_frags = RapidHashSet::new();
-            for &other_id in &non_leaf {
+            for &other_id in &group.non_leaf {
                 self.check_raw_fields_and_fragment(
                     parent_type,
-                    &leaf_fields,
-                    &leaf_keys,
+                    &group.leaf_fields,
+                    &group.leaf_keys,
                     other_id,
                     &mut visited_frags,
                 )?;
             }
         }
 
-        for i in 0..non_leaf.len() {
-            for j in (i + 1)..non_leaf.len() {
-                self.check_between_sets(parent_type, non_leaf[i], non_leaf[j])?;
+        for i in 0..group.non_leaf.len() {
+            for j in (i + 1)..group.non_leaf.len() {
+                self.check_between_sets(parent_type, group.non_leaf[i], group.non_leaf[j])?;
             }
         }
 
@@ -950,77 +998,54 @@ impl<'exec, 'src> ConflictValidator<'exec, 'src> {
             return self.check_between_sets(parent_type, left_ids[0], right_ids[0]);
         }
 
-        let mut left_leaf_fields: RapidHashMap<&'exec str, FieldBucket<'exec, 'src>> =
-            RapidHashMap::new();
-        let mut left_leaf_keys: Vec<&'exec str> = Vec::new();
-        let mut visited_left_leaf = RapidHashSet::new();
-        let mut left_non_leaf: Vec<CanonSetId> = Vec::new();
-        for &id in left_ids {
-            if self.is_leaf_only(id)? {
-                self.collect_leaf_only_fields(
-                    id,
-                    &mut left_leaf_fields,
-                    &mut left_leaf_keys,
-                    &mut visited_left_leaf,
-                )?;
-            } else {
-                left_non_leaf.push(id);
-            }
+        let left_group_id = self.intern_group(left_ids)?;
+        let right_group_id = self.intern_group(right_ids)?;
+        let (lo, hi) = if left_group_id <= right_group_id {
+            (left_group_id, right_group_id)
+        } else {
+            (right_group_id, left_group_id)
+        };
+        if !self.seen_group_pairs.insert((parent_type, lo, hi)) {
+            return Ok(());
         }
+        let left = Rc::clone(&self.groups[left_group_id.0]);
+        let right = Rc::clone(&self.groups[right_group_id.0]);
 
-        let mut right_leaf_fields: RapidHashMap<&'exec str, FieldBucket<'exec, 'src>> =
-            RapidHashMap::new();
-        let mut right_leaf_keys: Vec<&'exec str> = Vec::new();
-        let mut visited_right_leaf = RapidHashSet::new();
-        let mut right_non_leaf: Vec<CanonSetId> = Vec::new();
-        for &id in right_ids {
-            if self.is_leaf_only(id)? {
-                self.collect_leaf_only_fields(
-                    id,
-                    &mut right_leaf_fields,
-                    &mut right_leaf_keys,
-                    &mut visited_right_leaf,
-                )?;
-            } else {
-                right_non_leaf.push(id);
-            }
-        }
-
-        if !left_leaf_keys.is_empty() && !right_leaf_keys.is_empty() {
+        if !left.leaf_keys.is_empty() && !right.leaf_keys.is_empty() {
             self.check_field_maps(
                 parent_type,
-                &left_leaf_fields,
-                &left_leaf_keys,
-                &right_leaf_fields,
-                &right_leaf_keys,
+                &left.leaf_fields,
+                &left.leaf_keys,
+                &right.leaf_fields,
+                &right.leaf_keys,
             )?;
         }
-        if !left_leaf_keys.is_empty() && !right_non_leaf.is_empty() {
+        if !left.leaf_keys.is_empty() && !right.non_leaf.is_empty() {
             let mut visited = RapidHashSet::new();
-            for &r_id in &right_non_leaf {
+            for &r_id in &right.non_leaf {
                 self.check_raw_fields_and_fragment(
                     parent_type,
-                    &left_leaf_fields,
-                    &left_leaf_keys,
+                    &left.leaf_fields,
+                    &left.leaf_keys,
                     r_id,
                     &mut visited,
                 )?;
             }
         }
-        if !right_leaf_keys.is_empty() && !left_non_leaf.is_empty() {
+        if !right.leaf_keys.is_empty() && !left.non_leaf.is_empty() {
             let mut visited = RapidHashSet::new();
-            for &l_id in &left_non_leaf {
+            for &l_id in &left.non_leaf {
                 self.check_raw_fields_and_fragment(
                     parent_type,
-                    &right_leaf_fields,
-                    &right_leaf_keys,
+                    &right.leaf_fields,
+                    &right.leaf_keys,
                     l_id,
                     &mut visited,
                 )?;
             }
         }
-        for &l_id in &left_non_leaf {
-            for &r_id in &right_non_leaf {
+        for &l_id in &left.non_leaf {
+            for &r_id in &right.non_leaf {
                 self.check_between_sets(parent_type, l_id, r_id)?;
             }
         }
