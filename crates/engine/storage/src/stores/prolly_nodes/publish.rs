@@ -4,13 +4,11 @@ use std::sync::Arc;
 use prolly::{Hash, Node};
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 
-use super::{
-    node_error, node_key, read_node, read_roots, Pending, ProllyTxn, ORDER_KEY, ROOTS_KEY,
-};
+use super::{node_error, node_key, read_node, read_roots, Pending, ProllyTxn};
 use crate::corekv::{Result, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryTxn};
 
-/// One publication of a store's complete live root set, with the pending
-/// nodes those roots need, taken by [`super::ProllyNodes::publication`].
+/// One publication of a tree's complete live roots, with the pending nodes
+/// those roots need, taken by [`super::ProllyNodes::publication`].
 ///
 /// [`Self::stage`] writes it into a transaction; the caller's commit
 /// publishes it, and [`super::ProllyNodes::published`] then drops the nodes it
@@ -19,6 +17,10 @@ use crate::corekv::{Result, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValu
 #[derive(Clone)]
 pub struct Publication {
     pub(super) writes: Arc<RapidHashMap<Hash, Pending>>,
+    /// The key that holds the tree's roots.
+    pub(super) key: Vec<u8>,
+    /// The key that holds the order of the publication that wrote them.
+    pub(super) order: Vec<u8>,
     pub(super) roots: Vec<Hash>,
     /// The put generation it carries: every pending node put at or before it.
     pub(super) taken: u64,
@@ -36,36 +38,43 @@ impl RetryAttemptFn for Publication {
 }
 
 impl Publication {
-    /// Stages the publication in `txn`: reads the live root list (validated,
-    /// so a publication that commits first runs the attempt again), writes
-    /// the pending nodes the roots reach and any stored node no previous
-    /// root proves live, and replaces the root list. Call it once in every
+    /// Stages the publication in `txn`: reads the tree's live roots
+    /// (validated, so a publication of the same tree that commits first runs
+    /// the attempt again), writes the pending nodes the roots reach and any
+    /// stored node no previous root of the tree proves live, and replaces the
+    /// tree's roots, removing them when there are none. Call it once in every
     /// attempt of the transaction that publishes the roots; each attempt
     /// stages the same writes. A root naming a node neither pending nor
     /// stored fails with [`prolly::Error::MissingNode`].
     ///
-    /// The root list is stored with the owner and put generation of the
-    /// publication that wrote it; both are read validated in the same
+    /// The tree's roots are stored with the handle and put generation of the
+    /// publication that wrote them; both are read validated in the same
     /// transaction. A publication taken earlier than the stored one, by the
     /// same handle,
     /// would put back roots the newer one replaced, and a reclaim would then
     /// delete the nodes only the newer roots name: staging it fails with
     /// "stale publication", and a transaction that retries stages it again
-    /// against the list that beat it and fails the same way. Publications
-    /// from a different handle replace the list as they commit.
+    /// against the roots that beat it and fails the same way. Publications
+    /// from a different handle replace the roots as they commit. The order
+    /// stays stored when the roots are removed.
     pub async fn stage<T>(&self, txn: &mut T) -> Result<()>
     where
         T: ProllyTxn + ?Sized,
     {
         self.refuse_stale(&*txn).await?;
-        let previous = read_roots(&*txn).await?;
+        let previous = read_roots(&*txn, &self.key).await?;
         self.write_reachable(txn, previous).await?;
+        // Kept when the roots are removed: a publication taken before the
+        // removal must not bring them back.
+        txn.write(&self.order, &self.order_value()).await?;
+        if self.roots.is_empty() {
+            return txn.remove(&self.key).await;
+        }
         let encoded: Vec<_> = self.roots.iter().flat_map(|root| root.0).collect();
-        txn.write(ROOTS_KEY, &encoded).await?;
-        txn.write(ORDER_KEY, &self.order_value()).await
+        txn.write(&self.key, &encoded).await
     }
 
-    /// The bytes stored under `ORDER_KEY`: the handle, then the put
+    /// The bytes stored under [`Self::order`]: the handle, then the put
     /// generation, each biggest byte first (`proofs/lean/PublicationOrder.lean`).
     fn order_value(&self) -> Vec<u8> {
         let mut order = Vec::with_capacity(ORDER_LEN);
@@ -74,13 +83,13 @@ impl Publication {
         order
     }
 
-    /// Fails when the stored roots were written by a later publication of the
+    /// Fails when the tree's roots were written by a later publication of the
     /// same handle.
     async fn refuse_stale<T>(&self, txn: &T) -> Result<()>
     where
         T: ProllyTxn + ?Sized,
     {
-        let Some(stored) = txn.read(ORDER_KEY).await? else {
+        let Some(stored) = txn.read(&self.order).await? else {
             return Ok(());
         };
         let (owner, taken) = stored
@@ -96,7 +105,7 @@ impl Publication {
             })?;
         if owner == self.owner && taken > self.taken {
             return Err(crate::corekv::Error::Other(format!(
-                "stale publication: publication {taken} of the same handle committed the root list after this one (publication {}) was taken",
+                "stale publication: publication {taken} of the same handle committed the tree's roots after this one (publication {}) was taken",
                 self.taken
             )));
         }
