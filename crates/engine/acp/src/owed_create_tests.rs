@@ -907,3 +907,25 @@ fn a_registration_owed_again_follows_the_membership_it_was_admitted_on() {
     })
     .unwrap();
 }
+
+/// A grant to somebody else admitted nothing of bob's.
+#[test]
+fn a_registration_owed_again_does_not_wait_for_a_grant_to_another() {
+    workers::block_on(async {
+        let library = Library::new();
+        library
+            .gate
+            .owe_again(&[
+                voided(library.author("a", "other")),
+                library.voided_grant("carol", WRITER_OF_A, to("dave")),
+                library.voided_grant("alice", WRITER_OF_A, to("bob")),
+                voided(library.book("b", "bob", "a")),
+            ])
+            .await
+            .unwrap();
+        library.drain().await;
+        assert_eq!(library.owed("book", "b").await, None);
+        assert_eq!(library.chain.sent(), ["a", "writer on a", "b"]);
+    })
+    .unwrap();
+}

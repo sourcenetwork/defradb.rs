@@ -62,6 +62,8 @@ type ObjectName<'a> = (&'a str, &'a str, &'a str);
 struct Grant<'a> {
     seq: u64,
     subject: &'a OwedSubject,
+    /// The canonical DID of the one actor it is for.
+    actor: Option<Did>,
 }
 
 /// What one call owed again so far.
@@ -75,9 +77,11 @@ impl<'a> OwedAgain<'a> {
     /// What a registration with `relationships` may have been admitted on:
     /// the effects confirmed before it on every object a create's decision
     /// could reach from it, through the objects one was registered with and
-    /// those whose holders were granted a relation on it.
+    /// those whose holders were granted a relation on it. A grant to an actor
+    /// other than `creator` admitted nothing.
     fn basis(
         &self,
+        creator: &Did,
         policy_id: &'a str,
         relationships: &'a [crate::DerivedRelationship],
     ) -> CreateBasis {
@@ -100,6 +104,9 @@ impl<'a> OwedAgain<'a> {
                     continue;
                 }
                 for grant in self.grants.get(&name).into_iter().flatten() {
+                    if grant.actor.as_ref().is_some_and(|actor| actor != creator) {
+                        continue;
+                    }
                     basis.changes.push(grant.seq);
                     if let OwedSubject::EntitySet {
                         resource, object, ..
@@ -168,7 +175,8 @@ impl OweAgain for ExternalDocumentAcp {
                     authority,
                     request_bound,
                 } => {
-                    let after = again.basis(policy_id, relationships);
+                    let registrant = self.provider.canonical_actor(creator);
+                    let after = again.basis(&registrant, policy_id, relationships);
                     again.registrations.insert(
                         (policy_id.as_str(), resource.as_str(), object.as_str()),
                         relationships.as_slice(),
@@ -192,7 +200,6 @@ impl OweAgain for ExternalDocumentAcp {
                             .with_authority(Ok(authority.clone()), *request_bound);
                     // Made as this node for a peer's document, as the marker
                     // of its unfinished unit says, it is so again.
-                    let registrant = self.provider.canonical_actor(creator);
                     let marker = markers.get(policy_id, resource, object).await?;
                     pending.replica_of = marker
                         .filter(|marker| marker.registrant.as_ref() == Some(&registrant))
@@ -224,6 +231,12 @@ impl OweAgain for ExternalDocumentAcp {
                             .push(Grant {
                                 seq,
                                 subject: &tuple.subject,
+                                actor: match &tuple.subject {
+                                    OwedSubject::Actor { did } if !did.is_wildcard() => {
+                                        Some(self.provider.canonical_actor(did))
+                                    }
+                                    _ => None,
+                                },
                             });
                     }
                 }
