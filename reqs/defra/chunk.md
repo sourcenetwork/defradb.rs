@@ -559,6 +559,13 @@ Two connected nodes have `Article` under a policy. On the first, identity 3 adds
 
 On a node that signs its blocks, Alice adds an article with five paragraphs under a policy. Verifying the article's signed head against Alice's key succeeds for Alice and fails with `missing permission` for Bob and for a request with no identity. Alice's node signs the chunks of her protected article, so verifying a chunk's head block or its `text` block answers the same: it succeeds for Alice and fails with `missing permission` for Bob and for a request with no identity. A chunk delete block is signed and follows the parent's policy too, but `_commits` does not expose chunk history after the parent is deleted; that path is covered by the database unit test. Only the in-process client signs with Alice's identity, so this is checked there.
 
+# `defra.chunk.filter.indexed_parent`: A parent field filter lists its chunks with or without an index
+
+- **Parents:** ["defra.chunk"]
+- **Scenarios:** ["chunk::relation_filter::a_chunk_listing_filters_on_an_indexed_parent_field", "chunk::relation_filter::a_chunk_listing_filters_on_an_unindexed_parent_field", "chunk::relation_filter::a_chunk_listing_filters_on_a_unique_parent_field"]
+
+`Doc__text_chunk(filter: {source: {key: {_eq: "a"}}})` returns only the matching parent's chunks without an error, whether the parent field is indexed, unique-indexed or unindexed. A parent with multiple chunks returns every matching chunk, and unrelated parents contribute no chunks.
+
 # `defra.chunk.embed`: Embedding chunks
 
 - **Parents:** ["defra.chunk"]
@@ -673,13 +680,6 @@ With three articles about engines, rivers and music, `Article__body_chunk(order:
 - **Scenarios:** ["chunk::embed_source::passage_search_reads_only_chunks_of_matching_sources", "chunk::embed_source::passage_search_keeps_storage_order_for_tied_sources"]
 
 With only a string equality filter on a source field, such as `Book__body_chunk(filter: {source: {title: {_eq: "Moby-Dick"}}}, order: {_alias: {sim: DESC}}, limit: 3)`, the search scores chunks of every matching book, even when books share a title. It applies access checks before scoring and the limit after ranking. Chunks with tied scores keep the same storage order as the unfiltered chunk scan. The chunk scan in `@explain(type: execute)` reports reads only for matching books' chunks and no chunk reads for a missing title, with or without a title index. The exact search still reports `VECTOR_INDEX_UNUSED` with reason `filter` when there is a vector index on the scoring field.
-
-# `defra.chunk.filter.indexed_parent`: A parent field filter lists its chunks with or without an index
-
-- **Parents:** ["defra.chunk"]
-- **Scenarios:** ["chunk::relation_filter::a_chunk_listing_filters_on_an_indexed_parent_field", "chunk::relation_filter::a_chunk_listing_filters_on_an_unindexed_parent_field", "chunk::relation_filter::a_chunk_listing_filters_on_a_unique_parent_field"]
-
-`Doc__text_chunk(filter: {source: {key: {_eq: "a"}}})` returns only the matching parent's chunks without an error, whether the parent field is indexed, unique-indexed or unindexed. A parent with multiple chunks returns every matching chunk, and unrelated parents contribute no chunks.
 
 # `defra.chunk.embed.search_access`: Passage search shows only chunks the reader may read
 
