@@ -103,7 +103,7 @@ pub use outbox::{
     PreparedRequest, RequestOutcome, StageArchive, StageRelationship, StageTransfer, Staged,
     StagedCount, Submission, TransactionOutbox,
 };
-pub use owed_create::{CertifiedCheck, OwedAnswer, OwedCreate};
+pub use owed_create::{CertifiedCheck, CreateBasis, OwedAnswer, OwedCreate};
 pub use pending::{PendingRegistration, PendingRegistrations};
 pub use permission::DocumentPermission;
 #[cfg(not(target_arch = "wasm32"))]

@@ -4,14 +4,16 @@
 //! object the create names, or the grant its creator was admitted on, and the
 //! refused document is deleted. Owed records are read in key order, not in
 //! the order they were made, so a gated registration is sent only once the
-//! registrations of the objects it names, and those grants, are settled
+//! registrations of the objects it names or was admitted through, and those
+//! grants, are settled. The objects it was admitted through are recorded with
+//! it: a record between them may be gone first
 //! (`proofs/tla/OwedParent.tla`). One the provider refused for good, or a
 //! grant it refused, holds nothing back: the provider then answers for the
 //! child as well.
 
-use defra_core::thread_bounds::MaybeBoxFuture;
+use rapidhash::{HashSetExt, RapidHashSet};
 
-use super::registration::SettleError;
+use super::registration::{is_registration_retryable, SettleError};
 use super::ExternalDocumentAcp;
 use crate::error::{Error, Result};
 use crate::outbox::{OwedChange, OwedState, StagedCount};
@@ -22,14 +24,13 @@ pub(super) const MAX_RETRIED_HELD: usize = 256;
 
 /// Whether settling one of `page` may settle another record first.
 pub(super) fn settles_others(page: &[PendingRegistration]) -> bool {
-    page.iter()
-        .any(|owed| owed.gated && !owed.relationships.is_empty())
+    page.iter().any(|owed| owed.follows().next().is_some())
 }
 
 /// What a registration waits for.
 enum Wait {
     Registration(Box<PendingRegistration>),
-    Change(u64),
+    Change(Box<OwedChange>),
 }
 
 impl Wait {
@@ -41,7 +42,7 @@ impl Wait {
                     parent.resource_name, parent.doc_id
                 )
             }
-            Self::Change(seq) => format!("owed change {seq}"),
+            Self::Change(change) => format!("owed change {}", change.seq),
         };
         Error::ProviderUnavailable(format!(
             "the registration of {}/{} waits for {what}",
@@ -50,27 +51,29 @@ impl Wait {
     }
 }
 
+/// Whether nobody was sent `owed` yet.
+fn untried(owed: &PendingRegistration) -> bool {
+    owed.state == OwedState::Staged && owed.attempts == 0
+}
+
 impl ExternalDocumentAcp {
     async fn waits_for(&self, owed: &PendingRegistration) -> Result<Option<Wait>> {
-        if !owed.gated || owed.replica_of.is_some() {
-            return Ok(None);
-        }
-        for link in &owed.relationships {
+        for (resource, object) in owed.follows() {
             let parent = self
-                .owed(&owed.policy_id, &link.target_resource, &link.target_doc_id)
+                .owed(&owed.policy_id, resource, object)
                 .await?
-                .filter(|parent| !parent.create_refused() && parent.key() != owed.key());
+                .filter(|parent| !parent.create_refused());
             if let Some(parent) = parent {
                 return Ok(Some(Wait::Registration(Box::new(parent))));
             }
         }
-        for &seq in &owed.after_changes {
-            let waiting = self
+        for &seq in &owed.after.changes {
+            let change = self
                 .owed_change(seq)
                 .await?
-                .is_some_and(|change| !matches!(change.state, OwedState::Refused { .. }));
-            if waiting {
-                return Ok(Some(Wait::Change(seq)));
+                .filter(|change| !matches!(change.state, OwedState::Refused { .. }));
+            if let Some(change) = change {
+                return Ok(Some(Wait::Change(Box::new(change))));
             }
         }
         Ok(None)
@@ -91,41 +94,79 @@ impl ExternalDocumentAcp {
         Ok(self.waits_for(owed).await?.map(|wait| wait.error(owed)))
     }
 
-    /// Settle the registrations `owed` waits for that were not tried yet,
-    /// then refuse while it still waits.
-    pub(super) fn settle_awaited<'a>(
-        &'a self,
-        owed: &'a PendingRegistration,
-    ) -> MaybeBoxFuture<'a, std::result::Result<(), SettleError>> {
-        Box::pin(async move {
-            for _ in 0..=owed.relationships.len() {
-                let Some(wait) = self.waits_for(owed).await.map_err(SettleError::Lookup)? else {
-                    return Ok(());
-                };
-                let error = wait.error(owed);
-                match wait {
-                    Wait::Registration(parent)
-                        if parent.state == OwedState::Staged && parent.attempts == 0 =>
-                    {
-                        match self.settle_outcome(&parent, None).await {
-                            Ok(()) => {}
-                            // The provider is away for the child as well.
-                            Err(SettleError::Provider(error @ Error::ProviderUnavailable(_))) => {
-                                return Err(SettleError::Provider(error));
-                            }
-                            // Refused for good, it holds nothing back.
-                            Err(SettleError::Provider(Error::CreateNotAuthorized { .. })) => {}
-                            Err(_) => return Err(SettleError::Held(error)),
-                        }
-                    }
-                    _ => return Err(SettleError::Held(error)),
+    /// Settle the registrations `owed` follows that were not tried yet, and
+    /// those they follow, the first of them first; then refuse while `owed`
+    /// still waits. The records may name each other as deep as documents
+    /// nest, so what is left to settle is kept in a list.
+    pub(super) async fn settle_awaited(
+        &self,
+        owed: &PendingRegistration,
+    ) -> std::result::Result<(), SettleError> {
+        let mut unsettled: Vec<PendingRegistration> = Vec::new();
+        let mut met = RapidHashSet::new();
+        met.insert(owed.key());
+        loop {
+            let next = unsettled.last().unwrap_or(owed);
+            match self.waits_for(next).await.map_err(SettleError::Lookup)? {
+                None => {
+                    let Some(ready) = unsettled.pop() else {
+                        return Ok(());
+                    };
+                    self.settle_followed(owed, ready).await?;
+                }
+                Some(Wait::Registration(parent))
+                    if untried(&parent) && met.insert(parent.key()) =>
+                {
+                    unsettled.push(*parent);
+                }
+                Some(wait) => {
+                    return Err(SettleError::Held {
+                        error: wait.error(next),
+                        sendable: self.may_settle(&wait).await.map_err(SettleError::Lookup)?,
+                    });
                 }
             }
-            match self.held_back(owed).await.map_err(SettleError::Lookup)? {
-                Some(error) => Err(SettleError::Held(error)),
-                None => Ok(()),
+        }
+    }
+
+    /// Settle `parent`, which `owed` follows: an error while that holds
+    /// `owed` back.
+    async fn settle_followed(
+        &self,
+        owed: &PendingRegistration,
+        parent: PendingRegistration,
+    ) -> std::result::Result<(), SettleError> {
+        let also = self
+            .creators_delegation(&parent)
+            .await
+            .map_err(SettleError::Lookup)?;
+        let sendable = match self.settle_ready(&parent, also.as_deref()).await {
+            Ok(()) => return Ok(()),
+            // The provider is away for what follows as well.
+            Err(SettleError::Provider(error @ Error::ProviderUnavailable(_))) => {
+                return Err(SettleError::Provider(error));
             }
+            // Refused for good, it holds nothing back.
+            Err(SettleError::Provider(Error::CreateNotAuthorized { .. })) => return Ok(()),
+            Err(SettleError::Provider(error)) => is_registration_retryable(&parent, &error),
+            Err(SettleError::Cleanup(_) | SettleError::Lookup(_)) => true,
+            Err(SettleError::Held { sendable, .. }) => sendable,
+        };
+        Err(SettleError::Held {
+            error: Wait::Registration(Box::new(parent)).error(owed),
+            sendable,
         })
+    }
+
+    /// Whether another pass may settle what `wait` names. A registration
+    /// met before and still untried follows itself, which no pass changes.
+    async fn may_settle(&self, wait: &Wait) -> Result<bool> {
+        match wait {
+            Wait::Registration(parent) => {
+                Ok(!untried(parent) && self.registration_sendable(parent).await?)
+            }
+            Wait::Change(change) => Ok(change.state != OwedState::AwaitingAuthority),
+        }
     }
 
     /// Try again the registrations a pass found waiting, now that its changes

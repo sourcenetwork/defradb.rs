@@ -22,9 +22,9 @@ pub struct CreateGate {
     pub derived: Vec<DerivedRelationship>,
     /// The resource's `create`, decided over `derived`, when `gated`.
     pub create: Option<String>,
-    /// The owed relationship changes the create was admitted on, which its
-    /// registration follows ([`acp::OwedCreate`]).
-    pub after: Vec<u64>,
+    /// The owed records the create was admitted on, which its registration
+    /// follows ([`acp::OwedCreate`]).
+    pub after: acp::CreateBasis,
 }
 
 /// Why a create gate could not be derived: the policy does not match the
@@ -126,6 +126,6 @@ pub fn create_gate_of(
         gated,
         derived,
         create: gated.then(|| resource.collection_create.clone()).flatten(),
-        after: Vec::new(),
+        after: acp::CreateBasis::default(),
     })
 }

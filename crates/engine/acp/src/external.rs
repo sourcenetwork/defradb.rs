@@ -632,9 +632,9 @@ impl ExternalDocumentAcp {
                         );
                         return Ok((report, resume_startup_at));
                     }
-                    Err(registration::SettleError::Held(reason)) => {
+                    Err(registration::SettleError::Held { error, sendable }) => {
                         report.failed += 1;
-                        report.retryable += 1;
+                        report.retryable += u64::from(sendable);
                         failed_objects.insert((
                             owed.policy_id.clone(),
                             owed.resource_name.clone(),
@@ -646,7 +646,7 @@ impl ExternalDocumentAcp {
                         tracing::debug!(
                             target: "acp::audit",
                             doc_id = %owed.doc_id,
-                            %reason,
+                            %error,
                             "Owed ACP registration waits for what its create was admitted on"
                         );
                     }

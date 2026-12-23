@@ -290,7 +290,8 @@ impl Library {
     }
 
     /// Whether `actor` may create a book of the author `a` under `create`,
-    /// where the provider says `actor` runs the house `run`.
+    /// where the provider says `actor` runs the house `run`: the changes that
+    /// rests on.
     async fn admits(&self, create: &str, actor: &str) -> Option<Vec<u64>> {
         let txn = datastore::BasicTxn::new(self.store.as_ref(), 0, false)
             .await
@@ -306,6 +307,7 @@ impl Library {
                 Ok::<_, Error>(check.resource == "house" && check.object == "run")
             })
             .unwrap()
+            .map(|basis| basis.changes)
     }
 
     /// The house `id` that `creator` creates.
@@ -545,10 +547,8 @@ fn a_registration_follows_the_grant_it_was_admitted_on() {
     workers::block_on(async {
         let library = Library::new();
         library.record(&[library.author("a", "other")]).await;
-        let grant = library.stage("alice", "a", OwedOp::Add).await;
-        library
-            .record(&[library.book("b", "bob", "a").after(vec![grant])])
-            .await;
+        library.stage("alice", "a", OwedOp::Add).await;
+        library.create_book("b", "bob", "a").await;
         library.drain().await;
         assert_eq!(library.chain.sent(), ["a", "writer on a", "b"]);
         assert_eq!(library.owed("book", "b").await, None);
@@ -611,6 +611,7 @@ fn a_registration_follows_the_house_it_was_admitted_through() {
             policy_id: policy,
             resource: "author",
             object_id: "a",
+            relationships: &[],
         }];
         assert!(apart.gate.redrive_registrations(&author).await[0].is_ok());
         apart.drain().await;
@@ -762,6 +763,7 @@ fn a_provider_found_away_is_not_asked_for_what_waits() {
             policy_id: &library.policy.id,
             resource,
             object_id,
+            relationships: &[],
         };
         let outcomes = library
             .gate

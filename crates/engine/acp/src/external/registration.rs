@@ -164,9 +164,10 @@ pub(super) enum SettleError {
     /// marker is never parked for a lookup. A `Refused` record is staged
     /// again first, so a later staged-only pass retries it.
     Lookup(Error),
-    /// What the registration was admitted on is not settled yet
-    /// (`held.rs`): nothing was submitted, and it is tried again.
-    Held(Error),
+    /// What the registration follows is not settled yet (`held.rs`):
+    /// nothing was submitted. `sendable` when another pass may settle that;
+    /// otherwise what settles it wakes the drainer.
+    Held { error: Error, sendable: bool },
 }
 
 impl SettleError {
@@ -175,7 +176,7 @@ impl SettleError {
             Self::Provider(error)
             | Self::Cleanup(error)
             | Self::Lookup(error)
-            | Self::Held(error) => error,
+            | Self::Held { error, .. } => error,
         }
     }
 }
@@ -209,26 +210,54 @@ impl ExternalDocumentAcp {
         owed: &PendingRegistration,
         also: Option<&str>,
     ) -> std::result::Result<(), SettleError> {
-        if let Some(held) = self.pending_cleanup_held(owed) {
-            return self.finish_accepted_cleanup(owed, held).await;
+        if let Some(outcome) = self.settled_already(owed).await {
+            return outcome;
         }
-        if owed.create_refused() {
-            return self.parked_create_outcome(owed).await;
+        let registered = self.held_by_provider(owed).await?;
+        if !registered {
+            self.settle_awaited(owed).await?;
         }
-        self.register_and_clear(owed, also).await
+        self.send_and_clear(owed, also, registered).await
     }
 
-    async fn register_and_clear(
+    /// [`Self::settle_outcome`] of a registration that follows nothing owed
+    /// any more.
+    pub(super) async fn settle_ready(
         &self,
         owed: &PendingRegistration,
         also: Option<&str>,
     ) -> std::result::Result<(), SettleError> {
-        let registered = match self
+        if let Some(outcome) = self.settled_already(owed).await {
+            return outcome;
+        }
+        let registered = self.held_by_provider(owed).await?;
+        self.send_and_clear(owed, also, registered).await
+    }
+
+    /// What `owed` comes to when it is not sent any more.
+    async fn settled_already(
+        &self,
+        owed: &PendingRegistration,
+    ) -> Option<std::result::Result<(), SettleError>> {
+        if let Some(held) = self.pending_cleanup_held(owed) {
+            return Some(self.finish_accepted_cleanup(owed, held).await);
+        }
+        if owed.create_refused() {
+            return Some(self.parked_create_outcome(owed).await);
+        }
+        None
+    }
+
+    async fn held_by_provider(
+        &self,
+        owed: &PendingRegistration,
+    ) -> std::result::Result<bool, SettleError> {
+        match self
             .provider
             .is_doc_registered(&owed.policy_id, &owed.resource_name, &owed.doc_id)
             .await
         {
-            Ok(registered) => registered,
+            Ok(registered) => Ok(registered),
             Err(error)
                 if !matches!(error, Error::ProviderUnavailable(_))
                     && is_error_retryable_for_registration(&error) =>
@@ -236,18 +265,23 @@ impl ExternalDocumentAcp {
                 self.restage_refused(owed)
                     .await
                     .map_err(SettleError::Lookup)?;
-                return Err(SettleError::Lookup(error));
+                Err(SettleError::Lookup(error))
             }
             Err(error) => {
                 self.note_failure(owed, &error)
                     .await
                     .map_err(SettleError::Provider)?;
-                return Err(SettleError::Provider(error));
+                Err(SettleError::Provider(error))
             }
-        };
-        if !registered {
-            self.settle_awaited(owed).await?;
         }
+    }
+
+    async fn send_and_clear(
+        &self,
+        owed: &PendingRegistration,
+        also: Option<&str>,
+        registered: bool,
+    ) -> std::result::Result<(), SettleError> {
         let submitted = async {
             let held = registered
                 || match owed.submit(self.registrar(owed, also)?.as_ref()).await {
@@ -281,7 +315,13 @@ impl ExternalDocumentAcp {
         held: bool,
     ) -> std::result::Result<(), SettleError> {
         match self.registered(owed, held).await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                // No pass was going to come back for what follows it.
+                if owed.state != OwedState::Staged {
+                    self.wake.wake_now();
+                }
+                Ok(())
+            }
             Err(error) => {
                 self.pending_cleanup.insert(
                     owed.key(),

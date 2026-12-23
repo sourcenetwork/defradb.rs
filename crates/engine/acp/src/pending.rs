@@ -104,10 +104,10 @@ pub struct PendingRegistration {
     /// (see [`crate::replica`]): `creator` is then the node's own actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replica_of: Option<Did>,
-    /// The owed changes the create was admitted on: the registration is sent
+    /// The owed records the create was admitted on: the registration is sent
     /// only once they are settled ([`crate::OwedCreate`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub after_changes: Vec<u64>,
+    #[serde(default, skip_serializing_if = "crate::CreateBasis::is_empty")]
+    pub after: crate::CreateBasis,
 }
 
 impl PendingRegistration {
@@ -129,7 +129,7 @@ impl PendingRegistration {
             attempts: 0,
             last_error: None,
             replica_of: None,
-            after_changes: Vec::new(),
+            after: crate::CreateBasis::default(),
         }
     }
 
@@ -239,11 +239,30 @@ impl PendingRegistration {
         self
     }
 
-    /// This registration of a create admitted on the owed `changes`.
+    /// This registration of a create admitted on the owed records of `basis`.
     #[must_use]
-    pub fn after(mut self, changes: Vec<u64>) -> Self {
-        self.after_changes = changes;
+    pub fn after(mut self, basis: crate::CreateBasis) -> Self {
+        self.after = basis;
         self
+    }
+
+    /// The resource and ID of each object whose registration, while owed,
+    /// this one follows: those it names, and those its create was admitted
+    /// through. A create that nothing gates follows none.
+    pub(crate) fn follows(&self) -> impl Iterator<Item = (&str, &str)> {
+        let named = self
+            .relationships
+            .iter()
+            .map(|link| (link.target_resource.as_str(), link.target_doc_id.as_str()));
+        let through = self
+            .after
+            .registrations
+            .iter()
+            .map(|(resource, object)| (resource.as_str(), object.as_str()));
+        named
+            .chain(through)
+            .filter(|_| self.gated && self.replica_of.is_none())
+            .filter(|&object| object != (self.resource_name.as_str(), self.doc_id.as_str()))
     }
 
     /// Whether the record can vouch for what it says before the provider

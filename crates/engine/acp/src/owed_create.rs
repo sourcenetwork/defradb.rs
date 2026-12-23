@@ -12,7 +12,7 @@
 //! caller to ask about ([`OwedAnswer::resolve`]).
 //!
 //! The provider decides again at registration, so the child's registration
-//! must follow what it was admitted on: see `external/held.rs`
+//! must follow what it was admitted on ([`CreateBasis`]): see `external/held.rs`
 //! (`proofs/lean/OwedCreate.lean`, `proofs/tla/OwedParent.tla`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use datastore::NamespaceView;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use identity::Did;
+use serde::{Deserialize, Serialize};
 
 use crate::create_decision::{linked, CreateCheck};
 use crate::outbox::{live_adds, OwedChange, OwedState, OwedSubject, OwedTuple};
@@ -30,9 +31,47 @@ use crate::{
 };
 
 /// How deep one decision may follow names and owed objects.
-const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_DEPTH: usize = 32;
 /// How many names one decision may look at, whatever its policy's shape.
 const MAX_STEPS: usize = 1024;
+
+/// The owed records a create was admitted on: its registration is sent once
+/// they are settled.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateBasis {
+    /// The resource and ID of each object whose registration counted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registrations: Vec<(String, String)>,
+    /// The sequence of each relationship change that counted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<u64>,
+}
+
+impl CreateBasis {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.registrations.is_empty() && self.changes.is_empty()
+    }
+
+    fn and(&mut self, other: Self) {
+        for object in other.registrations {
+            if !self.registrations.contains(&object) {
+                self.registrations.push(object);
+            }
+        }
+        for change in other.changes {
+            if !self.changes.contains(&change) {
+                self.changes.push(change);
+            }
+        }
+    }
+
+    /// Whether it waits for less than `other`: a change may wait for its
+    /// actor, so it weighs more than any registration.
+    fn is_less_than(&self, other: &Self) -> bool {
+        (self.changes.len(), self.registrations.len())
+            < (other.changes.len(), other.registrations.len())
+    }
+}
 
 /// What the owed records say of a create, before the provider is asked about
 /// the objects it holds.
@@ -42,6 +81,8 @@ pub enum OwedAnswer {
     No,
     /// They admit the actor, on the owed changes of these sequences.
     Yes(Vec<u64>),
+    /// What the record of this owed object says.
+    Under((String, String), Box<OwedAnswer>),
     /// The provider holds the object: it answers.
     Ask(CreateCheck),
     /// Admitted when any part is.
@@ -59,54 +100,100 @@ pub trait CertifiedCheck<E>: FnMut(&CreateCheck) -> std::result::Result<bool, E>
 impl<F, E> CertifiedCheck<E> for F where F: FnMut(&CreateCheck) -> std::result::Result<bool, E> {}
 
 impl OwedAnswer {
-    /// `Some` when the actor is admitted, with the owed changes the admission
-    /// rests on, given the provider's answers through `certified`.
-    pub fn resolve<F, E>(&self, certified: &mut F) -> std::result::Result<Option<Vec<u64>>, E>
+    /// What the admission rests on when the actor is admitted, given the
+    /// provider's answers through `certified`. The provider is asked only
+    /// where the records do not admit the actor on registrations alone, and
+    /// what it does not answer admits nobody and hides no admission.
+    pub fn resolve<F, E>(&self, certified: &mut F) -> std::result::Result<Option<CreateBasis>, E>
     where
         F: CertifiedCheck<E>,
     {
         Ok(match self {
             Self::No => None,
-            Self::Yes(changes) => Some(changes.clone()),
-            Self::Ask(check) => certified(check)?.then(Vec::new),
-            Self::Any(parts) => {
-                // The part that waits for the fewest changes.
-                let mut best: Option<Vec<u64>> = None;
-                for part in parts {
-                    if let Some(changes) = part.resolve(certified)? {
-                        if best.as_ref().is_none_or(|best| changes.len() < best.len()) {
-                            best = Some(changes);
-                        }
-                    }
-                }
-                best
-            }
+            Self::Yes(changes) => Some(CreateBasis {
+                registrations: Vec::new(),
+                changes: changes.clone(),
+            }),
+            Self::Under(object, answer) => answer.resolve(certified)?.map(|mut basis| {
+                basis.and(CreateBasis {
+                    registrations: vec![object.clone()],
+                    changes: Vec::new(),
+                });
+                basis
+            }),
+            Self::Ask(check) => certified(check)?.then(CreateBasis::default),
+            Self::Any(parts) => return Self::any(parts, certified),
             Self::All(parts) => {
-                let mut all = Vec::new();
-                for part in parts {
-                    let Some(changes) = part.resolve(certified)? else {
+                let mut all = CreateBasis::default();
+                for part in Self::records_first(parts) {
+                    let Some(basis) = part.resolve(certified)? else {
                         return Ok(None);
                     };
-                    for change in changes {
-                        if !all.contains(&change) {
-                            all.push(change);
-                        }
-                    }
+                    all.and(basis);
                 }
                 Some(all)
             }
             Self::Except(base, subtract) => match base.resolve(certified)? {
-                Some(changes) if subtract.resolve(certified)?.is_none() => Some(changes),
+                Some(basis) if subtract.resolve(certified)?.is_none() => Some(basis),
                 _ => None,
             },
         })
+    }
+
+    fn any<F, E>(
+        parts: &[OwedAnswer],
+        certified: &mut F,
+    ) -> std::result::Result<Option<CreateBasis>, E>
+    where
+        F: CertifiedCheck<E>,
+    {
+        let mut best: Option<CreateBasis> = None;
+        let mut unanswered = None;
+        for part in Self::records_first(parts) {
+            if part.asks() && best.as_ref().is_some_and(|best| best.changes.is_empty()) {
+                break;
+            }
+            match part.resolve(certified) {
+                Ok(Some(basis)) => {
+                    if best.as_ref().is_none_or(|best| basis.is_less_than(best)) {
+                        best = Some(basis);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    unanswered.get_or_insert(error);
+                }
+            }
+        }
+        match (best, unanswered) {
+            (None, Some(error)) => Err(error),
+            (best, _) => Ok(best),
+        }
+    }
+
+    /// The parts the records alone answer, then those the provider is asked
+    /// about.
+    fn records_first(parts: &[OwedAnswer]) -> impl Iterator<Item = &OwedAnswer> {
+        let recorded = parts.iter().filter(|part| !part.asks());
+        recorded.chain(parts.iter().filter(|part| part.asks()))
+    }
+
+    /// Whether the provider is asked for any of it.
+    fn asks(&self) -> bool {
+        match self {
+            Self::Ask(_) => true,
+            Self::No | Self::Yes(_) => false,
+            Self::Under(_, answer) => answer.asks(),
+            Self::Any(parts) | Self::All(parts) => parts.iter().any(Self::asks),
+            Self::Except(base, subtract) => base.asks() || subtract.asks(),
+        }
     }
 
     /// Whether the provider alone answers it.
     fn is_certified(&self) -> bool {
         match self {
             Self::Ask(_) => true,
-            Self::No | Self::Yes(_) => false,
+            Self::No | Self::Yes(_) | Self::Under(..) => false,
             Self::Any(parts) | Self::All(parts) => parts.iter().all(Self::is_certified),
             Self::Except(base, subtract) => base.is_certified() && subtract.is_certified(),
         }
@@ -265,7 +352,11 @@ impl<'a> OwedCreate<'a> {
             OwedDenial::UnlessOwner if owns => {}
             _ => return Ok(OwedAnswer::No),
         }
-        self.named(&owed, name, owns, depth).await
+        let answer = self.named(&owed, name, owns, depth).await?;
+        Ok(OwedAnswer::Under(
+            (resource.to_owned(), object.to_owned()),
+            Box::new(answer),
+        ))
     }
 
     /// The relation or permission `name` of the owed object's resource.

@@ -775,8 +775,7 @@ impl ExternalDocumentAcp {
             }
             Err(
                 super::registration::SettleError::Cleanup(error)
-                | super::registration::SettleError::Lookup(error)
-                | super::registration::SettleError::Held(error),
+                | super::registration::SettleError::Lookup(error),
             ) => {
                 tracing::debug!(
                     target: "acp::audit",
@@ -785,6 +784,19 @@ impl ExternalDocumentAcp {
                     "Owed ACP registration's provider lookup or local cleanup failed; it stays owed and will retry"
                 );
                 return Ok(Registration::Retryable);
+            }
+            Err(super::registration::SettleError::Held { error, sendable }) => {
+                tracing::debug!(
+                    target: "acp::audit",
+                    doc_id = %owed.doc_id,
+                    %error,
+                    "Owed ACP registration waits for what its create was admitted on"
+                );
+                return Ok(if sendable {
+                    Registration::Retryable
+                } else {
+                    Registration::Held
+                });
             }
             Err(super::registration::SettleError::Provider(error)) => {
                 let retryable = super::registration::is_registration_retryable(&owed, &error);
