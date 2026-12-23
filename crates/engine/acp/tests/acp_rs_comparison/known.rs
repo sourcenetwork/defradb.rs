@@ -19,15 +19,6 @@ pub struct Known {
 
 pub const KNOWN: &[Known] = &[
     Known {
-        key: "80c438937121",
-        policy: "an `actor` section that declares a relation (`actor.member`, used as \
-                 `actor->member`); tests/policy_schema.rs",
-        defradb: Summary::Accepted,
-        acp: Summary::Refused,
-        question: "W2, no acp1.5 decision: acp's reader refuses relations on the actor \
-                   resource (disabled since 2026-11-05); defradb.rs keeps them",
-    },
-    Known {
         key: "82bbd2a755c4",
         policy: "`types: [actor, group->member, actor:individual]` on a finalizer; \
                  policy_shape's authority test a_finalizer_through_an_owner_only_group_is_accepted",

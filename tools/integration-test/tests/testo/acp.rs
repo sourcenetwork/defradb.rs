@@ -99,6 +99,7 @@ mod dac {
         mod constraints;
         mod delete;
         mod permissions;
+        mod subjects;
         mod weak_create;
     }
     pub(crate) mod policy_store {

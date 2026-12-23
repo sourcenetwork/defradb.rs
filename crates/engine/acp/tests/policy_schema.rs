@@ -6,10 +6,10 @@ use acp::{
 };
 use identity::Did;
 
-const POLICY: &str = "name: files\ndescription: documents\nmeta:\n  description: user metadata\nactor:\n  relations:\n    - name: member\n      doc: delegated members\n      types: [actor]\nresources:\n  - name: file\n    description: stored files\n    relations:\n      - name: reader\n        doc: reader grants\n        types: [actor, actor->member]\n    permissions:\n      - name: read\n        doc: read files\n        expr: reader\n";
+const POLICY: &str = "name: files\ndescription: documents\nmeta:\n  description: user metadata\nresources:\n  - name: team\n    relations:\n      - name: member\n        doc: delegated members\n        types: [actor]\n  - name: file\n    description: stored files\n    relations:\n      - name: reader\n        doc: reader grants\n        types: [actor, team->member]\n    permissions:\n      - name: read\n        doc: read files\n        expr: reader\n";
 
 #[test]
-fn metadata_and_actor_subjects_survive_policy_roundtrip() {
+fn metadata_and_userset_subjects_survive_policy_roundtrip() {
     workers::block_on(async {
         let built = build_policy(&parse_policy_yaml(POLICY).unwrap(), 1).unwrap();
         let policy: Policy = serde_json::from_slice(&serde_json::to_vec(&built).unwrap()).unwrap();
@@ -24,19 +24,19 @@ fn metadata_and_actor_subjects_survive_policy_roundtrip() {
             "read files"
         );
         assert_eq!(
-            policy.get_relation("actor", "member").unwrap().description,
+            policy.get_relation("team", "member").unwrap().description,
             "delegated members"
         );
         let alice = Did::new("did:key:alice").unwrap();
         let bob = Did::new("did:key:bob").unwrap();
         let store = Arc::new(MemoryZanzibarStore::new());
         let roles = [
-            Relationship::with_entity("actor", bob.as_str(), "member", alice.clone()),
+            Relationship::with_entity("team", "crew", "member", alice.clone()),
             Relationship::new(
                 "file",
                 "report",
                 "reader",
-                Subject::entity_set("actor", bob.as_str(), "member"),
+                Subject::entity_set("team", "crew", "member"),
             ),
             Relationship::new(
                 "file",
@@ -86,7 +86,7 @@ fn rejects_unknown_duplicate_and_ambiguous_schema() {
         POLICY.replace("name: files", "name: ''"),
         POLICY.replace("name: file\n", "name: actor\n"),
         POLICY.replace("name: read\n", "name: owner\n"),
-        POLICY.replace("actor->member", "actor->missing"),
+        POLICY.replace("team->member", "team->missing"),
         POLICY.replace("name: reader\n", "name: 'reader/bad'\n"),
         POLICY.replace(
             "types: [actor]\n",
@@ -101,6 +101,21 @@ fn rejects_unknown_duplicate_and_ambiguous_schema() {
             "accepted {definition}"
         );
     }
+}
+
+#[test]
+fn an_actor_section_with_relations_is_refused() {
+    let definition = POLICY.replace(
+        "resources:\n",
+        "actor:\n  relations:\n    - name: member\n      types: [actor]\nresources:\n",
+    );
+    let error = build_policy(&parse_policy_yaml(&definition).unwrap(), 1).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the actor resource may not declare relations"),
+        "{error}"
+    );
 }
 
 #[test]

@@ -24,6 +24,9 @@ pub(super) fn validate(policy: &ParsedPolicy) -> Result<()> {
     if policy.name.trim().is_empty() || policy.name.len() > 256 {
         return Err(invalid("policy name must contain 1–256 bytes"));
     }
+    if !policy.actor.relations.is_empty() {
+        return Err(invalid("the actor resource may not declare relations"));
+    }
     let mut names = RapidHashMap::new();
     for resource in &policy.resources {
         identifier(&resource.name)?;
