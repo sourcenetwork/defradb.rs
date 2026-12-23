@@ -17,14 +17,16 @@ use p2p::rt::mpsc;
 use p2p::transport::PeerId;
 use p2p::{DefraTopic, P2PTransport};
 
+use super::budget::{queued_size, QueueBudget, QUEUE_BYTES};
 use super::receiver::{receive_broadcast, ViewPushReceiver};
 use super::refusals::{refusal_reason, RefusedPush, ViewPushRefusals};
 use super::{view_push_protocol, MAX_VIEW_PUSH_REPLY, VIEW_PUSH_DEADLINE};
 use crate::{P2PError, P2PResult};
 
-/// How many committed pages' versions wait for the sender at most; a page
-/// past that is not pushed, and the group's next version carries its output.
-const QUEUE: usize = 256;
+/// How many committed pages may wait for the sender, whatever their size;
+/// what bounds the queue is its byte budget ([`QUEUE_BYTES`]). A page past
+/// either is not pushed, and the group's next version carries its output.
+const QUEUE_PAGES: usize = 4096;
 
 /// Sends this node's view versions, and judges the broadcasts it receives.
 pub struct ViewPusher {
@@ -34,7 +36,8 @@ pub struct ViewPusher {
     signer: MessageSigner,
     receiver: ViewPushReceiver,
     refusals: ViewPushRefusals,
-    queue: mpsc::Sender<db::WrittenVersions>,
+    queue: mpsc::Sender<(db::WrittenVersions, usize)>,
+    queued: QueueBudget,
 }
 
 impl ViewPusher {
@@ -47,7 +50,7 @@ impl ViewPusher {
         coordinator: Arc<PincSyncCoordinator>,
         edge: &edge::Edge,
     ) -> (Arc<Self>, edge::Service) {
-        let (queue, mut written) = mpsc::channel(QUEUE);
+        let (queue, mut written) = mpsc::channel(QUEUE_PAGES);
         let pusher = Arc::new(Self {
             receiver: ViewPushReceiver::new(Arc::clone(&db)),
             signer: transport.message_signer(),
@@ -56,14 +59,16 @@ impl ViewPusher {
             coordinator,
             refusals: ViewPushRefusals::default(),
             queue,
+            queued: QueueBudget::new(QUEUE_BYTES),
         });
         let sending = Arc::downgrade(&pusher);
         let service = edge.spawn_service(async move {
-            while let Some(versions) = written.recv().await {
+            while let Some((versions, size)) = written.recv().await {
                 let Some(pusher) = sending.upgrade() else {
                     return;
                 };
                 pusher.send(versions).await;
+                pusher.queued.release(size);
             }
         });
         db.set_view_version_sender(Arc::new(Queue(Arc::downgrade(&pusher))));
@@ -256,7 +261,17 @@ impl db::ViewVersionSender for Queue {
         let Some(pusher) = self.0.upgrade() else {
             return;
         };
-        if pusher.queue.try_send(written).is_err() {
+        let size = queued_size(&written);
+        if !pusher.queued.try_reserve(size) {
+            tracing::warn!(
+                view = %written.name,
+                bytes = size,
+                "the view push queue is full; a page's versions are not pushed"
+            );
+            return;
+        }
+        if pusher.queue.try_send((written, size)).is_err() {
+            pusher.queued.release(size);
             tracing::warn!("the view push queue is full; a page's versions are not pushed");
         }
     }
