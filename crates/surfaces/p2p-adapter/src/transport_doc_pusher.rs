@@ -178,6 +178,14 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
         Ok(())
     }
 
+    /// `collections`, the node's every collection a replicator set with no
+    /// collections takes, without the views this node will not sync: each
+    /// one left out is logged at warn level with its refusal text
+    /// (`defra.view.sync.eligibility.every_collection`).
+    async fn without_unsyncable_views(&self, collections: Vec<String>) -> P2PResult<Vec<String>> {
+        Ok(collections)
+    }
+
     /// Refuses a `SyncDocuments` naming a view this node will not sync, with
     /// the reason the view listing's `Sync` gives
     /// (`defra.view.sync.eligibility.ineligible`).
@@ -692,6 +700,23 @@ impl TransportDocPusher for DbTransportDocPusher {
             }
         }
         Ok(())
+    }
+
+    async fn without_unsyncable_views(&self, collections: Vec<String>) -> P2PResult<Vec<String>> {
+        let mut kept = Vec::with_capacity(collections.len());
+        for collection in collections {
+            match self.db.view_sync_refusal(&collection).await {
+                Ok(Some(refusal)) if refusal.refuses_add() => {
+                    tracing::warn!(
+                        collection = %collection,
+                        "{refusal}; a replicator for every collection leaves it out"
+                    );
+                }
+                Ok(_) => kept.push(collection),
+                Err(error) => return Err(P2PError::internal(error.to_string())),
+            }
+        }
+        Ok(kept)
     }
 
     async fn refuse_unsyncable_view_pull(&self, collection: &str) -> P2PResult<()> {

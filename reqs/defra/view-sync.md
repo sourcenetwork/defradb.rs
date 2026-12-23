@@ -52,6 +52,12 @@ When activating a source collection version that has a policy makes an eligible 
 
 While a view is truncated on a node (`defra.view.truncate.view`), the node treats it as not eligible: it sends nothing of the view, a direct push of it is refused with `ViewNotSyncable`, a broadcast is dropped, and no view pull starts except the full pull a refresh or an activation starts on a view-only peer (`defra.view.sync.view_only.refresh`). Unless an earlier refusal applies (`defra.view.sync.eligibility`), the view listing's `Sync` reads `view <view name> is truncated; it syncs again once a refresh or an activation completes`. Syncing resumes in the commit that clears the truncated mark.
 
+# `defra.view.sync.eligibility.every_collection`: A replicator for every collection leaves out the views that do not sync
+
+- **Parents:** ["defra.view.sync.eligibility"]
+
+A replicator set with no collections (`SetReplicator` with `Collections: []`) takes every collection of the node as its collections, except a view whose adding the refusals of `defra.view.sync.eligibility` would turn away: each such view is left out, the node logs at warn level that refusal's text followed by `; a replicator for every collection leaves it out`, and the replicator is set for every other collection. A view left out is never pushed to that replicator, and stays out of its collections when it later becomes eligible; naming it in a later `SetReplicator` adds it once it is eligible. A view named in `Collections` is still refused with its refusal's text, and the call adds nothing. With `UserView` over `User { name }` and `ShelfView` over `User { name books { title } }`, setting a replicator with `Collections: []` succeeds, logs `view ShelfView cannot be synced yet: its outputs are grouped by their root document; only views whose every output comes from one source document sync so far (#3647); a replicator for every collection leaves it out`, and lists `UserView` and not `ShelfView` among the replicator's collections. A truncated view is not left out, as it is not refused (`defra.view.sync.eligibility.truncated`).
+
 # `defra.view.sync.on_demand`: An `OnDemand` view is never synced
 
 - **Parents:** ["defra.view.sync"]

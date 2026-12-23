@@ -743,19 +743,20 @@ impl P2POperations for PincP2PAdapter {
         let addr_str = addr.ok_or_else(|| P2PError::invalid_input("address is required"))?;
         let (peer_id, direct_addrs) = parse_public_peer_addr(addr_str)
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
-        if let Some(ref pusher) = self.doc_pusher {
-            pusher.refuse_unsyncable_views(&collections).await?;
-        }
-
         let effective_collections = if collections.is_empty() {
             if let Some(ref pusher) = self.doc_pusher {
-                pusher.list_collections()?
+                pusher
+                    .without_unsyncable_views(pusher.list_collections()?)
+                    .await?
             } else {
                 return Err(P2PError::unsupported(
                     "no database context to list collections",
                 ));
             }
         } else {
+            if let Some(ref pusher) = self.doc_pusher {
+                pusher.refuse_unsyncable_views(&collections).await?;
+            }
             collections
         };
         let effective_collections =

@@ -8,9 +8,10 @@
 //! taken push is seen here only as a push no refusal was counted for.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDACPolicy, AddDoc, AddView, AddViewToSync, ConnectPeers,
-    ExpectViewPushRefused, GetCollections, NewNode, ReceiveView, RefreshViews, Request, Truncate,
-    ViewBuildStatus, ViewPushRefusal, WaitForViewBuild,
+    Actions, AddCollection, AddDACPolicy, AddDoc, AddReplicator, AddView, AddViewToSync,
+    ConnectPeers, ExpectLog, ExpectViewPushRefused, GetCollections, ListReplicators, NewNode,
+    ReceiveView, RefreshViews, Request, Truncate, ViewBuildStatus, ViewGrouping, ViewPushRefusal,
+    ViewSyncRefusal, WaitForViewBuild,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -307,6 +308,112 @@ fn a_truncated_views_versions_are_never_sent_and_a_receiver_without_the_view_doe
     actions.extend([
         refused("db3", ViewPushRefusal::ViewDefinitionNotServed, 1),
         refused("db1", ViewPushRefusal::ViewMaintainedHere, 1),
+    ]);
+    run(integration_test::scenario_id!(), actions);
+}
+
+/// db0's view `name` over `query`, its collection ID captured as `capture`.
+fn view_as(name: &str, query: &str, sdl: &str, capture: &str) -> [Actions; 2] {
+    [
+        AddView {
+            query: query.into(),
+            sdl: sdl.into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some(name.into()),
+            filtered: true,
+            common: Common {
+                capture: captures([(capture, "/collections/0/CollectionID")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+    ]
+}
+
+/// A replicator set with no collections takes every collection of db0 but
+/// `ShelfView`, which is not Single scope and so does not sync: the add
+/// succeeds, db0 logs the view's refusal text as it leaves it out, the
+/// replicator lists `UserView` and not `ShelfView`, and after a refresh db1,
+/// which holds neither view, has refused a push of `UserView` and none of
+/// `ShelfView`, which was never sent.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.every_collection")]
+#[mantra_macros::req_test("defra.view.sync.push.replicator")]
+fn a_replicator_for_every_collection_leaves_out_a_view_that_does_not_sync() {
+    let grouping = ViewGrouping::RootDocument;
+    let refusal = ViewSyncRefusal::Scope { grouping };
+    let mut actions = vec![
+        node("db0"),
+        node("db1"),
+        users(
+            "db0",
+            "type User { name: String books: [Book] } \
+             type Book { title: String author: User }",
+        ),
+        user("db0", "John"),
+    ];
+    actions.extend(view_as(
+        "UserView",
+        "User { name }",
+        "type UserView { name: String }",
+        "view",
+    ));
+    actions.extend(view_as(
+        "ShelfView",
+        "User { name books { title } }",
+        "type ShelfView { name: String books: [ShelfBook] } interface ShelfBook { title: String }",
+        "shelf",
+    ));
+    actions.extend([
+        built(),
+        connect("db0", "db1"),
+        AddReplicator {
+            target: "db1".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        ExpectLog {
+            level: "warn".into(),
+            contains: format!(
+                "{}; a replicator for every collection leaves it out",
+                refusal.text("ShelfView")
+            )
+            .into(),
+            common: on("db0"),
+        }
+        .into(),
+        ListReplicators {
+            full: true,
+            expected_data: json!([m::object(json!({
+                "CollectionIDs": m::all(json!([
+                    m::contains(json!([m::r("view")])),
+                    m::not(m::contains(json!([m::r("shelf")]))),
+                ])),
+            }))]),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        user("db0", "Fred"),
+    ]);
+    actions.extend(refresh());
+    actions.extend([
+        refused("db1", ViewPushRefusal::ViewDefinitionNotServed, 1),
+        ExpectViewPushRefused {
+            view: "ShelfView".into(),
+            receiver: "db1".into(),
+            reason: ViewPushRefusal::ViewDefinitionNotServed,
+            count: 0,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
     ]);
     run(integration_test::scenario_id!(), actions);
 }
