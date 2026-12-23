@@ -288,26 +288,17 @@ pub(crate) fn generate_auth_token_from_key_bytes(
     audience: &str,
     authorized_account: Option<&str>,
 ) -> Result<String> {
-    let identity = raw_identity_from_key_bytes(name, key_bytes)?;
-    generate_auth_token_from_identity(&identity, audience, authorized_account)
-}
-
-pub(super) fn generate_auth_token_from_identity<I>(
-    identity: &I,
-    audience: &str,
-    authorized_account: Option<&str>,
-) -> Result<String>
-where
-    I: identity::SigningIdentity,
-{
-    generate_auth_token_from_identity_with_lifetime(
-        identity,
+    mint_auth_token(
+        name,
+        key_bytes,
         audience,
         authorized_account,
         AUTH_TOKEN_LIFETIME,
     )
 }
 
+/// A bearer token signed by a keyring-held signer, which signs without
+/// exporting a private key (a YubiKey's PIV slot).
 pub(super) fn generate_auth_token_from_identity_with_lifetime<I>(
     identity: &I,
     audience: &str,
@@ -319,11 +310,13 @@ where
 {
     let audience = defra_http::audience_for_url(audience)
         .ok_or_else(|| Error::InvalidUrl(audience.to_owned(), "it names no host".to_owned()))?;
-    let token_bytes = identity::new_token(
+    // A CLI caller's key is not registered on the target node.
+    let token_bytes = identity::new_token_with_format(
         identity,
         lifetime,
         Some(audience),
         authorized_account.map(str::to_string),
+        identity::TokenFormat::FullKey,
     )
     .map_err(|e| Error::InvalidIdentity(format!("failed to generate token: {}", e)))?;
 
@@ -342,12 +335,20 @@ pub(crate) fn mint_auth_token(
     lifetime: std::time::Duration,
 ) -> Result<String> {
     let identity = raw_identity_from_key_bytes(name, key_bytes)?;
-    generate_auth_token_from_identity_with_lifetime(
+    let audience = defra_http::audience_for_url(audience)
+        .ok_or_else(|| Error::InvalidUrl(audience.to_owned(), "it names no host".to_owned()))?;
+    // A CLI caller's key is not registered on the target node.
+    let token_bytes = identity::new_token_with_format(
         &identity,
-        audience,
-        authorized_account,
         lifetime,
+        Some(audience),
+        authorized_account.map(str::to_string),
+        identity::TokenFormat::FullKey,
     )
+    .map_err(|e| Error::InvalidIdentity(format!("failed to generate token: {e}")))?;
+
+    String::from_utf8(token_bytes)
+        .map_err(|e| Error::InvalidIdentity(format!("token is not valid UTF-8: {e}")))
 }
 
 /// Get the URL to connect to, prioritizing command-line override.
