@@ -431,6 +431,18 @@ The wire ID is Go-compatible numeric `u64`. For compatibility, a bare numeric ro
 
 Creating a vector index on a `JSON` field containing numeric arrays of the declared dimension completes with a ready index. Each array contributes one vector, whether the document predates the index, is written afterward or is read again during a rebuild.
 
+# `defra.index.vector.browser`: Vector index support in the browser
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["vector::browser_refuses_a_vector_index_kind_it_cannot_run", "vector::a_stored_index_the_browser_cannot_run_still_loads_and_patches", "vector::the_vector_index_stays_correct_across_many_writes_and_a_reload", "vector::the_page_sweep_rebuilds_a_wasted_graph"]
+- **Scope:** "wasm tests, not testo: no testo client runs the published browser client, so these are exempt from testo and checked by crate tests in headless Firefox (crates/surfaces/wasm/tests/vector.rs)"
+
+A browser collection declares vector indexes with `HNSW`, `DISKANN` or `FLAT`; declaring one with `IVF_PQ`, `IVF_FLAT` or `SSG` fails with `index '<name>': <ALG> cannot run in the browser, which trains it inside a write on the page's one worker; use 'hnsw' or 'flat' instead`. Native indexes keep every algorithm.
+
+A stored `IVF_FLAT` index does not prevent the browser reopening its collection or adding an unrelated collection: the refusal applies only to indexes being declared.
+
+The browser client runs the vector index sweep in the background on the page's one worker, a bounded slice per index with a yield between slices, so a page write lands while the sweep is suspended. A due HNSW graph is rebuilt (its tombstones reclaimed) without losing live vectors, deleted documents stay unreachable, and nearest-neighbour answers stay correct across writes and a close and reopen.
+
 # `go.index.vector.maintenance`: When a vector index applies a write to its graph
 
 - **Parents:** ["go.index.vector"]
@@ -469,6 +481,27 @@ On a deferred vector index a created, updated or deleted document is reflected b
 - No residue: nothing is reserved outside the pending set. A statement that rolls back, a discarded or aborted transaction and a crash leave the count exactly as the stored set they leave.
 
 The listed index's `Execution.Pending` reports how many pending writes a deferred index holds: the stored entries, or inside a transaction the entries that transaction sees. Outside a transaction, a listing reads every collection's build states and pending counts from one snapshot.
+
+# `defra.index.vector.direction`: Vector indexes have no field direction
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["index::vector_direction::a_descending_vector_index_is_refused_without_creating_one", "index::vector_direction::a_descending_vector_index_is_refused_inside_a_transaction", "index::vector_direction::ascending_vectors_and_descending_ordered_indexes_remain_valid", "index::vector_direction::autocommit_authorization_precedes_index_kind_refusals"]
+
+Creating a vector index on a field marked `DESC` is refused with `vector index cannot have a direction. Field: <name>`, through embedded, HTTP, CLI and explicit-transaction creation, and creates no index. Ascending or default vector fields remain valid, and ordered indexes may still be descending.
+Inside an explicit transaction, refusal leaves neither a staged index nor a committed one.
+Autocommit checks collection access and index creation permission before returning index-kind errors:
+`not authorized to perform operation. Permission: get-collection`, or, for a caller
+allowed to read the collection but not create indexes,
+`not authorized to perform operation. Permission: new-index`.
+
+# `defra.index.fields.parse`: CLI field shape is checked before direction
+
+- **Parents:** ["go.index"]
+- **Scenarios:** ["index::vector_direction::cli_extra_colons_are_malformed_before_order_validation", "index::vector_direction::ascending_vectors_and_descending_ordered_indexes_remain_valid"]
+
+The CLI accepts `name`, `name:ASC` and `name:DESC`, with case-insensitive orders.
+More than one colon is refused with `invalid or malformed field description. Field: <description>`
+before examining the order: both `a:b:c` and `a:DESC:c` are malformed, not order errors.
 
 # `defra.index.vector.diskann_codes_only`: A trained DiskANN index that sets CodesOnly keeps its vectors in the documents
 
