@@ -299,6 +299,7 @@ pub(crate) fn generate_auth_token_from_key_bytes(
 
 /// A bearer token signed by a keyring-held signer, which signs without
 /// exporting a private key (a YubiKey's PIV slot).
+#[cfg(feature = "yubikey")]
 pub(super) fn generate_auth_token_from_identity_with_lifetime<I>(
     identity: &I,
     audience: &str,
