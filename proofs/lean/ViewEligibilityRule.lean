@@ -93,7 +93,8 @@ Rust this stands for:
   `AddP2PCollections`, the replicator's collection check and `SyncDocuments` through
   `crates/database/db/src/view/sync_eligibility.rs` `DB::view_sync_refusal`; it reads the
   active definition's scope from `crates/database/views/src/grouping/mod.rs` `view_scope`. The
-  send and admission paths call it as they are built (stage 4).
+  send and admission paths call it as they are built (stage 4), with `generation_refusal`, the
+  scope of the generation each of them works on (`ViewEligibility`'s `GenOk`).
 -/
 namespace ViewEligibilityRule
 

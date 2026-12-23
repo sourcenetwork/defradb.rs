@@ -90,7 +90,10 @@
 \*                                                  active definition's scope, from views::grouping,
 \*                                                  the query's shape and the lens modules'
 \*                                                  shared_state exports; then OnDemand, then the
-\*                                                  truncated mark)
+\*                                                  truncated mark); generation_refusal (GenOk:
+\*                                                  the scope of the definition of the generation
+\*                                                  a path works on, read on top of the active
+\*                                                  definition's eligibility)
 \*   crates/database/views/src/eligibility/watch.rs SyncWatch::observe (logs once when a commit
 \*                                                  makes a view ineligible by its definitions)
 \*   crates/database/db/src/view/sync_eligibility.rs DB::view_sync_refusal, DB::observe_view_sync
