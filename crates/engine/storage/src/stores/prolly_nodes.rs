@@ -7,15 +7,17 @@
 //! never changes once named, so any copy of one, here or in a
 //! [`prolly::Cached`] in front of this store, is never stale.
 //!
-//! Pending nodes and the root list commit together, in the publication's own
-//! transaction or in a caller's ([`Publication::stage`]). Reclamation marks
-//! from that same list in a snapshot, then reads it validated before deleting
-//! a page's unmarked node keys (`reclaim`).
-//! The root list carries the order of its publication beside it, so a
-//! publication taken before the one that wrote the list is refused instead of
-//! replacing it (`proofs/tla/ProllyPublicationOrder.tla`).
-//! The `t` key family, `x/prolly-roots` and `x/prolly-publication` are outside
-//! the namespaces traversed by namespace dump and purge operations.
+//! Pending nodes and a tree's roots commit together, in the publication's
+//! own transaction or in a caller's ([`Publication::stage`]). Each tree's
+//! roots live under a key of their own, so publications of different trees
+//! never conflict. Reclamation marks from every tree's roots in a snapshot,
+//! then scans them validated before deleting a page's unmarked node keys
+//! (`reclaim`).
+//! A tree's roots carry the order of their publication beside them, so a
+//! publication taken before the one that wrote them is refused instead of
+//! replacing them (`proofs/tla/ProllyPublicationOrder.tla`).
+//! The `t` key family, `x/prolly-roots/` and `x/prolly-publication/` are
+//! outside the namespaces traversed by namespace dump and purge operations.
 
 use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,7 +28,7 @@ use cid::{multihash::Multihash, Cid};
 use prolly::{Hash, Node};
 use rapidhash::{HashMapExt, RapidHashMap};
 
-use crate::corekv::{transact, IterOptions, RetryOptions, Store};
+use crate::corekv::{transact, IterOptions, Reader, RetryOptions, Store};
 use crate::dyn_store::DynStore;
 
 mod publish;
@@ -49,12 +51,14 @@ const SHA2_256: u64 = 0x12;
 /// The bytes every node key starts with (`families`).
 const PREFIX: u8 = b't';
 
-// An Ordinary key so both publication and reclaim validate the live roots.
-const ROOTS_KEY: &[u8] = b"x/prolly-roots";
+// Ordinary keys, one per tree, so a publication validates its own tree's
+// roots and reclaim validates the whole family with one scan.
+const ROOTS_PREFIX: &[u8] = b"x/prolly-roots/";
 
-// An Ordinary key written with the roots: the owner and put generation of the
-// publication that wrote them, so a stage reads it validated beside them.
-const ORDER_KEY: &[u8] = b"x/prolly-publication";
+// An Ordinary key per tree, written with its roots: the handle and put
+// generation of the publication that wrote them, so a stage reads it
+// validated beside them.
+const ORDER_PREFIX: &[u8] = b"x/prolly-publication/";
 
 /// How many node keys one bounded sweep examines before it resumes.
 pub const NODES_PER_SWEEP: usize = 8192;
@@ -75,9 +79,9 @@ struct Pending {
 
 /// A [`prolly::Store`] over a regolith store.
 ///
-/// Each underlying store has one publication owner for all its Prolly trees.
-/// Other handles may read nodes. The owner keeps the complete live root set
-/// and passes it to every publication. Reclaim uses that same set.
+/// Every tree in the store has one publisher, which passes the tree's
+/// complete live roots to each of its publications. Other handles may read
+/// nodes and publish other trees. Reclaim keeps what any tree's roots reach.
 pub struct ProllyNodes {
     store: DynStore,
     retry: RetryOptions,
@@ -110,25 +114,28 @@ impl ProllyNodes {
         self.pending_bytes
     }
 
-    /// Takes a publication of `roots`, the store's complete live root set
-    /// (see [`ProllyNodes::publish`] for what that set must hold). It carries
-    /// the nodes pending now; nodes put afterwards wait for the next one.
+    /// Takes a publication of `roots`, the complete live roots of the tree
+    /// `tree` names (see [`ProllyNodes::publish`] for what they must hold).
+    /// It carries the nodes pending now; nodes put afterwards wait for the
+    /// next one.
     ///
     /// Stage it in every attempt of the transaction that commits the roots
     /// ([`Publication::stage`]), then hand it to [`Self::published`] once that
     /// transaction committed. A node put while a publication is out copies
     /// the pending set once.
     ///
-    /// Publications may overlap, and may commit in any order, but the roots
-    /// of the one taken last are the ones that stay: staging a publication
-    /// after a later one of the same handle committed fails (see
+    /// Publications of one tree may overlap, and may commit in any order, but
+    /// the roots of the one taken last are the ones that stay: staging a
+    /// publication after a later one of the same handle committed fails (see
     /// [`Publication::stage`]), and the caller drops it without calling
     /// [`Self::published`].
-    pub fn publication(&mut self, roots: &[Hash]) -> Publication {
+    pub fn publication(&mut self, tree: &[u8], roots: &[Hash]) -> Publication {
         let taken = self.generation;
         self.generation += 1;
         Publication {
             writes: Arc::clone(&self.pending),
+            key: roots_key(tree),
+            order: order_key(tree),
             roots: roots.to_vec(),
             taken,
             owner: self.owner,
@@ -155,29 +162,29 @@ impl ProllyNodes {
         }
     }
 
-    /// Replaces the store's complete live root set and writes the nodes it
-    /// needs in one commit of its own: [`Self::publication`],
+    /// Replaces the live roots of the tree `tree` names and writes the nodes
+    /// they need in one commit of its own: [`Self::publication`],
     /// [`Publication::stage`] in a transaction, then [`Self::published`].
-    /// Only the store's publication owner may publish. Include roots of
-    /// unchanged trees and roots that readers still need.
+    /// Only the tree's publisher may publish it. Include the roots readers
+    /// still need. Empty `roots` remove the tree, leaving the nodes only it
+    /// reached to reclaim.
     ///
-    /// Every successful call replaces the previous list in full, including
-    /// when called through a different handle. A second owner publishing
-    /// only its own roots makes the first owner's trees eligible for deletion
-    /// by the next reclaim. Transfer the full root set when handing off
-    /// ownership.
+    /// Every successful call replaces the tree's previous roots in full,
+    /// including when called through a different handle; other trees' roots
+    /// stay as they are.
     ///
     /// Pending nodes remain encoded in memory until a successful publication.
     /// The commit writes the reachable pending nodes and drops the rest from
     /// the buffer. A failed publication retains the buffer for retry.
-    /// Publication skips subtrees whose hashes are reachable by key from a
-    /// previous live root. Other subtrees are checked and written as needed.
+    /// Publication skips subtrees whose hashes are reachable by key from the
+    /// tree's previous roots. Other subtrees are checked and written as
+    /// needed.
     ///
     /// A build must fit the process's memory budget and Regolith's 1 GiB
     /// record limit. Before using this store for production-sized builds,
     /// cap the pending set or spill it under a provisional root (#4044).
-    pub async fn publish(&mut self, roots: &[Hash]) -> crate::Result<()> {
-        let publication = self.publication(roots);
+    pub async fn publish(&mut self, tree: &[u8], roots: &[Hash]) -> crate::Result<()> {
+        let publication = self.publication(tree, roots);
         transact::<_, ()>(&self.store, self.retry, None, Box::new(publication.clone()))
             .await
             .map_err(crate::corekv::RetryAttemptError::into_storage)?;
@@ -253,15 +260,47 @@ async fn node_keys(
     Ok((keys, page_end))
 }
 
-async fn read_roots<V>(view: &V) -> crate::corekv::Result<Vec<Hash>>
-where
-    V: ProllyTxn + ?Sized,
-{
-    let bytes = view.read(ROOTS_KEY).await?.unwrap_or_default();
+/// The key that holds the live roots of the tree `tree` names.
+fn order_key(tree: &[u8]) -> Vec<u8> {
+    [ORDER_PREFIX, tree].concat()
+}
+
+fn roots_key(tree: &[u8]) -> Vec<u8> {
+    [ROOTS_PREFIX, tree].concat()
+}
+
+fn decode_roots(bytes: &[u8]) -> crate::corekv::Result<Vec<Hash>> {
     bytes
         .chunks(32)
         .map(|bytes| Hash::from_slice(bytes).map_err(node_error))
         .collect()
+}
+
+/// The live roots under `key`, one tree's.
+async fn read_roots<V>(view: &V, key: &[u8]) -> crate::corekv::Result<Vec<Hash>>
+where
+    V: ProllyTxn + ?Sized,
+{
+    decode_roots(&view.read(key).await?.unwrap_or_default())
+}
+
+/// Every tree's live roots, from one scan of the root keys. A `validated`
+/// scan makes a publication of any tree that commits first, a new tree's
+/// included, run the reader's attempt again.
+async fn all_roots<R>(reader: &R, validated: bool) -> crate::corekv::Result<Vec<Hash>>
+where
+    R: Reader + ?Sized,
+{
+    let options = IterOptions::new()
+        .with_prefix(ROOTS_PREFIX.to_vec())
+        .with_validation(validated);
+    let mut scan = reader.iterator(options).await?;
+    let mut roots = Vec::new();
+    while let Some(pair) = scan.next().await? {
+        roots.extend(decode_roots(&pair.value)?);
+    }
+    scan.close().await?;
+    Ok(roots)
 }
 
 fn node_error(error: prolly::Error) -> crate::corekv::Error {
