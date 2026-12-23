@@ -140,7 +140,7 @@ impl SagaxRuntime {
 /// Returns `true` if any scan/lookup in `node` references a collection under an access policy.
 /// Used to prevent outbound P2P dissemination of query shapes over policied collections
 /// (`reqs/defra/node.md`), while still allowing local compilation via `AccessGate`.
-fn plan_touches_policied_collection(
+pub(super) fn plan_touches_policied_collection(
     node: &sagax::PlanNode,
     bindings: &super::binding::Bindings,
 ) -> bool {
@@ -383,5 +383,8 @@ mod tests {
         assert!(rt
             .import_plan_artifact(&col, &bad_artifact.encode())
             .is_err());
+
+        // 7. `export_plan_artifact` must refuse to export policied plans for PINC broadcast.
+        assert_eq!(rt.export_plan_artifact(&col, &valid, false).unwrap(), None);
     }
 }
