@@ -334,6 +334,76 @@ impl From<crate::Error> for MergeError {
 mod tests {
     use super::*;
 
+    /// A storage failure that a sync query's registry read reports keeps its
+    /// class at the database boundary: a conflict stays a conflict, and a
+    /// parked block whose replay met it stays parked instead of failing.
+    #[test]
+    fn a_sync_query_storage_failure_keeps_its_class() {
+        let wrapped = [
+            crate::sync_query::Error::Storage(storage::Error::TxnConflict),
+            crate::sync_query::Error::Datastore(datastore::Error::Storage(
+                storage::Error::TxnConflict,
+            )),
+            crate::sync_query::Error::Owed(crate::owed::Error::Storage(
+                storage::Error::TxnConflict,
+            )),
+            crate::sync_query::Error::Owed(crate::owed::Error::Datastore(
+                datastore::Error::Storage(storage::Error::TxnConflict),
+            )),
+        ];
+        for source in wrapped {
+            let error = crate::Error::from(source);
+            assert!(
+                error.is_txn_conflict(),
+                "a sync query storage failure lost its conflict class: {error:?}"
+            );
+            let parked = MergeError::from_storage_boundary(error);
+            assert!(
+                !parked.fails_block(),
+                "a transient storage failure failed the block: {parked}"
+            );
+        }
+    }
+
+    /// A storage failure of the owed log a sync query reads is the database's
+    /// own storage failure, not a sync query error that hides it.
+    #[test]
+    fn an_owed_log_storage_failure_is_a_database_storage_failure() {
+        let error = crate::Error::from(crate::sync_query::Error::Owed(
+            crate::owed::Error::Storage(storage::Error::TxnConflict),
+        ));
+        assert!(
+            matches!(error, crate::Error::Storage(storage::Error::TxnConflict)),
+            "an owed log failure stayed wrapped: {error:?}"
+        );
+        assert!(error.is_txn_conflict());
+    }
+
+    /// A datastore that ran out of conflict retries inside a sync query is
+    /// the database's exhausted-retry failure, and it keeps a parked block
+    /// parked.
+    #[test]
+    fn a_sync_query_exhausted_retry_keeps_its_class() {
+        let conflict = storage::corekv::TransactionConflict {
+            access: regolith::Access::ReadForUpdate,
+            winning_write: regolith::WriteKind::Delete,
+            observed_seq: 4,
+            latest_seq: 9,
+        };
+        let error = crate::Error::from(crate::sync_query::Error::from(
+            datastore::Error::Exhausted(conflict),
+        ));
+        assert!(
+            error.is_txn_retry_exhausted(),
+            "an exhausted datastore retry lost its class: {error:?}"
+        );
+        let parked = MergeError::from_storage_boundary(error);
+        assert!(
+            !parked.fails_block(),
+            "an exhausted retry failed the block: {parked}"
+        );
+    }
+
     /// A `backup-import` check that failed for a reason other than a
     /// refusal is not reported as one: a node without development mode keeps
     /// its own error, so a caller is not told it lacked a permission it

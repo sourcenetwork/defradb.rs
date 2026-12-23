@@ -867,7 +867,11 @@ impl LwwCheckpointSnapshot {
         }
 
         map::set_doc_id_mapping(&system, root_id, short_id, &self.document_id).await?;
-        document::commit(&headstore, short_id, &write).await?;
+        let note = crate::sync_query::NoteTo {
+            collection_root_id: root_id,
+            requests: txn.owed_requests(),
+        };
+        document::commit(&headstore, short_id, &write, Some(note)).await?;
         crate::read::related_history::record(&headstore, short_id, &self.cut).await?;
         let encoded = stored
             .encode()

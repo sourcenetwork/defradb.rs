@@ -252,7 +252,7 @@ fn checkpoint_registry_requires_evidence_and_preserves_the_first_record() {
         )
         .await
         .unwrap();
-        document::commit(&heads, 1, &write).await.unwrap();
+        document::commit(&heads, 1, &write, None).await.unwrap();
         drop(heads);
         drop(system);
         txn.commit().await.unwrap();
@@ -348,7 +348,7 @@ fn checkpoint_registry_requires_evidence_and_preserves_the_first_record() {
         )
         .await
         .unwrap();
-        document::commit(&heads, 1, &write).await.unwrap();
+        document::commit(&heads, 1, &write, None).await.unwrap();
         drop(heads);
         txn.commit().await.unwrap();
         let error = registry
@@ -470,7 +470,7 @@ fn checkpoint_registry_requires_evidence_and_preserves_the_first_record() {
             let mut write = storage::merge::head_set::Write::default();
             write.supersede(&document::name("C", &other_root));
             write.add(&document::name("C", &cut), 2);
-            document::commit(&heads, 1, &write).await.unwrap();
+            document::commit(&heads, 1, &write, None).await.unwrap();
         }
         txn.commit().await.unwrap();
         let pending = storage::keys::blockstore::ToMergeIndexKey::new(ancestor).bytes();
@@ -600,7 +600,7 @@ fn checkpoint_registry_requires_evidence_and_preserves_the_first_record() {
                     let heads = txn.headstore()?;
                     let mut write = storage::merge::head_set::Write::default();
                     write.add(&document::name("C", &checkpoint.cut), 2);
-                    document::commit(&heads, 1, &write).await
+                    document::commit(&heads, 1, &write, None).await
                 })
             })
             .await
@@ -1406,7 +1406,7 @@ fn check_common_cut(profile: defra_core::BlockCidProfile) {
                 .await
                 .unwrap();
             }
-            document::commit(&heads, 1, &write).await.unwrap();
+            document::commit(&heads, 1, &write, None).await.unwrap();
         }
         txn.commit().await.unwrap();
 

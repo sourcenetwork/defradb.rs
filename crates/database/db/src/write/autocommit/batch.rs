@@ -885,13 +885,14 @@ impl DocMutator for BatchMutator {
                 &blockstore,
                 &headstore,
                 &canonical_doc_id.to_string(),
-                doc_short_id,
+                DocRef::new(collection.resolved_root_id(), doc_short_id),
                 collection_version_id,
                 collection.schema().proof_history,
                 sign_config,
                 context.batch_session(),
                 self.prepared_inputs.as_ref(),
                 None,
+                Some(&self.db.owed.requests),
             )
             .await
             .map_err(|error| {
