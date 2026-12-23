@@ -3,7 +3,8 @@
 //!
 //! The predicate sees the raw key, namespace byte first (`b's'` for the
 //! systemstore, `b'd'` for the datastore), and the value (`None` for a
-//! delete); an error refuses the write.
+//! delete); an error refuses the write. An optional allocation hook sees
+//! the raw key of each `allocate` and can refuse it the same way.
 
 use std::sync::Arc;
 
@@ -15,9 +16,13 @@ use storage::corekv::{
 };
 use storage::RegolithStore;
 
+/// Decides whether an `allocate` of the raw key it is given goes ahead.
+pub type AllocationHook = Arc<dyn Fn(&[u8]) -> storage::Result<()> + Send + Sync>;
+
 pub struct FailingWriteStore {
     inner: RegolithStore,
     refuse: RetryWriteInterceptor,
+    allocation: Option<AllocationHook>,
 }
 
 impl FailingWriteStore {
@@ -26,6 +31,24 @@ impl FailingWriteStore {
         Self {
             inner: RegolithStore::in_memory().unwrap(),
             refuse,
+            allocation: None,
+        }
+    }
+
+    /// A store on disk at `path` whose writes `refuse` turns down.
+    pub fn on_disk(path: &std::path::Path, refuse: RetryWriteInterceptor) -> Self {
+        Self {
+            inner: RegolithStore::open(path).unwrap(),
+            refuse,
+            allocation: None,
+        }
+    }
+
+    /// Refuses the allocations `hook` turns down.
+    pub fn with_allocation_hook(self, hook: AllocationHook) -> Self {
+        Self {
+            allocation: Some(hook),
+            ..self
         }
     }
 }
@@ -39,6 +62,9 @@ impl Store for FailingWriteStore {
     }
 
     async fn allocate(&self, key: &[u8], count: u64) -> storage::Result<std::ops::Range<u64>> {
+        if let Some(hook) = &self.allocation {
+            hook(key)?;
+        }
         self.inner.allocate(key, count).await
     }
 

@@ -4,6 +4,7 @@
 //! queued already, so however many requests arrive, the view is rebuilt at
 //! most once more, from sources read after every one of them was made.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use rapidhash::fast::RandomState;
@@ -16,6 +17,8 @@ pub struct Ticket {
     /// The definition (version ID) and refresh generation the build
     /// registered under, once it has.
     fence: OnceCell<(String, u64)>,
+    /// How many requests joined this build after it was queued.
+    joins: AtomicUsize,
 }
 
 impl Ticket {
@@ -24,6 +27,7 @@ impl Ticket {
             done: Event::new(),
             outcome: OnceCell::new(),
             fence: OnceCell::new(),
+            joins: AtomicUsize::new(0),
         })
     }
 
@@ -75,6 +79,13 @@ impl Entry {
     }
 }
 
+/// What [`BuildQueue::enter`] decided, before it holds a [`Turn`].
+enum Decision {
+    Run(Arc<Ticket>),
+    FollowUp(Arc<Ticket>),
+    Join(Arc<Ticket>),
+}
+
 /// The builds of every view, keyed by the view's collection ID.
 #[derive(Default)]
 pub struct BuildQueue {
@@ -101,33 +112,44 @@ impl BuildQueue {
     /// Asks for a build of the view whose collection ID is `view`.
     pub fn enter(self: &Arc<Self>, view: &str) -> Entry {
         let slot = self.slot(view);
-        let mut entry = None;
+        // `rcu` reruns its closure when another writer swapped the slot first,
+        // so the closure records only the decision: a `Turn` built inside it
+        // would be dropped on a rerun, and its `end` would swap the same slot
+        // again, failing this attempt's swap forever.
+        let mut decision = None;
         slot.rcu(|current| {
             if let Some(follow_up) = &current.follow_up {
-                entry = Some(Entry::Join(follow_up.clone()));
+                decision = Some(Decision::Join(follow_up.clone()));
                 return current.clone();
             }
             let ticket = Ticket::new();
-            let turn = Turn {
-                queue: self.clone(),
-                view: view.to_owned(),
-                ticket: ticket.clone(),
-            };
             if current.running.is_none() {
-                entry = Some(Entry::Run(turn));
+                decision = Some(Decision::Run(ticket.clone()));
                 Slot {
                     running: Some(ticket),
                     follow_up: None,
                 }
             } else {
-                entry = Some(Entry::FollowUp(turn));
+                decision = Some(Decision::FollowUp(ticket.clone()));
                 Slot {
                     running: current.running.clone(),
                     follow_up: Some(ticket),
                 }
             }
         });
-        entry.expect("rcu ran its update at least once")
+        let turn = |ticket| Turn {
+            queue: self.clone(),
+            view: view.to_owned(),
+            ticket,
+        };
+        match decision.expect("rcu ran its update at least once") {
+            Decision::Join(ticket) => {
+                ticket.joins.fetch_add(1, Ordering::SeqCst);
+                Entry::Join(ticket)
+            }
+            Decision::Run(ticket) => Entry::Run(turn(ticket)),
+            Decision::FollowUp(ticket) => Entry::FollowUp(turn(ticket)),
+        }
     }
 
     /// Ends the running build of the view `view` at once with `reason` when
@@ -158,6 +180,24 @@ impl BuildQueue {
         if let Some(ticket) = abandoned {
             ticket.finish(Err(reason.to_owned()));
         }
+    }
+
+    /// Whether a follow-up build of the view `view` is queued in this process.
+    pub fn has_follow_up(&self, view: &str) -> bool {
+        self.follow_up_joins(view).is_some()
+    }
+
+    /// How many requests joined the follow-up build of the view `view`
+    /// queued in this process, or `None` when none is queued.
+    pub fn follow_up_joins(&self, view: &str) -> Option<usize> {
+        self.slots.get(view).and_then(|slot| {
+            slot.peek(|current| {
+                current
+                    .follow_up
+                    .as_ref()
+                    .map(|queued| queued.joins.load(Ordering::SeqCst))
+            })
+        })
     }
 
     /// Whether a build of the view `view` runs or waits in this process.
