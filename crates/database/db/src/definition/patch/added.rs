@@ -58,9 +58,20 @@ impl crate::database::DB {
             .then(|| version.collection_id.clone());
 
         if version.is_active {
+            let systemstore = txn.systemstore()?;
+            let mut rooted = version.clone();
+            crate::collection::populate_collection_root_id(&systemstore, &mut rooted).await?;
+            crate::sync_query::refuse_filtered_field_change(&systemstore, &rooted).await?;
+            crate::sync_query::restart_backfills(
+                &systemstore,
+                &txn.datastore()?,
+                rooted.resolved_root_id(),
+                Some(&self.owed.requests),
+            )
+            .await?;
             let registered_name = version.name.clone();
             let cached_collection =
-                Collection::load_index_actions(version, &txn.systemstore()?).await?;
+                Collection::load_index_actions(rooted, &txn.systemstore()?).await?;
             if txn.is_explicit() {
                 txn.cache_collection(cached_collection.clone());
             }

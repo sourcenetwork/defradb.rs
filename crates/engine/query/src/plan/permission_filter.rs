@@ -521,7 +521,7 @@ impl PlanNode for PermissionFilterNode {
                     break;
                 }
 
-                let doc = self.source.value().deep_clone();
+                let doc = self.source.take_value();
 
                 // Child join mappings may place `_docID` at a non-zero index.
                 let Some(doc_id) = self
@@ -568,6 +568,10 @@ impl PlanNode for PermissionFilterNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
