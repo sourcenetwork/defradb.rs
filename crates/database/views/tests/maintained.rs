@@ -39,7 +39,7 @@ fn a_maintaining_node_takes_into_no_generation() {
         (record(Some(ViewOnly), None), vec![1], false),
         (record(None, Some(ViewOnly)), vec![2], false),
         (record(Some(ViewOnly), Some(ViewOnly)), vec![1, 2], false),
-        (record(Some(Maintains), Some(ViewOnly)), vec![1, 2], false),
+        (record(Some(Maintains), Some(ViewOnly)), vec![2], false),
         (record(Some(ViewOnly), Some(Maintains)), vec![1], false),
     ];
     for (record, expected, maintained) in cases {

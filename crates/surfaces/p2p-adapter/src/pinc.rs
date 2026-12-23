@@ -1175,6 +1175,7 @@ impl P2POperations for PincP2PAdapter {
             .await?;
         if let Some(puller) = self.view_puller.as_ref() {
             if let Some(view) = puller.view(collection_name).await? {
+                crate::view_pull::refuse_doc_ids(collection_name, &doc_ids)?;
                 if let Some(pusher) = self.doc_pusher.as_ref() {
                     pusher.refuse_unsyncable_view_pull(collection_name).await?;
                 }
@@ -1193,7 +1194,6 @@ impl P2POperations for PincP2PAdapter {
                     .sync(
                         &view,
                         collection_name,
-                        &doc_ids,
                         peers,
                         timeout.unwrap_or(crate::doc_sync::DEFAULT_DOC_SYNC_TIMEOUT),
                     )

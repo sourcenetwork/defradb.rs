@@ -189,3 +189,36 @@ fn a_view_only_peer_takes_both_producers_versions_and_neither_producer_takes_any
     ]);
     run(actions);
 }
+
+/// `SyncDocuments` of a view fails first for a non-empty `docIDs`, before
+/// the view being maintained here (`ViewEligibilityRule`'s
+/// `syncDocumentsError`): db0, which maintains `UserView`, refuses a call
+/// naming a docID as synced whole, and one naming none as maintained here.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.pull.sync_documents")]
+#[mantra_macros::req_test("defra.view.sync.admission.maintained_refusal")]
+fn sync_documents_on_a_maintaining_node_refuses_doc_ids_first() {
+    let mut actions = two_producers_and_a_view_only_peer();
+    actions.extend([
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({"name": "Zed"})),
+            common: Common {
+                capture: captures([("Zed", "/docID")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        SyncView {
+            view: "UserView".into(),
+            doc_ids: vec![Text::reference("Zed")],
+            expected_refusal: Some(ViewSyncRefusal::SyncedWhole),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        sync("db0", Some(ViewSyncRefusal::MaintainedHere)),
+    ]);
+    run(actions);
+}
