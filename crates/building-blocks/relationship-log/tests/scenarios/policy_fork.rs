@@ -146,28 +146,62 @@ fn fork_replay_of_a_delegated_grant() {
     let root = ("rev1", None, &rules[..]);
     let loser = ("rev2", Some("rev1"), &rules[..]);
     let winner = ("rev0", Some("rev1"), &rules[..]);
+    let manager = tuple("C", "rel1", "Manager");
     let target = tuple("C", "rel0", "Worker");
     let base = [
-        grant("G0", "Owner", &[], tuple("C", "rel1", "Manager")),
+        grant("G0", "Owner", &[], manager.clone()),
         grant("G1", "Manager", &["G0"], target.clone()),
     ];
     let initial = evaluate(&base, &settled("rev1", &[root]));
+    check(
+        &initial,
+        Expect {
+            valid: &["G0", "G1"],
+            finals: &["G0"],
+            refused: &[],
+            tuples: vec![manager.clone(), target.clone()],
+        },
+    );
     let winner_first = evaluate(&base, &settled("rev1", &[root, winner]));
     assert_eq!(initial, winner_first);
-    assert!(initial.tuples.contains(&target));
 
     for (parent, saw_grant) in [("G0", false), ("G1", true)] {
         let mut ops = base.to_vec();
         ops.push(bump("B", "Owner", &[parent], "C", "rev2"));
         let bumped = evaluate(&ops, &settled("rev1", &[root, loser]));
-        let bump_then_winner = evaluate(&ops, &settled("rev1", &[root, loser, winner]));
-        let winner_then_bump = evaluate(&ops, &settled("rev1", &[root, winner, loser]));
+        let winner_first = evaluate(&ops, &settled("rev1", &[root, winner]));
+        let all = evaluate(&ops, &settled("rev1", &[root, loser, winner]));
 
-        assert_eq!(bumped.tuples.contains(&target), saw_grant);
-        assert!(bumped.finals.contains("B"));
-        assert_eq!(bump_then_winner, winner_then_bump);
-        assert_eq!(bump_then_winner.tuples, initial.tuples);
-        assert!(bump_then_winner.finals.contains("B"));
-        assert!(bump_then_winner.valid.contains("G1"));
+        let valid: &[&str] = if saw_grant {
+            &["B", "G0", "G1"]
+        } else {
+            &["B", "G0"]
+        };
+        let tuples = if saw_grant {
+            vec![manager.clone(), target.clone()]
+        } else {
+            vec![manager.clone()]
+        };
+        check(
+            &bumped,
+            Expect {
+                valid,
+                finals: &["B", "G0"],
+                refused: &[],
+                tuples,
+            },
+        );
+        for state in [&winner_first, &all] {
+            check(
+                state,
+                Expect {
+                    valid: &["B", "G0", "G1"],
+                    finals: &["B", "G0"],
+                    refused: &[],
+                    tuples: vec![manager.clone(), target.clone()],
+                },
+            );
+        }
+        assert_eq!(winner_first, all);
     }
 }
