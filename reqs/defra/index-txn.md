@@ -431,6 +431,18 @@ The wire ID is Go-compatible numeric `u64`. For compatibility, a bare numeric ro
 
 Creating a vector index on a `JSON` field containing numeric arrays of the declared dimension completes with a ready index. Each array contributes one vector, whether the document predates the index, is written afterward or is read again during a rebuild.
 
+# `defra.index.vector.browser`: Vector index support in the browser
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["vector::browser_refuses_a_vector_index_kind_it_cannot_run", "vector::a_stored_index_the_browser_cannot_run_still_loads_and_patches", "vector::the_vector_index_stays_correct_across_many_writes_and_a_reload", "vector::the_page_sweep_rebuilds_a_wasted_graph"]
+- **Scope:** "wasm tests, not testo: no testo client runs the published browser client, so these are exempt from testo and checked by crate tests in headless Firefox (crates/surfaces/wasm/tests/vector.rs)"
+
+A browser collection declares vector indexes with `HNSW`, `DISKANN` or `FLAT`; declaring one with `IVF_PQ`, `IVF_FLAT` or `SSG` fails with `index '<name>': <ALG> cannot run in the browser, which trains it inside a write on the page's one worker; use 'hnsw' or 'flat' instead`. Native indexes keep every algorithm.
+
+A stored `IVF_FLAT` index does not prevent the browser reopening its collection or adding an unrelated collection: the refusal applies only to indexes being declared.
+
+The browser client runs the vector index sweep in the background on the page's one worker, a bounded slice per index with a yield between slices, so a page write lands while the sweep is suspended. A due HNSW graph is rebuilt (its tombstones reclaimed) without losing live vectors, deleted documents stay unreachable, and nearest-neighbour answers stay correct across writes and a close and reopen.
+
 # `go.index.vector.maintenance`: When a vector index applies a write to its graph
 
 - **Parents:** ["go.index.vector"]
