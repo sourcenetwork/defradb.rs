@@ -82,13 +82,19 @@ impl Txns {
 /// is a message, because the failure itself is not cloneable.
 pub type PatchOutcome = Arc<regolith::sync::OnceCell<Result<Value, String>>>;
 
-/// The async patch a test started, until its `Await` takes it. Shared by every
-/// clone of the state; a one-slot handoff, because a thread's handle cannot be
-/// joined through a clone of the state.
+/// The async patch a test started, kept after its `Await` so a retried or
+/// polled `Await` reads the same result. Shared by every clone of the state; a
+/// one-slot handoff, because a thread's handle cannot be joined through a clone
+/// of the state.
 #[derive(Clone, Default)]
 pub struct PendingPatch(Arc<Atom<Option<PatchOutcome>>>);
 
 impl PendingPatch {
+    /// How long to wait for a patch to finish before giving up.
+    pub const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+    /// How long to sleep between looks at the patch's result.
+    const POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
     /// Makes a fresh cell for the patch about to start, and returns it.
     pub fn start(&self) -> PatchOutcome {
         let outcome: PatchOutcome = Arc::new(regolith::sync::OnceCell::new());
@@ -96,10 +102,27 @@ impl PendingPatch {
         outcome
     }
 
-    /// The outcome the test has not awaited yet, if it has one.
-    pub fn take(&self) -> Option<PatchOutcome> {
-        // Cloned through the `Removed` guard: the swap retires it deferred.
-        (*self.0.swap(None)).clone()
+    /// The outcome of the latest async patch, if the test started one.
+    pub fn current(&self) -> Option<PatchOutcome> {
+        self.0.load_clone()
+    }
+
+    /// Waits until the latest async patch has finished, returning whether it
+    /// did within [`PendingPatch::TIMEOUT`]; at once when none was started.
+    /// The patch's thread drops its clone of the state before it publishes the
+    /// outcome, so a finished patch no longer holds a node.
+    pub fn wait(&self) -> bool {
+        let Some(outcome) = self.current() else {
+            return true;
+        };
+        let deadline = std::time::Instant::now() + Self::TIMEOUT;
+        while outcome.get().is_none() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Self::POLL);
+        }
+        true
     }
 }
 
@@ -332,6 +355,9 @@ impl State {
 
     /// Stop node `name`; with `keep` its data and addresses stay for a restart.
     pub fn stop_node(&mut self, name: &str, keep: bool) {
+        // An unawaited async patch's state clone holds the node, and with it
+        // the store's directory lock, until the patch finishes.
+        self.pending_patch.wait();
         let Some(slot) = self.nodes.0.remove(name) else {
             return;
         };

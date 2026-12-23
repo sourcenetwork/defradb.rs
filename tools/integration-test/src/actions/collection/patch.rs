@@ -65,6 +65,9 @@ impl PatchCollection {
         let child = state.clone();
         std::thread::spawn(move || {
             let result = run(&action, &child).map_err(|e| e.to_string());
+            // The clone holds the node, and with it the store's directory lock:
+            // dropped before the outcome shows, a finished patch holds neither.
+            drop(child);
             let _ = outcome.set(result);
         });
     }
@@ -172,5 +175,42 @@ impl CliRun for PatchCollection {
                 .map(|_| json!({}))
                 .map_err(Failure::operation)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client_type::ClientType;
+    use crate::nodes::NodeSpec;
+    use std::sync::Arc;
+
+    /// A restart waits for a patch nobody has awaited yet: the thread's clone
+    /// of the state holds the node, and with it the store's directory lock.
+    #[test]
+    fn a_restart_reopens_the_store_while_an_async_patch_is_unawaited() {
+        let name = Common::default().node().to_owned();
+        let mut state = State {
+            client_type: Some(ClientType::InProcess),
+            ..Default::default()
+        };
+        let spec = NodeSpec {
+            dir: Some(Arc::new(tempfile::tempdir().unwrap())),
+            ..Default::default()
+        };
+        state.start_node(&name, spec);
+        let patched = name.clone();
+        PatchCollection::default().spawn(&state, move |_, child| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            child.node_on(&patched).map(|_| json!({ "patched": true }))
+        });
+
+        state.restart_node(&name).unwrap();
+
+        // The outcome stays readable for every `Await` that looks.
+        for _ in 0..2 {
+            let outcome = state.pending_patch.current().unwrap();
+            assert_eq!(outcome.get(), Some(&Ok(json!({ "patched": true }))));
+        }
     }
 }

@@ -7,6 +7,7 @@ mod array_unique;
 mod array_unique_composite;
 mod async_backfill;
 mod async_backfill_migration;
+mod async_patch_restart;
 mod backfill_large;
 mod backfill_txn;
 mod backfill_under_writes;
