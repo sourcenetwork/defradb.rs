@@ -233,6 +233,10 @@ use network::NodeEdge;
 
 /// An embedded DefraDB node with query execution and event subscription.
 pub struct Node {
+    // Fields drop in declaration order. Refuse new stream requests before
+    // tearing down the executor, network, or the peer that owns the handler.
+    #[cfg(feature = "p2p")]
+    _stream_node_stop: stream_protocols::StopOnDrop,
     database: Arc<db::DB>,
     txn_registry: Arc<db::DbTransactionRegistry>,
     nac_manager: Arc<dyn db::NacManagerApi>,
@@ -291,8 +295,6 @@ pub struct Node {
     p2p: Option<Arc<ManagedP2PSystem>>,
     #[cfg(feature = "p2p")]
     stream_node: Arc<NodeHandle>,
-    #[cfg(feature = "p2p")]
-    _stream_node_stop: stream_protocols::StopOnDrop,
     /// Application-owned raw topics on the pinc peer.
     #[cfg(feature = "p2p")]
     application_topics: Option<defra_p2p_adapter::ApplicationTopics>,

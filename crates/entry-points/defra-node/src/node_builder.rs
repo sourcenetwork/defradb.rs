@@ -805,8 +805,9 @@ impl NodeBuilder {
     /// a runtime the node owns and on one given with
     /// [`with_edge`](Self::with_edge). The handler must not retain an
     /// `Arc<Node>`: the node owns the endpoint that owns the handler, so a
-    /// strong handle leaks both. Streams arriving before the handler is
-    /// installed are reset.
+    /// strong handle leaks both. A stream is reset if its handler task runs
+    /// before installation, and served if it runs afterwards, even if the
+    /// stream arrived earlier.
     ///
     /// `make` runs once, synchronously inside `build` on the caller's thread,
     /// after the P2P endpoint has started and before `build` returns; it may
@@ -979,7 +980,17 @@ impl NodeBuilder {
         let node_acp_enabled = config.node_acp_enabled;
         query_limits.check_fragment_nesting()?;
         let workers = self.workers.take();
-        let node = assemble(|pool| self.open_store(pool, crdts), config, workers, extras).await?;
+        #[cfg(feature = "http")]
+        let http_config = self.http_config.take();
+        // Borrowing the builder across assembly would require the one-shot
+        // stream factories to be Sync for the build future to be Send.
+        let node = assemble(
+            move |pool| self.open_store(pool, crdts),
+            config,
+            workers,
+            extras,
+        )
+        .await?;
         #[cfg(feature = "p2p")]
         let node = if deferred_stream_protocols.is_empty() {
             node
@@ -996,7 +1007,7 @@ impl NodeBuilder {
 
         // Spawn the HTTP server if configured.
         #[cfg(feature = "http")]
-        if let Some(http_cfg) = self.http_config.take() {
+        if let Some(http_cfg) = http_config {
             let network = node.network.as_ref().ok_or(Error::HttpNeedsNetwork)?;
             let server_config = defra_http::ServerConfig {
                 address: http_cfg.address,

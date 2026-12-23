@@ -301,6 +301,17 @@ fn a_handler_gets_its_node_and_local_peer_id() {
             ..open("db1", "db0", local)
         }
         .into(),
+        Close {
+            common: on("db0"),
+            expected_data: json!({
+                "contextUpgrades": false,
+                "heldShutdown": true,
+                "heldData": null,
+                "heldError": "the node is shutting down",
+            }),
+            ..Default::default()
+        }
+        .into(),
     ])
     .execute();
 }

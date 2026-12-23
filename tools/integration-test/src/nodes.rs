@@ -344,6 +344,7 @@ impl NodeSpec {
 /// A running node: the node itself for the in-process client, or the URL the
 /// HTTP and CLI clients reach it at, and what must outlive it.
 pub struct TestNode {
+    pub(crate) stream_context: Option<defra_node::StreamContext>,
     pub node: Option<Arc<Node>>,
     pub url: Option<String>,
     pub spec: NodeSpec,
@@ -364,14 +365,10 @@ impl TestNode {
     /// Start the in-process stream node `spec.stream` describes.
     pub fn start_stream(spec: NodeSpec) -> crate::Result<Self> {
         let stream = spec.stream.clone().unwrap_or_default();
-        let node = crate::actions::stream::build(&stream)?;
-        Ok(Self::new(
-            Some(node.clone()),
-            None,
-            spec,
-            Some(node),
-            Vec::new(),
-        ))
+        let (node, stream_context) = crate::actions::stream::build(&stream)?;
+        let mut serving = Self::new(Some(node.clone()), None, spec, Some(node), Vec::new());
+        serving.stream_context = stream_context;
+        Ok(serving)
     }
 
     pub fn start(client_type: ClientType, spec: NodeSpec) -> Self {
@@ -519,6 +516,7 @@ impl TestNode {
             process: None,
             started: None,
             _held: held,
+            stream_context: None,
             events: Atom::new(None),
             actions: Atom::new(None),
         }

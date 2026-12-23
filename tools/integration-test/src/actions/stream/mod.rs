@@ -29,7 +29,7 @@ use defra_pinc::{
     InboundStream, Priority, ProtocolRecvStream, ProtocolSendStream, StreamHandler, StreamProtocol,
 };
 use rapidhash::fast::RandomState;
-use regolith::sync::{HopscotchMap, SegQueue};
+use regolith::sync::{Atom, HopscotchMap, SegQueue};
 use serde::{Deserialize, Serialize};
 
 use crate::scenario::Failure;
@@ -181,8 +181,8 @@ pub struct StreamNodeSpec {
     pub without_network: bool,
 }
 
-/// Build an in-process node as `spec` says, its handlers bound to it.
-pub fn build(spec: &StreamNodeSpec) -> crate::Result<Arc<Node>> {
+/// Keep the Local fixture's weak context so Close can observe shutdown.
+pub fn build(spec: &StreamNodeSpec) -> crate::Result<(Arc<Node>, Option<StreamContext>)> {
     if spec
         .protocols
         .iter()
@@ -201,18 +201,22 @@ pub fn build(spec: &StreamNodeSpec) -> crate::Result<Arc<Node>> {
             ..Default::default()
         });
     }
+    let local = Arc::new(Atom::new(None));
     for protocol in &spec.protocols {
         let built = protocol.protocol()?;
         let behaviour = protocol.handler;
+        let local = Arc::clone(&local);
         builder = builder.with_stream_protocol_with(built, move |context| {
+            if behaviour == Handler::Local {
+                local.store(Some(context.clone()));
+            }
             Arc::new(TestHandler { behaviour, context })
         });
     }
-    Ok(Arc::new(
-        workers::block_on(builder.build())
-            .map_err(|error| Failure::operation(error.to_string()))?
-            .map_err(|error| Failure::operation(error.to_string()))?,
-    ))
+    let node = workers::block_on(builder.build())
+        .map_err(|error| Failure::operation(error.to_string()))?
+        .map_err(|error| Failure::operation(error.to_string()))?;
+    Ok((Arc::new(node), local.load_clone()))
 }
 
 struct TestHandler {

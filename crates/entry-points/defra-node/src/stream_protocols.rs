@@ -10,6 +10,10 @@ use regolith::sync::Atom;
 
 use crate::request_path::RequestPath;
 
+#[cfg(test)]
+#[path = "../tests/unit/pending_stream.rs"]
+mod tests;
+
 const STOPPED: &str = "the node is shutting down";
 
 /// Marks the node stopped when the node is dropped, so a handle a handler

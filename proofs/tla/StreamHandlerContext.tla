@@ -25,7 +25,8 @@
 \* What must never happen: a stream reaches a handler that is not installed
 \* (INV_ServedNeedsInstalledHandler); the context gives out a usable node
 \* handle once the node is shutting down or dropped (INV_ContextNeedsLiveNode);
-\* or dropping the node leaves a correctly built handler and node alive
+\* a previously held handle starts a new request during or after teardown
+\* (INV_HeldNeedsLiveNode); or dropping the node leaves a handler and node alive
 \* (INV_DropFreesHandler).
 \*
 \* Code this models:
@@ -35,8 +36,8 @@
 \*     BuilderStreamProtocol, DeferredStreamProtocol, BuiltStreamProtocol;
 \*   crates/entry-points/defra-node/src/node_builder.rs
 \*     NodeBuilder::with_stream_protocol_with, NodeBuilder::build;
-\*   crates/entry-points/defra-node/src/assemble.rs Node.stream_node,
-\*     Node._stream_node_stop;
+\*   crates/entry-points/defra-node/src/lib.rs Node._stream_node_stop drops first;
+\*   crates/entry-points/defra-node/src/assemble.rs Node.stream_node;
 \*   crates/entry-points/defra-node/src/managed_p2p.rs ManagedP2PSystem::close_scope;
 \*   crates/database/pinc/src/stream_protocols.rs InboundStream::local.
 EXTENDS Naturals
@@ -44,11 +45,13 @@ EXTENDS Naturals
 CONSTANTS
   HandlerMode,    \* "Weak": handler uses the weak context; "CapturesNode": it also keeps the node strongly
   PendingMode,    \* "Reset": a stream handled before install is reset; "Serve": the bug serves it anyway
-  ContextMode,    \* "Filter": node() and held handles check the stop flag; "NoFilter": the bug skips that check
-  DropMode        \* "NoStop" misses the flag; "LastPeer" waits for the final P2P reference.
+  ContextMode,    \* "NoFilter" lets the context upgrade after stop.
+  CheckHeld,      \* FALSE lets an old handle execute without checking stop.
+  DropMode        \* "NoStop" misses the flag, "LateStop" sets it last, "LastPeer" waits for the final P2P reference.
 
 VARIABLES
-  nodeAlive,      \* whether the assembled node still exists
+  peerRetained,   \* whether the embedder keeps a P2P system clone throughout the run
+  nodeAlive,      \* whether the node has not yet started dropping its fields
   shuttingDown,   \* whether Node::shutdown has started
   stopFlag,       \* the shared flag NodeHandle::is_shutdown reads
   installed,      \* whether the real handler is installed
@@ -59,23 +62,27 @@ VARIABLES
   stream          \* the stream's state: none, arrived, reset or served
 
 \* All the variables, for stuttering steps.
-vars == <<nodeAlive, shuttingDown, stopFlag, installed, handlerAlive,
+vars == <<peerRetained, nodeAlive, shuttingDown, stopFlag, installed, handlerAlive,
           handlerHoldsNode, handleHeld, outsideDropped, stream>>
 
 \* Whether a NodeHandle can still be reached: the Weak upgrades while the node
 \* lives, and a held handle stays reachable as long as it is held.
 Reachable == nodeAlive \/ handleHeld
 
-\* Whether the context (or a held handle) gives out a usable node: it must be
+\* Whether the context gives out a usable node: it must be
 \* reachable, the handler installed, and, unless the filter bug is planted,
 \* the stop flag unset.
 Upgrades == /\ installed \/ handleHeld
             /\ Reachable
             /\ (ContextMode = "NoFilter" \/ ~stopFlag)
 
+\* A previous upgrade does not entitle its holder to start another request.
+CanExecute == handleHeld /\ (~CheckHeld \/ ~stopFlag)
+
 \* Nothing has happened yet: the node is assembled, no handler is installed,
 \* and no stream has arrived.
-Init == /\ nodeAlive = TRUE
+Init == /\ peerRetained \in BOOLEAN  \* Explore both last-owner and retained-peer drops.
+        /\ nodeAlive = TRUE
         /\ shuttingDown = FALSE
         /\ stopFlag = FALSE
         /\ installed = FALSE
@@ -146,18 +153,23 @@ Shutdown == /\ nodeAlive
             /\ UNCHANGED <<nodeAlive, installed, handlerAlive, handlerHoldsNode,
                              handleHeld, outsideDropped>>
 
-\* The embedder drops its last outside handle to the node. With the weak
-\* context the node goes, StopOnDrop sets the stop flag (unless the drop bug
-\* is planted), and closing the peer's scope frees the handler. In the buggy
-\* strong cycle the handler keeps the node alive, so the drop frees neither.
-DropNode == /\ ~outsideDropped
+\* The first field sets the flag before any other destructor can run. A cycle
+\* prevents Rust from starting destruction at all.
+BeginDrop == /\ nodeAlive /\ ~handlerHoldsNode  \* The last strong reference goes.
+             /\ nodeAlive' = FALSE  \* A held request can race the remaining destructors.
+             /\ stopFlag' = (stopFlag \/ DropMode \notin {"NoStop", "LateStop"})  \* Stop first.
+             /\ UNCHANGED <<installed, handlerAlive, handlerHoldsNode, stream,  \* Fields still exist.
+                             shuttingDown, handleHeld, outsideDropped>>  \* Drop has not returned.
+
+\* Drop returns after field teardown, or immediately if a cycle kept the node alive.
+DropNode == /\ ~outsideDropped /\ (~nodeAlive \/ handlerHoldsNode)
             /\ outsideDropped' = TRUE
             /\ IF handlerAlive /\ handlerHoldsNode
                THEN UNCHANGED <<nodeAlive, handlerAlive, handlerHoldsNode,
                                 installed, stopFlag>>
                ELSE /\ nodeAlive' = FALSE
-                    /\ handlerAlive' = (handlerAlive /\ DropMode = "LastPeer" /\ ~shuttingDown)
-                    \* The retained P2P handle cannot postpone closing the peer's scope.
+                    \* Only a missing node-owned close lets a retained peer keep the handler.
+                    /\ handlerAlive' = (handlerAlive /\ peerRetained /\ DropMode = "LastPeer" /\ ~shuttingDown)
                     /\ handlerHoldsNode' = FALSE
                     /\ installed' = FALSE
                     /\ stopFlag' = (stopFlag \/ DropMode /= "NoStop")
@@ -165,14 +177,16 @@ DropNode == /\ ~outsideDropped
             /\ UNCHANGED <<shuttingDown, handleHeld>>
 
 \* Every step the system can take.
-Next == StreamArrives \/ HandleStream \/ Install \/ TakeHandle \/ ReleaseHandle
-        \/ Shutdown \/ DropNode
+Next == /\ UNCHANGED peerRetained  \* The embedder's choice stays fixed.
+        /\ (StreamArrives \/ HandleStream \/ Install \/ TakeHandle \/ ReleaseHandle
+            \/ Shutdown \/ BeginDrop \/ DropNode)  \* Field teardown may interleave with handles.
 
 \* The whole behaviour.
 Spec == Init /\ [][Next]_vars
 
 \* Every variable holds a value of its kind.
-INV_TypeOK == /\ nodeAlive \in BOOLEAN
+INV_TypeOK == /\ peerRetained \in BOOLEAN  \* Retained or not.
+              /\ nodeAlive \in BOOLEAN
               /\ shuttingDown \in BOOLEAN
               /\ stopFlag \in BOOLEAN
               /\ installed \in BOOLEAN
@@ -186,9 +200,12 @@ INV_TypeOK == /\ nodeAlive \in BOOLEAN
 \* resets streams it handles before installation instead of serving them.
 INV_ServedNeedsInstalledHandler == stream = "served" => installed /\ handlerAlive
 
-\* The context, or a held handle, only gives out a usable node while the node
+\* The context only gives out a usable node while the node
 \* is alive and not shutting down.
 INV_ContextNeedsLiveNode == Upgrades => nodeAlive /\ ~shuttingDown
+
+\* A held handle cannot start a request after shutdown or field teardown begins.
+INV_HeldNeedsLiveNode == CanExecute => nodeAlive /\ ~shuttingDown
 
 \* Dropping the outside node handle frees both the node and its handler when the
 \* handler does not keep the node strongly.
