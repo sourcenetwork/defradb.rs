@@ -5,8 +5,9 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
-    DeleteDACActorRelationship, DeleteDoc, GenesisReadAccessSpec, NewNode, PurgeDocs, Request,
-    Restart, TxnBegin, TxnCommit, VerifyBlockSignature, WaitForPeersEvents, WaitForSync,
+    DeleteDACActorRelationship, DeleteDoc, GenesisReadAccessSpec, NewNode, ObserveDocumentBlocks,
+    PurgeDocs, Request, Restart, TxnBegin, TxnCommit, VerifyBlockSignature, WaitForPeersEvents,
+    WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Eventually, Text};
@@ -549,6 +550,19 @@ fn a_deleted_documents_history_stays_hidden_after_peer_replication() {
                 ..Default::default()
             },
             ..Default::default()
+        }
+        .into(),
+        // The deleted head can be stored before it merges (it waits for the
+        // policy operations it pins): the checks below are of a delete that
+        // landed, both blocks judged on the replica.
+        ObserveDocumentBlocks {
+            collection: "Users".into(),
+            doc_id: Text::reference("doc"),
+            expected_data: m::object(json!({ "blocks": m::length(2) })),
+            common: Common {
+                eventually: Some(Eventually::default()),
+                ..on_node("db1", OWNER)
+            },
         }
         .into(),
         Request {
