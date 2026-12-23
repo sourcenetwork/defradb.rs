@@ -445,18 +445,12 @@ fn elements_from_value(
     let values: Vec<SetElement> = match value {
         NormalValue::BoolArray(values) => values.iter().copied().map(SetElement::Bool).collect(),
         NormalValue::IntArray(values) => values.iter().copied().map(SetElement::Int).collect(),
-        NormalValue::Float64Array(values) => values
-            .iter()
-            .copied()
-            // `-0.0` and `0.0` are one value, so one element: the key keeps the
-            // sign, which would otherwise store both.
-            .map(|value| SetElement::Float64(if value == 0.0 { 0.0 } else { value }))
-            .collect(),
-        NormalValue::Float32Array(values) => values
-            .iter()
-            .copied()
-            .map(|value| SetElement::Float32(if value == 0.0 { 0.0 } else { value }))
-            .collect(),
+        NormalValue::Float64Array(values) => {
+            values.iter().copied().map(SetElement::Float64).collect()
+        }
+        NormalValue::Float32Array(values) => {
+            values.iter().copied().map(SetElement::Float32).collect()
+        }
         NormalValue::StringArray(values) => {
             values.iter().cloned().map(SetElement::String).collect()
         }
@@ -482,26 +476,67 @@ fn elements_from_value(
     };
     let mut by_key = BTreeMap::new();
     for element in values {
-        match element {
-            SetElement::Float64(value) if !value.is_finite() => {
-                return Err(FieldCrdtError::InvalidSetInput(format!(
-                    "{} cannot hold a non-finite number",
-                    field.name
-                )))
-            }
-            SetElement::Float32(value) if !value.is_finite() => {
-                return Err(FieldCrdtError::InvalidSetInput(format!(
-                    "{} cannot hold a non-finite number",
-                    field.name
-                )))
-            }
-            element => {
-                by_key.insert(element.key()?, element);
-            }
-        }
+        let element = canonical_element(field, kind, element)?;
+        by_key.insert(element.key()?, element);
     }
     let elements = by_key.into_values().collect::<Vec<_>>();
     Ok(elements)
+}
+
+/// Check an element has `kind` and fits `field`, and return its canonical
+/// form: `-0.0` and `0.0` are one element, a float is finite, and a time names
+/// a representable, non-leap second. The local write path and a peer's
+/// operation both run this.
+fn canonical_element(
+    field: &FieldDescription,
+    kind: SetKind,
+    element: SetElement,
+) -> Result<SetElement, FieldCrdtError> {
+    if element.kind() != kind {
+        return Err(FieldCrdtError::InvalidSetInput(format!(
+            "{} set elements have the wrong type",
+            field.name
+        )));
+    }
+    let non_finite = || {
+        FieldCrdtError::InvalidSetInput(format!("{} cannot hold a non-finite number", field.name))
+    };
+    match element {
+        SetElement::Float64(value) if !value.is_finite() => Err(non_finite()),
+        SetElement::Float32(value) if !value.is_finite() => Err(non_finite()),
+        // `-0.0` and `0.0` are one value, so one element: the key keeps the
+        // sign, which would otherwise store both.
+        SetElement::Float64(value) => {
+            Ok(SetElement::Float64(if value == 0.0 { 0.0 } else { value }))
+        }
+        SetElement::Float32(value) => {
+            Ok(SetElement::Float32(if value == 0.0 { 0.0 } else { value }))
+        }
+        SetElement::Time {
+            seconds,
+            nanoseconds,
+        } => {
+            let instant = document::rfc3339::from_instant_seconds(seconds, nanoseconds)
+                .ok_or_else(|| {
+                    FieldCrdtError::InvalidSetInput(format!(
+                        "{} cannot hold an unrepresentable time",
+                        field.name
+                    ))
+                })?;
+            if document::rfc3339::is_leap_second(&instant) {
+                return Err(FieldCrdtError::InvalidSetInput(format!(
+                    "{} cannot hold a leap second",
+                    field.name
+                )));
+            }
+            let (seconds, nanoseconds) = document::rfc3339::instant_seconds(&instant);
+            Ok(SetElement::Time {
+                seconds,
+                nanoseconds,
+            })
+        }
+        other => Ok(other),
+    }
 }
 
 fn current_elements(
@@ -549,17 +584,19 @@ fn operand_from_op(
         None => BTreeMap::new(),
     };
     // The header can name the field's kind while its elements have another, so
-    // each element is checked before it is landed.
-    let wrong_type = || {
-        FieldCrdtError::InvalidSetInput(format!("{} set elements have the wrong type", field.name))
-    };
-    for element in op.add.iter().chain(op.remove.iter()) {
-        if element.kind() != op.kind {
-            return Err(wrong_type());
-        }
-    }
+    // each element is checked and canonicalized before it is landed.
+    let add = op
+        .add
+        .iter()
+        .map(|element| canonical_element(field, op.kind, element.clone()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let remove = op
+        .remove
+        .iter()
+        .map(|element| canonical_element(field, op.kind, element.clone()))
+        .collect::<Result<Vec<_>, _>>()?;
     let id: Arc<[u8]> = Arc::from(id);
-    for (present, elements) in [(true, &op.add), (false, &op.remove)] {
+    for (present, elements) in [(true, &add), (false, &remove)] {
         for element in elements {
             let key = element.key()?;
             let incoming = SetWinner {

@@ -299,11 +299,7 @@ impl AutoCommitMutator {
                 attempt.input.pending_op(field).is_some()
                     || (projected && !dependencies.contains(field))
                     || !same_register_field(&attempt.input, &current_doc, field)
-                    || collection
-                        .schema()
-                        .fields
-                        .iter()
-                        .any(|f| &f.name == field && f.crdt_type == schema::CType::Set)
+                    || collection.is_set(field)
             });
         }
         for field in &modified_fields {

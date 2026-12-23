@@ -431,7 +431,7 @@ fn a_signed_year_set_value_can_be_removed_using_its_utc_read() {
 /// keeps it as DateTime once stored, so a later update to the document passes
 /// validation and the value reads back unchanged.
 #[test]
-#[mantra_macros::req_test("defra.set_crdt.field")]
+#[mantra_macros::req_test("defra.crdt.lww_projection.offset")]
 fn a_signed_year_lww_datetime_array_survives_an_update() {
     let mut actions = add_item(
         "type Item { name: String times: [DateTime!] }",

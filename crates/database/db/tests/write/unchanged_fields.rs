@@ -494,6 +494,49 @@ fn transaction_update_with_current_values_writes_nothing() {
 }
 
 #[test]
+fn transaction_set_replacement_with_current_value_writes_a_block() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), TAGGED_SDL)
+            .await
+            .unwrap();
+        let auto = AutoCommitMutator::new(Arc::clone(&db));
+        let created = auto
+            .create(
+                "Tagged",
+                Document::from_json_str(
+                    r#"{"name": "one", "tags": ["a", "b"]}"#,
+                    tagged_collection(),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let before = block_count(&db).await;
+
+        let mutator = DbDocMutator::new(Arc::clone(&db), db.new_txn(false).await.unwrap());
+        let expected = mutator
+            .get_for_update("Tagged", &created.doc_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let result = mutator
+            .update("Tagged", expected, fields(&["tags"]))
+            .await
+            .unwrap();
+        mutator.take_txn().await.unwrap().commit().await.unwrap();
+
+        assert_eq!(result.fields_modified, 1);
+        assert_eq!(block_count(&db).await, before + 2);
+        assert_eq!(
+            result.document.get("tags"),
+            Some(&NormalValue::StringArray(vec!["a".into(), "b".into()]))
+        );
+    })
+    .unwrap()
+}
+
+#[test]
 fn transaction_update_writes_only_the_changed_field() {
     workers::block_on(async {
         let (db, doc_id) = setup().await;

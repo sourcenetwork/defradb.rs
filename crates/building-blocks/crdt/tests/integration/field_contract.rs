@@ -1,6 +1,6 @@
 use crdt::field::testing::check_field_crdt;
 use crdt::stored::StoredField;
-use crdt::{Crdts, FieldCrdt, FieldCrdtError};
+use crdt::{Crdts, FieldCrdt, FieldCrdtError, MergeResult};
 use defra_core::block::CrdtDelta;
 use defra_core::block_delta::{
     CounterDeltaPayload, LwwDeltaPayload, SetDeltaPayload, TextDeltaPayload,
@@ -1782,6 +1782,130 @@ fn a_set_operation_refuses_elements_of_another_kind() {
     );
 }
 
+/// Encode a set operation naming `kind` that adds `add`, the way a peer block
+/// carries it.
+fn set_op(kind: &str, add: Vec<ciborium::Value>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(
+        &ciborium::Value::Map(vec![
+            (
+                ciborium::Value::Text("kind".into()),
+                ciborium::Value::Text(kind.into()),
+            ),
+            (
+                ciborium::Value::Text("add".into()),
+                ciborium::Value::Array(add),
+            ),
+            (
+                ciborium::Value::Text("remove".into()),
+                ciborium::Value::Array(Vec::new()),
+            ),
+            (
+                ciborium::Value::Text("nonce".into()),
+                ciborium::Value::Integer(0.into()),
+            ),
+        ]),
+        &mut bytes,
+    )
+    .unwrap();
+    bytes
+}
+
+/// The peer path runs the same element checks as a local write: a non-finite
+/// float, an instant outside the representable range, and a leap second are
+/// all refused before they land.
+#[test]
+fn a_set_operation_refuses_invalid_elements() {
+    let set = crdt(CType::Set);
+    let tagged = set.tagged().unwrap();
+    let non_finite = |value: f64| {
+        ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Float64".into()),
+            ciborium::Value::Float(value),
+        )])
+    };
+    let float_field = field(FieldKind::float64_array(), CType::Set);
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let data = set_op("Float64", vec![non_finite(value)]);
+        let error = tagged
+            .effect(&float_field, None, &data, b"id", 1, &|_| true)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("non-finite number"),
+            "{value} is refused, got {error}"
+        );
+    }
+
+    let time_field = field(FieldKind::datetime_array(), CType::Set);
+    let time = |seconds: i64, nanoseconds: u32| {
+        ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Time".into()),
+            ciborium::Value::Map(vec![
+                (
+                    ciborium::Value::Text("seconds".into()),
+                    ciborium::Value::Integer(seconds.into()),
+                ),
+                (
+                    ciborium::Value::Text("nanoseconds".into()),
+                    ciborium::Value::Integer(nanoseconds.into()),
+                ),
+            ]),
+        )])
+    };
+    let out_of_range = tagged
+        .effect(
+            &time_field,
+            None,
+            &set_op("Time", vec![time(i64::MAX, 0)]),
+            b"id",
+            1,
+            &|_| true,
+        )
+        .unwrap_err();
+    assert!(
+        out_of_range.to_string().contains("unrepresentable time"),
+        "an unrepresentable instant is refused, got {out_of_range}"
+    );
+    let leap = tagged
+        .effect(
+            &time_field,
+            None,
+            &set_op("Time", vec![time(59, 1_000_000_000)]),
+            b"id",
+            1,
+            &|_| true,
+        )
+        .unwrap_err();
+    assert!(
+        leap.to_string().contains("leap second"),
+        "a leap second is refused, got {leap}"
+    );
+}
+
+/// The peer path folds `-0.0` and `0.0` into one element, matching a local
+/// write, so a remove written either way addresses it.
+#[test]
+fn a_set_operation_folds_negative_zero_into_positive_zero() {
+    let field = field(FieldKind::float64_array(), CType::Set);
+    let set = crdt(CType::Set);
+    let tagged = set.tagged().unwrap();
+    let element = |value: f64| {
+        ciborium::Value::Map(vec![(
+            ciborium::Value::Text("Float64".into()),
+            ciborium::Value::Float(value),
+        )])
+    };
+    let data = set_op("Float64", vec![element(0.0), element(-0.0)]);
+    let state = tagged
+        .effect(&field, None, &data, b"id", 1, &|_| true)
+        .unwrap();
+    let Some(NormalValue::Float64Array(values)) = set.materialize(state.part()) else {
+        panic!("a float set reads as floats");
+    };
+    assert_eq!(values.len(), 1, "both zero spellings are one element");
+    assert_eq!(values[0].to_bits(), 0.0_f64.to_bits(), "the sign is folded");
+}
+
 /// Neither starting state names an operation, so merging two of them leaves
 /// the starting state rather than an encoding with no winner.
 #[test]
@@ -1818,11 +1942,40 @@ fn a_typed_empty_set_keeps_its_type_beside_the_starting_state() {
     let mut starting_then_typed = starting.clone();
     set.merge(&mut starting_then_typed, typed.clone()).unwrap();
     let mut typed_then_starting = typed;
-    set.merge(&mut typed_then_starting, starting).unwrap();
+    set.merge(&mut typed_then_starting, starting.clone())
+        .unwrap();
 
     assert_eq!(starting_then_typed, typed_then_starting);
     assert_eq!(
         set.materialize(starting_then_typed.part()),
+        Some(NormalValue::StringArray(Vec::new()))
+    );
+
+    // At differing priorities the typed set at 3 against the starting state at
+    // 1 reaches both branches: the equal-bytes state rejects the lower
+    // priority, and the other order applies the typed value.
+    let high_typed = set
+        .state(&field, 3, &NormalValue::StringArray(Vec::new()))
+        .unwrap();
+    let mut typed_over_starting = high_typed.clone();
+    let rejected = set
+        .merge(&mut typed_over_starting, starting.clone())
+        .unwrap();
+    let mut starting_over_typed = starting;
+    let applied = set.merge(&mut starting_over_typed, high_typed).unwrap();
+
+    assert_eq!(
+        rejected,
+        MergeResult::RejectedLowerPriority {
+            current: 3,
+            incoming: 1
+        }
+    );
+    assert_eq!(applied, MergeResult::Applied);
+    assert_eq!(typed_over_starting, starting_over_typed);
+    assert_eq!(typed_over_starting.priority, 3);
+    assert_eq!(
+        set.materialize(typed_over_starting.part()),
         Some(NormalValue::StringArray(Vec::new()))
     );
 }

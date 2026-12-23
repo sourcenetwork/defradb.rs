@@ -433,9 +433,9 @@ Changing the sign of zero in a mutable float, float array or JSON value writes t
 # `defra.crdt.lww_projection.offset`: DateTime arrays keep replacement offsets
 
 - **Parents:** ["defra.crdt.lww_projection"]
-- **Scenarios:** ["mutation::update::field_kinds::register_values::datetime_arrays_keep_replacement_offsets", "mutation::update::field_kinds::register_native::whole_document_save_retains_new_offsets"]
+- **Scenarios:** ["mutation::update::field_kinds::register_values::datetime_arrays_keep_replacement_offsets", "mutation::update::field_kinds::register_native::whole_document_save_retains_new_offsets", "mutation::update::crdt::set::a_signed_year_lww_datetime_array_survives_an_update"]
 
-Replacing a `[DateTime!]` or `[DateTime]` element with the same instant at a different offset stores the new offset, including on a whole-document save.
+Replacing a `[DateTime!]` or `[DateTime]` element with the same instant at a different offset stores the new offset, including on a whole-document save. A `[DateTime!]` or `[DateTime]` array also accepts the signed-year UTC spelling a read emits for an instant before year 1, and stores it as that instant.
 
 Scope: `whole_document_put_preserves_only_untouched_legacy_registers` seeds a legacy document directly and checks that saving an unrelated field preserves untouched register bytes and priorities.
 
