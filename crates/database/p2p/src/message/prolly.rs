@@ -23,7 +23,12 @@ pub struct ProllyRootRequest {
     pub pubkey: Vec<u8>,
     #[serde(rename = "SenderID")]
     pub sender_id: String,
-    #[serde(rename = "Signature", with = "serde_bytes")]
+    #[serde(
+        rename = "Signature",
+        with = "serde_bytes",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub signature: Vec<u8>,
 }
 
@@ -51,7 +56,12 @@ pub struct ProllyRootAnswer {
     pub served: bool,
     #[serde(rename = "SenderID")]
     pub sender_id: String,
-    #[serde(rename = "Signature", with = "serde_bytes")]
+    #[serde(
+        rename = "Signature",
+        with = "serde_bytes",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub signature: Vec<u8>,
 }
 
@@ -82,7 +92,12 @@ pub struct ProllyNodeRequest {
     pub pubkey: Vec<u8>,
     #[serde(rename = "SenderID")]
     pub sender_id: String,
-    #[serde(rename = "Signature", with = "serde_bytes")]
+    #[serde(
+        rename = "Signature",
+        with = "serde_bytes",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub signature: Vec<u8>,
 }
 
@@ -109,7 +124,12 @@ pub struct ProllyNodeReply {
     pub pubkey: Vec<u8>,
     #[serde(rename = "SenderID")]
     pub sender_id: String,
-    #[serde(rename = "Signature", with = "serde_bytes")]
+    #[serde(
+        rename = "Signature",
+        with = "serde_bytes",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub signature: Vec<u8>,
 }
 
@@ -219,14 +239,25 @@ mod tests {
     }
 
     #[test]
-    fn the_signed_bytes_are_the_message_with_its_signature_empty() {
+    #[mantra_macros::req_test("defra.view.sync.messages_signed")]
+    fn the_signed_bytes_are_the_message_without_its_signature_key() {
         let mut message = signed(ProllyNodeRequest::new(vec![cid(1)]));
         let covered = signing_bytes(&mut message).unwrap();
         assert_eq!(message.signature(), [3, 4]);
+        assert_eq!(canonical_keys(&covered), ["nodes", "Pubkey", "SenderID"]);
         let mut empty = message.clone();
         empty.replace_signature(Vec::new());
         assert_eq!(covered, encode_signed(&empty).unwrap());
         assert_ne!(covered, encode_signed(&message).unwrap());
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.view.sync.messages_signed")]
+    fn a_message_without_its_signature_key_reads_back_unsigned() {
+        let mut message = signed(ProllyRootRequest::new(vec![1]));
+        let unsigned = signing_bytes(&mut message).unwrap();
+        let read = decode_signed::<ProllyRootRequest>(&unsigned).unwrap();
+        assert!(read.signature().is_empty());
     }
 
     #[test]
