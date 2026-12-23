@@ -82,7 +82,7 @@ impl ChunkSimilarityNode {
                 self.drained = true;
                 break;
             }
-            let row = self.source.value().deep_clone();
+            let row = self.source.take_value();
             let hashes = listed_in_row(&row, self.in_row, &self.target);
             chunks += hashes.as_ref().map_or(0, RapidHashSet::len);
             rows.push(row);
@@ -176,6 +176,10 @@ impl PlanNode for ChunkSimilarityNode {
 
     fn value(&self) -> &Doc {
         &self.current
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current)
     }
 
     async fn close(&mut self) -> Result<()> {
