@@ -4,8 +4,10 @@ use integration_test::actions::{
     AddCollection, ConnectPeers, GetCollections, NewNode, PatchCollection,
     SetActiveCollectionVersion, SyncCollectionVersions,
 };
+use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use serde_json::json;
 
 const SDL: &str = "type User @docIDBitmap { name: String }";
 
@@ -149,8 +151,12 @@ fn a_synced_new_root_starts_without_the_docid_bitmap() {
             ..Default::default()
         }
         .into(),
-        PatchCollection {
-            patch: flag_test("version0", false),
+        GetCollections {
+            collection_name: Some("User".into()),
+            filtered: true,
+            expected_data: json!({
+                "collections": [m::not(m::object(json!({ "DocIDBitmap": true })))],
+            }),
             common: on("db1"),
             ..Default::default()
         }
