@@ -76,8 +76,8 @@ test("adding other clients leaves the indexed lane in-process", async () => {
 });
 
 // Runs ci.yml's 'Create the summary comment' script against a mocked API.
-// `create` returns the errors to throw on the first POSTs; a comment posted by
-// a failed POST becomes visible `visibleAfter` ms later.
+// `failures` lists the statuses of the first POSTs that fail; a comment posted by
+// a failed 5xx POST becomes visible `visibleAfter` ms later.
 const createStep = jobs["testo-summary"].steps.find((step: { name?: string }) => step.name === "Create the summary comment");
 const runCreate = new Function("context", "github", "core", "process", "require", "setTimeout", `return (async () => {
 ${createStep.with.script}

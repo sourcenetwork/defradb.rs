@@ -338,13 +338,17 @@ impl PlanNode for AddNode {
             return Ok(false);
         }
 
-        self.current_doc = self.created_docs[self.position].deep_clone();
+        self.current_doc = std::mem::take(&mut self.created_docs[self.position]);
         self.position += 1;
         Ok(true)
     }
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

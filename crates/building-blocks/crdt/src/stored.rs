@@ -500,6 +500,50 @@ fn take_sized<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
     take(input, length)
 }
 
+/// One field's value from a local stored value, in this format or as the whole
+/// CBOR value written before it existed.
+///
+/// Only the named part is materialized: reading a document for one field must
+/// not decode every other, and a caller that wants a single value -- a vector
+/// index re-ranking a candidate -- pays for one field rather than a document.
+/// `None` when the value holds no such field, or holds it as nothing.
+pub fn field_from_storage<R>(
+    bytes: &[u8],
+    field: &str,
+    crdts: &R,
+) -> crate::Result<Option<NormalValue>>
+where
+    R: PartCrdts + ?Sized,
+{
+    if StoredDocument::is_field_format(bytes) {
+        let parts = StoredParts::decode_inner(bytes, false)
+            .ok_or_else(|| Error::CborDecode("invalid local document value".into()))?;
+        let Some(part) = parts.fields.into_values().find(|part| part.name == field) else {
+            return Ok(None);
+        };
+        // A part of a type the node lacks stays unread, as in a whole document.
+        if crdts.part_crdt(part.kind).registered().is_none() {
+            return Ok(None);
+        }
+        let value = part
+            .materialize(crdts)
+            .ok_or_else(|| Error::CborDecode("invalid local document value".into()))?;
+        return Ok((!value.is_nil()).then_some(value));
+    }
+    let ciborium::Value::Map(entries) =
+        ciborium::from_reader(bytes).map_err(|error| Error::CborDecode(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    for (key, value) in entries {
+        if key.as_text() == Some(field) {
+            let value = document::encoding::cbor_to_normal_value(value)?;
+            return Ok((!value.is_nil()).then_some(value));
+        }
+    }
+    Ok(None)
+}
+
 /// A document from its local stored value, in this format or as the whole
 /// CBOR value written before it existed. The wire CBOR decoder is unchanged.
 pub fn document_from_storage<C, R>(
