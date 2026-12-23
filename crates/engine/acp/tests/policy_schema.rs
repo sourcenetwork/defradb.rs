@@ -75,65 +75,9 @@ fn metadata_and_userset_subjects_survive_policy_roundtrip() {
 }
 
 #[test]
-fn rejects_unknown_duplicate_and_ambiguous_schema() {
-    for definition in [
-        POLICY.replace("description: documents", "descripton: documents"),
-        POLICY.replace("expr: reader", "expression: reader"),
-        POLICY.replace(
-            "description: user metadata",
-            "description: first\n  description: second",
-        ),
-        POLICY.replace("name: files", "name: ''"),
-        POLICY.replace("name: file\n", "name: actor\n"),
-        POLICY.replace("name: read\n", "name: owner\n"),
-        POLICY.replace("team->member", "team->missing"),
-        POLICY.replace("[actor, team->member]", "[actor:individual]"),
-        POLICY.replace("name: reader\n", "name: 'reader/bad'\n"),
-        POLICY.replace(
-            "types: [actor]\n",
-            "types: [actor]\n      manages: [missing]\n",
-        ),
-    ] {
-        assert!(
-            checked(&definition)
-                .map_err(|error| error.to_string())
-                .and_then(|parsed| build_policy(&parsed, 1).map_err(|error| error.to_string()))
-                .is_err(),
-            "accepted {definition}"
-        );
-    }
-}
-
-#[test]
-fn an_actor_section_with_relations_is_refused() {
-    let definition = POLICY.replace(
-        "resources:\n",
-        "actor:\n  relations:\n    - name: member\n      types: [actor]\nresources:\n",
-    );
-    let error = checked(&definition).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("the actor resource may not declare relations"),
-        "{error}"
-    );
-}
-
-#[test]
 fn cross_object_owner_is_a_valid_permission_target() {
     let parsed = checked("name: files\nresources:\n  - name: file\n    relations:\n      - name: parent\n        types: [file]\n    permissions:\n      - name: read\n        expr: parent->owner\n").unwrap();
     build_policy(&parsed, 1).unwrap();
-}
-
-#[test]
-fn malformed_expressions_return_errors_without_panicking() {
-    for expression in [
-        "éé + reader".to_string(),
-        format!("{}reader{}", "(".repeat(129), ")".repeat(129)),
-    ] {
-        let definition = POLICY.replace("expr: reader", &format!("expr: {expression}"));
-        assert!(checked(&definition).is_err(), "{definition}");
-    }
 }
 
 #[test]

@@ -16,10 +16,10 @@
 
 use crate::Policy;
 
-/// The DPI-required permissions for a document resource.
-///
-/// Matches Go's `RequiredResourcePermissionsForDocument` in `acp/types/types.go`.
-pub const REQUIRED_DOCUMENT_PERMISSIONS: &[&str] = &["read", "update", "delete"];
+/// The DPI-required permissions for a document resource: acp.rs's
+/// (`acp_rs::defra::REQUIRED_PERMISSIONS`), as Go's
+/// `RequiredResourcePermissionsForDocument` in `acp/types/types.go` has them.
+pub const REQUIRED_DOCUMENT_PERMISSIONS: &[&str] = acp_rs::defra::REQUIRED_PERMISSIONS;
 
 /// Validate a policy ID + resource name pair against a retrieved policy.
 ///

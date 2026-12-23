@@ -19,23 +19,10 @@
 //!
 //! # Policy rules
 //!
-//! - `owner` is reserved: every resource gets an `owner` relation, and a policy
-//!   that declares one is refused (``'owner` is a reserved relation name``)
-//! - The owner holds every permission: each expression is joined to `owner`
-//!   by union, an empty expression grants the owner alone, and an expression
-//!   may not name the resource's own `owner` (``permission cannot reference
-//!   `owner` relation``); `parent->owner` is accepted
-//! - Under `spec: defra` every resource needs `read`, `update` and `delete`,
-//!   the permissions a collection's resource needs; it changes no permission
-//! - Expressions use `+` (union), `-` (difference), `&` (intersection) and
-//!   `relation->permission` (follow `relation` to the object it names and
-//!   check `permission` there), with equal precedence, left to right, and
-//!   parentheses to group: the grammar of acp_core's `PermissionExpr.g4`
-//! - A resource a collection links must have `read`, `update` and `delete`
-//!   permissions; `finalize` is optional, and `read` is joined to `update`
-//!   and `finalize`, so whoever may write or finalize may read
-//! - A policy's management must be a hierarchy, and the relations that carry
-//!   finality must be owner-only (`policy_shape`)
+//! The document policy language and its rules are acp.rs's (`acp_rs::defra`),
+//! reached through [`policy_text`], which also maps acp.rs's refusals to
+//! DefraDB's texts. [`policy_yaml`] builds the zanzibar policy the tuple
+//! view is evaluated under.
 
 mod auth_error;
 pub mod create_decision;
@@ -54,7 +41,6 @@ pub mod projection;
 // LevelDB store cannot satisfy, so they are native-only.
 #[cfg(not(target_arch = "wasm32"))]
 mod persistent;
-pub mod policy_shape;
 pub mod policy_text;
 pub mod policy_yaml;
 pub mod read_access;

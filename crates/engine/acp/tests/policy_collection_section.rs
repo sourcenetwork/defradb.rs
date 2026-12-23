@@ -112,19 +112,6 @@ fn a_policy_id_moves_only_with_a_present_create() {
 }
 
 #[test]
-fn an_empty_create_and_unknown_fields_are_refused() {
-    let err = checked(&with_create(r#""""#)).unwrap_err().to_string();
-    assert!(
-        err.contains(
-            "collection create of resource 'book' must not be empty: omit it or write \"*\" to let anyone create"
-        ),
-        "{err}"
-    );
-    let unknown = format!("{WITHOUT}    collection:\n      delete: owner\n");
-    assert!(checked(&unknown).is_err());
-}
-
-#[test]
 fn a_relation_binding_needs_a_declared_relation_of_exactly_the_target_resource() {
     let policy = built(WITHOUT);
     validate_relation_binding(&policy, "book", "author", "author").unwrap();

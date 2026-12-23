@@ -8,28 +8,6 @@ use identity::Did;
 
 const DEFINITION: &str = "name: files\nresources:\n  - name: file\n    relations:\n      - name: reader\n        types: [actor]\n      - name: writer\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader - writer\n      - name: update\n        expr: writer\n      - name: delete\n";
 
-#[test]
-fn defra_requires_read_update_and_delete_permissions() {
-    for missing in ["read", "update", "delete"] {
-        let definition = format!("spec: defra\n{DEFINITION}").replace(
-            &format!("      - name: {missing}\n"),
-            "      - name: other\n",
-        );
-        let error = checked(&definition).unwrap_err();
-        assert!(
-            error.to_string().contains(&format!(
-                "resource `file`: specification Defra requires the permission `{missing}`"
-            )),
-            "{error}"
-        );
-        assert!(build_policy(
-            &checked(&definition.replace("spec: defra\n", "")).unwrap(),
-            1
-        )
-        .is_ok());
-    }
-}
-
 /// `spec: defra` changes no permission: `update` implies `read` under every
 /// policy, and Go's `write` is not one of its permissions.
 #[test]
@@ -70,9 +48,4 @@ fn defra_changes_no_permission_after_record_roundtrip() {
         }
     })
     .unwrap()
-}
-
-#[test]
-fn unknown_specification_is_rejected() {
-    assert!(checked(&format!("spec: defar\n{DEFINITION}")).is_err());
 }

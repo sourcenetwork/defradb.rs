@@ -24,9 +24,6 @@ pub enum Error {
     #[error("{0}")]
     PolicyLookup(String),
 
-    #[error("invalid policy YAML: {0}")]
-    PolicyYaml(#[source] serde_yaml::Error),
-
     #[error("a different policy already exists under ID {0}")]
     PolicyAlreadyExists(String),
 
@@ -98,10 +95,6 @@ pub enum Error {
     /// Invalid policy configuration
     #[error("invalid policy: {0}")]
     InvalidPolicy(String),
-
-    /// The policy breaks a constraint on its shape.
-    #[error(transparent)]
-    PolicyShape(Box<crate::policy_shape::ShapeError>),
 
     /// The document policy language refuses a policy text
     /// ([`crate::policy_text`]).
@@ -186,12 +179,6 @@ pub enum Error {
         relation: String,
         operation: String,
     },
-}
-
-impl From<crate::policy_shape::ShapeError> for Error {
-    fn from(error: crate::policy_shape::ShapeError) -> Self {
-        Self::PolicyShape(Box::new(error))
-    }
 }
 
 impl From<zanzibar::error::Error> for Error {
