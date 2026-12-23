@@ -3,8 +3,28 @@
 //! for the node's sync status, and under `defradb.view.push.refused` by view
 //! and reason.
 
+use p2p::sync::receive_gate::ArrivalRefusal;
+use p2p::transport::PeerId;
 use regolith::sync::Atom;
 use serde::Serialize;
+
+/// The reason recorded for a refusal whose words name no refusal this node
+/// knows, so a peer's text never grows the refusal list or the counter's
+/// labels.
+pub const UNKNOWN_REFUSAL: &str = "Unknown";
+
+/// The reason to record for a refusal `peer` answered with `reply`: the
+/// refusal's own name when the reply names one, else [`UNKNOWN_REFUSAL`].
+pub(super) fn refusal_reason(peer: &PeerId, reply: &str) -> String {
+    match ArrivalRefusal::from_reply(reply) {
+        Some(refusal) => refusal.message().to_owned(),
+        None => {
+            let shown: String = reply.chars().take(256).collect();
+            tracing::debug!(%peer, reply = %shown, "a view push was refused for a reason this node does not know");
+            UNKNOWN_REFUSAL.to_owned()
+        }
+    }
+}
 
 /// One view, receiver and reason, with how many pushes it refused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -61,6 +81,21 @@ impl ViewPushRefusals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.view.sync.push.refusal")]
+    fn an_unknown_refusal_is_recorded_under_one_fixed_reason() {
+        let peer = PeerId::new("peer-b".to_owned());
+        assert_eq!(
+            refusal_reason(&peer, "ViewMaintainedHere"),
+            "ViewMaintainedHere"
+        );
+        assert_eq!(refusal_reason(&peer, &"x".repeat(4096)), UNKNOWN_REFUSAL);
+        assert_eq!(
+            refusal_reason(&peer, "another made-up reason"),
+            UNKNOWN_REFUSAL
+        );
+    }
 
     #[test]
     #[mantra_macros::req_test("defra.view.sync.push.refusal")]
