@@ -56,6 +56,40 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             platform: self.platform,
         }
     }
+
+    /// Give the endpoint an optional relay role, chosen at runtime without changing the endpoint's type.
+    ///
+    /// With `Some((relay, carriers))`, this behaves as [`relay_role`](Self::relay_role). With `None`, no relay state
+    /// is allocated and the endpoint runs without a relay role.
+    #[must_use]
+    pub fn optional_relay_role<RC, St, RA>(
+        self,
+        relay: Option<(crate::relay::Builder<SoftwareStore, St, RA>, RC)>,
+    ) -> Builder<S, D, A, C, Option<RelayRole<RC, St, RA>>, Pf>
+    where
+        RC: crate::relay::Carriers,
+        St: crate::relay::Store,
+        RA: crate::relay::Access,
+    {
+        Builder {
+            identity: self.identity,
+            alpns: self.alpns,
+            relays: self.relays,
+            discovery: self.discovery,
+            limits: self.limits,
+            admission: self.admission,
+            batch: self.batch,
+            mtu: self.mtu,
+            local: self.local,
+            carriers: self.carriers,
+            hub: self.hub,
+            connected_topics: self.connected_topics,
+            connect_timeout: self.connect_timeout,
+            port_mapping: self.port_mapping,
+            role: relay.map(|(builder, carriers)| RelayRole { builder, carriers }),
+            platform: self.platform,
+        }
+    }
 }
 
 impl<H: Hosted, D: Discovery> Endpoint<H, D> {

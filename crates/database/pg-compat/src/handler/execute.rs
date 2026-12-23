@@ -55,21 +55,15 @@ impl DefraQueryHandler {
     where
         C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
     {
-        if let Err(expired) = auth::ensure_session_live(client) {
-            // The FATAL error ends the session: its open transaction goes too.
-            self.abandon_open_txn(client);
-            return Err(expired);
-        }
+        self.check_session(client)?;
         if client.transaction_status() == TransactionStatus::Error {
-            let ends_block = matches!(
-                bridge::parse_statement(sql),
-                Ok(sqlparser::ast::Statement::Commit { .. }
-                    | sqlparser::ast::Statement::Rollback { .. })
-            );
-            return if ends_block {
-                self.handle_discard_single(client).await
-            } else {
-                Err(Self::aborted_transaction())
+            return match bridge::parse_statement(sql) {
+                Ok(None) => Ok(Response::EmptyQuery),
+                Ok(Some(
+                    sqlparser::ast::Statement::Commit { .. }
+                    | sqlparser::ast::Statement::Rollback { .. },
+                )) => self.handle_discard_single(client).await,
+                _ => Err(Self::aborted_transaction()),
             };
         }
         // Classify once, with the values this statement actually has, and
@@ -91,7 +85,10 @@ impl DefraQueryHandler {
             crate::bridge::CatalogStatement::Ordinary => {}
         }
 
-        let statement = match self.translate_sql(sql).await {
+        let Some(parsed) = bridge::parse_statement(sql).map_err(super::translation_error)? else {
+            return Ok(Response::EmptyQuery);
+        };
+        let statement = match self.translate_sql(parsed).await {
             Ok(stmt) => stmt,
             Err(e) => {
                 warn!(error = %e, sql, "SQL translation failed");
@@ -278,23 +275,9 @@ impl DefraQueryHandler {
                 )
                 .await
             }
-            SqlStatement::Join {
-                selection,
-                filter,
-                order,
-                limit,
-                offset,
-            } => {
-                self.handle_join(
-                    &selection,
-                    filter.as_deref(),
-                    order.as_deref(),
-                    limit.as_deref(),
-                    offset.as_deref(),
-                    txn_id.as_deref(),
-                    caller.as_ref(),
-                )
-                .await
+            SqlStatement::Join(plan) => {
+                self.handle_join(plan, txn_id.as_deref(), caller.as_ref())
+                    .await
             }
             SqlStatement::Distinct { inner } => {
                 self.handle_distinct(*inner, client, txn_id, caller).await
@@ -338,34 +321,30 @@ impl DefraQueryHandler {
         }
     }
 
-    async fn translate_sql(&self, sql: &str) -> PgWireResult<SqlStatement> {
+    async fn translate_sql(
+        &self,
+        statement: sqlparser::ast::Statement,
+    ) -> PgWireResult<SqlStatement> {
         use sqlparser::ast::{SetExpr, Statement};
 
-        let syntax = |e: crate::error::PgCompatError| pg_error("42601", e.to_string());
-        let statement = bridge::parse_statement(sql).map_err(syntax)?;
         if let Statement::Query(query) = &statement {
             let mut body = query.body.as_ref();
             while let SetExpr::Query(inner) = body {
                 body = inner.body.as_ref();
             }
-            match body {
-                SetExpr::Select(select) => {
-                    let Some(predicate) = &select.selection else {
-                        return bridge::translate_statement(&statement, None, &[]).map_err(syntax);
-                    };
-                    if bridge::join::has_joins(select) {
-                        return self.translate_filtered_join(select, query, predicate).await;
-                    }
-                }
-                // Set operation arms load their own schemas when translated.
-                _ => return bridge::translate_statement(&statement, None, &[]).map_err(syntax),
+            // JOIN binding loads each source in the transaction snapshot.
+            // Set operation arms also resolve their own schema.
+            if !matches!(body, SetExpr::Select(select) if select.selection.is_some() && !bridge::join::involves_join(body))
+            {
+                return bridge::translate_statement(&statement, None)
+                    .map_err(super::translation_error);
             }
         }
         let primary = match bridge::statement_table(&statement) {
             Some(name) => self.field_types_for(&name).await,
             None => None,
         };
-        bridge::translate_statement(&statement, primary.as_ref(), &[]).map_err(syntax)
+        bridge::translate_statement(&statement, primary.as_ref()).map_err(super::translation_error)
     }
 
     pub(super) async fn field_types_for(&self, table: &str) -> Option<FieldTypeMap> {

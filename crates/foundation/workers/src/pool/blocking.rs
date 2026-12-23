@@ -11,7 +11,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use regolith::sync::{ArrayQueue, Latch, LatchWait, Notify, Semaphore};
+use regolith::sync::{ArrayQueue, Latch, LatchWait, Notify, Semaphore, SemaphorePermit};
 
 use super::placer::Placer;
 use crate::completion::{self, Completion, Fail};
@@ -106,7 +106,7 @@ impl Blocking {
     }
 
     /// Queues `f` for a blocking thread, waiting while the queue is full.
-    pub(crate) async fn spawn<F, T>(&self, f: F) -> crate::Result<Completion<T>>
+    pub(crate) async fn spawn<F, T>(&self, name: &'static str, f: F) -> crate::Result<Completion<T>>
     where
         F: crate::ValueFactory<T> + Send + 'static,
         T: Send + 'static,
@@ -118,10 +118,7 @@ impl Blocking {
         let admitted = Admitted(self);
         // Declared after the window so a caller that stops waiting destroys its job first.
         let factory = f;
-        if self.closing.load(Ordering::Acquire) {
-            return Err(Error::ShutDown);
-        }
-        let slot = self.room.acquire(1).await;
+        let slot = self.admit_slot().await?;
         let (sender, completion) = completion::channel();
         let fail = sender.shared();
         // Storing the value can destroy it at once, when the caller already
@@ -138,12 +135,29 @@ impl Blocking {
                     Err(payload) => {
                         let message = crate::worker::panic_message(payload.as_ref());
                         fail.fail(Error::Panicked {
-                            task: std::any::type_name::<F>(),
+                            task: name,
                             message,
                         });
                     }
                 },
             );
+        self.push_admitted(slot, job)?;
+        drop(admitted);
+        Ok(completion)
+    }
+
+    /// Non-generic closing check and queue-slot wait for [`Self::spawn`].
+    #[inline(never)]
+    async fn admit_slot(&self) -> crate::Result<SemaphorePermit<'_>> {
+        if self.closing.load(Ordering::Acquire) {
+            return Err(Error::ShutDown);
+        }
+        Ok(self.room.acquire(1).await)
+    }
+
+    /// Non-generic queue push, wakeup and orphan check for [`Self::spawn`].
+    #[inline(never)]
+    fn push_admitted(&self, slot: SemaphorePermit<'_>, job: BlockingJob) -> crate::Result<()> {
         if self.jobs.push(job).is_err() {
             return Err(Error::ShutDown);
         }
@@ -155,8 +169,7 @@ impl Blocking {
         if self.live.load(Ordering::Relaxed) == 0 {
             self.drain_orphans();
         }
-        drop(admitted);
-        Ok(completion)
+        Ok(())
     }
 
     /// Drops every queued job once no thread is left to run it: each
@@ -385,7 +398,7 @@ mod tests {
             MemoryPolicy::Off,
         );
         let blocking = Blocking::start(1, 8, "admit-late-test", Arc::new(placer)).unwrap();
-        let first = completion::block_on(blocking.spawn(|| ())).unwrap();
+        let first = completion::block_on(blocking.spawn("test", || ())).unwrap();
         assert_eq!(first.unwrap().wait(), Ok(()));
         blocking.admitting.fetch_add(1, Ordering::SeqCst);
         blocking.close();
@@ -491,7 +504,7 @@ mod tests {
             window_at_drop: window_at_drop.clone(),
         };
         {
-            let mut waiting = std::pin::pin!(blocking.spawn(move || drop(held)));
+            let mut waiting = std::pin::pin!(blocking.spawn("test", move || drop(held)));
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(waiting.as_mut().poll(&mut context).is_pending());
         }
