@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use document::{Document, NormalValue};
+use regolith::sync::SegQueue;
 use schema::{CollectionVersion, FieldDescription, FieldKind};
 use serde_json::json;
 use std::sync::Arc;
@@ -12,12 +13,17 @@ use crate::planner::{Doc, IndexScanParams, IndexScanType, PlanNode};
 use super::super::JoinSide;
 use super::node::TypeJoinMany;
 
-#[derive(Debug)]
+/// Counts the drain marker the way `ScanNode` does: nested drains stack, so an
+/// `init` sees it set for as long as any drain is running.
 struct MockPlanNode {
     docs: Vec<Doc>,
     mapping: DocumentMapping,
     current: Doc,
     position: usize,
+    parent_drains: usize,
+    drain_log: Option<Arc<SegQueue<String>>>,
+    fail_next: bool,
+    hang_next: bool,
 }
 
 impl MockPlanNode {
@@ -27,8 +33,59 @@ impl MockPlanNode {
             mapping,
             current: Doc::default(),
             position: 0,
+            parent_drains: 0,
+            drain_log: None,
+            fail_next: false,
+            hang_next: false,
         }
     }
+
+    fn logging_drain(
+        docs: Vec<Doc>,
+        mapping: DocumentMapping,
+        drain_log: Arc<SegQueue<String>>,
+    ) -> Self {
+        Self {
+            drain_log: Some(drain_log),
+            ..Self::new(docs, mapping)
+        }
+    }
+
+    /// A parent whose first pull fails, as a failed read would.
+    fn failing_drain(
+        docs: Vec<Doc>,
+        mapping: DocumentMapping,
+        drain_log: Arc<SegQueue<String>>,
+    ) -> Self {
+        Self {
+            fail_next: true,
+            ..Self::logging_drain(docs, mapping, drain_log)
+        }
+    }
+
+    /// A parent whose first pull never resolves, as a read waiting on a remote
+    /// check does until its query is cancelled.
+    fn hanging_drain(
+        docs: Vec<Doc>,
+        mapping: DocumentMapping,
+        drain_log: Arc<SegQueue<String>>,
+    ) -> Self {
+        Self {
+            hang_next: true,
+            ..Self::logging_drain(docs, mapping, drain_log)
+        }
+    }
+
+    fn log(&self, event: &str) {
+        if let Some(log) = &self.drain_log {
+            log.push(event.to_string());
+        }
+    }
+}
+
+/// Everything the log holds so far, in order.
+fn logged(log: &SegQueue<String>) -> Vec<String> {
+    std::iter::from_fn(|| log.pop()).collect()
 }
 
 #[derive(Default)]
@@ -154,6 +211,7 @@ impl PlanNode for MockPlanNode {
     async fn init(&mut self) -> Result<()> {
         self.position = 0;
         self.current = Doc::default();
+        self.log(&format!("init:{}", self.parent_drains > 0));
         Ok(())
     }
 
@@ -162,6 +220,14 @@ impl PlanNode for MockPlanNode {
     }
 
     async fn next(&mut self) -> Result<bool> {
+        if self.hang_next {
+            std::future::pending::<()>().await;
+        }
+        if self.fail_next {
+            return Err(crate::error::QueryError::execution(
+                "the parent read failed",
+            ));
+        }
         if self.position >= self.docs.len() {
             return Ok(false);
         }
@@ -176,11 +242,21 @@ impl PlanNode for MockPlanNode {
     }
 
     async fn close(&mut self) -> Result<()> {
+        self.log("close");
         Ok(())
     }
 
     fn source(&self) -> Option<&dyn PlanNode> {
         None
+    }
+
+    fn set_parent_drain(&mut self, draining: bool) {
+        if draining {
+            self.parent_drains += 1;
+        } else {
+            self.parent_drains = self.parent_drains.saturating_sub(1);
+        }
+        self.log(&format!("set:{draining}"));
     }
 
     fn document_map(&self) -> &DocumentMapping {
@@ -481,6 +557,161 @@ fn debug_explain_wraps_grouped_child_in_group_and_pipe_nodes() {
                 "/typeIndexJoin/typeJoinMany/subType/selectTopNode/groupNode/selectNode/pipeNode"
             ),
             Some(&json!({ "mockPlan": {} }))
+        );
+    })
+    .unwrap()
+}
+
+/// A join that collects its parent IDs for an indexed child fetch over
+/// `parent_plan`.
+fn indexed_join(parent_plan: Box<dyn PlanNode>) -> TypeJoinMany {
+    let parent_collection = make_parent_collection();
+    let child_collection = make_child_collection();
+    let child_plan: Box<dyn PlanNode> =
+        Box::new(MockPlanNode::new(Vec::new(), make_child_mapping()));
+
+    let mut join_mapping = make_parent_mapping();
+    join_mapping.set_child_at(1, make_child_mapping());
+    let parent_side = JoinSide::new(
+        parent_collection.clone(),
+        parent_collection.field_by_name("posts").unwrap().clone(),
+        1,
+    )
+    .unwrap();
+    let child_side = JoinSide::new(
+        child_collection.clone(),
+        child_collection.field_by_name("author").unwrap().clone(),
+        2,
+    )
+    .unwrap();
+    let fetcher = Arc::new(IndexedMockFetcher {
+        docs: vec![make_child_storage_doc(
+            "bae-7b649bba-3168-5c05-827c-514c0f8d56fd",
+            "hello",
+            "user-1",
+        )],
+    });
+    TypeJoinMany::new(
+        parent_plan,
+        child_plan,
+        parent_side,
+        child_side,
+        join_mapping,
+    )
+    .unwrap()
+    .with_indexed_child_fetch(fetcher, "posts", "_authorID", "posts__authorID_ASC")
+}
+
+/// Collecting parent IDs for an indexed child fetch drains the parent plan
+/// with the drain marker set, so a routed scan below knows the read check above
+/// the join is not filling its page, and clears it once the drain is done.
+#[test]
+fn parent_drain_marks_the_parent_plan_and_clears_it_afterwards() {
+    workers::block_on(async {
+        let log = Arc::new(SegQueue::new());
+        let parent_plan: Box<dyn PlanNode> = Box::new(MockPlanNode::logging_drain(
+            vec![make_parent_doc("user-1"), make_parent_doc("user-3")],
+            make_parent_mapping(),
+            log.clone(),
+        ));
+        let mut join = indexed_join(parent_plan);
+
+        join.init().await.unwrap();
+
+        let log = logged(&log);
+        assert!(
+            log.starts_with(&[
+                "set:true".to_string(),
+                "init:true".to_string(),
+                "close".to_string(),
+                "set:false".to_string()
+            ]),
+            "the parent drain runs with the marker set and clears it: {log:?}"
+        );
+        assert_eq!(log.last().map(String::as_str), Some("init:false"));
+    })
+    .unwrap()
+}
+
+/// A join drained by an outer join keeps the marker set for the outer drain's
+/// whole run: the inner join's own drain must not clear it, or the parent scan
+/// below initialises with the read checks above bypassed and opens the index
+/// stream the drain must not use.
+#[test]
+fn a_nested_join_drain_keeps_the_marker_set_for_the_outer_drain() {
+    workers::block_on(async {
+        let log = Arc::new(SegQueue::new());
+        let parent_plan: Box<dyn PlanNode> = Box::new(MockPlanNode::logging_drain(
+            vec![make_parent_doc("user-1"), make_parent_doc("user-3")],
+            make_parent_mapping(),
+            log.clone(),
+        ));
+        let mut outer = indexed_join(Box::new(indexed_join(parent_plan)));
+
+        outer.init().await.unwrap();
+
+        let inits: Vec<String> = logged(&log)
+            .into_iter()
+            .filter(|event| event.starts_with("init:"))
+            .collect();
+        // The outer drain initialises the inner join twice (its own drain, then
+        // its real init), both under the outer marker. Only the outer join's
+        // real init, after its drain ended, sees the marker down.
+        assert_eq!(
+            inits,
+            ["init:true", "init:true", "init:true", "init:false"],
+            "every init during the outer drain sees the marker set"
+        );
+    })
+    .unwrap()
+}
+
+/// A failed drain closes the parent plan and clears the marker, so nothing the
+/// scan below does afterwards runs as if a drain were still going on.
+#[test]
+fn a_failed_parent_drain_closes_the_parent_and_clears_the_marker() {
+    workers::block_on(async {
+        let log = Arc::new(SegQueue::new());
+        let parent_plan: Box<dyn PlanNode> = Box::new(MockPlanNode::failing_drain(
+            vec![make_parent_doc("user-1")],
+            make_parent_mapping(),
+            log.clone(),
+        ));
+        let mut join = indexed_join(parent_plan);
+
+        assert!(join.init().await.is_err());
+
+        assert_eq!(
+            logged(&log),
+            ["set:true", "init:true", "close", "set:false"],
+            "the parent is closed and the marker cleared on the error path"
+        );
+    })
+    .unwrap()
+}
+
+/// A drain whose future is dropped mid-await (a query timeout) still takes the
+/// marker down, so a plan that outlives the future does not keep its scan in
+/// drain mode.
+#[test]
+fn a_cancelled_parent_drain_clears_the_marker() {
+    workers::block_on(async {
+        let log = Arc::new(SegQueue::new());
+        let parent_plan: Box<dyn PlanNode> = Box::new(MockPlanNode::hanging_drain(
+            vec![make_parent_doc("user-1")],
+            make_parent_mapping(),
+            log.clone(),
+        ));
+        let mut join = indexed_join(parent_plan);
+
+        // The first poll parks in the parent's pull; dropping the future is the
+        // cancellation.
+        assert!(futures::FutureExt::now_or_never(join.init()).is_none());
+
+        assert_eq!(
+            logged(&log),
+            ["set:true", "init:true", "set:false"],
+            "the marker is cleared though the drain never finished"
         );
     })
     .unwrap()

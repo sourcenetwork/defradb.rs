@@ -86,7 +86,7 @@ impl Session for Memory {
         )
         .await?;
         let left = "FROM Labels l LEFT JOIN Labels r ON l.bucket = r.bucket";
-        // The null fields fit on the wire without a second, wider projection buffer.
+        // Check column order and NULLs across a wide projection.
         let wide = format!("SELECT l.label, {}l.label {left}", "r.label,".repeat(6000));
         let page = sql(&mut client, &wide).await?;
         assert_eq!(page.rows.len(), 1);
@@ -96,12 +96,17 @@ impl Session for Memory {
         assert!(row[1..6001].iter().all(Option::is_none));
         assert_eq!(row[6001].as_deref(), Some("orphan"));
 
-        // Only one input field is fetched, but the grouping key occurs twice
-        // in memory while the first group is retained.
-        let grouped = format!(
-            "SELECT COUNT(*) {left} GROUP BY {}l.label",
-            "l.label,".repeat(3599)
-        );
+        // The lookup and retained keys overlap. At 24 bytes per entry,
+        // 2 × 1,500 entries need 72,000 bytes; 2 × 3,000 exceed 128 KiB.
+        let skipped_group = |width: usize| {
+            format!(
+                "SELECT COUNT(*) {left} GROUP BY {}l.label OFFSET 1",
+                "l.label,".repeat(width - 1)
+            )
+        };
+        let small = skipped_group(1500);
+        assert!(sql(&mut client, &small).await?.rows.is_empty());
+        let grouped = skipped_group(3000);
         assert_error(
             sql(&mut client, &grouped).await,
             &grouped,
@@ -119,6 +124,28 @@ impl Session for Memory {
             &format!("INSERT INTO Labels (bucket, label) VALUES {values}"),
         )
         .await?;
+
+        // Each value costs 72 KiB after escaping. The wire distinguishes
+        // per-request charging from a combined charge, not buffer lifetimes.
+        let quoted = "\"".repeat(36 * 1024);
+        let join = "SELECT l.label, r.label FROM Labels l JOIN Labels r ON l.bucket = r.bucket";
+        let query = format!(
+            "{join} WHERE l.label IN ('{quoted}', '{padding}0') \
+             AND r.label IN ('{quoted}', '{padding}1')"
+        );
+        assert_eq!(
+            sql(&mut client, &query).await?.rows,
+            [[Some(format!("{padding}0")), Some(format!("{padding}1"))]]
+        );
+        for side in ["l", "r"] {
+            let query = format!("{join} WHERE {side}.label IN ('{quoted}', '{quoted}')");
+            assert_error(
+                sql(&mut client, &query).await,
+                &query,
+                "54000",
+                "JOIN working memory limit exceeded",
+            );
+        }
 
         // The same fetched documents and index fit for a single row or group.
         // The full 24 x 24 product exceeds the budget in either encoder.

@@ -297,10 +297,6 @@ pub(crate) fn create_router_with_state_and_body_limits(
         // GraphQL endpoints
         .route("/graphql", post(handlers::graphql_transactional))
         .route("/graphql", get(handlers::graphql_get))
-        .route(
-            "/graphql/ws",
-            axum::routing::any(handlers::graphql_ws_handler),
-        )
         .route("/schema", get(handlers::schema))
         .route("/version", get(handlers::version))
         .route("/actions", get(handlers::actions::list_actions))

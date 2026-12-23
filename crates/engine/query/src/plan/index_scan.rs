@@ -18,7 +18,7 @@ use tracing::debug;
 use crate::doc_stream::DocStream;
 use crate::document::{document_to_plan_doc_with_status, documents_to_plan_docs, DocumentMapping};
 use crate::error::Result;
-use crate::fetcher::DocFetcher;
+use crate::fetcher::{DocFetcher, FieldProjection};
 use crate::mapper::Filter;
 use crate::planner::index_selection::{CursorSeek, IndexScanParams};
 use crate::planner::{Doc, ExecInfo, PlanNode};
@@ -60,6 +60,8 @@ pub struct IndexScanNode {
     index_fetches: u64,
     /// Execution statistics for explain execute mode
     exec_info: ExecInfo,
+    /// The fields this scan reads from a stored document, for every stream it opens.
+    projection: FieldProjection,
 }
 
 impl IndexScanNode {
@@ -71,6 +73,7 @@ impl IndexScanNode {
     ) -> Self {
         Self {
             collection,
+            projection: document_mapping.field_projection(),
             document_mapping,
             index_params,
             residual_filter: None,
@@ -87,6 +90,12 @@ impl IndexScanNode {
             index_fetches: 0,
             exec_info: ExecInfo::default(),
         }
+    }
+
+    /// `stream`, told which fields this scan reads so it decodes no others.
+    fn projected(&self, mut stream: Box<dyn DocStream>) -> Box<dyn DocStream> {
+        stream.set_projection(self.projection.clone());
+        stream
     }
 
     /// Set a residual filter for conditions not covered by the index.
@@ -164,7 +173,7 @@ impl PlanNode for IndexScanNode {
                     .stream_index_scan(&self.collection.name, &self.index_params, self.show_deleted)
                     .await?
                 {
-                    self.stream = Some(stream);
+                    self.stream = Some(self.projected(stream));
                     self.index_fetches = 0;
                     self.initialized = true;
                     return Ok(());
@@ -180,15 +189,14 @@ impl PlanNode for IndexScanNode {
 
                 let doc_ids = scan_result.doc_ids();
                 if let Some(short_ids) = scan_result.doc_short_ids() {
-                    self.stream = Some(
-                        fetcher
-                            .stream_by_doc_short_ids(
-                                &self.collection.name,
-                                short_ids,
-                                self.show_deleted,
-                            )
-                            .await?,
-                    );
+                    let stream = fetcher
+                        .stream_by_doc_short_ids(
+                            &self.collection.name,
+                            short_ids,
+                            self.show_deleted,
+                        )
+                        .await?;
+                    self.stream = Some(self.projected(stream));
                 } else if !doc_ids.is_empty() {
                     // Fetch the actual documents by their IDs
                     let result = fetcher.get_by_ids(&self.collection.name, doc_ids).await?;
@@ -282,6 +290,13 @@ impl PlanNode for IndexScanNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        // `current_doc` is this row alone: a stream pull moves the document in,
+        // and the pre-loaded path copies it out of the vector, which it keeps
+        // for a re-init (a join re-scans its child per parent).
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
