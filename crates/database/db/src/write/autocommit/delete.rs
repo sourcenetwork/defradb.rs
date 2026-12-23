@@ -304,6 +304,7 @@ impl AutoCommitMutator {
                 ))
             })?;
             let index_manager = index_manager
+                .over_collection(&collection)
                 .with_vector_caches(self.db.vector_codes())
                 .with_drains(Some(&self.db.owed.requests));
             let existed = collection
@@ -328,12 +329,13 @@ impl AutoCommitMutator {
                 &blockstore,
                 &headstore,
                 &doc_id_string,
-                doc_short_id,
+                crate::block::builder::DocRef::new(collection.resolved_root_id(), doc_short_id),
                 collection.version_id(),
                 attempt.context.signing(),
                 attempt.context.batch_session(),
                 attempt.prepared_inputs.as_ref(),
                 Some(heads.into_owned()),
+                Some(&self.db.owed.requests),
             )
             .await
             .map_err(|error| error.into_query_error_in("failed to write delete block"))?;
@@ -541,6 +543,7 @@ impl AutoCommitMutator {
                 query::error::QueryError::execution(format!("failed to create index manager: {e}"))
             })?;
             let index_manager = index_manager
+                .over_collection(&collection)
                 .with_vector_caches(self.db.vector_codes())
                 .with_drains(Some(&self.db.owed.requests));
             let mut results = Vec::with_capacity(attempt.doc_ids.len());
@@ -579,12 +582,13 @@ impl AutoCommitMutator {
                     &blockstore,
                     &headstore,
                     &canonical_id.to_string(),
-                    doc_short_id,
+                    crate::block::builder::DocRef::new(collection.resolved_root_id(), doc_short_id),
                     collection.version_id(),
                     attempt.context.signing(),
                     attempt.context.batch_session(),
                     attempt.prepared_inputs.as_ref(),
                     Some(heads.into_owned()),
+                    Some(&self.db.owed.requests),
                 )
                 .await
                 .map_err(|error| error.into_query_error_in("failed to write delete block"))?;

@@ -4,7 +4,7 @@
 //! bounds returned keys and empty probes, including across IN and OR branches.
 
 use query::planner::index_selection::IndexScanType;
-use storage::corekv::{MaybeSend, Reader};
+use storage::corekv::Reader;
 use storage::index::IndexIterator;
 
 use crate::error::Result;
@@ -14,15 +14,12 @@ use crate::index::manager::IndexRead;
 ///
 /// Unfinished or unsupported scans report `cap`. Empty probes consume budget
 /// too, so long IN lists cannot hide unbounded work behind zero matched entries.
-pub(crate) async fn count_index_scan<R>(
+pub(crate) async fn count_index_scan(
     index: &IndexRead<'_>,
-    reader: &R,
+    reader: &dyn Reader,
     scan: &IndexScanType,
     cap: usize,
-) -> Result<usize>
-where
-    R: Reader + MaybeSend,
-{
+) -> Result<usize> {
     let mut remaining = cap;
     let count = count_scan(index, reader, scan, &mut remaining).await?;
     // An exhausted work budget is not evidence that the scan is small.
@@ -30,15 +27,12 @@ where
 }
 
 /// Share a work budget across all probes, including empty IN/OR branches.
-async fn count_scan<R>(
+async fn count_scan(
     index: &IndexRead<'_>,
-    reader: &R,
+    reader: &dyn Reader,
     scan: &IndexScanType,
     remaining: &mut usize,
-) -> Result<Option<usize>>
-where
-    R: Reader + MaybeSend,
-{
+) -> Result<Option<usize>> {
     if *remaining == 0 {
         return Ok(None);
     }

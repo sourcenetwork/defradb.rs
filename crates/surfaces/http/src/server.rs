@@ -1,7 +1,10 @@
 //! HTTP server configuration and startup.
 
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::extract::DefaultBodyLimit;
@@ -29,13 +32,6 @@ use crate::router::{
     NodeAcpOperations, P2POperations, PurgeOperations,
 };
 
-/// Default cap on an inline backup import body (100 MiB).
-///
-/// Replaces a hardcoded check that used to live in the import handler, where
-/// it silently overrode the flag: `0` did not mean unlimited, and a larger
-/// flag value could not raise the bound.
-pub const DEFAULT_MAX_BACKUP_SIZE: u64 = 100 * 1024 * 1024;
-
 /// Default server-side bound on waiting for a transaction commit: disabled.
 pub const DEFAULT_COMMIT_TIMEOUT_MS: u64 = 0;
 
@@ -51,17 +47,19 @@ pub struct ServerConfig {
     pub max_body_size: u64,
     /// Max schema request body size in bytes (0 = unlimited).
     pub max_schema_size: u64,
-    /// Max backup import body size in bytes (0 = unlimited).
+    /// Max bytes a backup import may upload (0 = unlimited, the default).
     ///
-    /// Defaults to 100 MiB rather than 0. Unlike Go, whose import reads from a
-    /// server-side filepath and has no request body to bound
-    /// (`http/handler_store.go:38-51`), ours uploads the backup inline, so this
-    /// is the only thing standing between an import and unbounded buffering.
+    /// The import streams its file, so no request body limit applies to it;
+    /// this counts its bytes instead (`defra.backup.car.import.size`). An
+    /// upload that declares a larger length is refused before a byte is
+    /// read; one that does not is stopped once it passes the cap.
     pub max_backup_size: u64,
     /// Disable signing of commits, even when a node identity is configured.
     /// Mirrors Go's `datastore.nosigning` (`cli/start.go:194`).
     pub no_signing: bool,
-    /// Request timeout in seconds (0 = no timeout).
+    /// Request timeout in seconds (0 = no timeout). A backup export or
+    /// import is not bound by it as a whole; an import's upload is refused
+    /// when it sends nothing for this long.
     pub request_timeout: u64,
     /// Bound on waiting for an explicit transaction commit in milliseconds
     /// (0 = no bound). A commit still running when the bound passes keeps
@@ -81,7 +79,7 @@ impl Default for ServerConfig {
             allowed_origins: Vec::new(),
             max_body_size: 0,
             max_schema_size: 0,
-            max_backup_size: DEFAULT_MAX_BACKUP_SIZE,
+            max_backup_size: 0,
             no_signing: false,
             request_timeout: 300,
             commit_timeout_ms: DEFAULT_COMMIT_TIMEOUT_MS,
@@ -110,6 +108,94 @@ fn is_commit_request(request: &axum::extract::Request) -> bool {
             ["", "tx", _]
         )
     })
+}
+
+/// Whether `path` is a backup route, export or import, under any API prefix,
+/// with or without a trailing slash: each streams a whole file, as its
+/// response or as its request.
+fn streams_a_backup(path: &str) -> bool {
+    crate::go_paths::API_PREFIXES.iter().any(|prefix| {
+        path.strip_prefix(prefix).is_some_and(|rest| {
+            matches!(
+                rest.trim_end_matches('/'),
+                "/backup/export" | "/backup/import"
+            )
+        })
+    })
+}
+
+/// A store backup's create or purge, which takes as long as the store and
+/// the backup directory call for (`defra.backup.store.create`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StoreBackupRun {
+    /// `POST /storage/backups`, which reads no body.
+    Create,
+    /// `POST /storage/backups/purge`, whose body names how many to keep.
+    Purge,
+}
+
+/// The store backup `request` runs, under any API prefix, with or without a
+/// trailing slash; `None` for any other request.
+fn runs_a_store_backup(request: &axum::extract::Request) -> Option<StoreBackupRun> {
+    if request.method() != axum::http::Method::POST {
+        return None;
+    }
+    let path = request.uri().path();
+    crate::go_paths::API_PREFIXES.iter().find_map(|prefix| {
+        match path.strip_prefix(prefix)?.trim_end_matches('/') {
+            "/storage/backups" => Some(StoreBackupRun::Create),
+            "/storage/backups/purge" => Some(StoreBackupRun::Purge),
+            _ => None,
+        }
+    })
+}
+
+/// The most bytes a purge's body may hold, `{"keep": <n>}` with room to
+/// spare: a larger one is refused before it is read whole, ahead of
+/// authentication.
+const PURGE_BODY_CAP: usize = 1024;
+
+/// The whole of `body`, refused as too large past `cap` bytes, or as a bad
+/// request when it breaks off.
+async fn buffered(
+    body: axum::body::Body,
+    cap: usize,
+) -> std::result::Result<axum::body::Bytes, StatusCode> {
+    use futures::StreamExt;
+
+    let mut chunks = body.into_data_stream();
+    let mut whole = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
+        if chunk.len() > cap - whole.len() {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        whole.extend_from_slice(&chunk);
+    }
+    Ok(whole.into())
+}
+
+/// A request's task, stopped when its waiter goes away before it finished if
+/// `abort` is set.
+struct AbortIfLeft<T> {
+    task: Pin<Box<edge::Task<T>>>,
+    abort: bool,
+}
+
+impl<T> Future for AbortIfLeft<T> {
+    type Output = edge::Result<T>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.get_mut().task.as_mut().poll(cx)
+    }
+}
+
+impl<T> Drop for AbortIfLeft<T> {
+    fn drop(&mut self) {
+        if self.abort && !self.task.is_finished() {
+            self.task.abort();
+        }
+    }
 }
 
 /// HTTP server for DefraDB.
@@ -342,9 +428,7 @@ impl Server {
 
     /// Set event bus for GraphQL subscriptions.
     ///
-    /// When an event bus is configured, the server enables WebSocket
-    /// subscriptions at `/api/v0/graphql/ws`. Without an event bus,
-    /// subscription requests will receive an error.
+    /// Subscription requests answer with an error when no event bus is set.
     pub fn with_event_bus_arc(mut self, bus: Arc<dyn events::Bus>) -> Self {
         self.event_bus = Some(bus);
         self
@@ -462,7 +546,12 @@ impl Server {
         let state_for_middleware = state.clone();
         let limits = BodyLimits {
             schema: self.route_body_limit(self.config.max_schema_size),
-            backup_import: self.route_body_limit(self.config.max_backup_size),
+            backup_import: crate::handlers::backup::ImportLimits {
+                size: (self.config.max_backup_size > 0).then_some(self.config.max_backup_size),
+                idle: (self.config.request_timeout > 0)
+                    .then(|| Duration::from_secs(self.config.request_timeout)),
+                full_export: (self.config.max_body_size > 0).then_some(self.config.max_body_size),
+            },
         };
         let mut router = create_router_with_state_and_body_limits(state, limits);
 
@@ -501,7 +590,10 @@ impl Server {
         // deadline of its own and inside the request timeout: a client that
         // goes away mid-request, or a request that times out, drops only its
         // wait, while the handler, and the pool work it started, run to their
-        // end inside the drain. Accepted connections outlive the accept loop.
+        // end inside the drain. The backup export, which commits nothing, is
+        // the exception: a client that goes away stops its handler, and the
+        // export with it at its next document. Accepted connections outlive
+        // the accept loop.
         let edge = self.edge.clone();
         let admitted = axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
@@ -509,7 +601,11 @@ impl Server {
                 // runs has no commit to describe. A GraphQL GET runs no
                 // mutation (`defra.http.graphql_get_read_only`).
                 let commits = !request.method().is_safe();
-                let handled = edge.spawn(next.run(request)).within(Duration::MAX);
+                let abort_if_left = streams_a_backup(request.uri().path());
+                let handled = AbortIfLeft {
+                    task: Box::pin(edge.spawn(next.run(request)).within(Duration::MAX)),
+                    abort: abort_if_left,
+                };
                 async move {
                     match handled.await {
                         Ok(response) => response,
@@ -590,17 +686,59 @@ impl Server {
             ));
         }
 
-        // Apply request timeout (0 = no timeout)
-        if self.config.request_timeout > 0 {
-            let limit = Duration::from_secs(self.config.request_timeout);
-            router = router.layer(axum::middleware::from_fn(
-                move |request: axum::extract::Request, next: axum::middleware::Next| async move {
-                    nuclei::time::timeout(limit, next.run(request))
-                        .await
-                        .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response())
-                },
-            ));
-        }
+        // Apply request timeout (0 = no timeout). A backup export answers
+        // once its documents are checked, which grows with the node, and then
+        // streams for as long as the file takes; a backup import reads its
+        // file for as long as the upload takes. No whole-request limit fits
+        // either, so their routes are left out; an import's handler bounds
+        // the wait for each piece of its upload by the same limit instead.
+        // A store backup's create and purge are left out too: they copy and
+        // delete for as long as the store and the
+        // backup directory call for. A create reads no body, so none is read
+        // for it. A purge's small body is read here, ahead of authentication
+        // and before the request takes a concurrency slot, timeout or none:
+        // it holds at most `PURGE_BODY_CAP` bytes (less when `max_body_size`
+        // says so), and must arrive within the timeout when there is one.
+        let limit = (self.config.request_timeout > 0)
+            .then(|| Duration::from_secs(self.config.request_timeout));
+        let cap = match self.config.max_body_size {
+            0 => PURGE_BODY_CAP,
+            size => usize::try_from(size).map_or(PURGE_BODY_CAP, |size| size.min(PURGE_BODY_CAP)),
+        };
+        router = router.layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| async move {
+                let run = runs_a_store_backup(&request);
+                if run == Some(StoreBackupRun::Purge) {
+                    let (parts, body) = request.into_parts();
+                    let read = buffered(body, cap);
+                    let body = match limit {
+                        Some(limit) => match nuclei::time::timeout(limit, read).await {
+                            Ok(body) => body,
+                            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+                        },
+                        None => read.await,
+                    };
+                    let body = match body {
+                        Ok(body) => body,
+                        Err(status) => return status.into_response(),
+                    };
+                    return next
+                        .run(axum::extract::Request::from_parts(
+                            parts,
+                            axum::body::Body::from(body),
+                        ))
+                        .await;
+                }
+                match limit {
+                    Some(limit) if run.is_none() && !streams_a_backup(request.uri().path()) => {
+                        nuclei::time::timeout(limit, next.run(request))
+                            .await
+                            .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response())
+                    }
+                    _ => next.run(request).await,
+                }
+            },
+        ));
 
         router = router.layer(TraceLayer::new_for_http()).layer(cors);
 

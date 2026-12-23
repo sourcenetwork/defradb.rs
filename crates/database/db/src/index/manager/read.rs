@@ -7,7 +7,7 @@ use datastore::NamespaceView;
 use document::NormalValue;
 use lens::TransformStore;
 use schema::IndexDescription;
-use storage::corekv::{MaybeSend, Reader};
+use storage::corekv::Reader;
 use storage::index::{
     Bound, ExactMatchIterator, IndexIterator, IndexOverlay, OverlayReader, RangeIterator,
 };
@@ -62,14 +62,20 @@ impl IndexManager {
             let record = index_position_key(self.collection_short_id, desc.id, doc);
             // It only says which stored keys to hide at this snapshot, so a
             // drain that moves it later is no conflict.
-            hidden.extend(Self::recorded(
-                &Frame::new(&prefix, doc),
-                datastore.get_parts(&record, &[]).await?.as_deref(),
-            )?);
+            let frame = Frame::new(&prefix, doc);
+            let recorded =
+                frame.recorded(datastore.get_parts(&record, &[]).await?.as_deref(), desc)?;
             if let Some(live) = live_docs.get(doc).await? {
-                let values = self.extract_index_values(&live, desc, collection.schema())?;
-                added.extend(Self::entry_keys(index, doc, &values)?);
+                added.extend(self.live_entry_keys(
+                    index,
+                    doc,
+                    &live,
+                    collection.schema(),
+                    &frame,
+                    &recorded,
+                )?);
             }
+            hidden.extend(recorded);
         }
         Ok(Some(IndexRead {
             index,
@@ -97,10 +103,11 @@ impl IndexRead<'_> {
         self.index
     }
 
-    pub async fn get<R>(&self, txn: &R, values: &[NormalValue]) -> Result<ExactMatchIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    pub async fn get(
+        &self,
+        txn: &dyn Reader,
+        values: &[NormalValue],
+    ) -> Result<ExactMatchIterator> {
         match &self.overlay {
             Some(overlay) => {
                 self.index
@@ -119,24 +126,18 @@ impl IndexRead<'_> {
     /// the bytes it reads past are the next fields, not a short ID. Such a
     /// match is a prefix match — a lookup by a chunk's source ID covers the
     /// hash and source CID that follow it.
-    pub async fn get_matching<R>(
+    pub async fn get_matching(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         values: &[NormalValue],
-    ) -> Result<Box<dyn IndexIterator>>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> Result<Box<dyn IndexIterator>> {
         if values.len() < self.description().fields.len() {
             return Ok(Box::new(self.scan_prefix(txn, values, false).await?));
         }
         Ok(Box::new(self.get(txn, values).await?))
     }
 
-    pub async fn scan<R>(&self, txn: &R, reverse: bool) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    pub async fn scan(&self, txn: &dyn Reader, reverse: bool) -> Result<RangeIterator> {
         match &self.overlay {
             Some(overlay) => {
                 self.index
@@ -147,15 +148,12 @@ impl IndexRead<'_> {
         }
     }
 
-    pub async fn scan_prefix<R>(
+    pub async fn scan_prefix(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
         reverse: bool,
-    ) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> Result<RangeIterator> {
         match &self.overlay {
             Some(overlay) => {
                 self.index
@@ -166,17 +164,14 @@ impl IndexRead<'_> {
         }
     }
 
-    pub async fn scan_range<R>(
+    pub async fn scan_range(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
         lower: Bound,
         upper: Bound,
         reverse: bool,
-    ) -> Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> Result<RangeIterator> {
         match &self.overlay {
             Some(overlay) => {
                 self.index

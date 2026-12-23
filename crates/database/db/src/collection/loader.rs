@@ -132,15 +132,24 @@ pub(crate) fn same_schema(left: &CollectionVersion, right: &CollectionVersion) -
 /// mapping, definition, and action statuses are all read through this snapshot:
 /// the reads of the name and the definition are what a definition change
 /// committed by another transaction conflicts with.
+///
+/// `lens_staged` is whether the transaction has changed definitions of its own
+/// that the reuse of `expected` cannot show, a lens among them.
 pub(crate) async fn load_collection_for_write_attempt(
     systemstore: &NamespaceView,
     name: &str,
     expected: &Collection,
+    lens_staged: bool,
 ) -> crate::error::Result<Collection> {
     let collection = load_collection_from_systemstore_impl(systemstore, name, Some(expected))
         .await
         .map_err(|error| crate::error::Error::Other(error.to_string()))?
         .ok_or_else(|| crate::error::Error::CollectionNotFound(name.to_string()))?;
+    let collection = if lens_staged {
+        with_fresh_lens(systemstore, collection).await
+    } else {
+        collection
+    };
     if collection.version_id() != expected.version_id() {
         return Err(crate::error::Error::CollectionNotFound(name.to_string()));
     }
@@ -153,6 +162,21 @@ pub(crate) async fn load_collection_for_write_attempt(
         )));
     }
     Ok(collection)
+}
+
+/// `collection` with its lens reading taken again from the stored versions.
+///
+/// A handle reused from the cache keeps the reading it was published with.
+/// A lens that joined an earlier version in this transaction since leaves the
+/// bytes of the handle's own version as they were, so a reuse cannot show it.
+/// Only a collection with a `CodesOnly` index acts on the reading, and "yes" is
+/// never taken back.
+async fn with_fresh_lens(systemstore: &NamespaceView, collection: Collection) -> Collection {
+    if !collection.lens_reading_may_be_stale() {
+        return collection;
+    }
+    let lensed = crate::collection::lens_in_history(systemstore, collection.schema()).await;
+    collection.with_lens_in_history(lensed)
 }
 
 /// Load a collection from the systemstore by name.
@@ -440,11 +464,11 @@ async fn load_collection_by_version_id(
                     ))
                 })?;
 
-            Ok(Some(Collection::with_index_actions(
-                schema,
-                &statuses,
-                systemstore.crdts().clone(),
-            )))
+            let lensed = crate::collection::lens_in_history(systemstore, &schema).await;
+            Ok(Some(
+                Collection::with_index_actions(schema, &statuses, systemstore.crdts().clone())
+                    .with_lens_in_history(lensed),
+            ))
         }
         None => {
             warn!(
@@ -525,6 +549,14 @@ pub(crate) async fn query_collection(
     let collection =
         load_collection_from_systemstore_impl(systemstore, collection_name, shared.as_ref())
             .await?;
+    let collection = match collection {
+        Some(collection)
+            if collection.lens_reading_may_be_stale() && txn.has_staged_definitions() =>
+        {
+            Some(with_fresh_lens(systemstore, collection).await)
+        }
+        other => other,
+    };
     if let Some(collection) = &collection {
         // Under the name this lookup was for, never the definition's own:
         // a placeholder rename leaves them different, and caching under the
@@ -558,6 +590,28 @@ pub(crate) async fn get_collection_with_index_manager_query(
     let (collection, datastore, systemstore) =
         get_collection_with_lazy_load_query(txn, collection_name).await?;
 
+    // Mutation turns can pin a query schema, whose index list omits
+    // unfinished builds. Resolve the pinned version, not the active name,
+    // before deciding which indexes this write must maintain.
+    let collection = if txn.pinned_collection(collection_name).is_some() {
+        let schema = crate::definition::loader::get_collection_by_version_id(
+            &systemstore,
+            collection.version_id(),
+        )
+        .await
+        .map_err(|error| crate::error::storage_query_error(error, "load pinned collection"))?
+        .ok_or_else(|| {
+            query_exec_error(crate::Error::CollectionNotFound(collection_name.to_owned()))
+        })?;
+        Collection::load_index_actions(schema, &systemstore)
+            .await
+            .map_err(|error| {
+                crate::error::storage_query_error(error, "load pinned index actions")
+            })?
+    } else {
+        collection
+    };
+
     // Create an IndexManager from the collection schema, sharing the
     // database's DiskANN quantizers so a write does not rebuild one.
     let short_id = collection.resolved_root_id();
@@ -573,6 +627,7 @@ pub(crate) async fn get_collection_with_index_manager_query(
             collection_name, e
         ))
     })?
+    .over_collection(&collection)
     .with_vector_caches(txn.vector_codes())
     .with_drains(txn.owed_requests());
 
@@ -640,6 +695,265 @@ mod tests {
         assert!(same_schema_except_indexes(expected.schema(), &schema));
     }
 
+    /// The question whether a lens is in a collection's history is only asked
+    /// for one whose index sets `CodesOnly`: loading any other collection reads
+    /// no version history.
+    #[test]
+    fn only_a_collection_with_a_codes_only_index_reads_its_lens_history() {
+        workers::block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Arc::new(
+                crate::DB::new(storage::RegolithStore::open(dir.path()).unwrap()).unwrap(),
+            );
+            db.add_collection(
+                &defra_core::RequestContext::ambient(),
+                r#"type Plain {
+                    embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 8, diskann: {}})
+                }
+                type Codes {
+                    embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 8, diskann: {codesOnly: true}})
+                }"#,
+            )
+            .await
+            .unwrap();
+            db.close().await.unwrap();
+            drop(db);
+
+            let db = Arc::new(
+                crate::DB::new(storage::RegolithStore::open(dir.path()).unwrap()).unwrap(),
+            );
+            db.load_collections().await.unwrap();
+            let plain = db.get_collection("Plain").unwrap().unwrap();
+            let codes = db.get_collection("Codes").unwrap().unwrap();
+            assert!(
+                !plain.stored_values_are_indexed() && !plain.lens_reading_may_be_stale(),
+                "a collection with no CodesOnly index was asked about its history"
+            );
+            assert!(
+                codes.stored_values_are_indexed(),
+                "a CodesOnly collection's history was read"
+            );
+        })
+        .unwrap()
+    }
+
+    /// A version history that cannot be read does not stop the collection
+    /// loading, and does not disable reading its nodes' vectors from the
+    /// documents: it is taken to hold a lens, so a writer keeps vectors in the
+    /// nodes it writes, and a node written without one is still filled in.
+    #[test]
+    fn an_unreadable_version_history_is_a_lens_and_documents_are_still_read() {
+        workers::block_on(async {
+            let (db, stale, _) = stale_handle_and_lens().await;
+            let first = {
+                let txn = db.new_txn(true).await.unwrap();
+                let systemstore = txn.systemstore().unwrap();
+                let versions = crate::definition::loader::get_collections_by_collection_id_known(
+                    &systemstore,
+                    &stale.schema().collection_id,
+                    None,
+                )
+                .await
+                .unwrap();
+                drop(systemstore);
+                txn.force_discard().unwrap();
+                versions
+                    .into_iter()
+                    .find(|version| version.previous_version.is_none())
+                    .expect("the first version")
+                    .version_id
+            };
+            let txn = db.new_txn(false).await.unwrap();
+            txn.systemstore()
+                .unwrap()
+                .set(
+                    &storage::corekv::Key::bytes(&super::CollectionKey::new(&first)),
+                    b"not a definition",
+                )
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+
+            let txn = db.new_txn(true).await.unwrap();
+            let systemstore = txn.systemstore().unwrap();
+            let lensed = crate::collection::lens_in_history(&systemstore, stale.schema()).await;
+            let loaded = Collection::load_index_actions(stale.schema().clone(), &systemstore).await;
+            drop(systemstore);
+            txn.force_discard().unwrap();
+            assert_eq!(lensed, Some(true));
+            let loaded = loaded.expect("an unreadable history does not fail the load");
+            assert!(!loaded.stored_values_are_indexed());
+            let index = loaded.schema().indexes.first().unwrap();
+            assert!(
+                crate::index::vector::documents::VectorField::on(&loaded, index).is_some(),
+                "the documents are still where a node with no vector reads it from"
+            );
+        })
+        .unwrap()
+    }
+
+    /// A database of a DiskANN collection with three versions, a handle read
+    /// at the third, and the lens from the first to the second, not yet set.
+    async fn stale_handle_and_lens() -> (Arc<crate::DB>, Collection, lens::LensConfig) {
+        let db = Arc::new(crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap());
+        let context = defra_core::RequestContext::ambient();
+        db.add_collection(
+            &context,
+            r#"type Embeddings {
+                embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 8, diskann: {metric: COSINE, codesOnly: true}})
+            }"#,
+        )
+        .await
+        .unwrap();
+        let first = db
+            .get_collection("Embeddings")
+            .unwrap()
+            .unwrap()
+            .version_id()
+            .to_string();
+        for field in ["a", "b"] {
+            db.patch_collection(
+                &context,
+                &format!(
+                    r#"[{{"op":"add","path":"/Embeddings/Fields/-","value":{{"Name":"{field}","Kind":"Int"}}}}]"#
+                ),
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let stale = db.get_collection("Embeddings").unwrap().unwrap();
+        assert!(stale.stored_values_are_indexed());
+        let txn = db.new_txn(true).await.unwrap();
+        let systemstore = txn.systemstore().unwrap();
+        let versions = crate::definition::loader::get_collections_by_collection_id_known(
+            &systemstore,
+            &stale.schema().collection_id,
+            None,
+        )
+        .await
+        .unwrap();
+        drop(systemstore);
+        txn.force_discard().unwrap();
+        let second = versions
+            .into_iter()
+            .find(|version| {
+                version
+                    .previous_version
+                    .as_ref()
+                    .is_some_and(|source| source.source_collection_id == first)
+            })
+            .expect("the version after the first")
+            .version_id;
+        let config = lens::LensConfig::new(
+            &first,
+            &second,
+            lens::LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
+        );
+        (db, stale, config)
+    }
+
+    /// A lens that committed on an earlier version since a write attempt's
+    /// handle was read reaches the attempt through the database's handle.
+    #[test]
+    fn a_write_attempt_over_a_stale_handle_reads_a_committed_lens() {
+        workers::block_on(async {
+            let (db, stale, config) = stale_handle_and_lens().await;
+            db.set_migration(config, None).await.unwrap();
+
+            let txn = db.new_txn(false).await.unwrap();
+            let reloaded = txn
+                .load_collection_for_write_attempt("Embeddings", &stale)
+                .await
+                .unwrap();
+            assert!(
+                !reloaded.stored_values_are_indexed(),
+                "the attempt kept a reading taken before the lens"
+            );
+            txn.force_discard().unwrap();
+        })
+        .unwrap()
+    }
+
+    /// A lens a caller stages with `set_migration_in_txn` and commits itself
+    /// reaches the committed collections' flag too, as `set_migration`'s does,
+    /// or a trained CodesOnly index would go on writing nodes without a vector
+    /// for a collection whose history now holds a lens.
+    #[test]
+    fn a_lens_a_caller_stages_in_a_transaction_and_commits_is_noted_on_the_cache() {
+        workers::block_on(async {
+            let (db, stale, config) = stale_handle_and_lens().await;
+            let txn = db.new_txn(false).await.unwrap();
+            db.set_migration_in_txn(&txn, config, None).await.unwrap();
+            txn.commit().await.unwrap();
+
+            let txn = db.new_txn(false).await.unwrap();
+            let reloaded = txn
+                .load_collection_for_write_attempt("Embeddings", &stale)
+                .await
+                .unwrap();
+            assert!(
+                !reloaded.stored_values_are_indexed(),
+                "the attempt kept a reading taken before a committed lens"
+            );
+            txn.force_discard().unwrap();
+        })
+        .unwrap()
+    }
+
+    /// A lens the transaction itself configured on an earlier version is on no
+    /// cached handle yet, so the attempt reads it from the stored versions.
+    #[test]
+    fn a_write_attempt_over_a_stale_handle_reads_its_transactions_lens() {
+        workers::block_on(async {
+            let (db, stale, config) = stale_handle_and_lens().await;
+            let mut txn = db.new_txn(false).await.unwrap();
+            txn.make_explicit();
+            db.set_migration_in_txn(&txn, config, None).await.unwrap();
+
+            let reloaded = txn
+                .load_collection_for_write_attempt("Embeddings", &stale)
+                .await
+                .unwrap();
+            assert!(
+                !reloaded.stored_values_are_indexed(),
+                "the attempt kept a reading taken before the transaction's lens"
+            );
+            txn.force_discard().unwrap();
+        })
+        .unwrap()
+    }
+
+    /// A handle the transaction cached before it configured a lens is not the
+    /// one its next lookup answers.
+    #[test]
+    fn a_lens_a_transaction_configures_drops_the_handles_it_cached() {
+        workers::block_on(async {
+            let (db, stale, config) = stale_handle_and_lens().await;
+            let mut txn = db.new_txn(false).await.unwrap();
+            txn.make_explicit();
+            let cached = txn
+                .load_collection_for_write_attempt("Embeddings", &stale)
+                .await
+                .unwrap();
+            assert!(cached.stored_values_are_indexed());
+            db.set_migration_in_txn(&txn, config, None).await.unwrap();
+
+            let systemstore = txn.systemstore().unwrap();
+            let looked_up = super::query_collection(&txn, &systemstore, "Embeddings")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                !looked_up.stored_values_are_indexed(),
+                "the lookup answered the handle cached before the lens"
+            );
+            drop(systemstore);
+            txn.force_discard().unwrap();
+        })
+        .unwrap()
+    }
+
     /// An explicit transaction's writes load their index manager here, so it
     /// must share the database's DiskANN quantizers as autocommit writes do.
     #[test]
@@ -649,7 +963,7 @@ mod tests {
             db.add_collection(
                 &defra_core::RequestContext::ambient(),
                 r#"type Embeddings {
-                    embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 8, diskann: {metric: COSINE}})
+                    embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 8, diskann: {metric: COSINE, codesOnly: true}})
                 }"#,
             )
             .await

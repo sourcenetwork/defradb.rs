@@ -18,9 +18,7 @@ mod select;
 pub(crate) use select::{select, selector_access_targets};
 mod truncate;
 pub(crate) mod version;
-pub(crate) use version::{
-    registered_collection_names, registered_name_for_collection, DeletedVersion,
-};
+pub(crate) use version::{registered_collection_names, registered_name_for_collection};
 
 use crate::collection::name::CollectionName;
 use crate::collection::snapshot::CollectionSnapshot;
@@ -98,6 +96,7 @@ impl crate::database::DB {
         let mut schemas: rapidhash::RapidHashMap<String, CollectionVersion> =
             rapidhash::RapidHashMap::new();
         let mut index_actions = rapidhash::RapidHashMap::new();
+        let mut lensed = rapidhash::RapidHashMap::new();
 
         // Block ensures systemstore reference is dropped before discard
         {
@@ -220,6 +219,10 @@ impl crate::database::DB {
                     crate::collection::IndexStatuses::load(&systemstore, &schema.collection_id)
                         .await?,
                 );
+                lensed.insert(
+                    schema.collection_id.clone(),
+                    crate::collection::lens_in_history(&systemstore, schema).await,
+                );
             }
         }
 
@@ -246,9 +249,11 @@ impl crate::database::DB {
                         .get(&schema.collection_id)
                         .cloned()
                         .unwrap_or_default();
+                    let lensed = lensed.get(&schema.collection_id).copied().flatten();
                     (
                         name,
-                        Collection::with_index_actions(schema, &actions, self.crdts().clone()),
+                        Collection::with_index_actions(schema, &actions, self.crdts().clone())
+                            .with_lens_in_history(lensed),
                     )
                 })
                 .collect();

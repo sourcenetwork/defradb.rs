@@ -187,8 +187,7 @@ where
         } else {
             codec::encode_record(record)
         };
-        self.store_mut()
-            .put_aux(codec::GRAPH, &codec::graph_key(id, cluster), &bytes)
+        self.stage_put(codec::GRAPH, &codec::graph_key(id, cluster), &bytes)
             .await
     }
 
@@ -245,7 +244,7 @@ where
             return Ok(());
         };
         self.store()
-            .iterate_aux_while(codec::CODE, b"", |key: &[u8], value: &[u8]| {
+            .iterate_aux_while(codec::CODE, b"", &mut |key: &[u8], value: &[u8]| {
                 let (code, cluster) = codec::decode_code(value, m)?;
                 reload.insert(codec::id_from_key(key)?, code, cluster)
             })
@@ -288,7 +287,7 @@ where
         }
         let mut size = 0;
         self.store()
-            .iterate_aux(codec::GRAPH, &tag.to_be_bytes(), |key, _| {
+            .iterate_aux(codec::GRAPH, &tag.to_be_bytes(), &mut |key, _| {
                 size += usize::from(key.len() == 12);
                 Ok(())
             })
@@ -320,13 +319,12 @@ where
         code: &[u8],
         cluster: Option<u32>,
     ) -> Result<()> {
-        self.store_mut()
-            .put_aux(
-                codec::CODE,
-                &codec::record_key(id),
-                &codec::encode_code(code, cluster),
-            )
-            .await
+        self.stage_put(
+            codec::CODE,
+            &codec::record_key(id),
+            &codec::encode_code(code, cluster),
+        )
+        .await
     }
 }
 

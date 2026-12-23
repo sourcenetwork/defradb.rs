@@ -108,8 +108,8 @@ fn acp_only_config_loads_every_other_section_from_defaults() {
     assert_eq!(loaded.acp.remote_address, "acct");
     assert_eq!(loaded.acp.node_enable, defaults.acp.node_enable);
     let without_acp = |config: &Config| {
-        let mut value = serde_yaml::to_value(config).unwrap();
-        value.as_mapping_mut().unwrap().remove("acp");
+        let mut value = serde_json::to_value(config).unwrap();
+        value.as_object_mut().unwrap().remove("acp");
         value
     };
     assert_eq!(without_acp(&loaded), without_acp(&defaults));
@@ -210,8 +210,8 @@ fn go_only_keys_and_badger_are_ignored() {
          datastore:\n  badger:\n    valuelogfilesize: 1073741824\n",
     );
     assert_eq!(
-        serde_yaml::to_value(&config).unwrap(),
-        serde_yaml::to_value(&sections_only).unwrap()
+        serde_json::to_value(&config).unwrap(),
+        serde_json::to_value(&sections_only).unwrap()
     );
 }
 
@@ -231,12 +231,12 @@ fn a_rust_written_config_loads_unchanged() {
     written.telemetry_disabled = true;
     let loaded = load_dir(root.path(), &[]);
     assert_eq!(
-        serde_yaml::to_value(&loaded).unwrap(),
-        serde_yaml::to_value(&defaults).unwrap()
+        serde_json::to_value(&loaded).unwrap(),
+        serde_json::to_value(&defaults).unwrap()
     );
     std::fs::write(
         root.path().join("config.yaml"),
-        serde_yaml::to_string(&written).unwrap(),
+        serde_saphyr::to_string(&written).unwrap(),
     )
     .unwrap();
     let loaded = load_dir(root.path(), &[]);
@@ -259,6 +259,58 @@ fn a_go_csv_log_format_still_fails() {
     .unwrap();
     let error = Config::load(&cli).unwrap_err().to_string();
     assert!(error.contains("csv"), "{error}");
+}
+
+#[test]
+fn empty_config_and_empty_sections_load_defaults() {
+    for contents in ["", "# only a comment\n", "net:\napi:\nlog:\n"] {
+        let root = tempfile::tempdir().unwrap();
+        let defaults = load_dir(root.path(), &[]);
+        let loaded = load_yaml(root.path(), contents);
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap(),
+            serde_json::to_value(&defaults).unwrap(),
+            "failed for {contents:?}"
+        );
+    }
+}
+
+#[test]
+fn yaml11_boolean_words_remain_strings_in_config() {
+    for word in ["off", "on", "yes", "no", "y", "n"] {
+        let root = tempfile::tempdir().unwrap();
+        let loaded = load_yaml(root.path(), &format!("keyring:\n  namespace: {word}\n"));
+        assert_eq!(loaded.keyring.namespace, word);
+    }
+}
+
+#[test]
+fn case_colliding_keys_keep_the_later_entry_matching_lean_model() {
+    let root = tempfile::tempdir().unwrap();
+    let first = load_yaml(root.path(), "log:\n  Level: debug\n  level: error\n");
+    assert_eq!(first.log.level, cli::config::LogLevel::Error);
+
+    let root = tempfile::tempdir().unwrap();
+    let second = load_yaml(root.path(), "log:\n  level: error\n  Level: debug\n");
+    assert_eq!(second.log.level, cli::config::LogLevel::Debug);
+}
+
+#[test]
+fn create_if_missing_preserves_struct_field_order() {
+    let root = tempfile::tempdir().unwrap();
+    let fresh = Config {
+        rootdir: root.path().to_owned(),
+        ..Config::default()
+    };
+    fresh.create_if_missing().unwrap();
+    let text = std::fs::read_to_string(root.path().join("config.yaml")).unwrap();
+    let log_pos = text.find("log:").expect("log present");
+    let api_pos = text.find("api:").expect("api present");
+    let ds_pos = text.find("datastore:").expect("datastore present");
+    assert!(
+        log_pos < api_pos && api_pos < ds_pos,
+        "wrong order:\n{text}"
+    );
 }
 
 /// Runs `defradb --rootdir <root> version` and returns everything it printed.

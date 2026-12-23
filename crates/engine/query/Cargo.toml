@@ -79,12 +79,6 @@ bm25.workspace = true
 # GraphQL parsing
 graphql-parser.workspace = true
 
-# Regex (SDL preprocessing)
-regex = "1"
-
-# GraphQL introspection execution (dynamic schema only; no graphiql/playground/handlebars/email-validator)
-async-graphql = { version = "7", default-features = false, features = ["dynamic-schema"] }
-
 # Time handling (for DateTime parsing in mutations)
 chrono = { version = "0.4", features = ["serde"] }
 

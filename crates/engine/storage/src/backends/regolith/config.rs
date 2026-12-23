@@ -82,6 +82,13 @@ impl RegolithStoreOptions {
         self.at_rest.as_deref()
     }
 
+    /// The at-rest keys as the engine takes a key provider: what a restore
+    /// seals the store it writes with.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn at_rest_keys_arc(&self) -> Option<Arc<AtRestKeys>> {
+        self.at_rest.clone()
+    }
+
     /// [`Self::engine`] with the at-rest keys installed: what every open of
     /// the store uses.
     /// The environment the store's files live in: the engine's, or, once

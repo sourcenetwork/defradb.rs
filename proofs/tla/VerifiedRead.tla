@@ -1,4 +1,7 @@
 ---- MODULE VerifiedRead ----
+\* RefreshLocal is correspondence-only here. This model does not charge
+\* elapsed time for the challenge. IdleHomeRefresh checks the missing
+\* refresh path separately in MC_IdleHomeRefresh_Red_NoLocalRefresh.cfg.
 \* The story, in plain words.
 \*
 \* A node asks Vera questions about access: who owns this document, may this
@@ -140,8 +143,10 @@
 \*   CheckFresh           vera-light-client:src/freshness.rs ObservedState::check: a
 \*                        read at a stale head is refused
 \*   AskStale, Woken,     verified.rs `verified_within`: a `stale` refusal waits on
-\*   WaitOut, WaitFresh   `Pace::fresh` (WallPace: HeaderChain::wait_for_height for the
-\*                        next revision) for what is left of the patience, then asks again
+\*   WaitOut, WaitFresh   `Pace::fresh` first asks HeaderChain::refresh_local_home;
+\*                        an authenticated local response renews the same head without
+\*                        an empty block. Otherwise HeaderChain::wait_for_height waits
+\*                        for the next revision for the remaining patience.
 \*   paused               the time slept in pauses, no Rust counterpart (what a
 \*                        check that forgot the requests' time would read)
 \*   MaxBusy              how many busy answers the node gives in a run, no Rust
@@ -277,6 +282,13 @@ Woken ==
     /\ UNCHANGED <<root, advances, readAt, attempt, overtaken, stale, busy, clock, paused,
                    late, fresh, staled, fromStale>>  \* nothing else moves
 
+\* Authenticated local refresh finishes before the same deadline without a new root.
+RefreshLocal ==
+    /\ pc = "waiting" /\ ~fresh /\ clock < Patience
+    /\ fresh' = TRUE
+    /\ UNCHANGED <<root, advances, pc, readAt, attempt, overtaken, stale, busy, clock,
+                   paused, late, staled, fromStale>>
+
 \* Time passes while the read waits with no fresh revision; once its
 \* patience is spent the stale refusal is its outcome.
 WaitOut ==
@@ -348,7 +360,7 @@ Done ==
     /\ pc \in {"answered", "failed"}   \* the read ended
     /\ UNCHANGED vars                  \* stutter, so a finished run is not a deadlock
 
-Next == Advance \/ GoStale \/ Ask \/ AskStale \/ Woken \/ WaitOut \/ Return \/ Busy \/ Done
+Next == Advance \/ GoStale \/ Ask \/ AskStale \/ RefreshLocal \/ Woken \/ WaitOut \/ Return \/ Busy \/ Done
         \* one of these happens at each step
 
 \* The read keeps going: a read that can be asked is asked, and an answer on

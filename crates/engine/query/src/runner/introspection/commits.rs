@@ -3,16 +3,16 @@
 //! Supporting types for the Commit object and _commits query field,
 //! matching Go's commits.go type definitions.
 
-use async_graphql::dynamic::*;
-use async_graphql::Value as GqlValue;
+use super::schema_model::{
+    EnumDef as Enum, EnumValueDef as EnumItem, FieldDef as Field, InputObjectDef as InputObject,
+    InputValueDef as InputValue, ObjectDef as Object, TypeRef,
+};
 
 use super::descriptions as d;
 
 macro_rules! null_field {
     ($name:expr, $ty:expr) => {
-        Field::new($name, $ty, |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        })
+        Field::new($name, $ty)
     };
 }
 
@@ -95,6 +95,14 @@ pub(super) fn build_commit_count_field_arg() -> Enum {
         .description(d::COUNT)
         .item(EnumItem::new("heads").description(d::COMMIT_HEADS))
         .item(EnumItem::new("links").description(d::COMMIT_LINKS))
+}
+
+/// Build the CommitStatus enum, the values of `Commit.status`.
+pub(super) fn build_commit_status_enum() -> Enum {
+    defra_core::DocumentStatus::ALL.into_iter().fold(
+        Enum::new("CommitStatus").description(d::COMMIT_STATUS),
+        |status, value| status.item(EnumItem::new(value.commit_status_name())),
+    )
 }
 
 /// Build the commitNumericFieldArg enum.

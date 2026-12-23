@@ -77,8 +77,10 @@ fn writing_documents_keeps_the_stamp() {
     .unwrap()
 }
 
-/// Staging a migration rewrites definitions and owes a reindex without
-/// touching the transaction's catalog: its writes move the stamp.
+/// Staging a migration rewrites definitions and owes a reindex, and drops the
+/// collections the transaction had cached so each is read again from what it
+/// wrote: its writes and its catalog move the stamp, and it stays the same
+/// transaction.
 #[test]
 fn staging_a_migration_moves_the_stamp_through_its_writes() {
     workers::block_on(async {
@@ -93,7 +95,8 @@ fn staging_a_migration_moves_the_stamp_through_its_writes() {
         db.set_migration_in_txn(&txn, config, None).await.unwrap();
 
         let [moved_serial, moved_generation, moved_writes] = txn.view_stamp().unwrap();
-        assert_eq!((moved_serial, moved_generation), (serial, generation));
+        assert_eq!(moved_serial, serial);
+        assert_ne!(moved_generation, generation);
         assert!(moved_writes > writes);
         assert_ne!(provider.view_stamp(), stamp);
         assert!(provider

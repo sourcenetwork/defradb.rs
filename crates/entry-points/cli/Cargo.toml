@@ -7,9 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[package.metadata.cargo-machete]
-ignored = ["bytes", "futures", "rand", "serde_bytes", "serde_ipld_dagcbor"]
-
 [lib]
 bench = false
 name = "cli"
@@ -34,14 +31,14 @@ identity = { path = "../../building-blocks/identity" }
 vera-delegation = { path = "../../engine/vera-delegation" }
 kms = { path = "../../database/kms" }
 p2p = { path = "../../database/p2p", features = ["kms"] }
-defra-pinc = { path = "../../database/pinc" }
+defra-pinc = { path = "../../database/pinc", features = ["hub"] }
 defra-p2p-adapter = { path = "../../surfaces/p2p-adapter", default-features = false, features = ["pinc"] }
 defra-http = { path = "../../surfaces/http" }
 edge = { path = "../../foundation/edge" }
 # The worker pool the node's data path runs on.
 workers = { path = "../../foundation/workers" }
 query = { path = "../../engine/query" }
-db = { path = "../../database/db" }
+db = { path = "../../database/db", features = ["p2p"] }
 schema = { path = "../../foundation/schema" }
 events = { path = "../../foundation/events" }
 lens = { path = "../../foundation/lens" }
@@ -65,13 +62,13 @@ async-trait = { workspace = true }
 # Serialization
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml = "0.9"
+serde-saphyr = { workspace = true, features = ["serialize"] }
 
 # Logging
 tracing = { workspace = true }
 
 rustls.workspace = true
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-subscriber = { version = "0.3", features = ["json"] }
 tracing-chrome = { version = "0.7", optional = true }
 
 # Error handling
@@ -89,10 +86,6 @@ zeroize = "1"
 
 # Base64 encoding/decoding (JWK export/import)
 base64 = { workspace = true }
-
-# IPLD
-serde_ipld_dagcbor = { workspace = true }
-serde_bytes = { workspace = true }
 
 # HTTP client for CLI client commands, and the hub's diagnostics server.
 # HTTP on nuclei sockets; gRPC stays off unless the optional `orbis` feature enables it.
@@ -158,7 +151,7 @@ tempfile = "3.17"
 portpicker = "0.1"
 # Delegations a test signs as a caller of `--document-acp-type vera-embedded`.
 vera-delegation = { path = "../../engine/vera-delegation" }
-vera-crypto = { version = "0.2.1", default-features = false }
+vera-crypto = { version = "0.3.0", default-features = false }
 mantra-macros = "0.9"
 
 [lints]
