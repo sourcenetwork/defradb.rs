@@ -2,6 +2,7 @@
 
 mod custom;
 mod documents;
+mod folding;
 mod head_sets;
 mod values;
 mod vectors;
