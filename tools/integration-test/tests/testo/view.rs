@@ -18,8 +18,7 @@ mod generation {
 }
 mod sync {
     mod eligibility;
-    mod embedded_types;
-    mod maintained;
+    mod large_items;
     mod pull;
     mod push;
     mod push_admission;

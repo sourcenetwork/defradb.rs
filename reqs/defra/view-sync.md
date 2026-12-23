@@ -154,6 +154,12 @@ A node starts a view pull by itself only on a view-only peer, after a view defin
 
 A node holding a view `Materialized` and one holding it `MaterializedPerPull` answer a pull of the same output with the same entries, so each can pull from the other, and a pull between two nodes holding the same output fetches no view item. `ViewStorage` changes only how much work answering a pull costs on the answering node, never what a puller receives.
 
+# `defra.view.sync.pull.large_items`: View items up to 16 MiB sync
+
+- **Parents:** ["defra.view.sync.pull"]
+
+A pull carries view items, the blocks holding a group's output documents, of up to 16 MiB each (16,777,216 bytes, the message limit document sync works under), so a view whose output documents are that large syncs to a view-only peer by `SyncDocuments` and by a switch. A pull sends entries together while they total 1 MiB at most, and an item larger than that in a reply of its own. With node A computing `UserView` over a `Users` document whose `name` is 2 MiB long, and node B a view-only peer that activates `UserView`, B's switch completes and B's `UserView` returns that name. An item larger than 16 MiB is never sent: the answering node ends that pull unanswered, logging `block <CID> is <size> bytes; a pull carries one of at most 16777216 bytes`, and the puller asks its next peer, as for a peer that cannot supply the view. The version that item belongs to is never admitted from that peer, so the puller keeps what it held for the group, a switch does not complete from that peer, and a `SyncDocuments` that admitted nothing fails with `timeout while syncing doc`.
+
 # `defra.view.sync.admission`: Taking a received version
 
 - **Parents:** ["defra.view.sync"]
