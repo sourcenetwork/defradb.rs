@@ -13,8 +13,8 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddView, ConnectPeers, DeleteDoc, DisconnectPeers,
-    GetCollections, NewNode, ReceiveView, RefreshViews, Request, SyncView, ViewBuildStatus,
-    ViewSyncRefusal, WaitForViewBuild,
+    GetCollections, NewNode, ReceiveView, RefreshViews, Request, SyncView, Truncate,
+    ViewBuildStatus, ViewSyncRefusal, WaitForViewBuild,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -276,4 +276,32 @@ fn a_peer_serving_no_definition_of_the_view_pulls_nothing() {
         .into(),
         served("db2", &[]),
     ]);
+}
+
+/// db0 truncates `UserView`, so the view is not eligible there: db0 answers
+/// a pull of it saying that it serves no definition of the view, and db1's
+/// `SyncDocuments`, with no other peer to ask, times out having pulled
+/// nothing.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.ineligible")]
+#[mantra_macros::req_test("defra.view.sync.pull.answer_definition")]
+fn a_node_on_which_the_view_is_not_eligible_answers_no_pull_of_it() {
+    let mut actions = producer_and_view_only_peer();
+    actions.extend([
+        Truncate {
+            collection: "UserView".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        SyncView {
+            view: "UserView".into(),
+            expected_refusal: Some(ViewSyncRefusal::Timeout),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        served("db1", &[]),
+    ]);
+    run(actions);
 }

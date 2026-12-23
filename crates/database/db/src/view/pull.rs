@@ -73,7 +73,10 @@ impl DB {
 
     /// The answer to a peer's pull of the view whose collection ID is
     /// `collection_id`, with the view's short ID, from snapshot reads: `None`
-    /// when this node holds no such view or serves no definition of it.
+    /// when this node holds no such view or serves no definition of it, and
+    /// when the view is not eligible here in the generation it serves, so it
+    /// answers that it serves none (`defra.view.sync.eligibility.ineligible`,
+    /// `defra.view.sync.eligibility.scope_refusal`).
     pub async fn view_pull_answer(&self, collection_id: &str) -> Result<Option<(u32, PullAnswer)>> {
         let Some(collection) = self.find_collection_by_id(collection_id)? else {
             return Ok(None);
@@ -84,9 +87,19 @@ impl DB {
         let view = collection.schema().root_id;
         let txn = self.new_txn(true).await?;
         let result = async {
-            let answer =
-                views::sync::pull_answer(&txn.headstore()?, &txn.datastore()?, view).await?;
-            Ok(answer.map(|answer| (view, answer)))
+            let Some(answer) =
+                views::sync::pull_answer(&txn.headstore()?, &txn.datastore()?, view).await?
+            else {
+                return Ok(None);
+            };
+            let refusal = self
+                .view_generation_refusal_in(&txn, collection_id, &answer.definition.to_string())
+                .await?;
+            if let Some(refusal) = refusal {
+                tracing::debug!(collection_id, %refusal, "a pull of an ineligible view is answered with no definition");
+                return Ok(None);
+            }
+            Ok(Some((view, answer)))
         }
         .await;
         let _ = txn.discard();
@@ -130,7 +143,9 @@ impl DB {
 
     /// Where an answer for `definition` of the view `view` goes on this node,
     /// and the tree it is compared with; `None` when the node neither serves
-    /// nor builds that definition, so the answer pulls nothing.
+    /// nor builds that definition, or the view is not eligible in that
+    /// definition's generation (`DB::view_take_refusal_in`), so the answer
+    /// pulls nothing.
     pub async fn view_pull_local(
         &self,
         view: u32,
@@ -138,6 +153,10 @@ impl DB {
     ) -> Result<Option<LocalTree>> {
         let txn = self.new_txn(true).await?;
         let result = async {
+            if let Some(refusal) = self.view_take_refusal_in(&txn, view, &definition).await? {
+                tracing::debug!(view, %refusal, "a pull into an ineligible generation takes nothing");
+                return Ok(None);
+            }
             let headstore = txn.headstore()?;
             let Some(target) = views::sync::pull_target(&headstore, view, &definition).await?
             else {
