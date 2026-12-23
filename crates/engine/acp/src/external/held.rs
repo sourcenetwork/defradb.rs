@@ -96,11 +96,12 @@ impl ExternalDocumentAcp {
 
     /// Settle the registrations `owed` follows that were not tried yet, and
     /// those they follow, the first of them first; then refuse while `owed`
-    /// still waits. The records may name each other as deep as documents
+    /// still waits. `settled` counts them. The records may name each other as deep as documents
     /// nest, so what is left to settle is kept in a list.
     pub(super) async fn settle_awaited(
         &self,
         owed: &PendingRegistration,
+        settled: &mut u64,
     ) -> std::result::Result<(), SettleError> {
         let mut unsettled: Vec<PendingRegistration> = Vec::new();
         let mut met = RapidHashSet::new();
@@ -112,7 +113,7 @@ impl ExternalDocumentAcp {
                     let Some(ready) = unsettled.pop() else {
                         return Ok(());
                     };
-                    self.settle_followed(owed, ready).await?;
+                    self.settle_followed(owed, ready, settled).await?;
                 }
                 Some(Wait::Registration(parent))
                     if untried(&parent) && met.insert(parent.key()) =>
@@ -135,13 +136,17 @@ impl ExternalDocumentAcp {
         &self,
         owed: &PendingRegistration,
         parent: PendingRegistration,
+        settled: &mut u64,
     ) -> std::result::Result<(), SettleError> {
         let also = self
             .creators_delegation(&parent)
             .await
             .map_err(SettleError::Lookup)?;
         let sendable = match self.settle_ready(&parent, also.as_deref()).await {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                *settled += 1;
+                return Ok(());
+            }
             // The provider is away for what follows as well.
             Err(SettleError::Provider(error @ Error::ProviderUnavailable(_))) => {
                 return Err(SettleError::Provider(error));
@@ -174,10 +179,9 @@ impl ExternalDocumentAcp {
     pub(super) async fn settle_held(&self, held: &[PendingRegistration]) -> u64 {
         let mut settled = 0;
         for owed in held {
-            match self.settle_outcome(owed, None).await {
-                Ok(()) => settled += 1,
+            match self.settle_counted(owed, None, &mut settled).await {
                 Err(SettleError::Provider(Error::ProviderUnavailable(_))) => break,
-                Err(_) => {}
+                Ok(()) | Err(_) => {}
             }
         }
         settled

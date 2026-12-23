@@ -491,7 +491,8 @@ fn a_registration_follows_its_parents() {
             .record(&[library.author("a", "z"), library.house("alice", "z")])
             .await;
         library.create_book("0", "alice", "a").await;
-        library.drain().await;
+        let report = library.drain().await;
+        assert_eq!((report.settled, report.failed), (3, 0), "{report:?}");
         assert_eq!(library.chain.sent(), ["a", "0", "z"]);
         for (resource, id) in [("house", "z"), ("author", "a"), ("book", "0")] {
             assert_eq!(library.owed(resource, id).await, None);

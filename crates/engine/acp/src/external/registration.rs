@@ -210,14 +210,28 @@ impl ExternalDocumentAcp {
         owed: &PendingRegistration,
         also: Option<&str>,
     ) -> std::result::Result<(), SettleError> {
+        self.settle_counted(owed, also, &mut 0).await
+    }
+
+    /// [`Self::settle_outcome`], adding to `settled` every registration it
+    /// settled: `owed`, and those it follows, also when `owed` then fails.
+    pub(super) async fn settle_counted(
+        &self,
+        owed: &PendingRegistration,
+        also: Option<&str>,
+        settled: &mut u64,
+    ) -> std::result::Result<(), SettleError> {
         if let Some(outcome) = self.settled_already(owed).await {
+            *settled += u64::from(outcome.is_ok());
             return outcome;
         }
         let registered = self.held_by_provider(owed).await?;
         if !registered {
-            self.settle_awaited(owed).await?;
+            self.settle_awaited(owed, settled).await?;
         }
-        self.send_and_clear(owed, also, registered).await
+        self.send_and_clear(owed, also, registered).await?;
+        *settled += 1;
+        Ok(())
     }
 
     /// [`Self::settle_outcome`] of a registration that follows nothing owed

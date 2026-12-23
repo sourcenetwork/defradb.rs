@@ -609,8 +609,11 @@ impl ExternalDocumentAcp {
                     continue;
                 }
                 let also = self.creators_delegation(owed).await?;
-                match self.settle_outcome(owed, also.as_deref()).await {
-                    Ok(()) => report.settled += 1,
+                let outcome = self
+                    .settle_counted(owed, also.as_deref(), &mut report.settled)
+                    .await;
+                match outcome {
+                    Ok(()) => {}
                     Err(registration::SettleError::Provider(Error::ProviderUnavailable(
                         reason,
                     ))) => {
