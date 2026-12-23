@@ -4,6 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::FutureExt;
+
 use regolith::sync::Event;
 use storage::corekv::{Store, Writer};
 use storage::{RegolithStore, RegolithStoreOptions};
@@ -199,6 +201,53 @@ fn close_leaves_a_compact_store_alone() {
         .unwrap();
     workers::block_on(db.close()).unwrap().unwrap();
     assert_eq!(counts(&store), (1, 1, 0));
+}
+
+/// A close future dropped while the pool still has work releases ownership:
+/// a later close waits for the pool and closes the store instead of assuming
+/// the dropped one finished.
+#[test]
+fn a_dropped_close_leaves_another_to_finish_it() {
+    let pool = workers::Pool::start(storage::with_worker_io(workers::Config::unplaced(1))).unwrap();
+    let store = RegolithStore::open_with_options(
+        "dropped-close",
+        RegolithStoreOptions::memory().placed_on(&pool),
+    )
+    .unwrap();
+    let db =
+        Arc::new(DB::with_options(store, DbOptions::default().with_pool(pool.clone())).unwrap());
+    let (started, release) = (Arc::new(Event::new()), Arc::new(Event::new()));
+    let (running, held) = (Arc::clone(&started), Arc::clone(&release));
+    let writer = Arc::clone(&db);
+    let write = workers::block_on(pool.submit(workers::Target::Worker(0), move || async move {
+        let mut txn = writer.store().new_txn(false).await?;
+        txn.set(b"key", b"value").await?;
+        running.set();
+        held.wait().await;
+        txn.commit().await
+    }))
+    .unwrap()
+    .unwrap();
+    workers::block_on_timeout(started.wait(), DEADLINE).unwrap();
+
+    {
+        let mut first = std::pin::pin!(db.close());
+        assert!(
+            first.as_mut().now_or_never().is_none(),
+            "the first close finished while the write was still running"
+        );
+    }
+    let closer = Arc::clone(&db);
+    let finish = std::thread::spawn(move || workers::block_on(closer.close()).unwrap());
+    release.set();
+    finish.join().unwrap().unwrap();
+    assert!(
+        write.wait_timeout(DEADLINE).unwrap().is_ok(),
+        "the write committed"
+    );
+    assert!(db.is_closed());
+    let refused = workers::block_on(db.store().new_txn(false));
+    assert!(refused.is_err(), "the store was left open");
 }
 
 /// A second close compacts nothing more and still succeeds.

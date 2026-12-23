@@ -8,7 +8,9 @@ pub(super) const PROPERTIES: &[Property] = &[
         // A store compacts one slice at a time, only while it has been quiet
         // for a whole idle period and only when it is due; each slice first
         // asks whether a write or the close came in, and a clean close
-        // compacts only within its time budget.
+        // compacts until its deadline, checked before each slice, so the
+        // model bounds the slices a close takes and not the wall time of one
+        // slice already running.
         family: "Store compaction",
         name: "INV_OneAtATime / INV_NoStartInBurst / INV_NoStartWhenClean / INV_YieldsToWrites / INV_StopsOnClose / INV_CloseBudget / INV_ClosesAfterCompaction",
         axis: Tla,

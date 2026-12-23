@@ -130,8 +130,10 @@ impl DB {
     }
 
     /// The compaction a clean close runs, before the store closes: as long as
-    /// the engine says one is due, for at most
-    /// [`DbOptions::compact_on_close_budget`](crate::DbOptions::compact_on_close_budget).
+    /// the engine says one is due, until
+    /// [`DbOptions::compact_on_close_budget`](crate::DbOptions::compact_on_close_budget)
+    /// passes, checked before each slice. The planning pass and a slice
+    /// already running when the budget ends finish on their own threads.
     /// The slices it finishes stay compacted when the budget ends it.
     pub(super) async fn compact_on_close(&self) {
         let Some(budget) = self.options.compact_on_close_budget() else {
@@ -140,9 +142,10 @@ impl DB {
         self.compact_within(budget, &WallClock).await;
     }
 
-    /// Compacts the store in slices while it is due, for `budget` by `clock`,
-    /// read before each slice. A budget too long for the clock to reach is no
-    /// budget.
+    /// Compacts the store in slices while it is due, until `budget` by
+    /// `clock` has passed, read before each slice: the planning pass and a
+    /// slice already running when the deadline passes are not interrupted. A
+    /// budget too long for the clock to reach is no budget.
     pub(super) async fn compact_within<C>(&self, budget: Duration, clock: &C)
     where
         C: Clock,

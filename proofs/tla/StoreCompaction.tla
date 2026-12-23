@@ -167,7 +167,9 @@ StartClose == /\ closing /\ ~storeClosed /\ ~close /\ closeTaken = 0 /\ Free   \
               /\ UNCHANGED <<written, compactedAt, seen, quiet, idle, next,
                              startWrites, closing, storeClosed, closeTaken,
                              startedLoud, sliceAfterWrite, sliceAfterClose>>
-\* The close compaction takes a slice, within its budget.
+\* The close compaction takes a slice, within its budget. The Rust budget is
+\* a deadline read before each slice; the model counts slices, so a slice
+\* already running past the deadline is not represented here.
 SliceClose == /\ close /\ nextClose < Slices             \* it runs with slices left
               /\ (~BoundClose \/ closeTaken < Budget)    \* and budget left
               /\ nextClose' = nextClose + 1              \* one slice compacted

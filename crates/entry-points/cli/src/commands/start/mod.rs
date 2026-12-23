@@ -26,6 +26,7 @@ use storage::backends::DurabilityMode;
 pub use node::Node;
 pub(crate) use node::{embedding_api_key, regolith_options};
 pub use pool_args::{StartCommand, WorkerArgs};
+pub(crate) use server::compaction_options;
 
 const DEV_MODE_BANNER: &str = r#"
 ******************************************
@@ -121,12 +122,12 @@ pub struct StartArgs {
 
     /// Seconds without a committed write before the node compacts its store
     /// (0 = never, default: 60)
-    #[arg(long, value_name = "SECONDS")]
+    #[arg(long, value_name = "SECONDS", env = "DEFRA_COMPACT_IDLE_SECS")]
     pub compact_idle_secs: Option<u64>,
 
     /// Seconds a clean shutdown may spend compacting the store
     /// (0 = never, default: 10)
-    #[arg(long, value_name = "SECONDS")]
+    #[arg(long, value_name = "SECONDS", env = "DEFRA_COMPACT_ON_CLOSE_SECS")]
     pub compact_on_close_secs: Option<u64>,
 
     /// Disable the peer-to-peer network synchronization system

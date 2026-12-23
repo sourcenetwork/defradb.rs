@@ -13,6 +13,7 @@ use integration_test::actions::{AddCollection, AddDoc, NewNode, Request, Restart
 use integration_test::scenario::Text;
 use integration_test::test_case::State;
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde::Serialize;
 use serde_json::json;
 use serde_json::Value;
@@ -584,6 +585,45 @@ fn only_a_committed_transaction_counts_as_a_write() {
     testo::action::execute::<State, ExplicitTransactions, ExplicitTransactions>(
         State::default(),
         &[ActionInstance::Sync(ExplicitTransactions)],
+    );
+}
+
+/// The CLI flags the harness parses reach the node it builds, rather than
+/// being dropped with the argument list.
+#[derive(Clone, Debug, Serialize)]
+struct CompactionFlagsReachNode;
+
+impl Action for CompactionFlagsReachNode {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        state.client_type = Some(ClientType::InProcess);
+        let new_node = NewNode {
+            start_args: ["--compact-idle-secs", "1", "--compact-on-close-secs", "30"]
+                .map(Text::from)
+                .to_vec(),
+            ..Default::default()
+        };
+        integration_test::scenario::execute(&new_node, state);
+        let node = state
+            .node_on(integration_test::scenario::DEFAULT_NODE)
+            .unwrap();
+        let options = node.database().options();
+        assert_eq!(options.compact_idle_after(), Some(Duration::from_secs(1)));
+        assert_eq!(
+            options.compact_on_close_budget(),
+            Some(Duration::from_secs(30))
+        );
+        state.block_on(node.shutdown()).unwrap();
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.storage.compaction.config")]
+fn the_compaction_flags_reach_the_node_options() {
+    testo::action::execute::<State, CompactionFlagsReachNode, CompactionFlagsReachNode>(
+        State::default(),
+        &[ActionInstance::Sync(CompactionFlagsReachNode)],
     );
 }
 

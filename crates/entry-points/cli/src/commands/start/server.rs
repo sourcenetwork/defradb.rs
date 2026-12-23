@@ -394,7 +394,10 @@ impl Node {
 /// `options` with the node's compaction periods: how long without a write
 /// before the store is compacted, and how long a clean close may spend on it.
 /// 0 turns the period off.
-fn compaction_options(options: db::DbOptions, datastore: &DatastoreConfig) -> db::DbOptions {
+pub(crate) fn compaction_options(
+    options: db::DbOptions,
+    datastore: &DatastoreConfig,
+) -> db::DbOptions {
     options
         .with_compact_idle_after(Duration::from_secs(datastore.compact_idle_secs))
         .with_compact_on_close_budget(Duration::from_secs(datastore.compact_on_close_secs))

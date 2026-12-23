@@ -144,9 +144,9 @@ struct Attempt<'a> {
 
 impl<'a> Attempt<'a> {
     fn begin(state: &'a CompactionState) -> Self {
+        telemetry::record_storage_event(StorageEvent::StoreCompactionStarted, 0);
         state.started.fetch_add(1, Ordering::Relaxed);
         state.changed.notify_waiters();
-        telemetry::record_storage_event(StorageEvent::StoreCompactionStarted, 0);
         Self {
             state,
             ended: false,
@@ -155,18 +155,18 @@ impl<'a> Attempt<'a> {
 
     fn complete(mut self, freed: u64) {
         self.ended = true;
+        telemetry::record_storage_event(StorageEvent::StoreCompactionCompleted, freed);
         self.state.completed.fetch_add(1, Ordering::Relaxed);
         self.state.changed.notify_waiters();
-        telemetry::record_storage_event(StorageEvent::StoreCompactionCompleted, freed);
     }
 }
 
 impl Drop for Attempt<'_> {
     fn drop(&mut self) {
         if !self.ended {
+            telemetry::record_storage_event(StorageEvent::StoreCompactionInterrupted, 0);
             self.state.interrupted.fetch_add(1, Ordering::Relaxed);
             self.state.changed.notify_waiters();
-            telemetry::record_storage_event(StorageEvent::StoreCompactionInterrupted, 0);
         }
     }
 }

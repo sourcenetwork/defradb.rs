@@ -403,9 +403,9 @@ impl Store for RegolithStore {
     }
 
     async fn close(&self) -> Result<()> {
-        if !self.inner.slots.begin_close() {
-            return Ok(());
-        }
+        // A second close (a caller resumed after a dropped one) still waits
+        // for the slots and reaches the engine, whose own close is idempotent.
+        let _ = self.inner.slots.begin_close();
         // A transaction still open, a commit still running and its
         // post-commit work each hold a slot; the last to end opens the latch.
         self.inner

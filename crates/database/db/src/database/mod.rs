@@ -17,7 +17,7 @@ use kovan_map::HopscotchMap;
 use lens::TransformStore;
 use rapidhash::fast::RandomState;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use storage::corekv::{
     transact, Key, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryTxn, Store,
@@ -443,8 +443,12 @@ pub struct DB {
     /// Set when the database starts to close, so work parked at a hook (an
     /// index build gate) stops waiting before the pool stops.
     closing: regolith::sync::Event,
-    /// Set once the close that began first has ended, with the store closed.
-    close_ended: regolith::sync::Event,
+    /// The close's ownership: 0 no close started, 1 a close runs, 2 the
+    /// store is closed. A close dropped mid-run puts it back to 0 so a later
+    /// caller finishes it.
+    close_state: AtomicU8,
+    /// Told when a close ends or a dropped one releases ownership.
+    close_changed: regolith::sync::Notify,
     /// Commits whose caller stopped waiting, fenced until they land: every
     /// new transaction waits for them.
     commit_fences: Arc<crate::txn::fence::CommitFences>,
@@ -704,7 +708,8 @@ impl DB {
             migration_generation: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
-            close_ended: regolith::sync::Event::new(),
+            close_state: AtomicU8::new(0),
+            close_changed: regolith::sync::Notify::new(),
             commit_fences: Arc::default(),
             owed: Default::default(),
             import_turns: Default::default(),
@@ -1418,21 +1423,46 @@ impl DB {
 
     /// The one close: the first caller runs it, and a caller that comes while
     /// it runs waits for it to end instead of closing the store under it, and
-    /// returns `Ok` whatever the first made of it. A caller on a worker does
-    /// not wait: the close waits for the pool's workers to stop, and one of
-    /// them waiting for the close would hold it up for the pool's whole
-    /// shutdown deadline.
+    /// returns `Ok` whatever the first made of it. A close whose future is
+    /// dropped mid-run releases ownership, so a later caller finishes where
+    /// it left off. A caller on a worker does not wait: the close waits for
+    /// the pool's workers to stop, and one of them waiting for the close
+    /// would hold it up for the pool's whole shutdown deadline.
     async fn close_with(&self, compact: bool) -> Result<()> {
-        if self.closed.swap(true, Ordering::SeqCst) {
-            if !workers::on_worker() {
-                self.close_ended.wait().await;
-            }
-            return Ok(());
-        }
-        // Ends the close for the callers waiting on it however this one ends,
-        // a dropped future included.
-        let _ends = EndsClose(&self.close_ended);
+        self.closed.store(true, Ordering::SeqCst);
         self.closing.set();
+        loop {
+            if self
+                .close_state
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                let mut ends = EndsClose {
+                    db: self,
+                    finished: false,
+                };
+                let result = self.run_close(compact).await;
+                ends.finished = true;
+                self.close_state.store(2, Ordering::SeqCst);
+                self.close_changed.notify_waiters();
+                return result;
+            }
+            if self.close_state.load(Ordering::SeqCst) == 2 {
+                return Ok(());
+            }
+            if workers::on_worker() {
+                return Ok(());
+            }
+            let changed = self.close_changed.notified();
+            if self.close_state.load(Ordering::SeqCst) == 1 {
+                changed.await;
+            }
+        }
+    }
+
+    /// The shutdown a close owner runs: the pool stops, the store compacts
+    /// for close when asked, then the store closes.
+    async fn run_close(&self, compact: bool) -> Result<()> {
         if let Some(pool) = &self.options.pool {
             match pool.stop().await {
                 Ok(()) | Err(workers::Error::OnWorker) => {}
@@ -1577,12 +1607,18 @@ impl DB {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod close_tests;
 
-/// Sets the event a close's waiters wait on when the close ends.
-struct EndsClose<'a>(&'a regolith::sync::Event);
+/// Releases a close's ownership when its future is dropped before finishing.
+struct EndsClose<'a> {
+    db: &'a DB,
+    finished: bool,
+}
 
 impl Drop for EndsClose<'_> {
     fn drop(&mut self) {
-        self.0.set();
+        if !self.finished {
+            self.db.close_state.store(0, Ordering::SeqCst);
+            self.db.close_changed.notify_waiters();
+        }
     }
 }
 
