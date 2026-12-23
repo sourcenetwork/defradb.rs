@@ -16,7 +16,7 @@ use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
 
-/// A policy that names neither `share` nor `decrypt`.
+/// A policy whose `share` and `decrypt` have `read`'s expression.
 const POLICY: &str = r#"
 name: notes
 resources:
@@ -30,6 +30,10 @@ resources:
     - actor
   permissions:
   - name: read
+    expr: writer + reader
+  - name: share
+    expr: writer + reader
+  - name: decrypt
     expr: writer + reader
   - name: update
     expr: writer
@@ -53,6 +57,8 @@ resources:
     - actor
   permissions:
   - name: read
+    expr: writer + reader
+  - name: decrypt
     expr: writer + reader
   - name: update
     expr: writer
@@ -320,8 +326,9 @@ fn run(actions: Vec<Actions>) {
     .execute();
 }
 
-/// A policy that names neither `share` nor `decrypt` gives both to its
-/// readers and writers, and replicates as before: a reader's node is sent
+/// A policy whose `share` and `decrypt` have `read`'s expression gives both
+/// to its readers and writers, and replicates as a policy that could leave
+/// them out did: a reader's node is sent
 /// the notes it reads; once its `reader` is revoked it is sent nothing
 /// more of that note and stays at the text it last held, while a note it
 /// still reads keeps arriving.
@@ -329,7 +336,7 @@ fn run(actions: Vec<Actions>) {
 #[mantra_macros::req_test("defra.acp.policy_language.share_decrypt")]
 #[mantra_macros::req_test("defra.wasm.acp.inspect")]
 #[mantra_macros::req_test("defra.acp.exchange.share")]
-fn an_existing_policy_names_its_readers_as_its_sharers() {
+fn share_and_decrypt_as_read_send_a_note_to_its_readers() {
     let mut actions = nodes(&[OWNER, "reader"], POLICY);
     actions.extend([
         add_note("a", "a1"),

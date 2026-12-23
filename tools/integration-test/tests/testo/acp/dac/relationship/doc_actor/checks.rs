@@ -22,6 +22,10 @@ resources:
   permissions:
   - expr: reader
     name: read
+  - expr: reader
+    name: share
+  - expr: reader
+    name: decrypt
   - name: update
   - name: delete
   relations:

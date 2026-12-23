@@ -27,6 +27,10 @@ resources:
   permissions:
   - name: read
     expr: admin
+  - name: share
+    expr: admin
+  - name: decrypt
+    expr: admin
   - name: update
   - name: delete
 - name: group
@@ -42,6 +46,8 @@ resources:
     - actor
   permissions:
   - name: read
+  - name: share
+  - name: decrypt
   - name: update
   - name: delete
 "#;
@@ -59,8 +65,8 @@ pub fn reversed() -> String {
 /// Revision 2 grows the first: documents get readers.
 pub fn grown() -> String {
     FIRST.replace(
-        "  - name: admin\n    types:\n    - actor\n  permissions:\n  - name: read\n    expr: admin\n",
-        "  - name: admin\n    types:\n    - actor\n  - name: reader\n    types:\n    - actor\n  permissions:\n  - name: read\n    expr: admin + reader\n",
+        "  - name: admin\n    types:\n    - actor\n  permissions:\n  - name: read\n    expr: admin\n  - name: share\n    expr: admin\n  - name: decrypt\n    expr: admin\n",
+        "  - name: admin\n    types:\n    - actor\n  - name: reader\n    types:\n    - actor\n  permissions:\n  - name: read\n    expr: admin + reader\n  - name: share\n    expr: admin + reader\n  - name: decrypt\n    expr: admin + reader\n",
     )
 }
 

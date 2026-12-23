@@ -298,7 +298,7 @@ fn scoped_projection_uses_owner_authority_without_read_bypass() {
             node.with_identity(identity::Did::new(owner.did().unwrap().to_string()).unwrap()).add_nac_actor_relationship(permission.as_str(), &node_did).await.unwrap();
         }
         assert!(!node.nac_manager().check_permission(&Did::new(&node_did).unwrap(), NodePermission::DacBypass).await.unwrap());
-        let policy = node.with_identity(identity::Did::new(owner.did().unwrap().to_string()).unwrap()).add_dac_policy("name: Scoped projection\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n      - name: reader_manager\n        types: [actor]\n        manages: [reader]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
+        let policy = node.with_identity(identity::Did::new(owner.did().unwrap().to_string()).unwrap()).add_dac_policy("name: Scoped projection\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n      - name: reader_manager\n        types: [actor]\n        manages: [reader]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
         node.with_identity(identity::Did::new(owner.did().unwrap().to_string()).unwrap()).add_collection(&format!("type ScopedProjected @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
         let result = node.execute_request(crate::EmbeddedSigner::from_config(signing).unwrap().attach(
             QueryRequest::new("mutation { add_ScopedProjected(input:{name:\"one\"}) { _docID } }")
@@ -414,7 +414,7 @@ fn a_projector_with_the_node_bypass_cannot_grant_on_a_foreign_creators_document(
         for permission in [NodePermission::DocumentUpdate, NodePermission::DocumentRead, NodePermission::CollectionGet] {
             node.with_identity(identity::Did::new(node_did.clone()).unwrap()).add_nac_actor_relationship(permission.as_str(), user_did.as_str()).await.unwrap();
         }
-        let policy = node.with_identity(identity::Did::new(node_did.clone()).unwrap()).add_dac_policy("name: Projection fixture\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
+        let policy = node.with_identity(identity::Did::new(node_did.clone()).unwrap()).add_dac_policy("name: Projection fixture\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
         node.with_identity(identity::Did::new(node_did).unwrap()).add_collection(&format!("type ForeignProjected @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
         let response = node.execute_request(crate::EmbeddedSigner::from_config(signing).unwrap().attach(QueryRequest::new("mutation { add_ForeignProjected(input:{name:\"one\"}) { _docID } }")
                 .with_identity(Some(user_did.clone())))).await;
@@ -454,7 +454,7 @@ fn foreign_owner_projection_without_node_bypass_is_refused() {
             .build().await.unwrap();
         let node_did = Did::new(node.node_identity_did().unwrap()).unwrap();
         assert!(!node.nac_manager().check_permission(&node_did, NodePermission::DacBypass).await.unwrap());
-        let policy = node.with_identity(identity::Did::new(user_did.to_string()).unwrap()).add_dac_policy("name: Projection fixture\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
+        let policy = node.with_identity(identity::Did::new(user_did.to_string()).unwrap()).add_dac_policy("name: Projection fixture\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
         node.with_identity(identity::Did::new(user_did.to_string()).unwrap()).add_collection(&format!("type ForeignProjected @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}")).await.unwrap();
         let response = node.execute_request(crate::EmbeddedSigner::from_config(signing).unwrap().attach(
             QueryRequest::new("mutation { add_ForeignProjected(input:{name:\"one\"}) { _docID } }")

@@ -344,6 +344,10 @@ resources:
     permissions:
       - name: read
         expr: member
+      - name: share
+        expr: member
+      - name: decrypt
+        expr: member
       - name: update
       - name: delete
   - name: doc
@@ -352,6 +356,10 @@ resources:
         types: [actor, group->member]
     permissions:
       - name: read
+        expr: writer
+      - name: share
+        expr: writer
+      - name: decrypt
         expr: writer
       - name: update
         expr: writer

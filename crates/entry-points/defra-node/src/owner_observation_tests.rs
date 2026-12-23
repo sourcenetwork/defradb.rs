@@ -4,7 +4,7 @@ use identity::Did;
 
 const A: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
 const B: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
-const POLICY: &str = "name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n";
+const POLICY: &str = "name: Rows\nresources:\n  - name: rows\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: update\n      - name: delete\n";
 
 async fn fixture() -> (Node, String, String) {
     let node = Node::builder()
@@ -698,6 +698,10 @@ resources:
   permissions:
   - name: read
     expr: reader
+  - name: share
+    expr: reader
+  - name: decrypt
+    expr: reader
   - name: update
   - name: delete
 - name: file
@@ -706,6 +710,10 @@ resources:
     types: [directory]
   permissions:
   - name: read
+    expr: parent->read
+  - name: share
+    expr: parent->read
+  - name: decrypt
     expr: parent->read
   - name: update
   - name: delete

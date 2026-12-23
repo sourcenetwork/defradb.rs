@@ -485,6 +485,8 @@ resources:
     permissions:
       - name: read
         expr: reader
+      - name: decrypt
+        expr: reader
       - name: update
       - name: share
         expr: relay
@@ -492,8 +494,8 @@ resources:
 "#;
 
 /// `explain_document` names who holds `read`, `share` and `decrypt` on a
-/// document: under a policy that names neither, `share` and `decrypt` are
-/// `read`'s; under one that gives `share` to a relay, the relay is listed
+/// document: under a policy that gives `share` and `decrypt` `read`'s
+/// expression, they are held as `read` is; under one that gives `share` to a relay, the relay is listed
 /// for `share` alone, and readers keep all three.
 #[test]
 #[mantra_macros::req_test("defra.wasm.acp.inspect")]

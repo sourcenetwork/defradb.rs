@@ -93,12 +93,20 @@ resources:
   permissions:
   - name: read
     expr: reader
+  - name: share
+    expr: reader
+  - name: decrypt
+    expr: reader
   relations:
   - name: reader
     types: [actor]
 - name: file
   permissions:
   - name: read
+    expr: reader + parent->read
+  - name: share
+    expr: reader + parent->read
+  - name: decrypt
     expr: reader + parent->read
   relations:
   - name: reader
@@ -187,6 +195,10 @@ resources:
 - name: doc
   permissions:
   - name: read
+    expr: reader
+  - name: share
+    expr: reader
+  - name: decrypt
     expr: reader
   relations:
   - name: reader

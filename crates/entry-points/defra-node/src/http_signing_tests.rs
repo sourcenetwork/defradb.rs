@@ -161,6 +161,10 @@ resources:
     permissions:
       - name: read
         expr: administrator + runtime_reader
+      - name: share
+        expr: administrator + runtime_reader
+      - name: decrypt
+        expr: administrator + runtime_reader
       - name: update
         expr: administrator
       - name: delete
@@ -181,6 +185,10 @@ resources:
         types: [actor]
     permissions:
       - name: read
+        expr: reader + session_writer + administrator + executor + config_writer + parent->read
+      - name: share
+        expr: reader + session_writer + administrator + executor + config_writer + parent->read
+      - name: decrypt
         expr: reader + session_writer + administrator + executor + config_writer + parent->read
       - name: update
         expr: administrator + config_writer + parent->update
@@ -584,6 +592,10 @@ resources:
     permissions:
       - name: read
         expr: reader + editor
+      - name: share
+        expr: reader + editor
+      - name: decrypt
+        expr: reader + editor
       - name: update
         expr: editor
       - name: delete
@@ -724,6 +736,10 @@ resources:
         types: [actor]
     permissions:
       - name: read
+        expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
         expr: reader
       - name: update
       - name: delete

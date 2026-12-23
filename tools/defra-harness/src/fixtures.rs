@@ -10,6 +10,10 @@ resources:
     permissions:
       - name: read
         expr: writer + reader
+      - name: share
+        expr: writer + reader
+      - name: decrypt
+        expr: writer + reader
       - name: update
         expr: writer
       - name: delete
@@ -37,6 +41,10 @@ resources:
   - name: documents
     permissions:
       - name: read
+        expr: admin + writer + reader
+      - name: share
+        expr: admin + writer + reader
+      - name: decrypt
         expr: admin + writer + reader
       - name: update
         expr: admin + writer
@@ -88,6 +96,10 @@ pub fn multi_resource_policy(name: &str, description: &str, resources: &[&str]) 
     permissions:
       - name: read
         expr: admin + writer + reader
+      - name: share
+        expr: admin + writer + reader
+      - name: decrypt
+        expr: admin + writer + reader
       - name: update
         expr: admin + writer
       - name: delete
@@ -133,6 +145,10 @@ resources:
     permissions:
       - name: read
         expr: admin + writer + reader
+      - name: share
+        expr: admin + writer + reader
+      - name: decrypt
+        expr: admin + writer + reader
       - name: update
         expr: admin + writer
       - name: delete
@@ -149,6 +165,10 @@ resources:
   - name: interactions
     permissions:
       - name: read
+        expr: admin + writer + reader
+      - name: share
+        expr: admin + writer + reader
+      - name: decrypt
         expr: admin + writer + reader
       - name: update
         expr: admin + writer
@@ -174,6 +194,10 @@ resources:
     permissions:
       - name: read
         expr: admin + writer + reader
+      - name: share
+        expr: admin + writer + reader
+      - name: decrypt
+        expr: admin + writer + reader
       - name: update
         expr: admin + writer
       - name: delete
@@ -190,6 +214,10 @@ resources:
   - name: peaks
     permissions:
       - name: read
+        expr: admin + writer + reader
+      - name: share
+        expr: admin + writer + reader
+      - name: decrypt
         expr: admin + writer + reader
       - name: update
         expr: admin + writer
@@ -215,6 +243,10 @@ resources:
   - name: secrets
     permissions:
       - name: read
+        expr: admin
+      - name: share
+        expr: admin
+      - name: decrypt
         expr: admin
       - name: update
         expr: admin

@@ -19,6 +19,10 @@ resources:
   - name: delete
   - expr: reader
     name: read
+  - expr: reader
+    name: share
+  - expr: reader
+    name: decrypt
   - name: update
   relations:
   - manages:

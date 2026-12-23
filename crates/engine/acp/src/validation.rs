@@ -9,7 +9,7 @@
 //! 1. Policy must exist in the ACP store
 //! 2. Resource must exist on the policy
 //! 3. Resource must declare all DPI-required permissions (`read`, `update`,
-//!    `delete` for document ACP)
+//!    `delete`, `share` and `decrypt` for document ACP)
 //!
 //! Go's equivalent is called by the schema-add path at
 //! `internal/db/definition_validation.go`.
@@ -17,8 +17,9 @@
 use crate::Policy;
 
 /// The DPI-required permissions for a document resource: acp.rs's
-/// (`acp_rs::defra::REQUIRED_PERMISSIONS`), as Go's
-/// `RequiredResourcePermissionsForDocument` in `acp/types/types.go` has them.
+/// (`acp_rs::defra::REQUIRED_PERMISSIONS`), Go's
+/// `RequiredResourcePermissionsForDocument` in `acp/types/types.go` plus
+/// `share` and `decrypt`.
 pub const REQUIRED_DOCUMENT_PERMISSIONS: &[&str] = acp_rs::defra::REQUIRED_PERMISSIONS;
 
 /// Validate a policy ID + resource name pair against a retrieved policy.
@@ -69,10 +70,10 @@ fn validate_resource_interface_detail(
 
     for required in REQUIRED_DOCUMENT_PERMISSIONS {
         if resource.get_relation(required).is_none() {
-            return Err(format!(
-                "resource is missing required permission on policy. \
-                 PolicyID: {}, ResourceName: {}, Permission: {}",
-                policy_id, resource_name, required
+            return Err(crate::policy_text::missing_permission_text(
+                policy_id,
+                resource_name,
+                required,
             ));
         }
     }
@@ -179,7 +180,11 @@ mod tests {
 
     #[test]
     fn missing_resource_errors_with_go_message() {
-        let policy = policy_with_perms("pid", "users", &["read", "update", "delete"]);
+        let policy = policy_with_perms(
+            "pid",
+            "users",
+            &["read", "update", "delete", "share", "decrypt"],
+        );
         let err = validate_resource_interface("pid", "doesNotExist", Some(&policy)).unwrap_err();
         assert!(
             err.to_string()
@@ -225,8 +230,26 @@ mod tests {
     }
 
     #[test]
+    fn missing_share_or_decrypt_names_the_fix() {
+        for (missing, present) in [("share", "decrypt"), ("decrypt", "share")] {
+            let policy = policy_with_perms("pid", "users", &["read", "update", "delete", present]);
+            let err = validate_resource_interface("pid", "users", Some(&policy)).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "resource is missing required permission on policy. PolicyID: pid, ResourceName: users, Permission: {missing}: declare it on the resource, with the same expression as `read` to keep what omitting it meant"
+                )
+            );
+        }
+    }
+
+    #[test]
     fn valid_policy_passes() {
-        let policy = policy_with_perms("pid", "users", &["read", "update", "delete"]);
+        let policy = policy_with_perms(
+            "pid",
+            "users",
+            &["read", "update", "delete", "share", "decrypt"],
+        );
         validate_resource_interface("pid", "users", Some(&policy)).unwrap();
     }
 }

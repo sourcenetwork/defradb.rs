@@ -16,6 +16,8 @@ resources:
       - name: publish
         expr: publisher
       - name: read
+      - name: share
+      - name: decrypt
       - name: update
       - name: delete
   - name: book
@@ -28,6 +30,10 @@ resources:
         types: [author, actor]
     permissions:
       - name: read
+        expr: author->publish
+      - name: share
+        expr: author->publish
+      - name: decrypt
         expr: author->publish
       - name: update
       - name: delete

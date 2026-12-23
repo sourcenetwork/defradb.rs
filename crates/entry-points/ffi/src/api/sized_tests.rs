@@ -259,6 +259,10 @@ resources:
     permissions:
       - name: read
         expr: viewer
+      - name: share
+        expr: viewer
+      - name: decrypt
+        expr: viewer
       - name: update
         expr: editor
       - name: delete

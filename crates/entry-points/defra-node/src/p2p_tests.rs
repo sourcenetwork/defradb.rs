@@ -2591,7 +2591,7 @@ fn accepted_replicated_document_runs_transactional_projector() {
             .build().await.unwrap();
         let context0 = defra_core::RequestContext::default().with_identity(Some(node0.node_identity_did().unwrap().to_owned()));
         let context1 = defra_core::RequestContext::default().with_identity(Some(node1.node_identity_did().unwrap().to_owned()));
-        let yaml = "name: P2P projection\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n";
+        let yaml = "name: P2P projection\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: update\n      - name: delete\n";
         let policy = node0.with_identity(identity::Did::new(node0.node_identity_did().unwrap().to_owned()).unwrap()).add_dac_policy_with_counter(yaml, 1).await.unwrap();
         let policy1 = node1.with_identity(identity::Did::new(node1.node_identity_did().unwrap().to_owned()).unwrap()).add_dac_policy_with_counter(yaml, 1).await.unwrap();
         assert_eq!(policy, policy1);

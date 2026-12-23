@@ -16,6 +16,10 @@ resources:
     permissions:
       - name: read
         expr: administrator
+      - name: share
+        expr: administrator
+      - name: decrypt
+        expr: administrator
       - name: update
       - name: delete
   - name: configuration
@@ -29,6 +33,10 @@ resources:
         manages: [selected_by]
     permissions:
       - name: read
+        expr: selected_by + reader
+      - name: share
+        expr: selected_by + reader
+      - name: decrypt
         expr: selected_by + reader
       - name: update
       - name: delete

@@ -24,6 +24,10 @@ resources:
     permissions:
       - name: read
         expr: reader + admin + viewer
+      - name: share
+        expr: reader + admin + viewer
+      - name: decrypt
+        expr: reader + admin + viewer
       - name: update
         expr: admin
       - name: delete

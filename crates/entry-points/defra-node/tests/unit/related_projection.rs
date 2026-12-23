@@ -147,7 +147,7 @@ fn related_projection_grants_only_what_the_requester_could_grant_directly() {
                 .await
                 .unwrap();
         }
-        let policy = node.with_identity(identity::Did::new(admin.clone()).unwrap()).add_dac_policy("name: Related projection\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
+        let policy = node.with_identity(identity::Did::new(admin.clone()).unwrap()).add_dac_policy("name: Related projection\nresources:\n  - name: records\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n      - name: share\n        expr: reader\n      - name: decrypt\n        expr: reader\n      - name: update\n      - name: delete\n").await.unwrap();
         node.with_identity(identity::Did::new(admin.clone()).unwrap()).add_collection(&format!("type Related @policy(id: \"{policy}\", resource: \"records\") {{ name: String }}"),
         )
         .await

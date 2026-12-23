@@ -52,6 +52,10 @@ resources:
     permissions:
       - name: read
         expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
+        expr: reader
       - name: update
         expr: updater
       - name: delete
@@ -78,6 +82,10 @@ resources:
   - name: users
     permissions:
       - name: read
+        expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
         expr: reader
       - name: update
         expr: updater
@@ -108,6 +116,10 @@ resources:
       - name: delete
       - name: read
         expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
+        expr: reader
       - name: update
     relations:
       - name: admin
@@ -131,11 +143,17 @@ resources:
     permissions:
       - name: delete
       - name: read
+      - name: share
+      - name: decrypt
       - name: update
   - name: users
     permissions:
       - name: delete
       - name: read
+        expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
         expr: reader
       - name: update
     relations:
@@ -165,6 +183,10 @@ resources:
       - name: delete
       - name: read
         expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
+        expr: reader
       - name: update
     relations:
       - name: reader
@@ -183,6 +205,8 @@ resources:
     permissions:
       - name: delete
       - name: read
+      - name: share
+      - name: decrypt
       - name: update
         expr: ownerBad
     relations:
@@ -202,6 +226,10 @@ resources:
       - name: delete
       - name: read
         expr: ownerBad
+      - name: share
+        expr: ownerBad
+      - name: decrypt
+        expr: ownerBad
       - name: update
     relations:
       - name: ownerBad
@@ -220,6 +248,8 @@ resources:
       - name: delete
         expr: ownerBad
       - name: read
+      - name: share
+      - name: decrypt
       - name: update
     relations:
       - name: ownerBad
@@ -259,6 +289,10 @@ resources:
     permissions:
       - name: read
         expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
+        expr: reader
       - name: delete
     relations:
       - name: reader
@@ -279,6 +313,10 @@ resources:
   - name: users
     permissions:
       - name: read
+        expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
         expr: reader
       - name: update
         expr: updater

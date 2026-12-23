@@ -21,6 +21,8 @@ resources:
     - actor
   permissions:
   - name: read
+  - name: share
+  - name: decrypt
   - name: update
   - name: delete
 - name: note
@@ -44,6 +46,10 @@ resources:
     - actor
   permissions:
   - name: read
+    expr: reader + admin
+  - name: share
+    expr: reader + admin
+  - name: decrypt
     expr: reader + admin
   - name: update
     expr: writer + admin

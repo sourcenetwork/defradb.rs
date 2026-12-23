@@ -21,6 +21,8 @@ resources:
 - name: folder
   permissions:
   - name: read
+  - name: share
+  - name: decrypt
   - name: update
   - name: delete
   relations:
@@ -30,6 +32,8 @@ resources:
 - name: page
   permissions:
   - name: read
+  - name: share
+  - name: decrypt
   - name: update
   - name: delete
   relations:

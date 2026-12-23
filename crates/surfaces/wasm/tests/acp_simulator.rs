@@ -30,6 +30,10 @@ resources:
   permissions:
   - name: read
     expr: writer + finalizer
+  - name: share
+    expr: writer + finalizer
+  - name: decrypt
+    expr: writer + finalizer
   - name: update
     expr: writer
   - name: finalize
@@ -54,6 +58,10 @@ resources:
     - actor
   permissions:
   - name: read
+    expr: writer + finalizer + reviewer
+  - name: share
+    expr: writer + finalizer + reviewer
+  - name: decrypt
     expr: writer + finalizer + reviewer
   - name: update
     expr: writer

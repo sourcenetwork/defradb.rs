@@ -31,6 +31,8 @@ resources:
     - actor
   permissions:
   - name: read
+  - name: share
+  - name: decrypt
   - name: update
   - name: delete
 "#;

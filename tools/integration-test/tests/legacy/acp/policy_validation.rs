@@ -38,6 +38,10 @@ resources:
     permissions:
       - name: read
         expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
+        expr: reader
       - name: update
         expr: updater
       - name: delete
@@ -154,6 +158,10 @@ resources:
     permissions:
       - name: read
         expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
+        expr: reader
       - name: update
         expr: updater
       - name: delete
@@ -187,6 +195,10 @@ resources:
   - name: users
     permissions:
       - name: read
+        expr: reader ^ updater
+      - name: share
+        expr: reader ^ updater
+      - name: decrypt
         expr: reader ^ updater
       - name: update
         expr: updater
@@ -230,6 +242,10 @@ resources:
     permissions:
       - name: read
         expr: reader + owner
+      - name: share
+        expr: reader + owner
+      - name: decrypt
+        expr: reader + owner
       - name: update
         expr: updater
       - name: delete
@@ -267,6 +283,10 @@ resources:
   - name: users
     permissions:
       - name: read
+        expr: reader + manager
+      - name: share
+        expr: reader + manager
+      - name: decrypt
         expr: reader + manager
       - name: update
         expr: updater
@@ -312,6 +332,10 @@ resources:
     permissions:
       - name: read
         expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
+        expr: reader
       - name: update
         expr: updater
       - name: delete
@@ -328,6 +352,10 @@ resources:
   - name: posts
     permissions:
       - name: read
+        expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
         expr: reader
       - name: update
         expr: updater
@@ -369,6 +397,10 @@ resources:
     permissions:
       - name: read
         expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
+        expr: reader
       - name: update
         expr: updater
       - name: delete
@@ -390,6 +422,10 @@ resources:
   - name: posts
     permissions:
       - name: read
+        expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
         expr: reader
       - name: update
         expr: updater
@@ -437,6 +473,10 @@ resources:
   - name: users
     permissions:
       - name: read
+        expr: reader + manager
+      - name: share
+        expr: reader + manager
+      - name: decrypt
         expr: reader + manager
       - name: update
         expr: updater + manager
@@ -491,6 +531,10 @@ resources:
   - name: users
     permissions:
       - name: read
+        expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
         expr: reader
       - name: update
         expr: updater

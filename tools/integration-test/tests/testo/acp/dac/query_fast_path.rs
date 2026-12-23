@@ -55,6 +55,8 @@ resources:
   permissions:
   - name: delete
   - name: read
+  - name: share
+  - name: decrypt
   - name: update
 "#
             .into(),

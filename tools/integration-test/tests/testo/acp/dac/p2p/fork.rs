@@ -36,6 +36,10 @@ resources:
   permissions:
   - name: read
     expr: reader + writer
+  - name: share
+    expr: reader + writer
+  - name: decrypt
+    expr: reader + writer
   - name: update
     expr: writer
   - name: delete
@@ -59,6 +63,10 @@ resources:
   permissions:
   - name: read
     expr: reader + writer + viewer
+  - name: share
+    expr: reader + writer + viewer
+  - name: decrypt
+    expr: reader + writer + viewer
   - name: update
     expr: writer
   - name: delete
@@ -81,6 +89,10 @@ resources:
     - actor
   permissions:
   - name: read
+    expr: reader + writer + editor
+  - name: share
+    expr: reader + writer + editor
+  - name: decrypt
     expr: reader + writer + editor
   - name: update
     expr: writer + editor
@@ -457,7 +469,8 @@ fn forked(editors: &str) -> Vec<Actions> {
 #[mantra_macros::req_test("defra.acp.exchange.fork")]
 #[mantra_macros::req_test("defra.acp.policy_store.fork_rule")]
 fn nodes_that_learn_a_fork_in_different_orders_converge() {
-    let mut actions = forked(EDITORS);
+    let editors = format!("{EDITORS}# variant 1\n");
+    let mut actions = forked(&editors);
     // With these keys and texts the editors' revision has the lower CID:
     // db0 learns the winning side after its own bump to the other one.
     for name in NODES {
@@ -511,7 +524,7 @@ fn holds_blocks(node: &str, name: &str, count: Option<u64>) -> Actions {
 #[mantra_macros::req_test("defra.acp.documents.refused_kept")]
 #[mantra_macros::req_test("defra.acp.exchange.fork")]
 fn a_write_refused_under_the_winning_side_is_kept_everywhere_and_the_owner_writes_on() {
-    let editors = format!("{EDITORS}# variant 2\n");
+    let editors = format!("{EDITORS}# variant 3\n");
     let mut actions = forked(&editors);
     for name in NODES {
         actions.extend([

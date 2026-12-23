@@ -24,6 +24,8 @@ resources:
   - name: publish
     expr: publisher
   - name: read
+  - name: share
+  - name: decrypt
   - name: update
   - name: delete
   relations:
@@ -33,6 +35,10 @@ resources:
 - name: book
   permissions:
   - name: read
+    expr: author->publish
+  - name: share
+    expr: author->publish
+  - name: decrypt
     expr: author->publish
   - name: update
   - name: delete

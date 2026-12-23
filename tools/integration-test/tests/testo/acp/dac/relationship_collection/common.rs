@@ -31,6 +31,10 @@ resources:
   permissions:
   - name: read
     expr: reader + admin
+  - name: share
+    expr: reader + admin
+  - name: decrypt
+    expr: reader + admin
   - name: update
   - name: delete
 "#;

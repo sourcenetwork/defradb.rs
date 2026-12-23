@@ -19,6 +19,8 @@ resources:
     permissions:
       - name: read
         expr: reader
+      - name: decrypt
+        expr: reader
       - name: update
       - name: share
         expr: reader + relay

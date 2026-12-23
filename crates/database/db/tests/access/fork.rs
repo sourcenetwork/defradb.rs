@@ -34,6 +34,10 @@ resources:
     permissions:
       - name: read
         expr: reader + admin + viewer
+      - name: share
+        expr: reader + admin + viewer
+      - name: decrypt
+        expr: reader + admin + viewer
       - name: update
         expr: admin
       - name: delete
@@ -53,6 +57,10 @@ resources:
         manages: [reader]
     permissions:
       - name: read
+        expr: reader + admin + editor
+      - name: share
+        expr: reader + admin + editor
+      - name: decrypt
         expr: reader + admin + editor
       - name: update
         expr: admin + editor

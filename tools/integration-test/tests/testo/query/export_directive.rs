@@ -239,6 +239,10 @@ resources:
   - expr: reader
     name: read
   - expr: reader
+    name: share
+  - expr: reader
+    name: decrypt
+  - expr: reader
     name: update
   relations:
   - name: reader

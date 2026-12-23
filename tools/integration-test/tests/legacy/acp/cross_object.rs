@@ -26,6 +26,10 @@ resources:
     permissions:
       - name: read
         expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
+        expr: reader
       - name: update
         expr: reader
       - name: delete
@@ -36,6 +40,10 @@ resources:
   - name: file
     permissions:
       - name: read
+        expr: reader + parent->read
+      - name: share
+        expr: reader + parent->read
+      - name: decrypt
         expr: reader + parent->read
       - name: update
         expr: reader

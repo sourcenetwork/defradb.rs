@@ -33,6 +33,7 @@ resources:
   permissions:
   - name: read
     expr: share
+  - name: decrypt
   - name: update
   - name: delete
 "#,
@@ -57,6 +58,7 @@ resources:
   permissions:
   - name: read
     expr: reader - parent->share
+  - name: decrypt
   - name: update
   - name: delete
   - name: share
@@ -86,6 +88,8 @@ resources:
     - actor
   permissions:
   - name: read
+  - name: share
+  - name: decrypt
   - name: update
   - name: delete
 - name: note
@@ -95,6 +99,10 @@ resources:
     - group
   permissions:
   - name: read
+    expr: team->member
+  - name: share
+    expr: team->member
+  - name: decrypt
     expr: team->member
   - name: update
   - name: delete

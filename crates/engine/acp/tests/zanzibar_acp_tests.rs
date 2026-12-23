@@ -891,6 +891,10 @@ resources:
   permissions:
   - name: read
     expr: reader - blocked
+  - name: share
+    expr: reader - blocked
+  - name: decrypt
+    expr: reader - blocked
   - name: update
     expr: writer - blocked
   - name: delete
@@ -1041,6 +1045,10 @@ resources:
   permissions:
   - name: read
     expr: (reader + writer) - blocked
+  - name: share
+    expr: (reader + writer) - blocked
+  - name: decrypt
+    expr: (reader + writer) - blocked
   - name: update
     expr: writer - blocked
   - name: delete
@@ -1155,6 +1163,10 @@ resources:
     manages: [reader]
   permissions:
   - name: read
+    expr: reader
+  - name: share
+    expr: reader
+  - name: decrypt
     expr: reader
   - name: update
   - name: delete

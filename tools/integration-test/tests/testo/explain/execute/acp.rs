@@ -23,6 +23,10 @@ resources:
     permissions:
       - name: read
         expr: reader
+      - name: share
+        expr: reader
+      - name: decrypt
+        expr: reader
       - name: create
         expr: reader
       - name: update

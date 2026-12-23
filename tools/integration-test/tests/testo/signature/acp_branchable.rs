@@ -35,6 +35,10 @@ resources:
   permissions:
   - name: read
     expr: reader
+  - name: share
+    expr: reader
+  - name: decrypt
+    expr: reader
   - name: update
   - name: delete
 
@@ -133,6 +137,7 @@ resources:
         ],
         client_types: Some(&[ClientType::InProcess]),
         // Deviates from Go: Go verifies the literal CID of its collection-level block, which Go's key signed under Go's policy ID, so no defradb.rs node can write it; the test verifies the collection-level block the sync reports instead.
+        // Deviates from Go: DefraDB requires `share` and `decrypt` of a document resource, which Go does not have; each resource that names `read` names both with `read`'s expression, which keeps what the policy meant.
         ..Default::default()
     }
     .execute();
@@ -160,6 +165,10 @@ resources:
 - name: users
   permissions:
   - name: read
+    expr: reader
+  - name: share
+    expr: reader
+  - name: decrypt
     expr: reader
   - name: update
   - name: delete
@@ -260,6 +269,7 @@ resources:
         ],
         client_types: Some(&[ClientType::InProcess]),
         // Deviates from Go: Go verifies the literal CID of its collection-level block, which Go's key signed under Go's policy ID, so no defradb.rs node can write it; the test verifies the collection-level block the sync reports instead.
+        // Deviates from Go: DefraDB requires `share` and `decrypt` of a document resource, which Go does not have; each resource that names `read` names both with `read`'s expression, which keeps what the policy meant.
         ..Default::default()
     }
     .execute();

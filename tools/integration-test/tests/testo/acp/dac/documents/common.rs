@@ -26,6 +26,10 @@ resources:
   permissions:
   - name: read
     expr: writer + finalizer
+  - name: share
+    expr: writer + finalizer
+  - name: decrypt
+    expr: writer + finalizer
   - name: update
     expr: writer
   - name: finalize

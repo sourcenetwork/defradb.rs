@@ -38,6 +38,8 @@ resources:
         types: [author]
     permissions:
       - name: read
+      - name: share
+      - name: decrypt
 {collection}"#
     );
     build_policy(&checked(&yaml).unwrap(), 1).unwrap()

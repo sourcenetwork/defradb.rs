@@ -71,13 +71,26 @@ pub fn document_resource(
             Some(Rejection::NoSuchResource(_)) => format!(
                 "resource does not exist on the specified policy. PolicyID: {policy_id}, ResourceName: {resource}"
             ),
-            Some(Rejection::MissingPermission { permission, .. }) => format!(
-                "resource is missing required permission on policy. PolicyID: {policy_id}, ResourceName: {resource}, Permission: {permission}"
-            ),
+            Some(Rejection::MissingPermission { permission, .. }) => {
+                missing_permission_text(policy_id, resource, permission.as_str())
+            }
             _ => refusal_text(&source, Some(policy)),
         };
         PolicyRefusal { text, source }
     })
+}
+
+/// The text DefraDB shows when resource `resource` of policy `policy_id`
+/// lacks the required `permission`: Go's (`acp/validation.go`), and for
+/// `share` and `decrypt`, which Go does not have, the fix after it.
+pub fn missing_permission_text(policy_id: &str, resource: &str, permission: &str) -> String {
+    let go = format!(
+        "resource is missing required permission on policy. PolicyID: {policy_id}, ResourceName: {resource}, Permission: {permission}"
+    );
+    match defra::missing_permission_fix(permission) {
+        Some(fix) => format!("{go}: {fix}"),
+        None => go,
+    }
 }
 
 /// The text DefraDB shows for `error`. Go's texts where DefraDB's tests and

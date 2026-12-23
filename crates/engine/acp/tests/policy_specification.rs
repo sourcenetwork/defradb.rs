@@ -6,7 +6,7 @@ use acp::{
 };
 use identity::Did;
 
-const DEFINITION: &str = "name: files\nresources:\n  - name: file\n    relations:\n      - name: reader\n        types: [actor]\n      - name: writer\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader - writer\n      - name: update\n        expr: writer\n      - name: delete\n";
+const DEFINITION: &str = "name: files\nresources:\n  - name: file\n    relations:\n      - name: reader\n        types: [actor]\n      - name: writer\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader - writer\n      - name: share\n        expr: reader - writer\n      - name: decrypt\n        expr: reader - writer\n      - name: update\n        expr: writer\n      - name: delete\n";
 
 /// `spec: defra` changes no permission: `update` implies `read` under every
 /// policy, and Go's `write` is not one of its permissions.

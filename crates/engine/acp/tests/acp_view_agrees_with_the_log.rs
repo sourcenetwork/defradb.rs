@@ -273,6 +273,10 @@ fn links_are_followed_and_bare_object_grants_are_not() {
                 \x20 permissions:\n\
                 \x20 - name: read\n\
                 \x20   expr: reader + parent->read\n\
+                \x20 - name: share\n\
+                \x20   expr: reader + parent->read\n\
+                \x20 - name: decrypt\n\
+                \x20   expr: reader + parent->read\n\
                 \x20 - name: update\n\
                 \x20 - name: delete\n";
     let compiled = acp_rs::defra::model::model(&acp_rs::defra::parse(text).unwrap()).unwrap();
@@ -359,6 +363,10 @@ fn cost_of_one_read_check() {
                 \x20   types: [actor]\n\
                 \x20 permissions:\n\
                 \x20 - name: read\n\
+                \x20   expr: reader + writer\n\
+                \x20 - name: share\n\
+                \x20   expr: reader + writer\n\
+                \x20 - name: decrypt\n\
                 \x20   expr: reader + writer\n\
                 \x20 - name: update\n\
                 \x20   expr: writer\n\

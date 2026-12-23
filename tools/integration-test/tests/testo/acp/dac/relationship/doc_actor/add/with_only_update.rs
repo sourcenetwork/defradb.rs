@@ -29,6 +29,10 @@ resources:
     name: nothing
   - expr: reader
     name: read
+  - expr: reader
+    name: share
+  - expr: reader
+    name: decrypt
   - expr: updater
     name: update
   relations:
@@ -192,6 +196,7 @@ resources:
             }
             .into(),
         ],
+        // Deviates from Go: DefraDB requires `share` and `decrypt` of a document resource, which Go does not have; each resource that names `read` names both with `read`'s expression, which keeps what the policy meant.
         ..Default::default()
     }
     .execute();

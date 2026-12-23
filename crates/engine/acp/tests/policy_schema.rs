@@ -6,7 +6,7 @@ use acp::{
 };
 use identity::Did;
 
-const POLICY: &str = "name: files\ndescription: documents\nmeta:\n  description: user metadata\nresources:\n  - name: team\n    relations:\n      - name: member\n        doc: delegated members\n        types: [actor]\n  - name: file\n    description: stored files\n    relations:\n      - name: reader\n        doc: reader grants\n        types: [actor, team->member]\n    permissions:\n      - name: read\n        doc: read files\n        expr: reader\n";
+const POLICY: &str = "name: files\ndescription: documents\nmeta:\n  description: user metadata\nresources:\n  - name: team\n    relations:\n      - name: member\n        doc: delegated members\n        types: [actor]\n  - name: file\n    description: stored files\n    relations:\n      - name: reader\n        doc: reader grants\n        types: [actor, team->member]\n    permissions:\n      - name: read\n        doc: read files\n        expr: reader\n      - name: share\n        doc: read files\n        expr: reader\n      - name: decrypt\n        doc: read files\n        expr: reader\n";
 
 #[test]
 fn metadata_and_userset_subjects_survive_policy_roundtrip() {
@@ -76,7 +76,7 @@ fn metadata_and_userset_subjects_survive_policy_roundtrip() {
 
 #[test]
 fn cross_object_owner_is_a_valid_permission_target() {
-    let parsed = checked("name: files\nresources:\n  - name: file\n    relations:\n      - name: parent\n        types: [file]\n    permissions:\n      - name: read\n        expr: parent->owner\n").unwrap();
+    let parsed = checked("name: files\nresources:\n  - name: file\n    relations:\n      - name: parent\n        types: [file]\n    permissions:\n      - name: read\n        expr: parent->owner\n      - name: share\n        expr: parent->owner\n      - name: decrypt\n        expr: parent->owner\n").unwrap();
     build_policy(&parsed, 1).unwrap();
 }
 
