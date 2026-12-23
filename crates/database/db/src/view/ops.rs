@@ -4,15 +4,10 @@
 //! materialized view caches.
 
 use crate::error::{Error, Result};
-#[cfg(not(target_arch = "wasm32"))]
-use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use schema::CollectionSelector;
 use schema::CollectionVersion;
 use std::sync::Arc;
-use std::time::Duration;
-use storage::corekv::{transact, Store};
-#[cfg(not(target_arch = "wasm32"))]
-use web_time::Instant;
+use storage::corekv::transact;
 
 use super::cache_replace::ReplaceViewCache;
 
@@ -21,6 +16,55 @@ use super::cache_replace::ReplaceViewCache;
 /// Embedded-only views are excluded, unlike Go: they cannot be queried.
 pub fn is_refreshable_view(collection: &CollectionVersion) -> bool {
     collection.query.is_some() && collection.is_materialized && !collection.is_embedded_only
+}
+
+/// A patch derived from an inactive sibling can leave the displaced
+/// definition marked active. The registered name decides who owns the view.
+pub(crate) async fn registered_view(
+    systemstore: &datastore::NamespaceView,
+    view: &CollectionVersion,
+) -> Result<bool> {
+    use storage::corekv::Key;
+    use storage::keys::systemstore::CollectionNameKey;
+
+    if !view.is_active || !is_refreshable_view(view) {
+        return Ok(false);
+    }
+    if let Some(binding) = systemstore
+        .get(&CollectionNameKey::new(&view.name).bytes())
+        .await?
+    {
+        if binding.as_ref() == view.version_id.as_bytes() {
+            return Ok(true);
+        }
+    }
+    // Synced definitions can have a different registered spelling, and
+    // legacy name keys can contain an inline definition rather than an ID.
+    Ok(
+        crate::collection::ops::registered_collection_names(systemstore)
+            .await?
+            .values()
+            .any(|version| version == &view.version_id),
+    )
+}
+
+/// Refresh rows and actions must still belong to the selected definition on
+/// the attempt that commits. A patch can change the version without moving the root.
+pub(crate) async fn owns_refresh(
+    systemstore: &datastore::NamespaceView,
+    root: u32,
+    version_id: &str,
+    generation: u64,
+) -> Result<bool> {
+    let Some(view) =
+        crate::definition::loader::get_collection_by_version_id(systemstore, version_id).await?
+    else {
+        return Ok(false);
+    };
+    Ok(view.root_id == root
+        && registered_view(systemstore, &view).await?
+        && crate::database::action::refresh_generation(systemstore, &view.collection_id).await?
+            == generation)
 }
 
 /// The views of `collections` a refresh with `options` rebuilds, or why it
@@ -72,42 +116,12 @@ pub(crate) fn refresh_targets<'c>(
     Ok(views)
 }
 
-/// Scheduled refresh metadata for a downsampled materialized view.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScheduledViewRefresh {
-    pub name: String,
-    pub interval: Duration,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Clone)]
-struct ScheduledViewState {
-    interval: Duration,
-    next_refresh: Instant,
-}
-
-fn legacy_downsample_refresh_interval(raw: &str) -> Option<Duration> {
-    let trimmed = raw.trim();
-    let secs = trimmed
-        .strip_suffix('s')
-        .unwrap_or(trimmed)
-        .parse::<u64>()
-        .ok()?;
-    Some(Duration::from_secs(secs))
-}
-
-impl<S> crate::database::DB<S>
-where
-    S: Store,
-{
+impl crate::database::DB {
     /// Refresh all materialized views matching the options.
     ///
     /// Clears and rebuilds the view cache for each materialized view the
     /// options select. Without options, every materialized view is refreshed.
-    pub async fn refresh_views(&self, options: CollectionSelector) -> Result<()>
-    where
-        S: 'static,
-    {
+    pub async fn refresh_views(&self, options: CollectionSelector) -> Result<()> {
         let collections = if options.needs_all_versions() {
             self.get_all_collection_versions().await?
         } else {
@@ -115,11 +129,12 @@ where
         };
 
         for view in refresh_targets(&collections, &options)? {
-            let action_execution = self
-                .register_action(&view.collection_id, crate::Action::REFRESH_DATASTORE)
-                .await?;
+            let action_execution = self.register_view_refresh(view).await?;
 
-            if let Err(error) = self.build_view_cache(view).await {
+            if let Err(error) = self
+                .build_view_cache(view, action_execution.view_generation()?)
+                .await
+            {
                 if let Err(action_error) =
                     self.fail_action(action_execution, &error.to_string()).await
                 {
@@ -138,123 +153,15 @@ where
         Ok(())
     }
 
-    /// Return all active downsampled materialized views with their refresh interval.
-    pub fn scheduled_view_refreshes(&self) -> Result<Vec<ScheduledViewRefresh>> {
-        let mut scheduled_views: Vec<_> = self
-            .get_all_active_collections_internal()?
-            .into_iter()
-            .filter_map(|col| {
-                col.downsample_interval
-                    .as_deref()
-                    .and_then(legacy_downsample_refresh_interval)
-                    .and_then(|interval| {
-                        if col.query.is_some() && col.is_materialized && !col.is_embedded_only {
-                            Some(ScheduledViewRefresh {
-                                name: col.name,
-                                interval,
-                            })
-                        } else {
-                            None
-                        }
-                    })
-            })
-            .collect();
-        scheduled_views.sort_by(|left, right| left.name.cmp(&right.name));
-        Ok(scheduled_views)
-    }
-
-    /// Starts the background job, on the database's pool, that refreshes
-    /// downsampled materialized views when their interval is due. It checks
-    /// every 250 ms on its worker's deadline queue until it is aborted or its
-    /// worker stops.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn start_scheduled_view_refresh_task(self: Arc<Self>) -> crate::Background
-    where
-        S: 'static,
-    {
-        let pool = self.pool().cloned();
-        workers::spawn_background(pool.as_ref(), "db::view_refresh", move || async move {
-            let mut schedules: RapidHashMap<String, ScheduledViewState> = RapidHashMap::new();
-
-            loop {
-                match workers::sleep(Duration::from_millis(250)) {
-                    Ok(tick) => tick.await,
-                    Err(error) => {
-                        tracing::error!(
-                            %error,
-                            "the view refresh job stopped: it runs only on a worker"
-                        );
-                        return;
-                    }
-                }
-
-                let scheduled_views = match self.scheduled_view_refreshes() {
-                    Ok(views) => views,
-                    Err(error) => {
-                        tracing::warn!(
-                            error = %error,
-                            "Failed to load scheduled downsample views"
-                        );
-                        continue;
-                    }
-                };
-
-                let now = Instant::now();
-                let active_names: RapidHashSet<String> = scheduled_views
-                    .iter()
-                    .map(|view| view.name.clone())
-                    .collect();
-                let mut due_names = Vec::new();
-
-                for view in scheduled_views {
-                    match schedules.entry(view.name.clone()) {
-                        std::collections::hash_map::Entry::Vacant(entry) => {
-                            entry.insert(ScheduledViewState {
-                                interval: view.interval,
-                                next_refresh: now + view.interval,
-                            });
-                        }
-                        std::collections::hash_map::Entry::Occupied(mut entry) => {
-                            let state = entry.get_mut();
-                            if state.interval != view.interval {
-                                state.interval = view.interval;
-                                state.next_refresh = now + view.interval;
-                            }
-                            if state.next_refresh <= now {
-                                due_names.push(view.name.clone());
-                                state.next_refresh = now + state.interval;
-                            }
-                        }
-                    }
-                }
-
-                schedules.retain(|name, _| active_names.contains(name));
-
-                for name in due_names {
-                    if let Err(error) = self
-                        .refresh_views(CollectionSelector::with_names(vec![name.clone()]))
-                        .await
-                    {
-                        tracing::warn!(
-                            view = %name,
-                            error = %error,
-                            "Failed to refresh scheduled downsample view"
-                        );
-                    }
-                }
-            }
-        })
-        .into()
-    }
-
     /// Build the view cache for a materialized view.
     ///
     /// This executes the view's underlying query and stores the results in the cache.
     /// We temporarily set is_materialized=false to execute the live query.
-    async fn build_view_cache(&self, collection: &CollectionVersion) -> Result<()>
-    where
-        S: 'static,
-    {
+    async fn build_view_cache(
+        &self,
+        collection: &CollectionVersion,
+        generation: u64,
+    ) -> Result<()> {
         let query_source = match &collection.query {
             Some(qs) => qs,
             None => return Ok(()),
@@ -318,7 +225,9 @@ where
         drop(results);
 
         let attempt = ReplaceViewCache {
+            generation,
             collection_id: collection.root_id,
+            version_id: collection.version_id.clone(),
             rows,
             crdts: self.crdts().clone(),
         };
@@ -329,7 +238,10 @@ where
             Box::new(attempt),
         )
         .await
-        .map_err(|error| Error::Storage(error.into_storage()))
+        .map_err(|error| match error.downcast_abort::<Error>() {
+            Ok(error) => error,
+            Err(error) => Error::Storage(error.into_storage()),
+        })
     }
 
     /// Get all active collections as CollectionVersion objects (internal helper).

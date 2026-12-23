@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use datastore::NamespaceView;
 use rapidhash::RapidHashMap;
-use storage::corekv::{OnCommit, Store};
+use storage::corekv::OnCommit;
 
 use crate::error::{Error, Result};
 use crate::DB;
@@ -31,10 +31,7 @@ impl ReindexBackoff {
     }
 }
 
-impl<S> DB<S>
-where
-    S: Store,
-{
+impl DB {
     pub(crate) async fn queue_reindex_after_commit(
         &self,
         systemstore: &NamespaceView,

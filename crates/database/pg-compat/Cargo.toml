@@ -7,23 +7,18 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[package.metadata.cargo-machete]
-ignored = ["thiserror"]
-
 [lib]
 bench = false
 
 [dependencies]
+defra-core = { path = "../../foundation/defra-core", default-features = false }
 # Internal crates
 query = { path = "../../engine/query" }
 schema = { path = "../../foundation/schema" }
 identity = { path = "../../building-blocks/identity" }
 
 # Postgres wire protocol
-# `server-api-ring` in place of the default `server-api-aws-lc-rs`: ring is
-# unavoidable (rustls in cli, defra-http and net builds on it), so this keeps
-# one provider in the graph.
-pgwire = { version = "0.38", default-features = false, features = ["server-api-ring", "pg-ext-types"] }
+pgwire = { version = "0.38", default-features = false, features = ["server-api-aws-lc-rs", "pg-ext-types"] }
 
 # SQL parsing
 sqlparser = { version = "0.55", features = ["visitor"] }
@@ -33,6 +28,7 @@ nuclei.workspace = true
 edge = { path = "../../foundation/edge" }
 async-trait = { workspace = true }
 bytes.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # CertificateDer in pgwire's ClientInfo
 rustls.workspace = true
 
@@ -46,9 +42,6 @@ serde_json = { workspace = true }
 # Logging
 tracing = { workspace = true }
 
-# Regex for parameter substitution
-regex = "1"
-
 # Error handling
 thiserror = { workspace = true }
 
@@ -60,8 +53,13 @@ rapidhash.workspace = true
 
 [dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
+crypto = { path = "../../foundation/crypto" }
+db = { path = "../db", default-features = false }
+defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
+storage = { path = "../../engine/storage" }
+workers = { path = "../../foundation/workers" }
 
 [lints]
 workspace = true

@@ -11,7 +11,7 @@ use storage::RegolithStore;
 
 /// Create a DB with a `Users` collection and `n` committed documents,
 /// named `user-0`..`user-{n-1}` in insertion order.
-async fn fixture_with_docs(n: usize) -> (Arc<DB<RegolithStore>>, String) {
+async fn fixture_with_docs(n: usize) -> (Arc<DB>, String) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await
@@ -31,12 +31,12 @@ async fn fixture_with_docs(n: usize) -> (Arc<DB<RegolithStore>>, String) {
     (db, "Users".to_string())
 }
 
-async fn fetcher(db: &Arc<DB<RegolithStore>>) -> DbDocFetcher<RegolithStore> {
+async fn fetcher(db: &Arc<DB>) -> DbDocFetcher {
     DbDocFetcher::new(db.new_txn(true).await.unwrap())
 }
 
 /// Delete the `n`th document in insertion order.
-async fn delete_nth_document(db: &Arc<DB<RegolithStore>>, collection_name: &str, n: usize) {
+async fn delete_nth_document(db: &Arc<DB>, collection_name: &str, n: usize) {
     let doc_id = {
         let f = fetcher(db).await;
         let docs = f.get_all(collection_name).await.unwrap();
@@ -52,7 +52,7 @@ async fn delete_nth_document(db: &Arc<DB<RegolithStore>>, collection_name: &str,
 
 /// Overwrite the `n`th document's blob (in insertion order) with bytes
 /// that fail to decode as CBOR.
-async fn corrupt_nth_document(db: &Arc<DB<RegolithStore>>, collection_name: &str, n: usize) {
+async fn corrupt_nth_document(db: &Arc<DB>, collection_name: &str, n: usize) {
     let txn = db.new_txn(false).await.unwrap();
     {
         let (collection, datastore, systemstore) =

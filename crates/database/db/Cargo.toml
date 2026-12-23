@@ -8,13 +8,13 @@ license.workspace = true
 repository.workspace = true
 description = "DefraDB database and collection management"
 
-[package.metadata.cargo-machete]
-ignored = ["bytes", "multihash", "rand", "serde", "serde_bytes", "serde_cbor", "zeroize"]
-
 [features]
-default = ["native", "wasmtime-runtime"]
-native = ["events/channel", "acp/native"]
+default = ["native", "wasmtime-runtime", "machine-code"]
+native = ["acp/native"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
+# Compile hot queries to machine code. Default-on; without it they run vectorized.
+machine-code = ["query/machine-code"]
+p2p = ["dep:p2p"]
 testing = []
 
 [lib]
@@ -25,12 +25,15 @@ web-time.workspace = true
 # Async runtime
 async-trait.workspace = true
 futures.workspace = true
+# The core streams (client-sign sessions, subscription delivery) as frame sequences.
+async-stream = "0.3"
 
 # Serialization
 serde.workspace = true
 serde_json.workspace = true
 serde_bytes.workspace = true
 ciborium.workspace = true
+sagax.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 
 # Bytes (zero-copy block data on hot path)
@@ -48,6 +51,7 @@ tracing.workspace = true
 # IPLD
 cid.workspace = true
 serde_ipld_dagcbor.workspace = true
+ipld-core.workspace = true
 multihash.workspace = true
 
 # Hashing
@@ -88,19 +92,34 @@ edge = { path = "../../foundation/edge" }
 identity = { path = "../../building-blocks/identity" }
 acp = { path = "../../engine/acp", default-features = false }
 crdt = { path = "../../building-blocks/crdt" }
-events = { path = "../../foundation/events", default-features = false }
+# The subscription delivery streams read their events through the channel.
+events = { path = "../../foundation/events", default-features = false, features = ["channel"] }
 lens = { path = "../../foundation/lens", default-features = false }
 telemetry = { path = "../../building-blocks/telemetry" }
 
-p2p = { path = "../../database/p2p", default-features = false }
+p2p = { path = "../../database/p2p", default-features = false, optional = true }
+
+# Block backups: the archive codec, whose zstd framing is native-only, and
+# the relationship records a backup reads out of the ACP store; also the
+# store wrappers the NAC tests race a decision against another commit with.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+car = { path = "../../building-blocks/car" }
+zanzibar = { path = "../../building-blocks/zanzibar" }
+# The files an incremental export's spool and a compaction's scratch space
+# read and write, off the caller's thread.
+nuclei.workspace = true
+# The scratch files an incremental export spools a parent chain to, and a
+# compaction spools blocks to (`defra.backup.car.incremental`,
+# `defra.backup.car.compact`).
+tempfile = "3"
+# Encrypting a backup file, and reading one back
+# (`defra.backup.car.encrypt`).
+age.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # A transaction's actor on the page's executor when the page is not driving
 # the pool.
 n0-future.workspace = true
-
-[target.'cfg(not(target_env = "msvc"))'.dependencies]
-sha2 = { workspace = true, features = ["asm"] }
 
 [dev-dependencies]
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
@@ -109,11 +128,8 @@ edge = { path = "../../foundation/edge", features = ["testing"] }
 proptest.workspace = true
 futures-lite.workspace = true
 blst.workspace = true
-getrandom = "0.2"
 tempfile = "3"
 mantra-macros = "0.9"
-# Store wrappers that race a NAC decision against another commit.
-zanzibar = { path = "../../building-blocks/zanzibar" }
 
 [lints]
 workspace = true

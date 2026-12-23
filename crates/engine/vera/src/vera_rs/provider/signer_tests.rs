@@ -16,12 +16,11 @@ use serde_json::Value;
 use vera_domain::NativeTx;
 
 use super::transport_tests::{Silent, Workers};
-use super::{
-    trusted_key, Follow, Follower, IAcp, ProviderChain, ProviderError, VeraProvider, VeraRsProvider,
-};
-use crate::vera_rs::client::tests::{Recorded, TRUSTED_KEY};
+use super::{Follow, Follower, IAcp, ProviderChain, ProviderError, VeraProvider, VeraRsProvider};
+use crate::vera_rs::client::tests::{trusted, Recorded};
 use crate::vera_rs::client::VeraRsClient;
 use crate::vera_rs::did_spelling;
+use crate::vera_rs::follow::HolderTrust;
 use crate::vera_rs::receipt_wait::Fallback;
 use crate::vera_rs::signer::admission;
 use crate::vera_rs::signer::DelegationSigner as _;
@@ -36,7 +35,7 @@ pub(super) async fn provider(
     let light_client = edge::compat(async {
         AcpLightClient::with_transport(
             Arc::new(Silent::default()),
-            TRUSTED_KEY,
+            trusted(),
             10,
             FreshnessPolicy::default(),
         )
@@ -56,7 +55,7 @@ pub(super) async fn provider(
         chain: ProviderChain {
             client: client.clone(),
             light_client: light_client.clone(),
-            trusted: trusted_key(TRUSTED_KEY).expect("trusted key"),
+            trust: HolderTrust::unsigned(light_client.clone()),
             timeout: Duration::from_secs(5),
             fallback: Arc::new(Fallback::new(Duration::from_millis(200))),
         },
@@ -69,6 +68,7 @@ pub(super) async fn provider(
         holds_key: Box::new(|_: &str| false),
     });
     VeraRsProvider {
+        trust: HolderTrust::unsigned(light_client.clone()),
         light_client,
         client,
         follower,
@@ -77,7 +77,6 @@ pub(super) async fn provider(
         genesis_id: Arc::new(regolith::sync::OnceCell::new()),
         worker,
         actor_did: did_spelling::defra(signer.did()).into_owned(),
-        trusted: trusted_key(TRUSTED_KEY).expect("trusted key"),
         signer,
         sync_timeout: Duration::from_secs(5),
         receipt_fallback: Arc::new(Fallback::new(Duration::from_millis(200))),
@@ -147,6 +146,77 @@ async fn the_provider_signs_its_delegations_through_its_signer() {
     assert_eq!(claims["iss"], actor);
     assert_eq!(claims["sub"], worker);
     assert_eq!(claims["scope"], "acp:policy:create");
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_hybrid_pending_create")]
+async fn a_create_left_in_the_journal_is_reported_for_its_policy() {
+    let signer = Recording::returning(Returns::Genuine);
+    let rpc = Recorded::answering(Ok(Value::Null));
+    let mut workers = Workers::new();
+    let provider = provider(signer, rpc, &mut workers).await;
+
+    assert!(matches!(
+        provider.create_policy("name: test", None).await,
+        Err(ProviderError::Unavailable(_))
+    ));
+    let (created, other) = {
+        let worker = provider.worker.lock().await;
+        let wire = worker.pending().expect("retained create");
+        let tx = NativeTx::decode_wire(wire).expect("native transaction");
+        assert_eq!(tx.target, super::ACP_ADDRESS);
+        let call = IAcp::bearerCreatePolicyCall::abi_decode(&tx.calldata).expect("create call");
+        let policy = std::str::from_utf8(&call.policy).expect("policy text");
+        let created = provider
+            .predict_policy_id(policy, acp::PolicyNonce(call.nonce.0))
+            .expect("predicted ID");
+        let other = if created == "0".repeat(64) {
+            "1".repeat(64)
+        } else {
+            "0".repeat(64)
+        };
+        (created, other)
+    };
+    assert!(provider.create_policy_pending(&created).await.unwrap());
+    assert!(!provider.create_policy_pending(&other).await.unwrap());
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_hybrid_pending_create")]
+async fn a_pending_hybrid_create_is_reported_for_its_policy() {
+    let signer = Recording::returning(Returns::Genuine);
+    let rpc = Recorded::answering(Ok(Value::Null));
+    let mut workers = Workers::new();
+    let provider = provider(signer, rpc, &mut workers).await;
+    let key = vera_crypto::mldsa65::SigningKey::from_seed(&[3; 32]);
+    provider
+        .worker
+        .lock()
+        .await
+        .configure_hybrid_signing(
+            [4; 32],
+            vera_client::administration::CommandKeyRecord {
+                public_key: key.public_key(),
+                generation: 1,
+                changed_at: 0,
+            },
+            key,
+        )
+        .unwrap();
+    let nonce = acp::PolicyNonce([7; 32]);
+    let policy = provider.predict_policy_id("name: test", nonce).unwrap();
+    assert!(matches!(
+        provider.create_policy("name: test", Some(nonce)).await,
+        Err(ProviderError::Unavailable(_))
+    ));
+    assert_eq!(provider.worker.lock().await.pending().unwrap()[0], 0x47);
+    assert!(provider.create_policy_pending(&policy).await.unwrap());
+    let other = if policy == "0".repeat(64) {
+        "1".repeat(64)
+    } else {
+        "0".repeat(64)
+    };
+    assert!(!provider.create_policy_pending(&other).await.unwrap());
 }
 
 #[nuclei::test]

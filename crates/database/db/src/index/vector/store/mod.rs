@@ -80,12 +80,21 @@ pub trait VectorNodeStore: MaybeSendSync {
     /// Stores `meta`, replacing any previous value.
     async fn put_meta(&mut self, meta: Meta) -> Result<()>;
 
-    /// Visits every **non-deleted** node, in unspecified order, stopping early
-    /// if `visit` returns an error. Used for brute-force baselines and, later,
-    /// for rebuilding an epoch.
-    async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
+    /// Visits the live nodes among the first `limit` records in unspecified
+    /// order. Returns whether the scan exhausted the store. Tombstones count
+    /// toward the budget because they still cost a read.
+    async fn scan_nodes<F>(&self, limit: usize, visit: F) -> Result<bool>
     where
         F: IterateNodesCallback + MaybeSend;
+
+    /// Visits every live node.
+    async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
+    where
+        F: IterateNodesCallback + MaybeSend,
+    {
+        self.scan_nodes(usize::MAX, visit).await?;
+        Ok(())
+    }
 
     /// Removes every key of this build: nodes, meta, and every aux kind
     /// beside them. What a rebuild starts from, and what an index drop
@@ -133,6 +142,25 @@ pub trait VectorNodeStore: MaybeSendSync {
                 stopped = true;
             }
             Ok(())
+        })
+        .await
+    }
+
+    /// Visits the entries of `kind` whose key is `start` or after it, in key
+    /// order, until `visit` asks to stop. A long scan resumes from the key
+    /// after the last one it saw, holding no cursor in between.
+    ///
+    /// The default skips the keys before `start` one by one; a store that can
+    /// seek overrides it.
+    async fn iterate_aux_from<F>(&self, kind: u8, start: &[u8], mut visit: F) -> Result<()>
+    where
+        F: IterateAuxWhileCallback + MaybeSend,
+    {
+        self.iterate_aux_while(kind, b"", |key, value| {
+            if key < start {
+                return Ok(ControlFlow::Continue(()));
+            }
+            visit(key, value)
         })
         .await
     }

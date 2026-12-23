@@ -8,7 +8,8 @@ pub(super) const PROPERTIES: &[Property] = &[
         // #2724: verify-signature's NAC, document ACP and block checks decide
         // at the caller's transaction view, or the read-only one the pool path
         // opens: NAC through check_node_access_in_txn, document ACP bound to
-        // the view's ACP store.
+        // the view's ACP store. #3982: the block's collection is found at
+        // that view too.
         family: "Verify block signature",
         name: "INV_VerifiedAtOnePoint / INV_NoValidRejected",
         axis: Tla,

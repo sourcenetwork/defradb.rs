@@ -23,8 +23,8 @@
 \* a bad request kept past a failure that passed is found bad by an update and
 \* stays silent; closing leaves a stream open.
 \*
-\* This models `graphql_sse` in
-\* `crates/surfaces/http/src/handlers/graphql/query.rs` (the `open_failure`
+\* This models `graphql` in
+\* `crates/database/db/src/stream/delivery/graphql.rs` (the `open_failure`
 \* check before its event loop, which keeps the stream on
 \* `OpenFailure::Transient`, and the event loop, which sends an update's error
 \* and ends); `QueryError::is_invalid_request` in `crates/engine/query/src/error.rs`;

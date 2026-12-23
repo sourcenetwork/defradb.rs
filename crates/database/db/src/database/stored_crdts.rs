@@ -4,7 +4,7 @@
 use crdt::stored::ValueKind;
 use datastore::NamespaceView;
 use schema::CrdtName;
-use storage::corekv::{IterOptions, Key, Store};
+use storage::corekv::{IterOptions, Key};
 use storage::keys::StoredCrdtTypeKey;
 use storage::namespace::Namespace;
 
@@ -46,10 +46,7 @@ pub(crate) async fn record(
     Ok(())
 }
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Fail when the store holds values of a custom type this node lacks.
     pub(crate) async fn check_stored_crdts(&self) -> Result<()> {
         let txn = self.new_txn(true).await?;

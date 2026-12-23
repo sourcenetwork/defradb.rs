@@ -106,10 +106,27 @@ pub async fn prepare_relationship(
     provider: Arc<dyn DocumentACP>,
     request: &StageRelationship<'_>,
 ) -> Result<PreparedRelationship> {
+    prepare_relationship_inner(provider, request, false).await
+}
+
+/// Prepare an explicit transaction's change, requiring a provider answer.
+pub async fn prepare_relationship_required(
+    provider: Arc<dyn DocumentACP>,
+    request: &StageRelationship<'_>,
+) -> Result<PreparedRelationship> {
+    prepare_relationship_inner(provider, request, true).await
+}
+
+async fn prepare_relationship_inner(
+    provider: Arc<dyn DocumentACP>,
+    request: &StageRelationship<'_>,
+    require_answer: bool,
+) -> Result<PreparedRelationship> {
     let outbox_provider = provider;
     let provider = outbox_provider.outbox_authority_provider().ok_or_else(|| {
         Error::ProviderUnavailable("document ACP does not provide an outbox".into())
     })?;
+    owned_here(&*provider, request.policy_id, "a relationship change")?;
     if !provider.submits_subject(&request.subject) {
         return Err(Error::UnsupportedSubject(request.subject.to_string()));
     }
@@ -122,7 +139,7 @@ pub async fn prepare_relationship(
             op: request.op,
         },
     )?;
-    let (owner, checked) = prepared_authority(&*provider, &actor, request).await?;
+    let (owner, checked) = prepared_authority(&*provider, &actor, request, require_answer).await?;
     Ok(PreparedRelationship {
         provider,
         outbox_provider,
@@ -135,18 +152,33 @@ pub async fn prepare_relationship(
     })
 }
 
+/// Refuses `operation` under a policy another deployment owns: nothing is
+/// owed to this node's provider for it, since its owner's home decides it.
+fn owned_here(provider: &dyn DocumentACP, policy_id: &str, operation: &str) -> Result<()> {
+    if provider.is_foreign_policy(policy_id) {
+        return Err(Error::ForeignPolicy {
+            policy: policy_id.to_owned(),
+            operation: operation.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// Whether `actor` owns the object, and whether the provider could be asked:
 /// the owner, or a holder of a relation that manages the changed one.
 async fn prepared_authority(
     provider: &dyn DocumentACP,
     actor: &Did,
     request: &StageRelationship<'_>,
+    require_answer: bool,
 ) -> Result<(bool, bool)> {
     let (policy_id, resource, object) = (request.policy_id, request.resource, request.object);
     let owner = match provider.get_doc_owner(policy_id, resource, object).await {
         Ok(owner) => owner.map(|owner| provider.canonical_actor(&owner)),
-        Err(Error::ProviderUnavailable(reason)) => {
-            return unchecked(actor, request, &reason).map(|checked| (false, checked))
+        Err(Error::ProviderUnavailable(reason))
+            if !require_answer || request.op == OwedOp::Delete =>
+        {
+            return unchecked(actor, request, &reason).map(|checked| (false, checked));
         }
         Err(error) => return Err(error),
     };
@@ -162,8 +194,10 @@ async fn prepared_authority(
         {
             Ok(true) => return Ok((false, true)),
             Ok(false) => {}
-            Err(Error::ProviderUnavailable(reason)) => {
-                return unchecked(actor, request, &reason).map(|checked| (false, checked))
+            Err(Error::ProviderUnavailable(reason))
+                if !require_answer || request.op == OwedOp::Delete =>
+            {
+                return unchecked(actor, request, &reason).map(|checked| (false, checked));
             }
             Err(error) => return Err(error),
         }
@@ -205,7 +239,7 @@ pub struct TransactionOutbox {
     view: datastore::WeakNamespaceView,
     /// Told once a transaction that staged an archive commits: the node's
     /// drainer, which sends what is owed by itself.
-    wake: Option<Arc<regolith::sync::Notify>>,
+    wake: Option<Arc<crate::external::DrainerWake>>,
 }
 
 impl TransactionOutbox {
@@ -265,22 +299,10 @@ impl TransactionOutbox {
                 request.resource, request.object
             )));
         }
-        let change = self
-            .changes
-            .stage(NewOwedChange {
-                txn: request.txn,
-                tuple,
-                op: request.op,
-                actor,
-                authority,
-                authority_checked: prepared.checked,
-            })
-            .await?;
-        Ok(Staged {
-            seq: change.seq,
-            authority_checked: prepared.checked,
-        })
+        self.record_relationship(&request, tuple, actor, authority, prepared.checked)
+            .await
     }
+
     /// `provider` is the external provider itself, serving the request that
     /// stages; `view` the transaction's ACP namespace, `sequences` the
     /// store's and `staged` the transaction's count.
@@ -302,7 +324,7 @@ impl TransactionOutbox {
 
     /// This outbox telling `wake` when a transaction that staged an archive
     /// commits.
-    pub(crate) fn waking(mut self, wake: Arc<regolith::sync::Notify>) -> Self {
+    pub(crate) fn waking(mut self, wake: Arc<crate::external::DrainerWake>) -> Self {
         self.wake = Some(wake);
         self
     }
@@ -380,6 +402,7 @@ impl TransactionOutbox {
     /// DID that is not the owed registration's creator, or an object with no
     /// owed registration.
     pub async fn stage_with_registration(&self, request: StageRelationship<'_>) -> Result<Staged> {
+        owned_here(&*self.provider, request.policy_id, "a relationship change")?;
         if !self.provider.submits_subject(&request.subject) {
             return Err(Error::UnsupportedSubject(request.subject.to_string()));
         }
@@ -431,23 +454,38 @@ impl TransactionOutbox {
     /// [`Error::UnsupportedSubject`] before anything is recorded: such a
     /// change could never be submitted.
     pub async fn stage(&self, request: StageRelationship<'_>) -> Result<Staged> {
+        let (tuple, actor, authority) = self.staging_command(&request)?;
+        let checked = self.advise(&actor, &request).await?;
+        self.record_relationship(&request, tuple, actor, authority, checked)
+            .await
+    }
+
+    /// Stage a change if its authority can be decided from an owed registration.
+    /// Without a registration, the caller must prepare the provider's answer.
+    pub async fn stage_if_registration_owed(
+        &self,
+        request: &StageRelationship<'_>,
+    ) -> Result<Option<Staged>> {
+        let (tuple, actor, authority) = self.staging_command(request)?;
+        let (_, local) = self.local_staging_authority(&actor, request).await?;
+        if !local {
+            return Ok(None);
+        }
+        self.record_relationship(request, tuple, actor, authority, true)
+            .await
+            .map(Some)
+    }
+
+    fn staging_command(
+        &self,
+        request: &StageRelationship<'_>,
+    ) -> Result<(OwedTuple, Did, OwedAuthority)> {
+        owned_here(&*self.provider, request.policy_id, "a relationship change")?;
         if !self.provider.submits_subject(&request.subject) {
             return Err(Error::UnsupportedSubject(request.subject.to_string()));
         }
         let actor = self.provider.canonical_actor(request.actor);
-        let subject = match OwedSubject::try_from(request.subject.clone())? {
-            OwedSubject::Actor { did } => OwedSubject::Actor {
-                did: self.provider.canonical_actor(&did),
-            },
-            other => other,
-        };
-        let tuple = OwedTuple {
-            policy_id: request.policy_id.to_owned(),
-            resource: request.resource.to_owned(),
-            object: request.object.to_owned(),
-            relation: request.relation.to_owned(),
-            subject,
-        };
+        let tuple = owed_tuple(&*self.provider, request)?;
         let authority = self.provider.command_authority(
             request.actor,
             ProviderCommand::Relationship {
@@ -455,7 +493,17 @@ impl TransactionOutbox {
                 op: request.op,
             },
         )?;
-        let authority_checked = self.advise(&actor, &request).await?;
+        Ok((tuple, actor, authority))
+    }
+
+    async fn record_relationship(
+        &self,
+        request: &StageRelationship<'_>,
+        tuple: OwedTuple,
+        actor: Did,
+        authority: OwedAuthority,
+        authority_checked: bool,
+    ) -> Result<Staged> {
         let change = self
             .changes
             .stage(NewOwedChange {
@@ -495,6 +543,7 @@ impl TransactionOutbox {
     /// would have done. A change already in flight is sent before the
     /// archive, and the provider refuses any change to an archived object.
     pub async fn stage_archive(&self, request: StageArchive<'_>) -> Result<Staged> {
+        owned_here(&*self.provider, request.policy_id, "an archive")?;
         let deleter = self.provider.canonical_actor(request.actor);
         let (policy_id, resource, object) = (request.policy_id, request.resource, request.object);
         let owner = match self.pending.get(policy_id, resource, object).await? {
@@ -509,13 +558,13 @@ impl TransactionOutbox {
                     return Err(Error::NotOwner {
                         operation: "archive the deleted document's object, which has no owner"
                             .into(),
-                    })
+                    });
                 }
                 Err(Error::ProviderUnavailable(_)) => {
                     return Err(Error::OwedCheckUnavailable {
                         actor: deleter.to_string(),
                         object: object.to_owned(),
-                    })
+                    });
                 }
                 Err(error) => return Err(error),
             },
@@ -575,7 +624,7 @@ impl TransactionOutbox {
         // drainer is told when it commits.
         if let (Some(wake), Some(view)) = (self.wake.clone(), self.view.upgrade()) {
             view.on_commit(storage::corekv::OnCommit::Sync(Box::new(move || {
-                wake.notify_one()
+                wake.wake_now()
             })))
             .await
             .map_err(|error| Error::Storage(error.to_string()))?;
@@ -586,9 +635,11 @@ impl TransactionOutbox {
         })
     }
 
-    /// Whether `actor` may make the change, as far as can be known now.
-    /// `Ok(false)` for an add the provider could not be asked about.
-    async fn advise(&self, actor: &Did, request: &StageRelationship<'_>) -> Result<bool> {
+    async fn local_staging_authority(
+        &self,
+        actor: &Did,
+        request: &StageRelationship<'_>,
+    ) -> Result<(OwedDenial, bool)> {
         let (policy_id, resource, object) = (request.policy_id, request.resource, request.object);
         let denial = self
             .denials
@@ -613,11 +664,27 @@ impl TransactionOutbox {
         }
         if let Some(owed) = self.pending.get(policy_id, resource, object).await? {
             return if self.provider.canonical_actor(&owed.creator) == *actor {
-                Ok(true)
+                Ok((denial, true))
             } else {
                 Err(refusal(request))
             };
         }
+        Ok((denial, false))
+    }
+
+    /// Whether `actor` may make the change, as far as can be known now.
+    /// `Ok(false)` for an add the provider could not be asked about.
+    async fn advise(&self, actor: &Did, request: &StageRelationship<'_>) -> Result<bool> {
+        let (denial, local) = self.local_staging_authority(actor, request).await?;
+        if local {
+            return Ok(true);
+        }
+        let (policy_id, resource, object) = (request.policy_id, request.resource, request.object);
+        let revoked = || {
+            Error::PermissionDenied(format!(
+                "a revocation owed to the provider denies {actor} on {resource} {object}"
+            ))
+        };
         let owner = match self
             .provider
             .get_doc_owner(policy_id, resource, object)
@@ -630,7 +697,7 @@ impl TransactionOutbox {
                 if denial == OwedDenial::UnlessOwner
                     && self.authority_revoked(actor, request).await? =>
             {
-                return Err(revoked())
+                return Err(revoked());
             }
             Err(Error::ProviderUnavailable(reason)) => return unchecked(actor, request, &reason),
             Err(error) => return Err(error),
@@ -640,7 +707,7 @@ impl TransactionOutbox {
             _ if denial == OwedDenial::UnlessOwner
                 && self.authority_revoked(actor, request).await? =>
             {
-                return Err(revoked())
+                return Err(revoked());
             }
             None => return Err(refusal(request)),
             Some(_) => {}
@@ -654,7 +721,7 @@ impl TransactionOutbox {
                 Ok(true) => return Ok(true),
                 Ok(false) => {}
                 Err(Error::ProviderUnavailable(reason)) => {
-                    return unchecked(actor, request, &reason)
+                    return unchecked(actor, request, &reason);
                 }
                 Err(error) => return Err(error),
             }

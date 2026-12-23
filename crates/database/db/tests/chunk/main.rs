@@ -6,8 +6,10 @@ mod admin_ops;
 mod config;
 mod delete;
 mod embedding;
+#[cfg(feature = "p2p")]
 mod follow;
 mod guard;
+mod id;
 mod key_owners;
 mod kms_release;
 mod lookup;

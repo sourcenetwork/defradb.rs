@@ -113,34 +113,34 @@
     "rust_tests": [
       "tools/integration-test/tests/legacy/query/go_vector_parity.rs::go_vector_index_sdl_is_accepted_by_both",
       "tools/integration-test/tests/legacy/query/go_vector_parity.rs::go_and_rust_refuse_the_same_out_of_range_params",
-      "crates/entry-points/defra-node/tests/vector_index_query_path.rs::dimensions_are_required_when_the_schema_is_written",
-      "crates/engine/query/tests/vector_index_sdl.rs::unknown_or_mistyped_arguments_are_refused",
-      "crates/engine/query/tests/vector_index_sdl.rs::competing_kind_selectors_are_refused",
-      "crates/engine/query/tests/vector_index_sdl.rs::every_algorithm_block_carries_every_metric"
+      "crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs::dimensions_are_required_when_the_schema_is_written",
+      "crates/engine/query/tests/integration/vector_index_sdl.rs::unknown_or_mistyped_arguments_are_refused",
+      "crates/engine/query/tests/integration/vector_index_sdl.rs::competing_kind_selectors_are_refused",
+      "crates/engine/query/tests/integration/vector_index_sdl.rs::every_algorithm_block_carries_every_metric"
     ],
-    "evidence": "tools/integration-test/tests/legacy/query/go_vector_parity.rs:90 Rust accepts [Float32!] vector index and index list carries it; tools/integration-test/tests/legacy/query/go_vector_parity.rs:252 absent/zero dimensions and MANHATTAN refused by both; crates/entry-points/defra-node/tests/vector_index_query_path.rs:699 error names dimensions; crates/engine/query/tests/vector_index_sdl.rs:313 IVFFlat block refused; crates/engine/query/tests/vector_index_sdl.rs:107 direction: DESC with vector refused; crates/engine/query/tests/vector_index_sdl.rs:442 EUCLIDEAN/DOT parse",
+    "evidence": "tools/integration-test/tests/legacy/query/go_vector_parity.rs:90 Rust accepts [Float32!] vector index and index list carries it; tools/integration-test/tests/legacy/query/go_vector_parity.rs:252 absent/zero dimensions and MANHATTAN refused by both; crates/entry-points/defra-node/tests/integration/vector_index_query_path.rs:699 error names dimensions; crates/engine/query/tests/integration/vector_index_sdl.rs:313 IVFFlat block refused; crates/engine/query/tests/integration/vector_index_sdl.rs:107 direction: DESC with vector refused; crates/engine/query/tests/integration/vector_index_sdl.rs:442 EUCLIDEAN/DOT parse",
     "note": "Unverified: rejection of String, [Int!] and [Float64!] fields ('vector index requires a [Float32!] field'): no test, and Rust's own SDL tests put vector indexes on [Float!] (Float64), so Rust may accept what Go rejects; explicit ASC direction accepted; exact Go error messages."
   },
   {
     "id": "go.collection_version.relations.one_one",
     "verdict": "partial",
     "rust_tests": [
-      "crates/foundation/schema/tests/validation_tests.rs::secondary_relation_requires_a_primary_counterpart",
-      "crates/foundation/schema/tests/validation_tests.rs::paired_relation_cannot_have_two_primary_fields",
+      "crates/foundation/schema/tests/integration/validation_tests.rs::secondary_relation_requires_a_primary_counterpart",
+      "crates/foundation/schema/tests/integration/validation_tests.rs::paired_relation_cannot_have_two_primary_fields",
       "tools/integration-test/tests/legacy/basic/cross_runtime_schema_validation.rs::go_schema_creation_validation_parity"
     ],
-    "evidence": "crates/foundation/schema/tests/validation_tests.rs:267 asserts 'relation missing field'; crates/foundation/schema/tests/validation_tests.rs:295 asserts 'relation can only have a single field set as primary'; tools/integration-test/tests/legacy/basic/cross_runtime_schema_validation.rs:190 asserts self-type missing/double primary rejected and self one-one accepted by both runtimes",
+    "evidence": "crates/foundation/schema/tests/integration/validation_tests.rs:267 asserts 'relation missing field'; crates/foundation/schema/tests/integration/validation_tests.rs:295 asserts 'relation can only have a single field set as primary'; tools/integration-test/tests/legacy/basic/cross_runtime_schema_validation.rs:190 asserts self-type missing/double primary rejected and self one-one accepted by both runtimes",
     "note": "Errors are checked at definition-validation level, not via SDL for a two-type one-one; the self one-one's introspection output is not asserted."
   },
   {
     "id": "go.collection_version.relations.one_many",
     "verdict": "partial",
     "rust_tests": [
-      "crates/foundation/schema/tests/relation_id_fields_tests.rs::test_add_relation_id_fields",
-      "crates/foundation/schema/tests/relation_id_fields_tests.rs::test_add_relation_id_fields_skips_arrays",
+      "crates/foundation/schema/tests/integration/relation_id_fields_tests.rs::test_add_relation_id_fields",
+      "crates/foundation/schema/tests/integration/relation_id_fields_tests.rs::test_add_relation_id_fields_skips_arrays",
       "crates/engine/query/src/sdl_parse/parser_tests.rs::test_one_to_many_collection_ids_match_go"
     ],
-    "evidence": "crates/foundation/schema/tests/relation_id_fields_tests.rs:58 asserts _authorID added on the one side; crates/foundation/schema/tests/relation_id_fields_tests.rs:99 asserts no _postsID on the many side",
+    "evidence": "crates/foundation/schema/tests/integration/relation_id_fields_tests.rs:58 asserts _authorID added on the one side; crates/foundation/schema/tests/integration/relation_id_fields_tests.rs:99 asserts no _postsID on the many side",
     "note": "Not asserted: self-referencing one-to-many with either field sorting first, and the introspected GraphQL type for self one-many declared with the type's own name."
   },
   {
@@ -254,23 +254,23 @@
     "id": "go.collection_version.get",
     "verdict": "partial",
     "rust_tests": [
-      "crates/surfaces/http/tests/collection_selectors.rs::a_name_selects_only_that_collection",
-      "crates/surfaces/http/tests/collection_selectors.rs::an_unknown_name_selects_nothing",
-      "crates/surfaces/http/tests/collection_selectors.rs::a_version_id_selects_that_version_even_when_inactive",
-      "crates/surfaces/http/tests/collection_selectors.rs::a_collection_id_selects_its_active_version",
-      "crates/surfaces/http/tests/collection_selectors.rs::get_inactive_widens_to_the_inactive_versions",
-      "crates/surfaces/http/tests/collection_selectors.rs::an_unknown_version_id_is_a_404"
+      "crates/surfaces/http/tests/integration/collection_selectors.rs::a_name_selects_only_that_collection",
+      "crates/surfaces/http/tests/integration/collection_selectors.rs::an_unknown_name_selects_nothing",
+      "crates/surfaces/http/tests/integration/collection_selectors.rs::a_version_id_selects_that_version_even_when_inactive",
+      "crates/surfaces/http/tests/integration/collection_selectors.rs::a_collection_id_selects_its_active_version",
+      "crates/surfaces/http/tests/integration/collection_selectors.rs::get_inactive_widens_to_the_inactive_versions",
+      "crates/surfaces/http/tests/integration/collection_selectors.rs::an_unknown_version_id_is_a_404"
     ],
-    "evidence": "crates/surfaces/http/tests/collection_selectors.rs:149,155,162,168,175 assert name/collection-id/version-id filters, empty set for unknown name, inactive versions with get_inactive; :344 asserts unknown version id is a 404",
-    "note": "Tests run the HTTP router over a mock version store, not a full node. Unverified: field kinds rendered as readable strings and round-tripped back through AddCollection (Rust's schema tests assert kinds serialize as integers, crates/foundation/schema/tests/field_kind_tests.rs::test_go_compat_scalar_serializes_as_integer, which may diverge from Go's #4816 stringified describe output)."
+    "evidence": "crates/surfaces/http/tests/integration/collection_selectors.rs:149,155,162,168,175 assert name/collection-id/version-id filters, empty set for unknown name, inactive versions with get_inactive; :344 asserts unknown version id is a 404",
+    "note": "Tests run the HTTP router over a mock version store, not a full node. Unverified: field kinds rendered as readable strings and round-tripped back through AddCollection (Rust's schema tests assert kinds serialize as integers, crates/foundation/schema/tests/integration/field_kind_tests.rs::test_go_compat_scalar_serializes_as_integer, which may diverge from Go's #4816 stringified describe output)."
   },
   {
     "id": "go.collection_version.active_version",
     "verdict": "partial",
     "rust_tests": [
-      "crates/entry-points/defra-node/tests/issue_859_schema_migration.rs::set_active_collection_version_round_trips_to_original"
+      "crates/entry-points/defra-node/tests/integration/issue_859_schema_migration.rs::set_active_collection_version_round_trips_to_original"
     ],
-    "evidence": "crates/entry-points/defra-node/tests/issue_859_schema_migration.rs:210 asserts switching back to the original version;",
+    "evidence": "crates/entry-points/defra-node/tests/integration/issue_859_schema_migration.rs:210 asserts switching back to the original version;",
     "note": "Unverified: empty version ID error, unknown version 'collection not found', GraphQL field visibility after switching ('Cannot query field'), IsActive false removing the collection from Query and true restoring it, two active versions error (schema validator test asserts a different message, 'multiple versions of same collection cannot be active'), GetCollections in a txn seeing the activation."
   },
   {
@@ -751,16 +751,16 @@
     "verdict": "partial",
     "rust_tests": [
       "tools/integration-test/tests/legacy/basic/cross_runtime_schema_validation/stateful.rs::go_schema_stateful_validation_parity",
-      "crates/foundation/schema/tests/validation_tests.rs::materialized_view_cannot_have_policy"
+      "crates/foundation/schema/tests/integration/validation_tests.rs::materialized_view_cannot_have_policy"
     ],
     "evidence": "crates/database/db/tests/definition/patch.rs:411-415 asserts 'cannot dematerialize a materialized view that has data, first truncate it and then try again'; :373 dematerializing an empty view succeeds; tools/integration-test/tests/legacy/basic/cross_runtime_schema_validation/stateful.rs:178 rejection parity with Go after refresh",
-    "note": "Success after truncate and the dematerialized view then querying its source directly are unverified. Policy part: Go errors 'materialized views do not support ACP' when a policy is patched onto a cacheless view (Go-Bug-Suspect); Rust asserts that message only for a materialized view (crates/foundation/schema/tests/validation_tests.rs:341), and tools/integration-test/tests/legacy/basic/cross_runtime_schema_validation/stateful.rs:202 asserts both runtimes accept @policy on a @materialized(if:false) view at add. Patching a policy onto a cacheless view is not tested."
+    "note": "Success after truncate and the dematerialized view then querying its source directly are unverified. Policy part: Go errors 'materialized views do not support ACP' when a policy is patched onto a cacheless view (Go-Bug-Suspect); Rust asserts that message only for a materialized view (crates/foundation/schema/tests/integration/validation_tests.rs:341), and tools/integration-test/tests/legacy/basic/cross_runtime_schema_validation/stateful.rs:202 asserts both runtimes accept @policy on a @materialized(if:false) view at add. Patching a policy onto a cacheless view is not tested."
   },
   {
     "id": "go.collection_version.migrations.lens_registry",
     "verdict": "covered",
     "rust_tests": [
-      "crates/entry-points/defra-node/tests/issue_859_schema_migration.rs::set_migration_registers_lens_between_versions",
+      "crates/entry-points/defra-node/tests/integration/issue_859_schema_migration.rs::set_migration_registers_lens_between_versions",
       "tools/integration-test/tests/testo/collection_version/patch_migration_numeric_fidelity.rs::collection_version_patch_large_integer_lens_arguments_are_not_deduplicated",
       "tools/integration-test/tests/testo/collection_version/migrations/add_lens.rs::add_lens_with_identical_lenses_returns_same_cid",
       "tools/integration-test/tests/testo/collection_version/migrations/add_lens.rs::add_lens_with_multiple_lenses_returns_unique_lens_i_ds",
@@ -937,9 +937,9 @@
     "id": "go.collection.relations_to_existing",
     "verdict": "partial",
     "rust_tests": [
-      "crates/foundation/schema/tests/validation_tests.rs::new_relation_can_target_an_existing_collection"
+      "crates/foundation/schema/tests/integration/validation_tests.rs::new_relation_can_target_an_existing_collection"
     ],
-    "evidence": "crates/foundation/schema/tests/validation_tests.rs:228 validate_new_collections_with_existing(&[posts], &[user_collection()]).unwrap() accepts a new relation to an existing collection",
+    "evidence": "crates/foundation/schema/tests/integration/validation_tests.rs:228 validate_new_collections_with_existing(&[posts], &[user_collection()]).unwrap() accepts a new relation to an existing collection",
     "note": "Only the definition validator is checked. Unverified: an AddCollection call through the node that relates to one or several existing collections (or a chain of separate adds, or a patch adding such a relation), and creating/querying documents across that relation."
   },
   {
@@ -957,10 +957,13 @@
   },
   {
     "id": "go.collection.delete.with_documents",
-    "verdict": "missing",
-    "rust_tests": [],
-    "evidence": "",
-    "note": "The error 'cannot delete a collection that has documents' exists only in crates/database/db/src (collection/ops/version.rs:355, txn/registry/collections.rs:133, definition/patch/mod.rs:266) and no test asserts it, through delete_collections or otherwise. crates/database/db/tests/txn/registry_suite.rs::test_collection_snapshot_isolation_during_deletion (registry_suite.rs:1205, 1219) commits a document and then deletes the populated Users collection with db.delete_collection, which succeeds; that is a lower-level single-collection delete, not the rejection this leaf describes. Soft-deleted documents are untested."
+    "verdict": "covered",
+    "rust_tests": [
+      "tools/integration-test/tests/testo/collection/delete.rs::live_and_soft_deleted_rows_block_deletion",
+      "tools/integration-test/tests/testo/collection/delete.rs::materialized_rows_block_deletion"
+    ],
+    "evidence": "Live and soft-deleted documents and materialized view rows prevent deletion; a refusal preserves the data.",
+    "note": ""
   },
   {
     "id": "go.collection.delete.transactions",
@@ -988,10 +991,13 @@
   },
   {
     "id": "go.collection.delete.recreate",
-    "verdict": "missing",
-    "rust_tests": [],
-    "evidence": "",
-    "note": "Searched tests for re-adding a collection after delete_collection(s)/collection patch remove (recreat, re-add, readd). None re-adds a deleted collection name and checks old fields, versions or documents are gone."
+    "verdict": "covered",
+    "rust_tests": [
+      "tools/integration-test/tests/testo/collection/delete.rs::live_and_soft_deleted_rows_block_deletion",
+      "tools/integration-test/tests/testo/collection/delete.rs::recreating_a_patched_collection_starts_fresh"
+    ],
+    "evidence": "After truncation and deletion the same shape is empty. Recreating a patched collection under the old name retains neither its fields nor its earlier versions.",
+    "note": ""
   },
   {
     "id": "go.collection.delete.dependents",
@@ -1075,9 +1081,15 @@
     "rust_tests": [
       "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::refresh_collection_list_action_does_not_list_completed_refreshes",
       "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::refresh_collection_list_action_lists_uncompleted_refresh",
-      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::refresh_collection_list_action_records_error_against_refresh_action"
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::refresh_collection_list_action_records_error_against_refresh_action",
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::deleting_a_view_retires_the_running_refresh",
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling",
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::patching_a_view_allows_refreshing_the_new_version",
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::patching_a_view_query_in_place_retires_the_running_refresh",
+      "tools/integration-test/tests/testo/collection/refresh/list_actions.rs::patching_an_inactive_sibling_retires_the_active_refresh",
+      "tools/integration-test/tests/testo/collection_version/updates/replacement_patch.rs::replacing_the_last_versions_keeps_the_collection_and_view_usable"
     ],
-    "evidence": "Testo checks the in-progress and completed action listings and the failed refresh error.",
+    "evidence": "Testo checks running, completed and failed refreshes, including retirement during deletion, replacement and an in-place query change. The materialized view keeps its committed rows until a new refresh succeeds while the old refresh is still paused.",
     "note": ""
   },
   {

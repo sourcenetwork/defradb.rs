@@ -5,10 +5,7 @@ use super::*;
 use acp::nac::NodePermission;
 use storage::corekv::OnCommit;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// Go's `AddView` in transaction `txn_id`: the view collections are
     /// created in the transaction, visible in it at once and to others once
     /// it commits. Only then are the materialized views in `materialized`
@@ -106,15 +103,12 @@ impl StagedView {
     /// Stage the view collections on `txn`, lift their forbidden IDs in the
     /// commit's order, and build and bootstrap them once the commit is
     /// durable.
-    async fn stage<S>(
+    async fn stage(
         self,
-        db: &Arc<DB<S>>,
-        txn: &mut crate::txn::DbTxn<S>,
+        db: &Arc<DB>,
+        txn: &mut crate::txn::DbTxn,
         request: &RequestContext,
-    ) -> Result<Vec<schema::CollectionVersion>>
-    where
-        S: Store + 'static,
-    {
+    ) -> Result<Vec<schema::CollectionVersion>> {
         let created = db
             .stage_new_collections(
                 txn,

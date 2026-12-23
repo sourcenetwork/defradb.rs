@@ -30,11 +30,10 @@
 \* on its own. A transaction that read a grant a revoke has since changed
 \* fails its commit as a conflict, and none of its writes land.
 \*
-\* The HTTP edge may check NAC before the core does, on the committed grants.
-\* For a request that names a transaction it must leave a definition
-\* operation's check to the core: the committed grants are not the ones the
-\* transaction sees, so the edge would refuse what the transaction allows,
-\* and the operation would not behave as it does in-process.
+\* The HTTP edge checks no node permission (#3716): it leaves every check to
+\* the core. An edge that checked the committed grants for a request naming a
+\* transaction would refuse what the transaction allows, and the operation
+\* would not behave as it does in-process; RED EdgeOutsideTxn plants that.
 \*
 \* What must never happen:
 \*   1. A write lands for a caller that lacks the permission when it lands,
@@ -69,8 +68,8 @@
 \*     delete_collections_in_txn_as
 \*   - the stuck transaction                       crates/database/db/src/txn/registry/owned.rs
 \*     OwnedTxn::after_request, usable, lend, alone, commit, commit_confirmed
-\*   - the edge leaving them to the core           crates/surfaces/http/src/auth_middleware.rs auth_middleware,
-\*     crates/surfaces/http/src/route_table.rs row_txn, crates/surfaces/http/src/route_permissions.rs decided_in_txn
+\*   - the edge leaving them to the core           crates/surfaces/http/src/auth_middleware.rs auth_middleware
+\*     (authentication only; it decides no node permission)
 \*   - the edges that call it                      crates/entry-points/defra-node/src/node_core/collection.rs,
 \*     crates/surfaces/http/src/handlers/{collections,lens,schema}.rs, crates/entry-points/ffi/src/{lens,schema}.rs,
 \*     crates/entry-points/ffi/src/collection/{patch,select,set_active}.rs,

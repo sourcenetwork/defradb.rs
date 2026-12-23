@@ -8,27 +8,22 @@
 
 use std::sync::Arc;
 
-use futures::channel::oneshot;
-
 use schema::{IndexDescription, IndexKind, IndexedFieldDescription};
-use storage::corekv::{OnCommit, Store};
+use storage::corekv::OnCommit;
 
-use crate::database::spawn::spawn_task;
+use crate::database::spawn::spawn_reported;
 use crate::error::{Error, Result};
 use crate::index::create::IndexCreation;
 use crate::index::duplicate::refuse_duplicate_index;
 use crate::txn::DbTxn;
 use crate::DB;
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Go's `Collection.CreateIndex` in `txn`: the definition as `txn` sees
     /// the collection, and its backfill once `txn` commits.
     pub(crate) async fn create_index_in(
         self: &Arc<Self>,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection_name: &str,
         name: Option<&str>,
         fields: Vec<IndexedFieldDescription>,
@@ -51,6 +46,7 @@ where
                 &collection,
                 collection_name,
                 IndexCreation { name, fields, kind },
+                false,
             )
             .await?;
         // The rest of the transaction reads and maintains the new definition.
@@ -76,10 +72,9 @@ where
                 // Spawned, so it finishes even if the committer stops waiting;
                 // awaited, so the commit returns once the index is built, as
                 // an autocommit create does.
-                let (done, outcome) = oneshot::channel();
                 let owner = Arc::clone(&db);
-                spawn_task(owner.pool(), "db::index_backfill", async move {
-                    let _ = done.send(db.backfill_index(lease, plan).await);
+                let outcome = spawn_reported(owner.pool(), "db::index_backfill", async move {
+                    db.backfill_index(lease, plan).await
                 });
                 if let Ok(Err(error)) = outcome.await {
                     tracing::warn!(%error, "index backfill failed");
@@ -93,7 +88,7 @@ where
     /// `txn` sees, and its entries go once `txn` commits.
     pub(crate) async fn drop_index_in(
         self: &Arc<Self>,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         collection_name: &str,
         index_name: &str,
     ) -> Result<()> {
@@ -112,19 +107,16 @@ where
                 db.publish_started_action(&dropped.lease);
                 // The drop stands once its commit lands: a failed removal stays
                 // on the drop record, which the next start finishes.
-                let (done, outcome) = oneshot::channel();
                 let owner = Arc::clone(&db);
-                spawn_task(owner.pool(), "db::index_drop", async move {
-                    let _ = done.send(
-                        db.remove_dropped_entries(
-                            dropped.lease,
-                            dropped.collection_id,
-                            dropped.progress,
-                        )
-                        .await,
-                    );
-                });
-                let _ = outcome.await;
+                let _ = spawn_reported(owner.pool(), "db::index_drop", async move {
+                    db.remove_dropped_entries(
+                        dropped.lease,
+                        dropped.collection_id,
+                        dropped.progress,
+                    )
+                    .await
+                })
+                .await;
             })
         })))?;
         Ok(())

@@ -3,15 +3,10 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
-use storage::corekv::Store;
-
 use super::task::Drain;
 use crate::database::DB;
 
-impl<S> DB<S>
-where
-    S: Store + 'static,
-{
+impl DB {
     /// Owed work on wasm, run on the page's event loop because the database
     /// is not `Send` there. Holding it only while working lets it close.
     /// `sleep` is the page's timer, which the sweep and retries wait on.

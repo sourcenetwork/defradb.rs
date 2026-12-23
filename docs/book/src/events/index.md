@@ -97,13 +97,13 @@ wakes nobody (`Red_CounterNoWake`).
 
 | Question | Answer | Evidence |
 |---|---|---|
-| Delivery | At most once, with the loss signalled: an overflow ends the stream before any result queued behind it. | `crates/surfaces/http/tests/graphql_sse_recovery.rs` `overflow_ends_the_graphql_stream_before_a_queued_result`; `SseDelivery` `INV_DetectedLossEnds` |
+| Delivery | At most once, with the loss signalled: an overflow ends the stream before any result queued behind it. | `crates/surfaces/http/tests/integration/graphql_sse_recovery.rs` `overflow_ends_the_graphql_stream_before_a_queued_result`; `SseDelivery` `INV_DetectedLossEnds` |
 | Duplicates | TBD, as for the event bus it is built on. | none yet |
 | Order within a collection | Commit-receipt order, as the event bus. | `EventOrder.tla` `Ordered`, `INV_CommitOrder` |
 | Order across collections | Not stated. | none |
 | Restart | The stream ends with the process; nothing resumes it. | `proofs/survey/events.md` (live-only) |
 | Resubscription | A new stream sees only what is published after it. Subscribe, then read the journal. | `ChangeDelivery.tla` `Red_ReadBeforeSubscribe` |
-| Gap detection | The stream ends, and the end wakes a reader that already drained what it had. | `crates/foundation/events/tests/unit/channel_bus.rs` `overflow_wakes_reader_that_drained_before_loss_was_recorded`; `SseDelivery` `LossEndsStream` |
+| Gap detection | The stream ends, and the end wakes a reader that already drained what it had. A loss recorded after the last message, just before the queue ended, is checked on the end too, so it ends the stream for a resync instead of reading as a plain complete. | `crates/foundation/events/tests/unit/channel_bus.rs` `overflow_wakes_reader_that_drained_before_loss_was_recorded`; `crates/database/db/tests/stream/delivery.rs` `a_loss_recorded_before_the_queue_ended_is_a_resync_not_a_plain_end`, `a_queue_that_ends_without_a_loss_completes_without_a_resync`; `SseDelivery` `LossEndsStream`, `DeliveryFrames` `INV_LossReported` |
 | Combination | Supported: on every result and on the end of the stream (subscribing again first), read the update journal from the cursor. | `ChangeDelivery.tla` `MC_ChangeDelivery_Green_Closing.cfg` |
 
 ### Skipping a client's own writes
@@ -125,17 +125,35 @@ reads a client's own updates back. Go has no such header and ignores it.
 |---|---|---|
 | Which events are skipped | Exactly the events whose tag equals the subscription's; a subscription or event without a tag skips nothing. | `reqs/defra/change-delivery.md` `defra.events.origin.skip-own`; `tools/integration-test/tests/testo/subscription/with_origin.rs`; `SseDelivery` `origin_skips_only_own`; `SubscriptionOrigin.tla` `INV_NoQueryForOwn`, `INV_OthersDelivered` |
 
+### Skipping another collection's updates
+
+A GraphQL subscription whose root field is a plain collection selection reads one collection. When the stream
+opens it resolves that collection's stable ID, once, and from then on skips, before building the query, an
+update another collection published, so a node serving many idle streams pays no query for collections they do
+not read. A relation or `_join` selection still reads its root collection alone, and `_commits`, root aggregates
+and the journal's own fields name no collection, so they keep every update exactly as before. A view keeps every
+update too: its rows come from its source query, whose writes carry the source's collection ID. The update's
+collection is read through `Update::observation_collection_id`; comparing `collection_id` would drop a chunk
+rebuild or a merge of the subscribed collection, whose `collection_id` is a version ID. Filtering needs the
+collection to resolve when the stream opens: a stream whose lookup fails then (traced as a warning) stays
+unfiltered for its whole life, and keeps every update rather than going silent. Go filters the same way for a
+plain `Select`, views included (`#4909`), and fails the subscription when the lookup fails.
+
+| Question | Answer | Evidence |
+|---|---|---|
+| Which events are skipped | Exactly another collection's, once the stream resolved its collection at open, each counted and traced when it reaches the collection filter (the origin filter runs first); an update of the subscribed collection is never skipped for its collection, and a selection naming no collection, a view, or a stream whose collection did not resolve skips nothing. | `reqs/defra/change-delivery.md` `defra.events.collection.skip-other`, `.own`, `.root`, `.unfiltered`; `tools/integration-test/tests/testo/subscription/with_collection.rs`; `crates/database/db/tests/stream/delivery.rs`; `SubscriptionCollection.tla` `INV_NoQueryForOther`, `INV_SameSkipped`; `SseDelivery` `collection_skip_only_other`, `same_collection_queried`, `version_id_would_be_skipped` |
+
 ### Document change notifications (`subscribe_document_changes`, `subscribe_collection_changes`)
 
 | Question | Answer | Evidence |
 |---|---|---|
-| Delivery | A lossless invalidation, not a revision stream: the changed documents' state is written first, then the reader is woken. Revisions of one document coalesce into one pending entry. | `crates/foundation/events/tests/document_changes.rs` `history_revisions_coalesce_without_changing_raw_events`, `publishing_races_with_draining_without_losing_a_wake` |
-| Duplicates | Each published update is counted in exactly one batch; a document is reported again only for a later update. | `crates/foundation/events/tests/document_changes.rs` `publishing_races_with_draining_without_losing_a_wake` (10 000 published, 10 000 counted), `distinct_document_overflow_is_one_bounded_resync_then_recovers` |
+| Delivery | A lossless invalidation, not a revision stream: the changed documents' state is written first, then the reader is woken. Revisions of one document coalesce into one pending entry. | `crates/foundation/events/tests/integration/document_changes.rs` `history_revisions_coalesce_without_changing_raw_events`, `publishing_races_with_draining_without_losing_a_wake` |
+| Duplicates | Each published update is counted in exactly one batch; a document is reported again only for a later update. | `crates/foundation/events/tests/integration/document_changes.rs` `publishing_races_with_draining_without_losing_a_wake` (10 000 published, 10 000 counted), `distinct_document_overflow_is_one_bounded_resync_then_recovers` |
 | Order within a collection | Not a sequence: a wake-up names documents, not an order. | none |
 | Order across collections | Not stated. | none |
 | Restart | Nothing survives. | `proofs/survey/events.md` (live-only) |
-| Resubscription | Subscribe, then read; a subscription filtered to collections is woken only by them. | `crates/foundation/events/tests/document_changes.rs` `collection_scope_ignores_other_collections`; `ChangeDelivery.tla` `Red_ReadBeforeSubscribe` |
-| Gap detection | Too many distinct pending documents clear the set and set `resync_required`, once, with a wake-up. | `crates/foundation/events/tests/document_changes.rs` `distinct_document_overflow_is_one_bounded_resync_then_recovers` |
+| Resubscription | Subscribe, then read; a subscription filtered to collections is woken only by them. | `crates/foundation/events/tests/integration/document_changes.rs` `collection_scope_ignores_other_collections`; `ChangeDelivery.tla` `Red_ReadBeforeSubscribe` |
+| Gap detection | Too many distinct pending documents clear the set and set `resync_required`, once, with a wake-up. | `crates/foundation/events/tests/integration/document_changes.rs` `distinct_document_overflow_is_one_bounded_resync_then_recovers` |
 | Combination | Supported: the recommended wake-up source for the pattern above. P2P merges feed it through the same `Update` event as local writes (`Message::as_update`); a test through a merge is TBD. | `ChangeDelivery.tla` `MC_ChangeDelivery_Green_Coalescing.cfg`, `Red_WakeBeforeState` |
 
 ### Arrival journal (`_documentArrivals`)

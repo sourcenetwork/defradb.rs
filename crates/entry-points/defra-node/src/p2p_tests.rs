@@ -33,22 +33,22 @@ fn test_p2p_config() -> PincConfig {
     }
 }
 
-/// A hub on loopback, running until the task is dropped. Topics and the KMS
-/// key exchange reach peers only through one.
+/// An open hub on loopback, running until the task is dropped. Topics and
+/// the KMS key exchange reach peers only through one.
+#[cfg(feature = "pinc-hub")]
 async fn hub() -> (String, edge::Task<()>) {
     let seed = defra_pinc::generate_seed().expect("hub seed");
-    crate::spawn_pinc_hub(
-        crate::PincHubConfig::new(
-            seed,
-            std::net::SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)),
-        ),
-        edge::testing::edge(),
-    )
-    .await
-    .expect("hub")
+    let bind = std::net::SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
+    let mut config = crate::PincHubConfig::new(seed, bind);
+    config.members = defra_pinc::PincAllowlistConfig::AcceptAll;
+    let (ticket, _, task) = crate::spawn_pinc_hub(config, edge::testing::edge())
+        .await
+        .expect("hub");
+    (ticket, task)
 }
 
 /// `test_p2p_config` on `hub`.
+#[cfg(feature = "pinc-hub")]
 fn hub_p2p_config(hub: &str) -> PincConfig {
     let mut config = test_p2p_config();
     config.hubs = vec![hub.to_owned()];
@@ -2082,6 +2082,7 @@ fn branchable_sync_pulls_collection_from_embedded_peer() {
 /// replica. The CLI and `embedded` runtimes wire the KMS
 /// (crates/entry-points/cli/src/commands/start/server.rs, crates/entry-points/defra-node/src/assemble.rs);
 /// this pins defra-node serving and fetching the same way.
+#[cfg(feature = "pinc-hub")]
 #[test]
 fn encrypted_create_replicates_plaintext_to_replicator() {
     edge::testing::edge().block_on(async {
@@ -2175,7 +2176,7 @@ fn encrypted_create_replicates_plaintext_to_replicator() {
     .unwrap()
 }
 
-/// The accept-side allowlist can close QUIC after the local handshake, so
+/// The accept-side allowlist can close the pinc session after the local handshake, so
 /// rejection can surface either before or during the adapter's connected wait.
 fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
     if let Err(error) = result {
@@ -2187,7 +2188,8 @@ fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
                     // pinc's admission refuses inside the handshake.
                     || reason.contains("the peer closed during the handshake"))
                 || matches!(&error, defra_p2p_adapter::P2PError::Unauthorized(reason)
-                    if reason == "peer refused the connection: not authorized"),
+                    if reason == "peer refused the connection: not authorized"
+                        || reason == "failed to connect: dial: peer refused the connection"),
             "refused dial failed before reaching the allowlist: {error}"
         );
     }
@@ -2197,6 +2199,13 @@ fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
 fn refused_dial_accepts_typed_allowlist_refusal() {
     assert_refused_dial(Err(defra_p2p_adapter::P2PError::Unauthorized(
         "peer refused the connection: not authorized".into(),
+    )));
+}
+
+#[test]
+fn refused_dial_accepts_a_remote_admission_denial() {
+    assert_refused_dial(Err(defra_p2p_adapter::P2PError::Unauthorized(
+        "failed to connect: dial: peer refused the connection".into(),
     )));
 }
 
@@ -2510,6 +2519,19 @@ async fn wait_for_projector_peer(node: &Node, context: &defra_core::RequestConte
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
+    /// The projector reads the replica's registered owner, which a Local ACP
+    /// receiver records only for a collection opted into genesis read
+    /// access; the genesis names no reader in a field the collection lacks.
+    fn genesis_read_access(
+        &self,
+        collection: &str,
+        _policy: &str,
+        _resource: &str,
+    ) -> Option<db::GenesisReadAccess> {
+        (collection == "ProjectedPeerDoc")
+            .then(|| db::GenesisReadAccess::AddressedBy("addressee".to_owned()))
+    }
+
     async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
@@ -2685,6 +2707,7 @@ async fn own_transport_peer_id(
 }
 
 /// The key CIDs a closed [`KeyDeliveryGate`] refused: the first one, and how many.
+#[cfg(feature = "pinc-hub")]
 struct DeniedKeys {
     first: regolith::sync::OnceCell<kms::EncryptionCid>,
     count: std::sync::atomic::AtomicUsize,
@@ -2692,12 +2715,14 @@ struct DeniedKeys {
 
 /// A receiver-side test gate: deny remote key requests until the test opens it,
 /// while recording the requested CIDs for an independent fetch.
+#[cfg(feature = "pinc-hub")]
 struct KeyDeliveryGate {
     inner: std::sync::Arc<dyn kms::KeyTransport>,
     closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     requested: std::sync::Arc<DeniedKeys>,
 }
 
+#[cfg(feature = "pinc-hub")]
 #[async_trait::async_trait]
 impl kms::KeyTransport for KeyDeliveryGate {
     fn name(&self) -> &'static str {
@@ -2735,6 +2760,7 @@ impl kms::KeyTransport for KeyDeliveryGate {
     }
 }
 
+#[cfg(feature = "pinc-hub")]
 #[test]
 #[mantra_macros::req_test("defra.encryption.peer.pending_key_arrival")]
 fn remote_key_arrival_wakes_a_parked_encrypted_merge() {

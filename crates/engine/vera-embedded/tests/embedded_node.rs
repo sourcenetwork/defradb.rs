@@ -11,7 +11,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use commonware_codec::Encode as _;
 use futures::StreamExt as _;
 use serde_json::json;
 use vera::vera_rs::{
@@ -40,6 +39,7 @@ resources:
 /// loopback port the system picks and no RPC listener.
 async fn start(directory: &Path) -> EmbeddedNode {
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id: DEPLOYMENT,
@@ -72,12 +72,14 @@ async fn a_provider_creates_and_reads_back_a_policy_through_the_embedded_node() 
     let worker =
         NativeWorker::open(&directory.path().join("worker"), &keyring, DEPLOYMENT).expect("worker");
     let chain = transport.clone();
-    let provider = VeraRsProvider::with_transport(
+    let provider = VeraRsProvider::with_transition(
         transport.clone(),
         transport,
-        &hex::encode(node.consensus_key().encode()),
-        vera::vera_rs::GenesisSource::Hosted(node.genesis_id().0),
-        &[42; 32],
+        vera_embedded::home_trust(&node.record().expect("record"), node.genesis_id().0)
+            .expect("home trust"),
+        std::sync::Arc::new(
+            vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
+        ),
         worker,
         &tuning,
         None,
@@ -172,12 +174,14 @@ async fn a_fresh_deployments_provider_starts_on_its_first_block() {
         NativeWorker::open(&directory.path().join("worker"), &keyring, DEPLOYMENT).expect("worker");
 
     let started = std::time::Instant::now();
-    let provider = VeraRsProvider::with_transport(
+    let provider = VeraRsProvider::with_transition(
         transport.clone(),
         transport,
-        &hex::encode(node.consensus_key().encode()),
-        vera::vera_rs::GenesisSource::Hosted(node.genesis_id().0),
-        &[42; 32],
+        vera_embedded::home_trust(&node.record().expect("record"), node.genesis_id().0)
+            .expect("home trust"),
+        std::sync::Arc::new(
+            vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
+        ),
         worker,
         &tuning,
         None,

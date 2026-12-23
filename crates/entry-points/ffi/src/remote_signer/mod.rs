@@ -36,7 +36,7 @@ pub use callback::{DefraRemoteSignAsyncCallback, DefraRemoteSignCallback, DEFRA_
 pub use pending::defra_remote_sign_complete;
 pub(crate) use register::{register_bytes, register_hex};
 
-use callback::{failed, signature, MAX_REMOTE_SIGNATURE_LEN};
+use callback::{failed, max_remote_signature_len, signature};
 use pending::Wave;
 
 type Signed = Result<Vec<u8>, SignFailure>;
@@ -60,12 +60,14 @@ struct Host {
     key_type: CString,
     signer_handle: usize,
     callback: HostCallback,
+    max_signature_len: usize,
 }
 
 impl FfiRemoteSigner {
     pub(crate) fn new(
         did: CString,
         key_type: CString,
+        signing_key_type: defra_core::signing::SigningKeyType,
         signer_handle: usize,
         callback: HostCallback,
     ) -> Self {
@@ -75,6 +77,7 @@ impl FfiRemoteSigner {
                 key_type,
                 signer_handle,
                 callback,
+                max_signature_len: max_remote_signature_len(signing_key_type),
             }),
         }
     }
@@ -83,7 +86,7 @@ impl FfiRemoteSigner {
 impl Host {
     /// Signs `data` with the synchronous `callback`, on this thread.
     fn sign_now(&self, callback: DefraRemoteSignCallback, data: &[u8]) -> Signed {
-        let mut out = vec![0u8; MAX_REMOTE_SIGNATURE_LEN];
+        let mut out = vec![0u8; self.max_signature_len];
         let mut out_len = 0usize;
         // SAFETY: the host's callback contract: the strings and the payload
         // are valid for the call, and it writes at most `out.len()` bytes to
@@ -103,7 +106,7 @@ impl Host {
         if status != 0 {
             return Err(failed(status, false));
         }
-        signature(out_len, || {
+        signature(out_len, self.max_signature_len, || {
             out.truncate(out_len);
             out
         })
@@ -119,7 +122,7 @@ impl Host {
         payloads: Vec<Arc<[u8]>>,
     ) -> impl Future<Output = Vec<defra_core::Result<Vec<u8>>>> + Send + 'static {
         async move {
-            let mut wave = Wave::new(payloads.len());
+            let mut wave = Wave::new(payloads.len(), self.max_signature_len);
             for (index, payload) in payloads.iter().enumerate() {
                 let token = wave.open(index);
                 // SAFETY: the host's callback contract: the strings and the

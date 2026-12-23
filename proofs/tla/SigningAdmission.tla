@@ -3,6 +3,7 @@
 \* bearer may expire; cleanup returns its slot. No more than two run at once,
 \* and an expired connection eventually releases its slot under fair cleanup.
 \* Rust owners: crates/surfaces/http/src/client_signing.rs and router/state.rs.
+\* The session's lifetime: crates/database/db/src/stream/signing/serve.rs session_lifetime.
 EXTENDS Naturals, FiniteSets
 \* RED configurations remove admission or cleanup.
 CONSTANT CheckCapacity, Cleanup

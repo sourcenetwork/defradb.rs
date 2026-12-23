@@ -143,15 +143,12 @@ impl RootedAuthorizationProgress {
         Self::with_limit(limit)
     }
 
-    pub(crate) async fn walk<B>(
+    pub(crate) async fn walk(
         &self,
-        blockstore: &B,
+        blockstore: &dyn Blockstore,
         root: Cid,
         requested: RapidHashSet<Cid>,
-    ) -> Result<RapidHashSet<Cid>>
-    where
-        B: Blockstore,
-    {
+    ) -> Result<RapidHashSet<Cid>> {
         self.walk_with_limits(
             blockstore,
             root,
@@ -162,17 +159,14 @@ impl RootedAuthorizationProgress {
         .await
     }
 
-    pub(crate) async fn walk_with_limits<B>(
+    pub(crate) async fn walk_with_limits(
         &self,
-        blockstore: &B,
+        blockstore: &dyn Blockstore,
         root: Cid,
         requested: RapidHashSet<Cid>,
         budget: Duration,
         max_nodes: usize,
-    ) -> Result<RapidHashSet<Cid>>
-    where
-        B: Blockstore,
-    {
+    ) -> Result<RapidHashSet<Cid>> {
         if requested.is_empty() {
             return Ok(RapidHashSet::new());
         }

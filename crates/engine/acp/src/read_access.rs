@@ -39,15 +39,34 @@ impl ObjectAccessChecker for DirectChecker<'_> {
         resource_name: &str,
         object_id: &str,
     ) -> Result<DocAccess> {
-        if !self
+        match self
             .acp
-            .is_doc_registered(policy_id, resource_name, object_id)
+            .document_registration(policy_id, resource_name, object_id)
             .await?
         {
-            return Ok(DocAccess {
-                has_access: self.acp.unregistered_documents_are_public(),
-                explicit: false,
-            });
+            crate::DocumentRegistration::Public => {
+                return Ok(DocAccess {
+                    has_access: true,
+                    explicit: false,
+                });
+            }
+            // Its creator's registration is on its way: until it lands
+            // nobody reads the object, and no collection policy opens it.
+            crate::DocumentRegistration::Awaited => {
+                return Ok(DocAccess {
+                    has_access: false,
+                    explicit: true,
+                });
+            }
+            crate::DocumentRegistration::Closed => {
+                return Ok(DocAccess {
+                    has_access: false,
+                    // Where absence is public, closed is an archived object or a
+                    // retired policy, which no collection policy reopens.
+                    explicit: self.acp.unregistered_documents_are_public(),
+                });
+            }
+            crate::DocumentRegistration::Live => {}
         }
 
         let has_access = self

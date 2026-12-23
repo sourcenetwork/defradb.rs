@@ -69,55 +69,24 @@ fn verify_signature(
         .map_err(|e| Error::TokenDecoding(format!("verification error: {}", e)))
 }
 
-pub(crate) fn decode_ed25519(token: &str) -> Result<IdentityClaims> {
+pub(crate) fn decode_and_verify(
+    token: &str,
+    key_type: KeyType,
+) -> Result<(IdentityClaims, Box<dyn crypto::keys::PublicKey>)> {
     let jwt = parse_jwt(token)?;
     let claims = decode_claims(jwt.payload)?;
-    let public_key = decode_public_key_from_claims(&claims, KeyType::Ed25519)?;
+    let public_key = decode_public_key_from_claims(&claims, key_type)?;
     let signature = decode_signature(jwt.signature)?;
+    let signature = match key_type {
+        KeyType::Secp256k1 => der::k256_raw_to_der(&signature)?,
+        KeyType::Secp256r1 => der::p256_raw_to_der(&signature)?,
+        _ => signature,
+    };
 
     let signing_input = format!("{}.{}", jwt.header, jwt.payload);
     verify_signature(public_key.as_ref(), &signing_input, &signature)?;
 
-    Ok(claims)
-}
-
-pub(crate) fn decode_secp256k1(token: &str) -> Result<IdentityClaims> {
-    let jwt = parse_jwt(token)?;
-    let claims = decode_claims(jwt.payload)?;
-    let public_key = decode_public_key_from_claims(&claims, KeyType::Secp256k1)?;
-    let raw_signature = decode_signature(jwt.signature)?;
-    let der_signature = der::k256_raw_to_der(&raw_signature)?;
-
-    let signing_input = format!("{}.{}", jwt.header, jwt.payload);
-    verify_signature(public_key.as_ref(), &signing_input, &der_signature)?;
-
-    Ok(claims)
-}
-
-pub(crate) fn decode_secp256r1(token: &str) -> Result<IdentityClaims> {
-    let jwt = parse_jwt(token)?;
-    let claims = decode_claims(jwt.payload)?;
-    let public_key = decode_public_key_from_claims(&claims, KeyType::Secp256r1)?;
-    let raw_signature = decode_signature(jwt.signature)?;
-    // ES256 JWT signature is raw R||S (64 bytes), convert to DER for verification.
-    let der_signature = der::p256_raw_to_der(&raw_signature)?;
-
-    let signing_input = format!("{}.{}", jwt.header, jwt.payload);
-    verify_signature(public_key.as_ref(), &signing_input, &der_signature)?;
-
-    Ok(claims)
-}
-
-pub(crate) fn decode_bls12381(token: &str) -> Result<IdentityClaims> {
-    let jwt = parse_jwt(token)?;
-    let claims = decode_claims(jwt.payload)?;
-    let public_key = decode_public_key_from_claims(&claims, KeyType::Bls12381)?;
-    let signature = decode_signature(jwt.signature)?;
-
-    let signing_input = format!("{}.{}", jwt.header, jwt.payload);
-    verify_signature(public_key.as_ref(), &signing_input, &signature)?;
-
-    Ok(claims)
+    Ok((claims, public_key))
 }
 
 pub(crate) fn parse_algorithm(token: &str) -> Result<String> {

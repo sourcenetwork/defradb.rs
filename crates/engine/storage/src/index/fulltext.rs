@@ -10,8 +10,6 @@
 
 use async_trait::async_trait;
 use bm25::Tokenizer;
-#[cfg(not(target_arch = "wasm32"))]
-use bm25::{DefaultTokenizer as FullTextTokenizer, Language};
 use bytes::Bytes;
 use document::NormalValue;
 use rapidhash::{HashMapExt, RapidHashMap};
@@ -19,6 +17,8 @@ use schema::{FullTextIndexDescription, IndexDescription};
 
 #[cfg(target_arch = "wasm32")]
 use super::english_fulltext::EnglishTokenizer as FullTextTokenizer;
+#[cfg(not(target_arch = "wasm32"))]
+use super::fulltext_tokenizer::{FullTextTokenizer, Language};
 use super::validate_doc_short_id;
 use super::CollectionIndex;
 use crate::corekv::{IterOptions, MaybeSend, Reader, Result, Writer};
@@ -138,13 +138,20 @@ impl FullTextIndex {
         &self.ft_desc
     }
 
-    fn index_prefix(&self) -> Vec<u8> {
+    /// The prefix of every key of the index `index_id` over the collection
+    /// `collection_short_id`: its postings, its legacy statistics and every
+    /// statistics shard all start with it.
+    pub fn prefix_for(collection_short_id: u32, index_id: u32) -> Vec<u8> {
         let mut prefix = Vec::new();
-        prefix.extend_from_slice(&self.collection_short_id.to_be_bytes());
+        prefix.extend_from_slice(&collection_short_id.to_be_bytes());
         prefix.push(b'/');
-        prefix.extend_from_slice(&self.desc.id.to_be_bytes());
+        prefix.extend_from_slice(&index_id.to_be_bytes());
         prefix.push(b'/');
         prefix
+    }
+
+    fn index_prefix(&self) -> Vec<u8> {
+        Self::prefix_for(self.collection_short_id, self.desc.id)
     }
 
     fn posting_key(&self, term: &str, doc_short_id: u64) -> Vec<u8> {
@@ -363,10 +370,16 @@ impl FullTextIndex {
         key_prefix.extend_from_slice(term.as_bytes());
         key_prefix.push(b'/');
 
-        let opts = IterOptions::default().with_prefix(key_prefix);
+        let opts = IterOptions::default()
+            .with_prefix(key_prefix)
+            .with_keys_only(true);
         let mut iter = txn.iterator(opts).await?;
-        let items = iter.collect_all().await?;
-        Ok(items.len() as u64)
+        let mut count = 0u64;
+        while iter.next().await?.is_some() {
+            count += 1;
+        }
+        iter.close().await?;
+        Ok(count)
     }
 
     /// Compute BM25 scores for all documents matching the query.
@@ -377,8 +390,36 @@ impl FullTextIndex {
     where
         R: Reader + MaybeSend,
     {
+        self.search_scored_within(txn, query, None).await
+    }
+
+    /// [`Self::search_scored`] over `candidates` alone when they are given:
+    /// the documents a query's other conditions already selected.
+    ///
+    /// A caller that has narrowed the documents a query can return asks here
+    /// instead of scoring every posting in the collection. The scores are the
+    /// ones the full search gives those documents, because a document's score
+    /// depends on its own postings and on the corpus-wide statistics, neither
+    /// of which the candidate set changes. The candidates must therefore be a
+    /// superset of the query's possible answers, or a match is lost, and each
+    /// document must be named once, or its postings count twice.
+    ///
+    /// Each candidate's postings are read by point lookup, so the scored work
+    /// follows the candidates rather than the corpus. A term's document count
+    /// is still the length of its posting list, read as keys alone. Naming
+    /// every document in the collection is the same as naming none, and takes
+    /// the full walk.
+    pub async fn search_scored_within<R>(
+        &self,
+        txn: &R,
+        query: &str,
+        candidates: Option<&[u64]>,
+    ) -> Result<RapidHashMap<u64, f64>>
+    where
+        R: Reader + MaybeSend,
+    {
         let query_terms = self.tokenizer()?.tokenize(query);
-        if query_terms.is_empty() {
+        if query_terms.is_empty() || candidates.is_some_and(<[u64]>::is_empty) {
             return Ok(RapidHashMap::new());
         }
 
@@ -399,30 +440,56 @@ impl FullTextIndex {
             key_prefix.extend_from_slice(term.as_bytes());
             key_prefix.push(b'/');
 
-            let opts = IterOptions::default().with_prefix(key_prefix.clone());
-            let mut iter = txn.iterator(opts).await?;
-            let items = iter.collect_all().await?;
+            let (df, matched) = match candidates {
+                Some(candidates) if (candidates.len() as u64) < total_docs => {
+                    let mut matched = Vec::with_capacity(candidates.len());
+                    for doc_short_id in candidates {
+                        let key = self.posting_key(term, *doc_short_id);
+                        if let Some(value) = txn.get(&key).await? {
+                            if value.len() == 12 {
+                                matched.push((*doc_short_id, value));
+                            }
+                        }
+                    }
+                    // A term no candidate holds scores nobody, so its weight is
+                    // never used and its posting list is not worth counting.
+                    if matched.is_empty() {
+                        continue;
+                    }
+                    (self.doc_freq(txn, term).await?, matched)
+                }
+                _ => {
+                    let opts = IterOptions::default().with_prefix(key_prefix.clone());
+                    let mut iter = txn.iterator(opts).await?;
+                    let items = iter.collect_all().await?;
+                    let df = items.len() as u64;
+                    let mut matched = Vec::with_capacity(items.len());
+                    for kv in items {
+                        if let Ok(doc_short_id) = decode_doc_short_id(&kv.key[key_prefix.len()..]) {
+                            if kv.value.len() == 12 {
+                                matched.push((doc_short_id, kv.value));
+                            }
+                        }
+                    }
+                    (df, matched)
+                }
+            };
 
-            let df = items.len() as f64;
+            let df = df as f64;
             let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
 
-            for kv in &items {
-                if kv.value.len() == 12 {
-                    let Ok(doc_short_id) = decode_doc_short_id(&kv.key[key_prefix.len()..]) else {
-                        continue;
-                    };
-                    let tf = u32::from_be_bytes(kv.value[0..4].try_into().unwrap()) as f64;
-                    let dl = u64::from_be_bytes(kv.value[4..12].try_into().unwrap()) as f64;
+            for (doc_short_id, value) in matched {
+                let tf = u32::from_be_bytes(value[0..4].try_into().unwrap()) as f64;
+                let dl = u64::from_be_bytes(value[4..12].try_into().unwrap()) as f64;
 
-                    let denom = if avgdl > 0.0 {
-                        tf + k1 * (1.0 - b + b * dl / avgdl)
-                    } else {
-                        tf + k1
-                    };
-                    let tf_norm = (tf * (k1 + 1.0)) / denom;
+                let denom = if avgdl > 0.0 {
+                    tf + k1 * (1.0 - b + b * dl / avgdl)
+                } else {
+                    tf + k1
+                };
+                let tf_norm = (tf * (k1 + 1.0)) / denom;
 
-                    *scores.entry(doc_short_id).or_insert(0.0) += idf * tf_norm;
-                }
+                *scores.entry(doc_short_id).or_insert(0.0) += idf * tf_norm;
             }
         }
 

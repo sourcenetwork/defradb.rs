@@ -123,11 +123,20 @@ jobs:
                   : { title: 'Queue only partly checked', summary: `No conflict found, but these entries could not be checked: ${unresolved.join(', ') || 'entries past the first 100'}.` };
                 const last = before.filter((e) => e.headCommit).at(-1);
                 const { tree } = await merge(last?.headCommit.oid ?? 'origin/main', head);
+                // Only the bottom of a stack is based on main. ci.yml reads no labels below
+                // the top of a stack, so a ci:full there runs nothing and stamps no tree.
+                const lower = async () => {
+                  // A review event's pull request may not carry `stack`; the REST one does.
+                  const stack = pr && 'stack' in pr ? pr.stack : (await github.rest.pulls.get({ owner, repo, pull_number: t.number })).data.stack;
+                  return !!stack && stack.position < stack.size;
+                };
                 output.summary += (await stamped(t.headRefOid)).includes(tree)
                   ? '\n\nThe queue would build a tree a ci:full run here already passed, so it reruns only C API compatibility and Merge gate.'
                   : last
                     ? `\n\nThe queue will run full CI on it, because #${last.pullRequest.number} and the entries before it are not in main yet.`
-                    : '\n\nThe queue will run full CI on it. To skip that, run ci:full here against the current main.';
+                    : await lower()
+                      ? '\n\nThe queue will run full CI on it. It sits below the top of its stack, where ci:full runs nothing: a ci:full run on the top tests the whole stack.'
+                      : '\n\nThe queue will run full CI on it. To skip that, run ci:full here against the current main.';
               }
               core.info(`#${t.number}: ${output.title}`);
               await github.rest.checks.create({

@@ -1,4 +1,7 @@
-use acp::{nac::NodePermission, PersistentZanzibarStore};
+use acp::{
+    nac::{NodeDecision, NodePermission},
+    PersistentZanzibarStore,
+};
 use db::{BasicTxn, NacConfig, NacManager, NacManagerApi};
 use identity::Did;
 use std::sync::Arc;
@@ -21,9 +24,10 @@ fn node_permission_revocation_invalidates_authorized_write() {
             .unwrap();
         let txn = BasicTxn::new(store.as_ref(), 1, false).await.unwrap();
         assert!(manager
-            .check_permission_in_txn(txn.acpstore(), &writer, NodePermission::DocumentUpdate)
+            .decide_in_txn(txn.acpstore(), &writer, &[NodePermission::DocumentUpdate])
             .await
-            .unwrap());
+            .unwrap()
+            .is_granted());
         manager
             .remove_permission_grant(&owner, &writer, NodePermission::DocumentUpdate)
             .await
@@ -35,10 +39,66 @@ fn node_permission_revocation_invalidates_authorized_write() {
         assert!(txn.commit().await.is_err());
         let retry = BasicTxn::new(store.as_ref(), 2, false).await.unwrap();
         assert!(!manager
-            .check_permission_in_txn(retry.acpstore(), &writer, NodePermission::DocumentUpdate)
+            .decide_in_txn(retry.acpstore(), &writer, &[NodePermission::DocumentUpdate])
             .await
-            .unwrap());
+            .unwrap()
+            .is_granted());
         retry.discard().unwrap();
+    })
+    .unwrap()
+}
+
+/// A write's permissions decided together in one call still refuse the first
+/// one missing in Go's order, and grant only when all are held.
+#[test]
+fn one_decision_names_the_first_permission_missing() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let manager = NacManager::new(
+            Arc::new(PersistentZanzibarStore::from_store(store.clone())),
+            NacConfig::new().with_enabled(),
+        );
+        let owner = Did::new("did:key:owner").unwrap();
+        let writer = Did::new("did:key:writer").unwrap();
+        manager.initialize(Some(&owner)).await.unwrap();
+        let order = NodePermission::DocumentUpdate.go_order();
+        let decide = |id| {
+            let (manager, store, writer) = (&manager, &store, &writer);
+            async move {
+                let txn = BasicTxn::new(store.as_ref(), id, false).await.unwrap();
+                let decided = manager
+                    .decide_in_txn(txn.acpstore(), writer, &order)
+                    .await
+                    .unwrap();
+                txn.discard().unwrap();
+                decided
+            }
+        };
+        assert_eq!(
+            decide(1).await,
+            NodeDecision::Refused(NodePermission::CollectionGet)
+        );
+        manager
+            .add_permission_grant(&owner, &writer, NodePermission::CollectionGet)
+            .await
+            .unwrap();
+        assert_eq!(
+            decide(2).await,
+            NodeDecision::Refused(NodePermission::DocumentUpdate)
+        );
+        manager
+            .add_permission_grant(&owner, &writer, NodePermission::DocumentUpdate)
+            .await
+            .unwrap();
+        assert_eq!(decide(3).await, NodeDecision::Granted);
+        manager
+            .remove_permission_grant(&owner, &writer, NodePermission::CollectionGet)
+            .await
+            .unwrap();
+        assert_eq!(
+            decide(4).await,
+            NodeDecision::Refused(NodePermission::CollectionGet)
+        );
     })
     .unwrap()
 }
@@ -75,9 +135,10 @@ fn authorized_writes_share_the_loaded_node_policy() {
         for id in 2..4 {
             let txn = BasicTxn::new(store.as_ref(), id, false).await.unwrap();
             assert!(manager
-                .check_permission_in_txn(txn.acpstore(), &writer, NodePermission::DocumentUpdate)
+                .decide_in_txn(txn.acpstore(), &writer, &[NodePermission::DocumentUpdate])
                 .await
-                .unwrap());
+                .unwrap()
+                .is_granted());
             txn.discard().unwrap();
         }
     })
@@ -95,10 +156,10 @@ fn bound_active_check_is_unavailable_for_nontransactional_or_incomplete_nac() {
         let txn = BasicTxn::new(store.as_ref(), 1, false).await.unwrap();
         assert_eq!(
             nontransactional
-                .check_bound_permission_in_txn(
+                .decide_bound_in_txn(
                     txn.acpstore(),
                     &owner,
-                    NodePermission::DocumentRead,
+                    &[NodePermission::DocumentRead],
                     true,
                 )
                 .await
@@ -107,10 +168,10 @@ fn bound_active_check_is_unavailable_for_nontransactional_or_incomplete_nac() {
         );
         assert_eq!(
             nontransactional
-                .check_bound_permission_in_txn(
+                .decide_bound_in_txn(
                     txn.acpstore(),
                     &owner,
-                    NodePermission::DocumentRead,
+                    &[NodePermission::DocumentRead],
                     false
                 )
                 .await
@@ -134,10 +195,10 @@ fn bound_active_check_is_unavailable_for_nontransactional_or_incomplete_nac() {
         let txn = BasicTxn::new(store.as_ref(), 2, false).await.unwrap();
         assert_eq!(
             manager
-                .check_bound_permission_in_txn(
+                .decide_bound_in_txn(
                     txn.acpstore(),
                     &owner,
-                    NodePermission::DocumentRead,
+                    &[NodePermission::DocumentRead],
                     true,
                 )
                 .await

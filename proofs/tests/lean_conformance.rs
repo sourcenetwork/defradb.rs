@@ -32,6 +32,7 @@ const RELATION_EXPRESSION_VARIANTS: &[&str] = &[
     "This",
     "ComputedUserset",
     "TupleToUserset",
+    "FixedTargetUserset",
     "Union",
     "Intersection",
     "Difference",

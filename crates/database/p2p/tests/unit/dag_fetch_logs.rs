@@ -139,7 +139,7 @@ async fn lines_with_errors(capture: &Capture, errors: usize) -> Vec<Line> {
 
 struct Fetch {
     transport: TestTransport,
-    blockstore: Arc<DefraBlockstore<RegolithStore>>,
+    blockstore: Arc<DefraBlockstore>,
     root_cid: Cid,
     child_cid: Cid,
     context: DagFetchContext,
@@ -239,8 +239,8 @@ async fn each_window_ending_is_classified_by_what_ended_it() {
         let outcome = poll_fetch_blocks(
             &fetch.root_cid,
             &[fetch.child_cid],
-            &fetch.transport,
-            &fetch.blockstore,
+            &DynTransport::from_transport(fetch.transport.clone()),
+            fetch.blockstore.as_ref(),
             &PeerId::new("hub".to_string()),
             &fetch.context,
             ClosureDepth::initial(),
@@ -270,8 +270,8 @@ async fn refusing_providers_rotate_and_are_reported_as_refused() {
     let outcome = poll_fetch_blocks_rotating(
         &fetch.root_cid,
         &[fetch.child_cid],
-        &fetch.transport,
-        &fetch.blockstore,
+        &DynTransport::from_transport(fetch.transport.clone()),
+        fetch.blockstore.as_ref(),
         &mut state,
         &fetch.context,
     )

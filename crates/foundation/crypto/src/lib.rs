@@ -48,7 +48,7 @@ pub use did::{create_did_key, parse_did_key};
 // Re-export encryption functions
 pub use encryption::{
     aes::{decrypt_aes, encrypt_aes},
-    ecies::{decrypt_ecies, encrypt_ecies, EciesOptions, EciesOptionsBuilder},
+    ecies::{decrypt_ecies, derive_subkey, encrypt_ecies, EciesOptions, EciesOptionsBuilder},
     nonce::generate_nonce,
 };
 

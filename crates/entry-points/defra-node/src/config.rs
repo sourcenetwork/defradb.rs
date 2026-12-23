@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use defra_core::signing_mode::{effective_block_signing, SigningChoice, SigningSettings};
+
 #[cfg(feature = "http")]
 use db::{DEFAULT_TRANSACTION_CLEANUP_INTERVAL, DEFAULT_TRANSACTION_IDLE_TIMEOUT};
 
@@ -15,12 +17,38 @@ pub enum DocumentAcpConfig {
     /// Document ACP via a vera.rs node.
     #[cfg(feature = "vera")]
     Vera(crate::VeraConfig),
+    /// Document ACP with an operator-pinned ML-DSA finality transition.
+    #[cfg(feature = "vera")]
+    VeraTransition(crate::VeraConfig, crate::Mldsa65FinalityConfig),
     /// Document ACP via a provider the host built.
     #[cfg(feature = "vera")]
     Provider(crate::DocumentAcpProvider),
     /// Document ACP via a Vera node this node runs in its own process.
     #[cfg(feature = "embedded-vera")]
     EmbeddedVera(Box<crate::EmbeddedVeraConfig>),
+}
+
+impl DocumentAcpConfig {
+    /// Whether document access control is Vera, which makes the node sign
+    /// every block it writes ([`NodeConfig::effective_signing`]).
+    pub fn is_vera(&self) -> bool {
+        !matches!(self, Self::Local)
+    }
+
+    /// The builder method that selects this configuration.
+    fn setting(&self) -> &'static str {
+        match self {
+            Self::Local => "the default document access control",
+            #[cfg(feature = "vera")]
+            Self::Vera(_) => "NodeBuilder::with_vera",
+            #[cfg(feature = "vera")]
+            Self::VeraTransition(..) => "NodeBuilder::with_vera_transition",
+            #[cfg(feature = "vera")]
+            Self::Provider(_) => "NodeBuilder::with_document_acp_provider",
+            #[cfg(feature = "embedded-vera")]
+            Self::EmbeddedVera(_) => "NodeBuilder::with_embedded_vera",
+        }
+    }
 }
 
 /// Configuration for the optional HTTP GraphQL server.
@@ -36,6 +64,7 @@ pub struct HttpConfig {
     pub(crate) router_transform: Option<defra_http::RouterTransform>,
     pub(crate) listener: Option<std::net::TcpListener>,
     pub(crate) collection_management: bool,
+    pub(crate) max_backup_size: u64,
 }
 
 #[cfg(feature = "http")]
@@ -60,6 +89,7 @@ impl HttpConfig {
             router_transform: None,
             listener: None,
             collection_management: false,
+            max_backup_size: defra_http::ServerConfig::default().max_backup_size,
         }
     }
 
@@ -90,6 +120,15 @@ impl HttpConfig {
     /// bound passes keeps running.
     pub fn with_commit_timeout(mut self, timeout: Duration) -> Self {
         self.commit_timeout = timeout;
+        self
+    }
+
+    /// Set the largest backup file a backup import over HTTP accepts, in
+    /// bytes.
+    ///
+    /// `0` sets no cap. With a cap, an import must send a Content-Length.
+    pub fn with_max_backup_size(mut self, bytes: u64) -> Self {
+        self.max_backup_size = bytes;
         self
     }
 
@@ -131,9 +170,12 @@ impl HttpConfig {
     /// Serve collection management (`/actions`, deleting collections and
     /// versions, purge), as `defradb start` and Go's server do. Off by
     /// default: an application embedding a node exposes collection
-    /// observation only, unless it opts in. `/purge` also needs
-    /// [`crate::NodeBuilder::with_development`]; without it the route
-    /// answers 403.
+    /// observation only, unless it opts in. `/purge` also needs development
+    /// mode, without which it answers 403: [`crate::NodeBuilder::with_development`]
+    /// turns it on, and opens the other development routes too. It needs a
+    /// purge handler as well (`NodeBuilder::with_purge_handler`), without
+    /// which it answers 501: the application wipes the store and restarts
+    /// the node.
     pub fn with_collection_management(mut self, enabled: bool) -> Self {
         self.collection_management = enabled;
         self
@@ -170,6 +212,7 @@ pub enum SigningKey {
     Secp256k1(Vec<u8>),
     Secp256r1(Vec<u8>),
     Ed25519(Vec<u8>),
+    MlDsa65(Vec<u8>),
 }
 
 /// The P2P transport a node runs.
@@ -190,9 +233,11 @@ pub enum TransportConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PincConfig {
     /// The UDP address the endpoint binds; port 0 picks one. Loopback
-    /// (`127.0.0.1:0`) by default, as `defradb start`, so only this host can
-    /// connect until the embedder names a wider bind. A wildcard IP
-    /// (`0.0.0.0`) lists the address of every interface, never loopback.
+    /// (`127.0.0.1:0`) by default: loopback as `defradb start`, so only this
+    /// host can connect until the embedder names a wider bind, but on a port
+    /// the OS picks rather than its 9171, as one process may run several
+    /// nodes. A wildcard IP (`0.0.0.0`) lists the address of every
+    /// interface, never loopback.
     pub bind: std::net::SocketAddr,
     /// Addresses peers reach the node at that are on none of its
     /// interfaces (a public address in front of a NAT); listed first.
@@ -203,14 +248,20 @@ pub struct PincConfig {
     pub secret_key_path: Option<std::path::PathBuf>,
     /// Where the secret key lives.
     pub peer_key: PeerKeySource,
-    /// The most sessions at once.
+    /// The most established sessions with peers, 1 to 65,536 (default 64); see
+    /// [`defra_pinc::PincEndpointConfig::max_connections`] for how the hubs
+    /// share the table and what a refused peer sees.
     pub max_connections: usize,
     /// How long a block sync waits for a provider's blocks, Go's
     /// `P2PBlockSyncTimeout`. Defaults to 30 s.
     pub block_sync_timeout: std::time::Duration,
-    /// The pinc hubs topics run through, as `<peer id>@<udp address>`. With
+    /// The pinc hubs topics run through, as `<peer id>@<udp address>`, or
+    /// with one stream carrier address (`tcp://`, `ws://`, `wss://`). With
     /// none, gossip and the KMS key exchange reach no one.
     pub hubs: Vec<String>,
+    /// The certificate the node trusts besides the system's roots when it
+    /// dials a `wss://` hub carrier, as a PEM path.
+    pub hub_ca: Option<std::path::PathBuf>,
     /// Peers dialed at start, as `<peer id>@<udp address>`. One that does
     /// not answer is logged and does not fail the start.
     pub bootstrap_peers: Vec<String>,
@@ -222,6 +273,10 @@ pub struct PincConfig {
     /// When the sweep of blocks fetched from peers and never merged runs. A
     /// store that does not persist never sweeps.
     pub orphan_sweep: db::block::orphan_gc::OrphanSweepConfig,
+    /// The most blocks of one document history a merge takes in one go, at
+    /// least 1; a longer one merges in turns, as `defradb start
+    /// --max-merge-depth` sets.
+    pub max_merge_depth: usize,
     /// Reload collection subscriptions persisted in the local store.
     pub load_persisted_collections: bool,
     /// Sync limits and the replicator retry ladder.
@@ -240,9 +295,11 @@ impl Default for PincConfig {
             max_connections: defra_pinc::PincEndpointConfig::DEFAULT_MAX_CONNECTIONS,
             block_sync_timeout: defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT,
             hubs: Vec::new(),
+            hub_ca: None,
             bootstrap_peers: Vec::new(),
             rebroadcast_on_merge: false,
             orphan_sweep: db::block::orphan_gc::OrphanSweepConfig::default(),
+            max_merge_depth: db::merge::DEFAULT_MAX_MERGE_DEPTH,
             load_persisted_collections: true,
             sync: SyncTuning::default(),
         }
@@ -259,6 +316,10 @@ pub struct SyncTuning {
     /// Maximum concurrent push tasks for sending blocks to replicators.
     /// Default: 8.
     pub max_concurrent_push_tasks: usize,
+    /// Maximum CAR serves run at once for peers catching up from this node; a
+    /// request past it waits briefly, then is answered busy. Each serve holds
+    /// up to 32 MiB. Default: 16.
+    pub max_active_car_serves: usize,
     /// Maximum document IDs accepted in a single DocSync request. Default: 1000.
     pub max_doc_sync_request_doc_ids: usize,
     /// Per-peer rate limit burst capacity (max tokens in bucket). Default: 500.
@@ -283,6 +344,11 @@ pub struct SyncTuning {
     /// Seconds between replicator retries, the last one repeating; `None`
     /// keeps the Go-compatible default ladder.
     pub replicator_retry_intervals: Option<Vec<u64>>,
+    /// How often the fallback sweep judges again the composites governance
+    /// deferred and the changes parked on an ACP refusal that nothing else
+    /// released. Default: one minute
+    /// ([`db::merge::governance::SWEEP_INTERVAL`]).
+    pub governance_sweep_interval: std::time::Duration,
 }
 
 #[cfg(feature = "p2p")]
@@ -292,6 +358,7 @@ impl Default for SyncTuning {
         Self {
             max_concurrent_dag_fetches: defaults.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: defaults.max_concurrent_push_tasks,
+            max_active_car_serves: defaults.max_active_car_serves,
             max_doc_sync_request_doc_ids: defaults.max_doc_sync_request_doc_ids,
             rate_limit_burst: defaults.rate_limit_burst,
             rate_limit_rate: defaults.rate_limit_rate,
@@ -301,6 +368,7 @@ impl Default for SyncTuning {
             gossip_deferral_peer_bytes: defaults.gossip_deferral_peer_bytes,
             gossip_deferral_total_bytes: defaults.gossip_deferral_total_bytes,
             replicator_retry_intervals: None,
+            governance_sweep_interval: db::merge::governance::SWEEP_INTERVAL,
         }
     }
 }
@@ -311,6 +379,7 @@ impl SyncTuning {
         p2p::sync::SyncConfig {
             max_concurrent_dag_fetches: self.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: self.max_concurrent_push_tasks,
+            max_active_car_serves: self.max_active_car_serves,
             max_doc_sync_request_doc_ids: self.max_doc_sync_request_doc_ids,
             rate_limit_burst: self.rate_limit_burst,
             rate_limit_rate: self.rate_limit_rate,
@@ -361,10 +430,18 @@ pub struct NodeConfig {
     /// with a transport that names none runs them on the process's own
     /// ([`edge::on_demand`]); a node without networking starts none.
     pub edge: Option<edge::Edge>,
+    /// Where the node's signing identity comes from. A node whose
+    /// `document_acp` is Vera signs even when this is
+    /// [`NodeSigning::Disabled`] ([`Self::effective_signing`]).
     pub signing: NodeSigning,
     /// Keep the identity `signing` configures but write unsigned blocks, as a
-    /// Go node with a `NodeIdentity` and `EnableSigning` off.
+    /// Go node with a `NodeIdentity` and `EnableSigning` off. Refused when
+    /// `document_acp` is Vera.
     pub identity_only: bool,
+    /// Run each request as its caller, never as the node, while the node
+    /// still signs with its identity: a request that names nobody acts as
+    /// no one. `identity_only` implies it.
+    pub requests_as_callers: bool,
     pub document_acp: DocumentAcpConfig,
     pub query_limits: query::QueryLimits,
     /// Retries of a conflicting transaction; `None` keeps the database default.
@@ -388,20 +465,62 @@ pub struct NodeConfig {
     pub development: bool,
     /// Deadline of each step of a request; `None` keeps the engine default.
     pub query_timeout: Option<Duration>,
+    /// Deadline for preparing remote relationship authority.
+    pub relationship_lookup_timeout: Option<Duration>,
     /// The introspection cache; `None` keeps it on.
     pub introspection_cache: Option<bool>,
+    /// Compiled queries; `None` keeps them on.
+    pub compiled_queries: Option<bool>,
+    /// On-disk limit of the compiled queries in bytes; `None` keeps the default.
+    pub compiled_query_cache_bytes: Option<u64>,
+    /// Telling peers the query shapes compiled and preparing theirs; `None` keeps it on.
+    pub compiled_query_sharing: Option<bool>,
     /// The embedder's check on replicated documents; `None` keeps them all.
     pub replication_filter: Option<ReplicationFilterHandle>,
     /// The gate index backfills pass before each batch; `None` holds none.
     pub index_build_gate: Option<IndexBuildGateHandle>,
     /// The gate collection actions pass after committing their start record.
     pub action_start_gate: Option<ActionStartGateHandle>,
+    /// The gate a backup export passes before it checks each document, and
+    /// tells when its task ends; `None` holds none.
+    pub backup_export_gate: Option<BackupExportGateHandle>,
     /// Documents an index backfill may index in one transaction; `None`
     /// uses the built-in page size.
     pub backfill_batch_docs: Option<usize>,
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner.
     pub commit_gate: Option<CommitGateHandle>,
+    /// The directory store backups go into (`defra.backup.store`); `None`
+    /// refuses them. Unused by a node whose store is in memory.
+    pub backup_dir: Option<std::path::PathBuf>,
+}
+
+impl NodeConfig {
+    /// The signing the node runs with. A node whose document access control
+    /// is Vera signs every block it writes: with no signing configured it
+    /// generates an identity to sign with, which requests that name nobody
+    /// do not act as, and `identity_only` is refused.
+    pub fn effective_signing(&self) -> crate::Result<NodeSigning> {
+        let choice = if self.identity_only {
+            SigningChoice::Off
+        } else if self.signing == NodeSigning::Disabled {
+            SigningChoice::Unset
+        } else {
+            SigningChoice::On
+        };
+        let signs = effective_block_signing(
+            choice,
+            self.document_acp.is_vera(),
+            SigningSettings {
+                signing: "NodeBuilder::with_identity_only",
+                access_control: self.document_acp.setting(),
+            },
+        )?;
+        Ok(match &self.signing {
+            NodeSigning::Disabled if signs => NodeSigning::Enabled { key: None },
+            configured => configured.clone(),
+        })
+    }
 }
 
 /// An embedder's [`db::index::build_gate::IndexBuildGate`], compared by
@@ -418,6 +537,24 @@ impl std::fmt::Debug for IndexBuildGateHandle {
 }
 
 impl PartialEq for IndexBuildGateHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// An embedder's [`db::backup::ExportGate`], compared by identity.
+#[derive(Clone)]
+pub struct BackupExportGateHandle(pub Arc<dyn db::backup::ExportGate>);
+
+impl std::fmt::Debug for BackupExportGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BackupExportGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for BackupExportGateHandle {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }

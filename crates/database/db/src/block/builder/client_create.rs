@@ -219,7 +219,10 @@ impl ClientCreateSignatures {
 
     /// Return only signatures over the complete expected wave; reject extra,
     /// missing, altered or repeated blocks before releasing any signature.
-    pub fn respond(&mut self, wave: &[Vec<u8>]) -> crate::Result<Vec<Vec<u8>>> {
+    pub fn respond<B>(&mut self, wave: &[B]) -> crate::Result<Vec<Vec<u8>>>
+    where
+        B: AsRef<[u8]>,
+    {
         self.respond_checked(wave).map_err(crate::Error::from)
     }
 }
@@ -249,10 +252,13 @@ impl ClientCreateSignatures {
         Self::build(crdts, doc, signer)
     }
 
-    pub(crate) fn respond_checked(
+    pub(crate) fn respond_checked<B>(
         &mut self,
-        wave: &[Vec<u8>],
-    ) -> Result<Vec<Vec<u8>>, ClientCreateError> {
+        wave: &[B],
+    ) -> Result<Vec<Vec<u8>>, ClientCreateError>
+    where
+        B: AsRef<[u8]>,
+    {
         self.waves
             .respond(wave)
             .ok_or(ClientCreateError::UnexpectedWave)

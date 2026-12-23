@@ -19,8 +19,10 @@
 \* `crates/database/db/src/write/autocommit/{create,update,delete}.rs`, which
 \* read `RequestContext::origin`), the header read into the context
 \* (`origin_from_headers` in `crates/surfaces/http/src/auth_middleware.rs`),
-\* and the skip in `graphql_sse` in
-\* `crates/surfaces/http/src/handlers/graphql/query.rs`
+\* and the skip in `graphql` in
+\* `crates/database/db/src/stream/delivery/graphql.rs`, which `graphql_sse` in
+\* `crates/surfaces/http/src/handlers/graphql/query.rs` runs with the
+\* subscriber's tag in its context
 \* (`subscription_accepts_origin` in `crates/engine/query/src/subscription.rs`).
 EXTENDS Naturals
 

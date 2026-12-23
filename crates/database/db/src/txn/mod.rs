@@ -7,13 +7,15 @@
 use crate::collection::{populate_collection_root_id, Collection};
 use crate::error::{Error, Result};
 use catalog::Catalog;
+use cid::Cid;
 use datastore::{BasicTxn, NamespaceView, RootView};
+use rapidhash::RapidHashMap;
 use schema::CollectionVersion;
 use std::sync::Arc;
 
 use crate::index::vector::engine::diskann::CodeCaches;
-use storage::corekv::{IterOptions, Key, OnAbort, OnCommit, Store};
-use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
+use storage::corekv::{IterOptions, Key, OnAbort, OnCommit};
+use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVersionKey};
 
 mod attempt;
 mod catalog;
@@ -24,6 +26,51 @@ pub(crate) mod held;
 pub(crate) mod lenses;
 pub(crate) mod owner;
 pub mod registry;
+#[cfg(test)]
+mod version_scan_tests;
+
+/// How many version index keys `DbTxn::collection_id_from_indexes` reads
+/// before it lets other tasks on the worker run.
+const VERSION_SCAN_YIELD_EVERY: u32 = 256;
+
+/// Resolve a registered name through this transaction, including legacy names
+/// that contain the definition instead of its version ID.
+pub(crate) async fn load_collection_definition(
+    systemstore: &NamespaceView,
+    name: &str,
+) -> Result<Option<CollectionVersion>> {
+    let Some(mapping) = systemstore
+        .get(&CollectionNameKey::new(name).bytes())
+        .await?
+    else {
+        return Ok(None);
+    };
+    let definition = match std::str::from_utf8(&mapping) {
+        Ok(version_id) if !version_id.starts_with('{') => {
+            let Some(data) = systemstore
+                .get(&CollectionKey::new(version_id).bytes())
+                .await?
+            else {
+                tracing::warn!(
+                    collection_name = %name,
+                    version_id = %version_id,
+                    "Collection version_id found but definition missing"
+                );
+                return Ok(None);
+            };
+            data
+        }
+        _ => mapping,
+    };
+    let mut schema = serde_json::from_slice(&definition).map_err(|error| {
+        Error::collection_schema_json(
+            format!("failed to deserialize schema for collection '{}'", name),
+            error,
+        )
+    })?;
+    populate_collection_root_id(systemstore, &mut schema).await?;
+    Ok(Some(schema))
+}
 
 pub(crate) struct ProjectionInputs(pub query::prepared::PreparedInputMemo);
 
@@ -71,7 +118,7 @@ impl datastore::multistore::ProjectionAcpInputs for ProjectionInputs {
             query::prepared::PreparedInputKind::ProjectionAcp,
             bytes.to_vec(),
         );
-        self.0.projection_authority(&request).map(|authority| {
+        self.0.relationship_authority(&request).map(|authority| {
             Arc::new(ProjectionAuthority(authority))
                 as Arc<dyn datastore::multistore::ProjectionAuthority>
         })
@@ -176,10 +223,7 @@ impl OwedAcpRegistration {
 /// handles of one request (its fetcher, mutator and collection provider)
 /// share it with no lock. What needs it held alone (a statement savepoint, the
 /// commit, a discard) takes `&mut self` or `self`.
-pub struct DbTxn<S>
-where
-    S: Store,
-{
+pub struct DbTxn {
     /// The underlying BasicTxn. `None` after commit/discard.
     txn: Option<BasicTxn>,
     /// Whether this is an explicit transaction.
@@ -192,6 +236,7 @@ where
     /// storage commit, otherwise a protected collection could be persisted
     /// without its collection-level ACP object.
     catalog: Catalog,
+    schema_heads: regolith::sync::Atom<RapidHashMap<String, (Vec<Cid>, u64)>>,
     /// The database's resident DiskANN codes, for searches in this transaction.
     vector_codes: Arc<CodeCaches>,
     /// The database's committed collections, so a collection this transaction
@@ -217,7 +262,7 @@ where
     crdts: crdt::Crdts,
     /// The store `DB::new_txn` began this transaction on, for a later
     /// snapshot of it. `None` for a transaction begun any other way.
-    store: Option<Arc<S>>,
+    store: Option<Arc<storage::DynStore>>,
     /// The fence of this transaction's explicit commit, once its owner hands
     /// it over. Post-commit work uses it to wait for every other landing
     /// commit without waiting on its own.
@@ -227,6 +272,7 @@ where
 /// What a statement's rollback puts back beside the engine's own savepoint.
 struct StatementSavepoint {
     catalog: catalog::Snapshot,
+    schema_heads: RapidHashMap<String, (Vec<Cid>, u64)>,
     /// The owed changes staged before the statement.
     owed_staged: u32,
 }
@@ -234,36 +280,27 @@ struct StatementSavepoint {
 /// A transaction lent to the handles of one request (its fetcher, mutator and
 /// collection provider). They share it through `&self`, with no lock;
 /// whoever lent it takes it back with [`reclaim`] once they are gone.
-pub type LentTxn<S> = Arc<DbTxn<S>>;
+pub type LentTxn = Arc<DbTxn>;
 
 /// Takes a lent transaction back, by value. A handle that still holds it (an
 /// open stream, a component kept past its request) is an error, never a wait.
-pub fn reclaim<S>(txn: LentTxn<S>) -> Result<DbTxn<S>>
-where
-    S: Store,
-{
+pub fn reclaim(txn: LentTxn) -> Result<DbTxn> {
     Arc::try_unwrap(txn).map_err(|_| Error::TxnInUse)
 }
 
 /// A transaction is lent to the handles of one request as a shared value, so
-/// it must be shareable on every store: checked here at compile time.
+/// it must be shareable: checked here at compile time.
 #[cfg(not(target_arch = "wasm32"))]
-fn _lendable_on_every_store<S>()
-where
-    S: Store + 'static,
-{
+fn _lendable() {
     fn shareable<T>()
     where
         T: Send + Sync,
     {
     }
-    shareable::<DbTxn<S>>();
+    shareable::<DbTxn>();
 }
 
-impl<S> DbTxn<S>
-where
-    S: Store,
-{
+impl DbTxn {
     /// Create a new implicit DbTxn.
     pub fn new(txn: BasicTxn) -> Self {
         Self::with_codes(txn, false, Arc::default())
@@ -283,6 +320,7 @@ where
             explicit,
             handle_id: None,
             catalog: Catalog::new(),
+            schema_heads: regolith::sync::Atom::new(RapidHashMap::default()),
             vector_codes,
             shared_collections: None,
             owed_requests: None,
@@ -303,7 +341,7 @@ where
         self.commit_token.store(Some(token));
     }
 
-    pub(crate) fn on_store(mut self, store: Arc<S>) -> Self {
+    pub(crate) fn on_store(mut self, store: Arc<storage::DynStore>) -> Self {
         self.store = Some(store);
         self
     }
@@ -410,6 +448,27 @@ where
         self.handle_id
     }
 
+    pub(crate) fn schema_head(&self, collection_id: &str) -> Option<(Vec<Cid>, u64)> {
+        self.schema_heads
+            .peek(|heads| heads.get(collection_id).cloned())
+    }
+
+    pub(crate) fn stage_schema_head(&self, collection_id: &str, cid: Cid, priority: u64) {
+        self.schema_heads.rcu(|heads| {
+            let mut next = heads.clone();
+            next.insert(collection_id.to_owned(), (vec![cid], priority));
+            next
+        });
+    }
+
+    pub(crate) fn clear_schema_head(&self, collection_id: &str) {
+        self.schema_heads.rcu(|heads| {
+            let mut next = heads.clone();
+            next.remove(collection_id);
+            next
+        });
+    }
+
     pub(crate) fn set_statement_savepoint(&mut self) -> Result<()> {
         if !self.explicit || self.statement_savepoint.is_some() {
             return Err(Error::Other(
@@ -423,6 +482,7 @@ where
             .set_savepoint()?;
         self.statement_savepoint = Some(StatementSavepoint {
             catalog: self.catalog.snapshot(),
+            schema_heads: self.schema_heads.peek(|heads| heads.clone()),
             owed_staged: self.owed_staged.get().map_or(0, acp::StagedCount::get),
         });
         Ok(())
@@ -442,6 +502,7 @@ where
             return Err(error);
         }
         self.catalog.restore(savepoint.catalog);
+        self.schema_heads.store(savepoint.schema_heads);
         if let Some(staged) = self.owed_staged.get() {
             staged.restore(savepoint.owed_staged);
         }
@@ -481,6 +542,25 @@ where
         let writes = self.txn.as_ref()?.catalog_writes();
         let (serial, generation) = self.catalog.stamp();
         Some([serial, generation, writes])
+    }
+
+    /// How many writes this transaction has made to the keys a collection
+    /// view is read from, while it is still active.
+    pub fn catalog_writes_for_view(&self) -> Option<u64> {
+        self.txn.as_ref().map(|txn| txn.catalog_writes())
+    }
+
+    /// The committed schema version this transaction's snapshot sees, or
+    /// `None` when its own catalog writes mean no committed version describes
+    /// the view it answers.
+    ///
+    /// A read-only transaction, and a writable one that has changed no schema,
+    /// sees exactly the committed definitions of its snapshot, so every
+    /// collection it resolves is a function of this one value. A transaction
+    /// that changed schema answers its own view instead.
+    pub async fn schema_version(&self) -> Result<Option<u64>> {
+        let txn = self.txn.as_ref().ok_or(Error::TxnNotActive)?;
+        txn.schema_version().await.map_err(Error::Datastore)
     }
 
     /// Check if this is a read-only transaction.
@@ -689,83 +769,94 @@ where
             return Ok(Some(collection));
         }
 
-        // Cache miss: extract systemstore synchronously, then do async operation
+        let Some(schema) = load_collection_definition(&self.systemstore()?, name).await? else {
+            return Ok(None);
+        };
+        let collection = Collection::new(schema, self.crdts.clone());
+        self.catalog.add_named(name, collection.clone());
+        Ok(Some(collection))
+    }
+
+    /// The collection ID of the collection named `name`, read from the name
+    /// index (`/collection/name/{name}` -> version ID) and the version index
+    /// (`/collection/version/{collection_id}/{version_id}`) alone, never from
+    /// the stored definition: how a collection whose definition cannot be
+    /// decoded is still named. `None` when no collection has the name, the
+    /// name still holds a legacy inline definition, or the version index does
+    /// not name exactly one collection for its version. A migration's
+    /// placeholder can leave its own entry for the same version, under
+    /// `ORPHAN_COLLECTION_ID` (skipped) or under another collection's ID (two
+    /// collections claim the version, so neither is chosen). An entry for the
+    /// version whose collection ID is empty or not UTF-8 is a claimant that
+    /// cannot be told apart, so it too leaves the version named by none.
+    pub(crate) async fn collection_id_from_indexes(&self, name: &str) -> Result<Option<String>> {
         let systemstore = self.systemstore()?;
-        let name_key = CollectionNameKey::new(name);
-
-        // Step 1: Get version_id from name mapping
-        let maybe_version_id = systemstore
-            .get(&name_key.bytes())
+        let Some(version_id) = systemstore
+            .get(&CollectionNameKey::new(name).bytes())
             .await
-            .map_err(Error::from)?;
-
-        let version_id = match maybe_version_id {
-            Some(data) => {
-                // Try to parse as version_id string first (new format)
-                match std::str::from_utf8(&data) {
-                    Ok(vid) if !vid.starts_with('{') => vid.to_string(), // Not JSON, it's a version_id
-                    _ => {
-                        // Fallback: Old format where full JSON is stored at name key
-                        // This handles backward compatibility during migration
-                        let mut schema: CollectionVersion =
-                            serde_json::from_slice(&data).map_err(|e| {
-                                tracing::error!(
-                                    error = ?e,
-                                    collection_name = %name,
-                                    "Failed to deserialize schema for collection"
-                                );
-                                Error::collection_schema_json(
-                                    format!(
-                                        "failed to deserialize schema for collection '{}'",
-                                        name
-                                    ),
-                                    e,
-                                )
-                            })?;
-                        populate_collection_root_id(&systemstore, &mut schema).await?;
-                        let collection = Collection::new(schema, self.crdts.clone());
-                        self.catalog.add(collection.clone());
-                        return Ok(Some(collection));
+            .map_err(Error::from)?
+        else {
+            return Ok(None);
+        };
+        let version_id = match std::str::from_utf8(&version_id) {
+            Ok(version_id) if !version_id.is_empty() && !version_id.starts_with('{') => version_id,
+            _ => return Ok(None),
+        };
+        let prefix = CollectionVersionKey::version_prefix();
+        let opts = IterOptions::new()
+            .with_prefix(prefix.clone())
+            .with_keys_only(true);
+        let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
+        let mut claimants: Vec<String> = Vec::new();
+        let mut damaged = false;
+        // Any caller, an anonymous one included, can reach this scan before it
+        // is authorized, and it reads every collection's versions, so it lets
+        // the other tasks on the worker run after each slice of keys.
+        let mut budget = workers::Budget::new(VERSION_SCAN_YIELD_EVERY);
+        let scanned = loop {
+            match iter.next().await {
+                Ok(Some(kv)) => {
+                    budget.spend(1).await;
+                    // The version is compared as bytes, before the collection
+                    // ID is decoded, so a damaged claimant of this version is
+                    // seen rather than skipped.
+                    let Some(rest) = kv.key.strip_prefix(prefix.as_slice()) else {
+                        continue;
+                    };
+                    let Some(split) = rest.iter().rposition(|byte| *byte == b'/') else {
+                        continue;
+                    };
+                    if &rest[split + 1..] != version_id.as_bytes() {
+                        continue;
+                    }
+                    match std::str::from_utf8(&rest[..split]) {
+                        Ok(schema::ORPHAN_COLLECTION_ID) => {}
+                        Ok(collection_id) if !collection_id.is_empty() => {
+                            if !claimants.iter().any(|claimant| claimant == collection_id) {
+                                claimants.push(collection_id.to_owned());
+                            }
+                        }
+                        _ => damaged = true,
                     }
                 }
+                Ok(None) => break Ok(()),
+                Err(error) => break Err(Error::Storage(error)),
             }
-            None => return Ok(None),
         };
-
-        // Step 2: Get full collection from /collection/id/{version_id}
-        let collection_key = CollectionKey::new(&version_id);
-        let maybe_data = systemstore
-            .get(&collection_key.bytes())
-            .await
-            .map_err(Error::from)?;
-
-        // Process result and update cache
-        if let Some(data) = maybe_data {
-            let mut schema: CollectionVersion = serde_json::from_slice(&data).map_err(|e| {
-                tracing::error!(
-                    error = ?e,
-                    collection_name = %name,
-                    version_id = %version_id,
-                    "Failed to deserialize schema for collection"
-                );
-                Error::collection_schema_json(
-                    format!("failed to deserialize schema for collection '{}'", name),
-                    e,
-                )
-            })?;
-            populate_collection_root_id(&systemstore, &mut schema).await?;
-            let collection = Collection::new(schema, self.crdts.clone());
-            self.catalog.add(collection.clone());
-            return Ok(Some(collection));
+        let closed = iter.close().await;
+        scanned?;
+        closed.map_err(Error::Storage)?;
+        if damaged || claimants.len() > 1 {
+            tracing::warn!(
+                collection_name = %name,
+                version_id = %version_id,
+                claimants = ?claimants,
+                damaged,
+                "the version index names no single collection for the version; naming none"
+            );
+            return Ok(None);
         }
-
-        // version_id found but no collection data - inconsistent state
-        tracing::warn!(
-            collection_name = %name,
-            version_id = %version_id,
-            "Collection version_id found but definition missing"
-        );
-        Ok(None)
+        Ok(claimants.pop())
     }
 
     /// Load all collections from SystemStore into the cache.
@@ -849,7 +940,7 @@ where
             let mut schema = schema;
             populate_collection_root_id(&systemstore, &mut schema).await?;
 
-            collections.push(Collection::new(schema, self.crdts.clone()));
+            collections.push((name, Collection::new(schema, self.crdts.clone())));
         }
 
         iter.close().await.map_err(|e| {
@@ -876,7 +967,7 @@ where
                     })?;
                     let mut schema = schema;
                     populate_collection_root_id(&systemstore, &mut schema).await?;
-                    collections.push(Collection::new(schema, self.crdts.clone()));
+                    collections.push((name, Collection::new(schema, self.crdts.clone())));
                 }
                 Ok(None) => {
                     tracing::warn!(
@@ -902,6 +993,10 @@ where
         self.catalog.add(collection);
     }
 
+    pub(crate) fn cache_collection_named(&self, name: &str, collection: Collection) {
+        self.catalog.add_named(name, collection);
+    }
+
     /// Remove a collection from the transaction-scoped cache.
     ///
     /// Called by delete_collection to update the cache after writing to store.
@@ -924,6 +1019,13 @@ where
     /// Clears the running request's pin, so lookups answer the cache again.
     pub fn unpin_collection(&self) {
         self.catalog.unpin();
+    }
+
+    /// The version id of the collection version a request pinned in this
+    /// transaction, when one is pinned: the request works through that
+    /// version's fields, which no committed view describes.
+    pub fn pinned_version(&self) -> Option<String> {
+        self.catalog.pinned_version()
     }
 
     /// The collection the running request pinned, when it carries the name
@@ -960,8 +1062,13 @@ where
         // An inactive version the request selected is written at that
         // version: pinned for this attempt, not reloaded as the active one.
         if !expected.schema().is_active {
-            self.catalog.pin(expected.clone());
-            return Ok(expected.clone());
+            // A pin skips the name lookup, not the definition read. The
+            // latter makes deletion conflict with an in-flight write.
+            // A historical handle may lack live index actions. Pin the
+            // snapshot's write set rather than comparing it to defaults.
+            let pinned = self.persisted_collection_for_write(expected).await?;
+            self.catalog.pin(pinned.clone());
+            return Ok(pinned);
         }
         let systemstore = self.systemstore()?;
         let collection = crate::collection::loader::load_collection_for_write_attempt(
@@ -1004,6 +1111,18 @@ where
         &self,
         collection: &Collection,
     ) -> Result<()> {
+        let persisted = self.persisted_collection_for_write(collection).await?;
+        if !persisted.same_index_statuses(collection) {
+            return Err(Error::Other(format!(
+                "cached index actions differ for collection '{}'",
+                collection.name()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Check the immutable definition and load index actions in the same snapshot.
+    async fn persisted_collection_for_write(&self, collection: &Collection) -> Result<Collection> {
         let systemstore = self.systemstore()?;
         let schema_bytes = systemstore
             .get(&CollectionKey::new(collection.version_id()).bytes())
@@ -1030,11 +1149,13 @@ where
                 )
                 .await?,
             );
-        let persisted = if exact {
+        if exact {
             let statuses =
                 crate::collection::IndexStatuses::load_for(&systemstore, collection.schema())
                     .await?;
-            Collection::with_index_actions_reusing_schema(collection, &statuses)
+            Ok(Collection::with_index_actions_reusing_schema(
+                collection, &statuses,
+            ))
         } else {
             let mut persisted_schema: CollectionVersion = serde_json::from_slice(&schema_bytes)
                 .map_err(|error| {
@@ -1061,19 +1182,12 @@ where
             }
             let statuses =
                 crate::collection::IndexStatuses::load_for(&systemstore, &persisted_schema).await?;
-            Collection::with_index_actions_unwired(
+            Ok(Collection::with_index_actions_unwired(
                 persisted_schema,
                 &statuses,
                 systemstore.crdts().clone(),
-            )
-        };
-        if !persisted.same_index_statuses(collection) {
-            return Err(Error::Other(format!(
-                "cached index actions differ for collection '{}'",
-                collection.name()
-            )));
+            ))
         }
-        Ok(())
     }
 
     /// Stage branchable collection ACP registration to run before commit.

@@ -16,11 +16,48 @@ use crate::object_registration::{AcpObject, RegistrationFailure};
 use crate::permission::DocumentPermission;
 use crate::DerivedRelationship;
 
+/// How document access sees a provider's registration state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DocumentRegistration {
+    /// The object is registered and its policy permissions decide access.
+    Live,
+    /// The object has no owner and is public: it was never registered and
+    /// the provider exposes that state, or, on a Vera provider, its signed
+    /// first block states that it has no owner ([`crate::unowned`]).
+    Public,
+    /// A Vera provider holds no registration for the object and nothing
+    /// states that it has no owner: its creator's registration may still be
+    /// on its way. Nobody reads it and no merge takes it until then.
+    Awaited,
+    /// The object is archived, its policy retired, or absence is private.
+    Closed,
+}
+
 /// Told when this node changes an object's relationships on its provider
 /// ([`DocumentACP::watch_object_changes`]). Called after the change, on the
 /// task that made it, which it must not hold up.
 pub trait ObjectChangeListener: MaybeSendSync {
     fn changed(&self, policy_id: &str, resource_name: &str, object_id: &str);
+
+    /// The state of a policy another deployment owns may have changed: its
+    /// home's verified state moved ([`DocumentACP::is_foreign_policy`]).
+    /// Any object of the policy may have changed.
+    fn policy_changed(&self, _policy_id: &str) {}
+
+    /// The policy is no longer decided by another deployment's home: what
+    /// waits on that home's state is no longer asked again because of it.
+    fn policy_removed(&self, _policy_id: &str) {}
+
+    /// How many parked objects of the policy new states of its home have
+    /// released so far.
+    fn released_under(&self, _policy_id: &str) -> usize {
+        0
+    }
+
+    /// How many objects of the policy something waits under.
+    fn waiting_under(&self, _policy_id: &str) -> usize {
+        0
+    }
 }
 
 /// Told when the provider refuses an owed relationship change for good
@@ -30,13 +67,6 @@ pub trait ObjectChangeListener: MaybeSendSync {
 /// which it must not hold up.
 pub trait OwedRefusalListener: MaybeSendSync {
     fn refused(&self, change: &crate::outbox::OwedChange, reason: &str, kept: bool);
-}
-
-/// A caller and expiration established by a credential's verification owner.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthenticatedCaller {
-    pub did: identity::Did,
-    pub expires_at: u64,
 }
 
 /// One relationship stored on a document: its relation and its subject, as
@@ -82,6 +112,14 @@ pub trait DocumentACP: MaybeSendSync {
         _delete: bool,
     ) -> Result<bool> {
         Err(Error::UnsupportedAdministrativeRelationship)
+    }
+
+    /// Whether `policy_id` is owned by another deployment, whose home
+    /// decides it: every decision, owner and registration read for it is
+    /// that home's, and this node registers, archives and changes nothing
+    /// under it ([`Error::ForeignPolicy`]).
+    fn is_foreign_policy(&self, _policy_id: &str) -> bool {
+        false
     }
 
     /// Whether local reads and writes must share the authorized transaction.
@@ -345,10 +383,25 @@ pub trait DocumentACP: MaybeSendSync {
         Ok(crate::outbox::OwedWait::Settled)
     }
 
+    /// How many registrations and relationship changes this node still owes
+    /// its external provider, split by retryable versus parked entries.
+    /// Nothing is owed to a provider that keeps no outbox.
+    async fn owed_count(&self) -> Result<crate::OwedCount> {
+        Ok(crate::OwedCount::default())
+    }
+
     /// A record of something owed to this provider was written or deleted
     /// by a transaction that has now committed: whoever waits for what is
     /// owed looks again.
     fn owed_changed(&self) {}
+
+    /// Schedule the background drainer to retry owed work after its back-off.
+    /// When `reset_backoff` is true (for example after a device takeover or a
+    /// voided term), any longer back-off from earlier failures starts over from
+    /// the initial delay.
+    fn schedule_owed_retry(&self, reset_backoff: bool) {
+        let _ = reset_backoff;
+    }
 
     /// Take the credential of the request this provider serves
     /// ([`bind_request`](Self::bind_request)) as the fresh authority of one
@@ -390,7 +443,7 @@ pub trait DocumentACP: MaybeSendSync {
     /// act under now for that DID through this node. `None` when `token` is
     /// not a delegation, or this ACP takes none: the caller is then
     /// authenticated by its identity token.
-    fn caller_of_delegation(&self, _token: &str) -> Option<crate::Result<AuthenticatedCaller>> {
+    fn caller_of_delegation(&self, _token: &str) -> Option<crate::Result<identity::auth::Caller>> {
         None
     }
 
@@ -445,6 +498,31 @@ pub trait DocumentACP: MaybeSendSync {
     /// Remote backends may deny absence, including retired policies and archived objects.
     fn unregistered_documents_are_public(&self) -> bool {
         true
+    }
+
+    /// Whether this provider is Vera, which puts its node in Vera mode: the
+    /// node signs every block it writes, a write that asks for no signature
+    /// is refused, a document added without an identity states in its signed
+    /// first block that it has no owner, and a document the provider holds
+    /// no registration for is public only on that statement
+    /// ([`DocumentRegistration::Awaited`]).
+    fn vera_mode(&self) -> bool {
+        false
+    }
+
+    /// Record, in the transaction whose ACP namespace `view` is, that the
+    /// document it stores the first block of states it has no owner. Only a
+    /// provider in [`Self::vera_mode`] keeps the record; elsewhere a
+    /// document nobody registered is public without it.
+    async fn record_unowned(
+        &self,
+        view: &datastore::NamespaceView,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<()> {
+        let _ = (view, policy_id, resource_name, doc_id);
+        Ok(())
     }
 
     /// Whether every access decision this provider gives is proven against
@@ -509,6 +587,26 @@ pub trait DocumentACP: MaybeSendSync {
     /// provider that keeps no outbox.
     async fn redrive_owed_registrations(&self) -> Result<crate::RedriveReport> {
         Ok(crate::RedriveReport::default())
+    }
+
+    /// Send every staged (or newly sendable) registration owed to this
+    /// provider once, skipping registrations parked as refused or still
+    /// waiting for a fresh credential. Nothing is owed to a provider that
+    /// keeps no outbox.
+    async fn redrive_staged_registrations(&self) -> Result<crate::RedriveReport> {
+        Ok(crate::RedriveReport::default())
+    }
+
+    /// Run one combined pass over all staged owed registrations followed by
+    /// all staged owed relationship changes under the settling lock, skipping
+    /// any object in the change pass whose registration already failed in the
+    /// registration phase of this same pass. Nothing is owed to a provider
+    /// that keeps no outbox.
+    async fn drain_owed_once(&self) -> Result<(crate::RedriveReport, crate::OwedSettlement)> {
+        Ok((
+            crate::RedriveReport::default(),
+            crate::OwedSettlement::default(),
+        ))
     }
 
     /// [`Self::redrive_registration`] for each of `objects`, in their order:
@@ -580,6 +678,91 @@ pub trait DocumentACP: MaybeSendSync {
         resource_name: &str,
         doc_id: &str,
     ) -> Result<bool>;
+
+    /// Whether the object was never registered. Backends that keep archived
+    /// objects or retired-policy records must not report them as unregistered.
+    async fn is_doc_unregistered(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        Ok(!self
+            .is_doc_registered(policy_id, resource_name, doc_id)
+            .await?)
+    }
+
+    /// Whether the provider holds an archived record for the object. A
+    /// document recorded as having no owner ignores such a record: nobody
+    /// may claim that document, so a registration somebody made under its id
+    /// and archived must not close it. The default has no archived records.
+    async fn is_doc_archived(
+        &self,
+        _policy_id: &str,
+        _resource_name: &str,
+        _doc_id: &str,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Whether this object has live registration state or is a never-registered
+    /// object that the backend exposes publicly. Archived objects and objects
+    /// under retired policies stay outside the public case.
+    async fn is_doc_registered_or_public(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        if self
+            .is_doc_registered(policy_id, resource_name, doc_id)
+            .await?
+        {
+            return Ok(true);
+        }
+        if !self.unregistered_documents_are_public() {
+            return Ok(false);
+        }
+        self.is_doc_unregistered(policy_id, resource_name, doc_id)
+            .await
+    }
+
+    /// Resolve the access-relevant registration state for an object.
+    async fn document_registration(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<DocumentRegistration> {
+        if self
+            .is_doc_registered(policy_id, resource_name, doc_id)
+            .await?
+        {
+            return Ok(DocumentRegistration::Live);
+        }
+        if self
+            .is_doc_publicly_unregistered(policy_id, resource_name, doc_id)
+            .await?
+        {
+            return Ok(DocumentRegistration::Public);
+        }
+        Ok(DocumentRegistration::Closed)
+    }
+
+    /// Whether absence is public for this provider and this object was never
+    /// registered. Archived and retired-policy objects are not unregistered.
+    async fn is_doc_publicly_unregistered(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        if !self.unregistered_documents_are_public() {
+            return Ok(false);
+        }
+        self.is_doc_unregistered(policy_id, resource_name, doc_id)
+            .await
+    }
 
     /// Get the current owner of a registered document, if available.
     ///

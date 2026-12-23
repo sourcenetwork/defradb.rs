@@ -24,6 +24,13 @@ impl EvaluationBudget {
             .map_err(|_| Error::EvaluationLimitExceeded("steps"))
     }
 
+    /// Start the next check with the full step budget. Only sound between
+    /// checks: an evaluation in flight holds its depth guard, so resetting
+    /// here never reopens a traversal that is still running.
+    pub(crate) fn reset_steps(&self) {
+        self.steps.store(0, Ordering::Relaxed);
+    }
+
     pub(crate) fn enter(&self) -> Result<EvaluationGuard<'_>> {
         self.charge()?;
         if self.depth.fetch_add(1, Ordering::Relaxed) >= MAX_EVALUATION_DEPTH {

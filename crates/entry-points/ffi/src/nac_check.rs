@@ -1,53 +1,14 @@
-//! NAC (Node Access Control) permission checking for FFI functions.
+//! The node access check of the one FFI call that composes no core
+//! operation deciding it: an event bus subscription. Every other call's
+//! operation checks the caller in the core.
 //!
-//! Provides a reusable helper that FFI functions call before executing
-//! their operations. When NAC is not configured or disabled, all
-//! operations pass through. When enabled, the caller's identity is
-//! checked against the required permission.
-
-use std::ffi::c_char;
-use std::sync::Arc;
+//! When NAC is not configured or disabled, all calls pass through. When
+//! enabled, the caller's identity is checked against the permission.
 
 use acp::nac::{NacStatus, NodePermission};
 
 use crate::state::{FfiNacManager, NODES};
-use crate::types::c_str_to_string;
 use crate::{Error, Result};
-
-/// Check NAC permission for an FFI operation.
-///
-/// Returns `Ok(())` if authorized, `Err(Error)` if denied.
-///
-/// - NAC not configured or disabled -> always Ok
-/// - NAC enabled + no identity -> Err (not authorized)
-/// - NAC enabled + identity lacks permission -> Err (not authorized)
-/// - NAC enabled + identity has permission -> Ok
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn check_nac_permission(
-    nac_manager: &Arc<FfiNacManager>,
-    identity_did: *const c_char,
-    permission: NodePermission,
-) -> Result<()> {
-    // SAFETY: `identity_did` is either null or a valid C string from the FFI caller.
-    let identity = unsafe { c_str_to_string(identity_did) };
-    wait(admit(nac_manager.as_ref(), identity.as_deref(), permission))
-}
-
-/// Convenience: extract NAC manager from node and check permission.
-///
-/// Returns `Ok(())` if authorized, `Err(Error)` if the node handle
-/// is invalid or the caller is not authorized.
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn check_nac_for_node(
-    node_ptr: usize,
-    identity_did: *const c_char,
-    permission: NodePermission,
-) -> Result<()> {
-    // SAFETY: `identity_did` is either null or a valid C string from the FFI caller.
-    let identity = unsafe { c_str_to_string(identity_did) };
-    wait(admit_on_node(node_ptr, identity.as_deref(), permission))
-}
-
 /// Whether `identity` may perform `permission` on node `node_ptr`, waited
 /// for on the caller's thread.
 pub(crate) fn check(
@@ -58,8 +19,8 @@ pub(crate) fn check(
     wait(admit_on_node(node_ptr, identity, permission))
 }
 
-/// [`check_nac_for_node`] for a caller that awaits it.
-pub(crate) async fn admit_on_node(
+/// [`check`] for a caller that awaits it.
+async fn admit_on_node(
     node_ptr: usize,
     identity: Option<&str>,
     permission: NodePermission,

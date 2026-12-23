@@ -157,6 +157,7 @@ fn present(
         signing: None,
         txn: None,
         origin: None,
+        collection_version: None,
     };
     let node = state.node_on(node)?;
     let response = state.block_on(scope.on(&node).execute_request(QueryRequest::new(request)));
@@ -192,7 +193,7 @@ fn http(state: &State, node: &str, token: &str, request: &str) -> Result<Value, 
 
 fn refused(result: Result<Value, Failure>, kind: &str) -> Result<(), Failure> {
     match result {
-        Err(Failure::Operation(failure)) if failure.message.contains("token decoding failed") => {
+        Err(Failure::Operation(failure)) if failure.message.contains("invalid auth token") => {
             Ok(())
         }
         Err(failure) => Err(Failure::operation(format!(

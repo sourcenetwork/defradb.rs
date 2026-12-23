@@ -88,6 +88,11 @@ pub enum Error {
     #[error(transparent)]
     Worker(#[from] workers::Error),
 
+    /// A store backup was refused or failed (`defra.backup.store`).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error(transparent)]
+    StoreBackup(std::sync::Arc<super::StoreBackupFailure>),
+
     /// A projection's actual actor cannot administer its required source edge.
     #[error(
         "source projection requires an authorized actor; use an explicit owner-authorized repair"
@@ -146,6 +151,12 @@ pub enum Error {
     #[error("can not index a doc's field(s) that violates unique index.")]
     UniqueConstraintViolation,
 
+    /// A deferred vector index refused a write that would add a pending
+    /// document: the pending set it saw holds its `pendingLimit`. The message
+    /// is the index's.
+    #[error("{0}")]
+    VectorPendingLimit(String),
+
     /// Attempted a write operation on a read-only transaction.
     ///
     /// Read-only transactions cannot perform Set or Delete operations.
@@ -157,6 +168,12 @@ pub enum Error {
     /// This wraps underlying I/O errors from the storage backend.
     #[error("I/O error: {0}")]
     Io(#[from] super::IoFailure),
+
+    /// A failed log sync latched the write-ahead log. Later commits are
+    /// refused before they apply anything, while the original I/O facts stay
+    /// available for status mapping.
+    #[error("write-ahead log left in an unknown state: {0}")]
+    WalLatched(#[source] super::IoFailure),
 
     /// Serialization error occurred.
     ///
@@ -177,11 +194,13 @@ pub enum Error {
     Backend(String),
 
     /// The store folder holds a Badger datastore, which Go DefraDB writes
-    /// and regolith cannot read. Go's export holds documents but not the
-    /// schema, and the import looks each collection up by name, so the
-    /// schema has to be added here before the documents are moved.
+    /// and regolith cannot read. Go's JSON backup cannot be imported here
+    /// (this node's backups are block backups), so the documents move by
+    /// replication: a Go replicator pushes every document of its collections
+    /// with the same blocks and CIDs. The receiving node needs the
+    /// collections before the documents arrive.
     #[error(
-        "the data directory '{0}' holds a Badger datastore written by Go DefraDB, which defradb.rs cannot read; start this node on an empty data directory (another --rootdir or datastore.path), add the same schema to it first, then move the documents with Go's `defradb client backup export` (run against Go DefraDB on the old rootdir) and this node's `defradb client backup import`"
+        "the data directory '{0}' holds a Badger datastore written by Go DefraDB, which defradb.rs cannot read; start this node on an empty data directory (another --rootdir or datastore.path) with P2P on, add the same schema to it first, then replicate the documents to it from Go DefraDB on the old rootdir with Go's `defradb client p2p replicator add -c <collection> <this node's P2P address>`"
     )]
     GoBadgerStore(String),
 
@@ -190,6 +209,10 @@ pub enum Error {
     /// Used for errors that don't fit other categories.
     #[error("{0}")]
     Other(String),
+
+    /// Store sizing values cannot produce a usable engine configuration.
+    #[error("{0}")]
+    InvalidStoreTuning(String),
 
     #[error("projection requires a prepared ACP observation")]
     ProjectionAcpInput(ProjectionAcpInput),
@@ -222,7 +245,11 @@ impl std::fmt::Debug for ProjectionAcpInput {
 impl Error {
     /// The typed I/O cause reports full storage; message text is not evidence.
     pub fn is_storage_full(&self) -> bool {
-        matches!(self, Self::Io(cause) if cause.kind() == std::io::ErrorKind::StorageFull)
+        matches!(
+            self,
+            Self::Io(cause) | Self::WalLatched(cause)
+                if cause.kind() == std::io::ErrorKind::StorageFull
+        )
     }
 
     /// Check if this error indicates a key was not found.
@@ -253,6 +280,7 @@ impl Error {
             refused @ (Self::TxnConflict
             | Self::TxnConflictDetails(_)
             | Self::TxnRetryExhausted(_)
+            | Self::WalLatched(_)
             | Self::CommitIndeterminate(_)) => refused,
             other => Self::CommitIndeterminate(Box::new(other)),
         }
@@ -265,6 +293,7 @@ impl Error {
     pub fn commit_outcome(&self) -> Option<defra_core::CommitOutcome> {
         match self {
             Self::Io(cause) => cause.commit_outcome(),
+            Self::WalLatched(_) => Some(defra_core::CommitOutcome::NotCommitted),
             Self::CommitIndeterminate(_) => Some(defra_core::CommitOutcome::Indeterminate),
             Self::TxnConflict | Self::TxnConflictDetails(_) | Self::TxnRetryExhausted(_) => {
                 Some(defra_core::CommitOutcome::NotCommitted)
@@ -291,6 +320,7 @@ impl From<regolith::Error> for Error {
     fn from(error: regolith::Error) -> Self {
         match error {
             regolith::Error::Io(cause) => cause.into(),
+            regolith::Error::WalLatched { source } => Self::WalLatched(source.into()),
             other => Self::Backend(other.to_string()),
         }
     }
@@ -395,5 +425,23 @@ mod tests {
         let err = Error::NotFound;
         let cloned = err.clone();
         assert_eq!(err, cloned);
+    }
+
+    #[test]
+    fn wal_latch_keeps_io_facts_and_reports_not_committed() {
+        let error = Error::from(regolith::Error::WalLatched {
+            source: std::io::Error::from_raw_os_error(28),
+        });
+        let Error::WalLatched(cause) = &error else {
+            panic!("latched failure lost: {error:?}")
+        };
+        assert_eq!(cause.kind(), std::io::ErrorKind::StorageFull);
+        assert_eq!(cause.raw_os_error(), Some(28));
+        assert!(error.is_storage_full());
+        assert_eq!(
+            error.commit_outcome(),
+            Some(defra_core::CommitOutcome::NotCommitted)
+        );
+        assert!(!error.is_retriable());
     }
 }

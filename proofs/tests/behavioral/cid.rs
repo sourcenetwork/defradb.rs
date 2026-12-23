@@ -2,8 +2,7 @@
 //! deterministic across independent instances and distinguishes content.
 //! Model: `proofs/lean/Cid` (`cid_injective_mod_hash`).
 
-use crate::support;
-use defra_harness::TestCluster;
+use crate::support::{self, TestCluster};
 
 async fn doc_id_for(input: &str) -> String {
     let cluster = TestCluster::builder()

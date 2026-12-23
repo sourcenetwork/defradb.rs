@@ -3,26 +3,21 @@ use std::sync::Arc;
 
 #[test]
 fn test_looks_like_cidv1() {
-    assert!(
-        VersionedFetcher::<storage::RegolithStore>::looks_like_cidv1(
-            "bafyreiajq6jmyblg2b6vupjdapzkaodbt7kkwqp4fijekdvydnyxvr4y7q"
-        )
-    );
-    assert!(
-        VersionedFetcher::<storage::RegolithStore>::looks_like_cidv1(
-            "bafybeid57gpbwi4i6bg7g35hhhhhhhhhhhhhhhhhhhhhhhdoesnotexist"
-        )
-    );
-    assert!(!VersionedFetcher::<storage::RegolithStore>::looks_like_cidv1("fhbnjfahfhfhanfhga"));
-    assert!(!VersionedFetcher::<storage::RegolithStore>::looks_like_cidv1("short"));
+    assert!(VersionedFetcher::looks_like_cidv1(
+        "bafyreiajq6jmyblg2b6vupjdapzkaodbt7kkwqp4fijekdvydnyxvr4y7q"
+    ));
+    assert!(VersionedFetcher::looks_like_cidv1(
+        "bafybeid57gpbwi4i6bg7g35hhhhhhhhhhhhhhhhhhhhhhhdoesnotexist"
+    ));
+    assert!(!VersionedFetcher::looks_like_cidv1("fhbnjfahfhfhanfhga"));
+    assert!(!VersionedFetcher::looks_like_cidv1("short"));
 }
 #[test]
 fn kms_identity_prefers_caller_then_task_then_thread() {
     workers::block_on(async {
         let caller = identity::Did::new("did:key:caller").unwrap();
-        let fetcher =
-            VersionedFetcher::<storage::RegolithStore>::with_kms(None, None, Some(caller.clone()));
-        let ambient = VersionedFetcher::<storage::RegolithStore>::with_kms(None, None, None);
+        let fetcher = VersionedFetcher::with_kms(None, None, Some(caller.clone()));
+        let ambient = VersionedFetcher::with_kms(None, None, None);
         let _thread =
             defra_core::current_identity::scoped_current_identity(Some("did:key:thread".into()));
 

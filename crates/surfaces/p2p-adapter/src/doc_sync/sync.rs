@@ -4,7 +4,7 @@ use crate::P2PResult;
 use rapidhash::RapidHashSet;
 
 use crate::doc_sync::dispatch::DocSyncDispatch;
-use crate::{P2PError, P2PErrorExt as _};
+use crate::P2PError;
 
 type DocSyncRequestObserver<P> = dyn Fn(&P, &p2p::message::DocSyncRequest) + Send + Sync;
 

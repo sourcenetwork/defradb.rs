@@ -166,6 +166,10 @@ run_indexed() {
 export workdir
 export -f run_model trace_verdict run_indexed
 
+# Fetch the jar once, before any lane starts, so no lane downloads it.
+# `tools/tlc` is also safe against concurrent callers on its own (#4190).
+./tools/tlc --fetch-only >/dev/null
+
 # A rolling pool: a lane takes the next run as soon as its last one ends, so
 # one slow model never holds the other lanes idle the way a fixed batch did.
 n=${#RUNS[@]}

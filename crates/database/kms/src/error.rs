@@ -10,6 +10,15 @@ pub enum Error {
     #[error("key unavailable")]
     KeyUnavailable,
 
+    /// A peer request lacks the hybrid encryption key.
+    #[error("ML-KEM-768 key required")]
+    HybridKeyRequired,
+
+    /// A peer key envelope value of another version or shape than the
+    /// version 2 X-Wing envelope, the version 1 format included.
+    #[error("X-Wing key envelope version 2 required")]
+    UnsupportedEnvelope,
+
     /// An AccessPolicy denied the release. `reason` carries a human-readable
     /// explanation suitable for debug logs (not for end users).
     #[error("access denied: {reason}")]

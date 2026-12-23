@@ -1,10 +1,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use events::{EventName, Message};
+use events::EventName;
 use query::subscription::{
-    open_failure, response_has_data, subscription_accepts_doc_id, subscription_accepts_origin,
-    subscription_doc_ids, subscription_to_scoped_query, validate_subscription, OpenFailure,
+    open_failure, response_has_data, skipped_updates, subscription_accepts_collection,
+    subscription_accepts_doc_id, subscription_accepts_origin, subscription_collection_filter,
+    subscription_collection_name, subscription_doc_ids, subscription_to_scoped_query,
+    validate_subscription, OpenFailure,
 };
 use rapidhash::{HashMapExt, RapidHashMap};
 use regolith::sync::Atom;
@@ -45,6 +47,13 @@ pub struct SubscriptionRequest {
     /// made. Go has no such tag and ignores the header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// On the read: how many updates the node's subscriptions skipped, before
+    /// any query, for coming from a collection they do not read, while this
+    /// one was open. The count is `query::subscription::skipped_updates`, so
+    /// it is read from a Rust node running in this process (the in-process
+    /// client and the Rust HTTP server); a Go node keeps no such count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_skipped: Option<u64>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -57,6 +66,13 @@ pub struct OpenSubscription {
     variables: Option<Value>,
     scope: crate::node_scope::NodeScope,
     expected: Option<usize>,
+    /// The stable ID of the collection the root selection reads, resolved
+    /// once at open as `graphql_sse` and the FFI `subscribe` resolve it, so a
+    /// collection changed between open and read does not move the filter.
+    collection_id: Option<String>,
+    /// [`skipped_updates`] when the open finished, before any write the
+    /// scenario makes for it.
+    skipped_at_open: u64,
     source: Source,
     /// A response the HTTP stream sent while the open waited for its check.
     first: Option<Value>,
@@ -65,7 +81,7 @@ pub struct OpenSubscription {
 /// Where an open subscription's responses come from.
 enum Source {
     /// The in-process node's update events, each answered here.
-    Node(async_channel::Receiver<Message>),
+    Node(events::SubscriptionReceiver),
     /// The `next` events of the node's SSE stream, read on the network edge
     /// until the stream ends or `reader` is aborted.
     Http {
@@ -149,7 +165,25 @@ impl SubscriptionRequest {
         if let Some(OpenFailure::Invalid(error)) = open_failure(&response) {
             return Err(Failure::operation(error));
         }
-        self.keep(state, query, identity, Source::Node(events), None);
+        // Resolved as the HTTP stream resolves it; a lookup that fails fails
+        // the open rather than silently filtering nothing.
+        let collection_id = match subscription_collection_name(query, self.variables.as_ref(), None)
+        {
+            Some(name) => node
+                .get_collection(&name)
+                .map_err(|e| Failure::operation(e.to_string()))?
+                .as_ref()
+                .and_then(subscription_collection_filter),
+            None => None,
+        };
+        self.keep(
+            state,
+            query,
+            identity,
+            collection_id,
+            Source::Node(events),
+            None,
+        );
         Ok(json!({ "data": null }))
     }
 
@@ -234,10 +268,13 @@ impl SubscriptionRequest {
             },
             _ => None,
         };
+        // The HTTP API's stream resolves its collection itself; the mirror is
+        // not consulted, so this passes none.
         self.keep(
             state,
             query,
             identity,
+            None,
             Source::Http { responses, reader },
             first,
         );
@@ -249,6 +286,7 @@ impl SubscriptionRequest {
         state: &State,
         query: &str,
         identity: Option<u64>,
+        collection_id: Option<String>,
         source: Source,
         first: Option<Value>,
     ) {
@@ -262,6 +300,8 @@ impl SubscriptionRequest {
                     .scope_as(None, identity)
                     .with_origin(self.origin.clone()),
                 expected: self.expected_count.and_then(|n| usize::try_from(n).ok()),
+                collection_id,
+                skipped_at_open: skipped_updates(),
                 source,
                 first,
             },
@@ -285,6 +325,22 @@ impl SubscriptionRequest {
                 delivered?
             }
         };
+        if let Some(expected) = self.expected_skipped {
+            // Each stream handles its updates in order, so once it delivered
+            // an update written after the skipped ones, they are counted.
+            if state.node(&open.node)?.embedded().is_none() {
+                return Err(Failure::unsupported(
+                    "expectedSkipped on a Go node, which counts no skipped updates",
+                ));
+            }
+            let skipped = skipped_updates() - open.skipped_at_open;
+            if skipped != expected {
+                return Err(Failure::operation(format!(
+                    "subscription {} skipped {skipped} updates of another collection, expected {expected}",
+                    self.subscription
+                )));
+            }
+        }
         Ok(json!({ "data": { "events": delivered } }))
     }
 
@@ -292,7 +348,7 @@ impl SubscriptionRequest {
         &self,
         state: &State,
         open: &OpenSubscription,
-        events: &async_channel::Receiver<Message>,
+        events: &events::SubscriptionReceiver,
     ) -> crate::Result<Vec<Value>> {
         let node = state.node_on(&open.node)?;
         let doc_ids = subscription_doc_ids(&open.query, open.variables.as_ref(), None);
@@ -301,7 +357,7 @@ impl SubscriptionRequest {
             .expected
             .is_none_or(|expected| delivered.len() < expected)
         {
-            let Ok(Ok(message)) = state.block_on(workers::timeout(open.wait(), events.recv()))
+            let Ok(Some(message)) = state.block_on(workers::timeout(open.wait(), events.recv()))
             else {
                 break;
             };
@@ -309,6 +365,10 @@ impl SubscriptionRequest {
                 continue;
             };
             if !subscription_accepts_origin(open.scope.origin.as_deref(), update.origin.as_deref())
+                || !subscription_accepts_collection(
+                    open.collection_id.as_deref(),
+                    update.observation_collection_id(),
+                )
                 || !subscription_accepts_doc_id(doc_ids.as_deref(), &update.doc_id)
             {
                 continue;

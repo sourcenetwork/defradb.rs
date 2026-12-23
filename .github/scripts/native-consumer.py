@@ -35,6 +35,8 @@ VERA_URL = re.compile(
     r"(?:[?#].*)?",
     re.IGNORECASE)
 SDK_CRATES = ("vera-client", "vera-domain", "vera-modules")
+# Published with the SDK crates and declared under another name (`acp-light-client`).
+LIGHT_CLIENT = "vera-light-client"
 DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 UNIT_NAMES = (
     "bearer::caller_tests::a_delegation_names_its_signer_only_to_the_worker_and_deployment_it_was_made_for",
@@ -49,6 +51,7 @@ UNIT_NAMES = (
     "bearer::request::tests::a_request_delegation_lasts_no_longer_than_vera_rs_keeps_a_request_open",
     "bearer::request::tests::a_request_delegation_outside_its_window_names_the_window_and_the_provider_time",
     "bearer::request::tests::vera_rs_takes_the_token_as_its_own_builder_makes_it",
+    "client::tests::a_backup_nodes_refusal_over_http_is_a_standby",
     "client::tests::http_status_retains_its_typed_cause_and_is_retryable",
     "client::tests::injected_transport_keeps_the_submission_and_receipt_checks",
     "client::tests::rpc_binds_response_and_requires_a_result",
@@ -58,26 +61,54 @@ UNIT_NAMES = (
     "client::tests::transport_failures_say_whether_the_call_may_be_sent_again",
     "delegation_parity::a_policy_identifier_parses_as_vera_rs_client_parses_it",
     "delegation_parity::the_acp_precompile_is_the_one_vera_rs_client_names",
+    "follow::chain::tests::a_replay_outlasts_its_ask_and_its_send",
+    "follow::deferral::tests::a_change_an_earlier_term_left_owed_joins_the_scope",
+    "follow::deferral::tests::a_waiting_registration_list_refuses_reads_of_its_policy",
+    "follow::deferral::tests::a_waiting_request_refuses_every_read_of_its_policy_and_none_of_another",
+    "follow::deferral::tests::a_waiting_revocation_or_archive_refuses_reads_of_its_policy",
     "follow::effect::policy_creation_tests::a_lost_policy_creation_names_its_derived_id",
     "follow::effect::tests::a_registration_with_relationships_is_owed_again_with_them",
     "follow::effect::tests::a_voided_batch_keeps_every_archive_it_carried_and_counts_the_rest",
     "follow::effect::tests::an_archive_and_other_requests_are_told_apart",
     "follow::effect::tests::a_transfer_is_read_back_with_its_new_owner_and_its_delegation",
     "follow::effect::tests::registrations_and_relationship_changes_are_read_back_with_their_delegation",
+    "follow::holder::tests::a_revision_of_another_term_is_accepted_from_any_listed_device",
+    "follow::holder::tests::a_revision_of_the_certified_term_signed_by_another_device_is_refused",
     "follow::journal::tests::a_failed_write_leaves_what_the_journal_reports_as_it_was",
     "follow::journal::tests::a_gap_in_the_sequences_is_refused",
     "follow::journal::tests::a_journal_begun_for_a_worker_that_signed_before_cannot_vouch_for_those_requests",
+    "follow::journal::tests::a_marked_replay_keeps_its_entries_until_the_term_is_checked",
     "follow::journal::tests::an_uncovered_journal_is_reopened_after_its_own_state_rebuilds_it",
     "follow::journal::tests::entries_survive_a_reopen_and_a_new_worker_starts_with_no_floor",
     "follow::journal::tests::pruning_keeps_the_newest_entries_and_records_the_floor_before_it_removes",
     "follow::journal::tests::the_term_checked_what_is_owed_and_a_closure_are_kept",
+    "follow::lapse::tests::a_delegation_holds_through_its_exp_second_as_vera_judges_it",
+    "follow::lapse::tests::the_earlier_of_the_delegation_and_the_identity_ends_the_authority",
     "follow::lost::tests::a_policy_creation_refused_because_the_policy_is_there_is_held_not_lost",
     "follow::lost::tests::a_refused_archive_is_owed_again_and_nothing_is_unrestorable",
     "follow::lost::tests::a_refused_batch_owes_its_archives_and_counts_what_it_could_not_read",
     "follow::lost::tests::a_refused_replay_taints_the_later_ones_on_its_object_only",
+    "follow::lost::tests::an_expired_grant_an_earlier_term_left_owed_is_reported_and_owed_no_more",
     "follow::lost::tests::what_was_owed_before_a_replay_stopped_still_taints",
     "follow::owed::tests::a_lost_change_is_owed_as_its_delegations_issuer_under_the_key_the_node_holds_or_the_delegation",
     "follow::owed::tests::a_lost_transfer_is_owed_again_as_a_transfer_to_the_same_owner",
+    "follow::standby_rpc_tests::a_backup_reached_over_rpc_defers_the_check_and_serves_other_reads",
+    "follow::standby_tests::a_backup_keeps_what_a_term_voided_owed_and_sends_it_once_when_active",
+    "follow::standby_tests::a_backup_serves_reads_an_earlier_terms_owed_changes_cannot_see",
+    "follow::standby_tests::a_grant_refused_at_its_exp_second_or_in_a_subtracting_policy_stays_owed",
+    "follow::standby_tests::a_later_term_checks_what_an_earlier_one_left_waiting",
+    "follow::standby_tests::a_waiting_request_whose_authority_expired_is_reported_and_not_owed_again",
+    "follow::subtraction::tests::a_create_rule_key_the_walk_does_not_know_counts_as_subtracting",
+    "follow::subtraction::tests::a_create_rule_that_subtracts_lets_a_grant_take_access_away",
+    "follow::subtraction::tests::a_permission_key_the_walk_does_not_know_counts_as_subtracting",
+    "follow::subtraction::tests::a_permission_that_subtracts_lets_a_grant_take_access_away",
+    "follow::subtraction::tests::a_permission_with_no_authored_expression_does_not_subtract",
+    "follow::subtraction::tests::a_policy_in_another_format_counts_as_subtracting",
+    "follow::subtraction::tests::a_policy_that_subtracts_nowhere_only_gives_access_by_a_grant",
+    "follow::subtraction::tests::a_record_that_cannot_be_read_counts_as_subtracting",
+    "follow::subtraction::tests::a_relation_named_with_a_dash_does_not_subtract",
+    "follow::subtraction::tests::a_resource_key_the_walk_does_not_know_counts_as_subtracting",
+    "follow::subtraction::tests::a_resource_named_with_a_dash_does_not_subtract",
     "follow::tests::a_checked_term_is_published_with_what_it_leaves_to_owe",
     "follow::tests::a_journal_begun_after_the_worker_signed_cannot_vouch_for_a_void_reaching_back",
     "follow::tests::a_missing_registration_and_grant_are_sent_again_and_what_is_refused_is_owed_in_order",
@@ -92,6 +123,12 @@ UNIT_NAMES = (
     "follow::tests::a_void_within_the_journal_after_pruning_is_checked",
     "follow::tests::every_term_is_a_new_epoch_for_cached_decisions",
     "follow::tests::whatever_names_a_request_sent_again_learns_what_it_came_to",
+    "foreign_home_trust::tests::a_block_signed_by_a_device_the_committee_does_not_list_is_refused",
+    "foreign_home_trust::tests::a_committee_of_another_genesis_is_refused",
+    "foreign_home_trust::tests::a_homes_committee_of_epoch_zero_verifies_its_blocks_with_no_key_before_it",
+    "foreign_home_trust::tests::a_trust_whose_commitment_differs_is_refused_before_any_read",
+    "header_catchup::tests::a_failed_head_lookup_keeps_the_subscription_opened_first",
+    "header_catchup::tests::a_head_older_than_the_light_clients_freshness_limit_is_not_sent",
     "outcome_note::tests::a_note_of_another_version_is_refused",
     "outcome_note::tests::a_noted_outcome_is_revised_to_what_a_replay_came_to",
     "outcome_note::tests::a_recorded_hash_reads_its_own_outcome_and_no_other",
@@ -113,7 +150,33 @@ UNIT_NAMES = (
     "provider::exact_relationship::tests::real_light_client_reconciles_synchronously_and_maps_overtaken_errors",
     "provider::exact_relationship::tests::stale_cached_policy_root_evicts_and_succeeds_on_next_attempt",
     "provider::exact_relationship::tests::unauthorized_target_returns_denied_despite_concurrent_object_error",
+    "provider::foreign::tests::a_decision_at_another_state_is_not_kept_under_the_requested_key",
+    "provider::foreign::tests::a_home_is_read_only_once_its_genesis_is_proven",
+    "provider::foreign::home_tests::the_observer_keeps_an_unread_home_provable",
+    "provider::foreign::home_tests::the_observer_keeps_the_anchor_a_read_recorded_while_it_proved",
+    "provider::foreign::home_tests::an_answer_in_another_term_is_asked_again_and_never_counts",
+    "provider::foreign::home_tests::an_answer_at_another_historys_revision_never_counts",
+    "provider::foreign::home_tests::a_home_that_changes_history_during_a_read_refuses_the_answer",
+    "provider::foreign::home_tests::an_answer_at_a_stale_revision_is_unavailable",
+    "provider::foreign::home_tests::an_owner_answer_is_reused_within_its_verified_state",
+    "provider::foreign::home_tests::a_newer_answer_keeps_the_held_revision_readable",
+    "provider::foreign::home_tests::a_newer_owner_answer_is_not_cached_under_the_requested_state",
+    "provider::foreign::home_tests::an_answer_at_a_superseded_root_is_asked_again",
+    "provider::foreign::home_tests::an_answer_at_a_newer_proven_revision_counts",
+    "provider::foreign::home_tests::a_record_of_the_home_stays_cached_while_its_root_is_unchanged",
+    "provider::foreign::home_tests::a_cached_record_at_an_unchanged_root_is_read_at_the_fresh_height",
+    "provider::foreign::home_tests::a_home_that_changes_to_another_history_is_refused_for_good",
+    "provider::foreign::home_tests::a_home_on_the_configured_history_is_read_at_each_new_revision",
+    "provider::foreign::home_tests::a_home_serving_another_history_is_refused_before_any_evidence",
     "provider::genesis::tests::a_genesis_identity_is_taken_only_from_a_proven_first_block",
+    "provider::lineage::tests::a_revision_beyond_the_genesis_span_is_proven_from_an_anchor",
+    "provider::lineage::tests::a_proof_that_verifies_neither_genesis_is_retryable",
+    "provider::lineage::tests::a_read_that_started_earlier_does_not_drop_a_kept_anchor",
+    "provider::lineage::tests::a_pruned_home_proves_from_an_anchor_it_retains",
+    "provider::lineage::tests::a_revision_in_an_epoch_the_home_has_not_proven_is_unavailable",
+    "provider::lineage::tests::a_revision_is_proven_from_the_newest_anchor_below_it",
+    "provider::lineage::tests::an_anchor_a_later_term_voided_refuses_nothing",
+    "provider::lineage::tests::another_history_under_the_same_key_is_refused",
     "provider::owed_request::tests::a_recorded_hash_names_the_request_and_bytes_alone_do_not",
     "provider::owed_request::tests::without_a_hash_the_bytes_name_the_request",
     "provider::reach::tests::a_transport_failure_is_told_from_an_answer",
@@ -130,6 +193,8 @@ UNIT_NAMES = (
     "provider::terms::tests::a_check_that_failed_closed_says_why_even_with_nothing_replayed",
     "provider::terms::tests::a_lost_policy_creation_is_named_with_its_creator",
     "provider::terms::tests::the_event_keeps_what_is_owed_again_and_the_cut_of_its_term",
+    "provider::signer_tests::a_create_left_in_the_journal_is_reported_for_its_policy",
+    "provider::signer_tests::a_pending_hybrid_create_is_reported_for_its_policy",
     "provider::signer_tests::a_signature_vera_rs_would_refuse_is_never_sent",
     "provider::signer_tests::the_drainer_sends_nothing_while_the_provider_is_not_admitted",
     "provider::signer_tests::the_provider_signs_its_delegations_through_its_signer",
@@ -139,9 +204,11 @@ UNIT_NAMES = (
     "provider::tests::root_bound_cache_survives_empty_blocks_and_invalidates_on_root_or_height_regression",
     "provider::tests::trusted_consensus_key_is_required_before_connecting",
     "provider::transport_tests::a_node_that_serves_no_header_fails_as_an_unreachable_url_does",
+    "provider::transport_tests::a_trust_period_below_the_floor_is_refused_before_contacting_vera",
     "provider::transport_tests::an_invalid_trusted_key_is_refused_before_a_transport_is_used",
     "provider::verified::tests::a_decision_the_chain_overtook_is_asked_again",
     "provider::verified::tests::a_late_read_is_told_from_a_wrong_one",
+    "provider::verified::tests::a_non_followed_startup_waits_for_the_stream_alone",
     "provider::verified::tests::a_read_at_a_stale_revision_fails_once_the_patience_is_spent",
     "provider::verified::tests::a_read_at_a_stale_revision_waits_for_the_next_and_is_answered",
     "provider::verified::tests::a_read_overtaken_at_every_ask_returns_the_refusal_after_the_last",
@@ -149,18 +216,25 @@ UNIT_NAMES = (
     "provider::verified::tests::a_read_the_node_answered_late_is_asked_again_until_answered",
     "provider::verified::tests::a_read_the_node_answered_late_once_is_answered_on_the_wall_clock",
     "provider::verified::tests::a_slow_busy_node_spends_patience_early",
+    "provider::verified::tests::a_stream_header_ends_the_startup_race_while_the_witness_waits",
     "provider::verified::tests::another_node_error_is_returned_at_the_first_ask",
     "provider::verified::tests::any_other_error_is_returned_at_the_first_ask",
     "provider::verified::tests::busy_retries_of_two_readers_are_spread",
     "provider::verified::tests::busy_retries_stay_within_patience",
     "provider::verified::tests::late_and_overtaken_answers_are_counted_apart",
+    "provider::verified::tests::missed_startup_challenges_back_off_and_the_local_witness_ends_the_race",
     "provider::verified::tests::reconcile_overtaken_root_uses_head_when_already_caught_up_and_handles_terms",
     "provider_commands::request_bearer_tests::a_remote_identity_acts_with_the_token_its_request_carries",
     "provider_commands::request_bearer_tests::the_node_holds_a_registered_local_key_and_not_a_request_token",
     "receipt_wait::tests::a_header_verified_while_the_request_is_sent_still_ends_the_wait",
     "receipt_wait::tests::a_receipt_is_asked_for_at_the_next_verified_height_and_not_after_a_sleep",
     "receipt_wait::tests::with_no_header_each_wait_ends_at_its_fallback_and_an_unheard_send_is_sent_again",
+    "worker::tests::a_worker_reopened_without_a_retained_keyring_activates_a_certified_rotation",
     "worker::tests::pending_request_and_identity_survive_reopen",
+    "provider::sealed_bulletin::tests::a_new_holder_below_the_old_head_requires_a_new_term_check",
+    "provider::tests::staged_worker_requires_a_binding_proof_at_the_certified_holder_advance",
+    "worker::tests::configured_hybrid_signing_keeps_the_pending_command_and_sequence",
+    "worker::tests::pending_rotation_keeps_the_signature_of_the_key_it_replaces",
 )
 UNIT_TESTS = tuple("vera_rs::" + name for name in UNIT_NAMES)
 LIVE_CASES = (
@@ -183,7 +257,7 @@ LIVE_CASES = (
     ("policy-administration", "policy_lifecycle::rust_vera_policy_lifecycle"),
     ("compartments", "compartments::rust_vera_compartments"),
 )
-CARGO = ["cargo", "+1.99.1"]
+CARGO = ["cargo", "+1.100.0"]
 BUILD = ["--release", "--frozen"]
 PROFILES = ("release", "release-fast")
 PUBLIC_FIELDS = ("phase", "exit_code", "seconds", "passed", "panic_site", "error")
@@ -255,35 +329,82 @@ def git_pins(text):
 def sdk_versions(text):
     """Return the version of every published SDK crate a manifest depends on.
 
-    A crate must be declared as `name = "x.y.z"`. Any other form, and the crate under another name
-    (`package = "..."`), is refused, not skipped.
+    A crate must be declared as `name = "x.y.z"` or, under any name, as `{ version = "x.y.z" }`
+    with optional `features` and `default-features`: a crate may disable unneeded default features
+    or enable a test-only feature on a dev-dependency. Any other form, a crate under another name
+    without a version, and one crate declared at two versions are refused, not skipped. A crate's
+    versions are returned once, however many times it is declared.
     """
-    versions = []
+    versions = {}
     for name, spec in dependencies(text):
         crate = spec.get("package", name) if isinstance(spec, dict) else name
         if crate not in SDK_CRATES:
             continue
-        if not isinstance(spec, str) or re.fullmatch(r"\d+\.\d+\.\d+", spec) is None:
+        if isinstance(spec, str):
+            version = spec
+        elif isinstance(spec, dict) and not set(spec) - {"package", "version", "features", "default-features"}:
+            version = spec.get("version")
+            features = spec.get("features", [])
+            default_features = spec.get("default-features", True)
+            if (
+                not isinstance(features, list)
+                or not all(isinstance(feature, str) for feature in features)
+                or not isinstance(default_features, bool)
+            ):
+                version = None
+        else:
+            version = None
+        if not isinstance(version, str) or re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
             raise Guard("published native SDK declarations must be plain versions")
-        versions.append(spec)
+        if versions.setdefault(crate, version) != version:
+            raise Guard("a published native SDK crate is declared at two versions")
+    return list(versions.values())
+
+
+def light_client_versions(text):
+    """Return the version of every light client declaration in a manifest.
+
+    The light client must be declared as `vera-light-client = "x.y.z"` or, under any name, as
+    `{ package = "vera-light-client", version = "x.y.z" }`. Any other form, a git source or another
+    key included, is refused, not skipped.
+    """
+    versions = []
+    for name, spec in dependencies(text):
+        if isinstance(spec, dict):
+            if spec.get("package", name) != LIGHT_CLIENT:
+                continue
+            version = spec.get("version")
+            if set(spec) - {"package", "version"}:
+                version = None
+        elif name == LIGHT_CLIENT:
+            version = spec
+        else:
+            continue
+        if not isinstance(version, str) or re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
+            raise Guard("the light client declaration must be a plain published version")
+        versions.append(version)
     return versions
 
 
 def revision(root):
     """Return the pinned Vera harness revision after checking the SDK and node crate declarations."""
-    pins, versions = set(), []
+    pins, versions, light = set(), [], []
     for name in SDK_MANIFESTS:
         text = (root / name).read_text()
         pins.update(git_pins(text))
         versions += sdk_versions(text)
-    if len(versions) != 6 or len(set(versions)) != 1:
+        light += light_client_versions(text)
+    if len(versions) != 6 or len(light) != 1 or len(set(versions + light)) != 1:
         raise Guard("published native SDK declarations disagree or are missing")
     if len(pins) != 1:
         raise Guard("native harness revision is missing or ambiguous")
     pin = next(iter(pins))
     for name in NODE_MANIFESTS:
-        if set(git_pins((root / name).read_text())) != {pin}:
+        text = (root / name).read_text()
+        if set(git_pins(text)) != {pin}:
             raise Guard("node crates and the native harness pin different Vera revisions")
+        if set(light_client_versions(text)) - set(light):
+            raise Guard("node crates and the SDK declare different light client versions")
     return pin
 
 
@@ -406,7 +527,7 @@ class Runner:
         self.save()
 
     def runtime_identity(self):
-        return {"version": 1, "source": self.sources["vera"], "rust": "1.99.1",
+        return {"version": 1, "source": self.sources["vera"], "rust": "1.100.0",
                 "profile": "release", "driver_sha256": digest(Path(__file__))}
 
     def restore_runtime(self):

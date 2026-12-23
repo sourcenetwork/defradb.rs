@@ -53,23 +53,17 @@ mod bearer_hook_tests;
 /// partial changes. However, multiple mutations are NOT atomic with respect
 /// to each other - if you need multiple operations to be atomic, use
 /// `DbDocMutator` with explicit transaction management instead.
-pub struct AutoCommitMutator<S>
-where
-    S: Store,
-{
-    pub(super) db: Arc<DB<S>>,
+pub struct AutoCommitMutator {
+    pub(super) db: Arc<DB>,
     pub(super) prepared_inputs: Option<query::prepared::PreparedInputMemo>,
     /// Creates this attempt has made: the ordinal that names a create's
     /// short ID in the memo.
     pub(super) creates: std::sync::atomic::AtomicU64,
 }
 
-impl<S> AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitMutator {
     /// Create a new auto-committing mutator wrapping the given database.
-    pub fn new(db: Arc<DB<S>>) -> Self {
+    pub fn new(db: Arc<DB>) -> Self {
         Self {
             db,
             prepared_inputs: None,
@@ -88,14 +82,11 @@ where
         }
     }
 
-    pub fn set_document_acp(&self, acp: Arc<dyn acp::DocumentACP>)
-    where
-        S: 'static,
-    {
+    pub fn set_document_acp(&self, acp: Arc<dyn acp::DocumentACP>) {
         self.db.set_document_acp(acp);
     }
 
-    async fn new_mutation_txn(&self) -> query::error::Result<DbTxn<S>> {
+    async fn new_mutation_txn(&self) -> query::error::Result<DbTxn> {
         self.db.new_txn(false).await.map_err(|error| {
             query::error::QueryError::execution(format!("failed to create txn: {error}"))
         })
@@ -105,7 +96,7 @@ where
     #[cfg(test)]
     pub(super) fn register_created_doc_with_acp(
         &self,
-        txn: &crate::txn::DbTxn<S>,
+        txn: &crate::txn::DbTxn,
         collection: &Collection,
         doc_id: String,
     ) -> query::error::Result<()> {
@@ -115,7 +106,7 @@ where
     pub(super) fn register_created_doc_with_acp_as(
         &self,
         context: &RequestContext,
-        txn: &crate::txn::DbTxn<S>,
+        txn: &crate::txn::DbTxn,
         collection: &Collection,
         doc_id: String,
     ) -> query::error::Result<()> {
@@ -151,7 +142,7 @@ where
     #[cfg(test)]
     pub(super) fn register_deleted_doc_with_acp(
         &self,
-        txn: &crate::txn::DbTxn<S>,
+        txn: &crate::txn::DbTxn,
         collection: &Collection,
         doc_id: String,
     ) -> query::error::Result<()> {
@@ -161,7 +152,7 @@ where
     pub(super) fn register_deleted_doc_with_acp_as(
         &self,
         context: &RequestContext,
-        txn: &crate::txn::DbTxn<S>,
+        txn: &crate::txn::DbTxn,
         collection: &Collection,
         doc_id: String,
     ) -> query::error::Result<()> {
@@ -198,7 +189,7 @@ where
 
     pub async fn new_batch_components(
         &self,
-    ) -> crate::Result<(Arc<BatchMutator<S>>, Arc<LensedDocFetcher<S>>)> {
+    ) -> crate::Result<(Arc<BatchMutator>, Arc<LensedDocFetcher>)> {
         self.new_batch_components_query()
             .await
             .map_err(crate::Error::QueryBoundary)
@@ -206,7 +197,7 @@ where
 
     pub(crate) async fn new_batch_components_query(
         &self,
-    ) -> query::error::Result<(Arc<BatchMutator<S>>, Arc<LensedDocFetcher<S>>)> {
+    ) -> query::error::Result<(Arc<BatchMutator>, Arc<LensedDocFetcher>)> {
         let txn = Arc::new(self.new_mutation_txn().await?);
         let acp_registration_projection = txn.acp_registration_projection();
         let fetcher = Arc::new(LensedDocFetcher::lent(
@@ -224,7 +215,7 @@ where
         Ok((batch, fetcher))
     }
 
-    pub(crate) fn new_retryable_batch_controller(&self) -> Arc<BatchMutator<S>> {
+    pub(crate) fn new_retryable_batch_controller(&self) -> Arc<BatchMutator> {
         Arc::new(BatchMutator::new_retry_controller(
             self.db.clone(),
             self.prepared_inputs.clone(),
@@ -234,10 +225,7 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> DocMutator for AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl DocMutator for AutoCommitMutator {
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }
@@ -387,6 +375,14 @@ where
             &self.db.options().embedding_config(),
         )
         .await;
+        if context
+            .signing()
+            .is_some_and(|signing| signing.remote_signer.is_some())
+        {
+            return self
+                .prepare_remote_create_batch(context, &collection, docs)
+                .await;
+        }
         query::mutator::prepare_each(self, context, collection_name, docs).await
     }
 

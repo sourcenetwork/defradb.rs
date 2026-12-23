@@ -1,14 +1,10 @@
 //! Lens transform registration and listing inside a transaction.
 
 use super::*;
-use crate::definition::migration::committed_lenses::PreparedLens;
 use lens::{LensConfig, LensModule, TransformId};
 use storage::corekv::OnCommit;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// [`Self::add_lens_in_txn_as`] in [`RequestContext::ambient`].
     pub async fn add_lens_in_txn(&self, txn_id: &str, config: LensConfig) -> Result<TransformId> {
         self.add_lens_in_txn_as(&RequestContext::ambient(), txn_id, config)
@@ -26,10 +22,9 @@ where
         txn_id: &str,
         config: LensConfig,
     ) -> Result<TransformId> {
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::LensCreate)
+        self.check_node_access_in_txn_as(context, txn_id, acp::nac::NodePermission::LensCreate)
             .await?;
-        let lens = PreparedLens::new(config, self.db.pool()).await?;
+        let lens = self.db.prepare_lens(config).await?;
         let db = self.db.clone();
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
@@ -76,8 +71,7 @@ where
         context: &RequestContext,
         txn_id: &str,
     ) -> Result<rapidhash::RapidHashMap<String, Vec<LensModule>>> {
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::LensList)
+        self.check_node_access_in_txn_as(context, txn_id, acp::nac::NodePermission::LensList)
             .await?;
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {

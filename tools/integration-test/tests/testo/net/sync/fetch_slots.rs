@@ -4,15 +4,22 @@
 use std::collections::BTreeMap;
 
 use integration_test::actions::{
-    Actions, AddCollection, AddCollectionSubscription, AddDoc, ConnectPeers, NewNode, Request,
-    SyncCounters, UpdateDoc, WaitForPeersEvents,
+    Actions, AddCollection, AddCollectionSubscription, AddDoc, ConnectPeers, GetCollections,
+    NewNode, PushCommit, Request, SyncCounters, UpdateDoc, WaitForPeersEvents,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 const SDL: &str = "type Users { name: String  age: Int }";
+
+fn user_fields(name: &str, age: i64) -> Map<String, Value> {
+    let mut fields = Map::new();
+    fields.insert("name".into(), json!(name));
+    fields.insert("age".into(), json!(age));
+    fields
+}
 
 fn on(node: &str) -> Common {
     Common {
@@ -148,6 +155,118 @@ fn fetch_slots_are_free_once_a_fetched_dag_merges() {
         id: integration_test::scenario_id!(),
         actions: actions.into_iter().map(Into::into).collect(),
         client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+fn capture_users() -> Actions {
+    GetCollections {
+        collection_name: Some("Users".into()),
+        filtered: true,
+        common: Common {
+            capture: captures([
+                ("collection", "/collections/0/CollectionID"),
+                ("version", "/collections/0/VersionID"),
+            ]),
+            ..on("db0")
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.block_priority_reserved")]
+fn a_reserved_priority_push_is_refused_before_fetch() {
+    reserved_priority_push(integration_test::scenario_id!(), false);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.block_priority_reserved", "defra.p2p.cid_check")]
+fn a_reserved_priority_push_precedes_cid_verification() {
+    reserved_priority_push(integration_test::scenario_id!(), true);
+}
+
+fn reserved_priority_push(id: &'static str, mismatch_cid: bool) {
+    let mut actions = node("db0");
+    actions.extend([
+        capture_users(),
+        PushCommit {
+            target: "db0".into(),
+            collection_id: Text::reference("collection"),
+            version_id: Text::reference("version"),
+            fields: user_fields("Refused", 1),
+            priority: Some(u64::MAX),
+            mismatch_cid,
+            expect_root_absent: true,
+            expected_error: Some("block priority u64::MAX has no successor".into()),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        SyncCounters {
+            at_most: counters(&[("pending_dag_fetch_slots/held", 0)]),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [] }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        id,
+        actions: actions.into_iter().map(Into::into).collect(),
+        client_types: Some(&[ClientType::InProcess]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A peer pushes a document's signed composite alone, so the node holds the
+/// root but not the blocks it links and keeps a pending fetch for the rest.
+/// Every slot that fetch holds names the pushing peer, and no other peer, in
+/// `pending_dag_fetch_slots.roots[].peer`.
+#[test]
+#[mantra_macros::req_test("defra.net.sync.fetch_slots.owner")]
+fn a_held_slot_names_the_peer_whose_root_it_serves() {
+    let mut actions = node("db0");
+    actions.extend([
+        capture_users(),
+        PushCommit {
+            target: "db0".into(),
+            collection_id: Text::reference("collection"),
+            version_id: Text::reference("version"),
+            fields: user_fields("Pushed", 1),
+            common: Common {
+                capture: captures([("pusher", "/peerID")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        SyncCounters {
+            slot_peer: Some("pusher".into()),
+            common: Common {
+                eventually: Some(Eventually {
+                    timeout_millis: Some(20_000),
+                    interval_millis: Some(100),
+                }),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: actions.into_iter().map(Into::into).collect(),
+        client_types: Some(&[ClientType::InProcess]),
         ..Default::default()
     }
     .execute();

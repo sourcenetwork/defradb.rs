@@ -1412,7 +1412,7 @@ mod cache_ownership {
     }
 
     /// Writes 512 distinct 1 KiB blocks tagged by `round`, in batches.
-    async fn churn(blockstore: &DefraBlockstore<RegolithStore>, round: u8) {
+    async fn churn(blockstore: &DefraBlockstore, round: u8) {
         for batch in 0..16u32 {
             let payloads: Vec<Vec<u8>> = (0..32u32)
                 .map(|index| {
@@ -1536,12 +1536,7 @@ mod cache_ownership {
 mod one_view_of_the_store {
     use super::*;
 
-    fn two_handles(
-        is_p2p: bool,
-    ) -> (
-        DefraBlockstore<RegolithStore>,
-        DefraBlockstore<RegolithStore>,
-    ) {
+    fn two_handles(is_p2p: bool) -> (DefraBlockstore, DefraBlockstore) {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         (
             DefraBlockstore::new(Arc::clone(&store), is_p2p),

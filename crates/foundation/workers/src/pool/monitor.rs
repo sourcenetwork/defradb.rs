@@ -11,6 +11,10 @@
 //! The timer is a [`MonitorDriver`]'s when the configuration gives one (the
 //! network edge's, so no worker spends a poll watching the others);
 //! otherwise two workers run it, so one of them always watches the other.
+//! The timer only ticks while some worker polls ([`PollWatch`]): a pool at
+//! rest runs no poll and its monitor rests with it, and the first poll from
+//! rest wakes it, so a poll that never returns is still found within the
+//! period.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -55,7 +59,29 @@ impl Monitor {
         if pool.stopped.is_set() {
             return None;
         }
-        Some(scan(&pool, pool.clock.now_micros()))
+        Some(scan(&pool, pool.clock.now_micros(), None))
+    }
+
+    /// Whether any worker is polling now, from a monitor that runs on no
+    /// worker of the pool (the network edge's, the caller's thread).
+    pub fn has_work(&self) -> bool {
+        self.pool
+            .upgrade()
+            .is_some_and(|pool| pool.polling.running_except(None))
+    }
+
+    /// Woken when a worker starts polling from rest, and when the pool stops.
+    /// `None` once the pool is gone, when a waiting driver stops.
+    pub fn started(&self) -> Option<Arc<regolith::sync::Notify>> {
+        self.pool.upgrade().map(|pool| pool.polling.started())
+    }
+
+    /// The pool stopped or is gone: a waiting driver stops.
+    pub fn closed(&self) -> bool {
+        match self.pool.upgrade() {
+            Some(pool) => pool.polling.is_closed() || pool.stopped.is_set(),
+            None => true,
+        }
     }
 }
 
@@ -73,10 +99,15 @@ pub(crate) fn period(limit: Duration) -> Duration {
 }
 
 /// Scans every worker's heartbeat at `now`; returns how many are stuck.
-pub(crate) fn scan(pool: &PoolShared, now: u64) -> usize {
+/// `self_index` is the worker the scan runs on, when it runs on one: that
+/// worker's own heartbeat is written by the very code running this scan.
+pub(crate) fn scan(pool: &PoolShared, now: u64, self_index: Option<usize>) -> usize {
     let limit = micros(pool.stuck_after);
     let mut stuck = 0;
     for worker in pool.workers.iter() {
+        if Some(worker.id.index) == self_index {
+            continue;
+        }
         worker.sweep_mark();
         let Some(beat) = worker.heartbeat.read() else {
             continue;

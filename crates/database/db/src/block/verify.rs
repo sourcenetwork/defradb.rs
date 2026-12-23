@@ -6,21 +6,17 @@
 use std::sync::Arc;
 
 use defra_core::RequestContext;
-use storage::corekv::Store;
 
 use crate::database::DB;
 use crate::txn::DbTxn;
 
 /// [`verified_block_signer_did_as`] in [`RequestContext::ambient`].
-pub async fn verified_block_signer_did<S>(
-    database: &Arc<DB<S>>,
+pub async fn verified_block_signer_did(
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> crate::Result<String>
-where
-    S: Store,
-{
+) -> crate::Result<String> {
     verified_block_signer_did_as(
         &RequestContext::ambient(),
         database,
@@ -36,16 +32,13 @@ where
 /// The public key and algorithm are read from the signed block's signature
 /// header. The DID is returned only after the signature has been verified over
 /// the canonical DAG-CBOR block bytes.
-pub async fn verified_block_signer_did_as<S>(
+pub async fn verified_block_signer_did_as(
     context: &RequestContext,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> crate::Result<String>
-where
-    S: Store,
-{
+) -> crate::Result<String> {
     let txn = database
         .new_txn(true)
         .await
@@ -63,15 +56,12 @@ where
 }
 
 /// [`authorized_signed_block_bytes_as`] in [`RequestContext::ambient`].
-pub async fn authorized_signed_block_bytes<S>(
-    database: &Arc<DB<S>>,
+pub async fn authorized_signed_block_bytes(
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> crate::Result<(Vec<u8>, Vec<u8>)>
-where
-    S: Store,
-{
+) -> crate::Result<(Vec<u8>, Vec<u8>)> {
     authorized_signed_block_bytes_as(
         &RequestContext::ambient(),
         database,
@@ -85,16 +75,13 @@ where
 /// Load one authorized signed block and its detached signature block as
 /// canonical DAG-CBOR bytes. Remote clients use this to verify CID integrity
 /// and authorship locally instead of trusting a server-side yes/no verdict.
-pub async fn authorized_signed_block_bytes_as<S>(
+pub async fn authorized_signed_block_bytes_as(
     context: &RequestContext,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> crate::Result<(Vec<u8>, Vec<u8>)>
-where
-    S: Store,
-{
+) -> crate::Result<(Vec<u8>, Vec<u8>)> {
     let txn = database
         .new_txn(true)
         .await
@@ -112,17 +99,15 @@ where
 
 /// [`authorized_signed_block_bytes_as`] at `txn`'s view: a block the
 /// transaction wrote and has not committed is found, with the same checks.
-pub async fn authorized_signed_block_bytes_in_txn_as<S>(
+pub async fn authorized_signed_block_bytes_in_txn_as(
     context: &RequestContext,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
-    txn: &DbTxn<S>,
+    txn: &DbTxn,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> crate::Result<(Vec<u8>, Vec<u8>)>
-where
-    S: Store,
-{
+) -> crate::Result<(Vec<u8>, Vec<u8>)> {
+    check_signature_access(context, database, txn).await?;
     let (_, _, block_bytes, signature_bytes) = load_authorized_block_signature(
         database,
         document_acp,
@@ -135,17 +120,33 @@ where
     Ok((block_bytes, signature_bytes))
 }
 
+/// Go's `VerifySignature` node check: the caller `context` names needs the
+/// `verify-signature` node permission, read at `txn`, before any block is.
+async fn check_signature_access(
+    context: &RequestContext,
+    database: &DB,
+    txn: &DbTxn,
+) -> crate::Result<()> {
+    let systemstore = txn
+        .systemstore()
+        .map_err(|e| format!("failed to get systemstore: {}", e))?;
+    database
+        .check_node_access_in_txn(
+            context,
+            systemstore.sibling(storage::namespace::Namespace::Acpstore),
+            acp::nac::NodePermission::SignatureVerify,
+        )
+        .await
+}
+
 /// [`verified_block_signer_did_in_txn_as`] in [`RequestContext::ambient`].
-pub async fn verified_block_signer_did_in_txn<S>(
-    database: &Arc<DB<S>>,
+pub async fn verified_block_signer_did_in_txn(
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
-    txn: &DbTxn<S>,
+    txn: &DbTxn,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> crate::Result<String>
-where
-    S: Store,
-{
+) -> crate::Result<String> {
     verified_block_signer_did_in_txn_as(
         &RequestContext::ambient(),
         database,
@@ -158,17 +159,14 @@ where
 }
 
 /// Verify a block visible inside an active transaction and return its signer DID.
-pub async fn verified_block_signer_did_in_txn_as<S>(
+pub async fn verified_block_signer_did_in_txn_as(
     context: &RequestContext,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
-    txn: &DbTxn<S>,
+    txn: &DbTxn,
     cid_str: &str,
     caller_identity: &acp::Identity,
-) -> crate::Result<String>
-where
-    S: Store,
-{
+) -> crate::Result<String> {
     Ok(verified_block_signer_did_with_txn(
         database,
         document_acp,
@@ -180,17 +178,14 @@ where
     .await?)
 }
 
-pub(crate) async fn verified_block_signer_did_with_txn<S>(
-    database: &Arc<DB<S>>,
+pub(crate) async fn verified_block_signer_did_with_txn(
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
-    txn: &DbTxn<S>,
+    txn: &DbTxn,
     cid_str: &str,
     caller_identity: &acp::Identity,
     dac_bypass: bool,
-) -> Result<String, String>
-where
-    S: Store,
-{
+) -> Result<String, String> {
     let (block, signature, _, _) = load_authorized_block_signature(
         database,
         document_acp,
@@ -214,6 +209,7 @@ pub fn verified_signature_signer_did(
         defra_core::block::SignatureType::ES256 => crypto::KeyType::Secp256r1,
         defra_core::block::SignatureType::EdDSA => crypto::KeyType::Ed25519,
         defra_core::block::SignatureType::BLSAugV1 => crypto::KeyType::Bls12381,
+        defra_core::block::SignatureType::MlDsa65 => crypto::KeyType::MlDsa65,
     };
     let public_key = crypto::public_key_from_string(key_type, signature_identity)
         .map_err(|e| format!("invalid signature identity: {}", e))?;
@@ -225,17 +221,14 @@ pub fn verified_signature_signer_did(
 }
 
 /// [`verify_block_signature_as`] in [`RequestContext::ambient`].
-pub async fn verify_block_signature<S>(
-    database: &Arc<DB<S>>,
+pub async fn verify_block_signature(
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
     cid_str: &str,
     public_key_hex: &str,
     key_type: crypto::KeyType,
     caller_identity: &acp::Identity,
-) -> crate::Result<()>
-where
-    S: Store,
-{
+) -> crate::Result<()> {
     verify_block_signature_as(
         &RequestContext::ambient(),
         database,
@@ -256,18 +249,15 @@ where
 ///
 /// Also checks document-level ACP permission (Read) if the block has a delta
 /// with collection_version_id.
-pub async fn verify_block_signature_as<S>(
+pub async fn verify_block_signature_as(
     context: &RequestContext,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
     cid_str: &str,
     public_key_hex: &str,
     key_type: crypto::KeyType,
     caller_identity: &acp::Identity,
-) -> crate::Result<()>
-where
-    S: Store,
-{
+) -> crate::Result<()> {
     let txn = database
         .new_txn(true)
         .await
@@ -287,18 +277,15 @@ where
 }
 
 /// [`verify_block_signature_in_txn_as`] in [`RequestContext::ambient`].
-pub async fn verify_block_signature_in_txn<S>(
-    database: &Arc<DB<S>>,
+pub async fn verify_block_signature_in_txn(
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
-    txn: &DbTxn<S>,
+    txn: &DbTxn,
     cid_str: &str,
     public_key_hex: &str,
     key_type: crypto::KeyType,
     caller_identity: &acp::Identity,
-) -> crate::Result<()>
-where
-    S: Store,
-{
+) -> crate::Result<()> {
     verify_block_signature_in_txn_as(
         &RequestContext::ambient(),
         database,
@@ -313,19 +300,16 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn verify_block_signature_in_txn_as<S>(
+pub async fn verify_block_signature_in_txn_as(
     context: &RequestContext,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
-    txn: &DbTxn<S>,
+    txn: &DbTxn,
     cid_str: &str,
     public_key_hex: &str,
     key_type: crypto::KeyType,
     caller_identity: &acp::Identity,
-) -> crate::Result<()>
-where
-    S: Store,
-{
+) -> crate::Result<()> {
     verify_block_signature_with_txn(
         context,
         database,
@@ -342,29 +326,17 @@ where
 /// Verify at one view: NAC, the block read and document ACP all decide at
 /// `txn`. NAC goes first, as in Go's `VerifySignature`.
 #[allow(clippy::too_many_arguments)]
-async fn verify_block_signature_with_txn<S>(
+async fn verify_block_signature_with_txn(
     context: &RequestContext,
-    database: &Arc<DB<S>>,
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
-    txn: &DbTxn<S>,
+    txn: &DbTxn,
     cid_str: &str,
     public_key_hex: &str,
     key_type: crypto::KeyType,
     caller_identity: &acp::Identity,
-) -> crate::Result<()>
-where
-    S: Store,
-{
-    let systemstore = txn
-        .systemstore()
-        .map_err(|e| format!("failed to get systemstore: {}", e))?;
-    database
-        .check_node_access_in_txn(
-            context,
-            systemstore.sibling(storage::namespace::Namespace::Acpstore),
-            acp::nac::NodePermission::SignatureVerify,
-        )
-        .await?;
+) -> crate::Result<()> {
+    check_signature_access(context, database, txn).await?;
     let pub_key = crypto::public_key_from_string(key_type, public_key_hex)
         .map_err(|e| format!("invalid public key: {}", e))?;
     let dac_bypass = context.dac_bypass();
@@ -392,10 +364,10 @@ where
     )?)
 }
 
-async fn load_authorized_block_signature<S>(
-    database: &Arc<DB<S>>,
+async fn load_authorized_block_signature(
+    database: &Arc<DB>,
     document_acp: &dyn acp::DocumentACP,
-    txn: &DbTxn<S>,
+    txn: &DbTxn,
     cid_str: &str,
     caller_identity: &acp::Identity,
     dac_bypass: bool,
@@ -407,10 +379,7 @@ async fn load_authorized_block_signature<S>(
         Vec<u8>,
     ),
     String,
->
-where
-    S: Store,
-{
+> {
     let blockstore = txn
         .blockstore()
         .map_err(|e| format!("failed to get blockstore: {}", e))?;
@@ -441,14 +410,27 @@ where
         .map_err(|e| format!("failed to decode signature block: {}", e))?;
 
     // Check document/collection-level ACP permission (Read) if the block has
-    // collection metadata.
+    // collection metadata. The collection resolves at `txn`'s view first, as
+    // Go's `GetCollections` does at the caller's: a protected collection the
+    // transaction created is in neither the process cache nor the stored
+    // versions until it commits, and a block whose collection is unknown here
+    // is served without a check.
     if let Some(collection_version_id) = block.delta.collection_version_id() {
-        if let Some(collection) = database
-            .get_collection_by_version_id_full(collection_version_id)
-            .await
-            .map_err(|e| format!("failed to get collection: {}", e))?
-        {
-            let mut collection = collection.schema().clone();
+        let in_txn = crate::definition::loader::get_collection_by_version_id(
+            &systemstore,
+            collection_version_id,
+        )
+        .await
+        .map_err(|e| format!("failed to get collection: {}", e))?;
+        let collection = match in_txn {
+            Some(collection) => Some(collection),
+            None => database
+                .get_collection_by_version_id_full(collection_version_id)
+                .await
+                .map_err(|e| format!("failed to get collection: {}", e))?
+                .map(|collection| collection.schema().clone()),
+        };
+        if let Some(mut collection) = collection {
             // A `@chunk` collection has no policy. Its blocks are part of the parent's
             // history, so the parent's policy decides, even for a deleted parent.
             let mut owners_override = None;

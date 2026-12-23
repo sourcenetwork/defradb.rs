@@ -311,6 +311,7 @@ pub struct Counting {
     pub record_reads: std::sync::atomic::AtomicUsize,
     pub record_hits: std::sync::atomic::AtomicUsize,
     code_visits: std::sync::atomic::AtomicUsize,
+    code_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Counting {
@@ -320,7 +321,13 @@ impl Counting {
             record_reads: Default::default(),
             record_hits: Default::default(),
             code_visits: Default::default(),
+            code_reads: Default::default(),
         }
+    }
+
+    /// Point reads of a node's code.
+    pub(super) fn code_reads(&self) -> usize {
+        self.code_reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(super) fn code_visits(&self) -> usize {
@@ -351,11 +358,11 @@ impl VectorNodeStore for Counting {
     ) -> db::index::error::Result<()> {
         self.inner.put_meta(meta).await
     }
-    async fn iterate_nodes<F>(&self, visit: F) -> db::index::error::Result<()>
+    async fn scan_nodes<F>(&self, limit: usize, visit: F) -> db::index::error::Result<bool>
     where
         F: db::index::vector::store::IterateNodesCallback + Send,
     {
-        self.inner.iterate_nodes(visit).await
+        self.inner.scan_nodes(limit, visit).await
     }
     async fn clear(&mut self) -> db::index::error::Result<()> {
         self.inner.clear().await
@@ -373,6 +380,9 @@ impl VectorNodeStore for Counting {
                 usize::from(value.is_some()),
                 std::sync::atomic::Ordering::Relaxed,
             );
+        } else if kind == codec::CODE {
+            self.code_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         Ok(value)
     }

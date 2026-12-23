@@ -14,6 +14,9 @@ mod broadcast_coalescer;
 mod broadcaster;
 pub mod car;
 mod car_authorization;
+mod car_serve_admission;
+#[cfg(test)]
+mod car_serve_admission_tests;
 mod collection_store;
 mod coordinator;
 mod dag_sync;
@@ -65,6 +68,8 @@ pub use manager::{
     GossipDecodeFailureSample, MissingLinkWalkSnapshot, SyncConfig, SyncDiagnostics,
     SyncDiagnosticsSnapshot, SyncEvent, SyncEventReceiver, SyncManager,
     DEFAULT_BROADCAST_PENDING_BYTES, DEFAULT_BROADCAST_WAIT_DEADLINE,
+    DEFAULT_GOSSIP_HINT_MAX_BYTES, DEFAULT_GOSSIP_HINT_MAX_PER_ORIGIN,
+    DEFAULT_GOSSIP_HINT_MAX_TOTAL, DEFAULT_GOSSIP_HINT_TTL, DEFAULT_MAX_ACTIVE_CAR_SERVES,
     DEFAULT_MAX_ACTIVE_PUSHES_PER_PEER, DEFAULT_MAX_CONCURRENT_DAG_FETCHES,
     DEFAULT_MAX_CONCURRENT_PUSH_TASKS, DEFAULT_MAX_DOC_SYNC_REQUEST_DOC_IDS,
     DEFAULT_MAX_PENDING_DAGS, DEFAULT_PUSH_QUEUE_BYTE_CAPACITY, DEFAULT_PUSH_QUEUE_CAPACITY,

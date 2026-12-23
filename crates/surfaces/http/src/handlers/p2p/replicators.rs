@@ -7,11 +7,8 @@ use defra_p2p_adapter::peer::Replicator;
 
 use crate::error::peer_refused;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
-use crate::router::{
-    peer, AppState, ExplicitReplayCapabilityInput, NodePermission, ReplicationFilters,
-};
+use crate::router::{peer, AppState, ExplicitReplayCapabilityInput, ReplicationFilters};
 
 /// Request to add a replicator (Go-compatible format).
 #[derive(Debug, Clone, Deserialize)]
@@ -52,7 +49,6 @@ pub async fn list_replicators(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<Json<Vec<Replicator>>> {
-    require_permission(&state, &identity, NodePermission::P2pReplicatorList).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     Ok(Json(
         peer::list_replicators(&*p2p).await.map_err(peer_refused)?,
@@ -66,7 +62,6 @@ pub async fn add_replicator(
     identity: ExtractIdentity,
     Json(request): Json<ReplicatorRequest>,
 ) -> crate::Result<Json<()>> {
-    require_permission(&state, &identity, NodePermission::P2pReplicatorAdd).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     let extras = peer::ReplicatorExtras {
         filters: request.filters,
@@ -86,7 +81,6 @@ pub async fn remove_replicator(
     identity: ExtractIdentity,
     Json(request): Json<ReplicatorDeleteRequest>,
 ) -> crate::Result<()> {
-    require_permission(&state, &identity, NodePermission::P2pReplicatorDelete).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::delete_replicator(&*p2p, &request.id, &request.collections)
         .await
@@ -161,7 +155,6 @@ mod tests {
             edge::testing::edge(),
         )
         .with_p2p(Arc::new(p2p) as Arc<dyn crate::router::P2POperations>)
-        .with_dev_mode(true)
         .build();
 
         let result = list_replicators(State(state), ExtractIdentity::anonymous())

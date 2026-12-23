@@ -83,7 +83,7 @@ fn older_index_formats_are_upgraded() {
     workers::block_on(async {
         for format in [None, Some(1u32), Some(2), Some(3), Some(4)] {
             let store = RegolithStore::in_memory().unwrap();
-            let db = db::DB::open(store.clone()).await.unwrap();
+            let db = std::sync::Arc::new(db::DB::open(store.clone()).await.unwrap());
             db.add_collection(&defra_core::RequestContext::ambient(), SIMPLE_SDL)
                 .await
                 .unwrap();
@@ -116,16 +116,14 @@ fn older_index_formats_are_upgraded() {
     .unwrap()
 }
 
-/// Format 6 has the index key encoding format 7 reads. Moving its stamp must
-/// not rebuild or otherwise write the index, and must make older binaries
-/// refuse the store at open.
+/// Format 6 already has the current encoding for non-JSON indexes.
 #[test]
 fn a_format_six_store_is_stamped_without_rebuilding() {
     use storage::keys::IndexDataStoreKey;
 
     workers::block_on(async {
         let store = RegolithStore::in_memory().unwrap();
-        let db = db::DB::open(store.clone()).await.unwrap();
+        let db = std::sync::Arc::new(db::DB::open(store.clone()).await.unwrap());
         db.add_collection(
             &defra_core::RequestContext::ambient(),
             r#"type Tallies { count: Int @index(name: "counts") }"#,
@@ -269,7 +267,7 @@ fn upgrade_rebuilds_entries_without_deleting_legacy_keys() {
 fn a_collection_created_without_open_is_reopenable() {
     workers::block_on(async {
         let store = RegolithStore::in_memory().unwrap();
-        let db = db::DB::new(store.clone()).expect("construct");
+        let db = std::sync::Arc::new(db::DB::new(store.clone()).expect("construct"));
         db.add_collection(&defra_core::RequestContext::ambient(), SIMPLE_SDL)
             .await
             .expect("schema");
@@ -337,6 +335,11 @@ fn a_format_four_descending_json_index_is_rebuilt_on_open() {
     rebuilds_a_descending_json_index_stamped(4, false);
 }
 
+#[test]
+fn a_format_seven_json_walk_left_part_way_is_restarted_on_open() {
+    rebuilds_a_descending_json_index_stamped(7, true);
+}
+
 /// A descending JSON index stamped `stored` must be rebuilt before a path range
 /// query uses current bounds. Removing the entries models keys the new scan
 /// cannot read. With `stale_walk`, an older build's reindex is owed and its
@@ -398,7 +401,7 @@ fn rebuilds_a_descending_json_index_stamped(stored: u32, stale_walk: bool) {
             systemstore
                 .set(
                     format!("/reindex/owed/{collection_id}").as_bytes(),
-                    br#"{"token":7,"migration_destination":null}"#,
+                    br#"{"token":7,"migration_destination":null,"persists_migrations":true}"#,
                 )
                 .await
                 .unwrap();
@@ -431,7 +434,6 @@ fn rebuilds_a_descending_json_index_stamped(stored: u32, stale_walk: bool) {
             result.data.unwrap(),
             serde_json::json!({"User": [{"name": "John"}]})
         );
-        assert_eq!(CURRENT_INDEX_FORMAT, 7);
         assert_eq!(
             reopened.stored_index_format().await.unwrap(),
             Some(CURRENT_INDEX_FORMAT)

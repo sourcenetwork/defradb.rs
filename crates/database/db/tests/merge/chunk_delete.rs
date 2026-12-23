@@ -13,7 +13,7 @@ use super::chunk_update_journal::{
 };
 use db::merge::merge_handler::MergeError;
 
-async fn add_article(node: &Node) -> String {
+pub(super) async fn add_article(node: &Node) -> String {
     add_article_with(node, BODY).await
 }
 
@@ -31,7 +31,7 @@ async fn add_article_with(node: &Node, body: &str) -> String {
 }
 
 /// The CID of a delete of `chunk_id` written on `author`.
-async fn write_chunk_delete(author: &Node, chunk_id: &str) -> cid::Cid {
+pub(super) async fn write_chunk_delete(author: &Node, chunk_id: &str) -> cid::Cid {
     let chunks = author.chunks();
     let txn = author.db.new_txn(false).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
@@ -57,7 +57,7 @@ async fn write_chunk_delete(author: &Node, chunk_id: &str) -> cid::Cid {
     deleted.cid
 }
 
-async fn shown(node: &Node) -> Vec<String> {
+pub(super) async fn shown(node: &Node) -> Vec<String> {
     let data = node
         .run(&format!("{{ {CHUNKS} {{ _docID }} }}"), Some(owner()))
         .await;

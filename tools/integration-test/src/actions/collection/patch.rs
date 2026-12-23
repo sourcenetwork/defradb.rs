@@ -49,24 +49,45 @@ impl Op for PatchCollection {
         if !self.r#async {
             return self.run_now(state);
         }
-        self.spawn(state, |action, state| action.run_now(state));
+        self.spawn(state, |action, state| action.run_now(state))?;
         Ok(json!({}))
     }
 }
 
 impl PatchCollection {
     /// Runs the patch on its own thread, leaving its result for the `Await`.
-    fn spawn<F>(&self, state: &State, run: F)
+    /// Fails at once, as the sync patch would, on arguments no client supports,
+    /// and while an earlier async patch has not been awaited.
+    fn spawn<F>(&self, state: &State, run: F) -> crate::Result<()>
     where
         F: Fn(&Self, &State) -> crate::Result<Value> + Send + 'static,
     {
-        let outcome = state.pending_patch.start();
+        self.check_arguments()?;
+        let outcome = state.pending_patch.start()?;
         let action = self.clone();
         let child = state.clone();
         std::thread::spawn(move || {
-            let result = run(&action, &child).map_err(|e| e.to_string());
+            // A panic is the patch's result too, so `Await` reports its cause
+            // instead of timing out.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run(&action, &child).map_err(|e| e.to_string())
+            }))
+            .unwrap_or_else(|payload| {
+                let cause = payload
+                    .downcast_ref::<&str>()
+                    .map(|message| (*message).to_owned())
+                    .or_else(|| payload.downcast_ref::<String>().cloned());
+                Err(format!(
+                    "the async patch panicked: {}",
+                    cause.as_deref().unwrap_or("non-string payload")
+                ))
+            });
+            // The clone holds the node, and with it the store's directory lock:
+            // dropped before the outcome shows, a finished patch holds neither.
+            drop(child);
             let _ = outcome.set(result);
         });
+        Ok(())
     }
 
     /// The patch, in-process, once the thread an `async` patch started runs it.
@@ -143,7 +164,7 @@ impl HttpRun for PatchCollection {
             if !action.r#async {
                 return action.run_http_now(state);
             }
-            action.spawn(state, Self::run_http_now);
+            action.spawn(state, Self::run_http_now)?;
             Ok(json!({}))
         });
     }
@@ -172,5 +193,97 @@ impl CliRun for PatchCollection {
                 .map(|_| json!({}))
                 .map_err(Failure::operation)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client_type::ClientType;
+    use crate::nodes::NodeSpec;
+    use crate::scenario::FailureKind;
+    use std::sync::Arc;
+
+    /// A restart waits for a patch nobody has awaited yet: the thread's clone
+    /// of the state holds the node, and with it the store's directory lock.
+    #[test]
+    fn a_restart_reopens_the_store_while_an_async_patch_is_unawaited() {
+        let name = Common::default().node().to_owned();
+        let mut state = State {
+            client_type: Some(ClientType::InProcess),
+            ..Default::default()
+        };
+        let spec = NodeSpec {
+            dir: Some(Arc::new(tempfile::tempdir().unwrap())),
+            ..Default::default()
+        };
+        state.start_node(&name, spec);
+        let patched = name.clone();
+        PatchCollection::default()
+            .spawn(&state, move |_, child| {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                child.node_on(&patched).map(|_| json!({ "patched": true }))
+            })
+            .unwrap();
+
+        state.restart_node(&name).unwrap();
+
+        // The outcome stays readable for every `Await` that looks.
+        for _ in 0..2 {
+            let outcome = state.pending_patch.current().unwrap();
+            assert_eq!(outcome.get(), Some(&Ok(json!({ "patched": true }))));
+        }
+    }
+
+    /// An argument no client supports fails as unsupported, not as a patch
+    /// error an `expectedError` could match, and starts no patch.
+    #[test]
+    fn an_async_patch_with_an_unsupported_argument_fails_as_unsupported() {
+        let state = State::default();
+        let action = PatchCollection {
+            collection: Some("User".into()),
+            r#async: true,
+            ..Default::default()
+        };
+        let failure = action.spawn(&state, |_, _| Ok(json!({}))).unwrap_err();
+        assert_eq!(failure.failure_kind(), FailureKind::Unsupported);
+        assert!(state.pending_patch.current().is_none());
+    }
+
+    /// A second async patch is refused until the first is awaited, and the
+    /// first one's result stays readable.
+    #[test]
+    fn a_second_async_patch_is_refused_until_the_first_is_awaited() {
+        let state = State::default();
+        let action = PatchCollection::default();
+        action
+            .spawn(&state, |_, _| {
+                Err(Failure::operation("first failed".into()))
+            })
+            .unwrap();
+        assert!(state.pending_patch.wait());
+
+        let failure = action.spawn(&state, |_, _| Ok(json!({}))).unwrap_err();
+        assert_eq!(failure.failure_kind(), FailureKind::Operation);
+        let first = state.pending_patch.current().unwrap();
+        assert_eq!(first.get(), Some(&Err("first failed".to_owned())));
+
+        state.pending_patch.mark_awaited();
+        action.spawn(&state, |_, _| Ok(json!({}))).unwrap();
+    }
+
+    /// A patch that panics leaves its panic message as its result, for `Await`.
+    #[test]
+    fn a_panicking_async_patch_leaves_its_panic_as_the_result() {
+        let state = State::default();
+        PatchCollection::default()
+            .spawn(&state, |_, _| panic!("lens exploded"))
+            .unwrap();
+        assert!(state.pending_patch.wait());
+        let outcome = state.pending_patch.current().unwrap();
+        assert_eq!(
+            outcome.get(),
+            Some(&Err("the async patch panicked: lens exploded".to_owned()))
+        );
     }
 }

@@ -1,4 +1,5 @@
 use futures::Sink;
+use identity::auth::Caller;
 use pgwire::api::results::Response;
 use pgwire::api::ClientInfo;
 use pgwire::error::{PgWireError, PgWireResult};
@@ -16,7 +17,7 @@ impl DefraQueryHandler {
         inner: SqlStatement,
         _client: &mut C,
         txn_id: Option<String>,
-        identity_did: Option<String>,
+        caller: Option<Caller>,
     ) -> PgWireResult<Response>
     where
         C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
@@ -33,7 +34,7 @@ impl DefraQueryHandler {
 
         let table_name = super::extract_table_name_from_graphql(&graphql);
         let response = self
-            .execute_graphql(&graphql, txn_id.as_deref(), identity_did.as_deref())
+            .execute_graphql(&graphql, txn_id.as_deref(), caller.as_ref())
             .await?;
 
         if response.has_errors() {

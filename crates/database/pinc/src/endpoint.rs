@@ -27,21 +27,45 @@ use p2p::transport::{MessageId, PeerAddr, PeerConnectionInfo, PeerId, TransportE
 
 use super::addr::{advertised, node_id, node_to_peer_id, socket_addrs};
 use super::admission::Allowlist;
+use super::admission_probe::{confirm_serving, AdmissionCheck};
+use super::carrier_stream::CarrierStream;
 use super::command::{Command, Reply};
 use super::config::PincEndpointConfig;
 use super::directory::PeerDirectory;
 use super::disconnect_gate::{DisconnectGate, PincAdmission};
 use super::fetch_stats::FetchStats;
-use super::hub::{hubs, limits};
+use super::hub_ticket::hubs;
+use super::identity::pinc_identity;
 use super::inbound_budget::InboundBudget;
+use super::local_link::bridge::LinkBridge;
+use super::local_link::io::RoutedIo;
+use super::local_link::LinkAddr;
+use super::node_carrier;
 use super::reply_table::ReplyTable;
-use super::services::{self, ALPN_MUX};
+use super::services::ALPN_MUX;
 use super::stream_protocols::StreamProtocols;
 use super::token::PincResponseToken;
 use super::topics::PublishCounters;
 use super::transport::PincTransport;
 use super::wire::pinc_error;
 use super::{Error as PincError, Result as PincResult};
+
+/// The largest payload one topic message carries: pinc's default, and
+/// gossipsub's too. A publish over it fails with `GossipTooLarge`, and the
+/// KMS splits a key batch whose reply would be larger
+/// ([`PincTransport::max_raw_publish`](super::PincTransport)).
+pub(super) const MAX_TOPIC_MESSAGE: usize = 64 * 1024;
+
+/// The endpoint's sizes: `connections` sessions, room for a topic per
+/// document (pinc's ceiling), and [`MAX_TOPIC_MESSAGE`].
+pub(super) fn limits(connections: usize) -> pinc::Limits {
+    pinc::Limits {
+        connections,
+        topics: 4096,
+        topic_message: MAX_TOPIC_MESSAGE,
+        ..pinc::Limits::default()
+    }
+}
 
 /// Events each dispatch class may queue before its senders wait.
 const EVENT_LANE_CAPACITY: usize = 64;
@@ -101,10 +125,24 @@ pub async fn spawn_endpoint(
     Arc<ReplicatorRegistry>,
     edge::Task<()>,
 )> {
-    let (command_tx, command_rx) = mpsc::channel::<Command>(COMMAND_CAPACITY);
-    let (running, stopped) = oneshot::channel::<()>();
     let (event_tx, event_rx) =
         p2p::sync::dispatch_queue::<TransportEvent<PincResponseToken>>(EVENT_LANE_CAPACITY);
+    spawn_endpoint_with_events(config, edge, event_tx, event_rx).await
+}
+
+pub(super) async fn spawn_endpoint_with_events(
+    config: PincEndpointConfig,
+    edge: edge::Edge,
+    event_tx: EventSender,
+    event_rx: EventReceiver,
+) -> PincResult<(
+    PincTransport,
+    EventReceiver,
+    Arc<ReplicatorRegistry>,
+    edge::Task<()>,
+)> {
+    let (command_tx, command_rx) = mpsc::channel::<Command>(COMMAND_CAPACITY);
+    let (running, stopped) = oneshot::channel::<()>();
     let (ready_tx, ready_rx) = oneshot::channel::<PincResult<SocketAddr>>();
     let replicators = Arc::new(ReplicatorRegistry::new());
     let publishes = Arc::new(PublishCounters::default());
@@ -138,15 +176,17 @@ pub async fn spawn_endpoint(
         Arc::clone(&replicators),
         publishes,
         fetch_stats,
-    );
+    )?;
     Ok((transport, event_rx, replicators, task))
 }
 
 /// The host's I/O for pinc: one nuclei UDP socket and nuclei's clock.
+#[cfg(any(test, feature = "hub"))]
 pub(super) struct NucleiIo {
     pub(super) socket: Rc<nuclei::Handle<std::net::UdpSocket>>,
 }
 
+#[cfg(any(test, feature = "hub"))]
 impl pinc::Io for NucleiIo {
     async fn recv(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr, usize)> {
         let (n, from) = self.socket.recv_from(buf).await?;
@@ -167,6 +207,31 @@ impl pinc::Io for NucleiIo {
     async fn sleep(&self, at: Instant) {
         nuclei::time::sleep_until_precise(at).await;
     }
+}
+
+/// Read one carrier's next bytes into `buf`, which pinc hands back.
+async fn read_carrier(
+    stream: &CarrierStream,
+    mut buf: Vec<u8>,
+) -> (std::io::Result<usize>, Vec<u8>) {
+    let read = stream.read(&mut buf).await;
+    (read, buf)
+}
+
+/// Write one carrier's `buf` from `from`, which pinc hands back.
+async fn write_carrier(
+    stream: &CarrierStream,
+    buf: Vec<u8>,
+    from: usize,
+) -> (std::io::Result<usize>, Vec<u8>) {
+    let slice = buf.get(from..).unwrap_or_default();
+    let wrote = stream.write(slice).await;
+    (wrote, buf)
+}
+
+/// End one carrier's stream.
+async fn close_carrier(stream: CarrierStream) {
+    stream.shutdown().await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -191,24 +256,51 @@ async fn run(
                 source,
             })?;
         let local = socket.local_addr().map_err(PincError::LocalAddress)?;
+        let links = match &config.links {
+            Some(links) => {
+                links.validate()?;
+                let (queues, shared) = links.port.take().ok_or_else(|| {
+                    Error::InvalidConfig("a local links port serves one endpoint".to_string())
+                })?;
+                let (bridge, io) = LinkBridge::new(
+                    Arc::clone(&links.host),
+                    links.max_links,
+                    shared,
+                    super::identity::PincIdentity::from_ed_seed(&config.seed)?,
+                    local.is_ipv6(),
+                );
+                Some((bridge, io, queues))
+            }
+            None => None,
+        };
         let allowlist = Allowlist::from_config(&config.allowlist)?;
         let gate = DisconnectGate::default();
         let directory = PeerDirectory::default();
-        let hubs = hubs(&config.hubs)?;
-        let ep = pinc::Pinc::builder()
-            .seed(&config.seed)
-            .map_err(|source| PincError::protocol("pinc identity", source))?
+        let (rels, wss) = hubs(&config.hubs)?;
+        let base = pinc::Pinc::builder()
+            .identity(pinc_identity(&config.seed)?)
             .alpn(ALPN_MUX)
             .local_addr(local)
             .limits(limits(config.max_connections))
-            .relays(hubs)
+            .relays(rels.clone())
             .discovery(pinc::Records::new(directory.clone()))
             .acp(PincAdmission {
                 allowlist: allowlist.clone(),
                 gate: gate.clone(),
-            })
-            .build_io(NucleiIo {
+            });
+        // A hub named by a carrier ticket (tcp://, ws:// or wss://) is
+        // reached over a carrier these closures open. Installing them always
+        // costs nothing for a hub that names UDP alone: pinc asks for an open
+        // only for a relay that has a carrier address.
+        let tls = node_carrier::HubTls::build(config.hub_ca.as_deref(), wss).await?;
+        let open = async move |relay: &pinc::Relay, kind: pinc::CarrierKind| {
+            node_carrier::dial_carrier(relay, kind, tls.as_ref()).await
+        };
+        let ep = base
+            .carriers(open, read_carrier, write_carrier, close_carrier)
+            .build_io(RoutedIo {
                 socket: Rc::new(socket),
+                links: links.as_ref().map(|(_, io, _)| Rc::clone(io)),
             })
             .map_err(|source| PincError::protocol("pinc endpoint", source))?;
         Ok::<_, PincError>((
@@ -218,10 +310,11 @@ async fn run(
             directory,
             !config.hubs.is_empty(),
             stream_protocols,
+            links.map(|(bridge, _, queues)| (bridge, queues)),
         ))
     }
     .await;
-    let (ep, allowlist, gate, directory, has_hubs, stream_protocols) = match built {
+    let (ep, allowlist, gate, directory, has_hubs, stream_protocols, links) = match built {
         Ok(built) => built,
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -264,9 +357,14 @@ async fn run(
         advertised,
         max_tasks: config.max_tasks,
         block_sync_timeout: config.block_sync_timeout,
+        request_write_timeout: config.request_write_timeout,
         publishes,
         fetch_stats,
     });
+    if let Some((bridge, queues)) = links {
+        let linker = Rc::clone(&node);
+        node.spawn(async move { linker.run_links(bridge, queues).await });
+    }
     let _ = ready.send(Ok(node.ep.local_addr()));
     let reply = node.serve(command_rx, running).await;
     if let Some(reply) = reply {
@@ -332,10 +430,41 @@ where
     max_tasks: usize,
     /// How long a CAR fetch waits for its blocks.
     pub(super) block_sync_timeout: Duration,
+    /// How long writing a request may take once its stream is open.
+    pub(super) request_write_timeout: Duration,
     /// The publishes that failed where no caller hears it.
     pub(super) publishes: Arc<PublishCounters>,
     /// How each peer answered this node's CAR fetches.
     pub(super) fetch_stats: Arc<FetchStats>,
+}
+
+/// Reap finished endpoint tasks and check whether room remains for another.
+fn has_task_room(tasks: &RefCell<JoinSet<()>>, max_tasks: usize) -> bool {
+    let mut tasks = tasks.borrow_mut();
+    while let Some(done) = tasks.try_join_next() {
+        if let Err(error) = done {
+            debug!(%error, "a pinc endpoint task ended without finishing");
+        }
+    }
+    if tasks.len() >= max_tasks {
+        warn!(
+            tasks = tasks.len(),
+            "pinc endpoint has no room for another task"
+        );
+        return false;
+    }
+    true
+}
+
+/// Spawn one type-erased local task into the endpoint's `JoinSet`.
+fn spawn_local_boxed(
+    tasks: &RefCell<JoinSet<()>>,
+    future: futures::future::LocalBoxFuture<'static, ()>,
+) -> nuclei::task::AbortHandle {
+    // This runs on the edge thread the endpoint is pinned to
+    // (Edge::spawn_pinned); its tasks are !Send and stay on it.
+    #[allow(clippy::disallowed_methods)]
+    tasks.borrow_mut().spawn_local(future)
 }
 
 impl<H> Node<H>
@@ -352,28 +481,33 @@ where
 
     /// Run `future` on this thread, owned by the endpoint: it is cancelled
     /// when the endpoint stops. `None` when too many tasks run already.
+    ///
+    /// Type-erases the future so lifecycle, connection and control tasks share
+    /// a single `nuclei::task::JoinSet` task vtable. Hot per-request spawns
+    /// use [`Self::spawn_inline`] to avoid the extra box allocation.
     pub(super) fn spawn<F>(&self, future: F) -> Option<nuclei::task::AbortHandle>
     where
-        F: std::future::Future<Output = ()> + 'static,
+        F: Future<Output = ()> + 'static,
     {
-        let mut tasks = self.tasks.borrow_mut();
-        while let Some(done) = tasks.try_join_next() {
-            if let Err(error) = done {
-                debug!(%error, "a pinc endpoint task ended without finishing");
-            }
+        if !has_task_room(&self.tasks, self.max_tasks) {
+            return None;
         }
-        if tasks.len() >= self.max_tasks {
-            warn!(
-                tasks = tasks.len(),
-                "pinc endpoint has no room for another task"
-            );
+        Some(spawn_local_boxed(&self.tasks, Box::pin(future)))
+    }
+
+    /// Run a hot-path `future` directly inside `JoinSet`'s task allocation
+    /// with no extra box, reusing [`has_task_room`] for reaping and admission.
+    pub(super) fn spawn_inline<F>(&self, future: F) -> Option<nuclei::task::AbortHandle>
+    where
+        F: Future<Output = ()> + 'static,
+    {
+        if !has_task_room(&self.tasks, self.max_tasks) {
             return None;
         }
         // This runs on the edge thread the endpoint is pinned to
         // (Edge::spawn_pinned); its tasks are !Send and stay on it.
         #[allow(clippy::disallowed_methods)]
-        let handle = tasks.spawn_local(future);
-        Some(handle)
+        Some(self.tasks.borrow_mut().spawn_local(future))
     }
 
     async fn serve(
@@ -598,7 +732,26 @@ where
         peer: &NodeId,
         direct: Vec<SocketAddr>,
     ) -> Result<Connection<H>> {
+        self.connection_checked(peer, direct, AdmissionCheck::Answered)
+            .await
+    }
+
+    async fn connection_checked(
+        self: &Rc<Self>,
+        peer: &NodeId,
+        direct: Vec<SocketAddr>,
+        check: AdmissionCheck,
+    ) -> Result<Connection<H>> {
+        if !self.gate.may_dial(peer) {
+            return Err(Error::Transport(format!(
+                "peer {} was explicitly disconnected",
+                node_to_peer_id(peer)
+            )));
+        }
         if let Some(connection) = self.link(peer) {
+            if matches!(check, AdmissionCheck::Serving) {
+                confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await?;
+            }
             return Ok(connection);
         }
         for addr in &direct {
@@ -617,7 +770,18 @@ where
         let connection = p2p::rt::time::timeout(CONNECT_TIMEOUT, dial)
             .await
             .map_err(|_| Error::ConnectionTimeout(node_to_peer_id(peer).to_string()))?
-            .map_err(|error| pinc_error("dial", error))?;
+            .map_err(|error| match check {
+                AdmissionCheck::Serving => super::admission_probe::dial_error(error),
+                AdmissionCheck::Answered => pinc_error("dial", error),
+            })?;
+        if matches!(check, AdmissionCheck::Serving) {
+            if let Err(error) =
+                confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await
+            {
+                connection.close(0).await;
+                return Err(error);
+            }
+        }
         self.connected(connection.clone()).await;
         Ok(connection)
     }
@@ -671,10 +835,15 @@ where
                             "peer {peer_id} was explicitly disconnected"
                         )));
                     }
+                    let check = if explicit {
+                        AdmissionCheck::Serving
+                    } else {
+                        AdmissionCheck::Answered
+                    };
                     dialer
-                        .connection(&peer, socket_addrs(&addrs))
-                        .await
-                        .map(drop)
+                        .connection_checked(&peer, socket_addrs(&addrs), check)
+                        .await?;
+                    Ok(())
                 });
             }
             Command::Disconnect { peer_id, reply } => {
@@ -710,6 +879,14 @@ where
             Command::ConnectedPeers { reply } => {
                 let peers = self.peers.borrow().keys().map(node_to_peer_id).collect();
                 let _ = reply.send(Ok(peers));
+            }
+            #[cfg(test)]
+            Command::Record { peer_id, reply } => {
+                let record = match node_id(&peer_id) {
+                    Ok(peer) => Ok(self.directory.get(&peer)),
+                    Err(error) => Err(error),
+                };
+                let _ = reply.send(record);
             }
             Command::WaitConnected { peer_id, reply } => match node_id(&peer_id) {
                 Ok(peer) if self.link(&peer).is_some() => {
@@ -770,25 +947,6 @@ where
                 self.ep.network_change().await;
                 let _ = reply.send(Ok(()));
             }
-            Command::SetServicePointer { pointer, reply } => {
-                let _ = reply.send(self.set_service_pointer(&pointer).await);
-            }
-            Command::ServicePointer { peer_id, reply } => {
-                let result = match node_id(&peer_id) {
-                    Ok(peer) => self
-                        .ep
-                        .lookup(&peer)
-                        .await
-                        .map(|record| {
-                            record
-                                .map(|record| record.hints)
-                                .filter(|hints| hints.len() == services::SERVICE_POINTER_LEN)
-                        })
-                        .map_err(|error| pinc_error("record lookup", error)),
-                    Err(error) => Err(error),
-                };
-                let _ = reply.send(result);
-            }
             Command::Request {
                 peer_id,
                 tag,
@@ -797,7 +955,7 @@ where
                 reply,
             } => {
                 let requester = Rc::clone(&self);
-                let spawned = self.spawn(async move {
+                let spawned = self.spawn_inline(async move {
                     requester.request(peer_id, tag, body, outbound, reply).await;
                 });
                 if spawned.is_none() {
@@ -814,7 +972,7 @@ where
                     )));
                     return;
                 };
-                self.spawn(async move {
+                self.spawn_inline(async move {
                     let _ = reply.send(super::serve::write_reply(stream, body).await);
                 });
             }
@@ -979,11 +1137,10 @@ where
             (link.connection.clone(), links.len(), link.since)
         };
         let stats = connection.stats().await.ok();
+        let (path, remote_address) = route_path(stats.and_then(|stats| stats.route));
         Some(PeerConnectionInfo {
-            path: "direct",
-            remote_address: stats
-                .and_then(|stats| stats.route)
-                .map(|(_, remote)| remote.to_string()),
+            path,
+            remote_address,
             open_connections: u32::try_from(open).unwrap_or(u32::MAX),
             rtt_micros: stats
                 .map(|stats| stats.rtt)
@@ -995,23 +1152,51 @@ where
             connected_for_secs: Some(since.elapsed().as_secs()),
         })
     }
+}
 
-    async fn set_service_pointer(&self, pointer: &[u8]) -> Result<()> {
-        self.ep
-            .set_hints(pointer)
-            .map_err(|error| pinc_error("record hints", error))?;
-        super::serve::once_settled(|| self.ep.publish_record())
-            .await
-            .map_err(|error| pinc_error("record publish", error))?;
-        let connections: Vec<Connection<H>> = self
-            .peers
-            .borrow()
-            .values()
-            .filter_map(|links| links.first().map(|link| link.connection.clone()))
-            .collect();
-        for connection in connections {
-            self.send_record(&connection).await;
+/// How a connection's active path reaches the peer, and the peer's address
+/// on it. A path through a relay carries pinc's synthetic address for the
+/// (relay, peer) pair, which locates nothing, so it reports no address.
+fn route_path(route: Option<(SocketAddr, SocketAddr)>) -> (&'static str, Option<String>) {
+    match route {
+        // A local link's address is a relay address of this host's own, so
+        // it is told apart first.
+        Some((_, remote)) if LinkAddr::is_link(&remote) => ("link", None),
+        Some((_, remote)) if pinc_core::is_relay_addr(&remote) => ("relay", None),
+        Some((_, remote)) => ("direct", Some(remote.to_string())),
+        None => ("direct", None),
+    }
+}
+
+#[cfg(test)]
+mod route_path_tests {
+    use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.cli.hub.relay")]
+    fn a_path_through_a_relay_reports_relay_and_no_address() {
+        let local = SocketAddr::from(([127, 0, 0, 1], 4000));
+        for v6 in [false, true] {
+            let relayed = pinc_core::relay_addr(v6, 1, 7);
+            assert_eq!(route_path(Some((local, relayed))), ("relay", None));
         }
-        Ok(())
+        let direct = SocketAddr::from(([127, 0, 0, 1], 4001));
+        assert_eq!(
+            route_path(Some((local, direct))),
+            ("direct", Some("127.0.0.1:4001".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_path_over_a_local_link_reports_link_and_no_address() {
+        let local = SocketAddr::from(([127, 0, 0, 1], 4000));
+        for v6 in [false, true] {
+            let link = LinkAddr {
+                slot: 3,
+                generation: 1,
+            }
+            .to_socket(v6);
+            assert_eq!(route_path(Some((local, link))), ("link", None));
+        }
     }
 }

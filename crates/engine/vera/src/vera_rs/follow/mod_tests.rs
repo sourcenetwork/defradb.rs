@@ -259,10 +259,12 @@ fn a_read_that_a_term_check_overtook_is_refused() {
     follow.update(&journal);
     follow.admit(1).expect("the checked term admits new reads");
     assert!(
-        follow.still(epoch, 1).is_err(),
+        follow.still(epoch, 1, &ReadScope::Unscoped).is_err(),
         "an answer from before the check is not served"
     );
-    follow.still(1, 1).expect("one read at the checked term is");
+    follow
+        .still(1, 1, &ReadScope::Unscoped)
+        .expect("one read at the checked term is");
 }
 
 #[test]

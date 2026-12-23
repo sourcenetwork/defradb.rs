@@ -17,7 +17,7 @@ use tower_service::Service;
 
 use crate::connect::Connector;
 use crate::rt::{ClientExecutor, Inflight, Timer, Tracked};
-use crate::tls::{ClientTls, TlsConnector};
+use crate::tls::{ClientTls, LazyTls};
 use crate::{BoxError, ConnectError};
 
 /// Why a channel could not be made, or a call on it failed.
@@ -114,14 +114,15 @@ impl Endpoint {
         B::Data: Send,
         B::Error: Into<BoxError>,
     {
-        let tls = self
-            .tls
-            .config()
+        self.tls
+            .validate()
             .map_err(|error| Error::Endpoint(error.to_string()))?;
         let connector = Connector {
-            tls: Ok(TlsConnector::from(tls)),
+            tls: LazyTls::new(self.tls),
             connect_timeout: self.connect_timeout,
+            tcp_keepalive: crate::connect::TcpKeepaliveConfig::default(),
             proxies: None,
+            resolver: None,
         };
         let inflight = Inflight::default();
         let client = legacy::Client::builder(ClientExecutor::new(self.edge, inflight.clone()))

@@ -206,39 +206,50 @@ fn revoking_node_relationship_authority_conflicts_with_pending_grant() {
         let manager = nac.clone();
         let nac_owner_copy = nac_owner.clone();
         let writer_copy = writer.clone();
-        node.on_acp(move || async move {
-            manager
-                .enable(&nac_owner_copy)
-                .await
-                .map_err(crate::Error::NacInit)?;
-            manager
-                .add_permission_grant(
-                    &nac_owner_copy,
-                    &writer_copy,
-                    acp::NodePermission::DacRelationAdd,
-                )
-                .await
-                .map_err(crate::Error::NacInit)?;
-            manager
-                .add_permission_grant(
-                    &nac_owner_copy,
-                    &writer_copy,
+        workers::run_on(
+            node.acp_pool(),
+            workers::Target::LeastLoaded,
+            move || async move {
+                manager
+                    .enable(&nac_owner_copy)
+                    .await
+                    .map_err(crate::Error::NacInit)?;
+                manager
+                    .add_permission_grant(
+                        &nac_owner_copy,
+                        &writer_copy,
+                        acp::NodePermission::DacRelationAdd,
+                    )
+                    .await
+                    .map_err(crate::Error::NacInit)?;
+                manager
+                    .add_permission_grant(
+                        &nac_owner_copy,
+                        &writer_copy,
+                        acp::NodePermission::CollectionGet,
+                    )
+                    .await
+                    .map_err(crate::Error::NacInit)?;
+                // The reader whose view the test checks queries the collection,
+                // which needs `get-collection` as in Go, and reads documents.
+                for permission in [
                     acp::NodePermission::CollectionGet,
-                )
-                .await
-                .map_err(crate::Error::NacInit)?;
-            // The reader whose view the test checks reads documents.
-            manager
-                .add_permission_grant(
-                    &nac_owner_copy,
-                    &Did::new(READER).unwrap(),
                     acp::NodePermission::DocumentRead,
-                )
-                .await
-                .map_err(crate::Error::NacInit)?;
-            Ok(())
-        })
+                ] {
+                    manager
+                        .add_permission_grant(
+                            &nac_owner_copy,
+                            &Did::new(READER).unwrap(),
+                            permission,
+                        )
+                        .await
+                        .map_err(crate::Error::NacInit)?;
+                }
+                Ok::<_, crate::Error>(())
+            },
+        )
         .await
+        .unwrap()
         .unwrap();
         let owner = actor(OWNER);
         let handle = node.runner().begin_txn_as(&owner, false).await.unwrap();
@@ -249,13 +260,20 @@ fn revoking_node_relationship_authority_conflicts_with_pending_grant() {
             .add_dac_actor_relationship(&tx, "Record", &doc, "reader", READER)
             .await
             .unwrap();
-        node.on_acp(move || async move {
-            nac.remove_permission_grant(&nac_owner, &writer, acp::NodePermission::DacRelationAdd)
+        workers::run_on(
+            node.acp_pool(),
+            workers::Target::LeastLoaded,
+            move || async move {
+                nac.remove_permission_grant(
+                    &nac_owner,
+                    &writer,
+                    acp::NodePermission::DacRelationAdd,
+                )
                 .await
-                .map_err(crate::Error::NacInit)?;
-            Ok(())
-        })
+            },
+        )
         .await
+        .unwrap()
         .unwrap();
         assert!(node.runner().commit_txn_as(&owner, &handle).await.is_err());
         assert_eq!(visible(&node).await, 0);
@@ -271,16 +289,21 @@ fn a_transaction_checks_get_collection_as_the_autocommit_route_does() {
         let nac = node.nac_manager().clone();
         let nac_owner = Did::new(NAC_OWNER).unwrap();
         let writer = Did::new(OWNER).unwrap();
-        node.on_acp(move || async move {
-            nac.enable(&nac_owner)
-                .await
-                .map_err(crate::Error::NacInit)?;
-            nac.add_permission_grant(&nac_owner, &writer, acp::NodePermission::DacRelationAdd)
-                .await
-                .map_err(crate::Error::NacInit)?;
-            Ok(())
-        })
+        workers::run_on(
+            node.acp_pool(),
+            workers::Target::LeastLoaded,
+            move || async move {
+                nac.enable(&nac_owner)
+                    .await
+                    .map_err(crate::Error::NacInit)?;
+                nac.add_permission_grant(&nac_owner, &writer, acp::NodePermission::DacRelationAdd)
+                    .await
+                    .map_err(crate::Error::NacInit)?;
+                Ok::<_, crate::Error>(())
+            },
+        )
         .await
+        .unwrap()
         .unwrap();
 
         let owner = actor(OWNER);

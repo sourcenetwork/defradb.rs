@@ -68,6 +68,9 @@ fn sync_tuning(
     if options.max_concurrent_push_tasks > 0 {
         tuning.max_concurrent_push_tasks = options.max_concurrent_push_tasks;
     }
+    if options.max_active_car_serves > 0 {
+        tuning.max_active_car_serves = options.max_active_car_serves;
+    }
     if options.max_doc_sync_request_doc_ids > 0 {
         tuning.max_doc_sync_request_doc_ids = options.max_doc_sync_request_doc_ids;
     }
@@ -81,9 +84,11 @@ fn sync_tuning(
 }
 
 /// The pinc node `options` describe: it binds `listening_addresses` (one
-/// `ip:port`, loopback on a port the OS picks when empty), dials
-/// `peers` once started, runs topics through `pinc_hubs`, and admits the
-/// peers `pinc_allowed_peers` names, or every peer when it names none.
+/// `ip:port`, loopback on a port the OS picks when empty), lists
+/// `pinc_public_addrs` first, dials `peers` once started, runs topics
+/// through `pinc_hubs`, admits the peers `pinc_allowed_peers` names, or
+/// every peer when it names none, and holds at most `pinc_max_connections`
+/// sessions with peers.
 ///
 /// # Safety
 ///
@@ -101,6 +106,14 @@ unsafe fn pinc(
             .map_err(|error| format!("invalid listening address '{}': {}", addr, error))?,
         _ => return Err("a pinc node listens on one address".to_string()),
     };
+    let public_addrs = split_comma_separated(&go_string(options.pinc_public_addrs))
+        .iter()
+        .map(|addr| {
+            addr.trim()
+                .parse()
+                .map_err(|error| format!("invalid pinc_public_addrs address '{addr}': {error}"))
+        })
+        .collect::<Result<Vec<std::net::SocketAddr>, String>>()?;
     let checked = |field: &str, addrs: Vec<String>| {
         addrs
             .into_iter()
@@ -126,12 +139,22 @@ unsafe fn pinc(
         ms if ms > 0 => std::time::Duration::from_millis(ms as u64),
         _ => return Err("p2p_block_sync_timeout_ms must not be negative".to_string()),
     };
+    let max_connections = match options.pinc_max_connections {
+        0 => defra_pinc::PincEndpointConfig::DEFAULT_MAX_CONNECTIONS,
+        max => {
+            defra_pinc::PincEndpointConfig::check_max_connections(max)
+                .map_err(|error| format!("pinc_max_connections: {error}"))?;
+            max
+        }
+    };
     Ok(defra_node::TransportConfig::Pinc(defra_node::PincConfig {
         bind,
+        public_addrs,
         allowlist,
         hubs,
         bootstrap_peers,
         block_sync_timeout,
+        max_connections,
         peer_key: defra_node::PeerKeySource::Store,
         sync: sync_tuning(options, retry_intervals),
         ..Default::default()
@@ -193,6 +216,7 @@ mod tests {
             pinc_hubs: hubs.as_ptr(),
             pinc_allowed_peers: allowed.as_ptr(),
             max_concurrent_dag_fetches: 2,
+            max_active_car_serves: 3,
             ..NodeInitOptions::default()
         })
         .unwrap();
@@ -209,6 +233,7 @@ mod tests {
             _ => panic!("the allowlist was dropped"),
         }
         assert_eq!(config.sync.max_concurrent_dag_fetches, 2);
+        assert_eq!(config.sync.max_active_car_serves, 3);
     }
 
     #[test]
@@ -244,9 +269,36 @@ mod tests {
                 },
                 "pinc_hubs",
             ),
+            (
+                NodeInitOptions {
+                    pinc_public_addrs: multiaddr.as_ptr(),
+                    ..NodeInitOptions::default()
+                },
+                "pinc_public_addrs",
+            ),
         ] {
             let error = pinc_config(&options).unwrap_err();
             assert!(error.contains(field), "{error}");
         }
+    }
+
+    /// 0 keeps pinc's default table; any other count pinc can run is the
+    /// node's, and one it cannot fails the node, naming the field.
+    #[test]
+    #[mantra_macros::req_test("defra.cli.pinc.max_connections")]
+    fn pinc_max_connections_sets_the_connection_limit() {
+        let limit = |pinc_max_connections| {
+            pinc_config(&NodeInitOptions {
+                pinc_max_connections,
+                ..NodeInitOptions::default()
+            })
+        };
+        assert_eq!(limit(0).unwrap().max_connections, 64);
+        assert_eq!(limit(2).unwrap().max_connections, 2);
+        assert_eq!(limit(65_536).unwrap().max_connections, 65_536);
+        assert_eq!(
+            limit(65_537).map(|config| config.max_connections),
+            Err("pinc_max_connections: the pinc connection limit must be between 1 and 65536, not 65537".to_string())
+        );
     }
 }

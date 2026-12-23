@@ -11,7 +11,8 @@ use identity::{Identity, RawIdentity};
 use crate::acp::{defra_identity_new_from_bearer_token, defra_node_set_identity};
 use crate::identities::{defra_identity_did, defra_identity_free, defra_node_identity};
 use crate::test_support::{
-    close, cstr, node, ok, ok_json, register_remote_bytes, register_remote_hex, text,
+    add_collection, close, cstr, node, ok, ok_json, query_as, register_remote_bytes,
+    register_remote_hex, text,
 };
 use crate::types::{defra_new_identity_result_free, DefraNewIdentityResult};
 
@@ -380,6 +381,64 @@ fn a_bearer_token_identity_acts_for_its_did_through_the_token() {
         crate::request::Request::resolve(node, identity).is_err(),
         "a freed handle presents nothing"
     );
+    close(node);
+}
+
+/// A bearer identity's requests carry its token's `exp`: one made after the
+/// token expired is refused before it runs, as an HTTP request is.
+#[test]
+#[mantra_macros::req_test("defra.auth.expiry")]
+fn a_bearer_token_identity_is_refused_once_its_token_expires() {
+    let device = RawIdentity::from_ed25519(crypto::generate_ed25519().unwrap()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token_expiring_at = |exp: u64| {
+        let claims = serde_json::json!({
+            "sub": device.pub_key().to_hex_string(),
+            "iss": device.did().unwrap().to_string(),
+            "exp": exp,
+            "nbf": now - 600,
+            "iat": now - 600,
+            "aud": ["ffi.example"],
+            "key_type": "ed25519",
+        });
+        cstr(&String::from_utf8(identity::sign_claims(&device, &claims).unwrap()).unwrap())
+    };
+    let did = cstr(device.did().unwrap().as_str());
+    let node = node();
+    add_collection(node, "type Users { name: String }");
+
+    let live_token = token_expiring_at(now + 300);
+    let live = registered(unsafe {
+        defra_identity_new_from_bearer_token(did.as_ptr(), live_token.as_ptr())
+    });
+    let answer = query_as(node, "query { Users { name } }", live);
+    assert_eq!(answer["data"]["Users"], serde_json::json!([]), "{answer}");
+
+    let expired_token = token_expiring_at(now - 10);
+    let expired = registered(unsafe {
+        defra_identity_new_from_bearer_token(did.as_ptr(), expired_token.as_ptr())
+    });
+    let request = cstr("query { Users { name } }");
+    let (_, answer) = crate::test_support::take(unsafe {
+        crate::query::defra_query_execute(
+            node,
+            request.as_ptr(),
+            expired,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    });
+    let answer = answer.unwrap_or_else(|error| error);
+    assert!(
+        answer.contains("request authorization expired before dispatch"),
+        "{answer}"
+    );
+
+    defra_identity_free(live);
+    defra_identity_free(expired);
     close(node);
 }
 

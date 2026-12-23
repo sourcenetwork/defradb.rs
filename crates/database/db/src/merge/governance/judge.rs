@@ -1,9 +1,9 @@
+use blockstore::Blockstore as _;
 use cid::Cid;
 use defra_core::block::{Block, CompositeDeltaPayload, CrdtDelta, IMMUTABLE_LINK_NAME};
 use defra_core::merge::{BlockMetadata, MergeBlock, MergeOutcome};
 use document::NormalValue;
 use schema::CollectionVersion;
-use storage::corekv::Store;
 
 use super::awaited::{is_immutable_scalar_field, Awaited, Deferral, WaitKey};
 use super::validator::MergeCandidate;
@@ -29,11 +29,17 @@ pub(crate) enum Judgement {
     },
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+/// The keys of the blocks `block` links: a composite waiting on one of them
+/// is released once `block` merges.
+pub(crate) fn block_link_keys(block: &Block) -> impl Iterator<Item = WaitKey> + '_ {
+    block
+        .links
+        .iter()
+        .flatten()
+        .map(|link| WaitKey::Block(link.link))
+}
+
+impl DbMergeHandler {
     pub(crate) fn is_governed(&self, collection: &CollectionVersion) -> bool {
         self.db
             .merge_governance()
@@ -143,6 +149,14 @@ where
         if self.deferred.awaits_documents() {
             keys.push(WaitKey::Document(document::DocID::new_v0(*cid).to_string()));
         }
+        if self.deferred.awaits_blocks() {
+            match self.linked_block_keys(cid, block).await {
+                Ok(blocks) => keys.extend(blocks),
+                Err(error) => {
+                    tracing::debug!(%cid, %error, "Merged composite's linked blocks unreadable for re-drive")
+                }
+            }
+        }
         if self.deferred.awaits_fields() {
             match self.immutable_field_keys(cid, block).await {
                 Ok(fields) => keys.extend(fields),
@@ -151,6 +165,52 @@ where
                 }
             }
         }
+        self.deferred.release(keys);
+    }
+
+    async fn linked_block_keys(
+        &self,
+        cid: &Cid,
+        block: Option<&Block>,
+    ) -> Result<Vec<WaitKey>, MergeError> {
+        let loaded;
+        let block = match block {
+            Some(block) => block,
+            None => {
+                let Some(data) = self
+                    .blockstore
+                    .get(cid)
+                    .await
+                    .map_err(|error| MergeError::Storage(error.to_string()))?
+                else {
+                    return Ok(Vec::new());
+                };
+                loaded = Block::from_dag_cbor(&data)
+                    .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
+                &loaded
+            }
+        };
+        Ok(block_link_keys(block).collect())
+    }
+
+    /// Release composites waiting on a collection version that was just
+    /// activated locally (e.g. a peer's future-generation chunks).
+    pub(crate) fn release_collection_version(&self, version_id: &str) {
+        self.deferred
+            .release(vec![WaitKey::CollectionVersion(version_id.to_owned())]);
+    }
+
+    /// [`Self::release_merged_composite`] with the linked-block and immutable
+    /// keys already computed from the bytes the merge judged: after a commit,
+    /// a read that fails would silently drop the wake-up a waiting composite
+    /// needs.
+    pub(crate) fn release_merged_composite_keys(&self, cid: &Cid, merged_keys: Vec<WaitKey>) {
+        self.deferred.forget(cid);
+        let mut keys = vec![WaitKey::Composite(*cid)];
+        if self.deferred.awaits_documents() {
+            keys.push(WaitKey::Document(document::DocID::new_v0(*cid).to_string()));
+        }
+        keys.extend(merged_keys);
         self.deferred.release(keys);
     }
 
@@ -164,8 +224,7 @@ where
             Some(block) => block,
             None => {
                 let Some(data) = self
-                    .blockstore
-                    .get(cid)
+                    .cached_block_bytes(cid)
                     .await
                     .map_err(|error| MergeError::Storage(error.to_string()))?
                 else {
@@ -192,9 +251,10 @@ where
             if !is_immutable_block && !is_immutable_scalar_field(schema, &link.name) {
                 continue;
             }
+            // A collection walk that judged this field hands its bytes on, so
+            // a second read cannot drop the wake-up a commit owes.
             let Some(data) = self
-                .blockstore
-                .get(&link.link)
+                .cached_block_bytes(&link.link)
                 .await
                 .map_err(|error| MergeError::Storage(error.to_string()))?
             else {
@@ -219,7 +279,8 @@ where
                 if data.is_empty() {
                     continue;
                 }
-                let Ok(value) = ciborium::from_reader::<NormalValue, _>(data.as_slice()) else {
+                let Ok(value) = ciborium::from_reader::<NormalValue, _>(&mut data.as_slice())
+                else {
                     continue;
                 };
                 keys.push(
@@ -325,7 +386,7 @@ where
             if !visited.insert(ancestor) {
                 continue;
             }
-            let data = match self.blockstore.get(&ancestor).await {
+            let data = match self.cached_block_bytes(&ancestor).await {
                 Ok(Some(data)) => data,
                 Ok(None) => return Ok(Some(ancestor)),
                 Err(error) => return Err(MergeError::Storage(error.to_string())),
