@@ -44,10 +44,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // definition's scope and the view's own state (truncated, OnDemand), and every
         // send, replay and admission path checks it as it runs.
         family: "View switch and sync eligibility (#3647 stage 2)",
-        name: "INV_NoSendIneligible / INV_FlowNeedsBoth / INV_SubscribedIffEligible / INV_MarkersKept / INV_LogOnce / INV_SentStays / INV_MaintainerTakesNothing: no node sends, replays or admits a version of a view ineligible on it at that moment, by policy, by a scope that is not Single, or because it is truncated, OnDemand or still building after either (its own build's full pull aside), refusal runs in both directions, a view eligible again resubscribes, an ineligible sender keeps its retry markers, the node logs once, what was sent stays, and until admission on maintaining nodes is built a node that maintains the view takes no other node's versions",
+        name: "INV_NoSendIneligible / INV_FlowNeedsBoth / INV_SubscribedIffEligible / INV_MarkersKept / INV_LogOnce / INV_SentStays / INV_MaintainerTakesNothing / INV_OnlyMaintainersWrite / INV_ViewOnlyTakes / INV_NoNonSingleGeneration: no node sends, replays or admits a version of a view ineligible on it at that moment, by policy, by a scope that is not Single, or because it is truncated, OnDemand or still building after either (its own build's full pull aside), refusal runs in both directions, a view eligible again resubscribes, an ineligible sender keeps its retry markers, the node logs once, what was sent stays, and until admission on maintaining nodes is built a node that maintains the view takes no other node's versions, while only a maintaining node writes and a view-only peer still takes what its eligibility allows; and nothing of a generation whose definition is not Single is sent or taken, even while an activated Single definition builds",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/receive_gate.rs ArrivalRefusal; crates/surfaces/p2p-adapter/src/peer.rs add_p2p_collections, add_replicator; crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version",
-        model_ref: "MC_ViewEligibility_{Green,Green_Disagree,Red_AtSubscribe,Red_SenderOnly,Red_DirectOnly,Red_LogEvery,Red_Purge,Red_NoResume,Red_DropMarkers,Green_Gate,Red_GateNotSent,Red_GateNotTaken,Red_GateOpensEarly,Green_Scope,Red_ScopeIgnored,Green_ViewOnlyFirst,Red_MaintainerTakes}.cfg",
+        model_ref: "MC_ViewEligibility_{Green,Green_Disagree,Red_AtSubscribe,Red_SenderOnly,Red_DirectOnly,Red_LogEvery,Red_Purge,Red_NoResume,Red_DropMarkers,Green_Gate,Red_GateNotSent,Red_GateNotTaken,Red_GateOpensEarly,Green_Scope,Red_ScopeIgnored,Green_ViewOnlyFirst,Green_ViewOnlyActivate,Red_MaintainerTakes,Red_ViewOnlyWrites,Red_ViewOnlyHeld,Red_ActiveScopeOnly}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
@@ -55,10 +55,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // A node that gains the collections a view reads moves from view-only
         // to maintaining at its next refresh, losing no source write.
         family: "View switch and sync eligibility (#3647 stage 2)",
-        name: "INV_NoLostWrite / INV_RefreshMaintains / PROP_BecomesMaintainer: a build keeps the role it started with, a refresh replaces a running pull once the node holds every source, a write validates its read of h/vg/, so no maintained generation misses a write and a refresh called after the collection was added returns from a rebuild",
+        name: "INV_NoLostWrite / INV_RefreshMaintains / PROP_BecomesMaintainer / INV_MaintainedTakesNoPeer / INV_RefuseOnlyIfNoneTakes: a build keeps the role it started with, a refresh replaces a running pull once the node holds every source, a write validates its read of h/vg/, so no maintained generation misses a write and a refresh called after the collection was added returns from a rebuild; the receiving generation's role decides admission, so a push lands in no maintained generation and is refused with ViewMaintainedHere only when no live generation is view-only",
         axis: Tla,
         anchor: "crates/database/db/src/view/ops.rs DB::refresh_views; crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version",
-        model_ref: "MC_ViewRoleChange_{Green,Green_Writes,Red_JoinAny,Red_RoleAtSwitch,Red_WriteNoCheck}.cfg",
+        model_ref: "MC_ViewRoleChange_{Green,Green_Writes,Green_Pushes,Red_JoinAny,Red_RoleAtSwitch,Red_WriteNoCheck,Red_PushNodeFlag,Red_PushAllGens}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
