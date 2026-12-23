@@ -7,10 +7,7 @@ use thiserror::Error;
 pub enum ReadAccessError {
     /// A strict access check failed because the backend could not produce an answer.
     #[error("access check unavailable: {message}")]
-    Unavailable {
-        retryable: bool,
-        message: String,
-    },
+    Unavailable { retryable: bool, message: String },
 
     /// A remote/external backend needs a prepared input fetched off the database worker
     /// before this attempt can complete.

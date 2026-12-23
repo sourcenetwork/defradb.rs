@@ -202,7 +202,9 @@ impl ReadAccessSession for AllowAllSession {
         out_mask: &mut [u64],
     ) -> ReadAccessResult<()> {
         if out_mask.len() < words_for(candidates.len()) {
-            return Err(ReadAccessError::Internal("access mask buffer too small".into()));
+            return Err(ReadAccessError::Internal(
+                "access mask buffer too small".into(),
+            ));
         }
         set_all_bits(out_mask, candidates.len());
         Ok(())
@@ -230,7 +232,9 @@ impl ReadAccessSession for DenyAllSession {
         out_mask: &mut [u64],
     ) -> ReadAccessResult<()> {
         if out_mask.len() < words_for(candidates.len()) {
-            return Err(ReadAccessError::Internal("access mask buffer too small".into()));
+            return Err(ReadAccessError::Internal(
+                "access mask buffer too small".into(),
+            ));
         }
         clear_mask(out_mask, candidates.len());
         Ok(())

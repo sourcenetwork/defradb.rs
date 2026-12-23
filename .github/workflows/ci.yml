@@ -110,7 +110,7 @@ jobs:
             // with -p, with the optional ones its feature flags switch on. A test
             // derives the same lists and fails when one drifts.
             const featureChecked = [
-              'crates/building-blocks/car', 'crates/building-blocks/chunk-split', 'crates/building-blocks/crdt',
+              'crates/building-blocks/acp-contract', 'crates/building-blocks/car', 'crates/building-blocks/chunk-split', 'crates/building-blocks/crdt',
               'crates/building-blocks/document', 'crates/building-blocks/identity',
               'crates/building-blocks/inputs', 'crates/building-blocks/net', 'crates/building-blocks/orbis',
               'crates/building-blocks/telemetry', 'crates/building-blocks/zanzibar', 'crates/database/db',
@@ -126,7 +126,7 @@ jobs:
               'crates/surfaces/p2p-adapter', 'vendor/pinc',
             ];
             const featureTested = [
-              'crates/building-blocks/car', 'crates/building-blocks/chunk-split', 'crates/building-blocks/crdt',
+              'crates/building-blocks/acp-contract', 'crates/building-blocks/car', 'crates/building-blocks/chunk-split', 'crates/building-blocks/crdt',
               'crates/building-blocks/document', 'crates/building-blocks/identity',
               'crates/building-blocks/inputs', 'crates/building-blocks/net', 'crates/building-blocks/telemetry',
               'crates/building-blocks/zanzibar', 'crates/database/db', 'crates/database/kms',
@@ -142,7 +142,7 @@ jobs:
               'crates/surfaces/p2p-adapter', 'vendor/pinc',
             ];
             const wasmBuilt = [
-              'crates/building-blocks/car', 'crates/building-blocks/chunk-split', 'crates/building-blocks/crdt',
+              'crates/building-blocks/acp-contract', 'crates/building-blocks/car', 'crates/building-blocks/chunk-split', 'crates/building-blocks/crdt',
               'crates/building-blocks/document', 'crates/building-blocks/identity',
               'crates/building-blocks/inputs', 'crates/building-blocks/telemetry',
               'crates/building-blocks/zanzibar', 'crates/database/db', 'crates/database/kms',

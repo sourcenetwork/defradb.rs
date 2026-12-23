@@ -152,10 +152,9 @@ impl QueryRunner {
                             self.acp_registration_projection.clone(),
                             self.retry_inputs.clone(),
                         );
-                        if let Some(val) = crate::sagax_bridge::exec::execute_lowered(
-                            &lowered, fetcher, access,
-                        )
-                        .await?
+                        if let Some(val) =
+                            crate::sagax_bridge::exec::execute_lowered(&lowered, fetcher, access)
+                                .await?
                         {
                             sagax.count_answered();
                             return Ok(val);

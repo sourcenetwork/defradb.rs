@@ -691,10 +691,8 @@ async fn run_prepared_stream(
                                 && !resolved_doc_ids.is_empty()
                                 && late_doc_id_cache.len() < MAX_LATE_DOC_ID_CACHE
                             {
-                                for (i, (&sid, doc_opt)) in short_id_buf
-                                    .iter()
-                                    .zip(resolved_doc_ids.into_iter())
-                                    .enumerate()
+                                for (i, (&sid, doc_opt)) in
+                                    short_id_buf.iter().zip(resolved_doc_ids).enumerate()
                                 {
                                     if acp::get_bit(&access_mask_buf, i) {
                                         if let Some(doc_id) = doc_opt {
@@ -706,8 +704,7 @@ async fn run_prepared_stream(
                                     }
                                 }
                             }
-                            next_step =
-                                step_run_with_access_mask(&mut run, &access_mask_buf, sink);
+                            next_step = step_run_with_access_mask(&mut run, &access_mask_buf, sink);
                         }
                         Err(err) => {
                             next_step = Err(err);

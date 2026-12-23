@@ -59,12 +59,7 @@ fn dave() -> Did {
     Did::new("did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH").unwrap()
 }
 
-async fn setup_policied_db() -> (
-    Arc<DB>,
-    Arc<ZanzibarDocumentACP>,
-    String,
-    CollectionVersion,
-) {
+async fn setup_policied_db() -> (Arc<DB>, Arc<ZanzibarDocumentACP>, String, CollectionVersion) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
     let zanzibar = Arc::new(PersistentZanzibarStore::from_store(store));
@@ -490,9 +485,17 @@ fn sagax_acp_explicit_txn_visibility_parity() {
         assert_eq!(res_before.data.unwrap(), serde_json::json!({ "User": [] }));
 
         // Grant Bob reader OUTSIDE the read-only transaction.
-        acp.add_actor_relationship(&alice(), &bob(), &policy_id, "users", &doc_id, "reader", &[])
-            .await
-            .unwrap();
+        acp.add_actor_relationship(
+            &alice(),
+            &bob(),
+            &policy_id,
+            "users",
+            &doc_id,
+            "reader",
+            &[],
+        )
+        .await
+        .unwrap();
 
         // Inside the SAME read-only transaction snapshot, Bob STILL sees [] (MVCC snapshot isolation!).
         let mut req_same_snap = QueryRequest::new(q);
@@ -632,9 +635,15 @@ fn sagax_acp_scale_benchmark() {
             .unwrap();
             let created = mutator.create("User", doc).await.unwrap();
             let owner = if i % 2 == 0 { alice() } else { bob() };
-            acp.register_doc_object(&owner, &policy_id, "users", &created.doc_id.to_string(), &[])
-                .await
-                .unwrap();
+            acp.register_doc_object(
+                &owner,
+                &policy_id,
+                "users",
+                &created.doc_id.to_string(),
+                &[],
+            )
+            .await
+            .unwrap();
         }
         eprintln!(
             "Seeded {total_docs} policied docs in {:.2}s",

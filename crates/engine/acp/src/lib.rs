@@ -72,6 +72,11 @@ mod target_subject;
 mod validation;
 pub mod zanzibar;
 
+pub use acp_contract::{
+    clear_mask, get_bit, set_all_bits, set_bit, words_for, AccessCandidate, AccessPlan,
+    AllowAllSession, DenseShortIdMask, DenyAllSession, DocumentPermission, Identity,
+    ReadAccessError, ReadAccessResult, ReadAccessScope, ReadAccessSession, ShortIdMask,
+};
 pub use auth_error::normalize_auth_error;
 pub use commit_registrations::{CommitRegistration, CommitRegistrations};
 pub use create_decision::{authorize_create, authorize_create_through, CreateCheck};
@@ -87,11 +92,6 @@ pub use external::{
     drain_owed_changes, drain_owed_changes_with_backoff, ExternalDocumentAcp, OweAgain, OwedScope,
     OwedSettlement, RedriveReport, VoidedEffect, MAX_CHANGES_PER_REQUEST, MAX_FAILED_SUBMISSIONS,
     MAX_SCOPED_PASS_OBJECTS, OBSERVATION_PATIENCE,
-};
-pub use acp_contract::{
-    clear_mask, get_bit, set_all_bits, set_bit, words_for, AccessCandidate, AccessPlan,
-    AllowAllSession, DenseShortIdMask, DenyAllSession, DocumentPermission, Identity,
-    ReadAccessError, ReadAccessResult, ReadAccessScope, ReadAccessSession, ShortIdMask,
 };
 pub use local::{LocalDocumentACP, MemoryAcpStore};
 pub use object_registration::{

@@ -221,8 +221,8 @@ proptest = "1.11.0"
 criterion = { version = "0.8", features = ["async"] }
 
 # Query acceleration engine
-sagax = { git = "https://github.com/sourcenetwork/sagax", rev = "c3c8d9c92da28b08a968a0777c8f91b85c522eef", default-features = false }
-sagax-jit = { git = "https://github.com/sourcenetwork/sagax", rev = "c3c8d9c92da28b08a968a0777c8f91b85c522eef", default-features = false }
+sagax = { git = "https://github.com/sourcenetwork/sagax", rev = "b4f27f769d990b5ad01c80522eb5d188f0d5fa19", default-features = false }
+sagax-jit = { git = "https://github.com/sourcenetwork/sagax", rev = "b4f27f769d990b5ad01c80522eb5d188f0d5fa19", default-features = false }
 
 # Synchronization (non-poisoning locks)
 
