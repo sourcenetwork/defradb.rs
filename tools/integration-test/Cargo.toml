@@ -40,6 +40,8 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["http"
 defra-pinc = { path = "../../crates/database/pinc", features = ["testing"] }
 # PushCommit's pinc peer sends PushLog requests over the production transport.
 p2p = { path = "../../crates/database/p2p" }
+# ManagePeerCollections names the operations a node relays to the one it manages.
+defra-p2p-adapter = { path = "../../crates/surfaces/p2p-adapter", default-features = false }
 pinc-crypto = { workspace = true }
 async-trait = { workspace = true }
 events = { path = "../../crates/foundation/events" }
@@ -68,6 +70,8 @@ bytes.workspace = true
 tempfile = "3.17"
 thiserror.workspace = true
 workers = { path = "../../crates/foundation/workers" }
+# The background-failure counter a failed DiskANN merge bumps.
+telemetry = { path = "../../crates/building-blocks/telemetry" }
 testo = { git = "https://github.com/sourcenetwork/testo.rs", rev = "dc53fa515d5c39511845407dcd42a7650c07f66c" }
 kovan.workspace = true
 kovan-channel.workspace = true

@@ -342,7 +342,11 @@ impl DbMergeHandler {
             collection.write_indexes(),
             collection.crdts(),
         )
-        .map(|manager| manager.with_drains(Some(&self.db.owed.requests)))
+        .map(|manager| {
+            manager
+                .over_collection(collection)
+                .with_drains(Some(&self.db.owed.requests))
+        })
         .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
         let target = ChunkCollection::new(
             collection.clone(),
@@ -605,11 +609,15 @@ impl DbMergeHandler {
                 MergeError::MergeFailed(format!("late chunk block build: {error}"))
             }
         })?;
-        insert_computed_blocks(&blockstore_view, headstore, &built, None)
-            .await
-            .map_err(|error| {
-                MergeError::MergeFailed(format!("late chunk block insert: {error}"))
-            })?;
+        insert_computed_blocks(
+            &blockstore_view,
+            headstore,
+            &built,
+            None,
+            Some(&self.db.owed.requests),
+        )
+        .await
+        .map_err(|error| MergeError::MergeFailed(format!("late chunk block insert: {error}")))?;
 
         let mut built_block = built.block_result;
         built_block.doc_id = active_doc_id;

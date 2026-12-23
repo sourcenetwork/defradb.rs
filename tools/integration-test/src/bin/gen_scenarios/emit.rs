@@ -21,6 +21,8 @@ fn is_empty_object(value: &Value) -> bool {
 #[derive(Default)]
 pub struct Used {
     ops: BTreeSet<String>,
+    /// The shared actions the generated file names through `actions`.
+    held_change: bool,
     shared: BTreeSet<&'static str>,
     text: bool,
     common: bool,
@@ -45,7 +47,7 @@ const SHARED: &[(&str, &str)] = &[
 ];
 
 /// Flags that are plain booleans, left out of the arguments when false.
-const PLAIN_FLAGS: &[&str] = &["async"];
+const PLAIN_FLAGS: &[&str] = &["async", "explicitReplayCapabilities"];
 
 /// Fields whose value is arbitrary JSON, and those that are a list of it.
 const JSON_FIELDS: &[&str] = &["document", "variables", "resultTypes"];
@@ -131,7 +133,40 @@ fn enum_variant(key: &str, v: &Value) -> String {
     format!("{ty}::{variant}")
 }
 
-/// A struct literal for a shared type, and for the types nested in it.
+/// `replicator.holdChange`'s `change` as the `HeldChange` variant it names.
+/// The corpus spells the variant lower-case; the enum's variants are
+/// capitalised and `HeldChange` itself is re-exported from `actions`.
+fn held_change(v: &Value) -> String {
+    match v.as_str().unwrap_or_default() {
+        "remove" => "HeldChange::Remove".to_owned(),
+        _ => "HeldChange::Add".to_owned(),
+    }
+}
+
+/// A `replicator.whileChangeHeld` step's `actions`, which the corpus writes as
+/// child steps, emitted as the typed `Actions` they are so the generated test
+/// compiles: the wrapper holds `Vec<Actions>`, not JSON values.
+fn nested_actions(steps: &Value, used: &mut Used, indent: usize) -> String {
+    let children: Vec<WireStep> = steps
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|step| {
+            serde_json::from_value(step.clone())
+                .unwrap_or_else(|e| panic!("replicator.whileChangeHeld child {step}: {e}"))
+        })
+        .collect();
+    if children.is_empty() {
+        return "vec![]".to_owned();
+    }
+    let pad = " ".repeat(indent + 4);
+    let entries: Vec<String> = children
+        .iter()
+        .map(|step| format!("{pad}{},\n", step_text(step, used, 0)))
+        .collect();
+    format!("vec![\n{}{}]", entries.concat(), " ".repeat(indent))
+}
+
 fn shared_literal(ty: &str, v: &Value, used: &mut Used, indent: usize) -> String {
     let Some(map) = v.as_object() else {
         return literal::json(v, false, indent);
@@ -339,7 +374,28 @@ fn arg_field(
     used: &mut Used,
     indent: usize,
 ) -> String {
-    let text = field(key, v, plain, used, indent);
+    let text = match (ty, key) {
+        ("HoldReplicatorChange", "change") => {
+            used.held_change = true;
+            format!("change: {}", held_change(v))
+        }
+        ("WhileReplicatorChangeHeld", "actions") => {
+            format!("actions: {}", nested_actions(v, used, indent))
+        }
+        ("AbandonReplicatorRemoval", "removal") => {
+            let removal =
+                serde_json::from_value::<integration_test::actions::DeleteReplicator>(v.clone())
+                    .expect("typed replicator removal");
+            let step = integration_test::actions::Actions::DeleteReplicator(removal)
+                .wires()
+                .remove(0);
+            let rendered = step_text(&step, used, indent / 4);
+            let typed = rendered.strip_suffix(".into()").expect("action conversion");
+            format!("removal: {}", typed.trim())
+        }
+        ("DeleteReplicator", "collections") => field(key, v, true, used, indent),
+        _ => field(key, v, plain, used, indent),
+    };
     let name = snake(key);
     let renamed = rust_field(ty, key);
     match name == renamed {
@@ -576,6 +632,9 @@ pub fn file_header(
     if used.parallel {
         ops.push("Parallel");
     }
+    if used.held_change {
+        ops.push("HeldChange");
+    }
     if used.chunked {
         ops.push("Actions");
     }
@@ -641,7 +700,116 @@ pub fn function_name(loaded: &Loaded) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::{shared_literal, Used};
+    use super::{shared_literal, step_text, Used};
+
+    /// The held-change wrapper's `change` is an enum, not a string: emitted as
+    /// the corpus spelling it would not compile.
+    #[test]
+    fn a_held_change_emits_the_enum_variant_it_names() {
+        for (change, variant) in [("remove", "Remove"), ("add", "Add")] {
+            let step = serde_json::from_value(json!({
+                "op": "replicator.holdChange",
+                "args": { "change": change, "node": "db0" }
+            }))
+            .unwrap();
+            let mut used = Used::default();
+            let emitted = step_text(&step, &mut used, 0);
+            assert!(emitted.contains("HoldReplicatorChange {"), "{emitted}");
+            assert!(
+                emitted.contains(&format!("change: HeldChange::{variant},")),
+                "{emitted}"
+            );
+            assert!(used.held_change);
+        }
+    }
+
+    /// `whileChangeHeld` holds `Vec<Actions>`, so the children the exporter
+    /// writes are emitted as the typed actions they are, captures included.
+    #[test]
+    fn held_change_children_are_emitted_as_typed_actions() {
+        use integration_test::actions::{Actions, DeleteReplicator, WhileReplicatorChangeHeld};
+        use integration_test::scenario::Common;
+
+        let remove = DeleteReplicator {
+            target: "db1".into(),
+            common: Common {
+                node: Some("db0".into()),
+                capture: [("held".to_owned(), "/peerID".to_owned())].into(),
+                ..Common::default()
+            },
+            ..DeleteReplicator::default()
+        };
+        let held = Actions::WhileReplicatorChangeHeld(WhileReplicatorChangeHeld {
+            actions: vec![Actions::DeleteReplicator(remove)],
+            common: Common {
+                node: Some("db0".into()),
+                ..Common::default()
+            },
+            ..WhileReplicatorChangeHeld::default()
+        });
+        let step = held.wires().remove(0);
+        integration_test::export::check_typed(&step).unwrap();
+
+        let mut used = Used::default();
+        let emitted = step_text(&step, &mut used, 0);
+
+        assert!(emitted.contains("WhileReplicatorChangeHeld {"), "{emitted}");
+        assert!(emitted.contains("actions: vec![\n"), "{emitted}");
+        assert!(emitted.contains("DeleteReplicator {"), "{emitted}");
+        assert!(emitted.contains("target: \"db1\".into(),"), "{emitted}");
+        assert!(emitted.contains("captures(["), "{emitted}");
+        assert!(used.ops.contains("DeleteReplicator"), "{:?}", used.ops);
+        assert!(used.captures);
+    }
+
+    #[test]
+    fn an_exported_abandoned_removal_emits_a_typed_removal() {
+        use integration_test::actions::{AbandonReplicatorRemoval, Actions, DeleteReplicator};
+        use integration_test::scenario::{captures, Common};
+        let action = Actions::AbandonReplicatorRemoval(AbandonReplicatorRemoval {
+            removal: DeleteReplicator {
+                target: "db1".into(),
+                collections: vec!["Users".into()],
+                common: Common {
+                    capture: captures([("removed", "/peerID")]),
+                    node: Some("db0".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let step = action.wires().remove(0);
+        let restored = integration_test::export::action_from_wire(&step).expect("round trip");
+        assert_eq!(restored, action);
+        let mut used = Used::default();
+        let emitted = step_text(&step, &mut used, 0);
+        assert!(emitted.contains("removal: "), "{emitted}");
+        assert!(emitted.contains("DeleteReplicator {"), "{emitted}");
+        assert!(emitted.contains("target: \"db1\".into()"), "{emitted}");
+        assert!(
+            emitted.contains("collections: vec![\"Users\".into()]"),
+            "{emitted}"
+        );
+        assert!(emitted.contains("captures(["), "{emitted}");
+        assert!(used.ops.contains("DeleteReplicator"));
+    }
+
+    /// `explicitReplayCapabilities` is a plain `bool`, written bare when set.
+    #[test]
+    fn explicit_replay_capabilities_is_a_plain_flag() {
+        let step = serde_json::from_value(json!({
+            "op": "replicator.add",
+            "args": { "target": "db1", "explicitReplayCapabilities": true }
+        }))
+        .unwrap();
+        let emitted = step_text(&step, &mut Used::default(), 0);
+        assert!(
+            emitted.contains("explicit_replay_capabilities: true,"),
+            "{emitted}"
+        );
+        assert!(!emitted.contains("Some(true)"), "{emitted}");
+    }
 
     #[test]
     fn fulltext_configuration_emits_optional_json() {

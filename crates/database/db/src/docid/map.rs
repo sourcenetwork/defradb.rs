@@ -309,8 +309,8 @@ pub async fn peek_doc_short_id(
         .and_then(|doc_ref| short_id_in(doc_ref, collection_short_id)))
 }
 
-/// Register an additional public DocID for an existing document (backup
-/// import aliasing): the alias resolves through `/d/p` and is enumerable
+/// Register an additional public DocID for an existing document, such as one
+/// a migration renamed: the alias resolves through `/d/p` and is enumerable
 /// via `/d/r`, without replacing the document's primary `/d/s` entry.
 pub async fn set_doc_id_alias(
     systemstore: &NamespaceView,

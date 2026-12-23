@@ -162,3 +162,57 @@ fn concurrent_shutdown_callers_wait_for_teardown_completion() -> Result<()> {
         })
         .unwrap()
 }
+
+/// A node whose teardown fails reports that failure to every `shutdown` caller, not just the
+/// first (#4109).
+#[test]
+fn a_teardown_failure_reaches_a_concurrent_and_a_later_shutdown_caller() -> Result<()> {
+    edge::testing::edge()
+        .block_on(async {
+            let dir = tempfile::tempdir()?;
+            let fault = Arc::new(storage::testing::FaultEnv::default());
+            let mut options = storage::RegolithStoreOptions::default();
+            options.engine = options.engine.env(fault.clone());
+            let node = Arc::new(
+                NodeBuilder::default()
+                    .data_path(dir.path())
+                    .with_regolith_options(options)
+                    .build()
+                    .await?,
+            );
+            fault.arm(storage::testing::Fault::Io);
+
+            let callers: Vec<_> = (0..2)
+                .map(|_| {
+                    let node = Arc::clone(&node);
+                    edge::testing::edge().spawn(async move { node.shutdown().await })
+                })
+                .collect();
+            let mut failures = Vec::new();
+            for caller in callers {
+                let result = caller.await.expect("shutdown task should not panic");
+                failures.push(
+                    result
+                        .expect_err("a failed teardown must fail every shutdown caller")
+                        .to_string(),
+                );
+            }
+            let later = node
+                .shutdown()
+                .await
+                .expect_err("a later shutdown caller must see the teardown failure")
+                .to_string();
+            failures.push(later);
+            assert!(
+                !failures[0].is_empty(),
+                "the teardown failure has no message"
+            );
+            assert!(
+                failures.iter().all(|failure| failure == &failures[0]),
+                "shutdown callers saw different failures: {failures:?}"
+            );
+            fault.disarm();
+            Ok(())
+        })
+        .unwrap()
+}
