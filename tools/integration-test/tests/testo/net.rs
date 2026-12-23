@@ -119,6 +119,7 @@ mod sync {
     mod exact_fetch;
     mod fetch_slots;
     mod missing_link_walks;
+    mod remerge_collection;
     mod branchable_collection {
         mod complex_network;
         mod simple;
