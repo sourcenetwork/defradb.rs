@@ -416,6 +416,9 @@ impl PincP2PAdapter {
 #[async_trait]
 impl P2POperations for PincP2PAdapter {
     fn bind_request(&self, context: &defra_core::RequestContext) -> Option<Arc<dyn P2POperations>> {
+        if context.node_acp_required() && self.nac_checker.is_none() {
+            return None;
+        }
         Some(Arc::new(Self {
             transport: self.transport.clone(),
             sync_coordinator: self.sync_coordinator.clone(),
