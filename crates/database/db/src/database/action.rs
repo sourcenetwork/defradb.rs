@@ -497,7 +497,10 @@ pub(crate) async fn fail_unregistered_build_record(
         return Ok(());
     }
     for (subject, status) in refresh_records(systemstore, collection_id).await? {
-        if subject.is_empty() || status != Some(ActionStatus::IN_PROGRESS) {
+        if subject.is_empty()
+            || status != Some(ActionStatus::IN_PROGRESS)
+            || is_switch_record(systemstore, collection_id, &subject).await?
+        {
             continue;
         }
         stage_action_failure(
@@ -528,10 +531,29 @@ pub(crate) async fn has_unstarted_build_record(
     {
         return Ok(false);
     }
-    Ok(refresh_records(systemstore, collection_id)
-        .await?
-        .iter()
-        .any(|(subject, status)| !subject.is_empty() && *status == Some(ActionStatus::IN_PROGRESS)))
+    for (subject, status) in refresh_records(systemstore, collection_id).await? {
+        if !subject.is_empty()
+            && status == Some(ActionStatus::IN_PROGRESS)
+            && !is_switch_record(systemstore, collection_id, &subject).await?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the refresh record of `collection_id` for `subject` is a view-only
+/// peer's switch, which carries its `Pending` count where a rebuild's record
+/// carries none (`defra.view.sync.view_only.switch_status`). A switch's
+/// record is its switch's to settle, and a switch is resumed at a restart
+/// through the generation record it names as building.
+async fn is_switch_record(
+    systemstore: &datastore::NamespaceView,
+    collection_id: &str,
+    subject: &str,
+) -> Result<bool> {
+    let progress = ActionProgressKey::new(collection_id, Action::REFRESH_DATASTORE, subject);
+    Ok(systemstore.get(&progress.bytes()).await?.is_some())
 }
 
 /// Start the durable action in the transaction that defines its work.
