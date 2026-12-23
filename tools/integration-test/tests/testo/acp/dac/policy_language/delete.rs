@@ -33,9 +33,15 @@ fn a_delete_granted_to_a_relation_is_refused() {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.policy_language.delete_owner_only")]
-fn a_delete_with_no_expression_or_owner_is_accepted() {
-    run(vec![
-        add_policy(NOTE, "bare"),
-        add_policy(&note_deleted_by("owner"), "owner"),
-    ]);
+fn a_delete_with_no_expression_is_accepted() {
+    run(vec![add_policy(NOTE, "bare")]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.policy_language.delete_owner_only")]
+fn a_delete_of_owner_is_refused() {
+    run(vec![refused(
+        &note_deleted_by("owner"),
+        "the delete permission of resource 'note' must have no expression: only a document's owner deletes it (found \"owner\")",
+    )]);
 }

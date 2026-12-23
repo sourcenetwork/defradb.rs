@@ -3,8 +3,8 @@ use super::ParsedPolicy;
 /// Validate permission expressions in a parsed policy.
 ///
 /// Checks:
-/// 1. Local expressions cannot reference `owner`, except a `delete` that is
-///    `owner` alone; TTU targets may reference it
+/// 1. Local expressions cannot reference `owner`; TTU targets may reference
+///    it. `delete` is left to `policy_shape`, which refuses any expression
 /// 2. Expressions can use Zanzibar operators, including TTU (`->`)
 /// 3. Direct relation references and TTU tuple relations must exist in the same resource
 pub fn validate_policy_expressions(policy: &ParsedPolicy) -> crate::Result<()> {
@@ -69,10 +69,10 @@ fn validate_policy_expressions_detail(policy: &ParsedPolicy) -> Result<(), Strin
     Ok(())
 }
 
-/// `delete` may name `owner`, which means what no expression means
-/// (`policy_shape::delete_expression_allowed`); no other permission may.
-fn owner_only_delete(permission: &str, expr: &str) -> bool {
-    permission == "delete" && crate::policy_shape::delete_expression_allowed(expr)
+/// `delete` carries no expression, which `policy_shape` checks with its own
+/// refusal (`policy_shape::delete_expression_allowed`).
+fn owner_only_delete(permission: &str, _expr: &str) -> bool {
+    permission == "delete"
 }
 
 enum ExprToken {

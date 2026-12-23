@@ -1,4 +1,4 @@
-//! A document's `delete` permission carries no expression but `owner`.
+//! A document's `delete` permission carries no expression.
 
 use acp::policy_shape::delete_expression_allowed;
 
@@ -14,11 +14,12 @@ fn deleted_by(expr: &str) -> String {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.policy_language.delete_owner_only")]
-fn only_no_expression_or_owner_is_allowed() {
-    for allowed in ["", "  ", "owner", " owner "] {
+fn only_no_expression_is_allowed() {
+    for allowed in ["", "  "] {
         assert!(delete_expression_allowed(allowed), "{allowed:?}");
     }
     for refused in [
+        "owner",
         "writer",
         "owner + writer",
         "admin - writer",
@@ -30,9 +31,18 @@ fn only_no_expression_or_owner_is_allowed() {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.policy_language.delete_owner_only")]
-fn a_delete_without_an_expression_or_with_owner_is_accepted() {
+fn a_delete_without_an_expression_is_accepted() {
     accepted(NOTE);
-    accepted(&deleted_by("owner"));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.policy_language.delete_owner_only")]
+fn a_delete_of_owner_is_refused() {
+    let error = refusal(&deleted_by("owner"));
+    assert!(
+        error.contains("the delete permission of resource 'note' must have no expression: only a document's owner deletes it (found \"owner\")"),
+        "{error}"
+    );
 }
 
 #[test]
