@@ -12,6 +12,9 @@ pub(crate) mod testing {
 #[path = "../../../tests/unit/arrival_refusal.rs"]
 mod arrival_refusal;
 
+#[path = "../../../tests/unit/doc_sync_identity.rs"]
+mod doc_sync_identity;
+
 #[path = "../../../tests/unit/car_serving.rs"]
 mod car_serving;
 
@@ -734,6 +737,7 @@ pub(crate) struct NoopTransport {
     replicator_filters: Arc<Atom<rapidhash::RapidHashMap<String, ReplicationFilters>>>,
     connected_peers: Arc<Atom<Vec<PeerId>>>,
     doc_sync_replies: Arc<Atom<Vec<DocSyncReply>>>,
+    doc_sync_sent: Arc<Atom<Vec<DocSyncRequest>>>,
     car_responses: Arc<Atom<Vec<Vec<u8>>>>,
     pushlog_replies: Arc<Atom<Vec<crate::message::PushLogReply>>>,
     pushlog_response_tokens: Arc<Atom<Vec<usize>>>,
@@ -809,6 +813,7 @@ impl NoopTransport {
             replicator_filters: Arc::new(Atom::new(rapidhash::RapidHashMap::new())),
             connected_peers: Arc::new(Atom::new(Vec::new())),
             doc_sync_replies: Arc::new(Atom::new(Vec::new())),
+            doc_sync_sent: Arc::new(Atom::new(Vec::new())),
             car_responses: Arc::new(Atom::new(Vec::new())),
             pushlog_replies: Arc::new(Atom::new(Vec::new())),
             pushlog_response_tokens: Arc::new(Atom::new(Vec::new())),
@@ -1089,8 +1094,9 @@ impl P2PTransport for NoopTransport {
     async fn send_doc_sync_request(
         &self,
         _peer_id: &PeerId,
-        _req: DocSyncRequest,
+        req: DocSyncRequest,
     ) -> crate::Result<()> {
+        record(&self.doc_sync_sent, req);
         Ok(())
     }
 
@@ -1457,6 +1463,27 @@ fn selective_dag_car_fetch_event(
 
 struct StaticHeadProvider {
     heads: Vec<Cid>,
+}
+
+struct VersionedHeadProvider;
+
+#[async_trait]
+impl DocumentHeadProvider for VersionedHeadProvider {
+    async fn get_document_heads(&self, _doc_id: &str) -> crate::Result<Vec<Cid>> {
+        Ok(Vec::new())
+    }
+
+    async fn get_collection_heads(&self, _collection_id: &str) -> crate::Result<Vec<Cid>> {
+        Ok(Vec::new())
+    }
+
+    async fn collection_id_for_version(&self, version_id: &str) -> crate::Result<Option<String>> {
+        Ok(match version_id {
+            "users-v1" | "users-v2" => Some("users".into()),
+            "orders-v1" => Some("orders".into()),
+            _ => None,
+        })
+    }
 }
 
 #[async_trait]
@@ -4935,6 +4962,87 @@ async fn doc_sync_reply_starts_independent_dag_roots_concurrently() {
         requested,
         rapidhash::RapidHashSet::from_iter([first_root, second_root])
     );
+}
+
+#[nuclei::test(threads = 0)]
+async fn doc_sync_remerge_uses_stable_collection_ids_across_versions() {
+    use defra_core::{Block, CompositeDeltaPayload, CrdtDelta};
+
+    let replicators = Arc::new(ReplicatorRegistry::new());
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let transport = NoopTransport::new();
+    let local_peer_id = transport.local_peer_id().to_string();
+    let broadcaster = Broadcaster::new(transport.clone());
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+
+    let mut heads = Vec::new();
+    for (doc_id, version_id) in [
+        ("users-before", "users-v1"),
+        ("users-after", "users-v2"),
+        ("orders", "orders-v1"),
+    ] {
+        let block = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: version_id.to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![],
+        );
+        let data = block.to_dag_cbor().unwrap();
+        let cid = block.generate_cid().unwrap();
+        blockstore.put(&cid, &data).await.unwrap();
+        heads.push(DocSyncItem {
+            doc_id: doc_id.to_string(),
+            heads: vec![cid.to_bytes()],
+        });
+    }
+
+    let peer = random_peer_id();
+    let (coordinator, mut events) = create_test_coordinator_with_blockstore_and_head_provider(
+        TestCoordinatorParams {
+            sync_config: SyncConfig::default(),
+            request_rate_limiter: Arc::new(PeerRateLimiter::default()),
+            access_mode: AccessMode::Open,
+            replicators,
+            peer_state,
+            transport,
+            local_peer_id,
+            broadcaster,
+            blockstore,
+            rate_limiter: Arc::new(PeerRateLimiter::default()),
+        },
+        Arc::new(VersionedHeadProvider),
+    );
+
+    coordinator
+        .handle_transport_event(TransportEvent::DocSyncReply {
+            peer_id: peer.clone(),
+            reply: DocSyncReply::success("doc-sync-1", heads),
+        })
+        .await
+        .unwrap();
+
+    for expected in ["users", "users", "orders"] {
+        match recv_block_received(&mut events).await {
+            SyncEvent::BlockReceived {
+                doc_id,
+                collection_id,
+                sender_peer,
+                ..
+            } => {
+                assert!(
+                    matches!(doc_id.as_str(), "users-before" | "users-after" | "orders"),
+                    "unexpected document {doc_id}"
+                );
+                assert_eq!(collection_id, expected);
+                assert_eq!(sender_peer.as_deref(), Some(peer.as_str()));
+            }
+            other => panic!("expected BlockReceived for a DocSync re-merge, got {other:?}"),
+        }
+    }
 }
 
 /// Same for BranchableSync: an error reply has empty heads and must not be
