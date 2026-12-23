@@ -12,6 +12,7 @@ pub use chunk_validators::{
 mod global_validators;
 mod helpers;
 mod new_field_validators;
+mod pieces_validators;
 mod update_validators;
 
 use chunk_validators::*;
@@ -21,9 +22,10 @@ pub use field_mutation::{
 };
 use global_validators::*;
 use new_field_validators::*;
+use pieces_validators::*;
 use update_validators::*;
 
-use crate::{CollectionVersion, FieldKind};
+use crate::{CollectionVersion, FieldKind, KeptCollections};
 use rapidhash::{HashMapExt, RapidHashMap};
 
 /// Snapshot of all collection versions for validation.
@@ -117,6 +119,10 @@ const UPDATE_VALIDATORS: &[Validator] = &[
     validate_source_belongs_to_host,
     validate_branchable_not_mutated,
     validate_chunks_not_modified,
+    validate_pieces_not_modified,
+    // A version a patch makes can add a `Blob`, and nothing in the SDL ran
+    // for it, so the rules are checked on the new version itself too.
+    validate_pieces,
 ];
 
 /// Validators that run on both create and update.
@@ -151,19 +157,29 @@ const RELATION_VALIDATORS: &[Validator] = &[
 /// Only runs validators that are safe before collection IDs and persisted metadata
 /// are assigned.
 pub fn validate_new_collections(new_collections: &[CollectionVersion]) -> crate::Result<()> {
+    validate_new_collections_beside(new_collections, &KeptCollections::default())
+}
+
+/// [`validate_new_collections`] for an SDL that may keep some of the stored
+/// collections `kept` names: a vector index it keeps as stored is not judged
+/// again, whatever rules it was created under.
+pub fn validate_new_collections_beside(
+    new_collections: &[CollectionVersion],
+    kept: &KeptCollections,
+) -> crate::Result<()> {
     let new_state = DefinitionState::new(new_collections);
     let old_state = DefinitionState::new(&[]);
 
     let validators: &[Validator] = &[
         validate_embedding_and_kind_compatible,
-        validate_vector_index_metrics,
         validate_embedding_fields_for_generation,
         validate_embedding_provider_and_model,
         validate_relation_name_unique,
         validate_chunk_settings,
+        validate_pieces,
     ];
 
-    let mut errors = Vec::new();
+    let mut errors = vector_index_errors(&new_state, &old_state, kept);
     for validator in validators {
         errors.extend(validator(&new_state, &old_state));
     }
@@ -172,6 +188,18 @@ pub fn validate_new_collections(new_collections: &[CollectionVersion]) -> crate:
         Ok(())
     } else {
         Err(errors.join("\n").into())
+    }
+}
+
+/// Refuses vector indexes whose settings cannot be created: the check
+/// [`validate_new_collections`] runs on a new collection, for a path that does
+/// not run the rest of them, such as a view's.
+pub fn validate_new_vector_indexes(new_collections: &[CollectionVersion]) -> crate::Result<()> {
+    let new_state = DefinitionState::new(new_collections);
+    let errors = validate_vector_index_metrics(&new_state, &DefinitionState::new(&[]));
+    match errors.is_empty() {
+        true => Ok(()),
+        false => Err(errors.join("\n").into()),
     }
 }
 

@@ -75,7 +75,6 @@ pub use plan::{
     TypeJoinMany, TypeJoinOne, UpdateInput, UpdateNode, UpsertAction, UpsertInput, UpsertNode,
 };
 pub use planner::{Doc, DocStatus, ExecInfo, PlanNode, Planner};
-pub use prepared::KnownInputs;
 pub use query_parse::{
     parse_filter_string, parse_mutations, parse_mutations_with_limits, parse_query,
     parse_query_with_limits, parse_request, parse_request_with_limits,
@@ -90,7 +89,7 @@ pub use sdl_parse::{parse_sdl, parse_sdl_with_known_collections};
 pub use select_convert::select_to_go_json;
 pub use txn::{
     txn_job, NoOpTransactionRegistry, SharedTurn, TransactionContext, TransactionGuard,
-    TransactionHandle, TransactionRegistry, TxnJob, TxnTurn,
+    TransactionHandle, TransactionRegistry, TxnJob, TxnOutput, TxnTurn,
 };
 
 pub mod prepared;

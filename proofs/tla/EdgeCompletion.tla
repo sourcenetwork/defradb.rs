@@ -21,10 +21,11 @@
 \*   3. work that finished ends with its value - INV_DoneSaysValue.
 \*
 \* The Rust code each guard models:
-\*   MapStop      Task::poll: a join that ends Cancelled becomes Closed when
-\*                the runtime is stopped and the handle's `aborted` flag is
-\*                unset;
-\*   FlagFirst    Task::abort: `aborted` is set before `join.abort()`;
+\*   MapStop      Task::poll (via Running::poll): a join that ends Cancelled
+\*                becomes Closed when the runtime is stopped and the handle's
+\*                `aborted` flag is unset;
+\*   FlagFirst    Task::abort (via Running::abort): `aborted` is set before
+\*                `join.abort()`;
 \*   StopFirst    the shutdown: Shared::stop before the runtime ends its tasks.
 
 EXTENDS Naturals  \* nothing but plain values here

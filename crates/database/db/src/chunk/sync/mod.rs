@@ -217,25 +217,9 @@ impl ChunkWrites<'_> {
                 }
                 let mut doc = Self::chunk_document(&target, parent_doc_id, text, hash.clone())
                     .map_err(|error| owner.name_in(error))?;
-                let named = match self
-                    .imported_source(&target, parent_doc_id, &hash)
-                    .map_err(|error| owner.name_in(error))?
-                {
-                    // The commit is the backup's, so the chunk must not wait for it to merge here.
-                    Some(named) => {
-                        crate::docid::map::set_block_doc_id_mapping(
-                            &target.systemstore,
-                            &named.to_string(),
-                            parent_doc_id,
-                        )
-                        .await
-                        .map_err(|e| owner.name_in(QueryError::execution(e.to_string())))?;
-                        named
-                    }
-                    None => source.ok_or_else(|| {
-                        owner.name_in(QueryError::execution("parent block has no field link"))
-                    })?,
-                };
+                let named = source.ok_or_else(|| {
+                    owner.name_in(QueryError::execution("parent block has no field link"))
+                })?;
                 crate::chunk::source::set_source(&mut doc, &named)
                     .map_err(|e| owner.name_in(QueryError::execution(e.to_string())))?;
                 if let Some(miss) = self

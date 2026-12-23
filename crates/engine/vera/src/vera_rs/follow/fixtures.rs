@@ -156,6 +156,7 @@ pub(super) fn confirmed(wire: Vec<u8>, height: u64) -> Confirmation {
         sequence: tx.nonce,
         submission: tx.tx_id().0,
         height,
+        success: None,
         wire,
     }
 }

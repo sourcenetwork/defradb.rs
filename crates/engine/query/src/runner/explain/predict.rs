@@ -5,12 +5,10 @@ use serde_json::Value as JsonValue;
 
 use crate::error::Result;
 use crate::executor::GqlWarning;
-use crate::fetcher::DocFetcher;
 use crate::mapper::{Mutation, Requestable, Select};
 use crate::planner::index_selection::{estimate_select, ESTIMATE_CAP};
 use crate::planner::Planner;
 use crate::query_parse::{parse_mutations_with_limits, parse_query_with_limits, ExplainType};
-use crate::txn::TransactionRegistry;
 
 use super::super::QueryRunner;
 
@@ -66,11 +64,7 @@ impl Prediction {
     }
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     pub(crate) async fn predict_query_with_vars(
         &self,
         query: &str,

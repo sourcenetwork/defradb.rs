@@ -7,9 +7,10 @@ use cid::Cid;
 
 use crate::error::Result;
 use crate::message::{
-    BranchableSyncReply, BranchableSyncRequest, DocSyncReply, DocSyncRequest, ManageQueryReply,
-    ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast, PushLogReply, PushLogRequest,
-    PushSEArtifactsRequest, QuerySEArtifactsReply, QuerySEArtifactsRequest,
+    BranchableSyncReply, BranchableSyncRequest, DocSyncReply, DocSyncRequest, HeldCids,
+    ManageQueryReply, ManageQueryRequest, ManageReply, ManageRequest, PushLogBroadcast,
+    PushLogReply, PushLogRequest, PushSEArtifactsRequest, QuerySEArtifactsReply,
+    QuerySEArtifactsRequest,
 };
 use crate::replicator::ReplicatorInfo;
 use crate::topics::DefraTopic;
@@ -186,7 +187,7 @@ pub(super) trait ErasedTransport: Send + Sync + 'static {
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
         max_depth: u32,
-        haves: Vec<Cid>,
+        held: HeldCids,
     ) -> TransportFuture<'a, Result<QueryId>>;
 
     fn cancel_sync<'a>(&'a self, query_id: QueryId) -> TransportFuture<'a, Result<bool>>;
@@ -202,6 +203,14 @@ pub(super) trait ErasedTransport: Send + Sync + 'static {
         peer_id: &'a PeerId,
         info: ReplicatorInfo,
     ) -> TransportFuture<'a, Result<()>>;
+
+    fn set_replicator_info_at<'a>(
+        &'a self,
+        peer_id: &'a PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removal: Option<Vec<String>>,
+    ) -> TransportFuture<'a, Result<Option<ReplicatorInfo>>>;
 
     fn delete_replicator<'a>(&'a self, peer_id: &'a PeerId) -> TransportFuture<'a, Result<()>>;
 
@@ -502,9 +511,9 @@ where
         providers: Vec<PeerId>,
         missing: Vec<Cid>,
         max_depth: u32,
-        haves: Vec<Cid>,
+        held: HeldCids,
     ) -> TransportFuture<'a, Result<QueryId>> {
-        <T as P2PTransport>::sync_blocks_within(self, root, providers, missing, max_depth, haves)
+        <T as P2PTransport>::sync_blocks_within(self, root, providers, missing, max_depth, held)
     }
 
     fn cancel_sync<'a>(&'a self, query_id: QueryId) -> TransportFuture<'a, Result<bool>> {
@@ -525,6 +534,16 @@ where
         info: ReplicatorInfo,
     ) -> TransportFuture<'a, Result<()>> {
         <T as P2PTransport>::create_replicator_info(self, peer_id, info)
+    }
+
+    fn set_replicator_info_at<'a>(
+        &'a self,
+        peer_id: &'a PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removal: Option<Vec<String>>,
+    ) -> TransportFuture<'a, Result<Option<ReplicatorInfo>>> {
+        <T as P2PTransport>::set_replicator_info_at(self, peer_id, info, generation, removal)
     }
 
     fn delete_replicator<'a>(&'a self, peer_id: &'a PeerId) -> TransportFuture<'a, Result<()>> {

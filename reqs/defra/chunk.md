@@ -852,9 +852,9 @@ An article about rivers, edited to be about music, has only its music chunk left
 # `defra.chunk.rank.access`: A reader ranks only the articles they may read
 
 - **Parents:** ["defra.chunk.rank"]
-- **Scenarios:** ["chunk::rank_access::a_reader_ranks_only_the_articles_they_may_read_through_a_grant_and_a_delete", "chunk::rank_access::a_revoked_reader_stops_ranking_the_article"]
+- **Scenarios:** ["chunk::rank_access::a_reader_ranks_only_the_articles_they_may_read_through_a_grant_and_a_delete", "chunk::rank_access::a_revoked_reader_stops_ranking_the_article", "chunk::rank_access::a_protected_chunk_embedded_similarity_warns_that_a_filter_kept_it_off_the_index"]
 
-Under a local policy, with Alice's article about rivers and a public article about engines created with no identity, `limit: 2` returns both to Alice, hers first with similarity 1. `limit: 1` returns the public article, with similarity 0, to Bob and to a request with no identity, though Alice's article is nearer. Once Alice makes Bob a reader, `limit: 1` returns her article to Bob, and still the public one to a request with no identity. Once she deletes it, `limit: 1` returns the public article to Bob and to Alice. Once she removes Bob as a reader instead, `limit: 1` returns the public article to Bob again, and still hers to her.
+Under a local policy, with Alice's article about rivers and a public article about engines created with no identity, `limit: 2` returns both to Alice, hers first with similarity 1. `limit: 1` returns the public article, with similarity 0, to Bob and to a request with no identity, though Alice's article is nearer. Once Alice makes Bob a reader, `limit: 1` returns her article to Bob, and still the public one to a request with no identity. Once she deletes it, `limit: 1` returns the public article to Bob and to Alice. Once she removes Bob as a reader instead, `limit: 1` returns the public article to Bob again, and still hers to her. On that collection the ranking runs through the article's chunks behind the read check, not through the collection's vector index, and the query warns `VECTOR_INDEX_UNUSED` with reason `filter` for `body_v`.
 
 # `defra.chunk.rank.own_app`: A chunk its own app check refuses never scores its article
 
@@ -911,6 +911,13 @@ A COSINE index holds no entry for a vector with no usable direction: one that is
 - **Scenarios:** ["chunk::rank_metric::a_dot_product_index_ranks_by_dot_product"]
 
 With `@index(vector: {dimensions: 3, hnsw: {metric: DOT}})` on `body_v`, an article about rivers and rivers ranks above one about rivers, with similarities 2 and 1.
+
+# `defra.chunk.rank.stored_values`: Chunk similarity scores the stored `Float32` values
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_stored_values::chunk_similarity_scores_stored_float32_values"]
+
+`SIMILARITY` on a chunk collection's `[Float32!]` embedding and on the article ranked by its chunks reads each element as the 32-bit value the field stores, as it does on a single-vector field (`defra.query.simple.similarity.stored_values`). A chunk embedding stored as `[0.1, 0, 0]` scored against `[1, 0, 0]` under `DOT` gives the article and its passage `0.10000000149011612`, not `0.1`.
 
 # `defra.chunk.rank.wrong_length`: A query vector of the wrong length fails
 

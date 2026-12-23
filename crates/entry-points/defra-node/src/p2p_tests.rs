@@ -35,6 +35,7 @@ fn test_p2p_config() -> PincConfig {
 
 /// An open hub on loopback, running until the task is dropped. Topics and
 /// the KMS key exchange reach peers only through one.
+#[cfg(feature = "pinc-hub")]
 async fn hub() -> (String, edge::Task<()>) {
     let seed = defra_pinc::generate_seed().expect("hub seed");
     let bind = std::net::SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
@@ -47,6 +48,7 @@ async fn hub() -> (String, edge::Task<()>) {
 }
 
 /// `test_p2p_config` on `hub`.
+#[cfg(feature = "pinc-hub")]
 fn hub_p2p_config(hub: &str) -> PincConfig {
     let mut config = test_p2p_config();
     config.hubs = vec![hub.to_owned()];
@@ -2080,6 +2082,7 @@ fn branchable_sync_pulls_collection_from_embedded_peer() {
 /// replica. The CLI and `embedded` runtimes wire the KMS
 /// (crates/entry-points/cli/src/commands/start/server.rs, crates/entry-points/defra-node/src/assemble.rs);
 /// this pins defra-node serving and fetching the same way.
+#[cfg(feature = "pinc-hub")]
 #[test]
 fn encrypted_create_replicates_plaintext_to_replicator() {
     edge::testing::edge().block_on(async {
@@ -2704,6 +2707,7 @@ async fn own_transport_peer_id(
 }
 
 /// The key CIDs a closed [`KeyDeliveryGate`] refused: the first one, and how many.
+#[cfg(feature = "pinc-hub")]
 struct DeniedKeys {
     first: regolith::sync::OnceCell<kms::EncryptionCid>,
     count: std::sync::atomic::AtomicUsize,
@@ -2711,12 +2715,14 @@ struct DeniedKeys {
 
 /// A receiver-side test gate: deny remote key requests until the test opens it,
 /// while recording the requested CIDs for an independent fetch.
+#[cfg(feature = "pinc-hub")]
 struct KeyDeliveryGate {
     inner: std::sync::Arc<dyn kms::KeyTransport>,
     closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     requested: std::sync::Arc<DeniedKeys>,
 }
 
+#[cfg(feature = "pinc-hub")]
 #[async_trait::async_trait]
 impl kms::KeyTransport for KeyDeliveryGate {
     fn name(&self) -> &'static str {
@@ -2754,6 +2760,7 @@ impl kms::KeyTransport for KeyDeliveryGate {
     }
 }
 
+#[cfg(feature = "pinc-hub")]
 #[test]
 #[mantra_macros::req_test("defra.encryption.peer.pending_key_arrival")]
 fn remote_key_arrival_wakes_a_parked_encrypted_merge() {
@@ -2861,6 +2868,36 @@ fn remote_key_arrival_wakes_a_parked_encrypted_merge() {
             assert_eq!(result.data.unwrap()["SecretNote"][0]["name"], "classified");
             writer.shutdown().await.unwrap();
             replica.shutdown().await.unwrap();
+        })
+        .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.p2p.completion_lane")]
+fn sync_tuning_max_active_completions_reaches_node_dispatch_status() {
+    edge::testing::edge()
+        .block_on(async {
+            for (configured, expected) in [(16, 16), (2, 2), (32, 32), (0, 1)] {
+                let mut pinc = test_p2p_config();
+                pinc.sync.max_active_completions = configured;
+                let node = Node::builder()
+                    .with_pinc(pinc)
+                    .build()
+                    .await
+                    .expect("build P2P node");
+                let status = node
+                    .p2p()
+                    .expect("P2P enabled")
+                    .sync_status()
+                    .await
+                    .expect("sync status");
+                assert_eq!(
+                    status["request_dispatch"]["completion_capacity"],
+                    serde_json::json!(expected),
+                    "configured={configured}"
+                );
+                node.shutdown().await.expect("shutdown node");
+            }
         })
         .unwrap();
 }

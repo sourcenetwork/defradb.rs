@@ -46,6 +46,9 @@ pub struct Inspection {
     pub uncompressed: u64,
     pub compressed: u64,
     pub trailer: Cid,
+    /// The seal's signer DID, or `None` when the file has no seal
+    /// (`defra.backup.car.seal.verify`).
+    pub sealed_by: Option<String>,
 }
 
 /// Reads a backup file as its bytes arrive.
@@ -61,6 +64,8 @@ pub struct Inspector {
     /// Blocks after the first record still owed a collection.
     pending: u64,
     trailer: Option<Cid>,
+    /// The trailer's record, whose seal names the file's signer.
+    trailer_record: Option<car::TrailerRecord>,
 }
 
 impl Inspector {
@@ -74,6 +79,7 @@ impl Inspector {
             current: None,
             pending: 0,
             trailer: None,
+            trailer_record: None,
         })
     }
 
@@ -109,6 +115,10 @@ impl Inspector {
                 .find(|(id, _)| *id == collection.id)
                 .map(|(_, name)| name.clone());
         }
+        let sealed_by = match &self.trailer_record {
+            Some(record) => crate::backup::seal::verify(record)?,
+            None => None,
+        };
         Ok(Inspection {
             header,
             collections,
@@ -116,6 +126,7 @@ impl Inspector {
             uncompressed: entries.iter().map(|e| u64::from(e.uncompressed)).sum(),
             compressed: entries.iter().map(|e| u64::from(e.compressed)).sum(),
             trailer,
+            sealed_by,
         })
     }
 
@@ -143,9 +154,10 @@ impl Inspector {
                         .insert(version.version_id.to_string(), version.collection_id);
                 }
                 Event::Record(_) => {}
-                Event::Trailer { cid, .. } => {
+                Event::Trailer { cid, record } => {
                     self.settle();
                     self.trailer = Some(cid);
+                    self.trailer_record = Some(record);
                 }
                 Event::End => {}
             }
@@ -241,6 +253,10 @@ impl fmt::Display for Inspection {
         writeln!(f, "frames: {}", self.frames)?;
         writeln!(f, "uncompressed: {} bytes", self.uncompressed)?;
         writeln!(f, "compressed: {} bytes", self.compressed)?;
-        write!(f, "trailer: {}", self.trailer)
+        writeln!(f, "trailer: {}", self.trailer)?;
+        match &self.sealed_by {
+            Some(did) => write!(f, "sealed by: {did}"),
+            None => write!(f, "sealed by: none"),
+        }
     }
 }
