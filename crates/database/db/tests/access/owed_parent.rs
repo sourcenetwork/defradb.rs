@@ -223,11 +223,14 @@ fn a_parent_the_provider_refused_or_nobody_can_register_admits_no_child() {
     .unwrap();
 }
 
+/// The provider archives a deleted document's object, as vera.rs does: the
+/// archive owed on the parent denies its creator too.
 #[test]
 #[mantra_macros::req_test("defra.acp.create_gate.owed_parent")]
 fn a_deleted_owed_parent_admits_no_child() {
     workers::block_on(async {
         let library = Library::open().await;
+        library.0.remote.archives.store(true, Ordering::SeqCst);
         let handle = library.0.begin().await;
         let author = library.author(alice(), Some(&handle)).await;
         let deleted = library
