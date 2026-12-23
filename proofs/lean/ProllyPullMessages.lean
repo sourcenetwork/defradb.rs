@@ -11,9 +11,16 @@ a queue. The requester takes up to 1024 of them from the front of the queue and 
 `ProllyNodeReply`: a page of `[cid, bytes]` pairs, a run of the asked nodes from the front of
 the request, in its order, that stops at the first node it does not hold and before the node
 that would take the page past 1 MiB of node bytes; the first node it holds always goes, so a
-page is never empty while the responder holds the next node. The requester takes the page:
-every pair must name the next node of its queue, and its bytes must hash to that node's hash.
-It pops what it took and asks again for the rest, until the queue is empty.
+page is never empty while the responder holds the next node. prolly caps no item, so the pull
+states a contract for the trees it carries: every item at most 4 KiB, so every node at most
+its level byte and count, a chunk's 64 KiB cap and one last item (`maxNodeBytes`), which fits
+a page alone. The responder refuses to send a node past that cap, so every page it sends is
+within 1 MiB, and the reply around it fits the opener's reply limit. The requester takes the
+page: every pair must name the next node of its queue, and its bytes must hash to that node's
+hash. It pops what it took and asks again for the rest, until the queue is empty. A reply it
+does not take fails the pull with one of two errors: `PullNodeMissing` for an empty page, and
+`PullUnanswered` for every other bad reply, bytes that do not hash to their node included, so
+the caller asks the next peer the same way whatever broke the reply.
 
 Both messages are DAG-CBOR maps whose keys are written in canonical order, and both carry the
 signer's three fields, `Pubkey`, `SenderID` and `Signature`, as every view sync message does
@@ -29,6 +36,8 @@ holds, and the CBOR codec between them. What must never happen:
 - a page that is not a run from the front of the request, holds a node the responder does not
   hold, passes the budget with more than one node, or is empty while the responder holds the
   first node asked for;
+- a page from a tree within the contract that passes 1 MiB, or a reply around it that the
+  opener's reply limit refuses;
 - a request for more than 1024 nodes answered;
 - the requester taking a node it did not ask for, out of order, twice, or whose bytes do not
   hash to the node it names;
@@ -47,6 +56,10 @@ The proofs:
   from the peer whose key signed it;
 - `serve_refuses_too_many`, `serve_answers`, `answer_within_or_single`: a request for more
   than 1024 nodes gets no page, and every page sent is within 1 MiB of node bytes or one node;
+- `maxNode_within_page`, `page_within_bounded`, `answer_within`, `answer_fits_reply`: the
+  largest node the contract allows fits a page alone, so a page from a tree within it is always
+  within 1 MiB, and the reply carrying it fits `MAX_PULL_REPLY`, given the codec's envelope
+  bound (`hframe`);
 - `page_prefix`, `page_held`, `page_within_or_single`, `page_starts`, `page_empty_iff`,
   `page_takes_all`: a page is a run from the front of the request of nodes the responder holds,
   within the budget unless it is one node alone, starts with the first node when that one is
@@ -58,15 +71,21 @@ The proofs:
   of whole nodes from the front of its queue, each named by its CID and hashing to it, no more
   than it asked for, never empty, never a node twice; a pair whose bytes do not hash to the
   node its CID names, or that names a node not in the queue, makes the page refused;
+- `receive_ne_missing`, `refused_unanswered`, `receive_bad_bytes_unanswered`,
+  `receive_unasked_unanswered`: only an empty page is a missing node, and every other refused
+  reply, bad bytes and unasked nodes included, fails the pull as `PullUnanswered`;
 - `honest_page_taken`, `fetch_all`: an honest responder's page is taken, and asking again for
   what a page left out ends with every wanted node, once each, in order.
 
 What the model trusts. The CBOR codec's contract (`hser`), as `ViewSyncMessages` does. That
 `node_hash` reads back what `node_cid` writes (`hcid`), which the Rust test
 `a_node_cid_reads_back_as_its_hash` checks. That a node's hash is a function of its bytes
-(`hashOf`, SHA-256). What it leaves out: the four-byte frame and its limits
-(`MAX_PULL_REQUEST`, `MAX_PULL_REPLY`), the deadlines, and the walk's own checks on an accepted
-node (level, order, key bounds), which `ProllyRemoteWalk.lean` proves.
+(`hashOf`, SHA-256). That a reply of at most 1024 nodes takes at most 64 KiB past its node
+bytes (`hframe`: the CIDs, the lengths and the signer's fields), which the Rust test
+`every_full_page_fits_the_reply_limit` checks. That the trees a pull serves keep the item
+contract (`Source.Bounded`): the view-level tree's items are at most 138 bytes. What it leaves
+out: the four-byte frame itself and `MAX_PULL_REQUEST`, the deadlines, and the walk's own
+checks on an accepted node (level, order, key bounds), which `ProllyRemoteWalk.lean` proves.
 
 Rust this stands for:
 - `crates/database/p2p/src/message/prolly.rs` `ProllyNodeRequest`, `ProllyNodeReply`: the two
@@ -76,12 +95,18 @@ Rust this stands for:
   `signing_bytes`, and `crates/database/pinc/src/message_signer.rs` `MessageSigner::sign`,
   `verify_signed`: the codec, the preimage and the signer check (`preimage`, `heard`);
 - `crates/database/pinc/src/prolly_pull/mod.rs` `MAX_NODES_PER_REQUEST`, `NODE_PAGE_BYTES`,
+  `MAX_PULL_ITEM_BYTES`, `MAX_PULL_NODE_BYTES`, `REPLY_ENVELOPE_BYTES`, `MAX_PULL_REPLY`,
   `node_cid`, `node_hash`, `NodeSource::node`: the limits, the CID of a node, and the
-  responder's store (`maxNodes`, `nodePageBytes`, `nodeCid`, `nodeHash`, `Source`);
+  responder's store (`maxNodes`, `nodePageBytes`, `maxItemBytes`, `maxNodeBytes`,
+  `envelopeBytes`, `maxPullReply`, `nodeCid`, `nodeHash`, `Source`);
 - `crates/database/pinc/src/prolly_pull/serve.rs` `page`, `PullHandler::serve`: the
-  responder's page (`answer`, `serve`, `page`, `takeRun`);
-- `crates/database/pinc/src/prolly_pull/pull.rs` `Pull::fetch`: the requester's loop and its
-  checks of a reply (`receive`, `fetch`), and `crates/foundation/prolly/src/remote_walk.rs`
+  responder's page (`answer`, `serve`, `page`, `takeRun`), and its refusal of a node past
+  `MAX_PULL_NODE_BYTES`, which keeps what it serves within the contract (`Source.Bounded`);
+- `crates/database/pinc/src/prolly_pull/pull.rs` `Pull::fetch`, `Pull::answer`,
+  `Pull::refused_node`: the requester's loop, its reply limit and its checks of a reply
+  (`receive`, `fetch`, `readable`), and the error each refusal fails the pull with
+  (`Outcome.error`); `crates/database/pinc/src/error.rs` `Error::PullUnanswered`,
+  `Error::PullNodeMissing` (`PullError`); and `crates/foundation/prolly/src/remote_walk.rs`
   `RemoteWalk::accept` with `crates/foundation/prolly/src/remote_walk/check.rs` `check`: the
   hash of the bytes, checked against the node asked for (`hashOf`).
 
@@ -362,7 +387,8 @@ theorem reply_heard_binds_sender (c : Crypto) (fromPeer : Text) (r : NodeReply)
 -- `MAX_NODES_PER_REQUEST`: the most nodes one request may ask for.
 def maxNodes : Nat := 1024
 
--- `NODE_PAGE_BYTES`: the node bytes one page carries at most, unless its first node is larger.
+-- `NODE_PAGE_BYTES`: the node bytes one page carries at most, unless its first node is larger
+-- (which a tree within the item contract never has: `page_within_bounded`).
 def nodePageBytes : Nat := 1048576
 
 -- The node bytes of a page: what `NODE_PAGE_BYTES` counts, the CIDs left out.
@@ -646,6 +672,131 @@ theorem answer_within_or_single (nodeHash : CidV1 → Option H) (src : Source H)
   -- Which is within the budget or alone.
   rw [← h]; exact page_within_or_single nodeHash nodePageBytes src q
 
+/-! ## The node cap: every page from a tree within the contract fits the reply limit -/
+
+-- `MAX_PULL_ITEM_BYTES`: the most encoded bytes one item of a pulled tree takes.
+def maxItemBytes : Nat := 4096
+
+-- `prolly::MAX_CHUNK_BYTES`: the item bytes at which an open chunk closes.
+def maxChunkBytes : Nat := 65536
+
+-- `MAX_PULL_NODE_BYTES`: a node's level byte and item count (9 bytes), the items before its last,
+-- under a chunk's cap, and one last item.
+def maxNodeBytes : Nat := 9 + maxChunkBytes + maxItemBytes
+
+-- `REPLY_ENVELOPE_BYTES`: what a reply carries besides its node bytes, at most.
+def envelopeBytes : Nat := 65536
+
+-- `MAX_PULL_REPLY`: the largest reply the opener reads, a full page and its envelope.
+def maxPullReply : Nat := nodePageBytes + envelopeBytes
+
+-- The largest node the contract allows fits a page alone, as the Rust `const` assert says.
+theorem maxNode_within_page : maxNodeBytes ≤ nodePageBytes := by
+  -- Both are numbers: 69641 ≤ 1048576.
+  decide
+
+-- A source within the contract: every node it holds is at most `maxNodeBytes` long. The
+-- responder's `page` checks it node by node and fails the page on one past it, so a source
+-- that breaks it gets no page at all.
+def Source.Bounded (src : Source H) : Prop :=
+  -- Every node held, under any hash, is within the cap.
+  ∀ h b, src.node h = some b → b.val.length ≤ maxNodeBytes
+
+-- A node a bounded source holds under a CID is within the cap.
+theorem Source.lookup_bounded {nodeHash : CidV1 → Option H} {src : Source H} (hb : src.Bounded)
+    {c : CidV1} {b : ByteStr} (h : src.lookup nodeHash c = some b) :
+    b.val.length ≤ maxNodeBytes := by
+  -- The lookup reads the CID's hash, then the node under it.
+  unfold Source.lookup at h
+  -- The CID names a hash or not.
+  cases hc : nodeHash c with
+  -- No hash: the lookup found nothing, which contradicts `h`.
+  | none => simp [hc] at h
+  -- A hash `x`: the node under it is `b`, which the source keeps within the cap.
+  | some x => simp only [hc, Option.bind_some] at h; exact hb x b h
+
+-- From a bounded source, a page whose budget the cap fits is within its budget: the one case
+-- that could pass it, a lone first node, is itself within the cap.
+theorem page_within_bounded (nodeHash : CidV1 → Option H) (budget : Nat) (src : Source H)
+    (q : NodeRequest) (hb : src.Bounded) (hcap : maxNodeBytes ≤ budget) :
+    bytesOf (page nodeHash budget src q) ≤ budget := by
+  -- Every node on the page is held under its CID.
+  have held := page_held nodeHash budget src q
+  -- The page is within the budget, or one node at most.
+  rcases page_within_or_single nodeHash budget src q with h | h
+  -- Within: done.
+  · exact h
+  -- One node at most: look at the page itself.
+  · generalize page nodeHash budget src q = p at h held ⊢
+    -- No node, one node, or more.
+    rcases p with _ | ⟨n, _ | ⟨m, rest⟩⟩
+    -- No node: no bytes.
+    · simp [bytesOf]
+    -- One node: held, so within the cap, so within the budget.
+    · have hn := Source.lookup_bounded hb (held n (by simp))
+      -- Its bytes are the page's.
+      simp only [bytesOf]; omega
+    -- Two or more: not one node at most.
+    · simp at h
+
+-- An answer is the request's page, and the request was within the node limit.
+theorem answer_page (nodeHash : CidV1 → Option H) (src : Source H) (q : NodeRequest)
+    (p : List Node) (h : answer nodeHash src q = some p) :
+    q.nodes.length ≤ maxNodes ∧ p = page nodeHash nodePageBytes src q := by
+  -- A request over the limit gets no page, so this one was within it.
+  have hq : q.nodes.length ≤ maxNodes := by
+    -- Within the limit, or over it.
+    rcases Nat.lt_or_ge maxNodes q.nodes.length with hc | hc
+    -- Over it: the answer is none, which is not a page.
+    · simp [answer, serve_refuses_too_many nodeHash _ src q hc] at h
+    -- Within it.
+    · exact hc
+  -- So the answer is the page.
+  rw [answer, serve_answers nodeHash _ src q hq, Option.some.injEq] at h
+  -- Both halves.
+  exact ⟨hq, h.symm⟩
+
+-- Every page a bounded source's responder sends is within 1 MiB of node bytes: never a lone
+-- node past it.
+theorem answer_within (nodeHash : CidV1 → Option H) (src : Source H) (q : NodeRequest)
+    (p : List Node) (hb : src.Bounded) (h : answer nodeHash src q = some p) :
+    bytesOf p ≤ nodePageBytes := by
+  -- The answer is the request's page.
+  rw [(answer_page nodeHash src q p h).2]
+  -- Which the cap keeps within the page budget.
+  exact page_within_bounded nodeHash nodePageBytes src q hb maxNode_within_page
+
+-- The opener reads a reply only when its bytes are within `MAX_PULL_REPLY` (`Pull::answer`'s
+-- `read_frame`); `frameLen` is the codec's length of the reply carrying a page.
+def readable (frameLen : List Node → Nat) (p : List Node) : Prop :=
+  -- Within the reply limit.
+  frameLen p ≤ maxPullReply
+
+-- Every reply a bounded source's responder sends is one the opener reads, given that the codec
+-- writes a reply of at most 1024 nodes in at most 64 KiB past its node bytes (`hframe`).
+theorem answer_fits_reply (frameLen : List Node → Nat)
+    (hframe : ∀ p : List Node, p.length ≤ maxNodes → frameLen p ≤ bytesOf p + envelopeBytes)
+    (nodeHash : CidV1 → Option H) (src : Source H) (q : NodeRequest) (p : List Node)
+    (hb : src.Bounded) (h : answer nodeHash src q = some p) : readable frameLen p := by
+  -- The request was within the node limit, and the answer is its page.
+  obtain ⟨hq, hp⟩ := answer_page nodeHash src q p h
+  -- The page is a run from the front of the request, so no longer than it.
+  have hlen : p.length ≤ maxNodes := by
+    -- The page's CIDs, then what it left out, are the request's.
+    obtain ⟨rest, hr⟩ := page_prefix nodeHash nodePageBytes src q
+    -- Compare the lengths.
+    have := congrArg List.length hr
+    -- The page is the answer.
+    rw [← hp, List.length_append, List.length_map] at this
+    -- No longer than the request, which is within the limit.
+    omega
+  -- The node bytes are within the page budget.
+  have hw := answer_within nodeHash src q p hb h
+  -- So the reply is within the page and its envelope.
+  have hf := hframe p hlen
+  -- Which is the reply limit.
+  unfold readable maxPullReply; omega
+
 /-! ## The requester's check of a reply -/
 
 -- Equality on hashes is decidable: the requester compares them.
@@ -655,7 +806,7 @@ variable [DecidableEq H]
 inductive Outcome (H : Type) where
   -- An empty page: the peer lacks the next node (`PullNodeMissing`).
   | missing
-  -- A reply that breaks the rules: the pull fails (`PullUnanswered` or `BadRemoteNode`).
+  -- A reply that breaks the rules: the pull fails (`PullUnanswered`, bad bytes included).
   | refused
   -- The nodes taken, as hash and bytes, and the queue left.
   | taken (acc : List (H × ByteStr)) (rest : List H)
@@ -909,6 +1060,86 @@ theorem receive_refuses_unasked (hashOf : ByteStr → H) (nodeHash : CidV1 → O
     exact List.mem_append_left _ (List.mem_map_of_mem _ ha)
   -- But the pair names no node of the queue.
   exact hun a.1 hw he.symm
+
+/-! ## One error for every bad reply -/
+
+-- The two errors a reply the requester does not take fails the pull with.
+inductive PullError where
+  -- `PullNodeMissing`: the page was empty, the peer lacks the next node.
+  | nodeMissing
+  -- `PullUnanswered`: any other bad reply, bad bytes included; the caller asks the next peer.
+  | unanswered
+  deriving DecidableEq
+
+-- The error an outcome fails the pull with: none when its page is taken. Bad bytes, which
+-- `RemoteWalk::accept` reports as `BadRemoteNode`, are mapped by `Pull::refused_node` to
+-- `PullUnanswered` like every other refusal, keeping the check as its cause.
+def Outcome.error : Outcome H → Option PullError
+  -- An empty page.
+  | .missing => some .nodeMissing
+  -- Any refused page, whatever broke it.
+  | .refused => some .unanswered
+  -- A page taken: no error.
+  | .taken _ _ => none
+
+-- A refused reply fails the pull as unanswered, whatever broke it.
+-- It needs no equality on hashes.
+omit [DecidableEq H] in
+theorem refused_unanswered : (Outcome.refused : Outcome H).error = some .unanswered :=
+  -- By the definition.
+  rfl
+
+-- A page with a node on it is never read as missing: only an empty one is.
+theorem receive_ne_missing (hashOf : ByteStr → H) (nodeHash : CidV1 → Option H)
+    (wanted : List H) (count : Nat) (reply : List Node) (n : Node) (hn : n ∈ reply) :
+    receive hashOf nodeHash wanted count reply ≠ .missing := by
+  -- The reply is empty or not.
+  cases reply with
+  -- Empty: but `n` is on it.
+  | nil => simp at hn
+  -- Not empty: refused for its count, refused for a node out of place, or taken.
+  | cons r rs =>
+    -- Unfold the requester's handling.
+    simp only [receive]
+    -- More than asked, or not.
+    split
+    -- Refused, which is not missing.
+    · simp
+    -- Matched or not: refused or taken, neither missing.
+    · split <;> simp
+
+-- A reply neither taken nor missing fails the pull as unanswered.
+-- It needs no equality on hashes.
+omit [DecidableEq H] in
+theorem error_of_not_taken (o : Outcome H) (hm : o ≠ .missing)
+    (ht : ∀ acc rest, o ≠ .taken acc rest) : o.error = some .unanswered := by
+  -- Look at the outcome.
+  cases o with
+  -- Missing: ruled out.
+  | missing => exact absurd rfl hm
+  -- Refused: unanswered.
+  | refused => rfl
+  -- Taken: ruled out.
+  | taken acc rest => exact absurd rfl (ht acc rest)
+
+-- A reply with a pair whose bytes do not hash to the node its CID names fails the pull as
+-- unanswered, like any other bad reply, so the caller asks the next peer.
+theorem receive_bad_bytes_unanswered (hashOf : ByteStr → H) (nodeHash : CidV1 → Option H)
+    (wanted : List H) (count : Nat) (reply : List Node) (n : Node) (hn : n ∈ reply)
+    (hbad : nodeHash n.1 ≠ some (hashOf n.2)) :
+    (receive hashOf nodeHash wanted count reply).error = some .unanswered :=
+  -- Not missing, since `n` is on it, and never taken, since its bytes are bad.
+  error_of_not_taken _ (receive_ne_missing hashOf nodeHash wanted count reply n hn)
+    (receive_refuses_bad_bytes hashOf nodeHash wanted count reply n hn hbad)
+
+-- A reply with a pair naming no node of the queue fails the pull as unanswered too.
+theorem receive_unasked_unanswered (hashOf : ByteStr → H) (nodeHash : CidV1 → Option H)
+    (wanted : List H) (count : Nat) (reply : List Node) (n : Node) (hn : n ∈ reply)
+    (hun : ∀ w ∈ wanted, nodeHash n.1 ≠ some w) :
+    (receive hashOf nodeHash wanted count reply).error = some .unanswered :=
+  -- Not missing, since `n` is on it, and never taken, since it was not asked for.
+  error_of_not_taken _ (receive_ne_missing hashOf nodeHash wanted count reply n hn)
+    (receive_refuses_unasked hashOf nodeHash wanted count reply n hn hun)
 
 /-! ## An honest responder, and the fetch to the end -/
 
