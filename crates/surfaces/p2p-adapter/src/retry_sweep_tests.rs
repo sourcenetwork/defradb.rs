@@ -23,7 +23,7 @@ use storage::stores::{Peerstore, RetryInfo};
 
 use crate::retry::run_retry_pass;
 use crate::transport_doc_pusher::TransportDocPusher;
-use crate::{P2PError, P2PErrorExt as _, P2PResult};
+use crate::{P2PError, P2PResult};
 
 const PEER: &str = "peer-a";
 const OTHER_PEER: &str = "peer-b";
@@ -47,7 +47,7 @@ pub(super) enum Outcome {
 /// Replays documents by script and, like the production pusher, clears the
 /// marker of every delivered document.
 pub(super) struct ScriptedPusher {
-    pub(super) peerstore: Peerstore<RegolithStore>,
+    pub(super) peerstore: Peerstore,
     pub(super) script: RapidHashMap<String, Outcome>,
     pub(super) attempted: Atom<Vec<String>>,
 }
@@ -155,10 +155,11 @@ impl TransportDocPusher for ScriptedPusher {
     fn list_collections(&self) -> P2PResult<Vec<String>> {
         unreachable!()
     }
-    async fn remove_persisted_collections(&self, _p: &str, _c: &[String]) -> P2PResult<()> {
-        unreachable!()
-    }
-    async fn delete_persisted_replicator(&self, _p: &str) -> P2PResult<()> {
+    async fn remove_persisted_replicator_collections(
+        &self,
+        _p: &str,
+        _c: &[String],
+    ) -> P2PResult<crate::PersistedReplicatorRemoval> {
         unreachable!()
     }
     async fn persist_p2p_documents(&self, _d: &[String]) -> P2PResult<()> {
@@ -299,7 +300,7 @@ impl p2p::P2PTransport for ConnectedTransport {
 }
 
 struct Sweep {
-    peerstore: Peerstore<RegolithStore>,
+    peerstore: Peerstore,
     pusher: Arc<ScriptedPusher>,
     transport: ConnectedTransport,
 }

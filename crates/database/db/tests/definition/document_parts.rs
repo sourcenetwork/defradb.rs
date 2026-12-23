@@ -4,7 +4,7 @@
 //! A legacy store is made from a current one by doing what an earlier release
 //! did: no part IDs for the collection version and each document one whole
 //! CBOR value. (The fixtures main wrote are opened end to end in
-//! `crates/entry-points/defra-node/tests/legacy_store_rewrite.rs`.)
+//! `crates/entry-points/defra-node/tests/integration/legacy_store_rewrite.rs`.)
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -48,7 +48,7 @@ fn reads_of(doc: &Document) -> BTreeMap<String, NormalValue> {
         .collect()
 }
 
-async fn read_all(db: &Arc<DB<RegolithStore>>, ids: &[DocID]) -> Reads {
+async fn read_all(db: &Arc<DB>, ids: &[DocID]) -> Reads {
     let mutator = AutoCommitMutator::new(db.clone());
     let mut reads = Reads::new();
     for id in ids {
@@ -307,4 +307,232 @@ fn a_document_that_would_read_differently_stays_whole() {
         );
     })
     .unwrap()
+}
+
+const NOTE_SDL: &str = r#"type Note { name: String, meta: JSON @crdt(type: "json") }"#;
+
+/// Recreate the pre-limit DFV1 value without going through today's document
+/// encoder, operation admission, or state builder. Only the existing Note's
+/// part IDs, original field bytes and root block are needed from setup.
+async fn legacy_note(
+    path: &Path,
+    sdl: &str,
+    edit: serde_json::Value,
+) -> (RegolithStore, Vec<u8>, Vec<u8>) {
+    #[derive(serde::Serialize)]
+    struct LegacyFrontier {
+        removes: [(); 0],
+        entries: Vec<LegacyEntry>,
+    }
+    #[derive(serde::Serialize)]
+    struct LegacyEntry {
+        path: Vec<String>,
+        block: Vec<u8>,
+        priority: u64,
+        edit: serde_json::Value,
+        seen: Vec<Vec<u8>>,
+    }
+
+    let store = RegolithStore::open(path).unwrap();
+    let db = Arc::new(DB::open(store.clone()).await.unwrap());
+    db.add_collection(&defra_core::RequestContext::ambient(), sdl)
+        .await
+        .unwrap();
+    let schema = db.require_collection("Note").unwrap().schema_arc();
+    let doc = Document::from_json_str(r#"{"name":"older","meta":{"a":1}}"#, schema).unwrap();
+    AutoCommitMutator::new(db.clone())
+        .create("Note", doc)
+        .await
+        .unwrap();
+    drop(db);
+
+    let (key, bytes) = raw(&store, b"d/d/").await.remove(0);
+    let stored = StoredDocument::decode(&bytes).unwrap();
+    let mut bytes = b"DFV\x01".to_vec();
+    bytes.extend_from_slice(&(stored.fields.len() as u32).to_be_bytes());
+    let mut legacy = Vec::new();
+    for (id, part) in stored.fields {
+        let (tag, priority, value) = if part.name == "meta" {
+            let root = defra_core::json_crdt::Frontier::decode(&part.value)
+                .unwrap()
+                .entries()[0]
+                .block
+                .clone();
+            let entries = vec![
+                LegacyEntry {
+                    path: vec![],
+                    block: root.clone(),
+                    priority: 1,
+                    edit: serde_json::json!("map"),
+                    seen: vec![],
+                },
+                LegacyEntry {
+                    path: vec!["a".into()],
+                    block: root.clone(),
+                    priority: 1,
+                    edit: serde_json::json!({"set": 1}),
+                    seen: vec![],
+                },
+                LegacyEntry {
+                    path: (0..129).map(|i| format!("k{i}")).collect(),
+                    block: vec![7; 32],
+                    priority: 2,
+                    edit: edit.clone(),
+                    seen: vec![root],
+                },
+            ];
+            ciborium::into_writer(
+                &LegacyFrontier {
+                    removes: [],
+                    entries,
+                },
+                &mut legacy,
+            )
+            .unwrap();
+            (5, 2, legacy.as_slice())
+        } else {
+            assert_eq!(part.name, "name");
+            (0, part.priority, part.value.as_slice())
+        };
+        bytes.extend_from_slice(&id.to_be_bytes());
+        bytes.push(tag);
+        bytes.extend_from_slice(&priority.to_be_bytes());
+        for data in [part.name.as_bytes(), value] {
+            bytes.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(data);
+        }
+    }
+    let mut txn = store.new_txn(false).await.unwrap();
+    txn.set(&key, &bytes).await.unwrap();
+    txn.commit().await.unwrap();
+    store.close().await.unwrap();
+    drop(store);
+    (RegolithStore::open(path).unwrap(), key, legacy)
+}
+
+async fn note_runner(store: RegolithStore) -> query::QueryRunner {
+    let db = Arc::new(DB::open(store).await.unwrap());
+    query::QueryRunner::with_arc_registry_and_provider(
+        db::LensedAutoCommitFetcher::new(db.clone()),
+        db::DbCollectionProvider::new_arc(db.clone()),
+        Arc::new(db::DbTransactionRegistry::new(db.clone())),
+    )
+    .with_mutator(Arc::new(AutoCommitMutator::new(db)))
+}
+
+#[test]
+#[mantra_macros::req_test("defra.mutation.json_depth")]
+fn a_legacy_noop_json_delete_keeps_the_collection_readable_and_writable() {
+    use query::{QueryExecutor, QueryRequest};
+    use serde_json::json;
+
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _, _) = legacy_note(dir.path(), NOTE_SDL, json!("del")).await;
+        let runner = note_runner(store).await;
+        for (request, expected) in [
+            (
+                r#"{ Note { name meta } }"#,
+                json!({"Note": [{"name": "older", "meta": {"a": 1}}]}),
+            ),
+            (
+                r#"mutation { add_Note(input: {name: "other", meta: {a: 2}}) { name } }"#,
+                json!({"add_Note": [{"name": "other"}]}),
+            ),
+            (
+                r#"{ Note(filter: {name: {_eq: "other"}}) { name meta } }"#,
+                json!({"Note": [{"name": "other", "meta": {"a": 2}}]}),
+            ),
+            (
+                r#"mutation { update_Note(filter: {name: {_eq: "older"}}, input: {name: "kept"}) { name meta } }"#,
+                json!({"update_Note": [{"name": "kept", "meta": {"a": 1}}]}),
+            ),
+            (
+                r#"mutation { update_Note(filter: {name: {_eq: "kept"}}, input: {set: {meta: {b: 2}}}) { name meta } }"#,
+                json!({"update_Note": [{"name": "kept", "meta": {"a": 1, "b": 2}}]}),
+            ),
+        ] {
+            let result = runner.execute(QueryRequest::new(request)).await;
+            assert!(!result.has_errors(), "{request}: {:?}", result.errors);
+            assert_eq!(result.data, Some(expected), "{request}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.mutation.json_depth")]
+fn a_legacy_indexed_json_document_can_be_deleted_after_reopen() {
+    use query::{QueryExecutor, QueryRequest};
+    use serde_json::json;
+
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let sdl =
+            r#"type Note { name: String, meta: JSON @crdt(type: "json") @index(unique: true) }"#;
+        let (store, _, _) = legacy_note(dir.path(), sdl, json!({"set": 9})).await;
+        let runner = note_runner(store).await;
+        for (request, expected) in [
+            (
+                r#"mutation { delete_Note(filter: {name: {_eq: "older"}}) { name } }"#,
+                json!({"delete_Note": [{"name": "older"}]}),
+            ),
+            ("{ Note { name } }", json!({"Note": []})),
+            (
+                r#"mutation { add_Note(input: {name: "new", meta: {a: 1}}) { name } }"#,
+                json!({"add_Note": [{"name": "new"}]}),
+            ),
+        ] {
+            let result = runner.execute(QueryRequest::new(request)).await;
+            assert!(!result.has_errors(), "{request}: {:?}", result.errors);
+            assert_eq!(result.data, Some(expected), "{request}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.mutation.json_depth")]
+fn a_legacy_deep_json_value_is_isolated_and_can_be_replaced() {
+    use query::{QueryExecutor, QueryRequest};
+    use serde_json::json;
+
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, key, legacy) = legacy_note(dir.path(), NOTE_SDL, json!({"set": 9})).await;
+        let runner = note_runner(store.clone()).await;
+        for (request, expected) in [
+            ("{ Note { name } }", json!({"Note": [{"name": "older"}]})),
+            (r#"mutation { add_Note(input: {name: "other", meta: {a: 2}}) { name } }"#, json!({"add_Note": [{"name": "other"}]})),
+            (r#"{ Note(filter: {name: {_eq: "other"}}) { name meta } }"#, json!({"Note": [{"name": "other", "meta": {"a": 2}}]})),
+            (r#"mutation { update_Note(filter: {name: {_eq: "older"}}, input: {name: "kept"}) { name } }"#, json!({"update_Note": [{"name": "kept"}]})),
+        ] {
+            let result = runner.execute(QueryRequest::new(request)).await;
+            assert_eq!(result.data, Some(expected), "{request}: {:?}", result.errors);
+        }
+        for request in [
+            r#"{ Note(filter: {name: {_eq: "kept"}}) { meta } }"#,
+            r#"{ Note(filter: {_or: [{_alias: {j: {_neq: null}}}]}) { j: meta } }"#,
+            r#"{ Note(filter: {_and: [{_alias: {j: {_neq: null}}}]}) { j: meta } }"#,
+            r#"mutation { update_Note(filter: {name: {_eq: "kept"}}, input: {set: {meta: {b: 2}}}) { name } }"#,
+        ] {
+            let result = runner.execute(QueryRequest::new(request)).await;
+            assert!(result.errors.iter().any(|e| e.message.contains("stored JSON exceeds 128 containers; replace the whole field")), "{request}: {:?}", result.errors);
+        }
+
+        // Neither the unrelated update nor a failed patch changed even the
+        // bytes of the opaque field, including its concurrent edit metadata.
+        let bytes = store.new_txn(true).await.unwrap().get(&key).await.unwrap().unwrap();
+        let stored = StoredDocument::decode(&bytes).unwrap();
+        assert_eq!(stored.fields.values().find(|field| field.name == "meta").unwrap().value, legacy);
+
+        for (request, expected) in [
+            (r#"mutation { update_Note(filter: {name: {_eq: "kept"}}, input: {meta: {fixed: 3}}) { name meta } }"#, json!({"update_Note": [{"name": "kept", "meta": {"fixed": 3}}]})),
+            (r#"mutation { update_Note(filter: {name: {_eq: "kept"}}, input: {set: {meta: {b: 2}}}) { meta } }"#, json!({"update_Note": [{"meta": {"fixed": 3, "b": 2}}]})),
+            (r#"{ Note(filter: {name: {_eq: "kept"}}) { meta } }"#, json!({"Note": [{"meta": {"fixed": 3, "b": 2}}]})),
+        ] {
+            let result = runner.execute(QueryRequest::new(request)).await;
+            assert_eq!(result.data, Some(expected), "{request}: {:?}", result.errors);
+        }
+    }).unwrap();
 }

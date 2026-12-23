@@ -507,6 +507,7 @@ pub async fn write_document_blocks(
         kms,
         None,
         None,
+        None,
     )
     .await
     .map_err(|error| error.to_string())?)
@@ -530,6 +531,7 @@ pub(crate) async fn write_document_blocks_with_inputs(
     kms: Option<&std::sync::Arc<dyn kms::KmsService>>,
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
     heads: Option<DocHeadsSnapshot>,
+    requests: Option<&crate::owed::Requests>,
 ) -> Result<BlockResult, BuildError> {
     let built = build_document_blocks(
         blockstore,
@@ -545,7 +547,7 @@ pub(crate) async fn write_document_blocks_with_inputs(
         heads,
     )
     .await?;
-    insert_computed_blocks(blockstore, headstore, &built, batch_session)
+    insert_computed_blocks(blockstore, headstore, &built, batch_session, requests)
         .await
         .map_err(|error| BuildError::Message(error.to_string()))?;
     Ok(built.block_result)
@@ -581,6 +583,9 @@ pub(crate) async fn build_document_blocks(
     let mut encryption_cids: Vec<Cid> = Vec::new();
 
     let is_create = modified_fields.is_none();
+    if is_create {
+        doc.check_create_ops().map_err(|error| error.to_string())?;
+    }
     let snapshot = match heads {
         _ if is_create => None,
         Some(heads) => Some(heads),
@@ -594,11 +599,13 @@ pub(crate) async fn build_document_blocks(
     let composite_priority: u64 = if is_create {
         1
     } else {
-        snapshot
-            .as_ref()
-            .ok_or_else(|| "snapshot required for updates".to_string())?
-            .max_priority()
-            + 1
+        next_block_priority(
+            snapshot
+                .as_ref()
+                .ok_or_else(|| "snapshot required for updates".to_string())?
+                .max_priority(),
+        )
+        .ok_or_else(|| BuildError::Message("composite priority overflow".into()))?
     };
 
     let composite_heads: Vec<Cid> = if is_create {
@@ -671,11 +678,13 @@ pub(crate) async fn build_document_blocks(
             let field_priority = if is_create {
                 1
             } else {
-                snapshot
-                    .as_ref()
-                    .ok_or_else(|| "snapshot required for updates".to_string())?
-                    .field_max_priority(field_name)
-                    + 1
+                next_block_priority(
+                    snapshot
+                        .as_ref()
+                        .ok_or_else(|| "snapshot required for updates".to_string())?
+                        .field_max_priority(field_name),
+                )
+                .ok_or_else(|| BuildError::Message("field priority overflow".into()))?
             };
 
             let crdt = field_crdt_of(blockstore.crdts(), doc, field_name)?;
@@ -931,6 +940,7 @@ pub(crate) async fn build_document_blocks(
         headstore_entries,
         head_write,
         doc_short_id: identity.doc_short_id,
+        collection_root_id: identity.collection_short_id,
         block_result: BlockResult {
             cid: composite_cid,
             block: composite_bytes,
@@ -947,7 +957,7 @@ pub async fn write_delete_block(
     blockstore: &NamespaceView,
     headstore: &NamespaceView,
     doc_id: &str,
-    doc_short_id: u64,
+    doc: DocRef,
     collection_version_id: &str,
     signing_config: Option<&SigningConfig>,
 ) -> crate::Result<BlockResult> {
@@ -955,9 +965,10 @@ pub async fn write_delete_block(
         blockstore,
         headstore,
         doc_id,
-        doc_short_id,
+        doc,
         collection_version_id,
         signing_config,
+        None,
         None,
         None,
         None,
@@ -971,13 +982,15 @@ pub(crate) async fn write_delete_block_with_inputs(
     blockstore: &NamespaceView,
     headstore: &NamespaceView,
     doc_id: &str,
-    doc_short_id: u64,
+    doc: DocRef,
     collection_version_id: &str,
     signing_config: Option<&SigningConfig>,
     batch_session: Option<&str>,
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
     heads: Option<DocHeadsSnapshot>,
+    requests: Option<&crate::owed::Requests>,
 ) -> Result<BlockResult, BuildError> {
+    let doc_short_id = doc.doc_short_id;
     let snapshot = match heads {
         Some(heads) => heads,
         None => DocHeadsSnapshot::load(headstore, doc_short_id)
@@ -985,7 +998,8 @@ pub(crate) async fn write_delete_block_with_inputs(
             .map_err(|error| BuildError::Message(error.to_string()))?,
     };
     let mut head_write = storage::merge::head_set::Write::default();
-    let priority: u64 = snapshot.max_priority() + 1;
+    let priority = next_block_priority(snapshot.max_priority())
+        .ok_or_else(|| BuildError::Message("composite priority overflow".into()))?;
 
     let composite_heads = snapshot.field_heads("C");
 
@@ -1035,7 +1049,11 @@ pub(crate) async fn write_delete_block_with_inputs(
         )
         .await
         .map_err(|e| format!("Failed to write delete priority index: {}", e))?;
-    doc_heads::commit(headstore, doc_short_id, &head_write)
+    let note = crate::sync_query::NoteTo {
+        collection_root_id: doc.collection_short_id,
+        requests,
+    };
+    doc_heads::commit(headstore, doc_short_id, &head_write, Some(note))
         .await
         .map_err(|e| format!("Failed to write delete heads: {}", e))?;
 

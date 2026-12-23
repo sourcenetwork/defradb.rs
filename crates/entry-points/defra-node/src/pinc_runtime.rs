@@ -11,7 +11,7 @@ use crate::p2p_runtime::{tee_se_key, P2PSetup};
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn setup_pinc<S>(
     store: Arc<S>,
-    database: Arc<db::DB<S>>,
+    database: Arc<db::DB>,
     event_bus: Arc<dyn events::Bus>,
     config: &crate::PincConfig,
     node_identity: Option<Arc<identity::RawIdentity>>,
@@ -68,6 +68,10 @@ where
     peer_config.replay_rate_limit_burst = config.sync.replay_rate_limit_burst;
     peer_config.replay_rate_limit_rate = config.sync.replay_rate_limit_rate;
     peer_config.load_persisted_collections = config.load_persisted_collections;
+    peer_config.replicator_change_gate = config
+        .replicator_change_gate
+        .as_ref()
+        .map(|gate| Arc::clone(&gate.0));
     peer_config.rebroadcast_on_merge = config.rebroadcast_on_merge;
     let replicator_push_options = ReplicatorPushOptionsState::default();
     peer_config.replicator_push_options = Some(replicator_push_options.clone());
@@ -114,7 +118,7 @@ where
     ));
     let application_topics = Some(peer.application_topics.clone());
 
-    let retry_transport = peer.transport.clone();
+    let retry_transport = peer.coordinator.transport().clone();
     let retry_doc_pusher: Arc<dyn TransportDocPusher> = Arc::clone(&peer.doc_pusher);
     let retry_se_repusher: Arc<dyn db::merge::SeArtifactRepusher> =
         peer.replication.broadcast_mutator.clone();

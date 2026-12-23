@@ -30,6 +30,9 @@ pub struct NodeSpec {
     /// The node's data stays here across a restart; `None` keeps it in
     /// memory, where a restart is a no-op, as in Go's harness.
     pub dir: Option<Arc<TempDir>>,
+    /// The node's store backup directory, beside a store on disk
+    /// (`defra.backup.store`).
+    pub backups: Option<Arc<TempDir>>,
     /// The P2P addresses a restarted node listens on again.
     pub listen: Vec<String>,
     /// A stopped Go node's `listen` ports, held so nothing else binds them
@@ -97,12 +100,16 @@ pub struct NodeSpec {
     /// The node's pinc key seed for every start, so its peer id is known
     /// before it starts: a Rust node under every client.
     pub peer_key: Option<[u8; 32]>,
+    /// The node names no hub and carries topic messages over direct sessions.
+    pub without_hub: bool,
     /// The pinc addresses the node dials at start, its `bootstrap_peers`
     /// (`net.peers`): a Rust node under every client.
     pub bootstrap_peers: Vec<String>,
     /// The most target documents one general join may index, in place of the
     /// default.
     pub max_join_rows: Option<usize>,
+    /// The maximum number of active named spreads on a Rust query's fragment path.
+    pub max_fragment_nesting: Option<usize>,
     /// The node's own identity, Go's `NodeIdentity(seed)`; the node signs as it.
     pub node_identity: Option<u64>,
     /// The node takes `node_identity` from the process's signing registry,
@@ -120,6 +127,11 @@ pub struct NodeSpec {
     /// not the default.
     pub max_txn_retries: Option<u32>,
     pub deferred_index_sweep: Option<Duration>,
+    /// How often the vector index rebuild and merge sweep runs, if not the
+    /// default; zero disables it.
+    pub vector_index_sweep: Option<Duration>,
+    /// The orphan block sweep schedule, if on.
+    pub orphan_sweep: Option<db::block::orphan_gc::OrphanSweepConfig>,
     /// The bytes the node's vector indexes may keep in memory between
     /// searches, if not the default.
     pub vector_memory_budget: Option<u64>,
@@ -136,8 +148,13 @@ pub struct NodeSpec {
     /// The gate explicit commits pass before they begin, for a real-node
     /// scenario that holds a commit past its HTTP bound.
     pub commit_gate: Option<Arc<crate::commit_gate::TestCommitGate>>,
+    /// The gate an in-process node's backup exports pass, which holds one
+    /// with a `meanwhile` write at its first document check.
+    pub export_hold: Arc<crate::export_hold::TestExportHold>,
     /// The HTTP server's bound on answering a commit; `None` leaves it off.
     pub commit_timeout: Option<Duration>,
+    /// The HTTP server's cap on a backup import's bytes; `None` leaves it off.
+    pub max_backup_size: Option<u64>,
     /// The node's bound on each step of a request; `None` keeps the default.
     pub query_timeout: Option<Duration>,
     /// Compiled queries on or off; `None` keeps the node default.
@@ -146,6 +163,11 @@ pub struct NodeSpec {
     pub compiled_query_sharing: Option<bool>,
     /// The on-disk limit of the compiled queries; `None` keeps the default.
     pub compiled_query_cache_bytes: Option<u64>,
+    /// The gate the node's replicator adds and removals pass between their
+    /// durable write and their live apply; it lives across a restart.
+    pub replicator_gate: Option<Arc<crate::replicator_gate::TestReplicatorGate>>,
+    /// The gate every compiled-query round passes before it runs.
+    pub compiled_query_gate: Option<Arc<crate::compiled_query_gate::TestCompiledQueryGate>>,
     /// An in-process node serving these stream protocols, in place of the
     /// one `network` starts.
     pub stream: Option<crate::actions::stream::StreamNodeSpec>,
@@ -278,16 +300,30 @@ impl Started {
 }
 
 impl NodeSpec {
-    /// Admission limits, replay pacing, a loaded Go config, a refused-reads
-    /// hook, a write validator, a replication filter, a Badger datastore, a
-    /// relaying hub, a pinc bind, bootstrap peers and an inbound allowlist are
-    /// a Rust node's options: under go-http such a node is a Rust node reached
-    /// over HTTP, as rust-http does.
+    /// Whether [`TestNode::try_start`] builds the node in this process,
+    /// where the harness's backup directory reaches it. A node in a process
+    /// of its own keeps its store and its backups where its own config puts
+    /// them, under its rootdir.
+    pub fn built_here(&self, client_type: ClientType) -> bool {
+        self.stream.is_none()
+            && self.process.is_none()
+            && !(self.own_process && matches!(client_type, ClientType::RustHttp | ClientType::Cli))
+            && (client_type != ClientType::GoHttp || self.needs_rust_node())
+    }
+
+    /// Admission limits, a replicator gate, replay pacing, a loaded Go
+    /// config, a refused-reads hook, a write validator, a replication
+    /// filter, a Badger datastore, a relaying hub, a pinc bind, bootstrap
+    /// peers and an inbound allowlist are a Rust node's options: under
+    /// go-http such a node is a Rust node reached over HTTP, as rust-http
+    /// does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
+            || self.replicator_gate.is_some()
             || self.replay_pacing.is_some()
             || self.go_config
             || self.max_join_rows.is_some()
+            || self.max_fragment_nesting.is_some()
             || self.go_datastore
             || self.refused_reads.is_some()
             || self.embedding_url.is_some()
@@ -296,7 +332,9 @@ impl NodeSpec {
             || self.write_validator.is_some()
             || self.replication_filter.is_some()
             || self.merge_hold.is_some()
+            || self.compiled_query_gate.is_some()
             || self.relay_hub
+            || self.without_hub
             || self.pinc_bind.is_some()
             || self.cli_default_port
             || !self.pinc_allowed_peers.is_empty()
@@ -407,6 +445,9 @@ impl TestNode {
                 if let Some(bound) = spec.commit_timeout {
                     config = config.with_commit_timeout(bound);
                 }
+                if let Some(cap) = spec.max_backup_size {
+                    config = config.with_max_backup_size(cap);
+                }
                 let node = Arc::new(build(&spec, &listen, Some(config))?);
                 Ok(Self::new(None, Some(url), spec, Some(node), Vec::new()))
             }
@@ -463,9 +504,11 @@ impl TestNode {
                 .as_deref()
                 .and_then(crate::action_gate::TestActionGate::go_dir)
                 .map(std::path::Path::to_owned),
-            hub: (binary == ProcessBinary::Rust).then(|| match spec.relay_hub {
-                true => RELAY_HUB.clone(),
-                false => PINC_HUB.clone(),
+            hub: (binary == ProcessBinary::Rust && !spec.without_hub).then(|| {
+                match spec.relay_hub {
+                    true => RELAY_HUB.clone(),
+                    false => PINC_HUB.clone(),
+                }
             }),
         })?);
         let url = process.url()?;
@@ -672,6 +715,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(dir) = &spec.dir {
         builder = builder.data_path(dir.path());
     }
+    if let Some(backups) = &spec.backups {
+        builder = builder.with_backup_dir(backups.path());
+    }
     if let Some(fault) = &spec.fault {
         let mut options = storage::RegolithStoreOptions::default();
         options.engine = options.engine.env(fault.clone());
@@ -693,6 +739,7 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
         || spec.refused_reads.is_some()
         || write_validator.is_some()
         || spec.merge_hold.is_some()
+        || spec.orphan_sweep.is_some()
     {
         builder = pinc_transport(builder, spec, listen);
     }
@@ -746,6 +793,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(every) = spec.deferred_index_sweep {
         builder = builder.with_deferred_index_sweep(every);
     }
+    if let Some(every) = spec.vector_index_sweep {
+        builder = builder.with_vector_index_sweep(every);
+    }
     if let Some(bytes) = spec.vector_memory_budget {
         builder = builder.with_vector_memory_budget(bytes);
     }
@@ -761,11 +811,18 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(bytes) = spec.compiled_query_cache_bytes {
         builder = builder.with_compiled_query_cache_bytes(bytes);
     }
-    if let Some(rows) = spec.max_join_rows {
-        builder = builder.with_query_limits(query::QueryLimits {
-            max_join_rows: rows,
-            ..query::QueryLimits::default()
-        });
+    if let Some(gate) = &spec.compiled_query_gate {
+        builder = builder.with_compiled_query_gate(gate.clone());
+    }
+    if spec.max_join_rows.is_some() || spec.max_fragment_nesting.is_some() {
+        let mut limits = query::QueryLimits::default();
+        if let Some(rows) = spec.max_join_rows {
+            limits.max_join_rows = rows;
+        }
+        if let Some(depth) = spec.max_fragment_nesting {
+            limits.max_fragment_nesting = depth;
+        }
+        builder = builder.with_query_limits(limits);
     }
     if let Some(gate) = &spec.action_gate {
         builder = builder.with_action_start_gate(gate.clone());
@@ -782,6 +839,7 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(gate) = &spec.commit_gate {
         builder = builder.with_commit_gate(gate.clone());
     }
+    builder = builder.with_backup_export_gate(spec.export_hold.clone());
     if spec.registered_identity {
         builder = builder
             .with_node_identity_did(register_node_identity(spec).map_err(crate::Error::operation)?);
@@ -860,10 +918,11 @@ fn pinc_transport(
         false => held.or(configured),
     }
     .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
-    let hubs = match (spec.pinc_hubs.is_empty(), spec.relay_hub) {
-        (false, _) => spec.pinc_hubs.clone(),
-        (true, true) => vec![RELAY_HUB.clone()],
-        (true, false) => vec![PINC_HUB.clone()],
+    let hubs = match (spec.without_hub, spec.pinc_hubs.is_empty(), spec.relay_hub) {
+        (true, _, _) => Vec::new(),
+        (false, false, _) => spec.pinc_hubs.clone(),
+        (false, true, true) => vec![RELAY_HUB.clone()],
+        (false, true, false) => vec![PINC_HUB.clone()],
     };
     let builder = match spec.peer_key {
         Some(seed) => {
@@ -899,6 +958,9 @@ fn pinc_transport(
     if let Some(depth) = spec.max_merge_depth {
         config.max_merge_depth = depth;
     }
+    if let Some(sweep) = spec.orphan_sweep {
+        config.orphan_sweep = sweep;
+    }
     if let Some(limits) = &spec.admission {
         config.sync.max_pending_dags = limits.max_pending_dags;
         config.sync.rate_limit_burst = limits.rate_limit_burst;
@@ -912,6 +974,9 @@ fn pinc_transport(
         if let Some(max) = limits.max_doc_sync_request_doc_ids {
             config.sync.max_doc_sync_request_doc_ids = max;
         }
+    }
+    if let Some(gate) = &spec.replicator_gate {
+        config.replicator_change_gate = Some(defra_node::ReplicatorChangeGateHandle(gate.clone()));
     }
     if let Some(pacing) = &spec.replay_pacing {
         config.sync.replay_rate_limit_burst = pacing.burst;

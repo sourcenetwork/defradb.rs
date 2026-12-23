@@ -8,8 +8,8 @@ use crate::collection::Collection;
 use datastore::NamespaceView;
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn write_branchable_collection_block<S>(
-    _db: &crate::database::DB<S>,
+pub(crate) async fn write_branchable_collection_block(
+    _db: &crate::database::DB,
     collection_name: &str,
     collection: &Collection,
     blockstore: &NamespaceView,
@@ -18,10 +18,7 @@ pub(crate) async fn write_branchable_collection_block<S>(
     _doc_short_id: u64,
     context: &RequestContext,
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
-) -> query::error::Result<Option<(Cid, Bytes)>>
-where
-    S: storage::corekv::Store + 'static,
-{
+) -> query::error::Result<Option<(Cid, Bytes)>> {
     if !collection.schema().is_branchable {
         return Ok(None);
     }
@@ -547,7 +544,9 @@ async fn prepare_tagged_writes(
             .iter()
             .map(Cid::to_bytes)
             .collect();
-        let priority = heads.field_max_priority(&field.name) + 1;
+        let priority =
+            crate::block::builder::next_block_priority(heads.field_max_priority(&field.name))
+                .ok_or_else(|| execution(&"field priority overflow"))?;
         let nonce = crate::block::builder::fresh_nonce(
             Some(prepared_inputs),
             (
@@ -582,14 +581,11 @@ async fn prepare_tagged_writes(
     Ok(())
 }
 
-pub(crate) fn ensure_collection_is_active<S>(
-    db: &DB<S>,
+pub(crate) fn ensure_collection_is_active(
+    db: &DB,
     collection_name: &str,
     collection: &Collection,
-) -> query::error::Result<()>
-where
-    S: Store,
-{
+) -> query::error::Result<()> {
     let is_active = db
         .find_collection_by_id(collection.collection_id())
         .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
@@ -604,10 +600,7 @@ where
     }
 }
 
-impl<S> AutoCommitMutator<S>
-where
-    S: Store + 'static,
-{
+impl AutoCommitMutator {
     /// The collection's read guard, then its definition: resolved after the
     /// guard, so a patch or an index committed under the write guard is the
     /// definition this write uses.

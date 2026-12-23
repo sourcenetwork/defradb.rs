@@ -11,7 +11,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use regolith::sync::{ArrayQueue, Event, Latch, LatchWait, Semaphore};
+use regolith::sync::{ArrayQueue, Latch, LatchWait, Notify, Semaphore, SemaphorePermit};
 
 use super::placer::Placer;
 use crate::completion::{self, Completion, Fail};
@@ -19,6 +19,16 @@ use crate::config::ThreadClass;
 use crate::Error;
 
 type BlockingJob = Box<dyn FnOnce() + Send>;
+
+/// A submitter's admitted window. It ends when this is dropped, so a caller that stops
+/// waiting for room ends it too.
+struct Admitted<'pool>(&'pool Blocking);
+
+impl Drop for Admitted<'_> {
+    fn drop(&mut self) {
+        self.0.admit_ended();
+    }
+}
 
 pub(crate) struct Blocking {
     jobs: ArrayQueue<BlockingJob>,
@@ -35,8 +45,8 @@ pub(crate) struct Blocking {
     /// the end of the drop of a job no thread took. The last to stop waits for
     /// it, since a job admitted before the stop is still one it must drain.
     admitting: AtomicUsize,
-    /// Set when the last submitter's admitted window ends.
-    drained: Event,
+    /// Wakes the last stopping thread when the last submitter's admitted window ends.
+    drained: Notify,
     /// Counts each thread out once it stopped, after its last job.
     stopped: Latch,
     handles: ArrayQueue<std::thread::JoinHandle<()>>,
@@ -60,7 +70,7 @@ impl Blocking {
             queue,
             live: AtomicUsize::new(threads),
             admitting: AtomicUsize::new(0),
-            drained: Event::new(),
+            drained: Notify::new(),
             stopped: Latch::new(threads),
             handles: ArrayQueue::new(threads),
         });
@@ -96,7 +106,7 @@ impl Blocking {
     }
 
     /// Queues `f` for a blocking thread, waiting while the queue is full.
-    pub(crate) async fn spawn<F, T>(&self, f: F) -> crate::Result<Completion<T>>
+    pub(crate) async fn spawn<F, T>(&self, name: &'static str, f: F) -> crate::Result<Completion<T>>
     where
         F: crate::ValueFactory<T> + Send + 'static,
         T: Send + 'static,
@@ -105,11 +115,10 @@ impl Blocking {
         // finds no thread left waits for it (`Blocking::count_out`), so a job
         // admitted before the stop is drained before the latch counts down.
         self.admitting.fetch_add(1, Ordering::SeqCst);
-        if self.closing.load(Ordering::Acquire) {
-            self.admit_ended();
-            return Err(Error::ShutDown);
-        }
-        let slot = self.room.acquire(1).await;
+        let admitted = Admitted(self);
+        // Declared after the window so a caller that stops waiting destroys its job first.
+        let factory = f;
+        let slot = self.admit_slot().await?;
         let (sender, completion) = completion::channel();
         let fail = sender.shared();
         // Storing the value can destroy it at once, when the caller already
@@ -117,20 +126,39 @@ impl Blocking {
         // destructor that panics there must not escape the job: it would take
         // the thread's exit accounting with it, and the pool's stop waits on
         // that (`Blocking::stopped`).
-        let job: BlockingJob = Box::new(move || match panic::catch_unwind(AssertUnwindSafe(f)) {
-            Ok(value) => {
-                let _ = panic::catch_unwind(AssertUnwindSafe(move || sender.send(value)));
-            }
-            Err(payload) => {
-                let message = crate::worker::panic_message(payload.as_ref());
-                fail.fail(Error::Panicked {
-                    task: std::any::type_name::<F>(),
-                    message,
-                });
-            }
-        });
+        let job: BlockingJob =
+            Box::new(
+                move || match panic::catch_unwind(AssertUnwindSafe(factory)) {
+                    Ok(value) => {
+                        let _ = panic::catch_unwind(AssertUnwindSafe(move || sender.send(value)));
+                    }
+                    Err(payload) => {
+                        let message = crate::worker::panic_message(payload.as_ref());
+                        fail.fail(Error::Panicked {
+                            task: name,
+                            message,
+                        });
+                    }
+                },
+            );
+        self.push_admitted(slot, job)?;
+        drop(admitted);
+        Ok(completion)
+    }
+
+    /// Non-generic closing check and queue-slot wait for [`Self::spawn`].
+    #[inline(never)]
+    async fn admit_slot(&self) -> crate::Result<SemaphorePermit<'_>> {
+        if self.closing.load(Ordering::Acquire) {
+            return Err(Error::ShutDown);
+        }
+        Ok(self.room.acquire(1).await)
+    }
+
+    /// Non-generic queue push, wakeup and orphan check for [`Self::spawn`].
+    #[inline(never)]
+    fn push_admitted(&self, slot: SemaphorePermit<'_>, job: BlockingJob) -> crate::Result<()> {
         if self.jobs.push(job).is_err() {
-            self.admit_ended();
             return Err(Error::ShutDown);
         }
         slot.forget();
@@ -141,8 +169,7 @@ impl Blocking {
         if self.live.load(Ordering::Relaxed) == 0 {
             self.drain_orphans();
         }
-        self.admit_ended();
-        Ok(completion)
+        Ok(())
     }
 
     /// Drops every queued job once no thread is left to run it: each
@@ -170,8 +197,12 @@ impl Blocking {
     /// Ends a submitter's admitted window: the last one wakes a stopping
     /// thread waiting for it.
     fn admit_ended(&self) {
-        if self.admitting.fetch_sub(1, Ordering::SeqCst) == 1 {
-            self.drained.set();
+        // Pairs with `count_out`: either the stopping thread sees no submitter left, or this
+        // sees no thread left and wakes it. A thread still serving needs no wake.
+        if self.admitting.fetch_sub(1, Ordering::SeqCst) == 1
+            && self.live.load(Ordering::SeqCst) == 0
+        {
+            self.drained.notify_one();
         }
     }
 
@@ -180,10 +211,13 @@ impl Blocking {
     /// queue is empty and no submitter is still admitting or dropping a job,
     /// whatever a job's own drop did on the way.
     fn count_out(&self) {
-        self.live.fetch_sub(1, Ordering::SeqCst);
-        // Only the last thread drains: an earlier one leaves the queue to it,
-        // and the latch still reaches zero only after that drain.
-        while self.live.load(Ordering::SeqCst) == 0 {
+        // Only the thread that leaves last drains and waits: the one wake at the last
+        // window's end reaches it, and the latch still reaches zero only after that drain.
+        if self.live.fetch_sub(1, Ordering::SeqCst) != 1 {
+            self.stopped.count_down();
+            return;
+        }
+        loop {
             // Draining first frees the room an admitting submitter may be
             // waiting on, so waiting for it below cannot deadlock.
             if !self.jobs.is_empty() {
@@ -196,7 +230,7 @@ impl Blocking {
             // A submitter admitted before the stop is still pushing its job or
             // dropping one no thread took: its captures are let go when that
             // window ends, so the latch waits for it.
-            let _ = completion::block_on(self.drained.wait());
+            let _ = completion::block_on(self.drained.notified());
         }
         self.stopped.count_down();
     }
@@ -260,6 +294,7 @@ mod tests {
     use crate::placement::plan;
     use crate::pool::placer::Placer;
     use crate::topology::{CpuSet, Topology};
+    use std::future::Future;
 
     /// A capture whose destructor panics.
     struct PanickingDrop;
@@ -349,5 +384,135 @@ mod tests {
         blocking.admit_ended();
         completion::block_on_timeout(blocking.stopped(), std::time::Duration::from_secs(5))
             .unwrap();
+    }
+
+    /// The wait for an admitted submitter still holds after earlier jobs ran.
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
+    fn a_stopping_thread_waits_for_a_submitter_admitted_after_earlier_jobs_ran() {
+        let config = Config::default();
+        let placer = Placer::new(
+            plan(&Topology::single(1), &config),
+            CpuSet::new(),
+            Priorities::default(),
+            MemoryPolicy::Off,
+        );
+        let blocking = Blocking::start(1, 8, "admit-late-test", Arc::new(placer)).unwrap();
+        let first = completion::block_on(blocking.spawn("test", || ())).unwrap();
+        assert_eq!(first.unwrap().wait(), Ok(()));
+        blocking.admitting.fetch_add(1, Ordering::SeqCst);
+        blocking.close();
+        assert_eq!(
+            completion::block_on_timeout(blocking.stopped(), std::time::Duration::from_millis(200)),
+            Err(Error::TimedOut),
+            "the last thread counted out while a submitter admitted a job"
+        );
+        blocking.admit_ended();
+        completion::block_on_timeout(blocking.stopped(), std::time::Duration::from_secs(5))
+            .unwrap();
+    }
+
+    /// Threads that stop together while a submitter is admitted all count out once its window
+    /// ends: only the one that leaves last waits, so the one wake reaches it.
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
+    fn threads_stopping_together_count_out_after_the_admitted_submitter() {
+        const THREADS: usize = 2;
+        for round in 0..500 {
+            let blocking = Arc::new(Blocking {
+                jobs: ArrayQueue::new(1),
+                room: Semaphore::new(1),
+                ready: Semaphore::new(0),
+                closing: AtomicBool::new(true),
+                threads: THREADS,
+                queue: 1,
+                live: AtomicUsize::new(THREADS),
+                admitting: AtomicUsize::new(1),
+                drained: Notify::new(),
+                stopped: Latch::new(THREADS),
+                handles: ArrayQueue::new(THREADS),
+            });
+            let lined_up = Arc::new(AtomicUsize::new(0));
+            let go = Arc::new(AtomicBool::new(false));
+            let stopping: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    let (blocking, lined_up, go) = (blocking.clone(), lined_up.clone(), go.clone());
+                    std::thread::spawn(move || {
+                        lined_up.fetch_add(1, Ordering::Release);
+                        while !go.load(Ordering::Acquire) {
+                            std::hint::spin_loop();
+                        }
+                        blocking.count_out();
+                    })
+                })
+                .collect();
+            while lined_up.load(Ordering::Acquire) < THREADS {
+                std::hint::spin_loop();
+            }
+            go.store(true, Ordering::Release);
+            assert_eq!(
+                completion::block_on_timeout(
+                    blocking.stopped(),
+                    std::time::Duration::from_millis(1)
+                ),
+                Err(Error::TimedOut),
+                "round {round}: the threads counted out while a submitter was admitted"
+            );
+            blocking.admit_ended();
+            assert!(
+                completion::block_on_timeout(blocking.stopped(), std::time::Duration::from_secs(5))
+                    .is_ok(),
+                "round {round}: a stopping thread was left asleep"
+            );
+            stopping
+                .into_iter()
+                .for_each(|thread| thread.join().unwrap());
+        }
+    }
+
+    /// A caller that stops waiting for room destroys its job before its window ends, so what
+    /// the job holds is gone when the last thread counts out.
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
+    fn a_submitter_that_stops_waiting_drops_its_job_inside_its_window() {
+        struct Held {
+            pool: Arc<Blocking>,
+            window_at_drop: Arc<AtomicUsize>,
+        }
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.window_at_drop
+                    .store(self.pool.admitting.load(Ordering::SeqCst), Ordering::SeqCst);
+            }
+        }
+        let blocking = Arc::new(Blocking {
+            jobs: ArrayQueue::new(1),
+            room: Semaphore::new(0),
+            ready: Semaphore::new(0),
+            closing: AtomicBool::new(false),
+            threads: 1,
+            queue: 1,
+            live: AtomicUsize::new(1),
+            admitting: AtomicUsize::new(0),
+            drained: Notify::new(),
+            stopped: Latch::new(1),
+            handles: ArrayQueue::new(1),
+        });
+        let window_at_drop = Arc::new(AtomicUsize::new(usize::MAX));
+        let held = Held {
+            pool: blocking.clone(),
+            window_at_drop: window_at_drop.clone(),
+        };
+        {
+            let mut waiting = std::pin::pin!(blocking.spawn("test", move || drop(held)));
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(waiting.as_mut().poll(&mut context).is_pending());
+        }
+        assert_eq!(
+            window_at_drop.load(Ordering::SeqCst),
+            1,
+            "the window ended before the job was destroyed"
+        );
+        assert_eq!(blocking.admitting.load(Ordering::SeqCst), 0);
     }
 }

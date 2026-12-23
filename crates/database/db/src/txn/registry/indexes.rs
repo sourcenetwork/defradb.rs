@@ -5,10 +5,7 @@
 use super::*;
 use acp::nac::NodePermission;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// Go's `Collection.CreateIndex` in transaction `txn_id`: the definition
     /// is visible in the transaction at once and to others once it commits,
     /// and the backfill starts only then.
@@ -276,16 +273,13 @@ where
 /// `get-collection`, as Go's collection lookup checks first, then
 /// `permission`, decided in one call. A revocation that commits first aborts
 /// the decision.
-pub(super) async fn check_access_in<S>(
-    db: &DB<S>,
+pub(super) async fn check_access_in(
+    db: &DB,
     context: &RequestContext,
-    txn: &crate::txn::DbTxn<S>,
+    txn: &crate::txn::DbTxn,
     collection: &str,
     permission: NodePermission,
-) -> Result<()>
-where
-    S: Store,
-{
+) -> Result<()> {
     let target = txn.get_collection(collection).await?;
     db.check_collection_or_node_permissions_in_txn(
         context,

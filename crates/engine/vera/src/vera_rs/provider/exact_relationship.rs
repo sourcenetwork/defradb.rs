@@ -938,7 +938,7 @@ mod tests {
         let client = edge::compat(async {
             AcpLightClient::with_transport(
                 Arc::new(super::super::transport_tests::Silent::default()),
-                crate::vera_rs::client::tests::TRUSTED_KEY,
+                crate::vera_rs::client::tests::trusted(),
                 10,
                 acp_light_client::FreshnessPolicy::default(),
             )
@@ -1032,7 +1032,7 @@ mod tests {
         let client = edge::compat(async {
             AcpLightClient::with_transport(
                 Arc::new(super::super::transport_tests::Silent::default()),
-                crate::vera_rs::client::tests::TRUSTED_KEY,
+                crate::vera_rs::client::tests::trusted(),
                 10,
                 acp_light_client::FreshnessPolicy::default(),
             )
@@ -1252,7 +1252,7 @@ mod tests {
         let client = edge::compat(async {
             AcpLightClient::with_transport(
                 Arc::new(super::super::transport_tests::Silent::default()),
-                crate::vera_rs::client::tests::TRUSTED_KEY,
+                crate::vera_rs::client::tests::trusted(),
                 10,
                 acp_light_client::FreshnessPolicy::default(),
             )

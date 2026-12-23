@@ -2,10 +2,7 @@
 
 use super::*;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// [`Self::verify_block_signature_in_txn_as`] in [`RequestContext::ambient`].
     pub async fn verify_block_signature_in_txn(
         &self,

@@ -13,14 +13,11 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ed25519_dalek::SigningKey;
 use futures::FutureExt;
 use nuclei::sync::local::mpsc;
 use pinc::{Hosted, NodeId};
-use pinc_crypto::IdentityAlg;
 use rapidhash::{HashMapExt, RapidHashMap};
 use tracing::debug;
-use zeroize::Zeroizing;
 
 use p2p::transport::TransportEvent;
 
@@ -31,6 +28,7 @@ use super::proof::{self, Handshake, Message};
 use super::table::{keeps_own_link, LinkTable, Proved};
 use crate::addr::node_to_peer_id;
 use crate::endpoint::Node;
+use crate::identity::PincIdentity;
 
 /// One link's handshake state.
 struct LinkState {
@@ -39,7 +37,7 @@ struct LinkState {
     opened: bool,
     nonce: [u8; 32],
     /// The other side's hello: its nonce and the node it named.
-    hello: Option<([u8; 32], [u8; 32])>,
+    hello: Option<([u8; 32], NodeId)>,
     ready: bool,
 }
 
@@ -60,7 +58,7 @@ impl LinkState {
 pub(crate) struct LinkBridge {
     io: Rc<LinkIo>,
     shared: Arc<Shared>,
-    key: Zeroizing<[u8; 32]>,
+    identity: PincIdentity,
     me: NodeId,
     states: RefCell<RapidHashMap<LinkId, LinkState>>,
     datagrams: mpsc::Sender<(Vec<u8>, SocketAddr)>,
@@ -72,10 +70,10 @@ impl LinkBridge {
         host: Arc<dyn super::LinkHost>,
         max_links: usize,
         shared: Arc<Shared>,
-        seed: &[u8; 32],
-        me: NodeId,
+        identity: PincIdentity,
         v6: bool,
     ) -> (Rc<Self>, Rc<LinkIo>) {
+        let me = identity.keypair().node_id();
         let (datagrams, received) = mpsc::channel(DATAGRAM_QUEUE);
         let io = Rc::new(LinkIo {
             table: RefCell::new(LinkTable::new(me, max_links)),
@@ -86,7 +84,7 @@ impl LinkBridge {
         let bridge = Rc::new(Self {
             io: Rc::clone(&io),
             shared,
-            key: Zeroizing::new(*seed),
+            identity,
             me,
             states: RefCell::new(RapidHashMap::new()),
             datagrams,
@@ -121,16 +119,27 @@ impl LinkBridge {
             let Some(handshake) = states.get(&link).and_then(|s| s.handshake(&self.me)) else {
                 return;
             };
-            handshake.prove(&SigningKey::from_bytes(&self.key))
+            handshake.prove(self.identity.keypair())
         };
-        self.send(link, &Message::Proof { signature });
+        match signature {
+            Ok(signature) => self.send(
+                link,
+                &Message::Proof {
+                    signature: &signature,
+                },
+            ),
+            Err(error) => {
+                debug!(link = link.0, %error, "could not sign the local link proof; closing it");
+                self.close(link);
+            }
+        }
     }
 
     /// The other side's hello on `link`, naming `node`. Only the first
     /// counts. Whether the link goes on: one whose hello names this node
     /// (its own hello sent back) or, on a link this node asked for, another
     /// node than it asked for, closes before this node signs anything on it.
-    fn hello(&self, link: LinkId, nonce: [u8; 32], node: [u8; 32]) -> bool {
+    fn hello(&self, link: LinkId, nonce: [u8; 32], node: NodeId) -> bool {
         let opened = {
             let states = self.states.borrow();
             match states.get(&link) {
@@ -138,11 +147,7 @@ impl LinkBridge {
                 _ => return true,
             }
         };
-        let claimed = NodeId {
-            alg: IdentityAlg::Ed25519,
-            bytes: node,
-        };
-        if !self.io.table.borrow_mut().claimed(link, &claimed) {
+        if !self.io.table.borrow_mut().claimed(link, &node) {
             debug!(
                 link = link.0,
                 "a local link's hello names this node or another node than asked for; closing it"
@@ -253,7 +258,7 @@ where
             link,
             &Message::Hello {
                 nonce,
-                node: bridge.me.bytes,
+                node: bridge.me,
             },
         );
     }
@@ -309,7 +314,7 @@ where
                             Some(state) if state.ready => continue,
                             Some(state) => state
                                 .handshake(&bridge.me)
-                                .and_then(|handshake| handshake.check(&signature)),
+                                .and_then(|handshake| handshake.check(signature)),
                             None => None,
                         }
                     };

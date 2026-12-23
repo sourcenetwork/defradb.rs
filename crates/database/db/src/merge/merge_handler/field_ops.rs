@@ -19,7 +19,7 @@ use super::field::FieldMergeResult;
 /// counter or leaves it alone; a lens that sets or scales it needs an inverse.
 async fn counter_on_active_version(
     datastore: &NamespaceView,
-    db: &crate::database::DB<impl Store>,
+    db: &crate::database::DB,
     collection: &Collection,
     field: &FieldDescription,
     delta: &FieldDelta<'_>,
@@ -112,11 +112,7 @@ fn counter_apply(
         .map_err(|error| MergeError::MergeFailed(error.to_string()))
 }
 
-impl<S, B> DbMergeHandler<S, B>
-where
-    S: Store,
-    B: blockstore::Blockstore,
-{
+impl DbMergeHandler {
     /// Apply a block's operation to `field` once. A `standalone` block finds
     /// no operand target when the document has no value on its schema
     /// version; it is then deferred untouched, applied key unclaimed, so its

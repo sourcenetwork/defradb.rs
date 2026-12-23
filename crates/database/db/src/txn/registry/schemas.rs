@@ -3,10 +3,7 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<S> DbTransactionRegistry<S>
-where
-    S: Store + 'static,
-{
+impl DbTransactionRegistry {
     /// [`Self::set_migration_in_txn_as`] for `identity`, or for the identity
     /// acting in [`RequestContext::ambient`] when there is none.
     pub async fn set_migration_in_txn(
@@ -65,7 +62,6 @@ where
                 // The migration changed what this transaction's fetchers
                 // derived from its schema.
                 caches.invalidate();
-
                 db.owe_lens_on_commit(
                     txn,
                     transform_id.clone(),
@@ -76,14 +72,13 @@ where
                 let cache_db = db.clone();
                 let cache_destination = updated_destination;
                 let cache_collection = updated_collection.clone();
-                txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                    if cache_destination.name.is_empty() {
-                        return;
-                    }
+                // Awaited by the commit: a write right after it reads the lens
+                // from this cache.
+                txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                     cache_db.collections.rcu(|old| {
                         let mut cache = old.clone();
-                        let matches_destination =
-                            cache.get(&cache_destination.name).is_some_and(|cached| {
+                        let matches_destination = !cache_destination.name.is_empty()
+                            && cache.get(&cache_destination.name).is_some_and(|cached| {
                                 cached.schema().version_id == cache_destination.version_id
                             });
                         if matches_destination {
@@ -95,6 +90,10 @@ where
                                 ),
                             );
                         }
+                        // The destination may be an earlier version than the
+                        // cached one: a transform anywhere in the history puts
+                        // a lens in it.
+                        cache.note_lens(cache_collection.collection_id());
                         cache
                     });
                 })))?;
@@ -134,7 +133,7 @@ where
         if_exists: schema::IfExists,
     ) -> Result<Vec<schema::CollectionVersion>> {
         let to_error = Error::AddCollection;
-        let creator = DB::<S>::creator_of(context).map_err(to_error)?;
+        let creator = DB::creator_of(context).map_err(to_error)?;
         let db = self.db.clone();
         let request = context.clone();
         let sdl = sdl.to_owned();
@@ -186,7 +185,7 @@ where
                 let txn = owned.alone()?;
                 let mut finalized = Vec::new();
                 for collection in collections {
-                    let schema = db.create_collection_with_txn(txn, collection).await?;
+                    let schema = db.create_collection_with_txn(txn, collection, None).await?;
                     finalized.push(schema);
                 }
 

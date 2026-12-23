@@ -333,6 +333,23 @@ fn test_build_mapping_with_alias() {
     assert_eq!(mapping.render_keys[0].key, "userName");
 }
 
+#[test]
+fn test_build_mapping_includes_order_only_field_without_rendering_it() {
+    let planner = Planner::new(vec![make_test_collection()]);
+    let collection = planner.collection("Users").unwrap();
+
+    let select = Select::new("Users")
+        .with_field(Field::new("name"))
+        .with_order(OrderBy::new().with_condition(OrderCondition::new("age", OrderDirection::Asc)));
+
+    let mapping = planner.build_mapping(&select, collection).unwrap();
+
+    assert!(mapping.has_field("age"));
+    assert_eq!(mapping.try_find_index_from_render_key("age"), None);
+    assert_eq!(mapping.render_keys.len(), 1);
+    assert_eq!(mapping.render_keys[0].key, "name");
+}
+
 // === Index-Aware Planning Tests ===
 
 #[test]

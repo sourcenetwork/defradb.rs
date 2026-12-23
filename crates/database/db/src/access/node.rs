@@ -3,10 +3,9 @@ use crate::error::Result;
 use acp::nac::NodePermission;
 use async_trait::async_trait;
 use defra_core::RequestContext;
-use storage::corekv::Store;
 
 /// Type-erased handle to DB-layer NAC enforcement, for components that are
-/// generic-erased over the store and cannot hold an `Arc<DB<S>>`.
+/// generic-erased over the store and cannot hold an `Arc<DB>`.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait NodeAccessChecker: defra_core::thread_bounds::MaybeSendSync {
@@ -26,19 +25,13 @@ pub trait NodeAccessChecker: defra_core::thread_bounds::MaybeSendSync {
     }
 }
 
-struct DbNodeAccessChecker<S>
-where
-    S: Store,
-{
-    db: std::sync::Arc<DB<S>>,
+struct DbNodeAccessChecker {
+    db: std::sync::Arc<DB>,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S> NodeAccessChecker for DbNodeAccessChecker<S>
-where
-    S: Store,
-{
+impl NodeAccessChecker for DbNodeAccessChecker {
     async fn check_node_access(&self, permission: NodePermission) -> Result<()> {
         self.db.check_node_access(None, permission).await
     }
@@ -87,9 +80,6 @@ impl NodeAccessChecker for RequestNodeAccessChecker {
 }
 
 /// Build a type-erased NAC checker from a database handle.
-pub fn node_access_checker<S>(db: std::sync::Arc<DB<S>>) -> std::sync::Arc<dyn NodeAccessChecker>
-where
-    S: Store + 'static,
-{
+pub fn node_access_checker(db: std::sync::Arc<DB>) -> std::sync::Arc<dyn NodeAccessChecker> {
     std::sync::Arc::new(DbNodeAccessChecker { db })
 }

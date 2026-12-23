@@ -27,7 +27,7 @@ fn vector_at(i: usize) -> Vec<f64> {
     vec![angle.sin(), angle.cos(), (angle * 0.5).sin(), 0.25]
 }
 
-async fn populated() -> (Arc<DB<RegolithStore>>, u32) {
+async fn populated() -> (Arc<DB>, u32) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).expect("a database"));
     db.add_collection(&defra_core::RequestContext::ambient(), DOCS_SDL)
         .await
@@ -67,7 +67,7 @@ async fn populated() -> (Arc<DB<RegolithStore>>, u32) {
     (db, index_id)
 }
 
-async fn search(db: &Arc<DB<RegolithStore>>, name: &str, index_id: u32, k: usize) -> Vec<u64> {
+async fn search(db: &Arc<DB>, name: &str, index_id: u32, k: usize) -> Vec<u64> {
     let txn = db.new_txn(false).await.unwrap();
     let fetcher = DbDocFetcher::new(txn);
     fetcher

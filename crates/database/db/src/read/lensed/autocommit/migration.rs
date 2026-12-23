@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use document::Document;
 use lens::{build_targeted_history, CollectionHistoryLink, Lens, LensDoc, TargetedHistoryLink};
-use storage::corekv::Store;
 use tracing::{debug, trace, warn};
 
 use crate::collection::Collection;
@@ -19,10 +18,7 @@ pub struct MigrationOutcome {
     pub source_document: Option<Document>,
 }
 
-impl<S> LensedAutoCommitFetcher<S>
-where
-    S: Store,
-{
+impl LensedAutoCommitFetcher {
     /// Check whether `collection` has any lens migrations registered in the
     /// given snapshot's `systemstore`, which `schema_version` names. Fails
     /// closed (propagates errors) and inspects the exact same snapshot as the

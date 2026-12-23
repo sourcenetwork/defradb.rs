@@ -18,10 +18,12 @@ use identity::Did;
 use crate::error::{QueryError, TransactionError};
 use crate::executor::{GqlWarning, QueryRequest, QueryResponse, QueryResponseError};
 use crate::mutator::DocMutator;
-use crate::prepared::{PreparedInputMemo, PreparedInputRequest};
+use crate::prepared::{PreparedInputMemo, PreparedInputRequest, PreparedMutations};
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::sagax_bridge::remembered::RememberedQuery;
-use crate::txn::{txn_job, TransactionRegistry, TxnJob, TxnTurn, WriteOutcome};
+use crate::txn::{
+    txn_job, with_selected_version, TransactionContext, TxnJob, TxnOutput, TxnTurn, WriteOutcome,
+};
 
 use super::executor::{check_nac_scoped, convert_variables};
 use super::nac_scope::{checks_for_operation, CheckScope, ScopedCheck};
@@ -29,13 +31,20 @@ use super::remote_authority::remote_write_authority;
 use super::{DocFetcher, QueryRunner};
 
 /// How one run of a request on a transaction ended.
-pub(super) enum Turned {
+pub(crate) enum Turned {
     /// It answered.
     Done(QueryResponse),
     /// Its statement needs a remote input, and was undone: fetch the input
     /// and run the request again. The transaction's mutator comes along to
     /// fetch it with when the runner has none of its own.
     NeedsInput(PreparedInputRequest, Option<Arc<dyn DocMutator>>),
+}
+
+/// An engine-owned batch shares one input memo and time across all statements
+/// and attempts. A transaction turn instead owns the inputs for one statement.
+pub(super) enum TurnInputs<'request> {
+    Statement(PreparedInputMemo, Option<DateTime<FixedOffset>>),
+    Atomic(&'request PreparedMutations),
 }
 
 /// How a run of a request begins.
@@ -142,11 +151,7 @@ fn request_error(error: &QueryError, invalid_request: bool) -> QueryResponse {
     )
 }
 
-impl<F, R> QueryRunner<F, R>
-where
-    F: DocFetcher + 'static,
-    R: TransactionRegistry,
-{
+impl QueryRunner {
     /// The runner's deadline for one run, `None` for none.
     pub(super) fn deadline(&self) -> Option<Duration> {
         (self.query_timeout > 0).then(|| Duration::from_secs(self.query_timeout))
@@ -165,7 +170,7 @@ where
     ) -> crate::Result<QueryResponse>
     where
         Submit: DriveCallback<Fut>,
-        Fut: std::future::Future<Output = crate::Result<Turned>>,
+        Fut: std::future::Future<Output = crate::Result<TxnOutput>>,
     {
         let inputs = PreparedInputMemo::default();
         // One time for every attempt of this request, parsed here or not.
@@ -185,12 +190,21 @@ where
             let start = std::mem::replace(&mut start, Start::Text);
             let job = txn_job(move |turn| {
                 Box::pin(async move {
-                    runner
-                        .run_turn_with_delegation(turn, attempt, memo, start, None, request_time)
-                        .await
+                    TxnOutput::from_turned(
+                        runner
+                            .run_turn_with_delegation(
+                                turn,
+                                attempt,
+                                memo,
+                                start,
+                                None,
+                                request_time,
+                            )
+                            .await,
+                    )
                 })
             });
-            let (input, txn_mutator) = match submit(job).await? {
+            let (input, txn_mutator) = match submit(job).await?.into_turned() {
                 Turned::Done(response) => return Ok(response),
                 Turned::NeedsInput(input, txn_mutator) => (input, txn_mutator),
             };
@@ -285,32 +299,25 @@ where
                 )));
             }
         }
-        // The collection version the request works through is pinned for
-        // this turn only, and cleared before the turn ends, so a later request
-        // on the transaction sees the active version (proofs/tla/VersionPin.tla).
-        let turned = match self.pin_selected_version(turn, &request).await {
-            Ok(pinned) => {
-                let turned = self
-                    .lent(
-                        turn,
-                        parsed,
-                        request,
-                        variables,
-                        inputs,
-                        delegation,
-                        request_time,
-                    )
-                    .await
-                    .unwrap_or_else(|error| Turned::Done(QueryResponse::error(error.to_string())));
-                match pinned.then(|| turn.pin_collection(None)) {
-                    Some(Err(error)) => Turned::Done(QueryResponse::error(format!(
-                        "failed to clear the selected collection version: {error}"
-                    ))),
-                    _ => turned,
-                }
-            }
-            Err(refused) => Turned::Done(refused),
-        };
+        let context = request.context.clone();
+        let turned = with_selected_version(
+            turn,
+            context.collection_version(),
+            &self.collection_provider,
+            |txn, _| async move {
+                self.lent(
+                    txn.as_ref(),
+                    parsed,
+                    request,
+                    variables,
+                    TurnInputs::Statement(inputs, request_time),
+                    delegation,
+                )
+                .await
+            },
+        )
+        .await
+        .unwrap_or_else(|error| Turned::Done(QueryResponse::error(error.to_string())));
         if statement {
             let keep = matches!(&turned, Turned::Done(response) if response.errors.is_empty());
             if let Err(error) = turn.end_statement(keep) {
@@ -320,37 +327,6 @@ where
             }
         }
         turned
-    }
-
-    /// Pins the collection version `request` works through, if it names one,
-    /// for this turn, and says whether it pinned; the response that refuses
-    /// the request when the version cannot be found or pinned.
-    async fn pin_selected_version(
-        &self,
-        turn: &mut dyn TxnTurn,
-        request: &QueryRequest,
-    ) -> std::result::Result<bool, QueryResponse> {
-        let Some(version_id) = request.context.collection_version() else {
-            return Ok(false);
-        };
-        let provider = if turn.is_readonly() {
-            turn.context()
-                .map_err(|error| QueryResponse::error(error.to_string()))?
-                .collection_provider()
-                .unwrap_or_else(|| self.collection_provider.clone())
-        } else {
-            self.collection_provider.clone()
-        };
-        let version = provider
-            .get_collection_by_version_id(version_id)
-            .await
-            .map_err(|error| QueryResponse::error(error.to_string()))?
-            .ok_or_else(|| {
-                QueryResponse::error(format!("collection version '{version_id}' not found"))
-            })?;
-        turn.pin_collection(Some((*version).clone()))
-            .map_err(|error| QueryResponse::error(error.to_string()))?;
-        Ok(true)
     }
 
     /// The refusal node access control gives `actor` for `checks`, or `None`
@@ -427,18 +403,21 @@ where
 
     /// The part of a run that holds the transaction: every handle it makes
     /// is dropped when it returns.
-    #[allow(clippy::too_many_arguments)]
-    async fn lent(
+    pub(super) async fn lent(
         &self,
-        turn: &mut dyn TxnTurn,
+        txn_ctx: &dyn TransactionContext,
         parsed: ParsedOperation,
         request: QueryRequest,
         variables: Option<rapidhash::RapidHashMap<String, serde_json::Value>>,
-        inputs: PreparedInputMemo,
+        inputs: TurnInputs<'_>,
         delegation: Option<DelegatedAuthority>,
-        request_time: Option<DateTime<FixedOffset>>,
     ) -> crate::Result<Turned> {
-        let txn_ctx = turn.context()?;
+        let (inputs, request_time, prepared) = match inputs {
+            TurnInputs::Statement(inputs, time) => (inputs, time, None),
+            TurnInputs::Atomic(batch) => {
+                (batch.inputs.clone(), Some(batch.request_time), Some(batch))
+            }
+        };
         let require_authority = request.context.transactional_authority_required();
         if require_authority
             && matches!(&parsed, ParsedOperation::Export(plan) if plan.is_mutation())
@@ -630,6 +609,9 @@ where
             };
         let mut scoped_runner = this.scoped_runner(scoped_acp);
         scoped_runner.collection_provider = txn_provider.clone();
+        if prepared.is_some() {
+            scoped_runner.retry_inputs = Some(inputs.clone());
+        }
         if !txn_ctx.is_readonly() {
             scoped_runner.committed_collection_provider = Some(self.collection_provider.clone());
         }
@@ -794,6 +776,7 @@ where
                                 attempt,
                                 identity,
                                 Some(read_fetcher.clone()),
+                                prepared,
                             )
                             .await
                     }
@@ -876,16 +859,16 @@ fn with_commit_outcome(
     }
 }
 
-pub(super) trait DriveCallback<Fut>: Fn(TxnJob<Turned>) -> Fut
+pub(super) trait DriveCallback<Fut>: Fn(TxnJob<TxnOutput>) -> Fut
 where
-    Fut: std::future::Future<Output = crate::Result<Turned>>,
+    Fut: std::future::Future<Output = crate::Result<TxnOutput>>,
 {
 }
 
 impl<CallbackImplementation, Fut> DriveCallback<Fut> for CallbackImplementation
 where
-    Fut: std::future::Future<Output = crate::Result<Turned>>,
-    CallbackImplementation: Fn(TxnJob<Turned>) -> Fut + ?Sized,
+    Fut: std::future::Future<Output = crate::Result<TxnOutput>>,
+    CallbackImplementation: Fn(TxnJob<TxnOutput>) -> Fut + ?Sized,
 {
 }
 

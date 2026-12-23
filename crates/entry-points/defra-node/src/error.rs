@@ -69,6 +69,10 @@ pub enum Error {
     #[error(transparent)]
     CustomCrdt(#[from] crdt::Error),
 
+    /// A `@chunk` cutter could not be registered.
+    #[error(transparent)]
+    CustomCutter(#[from] chunk_split::Error),
+
     /// An access-control check or policy operation failed.
     #[error(transparent)]
     Acp(#[from] acp::Error),
@@ -137,6 +141,24 @@ pub enum Error {
     #[cfg(feature = "embedded-vera")]
     #[error(transparent)]
     EmbeddedVera(#[from] vera_embedded::Error),
+
+    /// Recovery can open only a device of an existing shared home.
+    #[cfg(feature = "embedded-vera")]
+    #[error("embedded Vera recovery requires an existing shared home")]
+    EmbeddedVeraRecoveryRequiresHome,
+
+    /// The configured keyring could not supply the validator's transport seed.
+    #[cfg(feature = "embedded-vera")]
+    #[error("failed to open the embedded Vera validator transport key: {0}")]
+    EmbeddedVeraTransportKey(#[source] keyring::Error),
+    /// The validator transport seed stored by the host is malformed.
+    #[cfg(feature = "embedded-vera")]
+    #[error("the embedded Vera validator transport seed must contain 32 bytes")]
+    EmbeddedVeraTransportSeed,
+    /// The host could not generate a validator transport seed.
+    #[cfg(feature = "embedded-vera")]
+    #[error("failed to generate an embedded Vera validator transport seed")]
+    EmbeddedVeraTransportEntropy,
 
     /// A call did not run on the worker pool.
     #[error("{}", .0.caller_message())]
@@ -257,6 +279,10 @@ pub enum Error {
     /// The store or a directory the node owns could not be wiped.
     #[error("failed to wipe the store: {0}")]
     Wipe(#[source] storage::Error),
+    /// The node's teardown failed; a caller that waited for another's
+    /// shutdown sees the failure the first caller was given.
+    #[error("{0}")]
+    Shutdown(String),
     /// The database did not open.
     #[error("failed to open database: {0}")]
     DatabaseOpen(#[source] db::Error),
@@ -375,6 +401,9 @@ pub enum Error {
     /// The caller's per-start peer key is not an Ed25519 private key.
     #[error("invalid p2p private key: {0}")]
     InvalidStartPeerKey(String),
+    /// A genesis readers list is not a list of `Collection=field` pairs.
+    #[error("genesis readers: {0}")]
+    InvalidGenesisReaders(String),
     /// The store holds a plaintext peer key, which a keyring cannot take over.
     #[cfg(feature = "p2p")]
     #[error("plaintext peerstore /p2p/local-peer-key requires explicit keyring migration")]

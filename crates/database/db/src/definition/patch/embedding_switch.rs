@@ -20,7 +20,7 @@ use schema::{
     CollectionVersion, CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD,
     CHUNK_TEXT_FIELD,
 };
-use storage::corekv::{IterOptions, Key, OnCommit, Store};
+use storage::corekv::{IterOptions, Key, OnCommit};
 use storage::keys::doc_id_index::DocRef;
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVersionKey};
 use storage::namespace::Namespace;
@@ -37,14 +37,11 @@ use crate::txn::DbTxn;
 /// embedding switch.
 const SWITCH_PAGE_SIZE: usize = 256;
 
-impl<S> crate::database::DB<S>
-where
-    S: Store + 'static,
-{
+impl crate::database::DB {
     /// Switch a chunk collection's embedding configuration via `PatchCollection`.
     pub(super) async fn switch_chunk_embeddings(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &mut DbTxn,
         context: &RequestContext,
         patch: PendingPatch,
         inputs: &PreparedInputMemo,
@@ -73,7 +70,6 @@ where
                 &old_schema,
                 context,
                 super::store::VersionWriteOptions {
-                    is_active_explicitly_set: false,
                     policy_bound: false,
                     lens_store,
                 },
@@ -99,7 +95,7 @@ where
     /// atomically in the same transaction.
     pub(crate) async fn activate_chunk_embedding_switch(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &RequestContext,
         old_schema: &CollectionVersion,
         mut target_schema: CollectionVersion,
@@ -243,7 +239,7 @@ where
     /// bounded pages of [`SWITCH_PAGE_SIZE`] before any mutation occurs.
     async fn prepare_chunk_embedding_switch(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &RequestContext,
         old_schema: &CollectionVersion,
         new_schema: &mut CollectionVersion,
@@ -399,7 +395,7 @@ where
     #[allow(clippy::too_many_arguments)]
     async fn replace_old_chunks_and_indexes(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &RequestContext,
         old_schema: &CollectionVersion,
         mut old: ChunkCollection,
@@ -416,6 +412,7 @@ where
             collection.crdts(),
         )
         .map_err(|error| Error::InvalidPatch(error.to_string()))?
+        .over_collection(&collection)
         .with_vector_caches(txn.vector_codes())
         .with_drains(txn.owed_requests());
         let replacement = ChunkCollection::new(
@@ -542,7 +539,7 @@ where
 
     fn release_deferred_on_version_commit(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         version_ids: Vec<String>,
     ) -> Result<()> {
         if let Some(release) = self.local_commit_release().cloned() {
@@ -560,7 +557,7 @@ where
     /// (so replacement chunks must be signed just like parent-driven writes).
     async fn authorize_embedding_switch(
         &self,
-        txn: &DbTxn<S>,
+        txn: &DbTxn,
         context: &RequestContext,
         collection: &CollectionVersion,
     ) -> Result<bool> {

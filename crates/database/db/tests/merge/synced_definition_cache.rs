@@ -22,7 +22,7 @@ use storage::RegolithStore;
 /// Go's `IntToFieldKind` numeric kind for a nillable string.
 const STRING_KIND: u8 = 11;
 
-type Handler = DbMergeHandler<RegolithStore, DefraBlockstore<RegolithStore>>;
+type Handler = DbMergeHandler;
 
 fn policy() -> PolicyDescription {
     PolicyDescription {
@@ -39,11 +39,7 @@ fn agent_collection_id() -> String {
 }
 
 /// A node holding `Agent` with a policy and an `@immutable` field.
-async fn node() -> (
-    Arc<DB<RegolithStore>>,
-    Handler,
-    Arc<DefraBlockstore<RegolithStore>>,
-) {
+async fn node() -> (Arc<DB>, Handler, Arc<DefraBlockstore>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), AGENT_SDL)
@@ -85,11 +81,7 @@ fn definition(collection: &str, fields: &[&str]) -> (Cid, Vec<(Cid, Vec<u8>)>) {
     (cid, blocks)
 }
 
-async fn merge(
-    handler: &Handler,
-    blockstore: &DefraBlockstore<RegolithStore>,
-    collection: &str,
-) -> MergeOutcome {
+async fn merge(handler: &Handler, blockstore: &DefraBlockstore, collection: &str) -> MergeOutcome {
     let (cid, blocks) = definition(collection, &["_docID", "did"]);
     for (block_cid, bytes) in &blocks {
         blockstore.put(block_cid, bytes).await.unwrap();
@@ -106,7 +98,7 @@ async fn merge(
 }
 
 /// What the collection named `Agent` commits to, as this node reads it.
-fn commitments(db: &DB<RegolithStore>) -> (Option<PolicyDescription>, bool, String) {
+fn commitments(db: &DB) -> (Option<PolicyDescription>, bool, String) {
     let collection = db.get_collection("Agent").unwrap().unwrap();
     let schema = collection.schema();
     let immutable = schema

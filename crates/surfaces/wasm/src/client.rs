@@ -21,8 +21,7 @@ use query::{QueryExecutor, QueryRequest};
 use rapidhash::RapidHashMap;
 use storage::RegolithStore;
 
-type WasmRunner =
-    QueryRunner<LensedAutoCommitFetcher<RegolithStore>, DbTransactionRegistry<RegolithStore>>;
+type WasmRunner = QueryRunner;
 
 use crate::bindings::{config_from_js, to_js, ClientConfig, ExecRequestOptions};
 use crate::collection_js::collections_to_js;
@@ -60,7 +59,8 @@ use crate::identity::ClientIdentity;
 /// ```
 #[wasm_bindgen]
 pub struct DefraClient {
-    db: Option<Arc<DB<RegolithStore>>>,
+    store: Option<Arc<RegolithStore>>,
+    db: Option<Arc<DB>>,
     runner: Option<WasmRunner>,
     pub(crate) event_bus: Arc<events::ChannelBus>,
     pub(crate) identity: Option<ClientIdentity>,
@@ -283,14 +283,19 @@ impl DefraClient {
         // A regolith store on the origin-private filesystem, which is the
         // only filesystem this target has.
         let db_name = config.db_name.as_deref().unwrap_or("defradb");
-        let store = RegolithStore::open_opfs_with(db_name, config.require_sync_handles)
-            .await
-            .map_err(|e| WasmError::Storage(format!("Failed to open store: {}", e)))?;
+        let store = Arc::new(
+            RegolithStore::open_opfs_with(db_name, config.require_sync_handles)
+                .await
+                .map_err(|e| WasmError::Storage(format!("Failed to open store: {}", e)))?,
+        );
 
         // Create the database
         let event_bus = Arc::new(events::ChannelBus::new());
-        let mut db = DB::with_options(store, db::DbOptions::default().with_pool(pool.clone()))
-            .map_err(|e| WasmError::Storage(format!("Failed to create database: {}", e)))?;
+        let mut db = DB::from_arc_with_options(
+            Arc::clone(&store),
+            db::DbOptions::default().with_pool(pool.clone()),
+        )
+        .map_err(|e| WasmError::Storage(format!("Failed to create database: {}", e)))?;
         db.set_event_bus(event_bus.clone());
 
         // Load existing collections from storage
@@ -325,6 +330,7 @@ impl DefraClient {
         };
 
         Ok(Self {
+            store: Some(store),
             db: Some(db),
             runner: Some(runner),
             event_bus,
@@ -341,7 +347,7 @@ impl DefraClient {
             .and_then(|identity| identity::Did::new(identity.did()).ok())
     }
 
-    pub(crate) fn ensure_open(&self) -> Result<&Arc<DB<RegolithStore>>> {
+    pub(crate) fn ensure_open(&self) -> Result<&Arc<DB>> {
         if self.closed {
             return Err(WasmError::Closed);
         }
@@ -349,8 +355,9 @@ impl DefraClient {
     }
 
     async fn persist_impl(&self) -> Result<()> {
-        let db = self.ensure_open()?;
-        db.store()
+        let _ = self.ensure_open()?;
+        let store = self.store.as_ref().ok_or(WasmError::NotInitialized)?;
+        store
             .persist()
             .await
             .map_err(|e| WasmError::Storage(format!("Persist failed: {}", e)))?;
@@ -542,6 +549,7 @@ impl DefraClient {
         self.runner = None;
         self.deferred_drain.abort();
 
+        let store = self.store.take();
         if let Some(db) = self.db.take() {
             match Arc::try_unwrap(db) {
                 Ok(db) => {
@@ -558,9 +566,11 @@ impl DefraClient {
                         )
                         .into(),
                     );
-                    arc.store().persist().await.map_err(|e| {
-                        WasmError::Storage(format!("Persist failed during close: {}", e))
-                    })?;
+                    if let Some(store) = store {
+                        store.persist().await.map_err(|e| {
+                            WasmError::Storage(format!("Persist failed during close: {}", e))
+                        })?;
+                    }
                 }
             }
         }
@@ -574,10 +584,7 @@ impl DefraClient {
 
 // Nothing here is Send on wasm32, and nothing needs to be.
 #[allow(clippy::arc_with_non_send_sync)]
-fn build_runner(
-    db: &Arc<DB<RegolithStore>>,
-    document_acp: &Arc<dyn acp::DocumentACP>,
-) -> WasmRunner {
+fn build_runner(db: &Arc<DB>, document_acp: &Arc<dyn acp::DocumentACP>) -> WasmRunner {
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),
         DbCollectionProvider::new_arc(Arc::clone(db)),

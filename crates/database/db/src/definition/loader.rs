@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 use crate::DB;
 use datastore::NamespaceView;
 use schema::CollectionVersion;
-use storage::corekv::{IterOptions, Iterator, Key, Store};
+use storage::corekv::{IterOptions, Iterator, Key};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVersionKey};
 
 /// Load all active collections from the systemstore.
@@ -35,10 +35,7 @@ use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVer
 /// - A collection name exists but its definition is missing (inconsistent state)
 /// - A collection definition cannot be deserialized (corrupt data)
 /// - Storage operations fail
-pub async fn load_active_collections<S>(db: &DB<S>) -> Result<Vec<CollectionVersion>>
-where
-    S: Store,
-{
+pub async fn load_active_collections(db: &DB) -> Result<Vec<CollectionVersion>> {
     let txn = db.new_txn(true).await?;
     let systemstore = txn.systemstore()?;
 

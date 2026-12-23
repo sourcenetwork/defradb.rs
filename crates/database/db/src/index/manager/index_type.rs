@@ -1,7 +1,7 @@
 use document::NormalValue;
 use schema::IndexDescription;
 
-use storage::corekv::{MaybeSend, Reader, Writer};
+use storage::corekv::{Reader, ReaderWriter};
 use storage::index::{
     Bound, CollectionIndex, ExactMatchIterator, FullTextIndex, RangeIterator, SimpleIndex,
     UniqueIndex,
@@ -11,17 +11,14 @@ use crate::index::vector::index::VectorIndex;
 
 /// Which concrete index a collection entry is, and the dispatch over them.
 ///
-/// An enum rather than `dyn CollectionIndex`, because that trait's methods are
-/// generic over the transaction type and so not object-safe. It lives beside
-/// the manager that dispatches on it rather than in `storage` with the
-/// implementations, so a kind whose engine lives here can be a variant.
+/// An enum rather than `dyn CollectionIndex` so each variant stays inline
+/// without a heap allocation. It lives beside the manager that dispatches on
+/// it rather than in `storage` with the implementations, so a kind whose
+/// engine lives here can be a variant.
 #[non_exhaustive]
-#[cfg_attr(
-    target_arch = "wasm32",
-    expect(
-        clippy::large_enum_variant,
-        reason = "The browser tokenizer is smaller. Keep all indexes inline to avoid an allocation."
-    )
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep all indexes inline to avoid an allocation."
 )]
 pub enum IndexType {
     Simple(SimpleIndex),
@@ -72,6 +69,14 @@ impl IndexType {
         Ok(Self::new(collection_short_id, desc))
     }
 
+    /// Get a mutable reference to the VectorIndex if this is one.
+    pub fn as_vector_mut(&mut self) -> Option<&mut VectorIndex> {
+        match self {
+            IndexType::Vector(idx) => Some(idx),
+            _ => None,
+        }
+    }
+
     /// Get a reference to the VectorIndex if this is one.
     pub fn as_vector(&self) -> Option<&VectorIndex> {
         match self {
@@ -99,29 +104,23 @@ impl IndexType {
     }
 
     /// Save adds a new document to the index.
-    pub async fn save<T>(
+    pub async fn save(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         doc_short_id: u64,
         values: &[NormalValue],
-    ) -> crate::Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    ) -> crate::Result<()> {
         Ok(self.save_storage(txn, doc_short_id, values).await?)
     }
 
     /// Update modifies an existing document's index entry.
-    pub async fn update<T>(
+    pub async fn update(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         doc_short_id: u64,
         old_values: &[NormalValue],
         new_values: &[NormalValue],
-    ) -> crate::Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    ) -> crate::Result<()> {
         match self {
             IndexType::Simple(idx) => Ok(idx
                 .update(txn, doc_short_id, old_values, new_values)
@@ -139,15 +138,12 @@ impl IndexType {
     }
 
     /// Delete removes a document from the index.
-    pub async fn delete<T>(
+    pub async fn delete(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         doc_short_id: u64,
         values: &[NormalValue],
-    ) -> crate::Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    ) -> crate::Result<()> {
         match self {
             IndexType::Simple(idx) => Ok(idx.delete(txn, doc_short_id, values).await?),
             IndexType::Unique(idx) => Ok(idx.delete(txn, doc_short_id, values).await?),
@@ -158,10 +154,7 @@ impl IndexType {
 
     /// Gives a vector index one chance to train and build, if it should. A
     /// no-op for every other index kind, which has nothing to train.
-    pub async fn build_if_needed<T>(&self, txn: &mut T) -> crate::Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    pub async fn build_if_needed(&self, txn: &mut dyn ReaderWriter) -> crate::Result<()> {
         match self {
             IndexType::Simple(_) | IndexType::Unique(_) | IndexType::FullText(_) => Ok(()),
             IndexType::Vector(idx) => idx.build_if_needed(txn).await,
@@ -170,15 +163,12 @@ impl IndexType {
 
     /// Removes up to `limit` of this index's keys after `after`
     /// ([`CollectionIndex::remove_page`]).
-    pub async fn remove_page<T>(
+    pub async fn remove_page(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         after: Option<&[u8]>,
         limit: usize,
-    ) -> crate::Result<(usize, Option<Vec<u8>>)>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    ) -> crate::Result<(usize, Option<Vec<u8>>)> {
         match self {
             IndexType::Simple(idx) => Ok(idx.remove_page(txn, after, limit).await?),
             IndexType::Unique(idx) => Ok(idx.remove_page(txn, after, limit).await?),
@@ -188,10 +178,7 @@ impl IndexType {
     }
 
     /// RemoveAll removes all entries for this index.
-    pub async fn remove_all<T>(&self, txn: &mut T) -> crate::Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    pub async fn remove_all(&self, txn: &mut dyn ReaderWriter) -> crate::Result<()> {
         match self {
             IndexType::Simple(idx) => Ok(idx.remove_all(txn).await?),
             IndexType::Unique(idx) => Ok(idx.remove_all(txn).await?),
@@ -201,18 +188,16 @@ impl IndexType {
     }
 
     /// Get all entries with exact field values.
-    pub async fn get<R>(&self, txn: &R, values: &[NormalValue]) -> crate::Result<ExactMatchIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    pub async fn get(
+        &self,
+        txn: &dyn Reader,
+        values: &[NormalValue],
+    ) -> crate::Result<ExactMatchIterator> {
         Ok(self.get_storage(txn, values).await?)
     }
 
     /// Scan all entries in the index.
-    pub async fn scan<R>(&self, txn: &R, reverse: bool) -> crate::Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    pub async fn scan(&self, txn: &dyn Reader, reverse: bool) -> crate::Result<RangeIterator> {
         match self {
             IndexType::Simple(idx) => Ok(idx.scan(txn, reverse).await?),
             IndexType::Unique(idx) => Ok(idx.scan(txn, reverse).await?),
@@ -226,46 +211,37 @@ impl IndexType {
     }
 
     /// Scan entries with a prefix match on the first N fields.
-    pub async fn scan_prefix<R>(
+    pub async fn scan_prefix(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
         reverse: bool,
-    ) -> crate::Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> crate::Result<RangeIterator> {
         Ok(self
             .scan_prefix_storage(txn, prefix_values, reverse)
             .await?)
     }
 
     /// Scan entries within a range on a field.
-    pub async fn scan_range<R>(
+    pub async fn scan_range(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
         lower: Bound,
         upper: Bound,
         reverse: bool,
-    ) -> crate::Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> crate::Result<RangeIterator> {
         Ok(self
             .scan_range_storage(txn, prefix_values, lower, upper, reverse)
             .await?)
     }
 
-    pub(crate) async fn save_storage<T>(
+    pub(crate) async fn save_storage(
         &self,
-        txn: &mut T,
+        txn: &mut dyn ReaderWriter,
         doc_short_id: u64,
         values: &[NormalValue],
-    ) -> storage::corekv::Result<()>
-    where
-        T: Reader + Writer + MaybeSend,
-    {
+    ) -> storage::corekv::Result<()> {
         match self {
             IndexType::Simple(idx) => idx.save(txn, doc_short_id, values).await,
             IndexType::Unique(idx) => idx.save(txn, doc_short_id, values).await,
@@ -274,14 +250,11 @@ impl IndexType {
         }
     }
 
-    pub(crate) async fn get_storage<R>(
+    pub(crate) async fn get_storage(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         values: &[NormalValue],
-    ) -> storage::corekv::Result<ExactMatchIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> storage::corekv::Result<ExactMatchIterator> {
         match self {
             IndexType::Simple(idx) => idx.get(txn, values).await,
             IndexType::Unique(idx) => idx.get(txn, values).await,
@@ -293,15 +266,12 @@ impl IndexType {
         }
     }
 
-    pub(crate) async fn scan_prefix_storage<R>(
+    pub(crate) async fn scan_prefix_storage(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
         reverse: bool,
-    ) -> storage::corekv::Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> storage::corekv::Result<RangeIterator> {
         match self {
             IndexType::Simple(idx) => idx.scan_prefix(txn, prefix_values, reverse).await,
             IndexType::Unique(idx) => idx.scan_prefix(txn, prefix_values, reverse).await,
@@ -314,14 +284,11 @@ impl IndexType {
     }
 
     /// A prefix scan validated at commit, for a decision on what it finds.
-    pub async fn scan_prefix_validated<R>(
+    pub async fn scan_prefix_validated(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
-    ) -> crate::Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> crate::Result<RangeIterator> {
         match self {
             IndexType::Simple(idx) => Ok(idx.scan_prefix_validated(txn, prefix_values).await?),
             _ => Err(storage::corekv::Error::Other(
@@ -332,17 +299,14 @@ impl IndexType {
     }
 
     /// Scan entries within a range on a field.
-    pub(crate) async fn scan_range_storage<R>(
+    pub(crate) async fn scan_range_storage(
         &self,
-        txn: &R,
+        txn: &dyn Reader,
         prefix_values: &[NormalValue],
         lower: Bound,
         upper: Bound,
         reverse: bool,
-    ) -> storage::corekv::Result<RangeIterator>
-    where
-        R: Reader + MaybeSend,
-    {
+    ) -> storage::corekv::Result<RangeIterator> {
         match self {
             IndexType::Simple(idx) => {
                 idx.scan_range(txn, prefix_values, lower, upper, reverse)

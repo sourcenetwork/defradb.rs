@@ -39,6 +39,10 @@ pub enum NormalValue {
     Document(Box<crate::Document>),
     /// JSON value (for schemaless fields)
     Json(serde_json::Value),
+    /// A stored JSON CRDT frontier whose visible value exceeds the nesting
+    /// limit. Kept opaque, never serialized as a missing or null field.
+    #[serde(skip)]
+    UnrenderableJson(std::sync::Arc<[u8]>),
 
     // === Nillable scalar types (Option<T>) ===
     /// Nillable boolean
@@ -195,6 +199,7 @@ impl NormalValue {
                 Time,
                 Document,
                 Json,
+                UnrenderableJson,
             ];
             nillable_scalar = [
                 NillableBool,

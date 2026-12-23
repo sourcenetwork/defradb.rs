@@ -3,7 +3,6 @@
 use defra_core::RequestContext;
 use identity::Did;
 use query::txn::{txn_job, TransactionHandle, TransactionRegistry};
-use storage::corekv::Store;
 
 use super::{DocumentRelationships, Result};
 
@@ -33,10 +32,7 @@ impl Observation {
     }
 }
 
-impl<S> DocumentRelationships<S>
-where
-    S: Store + 'static,
-{
+impl DocumentRelationships {
     /// Observe a relationship as the transaction `context` names sees it. A
     /// document ACP that joins the transaction reads its writes. An external
     /// provider answers outside the transaction turn. The answer stands only

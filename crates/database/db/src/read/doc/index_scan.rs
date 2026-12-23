@@ -1,17 +1,13 @@
 //! Transaction-scoped index scans with one budget across every recursive branch.
 
 use query::planner::index_selection::{IndexScanParams, IndexScanType};
-use storage::corekv::Store;
 
 use super::DbDocFetcher;
 use crate::collection::loader::get_collection_with_index_manager_query;
 use crate::error::index_read_query_error;
 use crate::read::seek::apply_cursor_seek_to_iterator;
 
-impl<S> DbDocFetcher<S>
-where
-    S: Store + 'static,
-{
+impl DbDocFetcher {
     pub(super) async fn get_by_index_scan_with_budget(
         &self,
         collection_name: &str,
